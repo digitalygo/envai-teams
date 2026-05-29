@@ -1,0 +1,125 @@
+openapi: 3.0.3
+info:
+  title: Laravel API Template
+  description: Generic API template with standardized error responses and health endpoint
+  version: 1.0.0
+
+servers:
+  - url: http://localhost/api/v1
+    description: Local development server
+
+paths:
+  /up:
+    get:
+      operationId: healthCheck
+      summary: Health check endpoint
+      description: Returns the current status of the API including timestamp and environment info
+      tags:
+        - System
+      responses:
+        '200':
+          description: API is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      status:
+                        type: string
+                        example: up
+                      timestamp:
+                        type: string
+                        format: date-time
+                        example: '2026-03-01T12:00:00+00:00'
+                      app:
+                        type: string
+                        example: Laravel
+                      env:
+                        type: string
+                        example: local
+
+components:
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            type:
+              type: string
+              description: Error type identifier
+              enum:
+                - unauthenticated
+                - validation_error
+                - not_found
+                - access_denied
+                - server_error
+            message:
+              type: string
+              description: Human-readable error message
+            details:
+              type: object
+              description: Additional error details (e.g., validation errors)
+
+  responses:
+    UnauthenticatedError:
+      description: Unauthenticated
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              type: unauthenticated
+              message: You must be authenticated to access this resource.
+
+    ValidationError:
+      description: Validation failed
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              type: validation_error
+              message: The given data was invalid.
+              details:
+                field_name:
+                  - The field_name field is required.
+
+    NotFoundError:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              type: not_found
+              message: The requested resource was not found.
+
+    AccessDeniedError:
+      description: Access denied
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              type: access_denied
+              message: You do not have permission to access this resource.
+
+    ServerError:
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              type: server_error
+              message: An unexpected error occurred.

@@ -1,0 +1,17 @@
+{
+    "agents": [
+        "opencode"
+    ],
+    "guidelines": true,
+    "herd_mcp": false,
+    "mcp": true,
+    "nightwatch_mcp": false,
+    "packages": [
+        "digitalygo/laravel-action-request"
+    ],
+    "sail": true,
+    "skills": [
+        "pest-testing",
+        "action-request-development"
+    ]
+}
