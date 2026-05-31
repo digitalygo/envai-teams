@@ -1,0 +1,32 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Http\Resources\v1\Image;
+
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\JsonResource;
+
+final class ImageGenerationAcceptedResource extends JsonResource
+{
+    /**
+     * @return array<string, mixed>
+     */
+    public function toArray(Request $request): array
+    {
+        return [
+            'id' => (string) $this->resource->getKey(),
+            'status' => $this->resource->status,
+            'provider' => $this->resource->provider,
+            'model' => $this->resource->model,
+            'webhook_url' => $this->resource->webhook_url,
+            'status_url' => url("/api/v1/images/generations/{$this->resource->getKey()}"),
+            'created_at' => $this->resource->created_at?->toIso8601String(),
+        ];
+    }
+
+    public function toResponse($request)
+    {
+        return parent::toResponse($request)->setStatusCode(202);
+    }
+}

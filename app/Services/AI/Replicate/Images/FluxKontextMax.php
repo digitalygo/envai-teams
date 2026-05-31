@@ -1,0 +1,165 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services\AI\Replicate\Images;
+
+use App\Models\ImageGenerationRequestRecord;
+use App\Services\AI\Data\Requests\ImageGenerationRequestData;
+use App\Services\AI\Data\Responses\ImageGenerationResponseData;
+use App\Services\AI\Data\Responses\PriceData;
+
+final class FluxKontextMax extends AbstractReplicateImageModelDriver
+{
+    public static function model(): string
+    {
+        return 'black-forest-labs/flux-kontext-max';
+    }
+
+    public static function provider(): string
+    {
+        return 'replicate';
+    }
+
+    public static function upstreamModel(): string
+    {
+        return 'black-forest-labs/flux-kontext-max';
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    public function supportedFields(): array
+    {
+        return ['input_images', 'aspect_ratio', 'format'];
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    public function requiredFields(): array
+    {
+        return [];
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    protected function resolutionTiers(): array
+    {
+        return [];
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    protected function resolutionMap(): array
+    {
+        return [];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function defaultValues(): array
+    {
+        return [
+            'format' => 'jpg',
+        ];
+    }
+
+    /**
+     * @return array<string, array{type: string, default: mixed, required?: bool}>
+     */
+    public function modelSettingsSchema(): array
+    {
+        return [
+            'safety_tolerance' => ['type' => 'int', 'default' => 6],
+            'prompt_upsampling' => ['type' => 'bool', 'default' => true],
+        ];
+    }
+
+    protected function mapCanonicalToInput(ImageGenerationRequestData $request): array
+    {
+        $input = [
+            'prompt' => $request->prompt,
+            'output_format' => $this->resolveFormatValue($request),
+            'aspect_ratio' => $this->resolveAspectRatioValue($request),
+        ];
+
+        $image = $this->resolveImageInput($request);
+        if ($image !== null && $image !== '') {
+            $input['input_image'] = $image;
+        }
+
+        $settings = $this->mergeModelSettings($request);
+        if (isset($settings['safety_tolerance'])) {
+            $input['safety_tolerance'] = $settings['safety_tolerance'];
+        }
+        if (isset($settings['prompt_upsampling'])) {
+            $input['prompt_upsampling'] = $settings['prompt_upsampling'];
+        }
+
+        return $input;
+    }
+
+    protected function inputImageFieldMode(): string
+    {
+        return 'single';
+    }
+
+    protected function imageFieldName(): string
+    {
+        return 'input_image';
+    }
+
+    protected function supportsAspectRatio(): bool
+    {
+        return true;
+    }
+
+    protected function supportsFormat(): bool
+    {
+        return true;
+    }
+
+    protected function supportsQuality(): bool
+    {
+        return false;
+    }
+
+    protected function supportsResolution(): bool
+    {
+        return false;
+    }
+
+    protected function supportsDimensions(): bool
+    {
+        return false;
+    }
+
+    protected function supportsMatchInputImageAspectRatio(): bool
+    {
+        return true;
+    }
+
+    public function calculatePrice(ImageGenerationRequestRecord $record, ImageGenerationResponseData $response): ?PriceData
+    {
+        $imageCount = count($response->images);
+        if ($imageCount === 0) {
+            return null;
+        }
+
+        $perImageMicros = 80_000;
+
+        return new PriceData(
+            amountMicros: $perImageMicros * $imageCount,
+            currency: 'USD',
+            source: 'calculated',
+            breakdown: [
+                'per_image_micros' => $perImageMicros,
+                'image_count' => $imageCount,
+            ],
+        );
+    }
+}

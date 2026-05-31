@@ -1,0 +1,213 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Http\Requests\v1\Image;
+
+use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Validator;
+
+final class GenerateRequest extends FormRequest
+{
+    public function authorize(): bool
+    {
+        return true;
+    }
+
+    protected function prepareForValidation(): void
+    {
+        if ($this->has('prompt') && is_string($this->input('prompt'))) {
+            $this->merge([
+                'prompt' => trim($this->input('prompt')),
+            ]);
+        }
+    }
+
+    /**
+     * @return array<string, array<int, string>>
+     */
+    public function rules(): array
+    {
+        return [
+            'model' => ['required', 'string', 'max:255'],
+            'prompt' => ['required', 'string', 'max:5000'],
+            'webhook_url' => ['required', 'string', 'url:https', 'max:2048'],
+            'input_images' => ['sometimes', 'array', 'max:10'],
+            'input_images.*.type' => ['required_with:input_images', 'string', 'in:url,base64'],
+            'input_images.*.payload' => ['required_with:input_images', 'string', 'max:10485760'],
+            'input_images.*.reference' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'input_images.*.mime_type' => ['sometimes', 'nullable', 'string', 'in:image/png,image/jpeg,image/webp,image/gif'],
+            'resolution' => ['sometimes', 'string', 'regex:/^[1-9]\d*k$/'],
+            'dimensions' => ['sometimes', 'array:width,height'],
+            'dimensions.width' => ['required_with:dimensions', 'integer', 'min:1'],
+            'dimensions.height' => ['required_with:dimensions', 'integer', 'min:1'],
+            'aspect_ratio' => ['sometimes', 'string', 'regex:/^\d+:\d+$|^as_input_image$/'],
+            'format' => ['sometimes', 'string', 'in:png,jpeg,webp'],
+            'quality' => ['sometimes', 'integer', 'min:1', 'max:100'],
+            'model_settings' => ['sometimes', 'array'],
+        ];
+    }
+
+    public function after(): array
+    {
+        return [
+            function (Validator $validator): void {
+                $allowed = $this->allowedKeys();
+                $keys = array_keys($this->all());
+
+                foreach ($keys as $key) {
+                    if (! in_array($key, $allowed, true)) {
+                        $validator->errors()->add(
+                            $key,
+                            "The '{$key}' field is not recognized.",
+                        );
+                    }
+                }
+            },
+            function (Validator $validator): void {
+                $url = $this->input('webhook_url');
+                if (! is_string($url) || $url === '') {
+                    return;
+                }
+
+                $parsed = parse_url($url);
+                if (! is_array($parsed) || ! isset($parsed['host'])) {
+                    return;
+                }
+
+                $host = mb_strtolower($parsed['host']);
+
+                if (! isset($parsed['scheme']) || $parsed['scheme'] !== 'https') {
+                    $validator->errors()->add(
+                        'webhook_url',
+                        'The webhook_url must use the HTTPS scheme.',
+                    );
+                }
+
+                $privatePatterns = [
+                    '/^localhost$/i',
+                    '/^127\.\d+\.\d+\.\d+$/',
+                    '/^10\.\d+\.\d+\.\d+$/',
+                    '/^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/',
+                    '/^192\.168\.\d+\.\d+$/',
+                    '/^169\.254\.\d+\.\d+$/',
+                    '/^0\.0\.0\.0$/',
+                    '/^\[::1\]$/',
+                    '/^\[fc00:/',
+                    '/^\[fe80:/',
+                    '/^metadata\.google\.internal$/i',
+                ];
+
+                foreach ($privatePatterns as $pattern) {
+                    if (preg_match($pattern, $host)) {
+                        $validator->errors()->add(
+                            'webhook_url',
+                            'The webhook_url must not target private or reserved network addresses.',
+                        );
+
+                        break;
+                    }
+                }
+            },
+            function (Validator $validator): void {
+                $images = $this->input('input_images');
+                if (! is_array($images)) {
+                    return;
+                }
+
+                foreach ($images as $i => $image) {
+                    if (! is_array($image)) {
+                        continue;
+                    }
+
+                    $type = $image['type'] ?? null;
+
+                    if ($type === 'url') {
+                        $payload = $image['payload'] ?? '';
+                        if (! is_string($payload) || $payload === '') {
+                            continue;
+                        }
+
+                        $parsed = parse_url($payload);
+                        if (! is_array($parsed) || ! isset($parsed['scheme'])) {
+                            $validator->errors()->add(
+                                "input_images.{$i}.payload",
+                                'Input image URL is not valid.',
+                            );
+
+                            continue;
+                        }
+
+                        if (! in_array($parsed['scheme'], ['http', 'https'], true)) {
+                            $validator->errors()->add(
+                                "input_images.{$i}.payload",
+                                'Input image URL must use http or https scheme.',
+                            );
+                        }
+                    }
+
+                    if ($type === 'base64') {
+                        $payload = $image['payload'] ?? '';
+                        if (! is_string($payload) || $payload === '') {
+                            continue;
+                        }
+
+                        $raw = $payload;
+                        if (str_contains($raw, ',')) {
+                            $parts = explode(',', $raw, 2);
+                            $raw = $parts[1] ?? $raw;
+                        }
+
+                        if (base64_decode($raw, true) === false) {
+                            $validator->errors()->add(
+                                "input_images.{$i}.payload",
+                                'Input image payload is not valid base64.',
+                            );
+                        }
+                    }
+                }
+            },
+        ];
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private function allowedKeys(): array
+    {
+        return [
+            'model',
+            'prompt',
+            'webhook_url',
+            'input_images',
+            'resolution',
+            'dimensions',
+            'aspect_ratio',
+            'format',
+            'quality',
+            'model_settings',
+        ];
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    public function messages(): array
+    {
+        return [
+            'model.required' => 'The model field is required.',
+            'prompt.required' => 'The prompt field is required.',
+            'webhook_url.required' => 'The webhook_url field is required.',
+            'webhook_url.url' => 'The webhook_url must be a valid HTTPS URL.',
+            'input_images.max' => 'A maximum of 10 input images is allowed.',
+            'input_images.*.payload.max' => 'The input image payload must not exceed 10 MB.',
+            'input_images.*.type.in' => 'The input image type must be either url or base64.',
+            'input_images.*.mime_type.in' => 'The input image mime type must be one of: image/png, image/jpeg, image/webp, image/gif.',
+            'resolution.regex' => 'The resolution must be a valid tier such as 1k, 2k, or 4k.',
+            'aspect_ratio.regex' => 'The aspect ratio must be in WIDTH:HEIGHT format or as_input_image.',
+            'format.in' => 'The format must be one of: png, jpeg, webp.',
+            'quality.min' => 'The quality must be between 1 and 100.',
+            'quality.max' => 'The quality must be between 1 and 100.',
+        ];
+    }
+}

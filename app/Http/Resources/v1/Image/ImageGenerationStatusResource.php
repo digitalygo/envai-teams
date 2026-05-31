@@ -1,0 +1,50 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Http\Resources\v1\Image;
+
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\JsonResource;
+
+final class ImageGenerationStatusResource extends JsonResource
+{
+    /**
+     * @return array<string, mixed>
+     */
+    public function toArray(Request $request): array
+    {
+        $data = [
+            'id' => (string) $this->resource->getKey(),
+            'status' => $this->resource->status,
+            'provider' => $this->resource->provider,
+            'model' => $this->resource->model,
+            'created_at' => $this->resource->created_at?->toIso8601String(),
+            'submitted_at' => $this->resource->submitted_at?->toIso8601String(),
+            'completed_at' => $this->resource->completed_at?->toIso8601String(),
+            'expires_at' => $this->resource->expires_at?->toIso8601String(),
+        ];
+
+        if ($this->resource->result_payload !== null && $this->resource->result_payload !== []) {
+            $data['result'] = $this->resource->result_payload;
+        }
+
+        if ($this->resource->error_payload !== null && $this->resource->error_payload !== []) {
+            $data['error'] = $this->resource->error_payload;
+        }
+
+        if ($this->resource->result_files !== null && $this->resource->result_files !== []) {
+            $data['files'] = $this->resource->result_files;
+        }
+
+        if ($this->resource->price_amount_micros !== null) {
+            $data['price'] = [
+                'amount' => number_format((int) $this->resource->price_amount_micros / 1_000_000, 6, '.', ''),
+                'currency' => $this->resource->price_currency,
+                'source' => $this->resource->price_source,
+            ];
+        }
+
+        return $data;
+    }
+}

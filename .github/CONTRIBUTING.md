@@ -279,7 +279,6 @@ Common types include:
 
 Mention related issues (for example, `Closes #123` or `Fixes #456`) in the footer so automation and maintainers can track progress.
 
-
 ## Pull Request Process
 
 ### Before Submitting

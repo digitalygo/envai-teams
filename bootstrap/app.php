@@ -1,5 +1,8 @@
 <?php
 
+use App\Http\Middleware\RequireDevelopmentOrTestingEnvironment;
+use App\Services\AI\Exceptions\ProviderResponseException;
+use App\Services\AI\Exceptions\UnknownModelException;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -18,7 +21,9 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
-        //
+        $middleware->alias([
+            'env.local_testing' => RequireDevelopmentOrTestingEnvironment::class,
+        ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->render(function (AuthenticationException $e, Request $request): ?JsonResponse {
@@ -74,8 +79,48 @@ return Application::configure(basePath: dirname(__DIR__))
             return null;
         });
 
+        $exceptions->render(function (UnknownModelException $e, Request $request): ?JsonResponse {
+            if ($request->is('api/*')) {
+                return response()->json([
+                    'error' => [
+                        'type' => 'validation_error',
+                        'message' => 'The given data was invalid.',
+                        'details' => [
+                            'model' => ['Unknown or unsupported model.'],
+                        ],
+                    ],
+                ], 422);
+            }
+
+            return null;
+        });
+
+        $exceptions->render(function (ProviderResponseException $e, Request $request): ?JsonResponse {
+            if ($request->is('api/*')) {
+                $hasIntentionalStatusCode = $e->statusCode > 0;
+
+                $safeMeta = [];
+                $allowedKeys = ['field', 'model', 'error_type'];
+                foreach ($allowedKeys as $key) {
+                    if (array_key_exists($key, $e->meta)) {
+                        $safeMeta[$key] = $e->meta[$key];
+                    }
+                }
+
+                return response()->json([
+                    'error' => [
+                        'type' => $hasIntentionalStatusCode ? 'provider_error' : 'validation_error',
+                        'message' => $e->getMessage(),
+                        'details' => $safeMeta !== [] ? $safeMeta : null,
+                    ],
+                ], $hasIntentionalStatusCode ? $e->statusCode : 422);
+            }
+
+            return null;
+        });
+
         $exceptions->render(function (Throwable $e, Request $request): ?JsonResponse {
-            if ($request->is('api/*') && ! $e instanceof AuthenticationException && ! $e instanceof ValidationException && ! $e instanceof NotFoundHttpException && ! $e instanceof AccessDeniedHttpException) {
+            if ($request->is('api/*') && ! $e instanceof AuthenticationException && ! $e instanceof ValidationException && ! $e instanceof NotFoundHttpException && ! $e instanceof AccessDeniedHttpException && ! $e instanceof UnknownModelException && ! $e instanceof ProviderResponseException) {
                 return response()->json([
                     'error' => [
                         'type' => 'server_error',

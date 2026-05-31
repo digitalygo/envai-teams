@@ -19,7 +19,7 @@
 
 ## Checklist
 
-- [ ] Il branch segue il Gitflow (`feature/*`, `fix/*`, `refactor/*`, `chore/*`) e punta a `alpha` o è una branch hotfix (`hotfix`) e punta a `main` 
+- [ ] Il branch segue il Gitflow (`feature/*`, `fix/*`, `refactor/*`, `chore/*`) e punta a `alpha` o è una branch hotfix (`hotfix`) e punta a `main`
 - [ ] Workflow Action-First rispettato (`php artisan make:action-request`, Form Request, Resource e test aggiornati)
 - [ ] Copertura ≥ 90% per Action/Form Request/Resource interessati, target 100%
 - [ ] Tutti i test passano
