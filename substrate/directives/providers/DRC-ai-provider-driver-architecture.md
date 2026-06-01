@@ -12,13 +12,14 @@ Envai is a multi-provider AI proxy and must keep a stable public API even when u
 
 This directive defines the mandatory base architecture for provider integrations. Every public endpoint must accept a canonical Envai request contract independent from the selected upstream provider. Every provider integration must normalize both directions: canonical input to provider payload, then provider response to canonical output. The architecture must support many providers, capability-first routing by `model`, and the mapping cases already expected by the project: pass-through, field rename, value conversion, derived defaults, and field omission. When a capability needs model-specific request options that are not shared as top-level canonical fields, it must use one explicit canonical container such as `model_settings`, never ad hoc provider-specific top-level keys.
 
-The internal implementation must be class-based, not config-profile-based. Every provider has one provider driver class. Every routable model of every provider has its own model driver class extending a shared abstract base model-driver class. A registry service maps provider keys to provider driver classes, and each provider driver maps public model codes to model-driver classes. Because the public API routes by `model` without a `provider` field, model codes must be globally unique across all provider drivers, and duplicate registration must fail during boot.
+The internal implementation must be class-based, not config-profile-based. Every provider has one provider driver class. Every routable model of every provider has its own model driver class extending a shared abstract base model-driver class. A registry service maps provider keys to provider driver classes, and each provider driver maps concrete model codes to model-driver classes. The public API accepts canonical model aliases such as `google/nano-banana-2` for client-facing routing. The image router resolves canonical aliases to candidate concrete codes such as `vertex/google/nano-banana-2`. Canonical aliases may be shared across providers, but concrete model codes must be globally unique across all provider drivers, and duplicate concrete registration must fail during boot.
 
 ## Actors and Roles
 
 - **API client**: sends only canonical Envai fields such as `model`, `webhook_url`, `input_images`, `resolution`, `aspect_ratio`, `model_settings`, and other endpoint-defined keys. The client never sends provider-specific parameter names.
 - **Form Request and Action layer**: validates the HTTP shape, authorization, and canonical field syntax. This layer must not branch on provider names or build provider payloads.
-- **Provider registry service**: owns the mapping `provider key -> provider driver class`, builds the flattened `model code -> provider driver class + model driver class` lookup, and rejects duplicate model-code registration during boot.
+- **Provider registry service**: owns the mapping `provider key -> provider driver class`, builds the flattened `concrete model code -> provider driver class + model driver class` lookup, and rejects duplicate concrete model-code registration during boot.
+- **Image router service**: owns the mapping `canonical model code -> candidate concrete models`, filters by optional `providers` subset and request capability compatibility, scores candidates, and returns a routing decision with an ordered fallback chain.
 - **Provider driver**: one class per upstream provider. It owns provider-level transport, authentication, base URL, shared headers, shared error translation, and the in-code mapping `model code -> model driver class` for its models.
 - **Model driver**: one class per routable provider model. It extends the shared abstract base class and owns capability metadata, defaults, supported fields, `model_settings` schema, request mapping, and response normalization for that model.
 - **Result finalizer**: application-layer Action or dedicated service that receives a normalized canonical response, persists final result data and generated files, and dispatches internal domain events.
@@ -61,6 +62,12 @@ Implementation must introduce one dedicated application subtree for AI integrati
   - `StateTransitionService.php` for idempotent lifecycle updates shared by webhook and polling flows
   - `ResultFinalizer.php` for persisting normalized result payloads and generated file artifacts
   - `ArtifactStorageService.php` for writing generated files to the chosen storage backend and returning stable file references
+- `app/Services/AI/Routing/`
+  - `ImageRouter.php` for canonical-to-concrete resolution, provider filtering, scoring, and fallback chain generation
+  - `RoutingDecisionData.php` for the chosen concrete model and ordered fallback list
+  - `ProviderScorer.php` for computing provider scores from recent and historical attempt metrics
+  - `CircuitBreakerState.php` for per-`(canonical_model, provider)` circuit breaker tracking
+  - `RoutingSnapshotService.php` for caching and refreshing minute-level routing snapshots from attempt history
 - `app/Services/AI/<Provider>/`
   - one provider subtree per upstream provider such as `OpenAI/`, `Fal/`, or `Replicate/`
   - provider-driver classes must live inside the provider subtree, not in a global drivers folder
@@ -80,15 +87,16 @@ Laravel container registration must be handled by a dedicated `app/Providers/AiS
 - `config/services.php` may hold provider connection data such as credentials or provider-specific endpoints, but it must not be the source of truth for model definitions.
 - The single source of truth for routable models is the set of registered provider-driver classes plus their in-code model-driver mappings.
 - Model definitions must never be stored in or resolved from a database table.
-- Public `model` values must never be free-form once real providers are enabled.
-- Public `model` values must be globally unique across all registered provider drivers. Boot must fail when two providers register the same public model code.
+- Public canonical `model` values such as `google/nano-banana-2` must never be free-form once real providers are enabled.
+- Public canonical `model` values may be shared across multiple providers by design. Concrete provider-bound model codes in the form `<provider>/<vendor>/<model>` must be globally unique across all registered provider drivers. Boot must fail when two providers register the same concrete model code.
 
 ### Provider driver rules
 
 - A **provider driver** represents one upstream provider, not one capability and not one model.
 - Each provider driver must expose a stable provider key.
 - Each provider driver class must live inside its provider subtree under `app/Services/AI/<Provider>/`.
-- Each provider driver must own the mapping `public model code -> model-driver class` for all models it serves.
+- Each provider driver must own the mapping `concrete model code -> model-driver class` for all models it serves.
+- The concrete model code is the globally unique route key in the form `<provider>/<vendor>/<model>`. It is not the canonical alias exposed to clients.
 - Each provider driver must own provider-level HTTP transport concerns, including credentials, base URL, common headers, retry policy if approved later, and provider-wide error translation.
 - A provider driver may support many capabilities through different model-driver subclasses.
 - A provider driver may instantiate model-driver classes through the container or class strings, but the mapping itself must be declared in code inside the provider driver class.
@@ -101,10 +109,12 @@ Laravel container registration must be handled by a dedicated `app/Providers/AiS
 - Every concrete model-driver class must extend `AbstractModelDriver` directly or indirectly.
 - Capability-specific abstract subclasses may sit between `AbstractModelDriver` and concrete model drivers when stronger typed helpers are needed.
 - Every concrete model-driver class must live inside `app/Services/AI/<Provider>/<Capability>/`.
-- Each concrete model-driver class corresponds to exactly one public `model` code.
-- If the same upstream model must be exposed with different defaults, policies, or field behavior, create separate concrete model-driver classes with distinct public `model` codes.
+- Each concrete model-driver class corresponds to exactly one concrete model code, which is the globally unique route key.
+- Each concrete model driver must also declare its canonical model alias through a `canonicalModel()` method. The canonical alias is not unique by design; many providers may advertise the same canonical model.
+- If the same upstream model must be exposed with different defaults, policies, or field behavior, create separate concrete model-driver classes with distinct concrete model codes.
 - Model drivers must declare in code at least:
-  - `model`
+  - `model` (concrete globally unique route key)
+  - `canonicalModel()` (client-facing alias, non-unique across providers)
   - `provider`
   - `capability`
   - `upstream_model`
@@ -197,16 +207,17 @@ The mandatory flow for every provider-backed endpoint is:
 1. Route binds directly to an Action.
 2. Form Request validates the canonical request shape.
 3. Action builds the canonical request DTO from validated data.
-4. Action passes DTO plus endpoint capability to `ProviderDispatcher`.
-5. `ProviderDispatcher` resolves the public `model` through `ProviderRegistry`.
-6. `ProviderRegistry` returns the resolved provider-driver class and model-driver class pair.
-7. `ProviderDispatcher` instantiates the provider driver and model driver.
-8. The model driver validates capability, supported fields, defaults, and `model_settings`.
-9. The model driver builds the provider payload.
-10. The provider driver performs the upstream call with provider auth and transport settings.
-11. The model driver normalizes the upstream result into a canonical response DTO.
-12. For synchronous flows, the Action or `ResultFinalizer` persists the normalized result and any generated files, then dispatches internal domain events.
-13. Action wraps the persisted or finalized canonical response DTO in the capability Resource class.
+4. Action passes the canonical DTO, including the canonical `model` and optional `providers`, to the image router.
+5. The image router enumerates concrete candidates registered for the canonical model, narrows them to the optional `providers` subset, filters by request compatibility, scores eligible candidates, and returns a routing decision with a chosen concrete model code and ordered fallback chain.
+6. `ProviderDispatcher` receives the concrete routing decision and resolves the concrete model code through `ProviderRegistry`.
+7. `ProviderRegistry` returns the resolved provider-driver class and model-driver class pair for the concrete code.
+8. `ProviderDispatcher` instantiates the provider driver and model driver.
+9. The model driver validates capability, supported fields, defaults, and `model_settings`.
+10. The model driver builds the provider payload.
+11. The provider driver performs the upstream call with provider auth and transport settings.
+12. The model driver normalizes the upstream result into a canonical response DTO.
+13. For synchronous flows, the Action or `ResultFinalizer` persists the normalized result and any generated files, then dispatches internal domain events.
+14. Action wraps the persisted or finalized canonical response DTO in the capability Resource class.
 
 Actions must never choose provider field names, select model-driver classes manually, normalize provider payloads, or deserialize provider-specific responses.
 
@@ -243,7 +254,7 @@ Provider errors must resolve into stable domain exceptions before they reach the
 
 ### Observability and maintainability
 
-- Log provider slug, public model code, provider-driver class, model-driver class, upstream model, capability, latency, and outcome status for every real provider call.
+- Log provider slug, canonical model alias, concrete model code, provider-driver class, model-driver class, upstream model, capability, latency, and outcome status for every real provider call.
 - Emit enough metadata to debug mapping failures without storing secrets or raw binary uploads in logs.
 - Keep shared transformations and validators small and reusable in support classes.
 - Prefer explicit model-driver classes over config arrays, reflection-heavy magic, or anonymous closures for model behavior.
@@ -261,7 +272,7 @@ Implementation must include layered Pest coverage:
 - Unit tests for `ResolutionNormalizer`, `ResolutionTierResolver`, `ImageInputNormalizer`, and image-format conversion helpers such as jpeg to webp.
 - Model-driver tests using HTTP fakes for defaults, request mapping, omission rules, `model_settings` validation, conversion rules, helper integration, and response normalization.
 - Application-layer tests for `ResultFinalizer`, artifact storage integration, and internal finalization event dispatch.
-- Separate tests proving that two public model codes targeting the same upstream model still resolve to distinct concrete model-driver classes when defaults or policies differ.
+- Separate tests proving that two concrete model codes targeting the same upstream model still resolve to distinct concrete model-driver classes when defaults or policies differ.
 
 No production test may depend on live upstream network calls.
 
@@ -272,7 +283,8 @@ No production test may depend on live upstream network calls.
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
 | `capability` | enum-like value | Yes | Requested endpoint capability such as images, responses, embeddings, or audio |
-| `model` | string | Yes | Stable public routing key that resolves to one provider-driver class and one model-driver class |
+| canonical `model` | string | Yes | Stable client-facing canonical alias such as `google/nano-banana-2`, resolved through the image router to a set of candidate concrete models |
+| concrete model code | string | Yes | Globally unique provider-bound route key such as `vertex/google/nano-banana-2`, produced by the router and resolved through `ProviderRegistry` to the driver pair |
 | canonical request DTO | typed object | Yes | Provider-agnostic request data built from validated API input |
 | auth and policy context | typed object or nullable | No | Tenant, quota, or policy information when routing rules need it |
 
@@ -300,7 +312,8 @@ No production test may depend on live upstream network calls.
 
 | Field or responsibility | Type | Required | Description |
 | --- | --- | --- | --- |
-| `model` | string | Yes | Public Envai model code |
+| `model` | string | Yes | Concrete globally unique route key in the form `<provider>/<vendor>/<model>` |
+| `canonicalModel()` | method | Yes | Returns the client-facing canonical model alias such as `google/nano-banana-2`; non-unique across providers by design |
 | `provider` | string | Yes | Provider key served by this model driver |
 | `capability` | string | Yes | Capability served by this model driver |
 | `upstream_model` | string | Yes | Actual provider-side model identifier |
@@ -314,8 +327,10 @@ No production test may depend on live upstream network calls.
 
 ## Edge / Failure Cases
 
-- **Unknown model**: reject with 422 before any provider-driver or model-driver execution.
-- **Duplicate model code**: fail during boot when two provider drivers register the same public model code.
+- **Unknown canonical model**: reject with 422 before any provider-driver or model-driver execution.
+- **Duplicate concrete model code**: fail during boot when two provider drivers register the same concrete model code.
+- **Canonical model shared across providers**: allowed. Many providers may advertise the same canonical alias such as `google/nano-banana-2` through distinct concrete codes.
+- **No eligible candidate after provider-subset and capability filtering**: reject with 422 before transport.
 - **Capability mismatch**: if the resolved model driver is not compatible with the endpoint capability, fail before transport.
 - **Optional field unsupported by model driver**: omit it quietly when omission does not change endpoint semantics.
 - **Required field unsupported by model driver**: reject before transport with explicit validation-style details.
@@ -336,9 +351,11 @@ No production test may depend on live upstream network calls.
 - [ ] Public Actions, Form Requests, and Resources remain provider-agnostic and contain no provider-specific parameter names or response parsing.
 - [ ] Every provider has a dedicated provider-driver class.
 - [ ] Every routable public model has a dedicated concrete model-driver class extending the shared abstract base model-driver class.
-- [ ] `ProviderRegistry` maps provider keys to provider-driver classes and exposes deterministic resolution from public `model` code to provider-driver class plus model-driver class.
-- [ ] Public `model` codes are globally unique across all registered provider drivers, and duplicate registration fails during boot.
-- [ ] Model resolution happens through provider-driver and model-driver classes before any external provider call is attempted.
+- [ ] `ProviderRegistry` maps provider keys to provider-driver classes and exposes deterministic resolution from concrete model code to provider-driver class plus model-driver class.
+- [ ] Concrete model codes in the form `<provider>/<vendor>/<model>` are globally unique across all registered provider drivers, and duplicate concrete registration fails during boot.
+- [ ] Canonical model aliases such as `google/nano-banana-2` may be shared across multiple providers, and the image router resolves them to the concrete candidate set.
+- [ ] Every concrete model driver exposes both `model` (concrete route key) and `canonicalModel()` (client-facing alias).
+- [ ] Model resolution happens through the image router and provider registry before any external provider call is attempted.
 - [ ] The architecture supports all mandatory mapping modes: pass-through, rename, convert, derive default, omit optional, reject unsupported, and split or combine.
 - [ ] Canonical nested containers such as `model_settings` are validated against the resolved model-driver schema and mapped per nested key rather than forwarded blindly.
 - [ ] Shared helper classes exist for resolution normalization and media/file conversion, including image-format transcoding such as jpeg to webp.
@@ -362,5 +379,5 @@ No production test may depend on live upstream network calls.
 
 ## Open Questions
 
-- Should public model codes be globally brand-neutral, provider-prefixed, or capability-prefixed as long as uniqueness is guaranteed?
+- Should canonical model aliases be globally brand-neutral, provider-prefixed, or capability-prefixed as long as uniqueness is guaranteed?
 - Should the first production image surface be a dedicated Envai endpoint such as `/api/v1/images/generate`, an OpenAI-compatible `/v1/images/generations` facade, or both from the start?

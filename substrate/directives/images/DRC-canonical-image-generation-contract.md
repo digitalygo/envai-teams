@@ -10,7 +10,7 @@ area: images
 
 Envai needs one stable public contract for image generation regardless of the upstream provider or model driver selected behind the gateway. This directive defines the concrete day-one canonical request shape for image-generation endpoints and depends on `substrate/directives/providers/DRC-ai-provider-driver-architecture.md` for the underlying provider-registration, driver, mapping, and response-normalization architecture.
 
-The current bootstrap code in `app/Http/Requests/v1/Tests/Images/GenerateImageRequest.php` and `app/Actions/v1/Tests/Images/GenerateImageAction.php` still uses `model_code` and `files`. That is temporary bootstrap naming only. Any real provider-backed image endpoint must expose the canonical field set defined here: `model`, `prompt`, `webhook_url`, `input_images`, `resolution`, `dimensions`, `aspect_ratio`, `format`, `quality`, and `model_settings`. `model`, `prompt`, and `webhook_url` are required.
+The current bootstrap code in `app/Http/Requests/v1/Tests/Images/GenerateImageRequest.php` and `app/Actions/v1/Tests/Images/GenerateImageAction.php` still uses `model_code` and `files`. That is temporary bootstrap naming only. Any real provider-backed image endpoint must expose the canonical field set defined here: `model`, `prompt`, `webhook_url`, `input_images`, `resolution`, `dimensions`, `aspect_ratio`, `format`, `quality`, `model_settings`, and `providers`. `model`, `prompt`, and `webhook_url` are required.
 
 This directive exists to prevent provider-specific request fields from leaking into the public API and to fix one canonical meaning for the fields that all drivers must normalize.
 
@@ -18,7 +18,9 @@ This directive exists to prevent provider-specific request fields from leaking i
 
 - **API client**: sends only the canonical top-level fields defined in this directive. The client must not send provider-native field names.
 - **Form Request and Action layer**: validates canonical syntax, rejects unknown top-level fields, builds the canonical image request DTO, and delegates execution.
-- **Provider registry and provider dispatcher**: resolve the public `model` key to a provider-driver class and model-driver class pair, then dispatch to the matching image driver.
+- **Provider registry**: owns globally unique concrete model codes and resolves each to a provider-driver class and model-driver class pair.
+- **Image router**: resolves the canonical `model` key to a set of candidate concrete models, narrows them to the optional `providers` subset, scores eligible candidates, and returns a routing decision with an ordered fallback chain.
+- **Provider dispatcher**: executes the concrete routing decision by instantiating the chosen provider-driver and model-driver pair and dispatching the upstream call.
 - **Image provider and model drivers**: provider drivers own transport; model drivers map canonical request fields into provider payloads and normalize provider responses back into the canonical response DTO.
 - **API resource layer**: serializes only canonical output fields and never exposes raw provider payloads.
 
@@ -38,24 +40,26 @@ Every image-generation endpoint must expose exactly these canonical top-level re
 8. `format`
 9. `quality`
 10. `model_settings`
+11. `providers`
 
 Rules:
 
 - Only `model`, `prompt`, and `webhook_url` are required.
-- `input_images`, `resolution`, `dimensions`, `aspect_ratio`, `format`, `quality`, and `model_settings` are optional.
+- `input_images`, `resolution`, `dimensions`, `aspect_ratio`, `format`, `quality`, `model_settings`, and `providers` are optional.
 - Unknown top-level request fields must be rejected with a 422 validation error.
 - Provider-specific field names such as `model_code`, `files`, `image`, `size`, `width`, `height`, `output_format`, or similar aliases must not appear in public endpoint contracts.
 - Form Requests validate the canonical HTTP shape first; provider support checks happen only after model resolution.
-- Model resolution must use the class-based provider registry and model-driver resolution defined by `DRC-ai-provider-driver-architecture.md`; image model definitions must not be stored in or resolved from a database.
+- Model resolution must use the class-based provider registry and image router architecture defined by `DRC-ai-provider-driver-architecture.md`; image model definitions must not be stored in or resolved from a database.
 
 ### Canonical field semantics
 
 #### `model`
 
 - Required string.
-- Public Envai routing key used by clients.
-- Must resolve through the provider registry to one provider-driver class and one model-driver class pair.
-- Public model codes must be globally unique across all registered provider drivers because the canonical request contract does not include a `provider` field.
+- Stable client-facing canonical alias in the form `<vendor>/<model>`, for example `google/nano-banana-2` or `flux/flux-kontext`.
+- Must resolve through the image router to one or more concrete provider-bound model codes such as `vertex/google/nano-banana-2`.
+- Canonical model codes may be shared across multiple providers. Concrete provider-bound model codes in the form `<provider>/<vendor>/<model>` must be globally unique.
+- The image router delegates to the provider registry for concrete resolution and to the routing layer for provider selection and fallback.
 - Model resolution for `model` is class-backed and must not query a database table.
 - Must not be treated as a raw upstream provider model identifier.
 - Replaces the bootstrap-only `model_code` field in any non-test image endpoint.
@@ -160,6 +164,17 @@ Rules:
 - Unknown or unsupported nested keys must fail with 422 before provider dispatch.
 - If a setting becomes broadly shared across models and providers, it must be promoted out of `model_settings` into a top-level canonical field through a new directive rather than remaining permanently model-specific.
 
+#### `providers`
+
+- Optional array of provider key strings, for example `['fal', 'vertex']`.
+- Restricts the image router to the specified subset of providers when selecting a concrete provider for the given canonical `model`.
+- Each element must be a valid registered provider key. Unknown or unsupported provider keys must fail with 422 before routing.
+- The array must contain distinct values. Duplicate provider keys are invalid.
+- If omitted, all compatible providers registered for the canonical model are eligible for routing.
+- If present but no eligible candidate remains after provider-subset and capability filtering, the request must fail with 422.
+- If only one provider remains after filtering, the router performs direct resolution instead of comparative scoring.
+- This field is a routing constraint only. It does not affect the canonical request DTO shape and must not be forwarded to upstream providers.
+
 #### Image upload endpoint
 
 Envai must expose a dedicated image upload endpoint that produces the canonical `upload_id` source type.
@@ -173,8 +188,8 @@ Envai must expose a dedicated image upload endpoint that produces the canonical 
 
 ### Validation and normalization rules
 
-- The public Form Request for real image generation must validate `model`, `prompt`, and `webhook_url` as required and the other seven fields as optional.
-- The public Form Request must not validate provider-specific allowlists directly. It validates syntax; the provider registry validates the routable `model`.
+- The public Form Request for real image generation must validate `model`, `prompt`, and `webhook_url` as required and the other eight fields as optional.
+- The public Form Request must not validate provider-specific allowlists directly. It validates syntax; the image router validates the routable `model`.
 - Each `input_images` item must contain `type`, payload, and optional nullable `reference`.
 - `input_images[*].type` must be either `url`, `base64`, or `upload_id`.
 - When `input_images[*].type` is `upload_id`, the payload must be a string matching the upload-id format produced by the image upload endpoint.
@@ -187,6 +202,8 @@ Envai must expose a dedicated image upload endpoint that produces the canonical 
 - When `aspect_ratio` is `as_input_image`, the Action or DTO factory or model driver must resolve it from the first input image or fallback to `1:1`.
 - If `format` or `quality` is absent, defaults may be injected by the resolved model driver.
 - `webhook_url` must be persisted as part of the local request row and handed to the outbound Envai webhook system, not to provider payload mapping.
+- `providers` must be an array of distinct provider key strings. An empty array is invalid.
+- Each provider key in `providers` must match a registered provider key. Unknown keys must fail with 422.
 - If `model_settings` is present, it must be a JSON object-like structure and not a scalar or top-level array.
 - If `format`, `quality`, `dimensions`, `input_images`, or `model_settings` is explicitly supplied by the client but unsupported by the resolved model driver, the request must fail with a validation-style error before the upstream HTTP call.
 - If `resolution` or `aspect_ratio` is explicitly supplied, the model driver must first apply canonical fallback rules when the provider exposes compatible preset families before deciding whether the field is unsupported.
@@ -195,7 +212,7 @@ Envai must expose a dedicated image upload endpoint that produces the canonical 
 
 ### Transport and mapping rules
 
-- Drivers must receive one canonical image request DTO produced from the ten public fields above.
+- Drivers must receive one canonical image request DTO produced from the eleven public fields above.
 - Drivers may rename, omit, split, combine, or convert these fields only after the canonical request DTO has been built.
 - `model` resolves to a provider-driver class and model-driver class pair that together supply upstream model ID, provider slug, defaults, and mapping rules.
 - `resolution` and `dimensions` must never both be forwarded independently if the provider accepts only one sizing mechanism. The model driver must choose the provider-native representation from the normalized canonical size state, with `dimensions` taking precedence when both were supplied by the client.
@@ -232,7 +249,7 @@ The canonical image response DTO and Resource must be consistent with the reques
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `model` | string | Yes | Stable public key resolved through the provider registry |
+| `model` | string | Yes | Stable client-facing canonical alias resolved through the image router |
 | `prompt` | string | Yes | Text instruction for the generation request |
 | `webhook_url` | string | Yes | Client callback target persisted by Envai for outbound completion webhooks |
 | `input_images` | array | No | Optional array of canonical image-source inputs |
@@ -242,6 +259,7 @@ The canonical image response DTO and Resource must be consistent with the reques
 | `format` | enum string | No | Requested output format: `png`, `jpeg`, or `webp` |
 | `quality` | integer | No | Requested canonical quality from 1 to 100 |
 | `model_settings` | object | No | Model-specific settings container validated against the resolved model-driver schema |
+| `providers` | array of strings | No | Optional subset of provider keys restricting the router candidate set |
 
 ### Canonical public response fields
 
@@ -262,8 +280,12 @@ The canonical image response DTO and Resource must be consistent with the reques
 - **Missing required field**: absence of `model`, `prompt`, or `webhook_url` returns 422.
 - **Blank prompt**: prompt containing only whitespace returns 422 after trim.
 - **Unknown extra field**: any unexpected top-level field returns 422.
-- **Unknown model**: unresolvable `model` returns 422 before driver dispatch.
-- **Duplicate model code registration**: application boot must fail before requests are served.
+- **Unknown model**: unresolvable canonical `model` returns 422 before driver dispatch.
+- **Duplicate concrete model code registration**: application boot must fail before requests are served when two providers register the same concrete model code.
+- **Unknown provider key in `providers`**: any element not matching a registered provider key returns 422.
+- **Empty `providers` array**: returns 422.
+- **Duplicate provider keys in `providers`**: returns 422.
+- **No eligible candidate after `providers` filtering**: when the subset yields zero compatible providers after capability filtering, returns 422.
 - **No input images**: request remains valid and routes as text-to-image if the resolved model driver supports that mode.
 - **Input images sent to a model driver without image-input support**: request returns 422 before transport.
 - **Unsupported input image type**: any `input_images[*].type` different from `url`, `base64`, or `upload_id` returns 422.
@@ -275,6 +297,7 @@ The canonical image response DTO and Resource must be consistent with the reques
 - **aspect_ratio as_input_image without usable input image**: fallback to `1:1`.
 - **Unsupported explicit aspect_ratio preset**: when the model has an aspect-ratio preset family but lacks the requested value, fallback to `1:1`.
 - **Different resolution and dimensions**: when both are present, `dimensions` wins and `resolution` is ignored for effective sizing.
+- **Invalid providers shape**: non-array `providers` returns 422.
 - **Invalid model_settings shape**: non-object `model_settings` returns 422.
 - **Unsupported model_settings key**: any nested key not declared by the resolved model driver returns 422 before transport.
 - **Duplicated canonical meaning inside model_settings**: nested keys attempting to override shared canonical fields return 422.
@@ -287,10 +310,12 @@ The canonical image response DTO and Resource must be consistent with the reques
 
 ## Acceptance Criteria
 
-- [ ] Real image-generation endpoints expose only the ten canonical top-level fields: `model`, `prompt`, `webhook_url`, `input_images`, `resolution`, `dimensions`, `aspect_ratio`, `format`, `quality`, and `model_settings`.
-- [ ] Only `model`, `prompt`, and `webhook_url` are required; the other seven canonical fields remain optional.
-- [ ] `model` is resolved through the provider registry and is never treated as a direct upstream model identifier.
-- [ ] Public model codes are globally unique because the canonical request contract does not include a `provider` field.
+- [ ] Real image-generation endpoints expose only the eleven canonical top-level fields: `model`, `prompt`, `webhook_url`, `input_images`, `resolution`, `dimensions`, `aspect_ratio`, `format`, `quality`, `model_settings`, and `providers`.
+- [ ] Only `model`, `prompt`, and `webhook_url` are required; the other eight canonical fields remain optional.
+- [ ] `model` is a canonical alias such as `google/nano-banana-2` resolved through the image router and is never treated as a direct upstream model identifier.
+- [ ] Canonical model codes may be shared across providers. Concrete provider-bound model codes such as `vertex/google/nano-banana-2` are globally unique and duplicate concrete registration fails during boot.
+- [ ] `providers` is optional and restricts the router to the specified subset of provider keys. Unknown keys, duplicates, or empty arrays are rejected with 422.
+- [ ] When `providers` is present and yields zero compatible candidates after filtering, the request returns 422.
 - [ ] `input_images` is the only public top-level field for source imagery and can be omitted for text-to-image flows.
 - [ ] Every `input_images` item uses only `url`, `base64`, or `upload_id` as the canonical source type, and multipart upload files are not sent directly inside the image-generation request body.
 - [ ] `upload_id` values are Envai-generated identifiers from a dedicated image upload endpoint with 24-hour retention.
