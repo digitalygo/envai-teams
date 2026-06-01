@@ -2,6 +2,7 @@
 
 use App\Actions\v1\Image\Generate as ImageGenerate;
 use App\Actions\v1\Image\Get as ImageGet;
+use App\Actions\v1\Image\Upload as ImageUpload;
 use App\Actions\v1\ProviderWebhook\Handle as ProviderWebhookHandle;
 use App\Actions\v1\System\UpSystemAction;
 use App\Actions\v1\Tests\Images\GenerateImageAction;
@@ -21,6 +22,7 @@ Route::group(['prefix' => 'v1'], function () {
     Route::group(['prefix' => 'images', 'middleware' => 'env.local_testing'], function () {
         Route::post('/generations', ImageGenerate::class);
         Route::get('/generations/{record}', ImageGet::class);
+        Route::post('/uploads', ImageUpload::class);
     });
 
     Route::group(['prefix' => 'webhooks/providers'], function () {

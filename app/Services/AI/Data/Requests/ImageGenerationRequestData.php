@@ -33,12 +33,7 @@ final readonly class ImageGenerationRequestData
             'model' => $this->model,
             'prompt' => $this->prompt,
             'webhook_url' => $this->webhookUrl,
-            'input_images' => $this->inputImages !== null ? array_map(fn (InputImageData $img) => [
-                'type' => $img->type->value,
-                'payload' => $img->payload,
-                'reference' => $img->reference,
-                'mime_type' => $img->mimeType,
-            ], $this->inputImages) : null,
+            'input_images' => $this->inputImages !== null ? array_map(fn (InputImageData $img) => $img->toArray(), $this->inputImages) : null,
             'resolution' => $this->resolution,
             'dimensions' => $this->dimensions?->toArray(),
             'aspect_ratio' => $this->aspectRatio,

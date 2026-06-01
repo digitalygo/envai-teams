@@ -4,12 +4,17 @@ declare(strict_types=1);
 
 namespace App\Models;
 
-use Illuminate\Database\Eloquent\Concerns\HasUlids;
+use App\Models\Concerns\HasPrefixedUlid;
 use Illuminate\Database\Eloquent\Model;
 
 final class ImageGenerationProviderEvent extends Model
 {
-    use HasUlids;
+    use HasPrefixedUlid;
+
+    public static function prefix(): string
+    {
+        return 'ipe';
+    }
 
     protected $table = 'image_generation_provider_events';
 

@@ -41,4 +41,8 @@ return [
         'webhook_secret' => env('REPLICATE_WEBHOOK_SECRET'),
     ],
 
+    'vertex' => [
+        'api_key' => env('VERTEX_AI_API_KEY'),
+    ],
+
 ];

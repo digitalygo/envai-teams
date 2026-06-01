@@ -9,7 +9,7 @@ return new class extends Migration
     public function up(): void
     {
         Schema::create('image_generation_requests', function (Blueprint $table) {
-            $table->ulid('id')->primary();
+            $table->string('id', 30)->primary();
             $table->string('status')->default('accepted');
             $table->string('provider')->default('');
             $table->string('model')->default('');

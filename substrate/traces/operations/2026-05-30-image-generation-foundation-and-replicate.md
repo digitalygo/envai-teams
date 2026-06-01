@@ -1,11 +1,12 @@
 ---
 status: completed
 created_at: 2026-05-30
-updated_at: 2026-05-30
+updated_at: 2026-06-01
 files_edited:
   - .env.example
   - app/Actions/v1/Image/Generate.php
   - app/Actions/v1/Image/Get.php
+  - app/Actions/v1/Image/Upload.php
   - app/Actions/v1/ProviderWebhook/Handle.php
   - app/Actions/v1/Tests/Images/GenerateImageAction.php
   - app/Console/Commands/DispatchImageGenerationPolling.php
@@ -15,16 +16,19 @@ files_edited:
   - app/Events/AI/ImageGenerationSucceeded.php
   - app/Http/Middleware/RequireDevelopmentOrTestingEnvironment.php
   - app/Http/Requests/v1/Image/GenerateRequest.php
+  - app/Http/Requests/v1/Image/UploadRequest.php
   - app/Http/Requests/v1/ProviderWebhook/HandleRequest.php
   - app/Http/Requests/v1/Tests/Images/GenerateImageRequest.php
   - app/Http/Resources/v1/Image/ImageGenerationAcceptedResource.php
   - app/Http/Resources/v1/Image/ImageGenerationStatusResource.php
+  - app/Http/Resources/v1/Image/ImageUploadResource.php
   - app/Jobs/AI/DeliverImageGenerationWebhook.php
   - app/Jobs/AI/PollImageGenerationRequest.php
   - app/Listeners/AI/QueueImageGenerationWebhook.php
   - app/Models/ImageGenerationDeliveryEvent.php
   - app/Models/ImageGenerationProviderEvent.php
   - app/Models/ImageGenerationRequestRecord.php
+  - app/Models/ImageUploadRecord.php
   - app/Providers/AiServiceProvider.php
   - app/Providers/AppServiceProvider.php
   - app/Services/AI/Base/AbstractImageModelDriver.php
@@ -85,18 +89,23 @@ files_edited:
   - database/migrations/2026_05_30_143018_create_image_generation_provider_events_table.php
   - database/migrations/2026_05_30_173557_add_expires_at_to_image_generation_requests_table.php
   - database/migrations/2026_05_30_180000_add_pricing_to_image_generation_requests_table.php
+  - database/migrations/2026_05_31_181112_create_image_upload_records_table.php
   - phpunit.xml
   - routes/api.php
   - routes/console.php
   - substrate/traces/reviews/2026-05-30-image-generation-foundation-security.md
+  - substrate/traces/reviews/2026-05-31-image-upload-security.md
   - substrate/traces/status/2026-05-30-image-generation-foundation-workspace-state.md
   - tests/Feature/Http/Actions/v1/Image/GenerateActionTest.php
   - tests/Feature/Http/Actions/v1/Image/GetActionTest.php
+  - tests/Feature/Http/Actions/v1/Image/UploadActionTest.php
   - tests/Feature/Console/Commands/PruneExpiredArtifactsTest.php
   - tests/Feature/Http/Actions/v1/ProviderWebhook/HandleTest.php
   - tests/Feature/Http/Actions/v1/Tests/Images/GenerateImageActionTest.php
   - tests/TestCase.php
   - tests/Unit/Jobs/AI/DeliverImageGenerationWebhookTest.php
+  - tests/Unit/Jobs/AI/PollImageGenerationRequestTest.php
+  - tests/Unit/Listeners/AI/QueueImageGenerationWebhookTest.php
   - tests/Unit/Services/AI/ProviderRegistryTest.php
   - tests/Unit/Services/AI/Replicate/ReplicateModelDriversTest.php
   - tests/Unit/Services/AI/Replicate/ReplicateDownloadOutputTest.php
@@ -108,6 +117,10 @@ rationale:
   - Harden the new flow based on successive security reviews, reducing the initial high and medium findings to one residual low-severity egress risk.
   - Replace transient Replicate output links with local artifact persistence and 24-hour retention so clients do not depend on provider-hosted files after generation completes.
   - Add provider-aware pricing persistence and exposure so finalized generations include stable cost metadata in the status endpoint and outbound client webhook payloads.
+  - Add a dedicated uploaded-image intake path plus canonical `upload_id` support so clients can reuse prior uploads in generation requests without resending public URLs.
+  - Keep uploaded-image retention aligned to 24 hours with scheduled pruning while preventing raw uploaded bytes from being persisted in generation request snapshots.
+  - Add aggregate upload-size enforcement before provider dispatch to prevent `upload_id` requests from bypassing generation payload safety limits.
+  - Repair queued image lifecycle dispatchability and close the outbound webhook egress residual that became reachable once delivery jobs started dispatching correctly.
 supporting_docs:
   - AGENTS.md
   - .github/CONTRIBUTING.md
@@ -117,12 +130,14 @@ supporting_docs:
   - substrate/directives/images/DRC-async-image-generation-lifecycle.md
   - substrate/directives/providers/DRC-replicate-phase-1-image-model-mapping.md
   - substrate/directives/providers/DRC-required-image-providers.md
+  - substrate/directives/images/DRC-canonical-image-generation-contract.md
   - https://replicate.com/docs/reference/http
   - https://replicate.com/docs/topics/predictions/output-files
   - https://replicate.com/docs/topics/predictions/data-retention
   - https://replicate.com/docs/topics/predictions
   - substrate/traces/status/2026-05-30-image-generation-foundation-workspace-state.md
   - substrate/traces/reviews/2026-05-30-image-generation-foundation-security.md
+  - substrate/traces/reviews/2026-05-31-image-upload-security.md
 ---
 
 # Summary of changes
@@ -229,3 +244,55 @@ Only `flux-2-max` currently needs input-megapixel pre-measurement because it is 
 - Verified current public pricing evidence from official Replicate pages and OpenAI image-generation documentation before implementation, including embedded Replicate `billingConfig` data for `nano-banana-*`, `qwen-image`, `p-image`, `p-image-edit`, `seedream-5-lite`, `flux-kontext-max`, `flux-2-max`, `recraft-v4-pro`, `gpt-image-1.5`, and `gpt-image-2`.
 - Re-ran the full Sail test suite after each major step; final verified result for this update path was `182 passed` and `521 assertions`.
 - Re-ran the security review repeatedly during this pass. Medium pricing-integrity findings for fallback tiers and unmeasurable `flux-2-max` inputs were resolved. The latest review leaves only low residual issues, including the remote image probe hardening gap documented in `substrate/traces/reviews/2026-05-30-image-generation-foundation-security.md`.
+
+## Update: 2026-05-31 uploaded image ids and reuse flow
+
+### Summary of new work
+
+Added a new action-first upload endpoint at `POST /api/v1/images/uploads`, persisted uploaded image records with 24-hour expiry, expanded the canonical directive to allow `upload_id` input-image references, and taught the generation endpoint to reuse uploaded images by id without requiring the client to resend a public URL.
+
+### Technical reasoning
+
+The original canonical contract allowed only `url` and `base64` image sources, which forced clients to keep resending provider-reachable URLs or raw payloads even when the same image had already been uploaded to Envai. The new upload flow keeps the public contract provider-agnostic by adding `upload_id` as a canonical image-source type while resolving the referenced upload to transient file content only inside the application layer before provider dispatch. This preserves the directive requirement that model drivers remain free of upload-storage concerns.
+
+The implementation follows existing repository patterns instead of storing opaque blobs directly in relational columns. Uploaded files live on the local disk, while the database stores ULID-backed metadata, expiry, and lookup state. The prune command was extended so expired uploads and generated artifacts share one retention mechanism. After verification and security review, the upload-id path was hardened further so generation request snapshots retain only the caller-supplied `upload_id` and related metadata, never raw uploaded bytes, and repeated upload ids now count toward an explicit 50 MiB aggregate safety budget before any file reads or provider submission occur.
+
+### Impact assessment
+
+Clients can now build a two-step workflow: upload once, then reference the returned id in later generation requests. This reduces repeated request payload size for normal callers and removes the need to maintain public source URLs on the client side. Internally, the change introduces a dedicated upload record lifecycle that remains separate from generation requests while integrating cleanly with the existing image-generation orchestration, validation, and pruning systems.
+
+One low-severity access-design issue remains unresolved and is documented in `substrate/traces/reviews/2026-05-31-image-upload-security.md`: upload ids are still bearer references inside the current `local` and `testing` route gate because there is no owner or tenant scope yet. The feature should not be considered production-safe until authenticated ownership, quotas, and scoped lookups are added.
+
+### Validation steps
+
+- Read the final delegated changes directly in `app/Actions/v1/Image/Upload.php`, `app/Actions/v1/Image/Generate.php`, `app/Http/Requests/v1/Image/UploadRequest.php`, `app/Http/Requests/v1/Image/GenerateRequest.php`, `app/Models/ImageUploadRecord.php`, `app/Services/AI/Data/Requests/InputImageData.php`, `app/Services/AI/Data/Requests/ImageGenerationRequestData.php`, the new migration, the upload/generate/prune Pest tests, and the updated directives.
+- Verified repository scope repeatedly with `git status --short` and `git diff --stat` after each delegated fix to catch unintended collateral changes and documentation inconsistencies.
+- Ran `vendor/bin/sail artisan migrate --no-interaction`; verified result was `Nothing to migrate.` in the active environment after the new migration had already been applied.
+- Re-ran formatting with `vendor/bin/sail bin pint --dirty --format agent`; final verified result was `passed`.
+- Re-ran the full automated suite with `vendor/bin/sail artisan test --compact`; final verified result was `198 passed` and `592 assertions`.
+- Ran the mandatory security review twice for this feature scope. The updated review file `substrate/traces/reviews/2026-05-31-image-upload-security.md` confirms the medium retention and aggregate-budget findings were resolved and documents one remaining low-severity ownership/auth gap.
+
+## Update: 2026-06-01 queued webhook delivery and egress hardening
+
+### Summary of new work
+
+Fixed the runtime failure triggered by finalized image generations when the listener tried to call `DeliverImageGenerationWebhook::dispatch(...)` on a non-dispatchable job class. The same dispatchability gap also existed in `PollImageGenerationRequest`. After restoring normal Laravel job dispatch behavior, the outbound webhook delivery job was hardened further so the previously documented low-severity DNS/IP egress residual is closed in the reviewed path.
+
+### Technical reasoning
+
+The stack trace showed the immediate defect clearly: both queued job classes implemented `ShouldQueue` but omitted Laravel's `Dispatchable` trait, so static `::dispatch()` calls in `QueueImageGenerationWebhook` and `DispatchImageGenerationPolling` were invalid. The fix kept the call sites stable and applied the standard Laravel convention at the job classes themselves rather than rewriting multiple dispatch sites to alternate helpers.
+
+Making the delivery job dispatchable also made the existing outbound webhook egress path genuinely reachable again from terminal image finalization events. Because the latest security review explicitly flagged that reachability, the job-level egress guard was upgraded in the same session: hostname resolution now fails closed when no usable IPs resolve, literal IPv4 and literal/bracketed IPv6 addresses flow through the same denylist logic, non-literal hosts are pinned with `CURLOPT_RESOLVE`, and IPv4-mapped IPv6 addresses are denied to prevent blind SSRF bypasses through dual-stack edge cases.
+
+### Impact assessment
+
+Finalized image generations can now enqueue webhook delivery jobs and polling jobs without crashing the request lifecycle, which unblocks the user-visible generation path that was failing at runtime. The fix also means queue-driven lifecycle paths once again behave as designed, including final outbound webhook delivery when a valid `webhook_url` is present.
+
+Security posture improved at the same time. The focused review for this dispatch and delivery path now reports zero remaining findings in scope, and the updated foundation security review records that the outbound webhook egress residual is resolved in the reviewed job path. This does not clear unrelated low residuals elsewhere in the broader image-generation foundation review, such as callback-token binding before provider IDs and public artifact link semantics, but it does remove the specific webhook-delivery issue that became reachable after the dispatch repair.
+
+### Validation steps
+
+- Re-read `QueueImageGenerationWebhook`, both queued job classes, `ResultFinalizer`, `DispatchImageGenerationPolling`, `AppServiceProvider`, and the related job/listener tests directly after each delegated change.
+- Re-ran `vendor/bin/sail bin pint --dirty --format agent` and `vendor/bin/sail artisan test --compact` after the dispatchability fix and again after the webhook egress hardening; final verified result for this update path was `280 passed` and `801 assertions`.
+- Added focused unit coverage for listener-driven webhook job dispatch, polling job dispatchability, unresolved DNS rejection, literal private IPv4 rejection, bracketed private IPv6 rejection, mapped IPv6 rejection, resolver behavior, and literal-host classification in `DeliverImageGenerationWebhook`.
+- Re-ran `security-review-specialist` until the focused webhook dispatch and outbound-delivery scope reported zero remaining findings, then read the updated `substrate/traces/reviews/2026-05-30-image-generation-foundation-security.md` directly to confirm the final status.

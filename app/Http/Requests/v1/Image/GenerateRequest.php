@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\v1\Image;
 
+use App\Models\ImageUploadRecord;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Validator;
 
 final class GenerateRequest extends FormRequest
@@ -33,7 +35,7 @@ final class GenerateRequest extends FormRequest
             'prompt' => ['required', 'string', 'max:5000'],
             'webhook_url' => ['required', 'string', 'url:https', 'max:2048'],
             'input_images' => ['sometimes', 'array', 'max:10'],
-            'input_images.*.type' => ['required_with:input_images', 'string', 'in:url,base64'],
+            'input_images.*.type' => ['required_with:input_images', 'string', 'in:url,base64,upload_id'],
             'input_images.*.payload' => ['required_with:input_images', 'string', 'max:10485760'],
             'input_images.*.reference' => ['sometimes', 'nullable', 'string', 'max:255'],
             'input_images.*.mime_type' => ['sometimes', 'nullable', 'string', 'in:image/png,image/jpeg,image/webp,image/gif'],
@@ -146,6 +148,54 @@ final class GenerateRequest extends FormRequest
                         }
                     }
 
+                    if ($type === 'upload_id') {
+                        $payload = $image['payload'] ?? '';
+                        if (! is_string($payload) || $payload === '') {
+                            $validator->errors()->add(
+                                "input_images.{$i}.payload",
+                                'Upload ID is required when type is upload_id.',
+                            );
+
+                            continue;
+                        }
+
+                        if (! preg_match(ImageUploadRecord::prefixRegex(), $payload)) {
+                            $validator->errors()->add(
+                                "input_images.{$i}.payload",
+                                'Upload ID format is not valid.',
+                            );
+
+                            continue;
+                        }
+
+                        $upload = ImageUploadRecord::query()->find($payload);
+
+                        if ($upload === null) {
+                            $validator->errors()->add(
+                                "input_images.{$i}.payload",
+                                'Upload record not found.',
+                            );
+
+                            continue;
+                        }
+
+                        if ($upload->isExpired()) {
+                            $validator->errors()->add(
+                                "input_images.{$i}.payload",
+                                'Upload record has expired.',
+                            );
+
+                            continue;
+                        }
+
+                        if (! Storage::disk($upload->disk)->exists($upload->file_path)) {
+                            $validator->errors()->add(
+                                "input_images.{$i}.payload",
+                                'Upload record file is no longer available.',
+                            );
+                        }
+                    }
+
                     if ($type === 'base64') {
                         $payload = $image['payload'] ?? '';
                         if (! is_string($payload) || $payload === '') {
@@ -201,7 +251,7 @@ final class GenerateRequest extends FormRequest
             'webhook_url.url' => 'The webhook_url must be a valid HTTPS URL.',
             'input_images.max' => 'A maximum of 10 input images is allowed.',
             'input_images.*.payload.max' => 'The input image payload must not exceed 10 MB.',
-            'input_images.*.type.in' => 'The input image type must be either url or base64.',
+            'input_images.*.type.in' => 'The input image type must be one of: url, base64, upload_id.',
             'input_images.*.mime_type.in' => 'The input image mime type must be one of: image/png, image/jpeg, image/webp, image/gif.',
             'resolution.regex' => 'The resolution must be a valid tier such as 1k, 2k, or 4k.',
             'aspect_ratio.regex' => 'The aspect ratio must be in WIDTH:HEIGHT format or as_input_image.',

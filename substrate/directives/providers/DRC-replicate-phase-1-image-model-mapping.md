@@ -69,10 +69,11 @@ Phase 1 must create one concrete model driver for each distinct slug below.
 
 - `prompt` always maps from canonical top-level `prompt` to provider field `prompt`.
 - Canonical `webhook_url` never maps to Replicate payload.
-- Canonical `input_images` accepts only `url` and `base64` source types.
+- Canonical `input_images` accepts `url`, `base64`, and `upload_id` source types.
 - For Replicate phase 1, all provider image-input fields in the CSV are URI-based. Therefore:
   - canonical `url` payloads pass through as-is when the provider field expects a URI or array of URIs,
   - canonical `base64` payloads must be converted by shared helpers into provider-accepted URI form before submission,
+  - canonical `upload_id` payloads must be resolved to the stored image by the Action or shared helpers and then converted to provider-accepted URI form before submission,
   - canonical `input_images[*].reference` is preserved in local request snapshots and for client correlation, but is not forwarded to Replicate unless a later directive adds model-specific prompt preprocessing.
 - Canonical `aspect_ratio` is a shared top-level field in Envai phase 1.
   - `as_input_image` must map to provider-native values such as `match_input_image` when the model exposes that preset.
@@ -357,7 +358,7 @@ Rules:
 - [ ] Phase 1 Replicate implementation covers all 10 distinct upstream slugs in `substrate/tmp/replicate_models_with_params.csv`.
 - [ ] The CSV is used only as an authoring input and not as a runtime source of truth.
 - [ ] `openai/gpt-image-1.5` duplicate CSV rows are collapsed into one phase-1 model driver unless a later directive intentionally splits them.
-- [ ] Replicate model drivers accept canonical `input_images` with only `url` and `base64` source types and preserve nullable `reference` metadata locally.
+- [ ] Replicate model drivers accept canonical `input_images` with `url` and `base64` source types (after `upload_id` resolution by the Action layer) and preserve nullable `reference` metadata locally.
 - [ ] Replicate model drivers implement canonical `aspect_ratio` as a top-level field, mapping `as_input_image` to provider-native equivalents where supported.
 - [ ] Replicate preset-based size mappings apply nearest-higher-or-highest fallback instead of failing when an exact canonical `resolution` tier is unavailable.
 - [ ] Every provider-native field not covered by shared canonical top-level fields is represented in `model_settings_schema` with its CSV default preserved.

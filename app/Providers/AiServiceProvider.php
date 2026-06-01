@@ -12,6 +12,7 @@ use App\Services\AI\Lifecycle\StateTransitionService;
 use App\Services\AI\ProviderDispatcher;
 use App\Services\AI\ProviderRegistry;
 use App\Services\AI\Replicate\ReplicateProviderDriver;
+use App\Services\AI\Vertex\VertexProviderDriver;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Support\ServiceProvider;
@@ -20,6 +21,8 @@ final class AiServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
+        $this->app->singleton(Factory::class, Factory::class);
+
         $this->app->singleton(ProviderRegistry::class, function (Application $app): ProviderRegistry {
             return new ProviderRegistry($this->registeredProviders());
         });
@@ -54,6 +57,7 @@ final class AiServiceProvider extends ServiceProvider
     {
         return [
             new ReplicateProviderDriver($this->app[Factory::class]),
+            new VertexProviderDriver($this->app[Factory::class]),
         ];
     }
 }

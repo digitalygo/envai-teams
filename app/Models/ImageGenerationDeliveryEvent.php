@@ -4,13 +4,18 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Models\Concerns\HasPrefixedUlid;
 use App\Services\AI\Enums\ClientWebhookDeliveryStatus;
-use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
 
 final class ImageGenerationDeliveryEvent extends Model
 {
-    use HasUlids;
+    use HasPrefixedUlid;
+
+    public static function prefix(): string
+    {
+        return 'ide';
+    }
 
     protected $table = 'image_generation_delivery_events';
 

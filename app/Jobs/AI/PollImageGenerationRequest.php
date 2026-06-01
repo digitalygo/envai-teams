@@ -10,9 +10,12 @@ use App\Services\AI\Lifecycle\ResultFinalizer;
 use App\Services\AI\Lifecycle\StateTransitionService;
 use App\Services\AI\ProviderDispatcher;
 use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Foundation\Bus\Dispatchable;
 
 final class PollImageGenerationRequest implements ShouldQueue
 {
+    use Dispatchable;
+
     public function __construct(
         public string $requestId,
     ) {}

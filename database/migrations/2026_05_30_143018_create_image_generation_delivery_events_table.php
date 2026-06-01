@@ -9,8 +9,8 @@ return new class extends Migration
     public function up(): void
     {
         Schema::create('image_generation_delivery_events', function (Blueprint $table) {
-            $table->ulid('id')->primary();
-            $table->string('request_id')->default('');
+            $table->string('id', 30)->primary();
+            $table->string('request_id', 30)->default('');
             $table->string('event_name')->default('');
             $table->string('target_url')->default('');
             $table->json('payload')->nullable();

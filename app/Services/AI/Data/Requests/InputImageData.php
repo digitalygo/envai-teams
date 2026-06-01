@@ -13,5 +13,28 @@ final readonly class InputImageData
         public string $payload,
         public ?string $reference = null,
         public ?string $mimeType = null,
+        public ?string $uploadId = null,
     ) {}
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function toArray(): array
+    {
+        if ($this->uploadId !== null) {
+            return array_filter([
+                'type' => InputImageType::UploadId->value,
+                'payload' => $this->uploadId,
+                'reference' => $this->reference,
+                'mime_type' => $this->mimeType,
+            ], fn ($v) => $v !== null);
+        }
+
+        return array_filter([
+            'type' => $this->type->value,
+            'payload' => $this->payload,
+            'reference' => $this->reference,
+            'mime_type' => $this->mimeType,
+        ], fn ($v) => $v !== null);
+    }
 }

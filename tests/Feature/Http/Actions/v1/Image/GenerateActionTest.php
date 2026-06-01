@@ -3,12 +3,15 @@
 declare(strict_types=1);
 
 use App\Models\ImageGenerationRequestRecord;
+use App\Models\ImageUploadRecord;
 use App\Services\AI\Enums\GenerationStatus;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 beforeEach(function (): void {
     Http::fake();
+    Storage::fake('local');
 });
 
 describe('Image Generate endpoint', function (): void {
@@ -190,5 +193,270 @@ describe('Image Generate endpoint', function (): void {
         $response
             ->assertStatus(422)
             ->assertJsonPath('error.type', 'validation_error');
+    });
+
+    it('accepts a request with upload_id input images', function (): void {
+        Storage::disk('local')->put('uploads/test.png', 'fake-image-data');
+        $upload = ImageUploadRecord::query()->create([
+            'disk' => 'local',
+            'file_path' => 'uploads/test.png',
+            'mime_type' => 'image/png',
+            'size' => 15,
+            'original_filename' => 'test.png',
+            'expires_at' => now()->addDay(),
+        ]);
+
+        Http::fake([
+            'api.replicate.com/*' => Http::response([
+                'id' => 'pred_'.Str::random(16),
+                'status' => 'starting',
+                'version' => 'prunaai/p-image-edit',
+            ], 201),
+        ]);
+
+        $response = $this->postJson('/api/v1/images/generations', [
+            'model' => 'prunaai/p-image-edit',
+            'prompt' => 'Edit this image',
+            'webhook_url' => 'https://example.com/webhook',
+            'input_images' => [
+                [
+                    'type' => 'upload_id',
+                    'payload' => (string) $upload->getKey(),
+                    'reference' => 'input_1',
+                ],
+            ],
+        ]);
+
+        $response->assertStatus(202);
+
+        $record = ImageGenerationRequestRecord::query()
+            ->where('model', 'prunaai/p-image-edit')
+            ->first();
+
+        expect($record)->not->toBeNull();
+        expect($record->request_payload)->toBeArray();
+
+        $requestInputImages = $record->request_payload['input_images'] ?? [];
+        expect($requestInputImages)->toHaveCount(1);
+        expect($requestInputImages[0]['type'])->toBe('upload_id');
+        expect($requestInputImages[0]['payload'])->toBe((string) $upload->getKey());
+        expect($requestInputImages[0]['reference'])->toBe('input_1');
+
+        $effectiveInputImages = $record->effective_payload['input_images'] ?? [];
+        expect($effectiveInputImages)->toHaveCount(1);
+        expect($effectiveInputImages[0]['type'])->toBe('upload_id');
+        expect($effectiveInputImages[0]['payload'])->toBe((string) $upload->getKey());
+        expect($effectiveInputImages[0]['reference'])->toBe('input_1');
+        expect($effectiveInputImages[0]['mime_type'])->toBe('image/png');
+        expect($effectiveInputImages[0]['payload'])->not->toBe('ZmFrZS1pbWFnZS1kYXRh');
+    });
+
+    it('returns 422 when upload_id record is not found', function (): void {
+        $response = $this->postJson('/api/v1/images/generations', [
+            'model' => 'prunaai/p-image-edit',
+            'prompt' => 'Edit this image',
+            'webhook_url' => 'https://example.com/webhook',
+            'input_images' => [
+                [
+                    'type' => 'upload_id',
+                    'payload' => 'upl_'.(string) Str::ulid(),
+                ],
+            ],
+        ]);
+
+        $response
+            ->assertStatus(422)
+            ->assertJsonPath('error.type', 'validation_error');
+
+        $details = $response->json('error.details');
+        expect($details['input_images.0.payload'])->toBe(['Upload record not found.']);
+    });
+
+    it('returns 422 when upload_id record is expired', function (): void {
+        Storage::disk('local')->put('uploads/expired.png', 'fake-image-data');
+        $upload = ImageUploadRecord::query()->create([
+            'disk' => 'local',
+            'file_path' => 'uploads/expired.png',
+            'mime_type' => 'image/png',
+            'size' => 15,
+            'original_filename' => 'expired.png',
+            'expires_at' => now()->subHour(),
+        ]);
+
+        $response = $this->postJson('/api/v1/images/generations', [
+            'model' => 'prunaai/p-image-edit',
+            'prompt' => 'Edit this image',
+            'webhook_url' => 'https://example.com/webhook',
+            'input_images' => [
+                [
+                    'type' => 'upload_id',
+                    'payload' => (string) $upload->getKey(),
+                ],
+            ],
+        ]);
+
+        $response
+            ->assertStatus(422)
+            ->assertJsonPath('error.type', 'validation_error');
+
+        $details = $response->json('error.details');
+        expect($details['input_images.0.payload'])->toBe(['Upload record has expired.']);
+    });
+
+    it('returns 422 when upload_id payload format is not a valid ULID', function (): void {
+        $response = $this->postJson('/api/v1/images/generations', [
+            'model' => 'prunaai/p-image-edit',
+            'prompt' => 'Edit this image',
+            'webhook_url' => 'https://example.com/webhook',
+            'input_images' => [
+                [
+                    'type' => 'upload_id',
+                    'payload' => 'not-a-valid-ulid',
+                ],
+            ],
+        ]);
+
+        $response
+            ->assertStatus(422)
+            ->assertJsonPath('error.type', 'validation_error');
+
+        $details = $response->json('error.details');
+        expect($details['input_images.0.payload'])->toBe(['Upload ID format is not valid.']);
+    });
+
+    it('returns 422 when upload_id record file is missing from disk', function (): void {
+        $upload = ImageUploadRecord::query()->create([
+            'disk' => 'local',
+            'file_path' => 'uploads/nonexistent.png',
+            'mime_type' => 'image/png',
+            'size' => 15,
+            'original_filename' => 'nonexistent.png',
+            'expires_at' => now()->addDay(),
+        ]);
+
+        $response = $this->postJson('/api/v1/images/generations', [
+            'model' => 'prunaai/p-image-edit',
+            'prompt' => 'Edit this image',
+            'webhook_url' => 'https://example.com/webhook',
+            'input_images' => [
+                [
+                    'type' => 'upload_id',
+                    'payload' => (string) $upload->getKey(),
+                ],
+            ],
+        ]);
+
+        $response
+            ->assertStatus(422)
+            ->assertJsonPath('error.type', 'validation_error');
+
+        $details = $response->json('error.details');
+        expect($details['input_images.0.payload'])->toBe(['Upload record file is no longer available.']);
+    });
+
+    it('returns 422 when aggregate upload size exceeds the safety budget', function (): void {
+        $uploadIds = [];
+        for ($i = 0; $i < 6; $i++) {
+            Storage::disk('local')->put("uploads/big_{$i}.png", str_repeat('x', 1024));
+            $upload = ImageUploadRecord::query()->create([
+                'disk' => 'local',
+                'file_path' => "uploads/big_{$i}.png",
+                'mime_type' => 'image/png',
+                'size' => 10 * 1024 * 1024,
+                'original_filename' => "big_{$i}.png",
+                'expires_at' => now()->addDay(),
+            ]);
+            $uploadIds[] = (string) $upload->getKey();
+        }
+
+        $response = $this->postJson('/api/v1/images/generations', [
+            'model' => 'prunaai/p-image-edit',
+            'prompt' => 'Edit these images',
+            'webhook_url' => 'https://example.com/webhook',
+            'input_images' => array_map(fn (string $id): array => [
+                'type' => 'upload_id',
+                'payload' => $id,
+            ], $uploadIds),
+        ]);
+
+        $response
+            ->assertStatus(422)
+            ->assertJsonPath('error.type', 'validation_error');
+
+        $details = $response->json('error.details');
+        expect($details['input_images'])->toBe(['The total size of uploaded images exceeds the maximum allowed aggregate budget.']);
+
+        expect(ImageGenerationRequestRecord::query()->count())->toBe(0);
+    });
+
+    it('accepts upload_id input images within the aggregate budget', function (): void {
+        Storage::disk('local')->put('uploads/small_a.png', 'a');
+        Storage::disk('local')->put('uploads/small_b.png', 'b');
+
+        $uploads = [];
+        foreach (['a', 'b'] as $letter) {
+            $uploads[] = ImageUploadRecord::query()->create([
+                'disk' => 'local',
+                'file_path' => "uploads/small_{$letter}.png",
+                'mime_type' => 'image/png',
+                'size' => 1,
+                'original_filename' => "small_{$letter}.png",
+                'expires_at' => now()->addDay(),
+            ]);
+        }
+
+        Http::fake([
+            'api.replicate.com/*' => Http::response([
+                'id' => 'pred_'.Str::random(16),
+                'status' => 'starting',
+                'version' => 'prunaai/p-image-edit',
+            ], 201),
+        ]);
+
+        $response = $this->postJson('/api/v1/images/generations', [
+            'model' => 'prunaai/p-image-edit',
+            'prompt' => 'Edit these images',
+            'webhook_url' => 'https://example.com/webhook',
+            'input_images' => array_map(fn (ImageUploadRecord $u): array => [
+                'type' => 'upload_id',
+                'payload' => (string) $u->getKey(),
+            ], $uploads),
+        ]);
+
+        $response->assertStatus(202);
+        expect(ImageGenerationRequestRecord::query()->count())->toBe(1);
+    });
+
+    it('returns 422 when repeated upload_id exceeds aggregate budget', function (): void {
+        Storage::disk('local')->put('uploads/near_limit.png', str_repeat('x', 40 * 1024 * 1024));
+        $upload = ImageUploadRecord::query()->create([
+            'disk' => 'local',
+            'file_path' => 'uploads/near_limit.png',
+            'mime_type' => 'image/png',
+            'size' => 40 * 1024 * 1024,
+            'original_filename' => 'near_limit.png',
+            'expires_at' => now()->addDay(),
+        ]);
+
+        $uploadId = (string) $upload->getKey();
+
+        $response = $this->postJson('/api/v1/images/generations', [
+            'model' => 'prunaai/p-image-edit',
+            'prompt' => 'Edit these images',
+            'webhook_url' => 'https://example.com/webhook',
+            'input_images' => [
+                ['type' => 'upload_id', 'payload' => $uploadId],
+                ['type' => 'upload_id', 'payload' => $uploadId],
+            ],
+        ]);
+
+        $response
+            ->assertStatus(422)
+            ->assertJsonPath('error.type', 'validation_error');
+
+        $details = $response->json('error.details');
+        expect($details['input_images'])->toBe(['The total size of uploaded images exceeds the maximum allowed aggregate budget.']);
+
+        expect(ImageGenerationRequestRecord::query()->count())->toBe(0);
     });
 });

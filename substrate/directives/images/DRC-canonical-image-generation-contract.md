@@ -80,13 +80,14 @@ Rules:
 - Omitted `input_images` means the request is valid as text-to-image.
 - Present `input_images` means the request is image-guided, edit, variation, or multimodal image generation depending on model capability.
 - Each item must normalize internally to one canonical image-source object with:
-  - `type`: one of `url` or `base64`
+  - `type`: one of `url`, `base64`, or `upload_id`
   - payload value matching that type
   - `reference`: nullable string used as a caller-provided identifier or prompt reference for that image
   - optional normalized metadata such as `mime_type`
 - `url` values must be publicly reachable by the upstream provider. Private network URLs, localhost URLs, or filesystem-only paths are not valid canonical image inputs.
 - `base64` values are allowed canonically, but model drivers and shared helpers must convert them into the provider-accepted transport form before submission.
-- Model drivers may transform canonical image-source objects into provider payload semantics, but the canonical contract must not expose multipart upload files as a first-class input type.
+- `upload_id` values must be Envai-generated identifiers obtained from a prior call to the dedicated image upload endpoint. Each uploaded image is retained for 24 hours; after expiry the `upload_id` becomes invalid and the generation request must be rejected before transport.
+- Model drivers may transform canonical image-source objects into provider payload semantics, but the canonical contract must not expose multipart upload files as a first-class `input_images[*].type`.
 - Shared media helpers must normalize and convert file payloads whenever the same transformation is reusable across more than one model driver, including mime-aware conversion such as jpeg to webp.
 - If the resolved model driver does not support image input, the request must fail before transport.
 
@@ -159,12 +160,24 @@ Rules:
 - Unknown or unsupported nested keys must fail with 422 before provider dispatch.
 - If a setting becomes broadly shared across models and providers, it must be promoted out of `model_settings` into a top-level canonical field through a new directive rather than remaining permanently model-specific.
 
+#### Image upload endpoint
+
+Envai must expose a dedicated image upload endpoint that produces the canonical `upload_id` source type.
+
+- The endpoint accepts a single multipart image file per request.
+- On success, it returns an Envai-generated identifier whose value is used as the `upload_id` payload with `type: upload_id` in subsequent image-generation requests.
+- Uploaded images are retained for 24 hours from time of upload. After this retention window, the `upload_id` expires and is no longer valid as a canonical image source.
+- The endpoint must return 422 for unsupported file types and oversized payloads.
+- The upload endpoint is not part of the image-generation request contract itself and must have its own dedicated route, Form Request, and Action.
+- Generation requests referencing an `upload_id` must verify the stored upload exists and has not expired before dispatch. Expired or missing uploads return 422.
+
 ### Validation and normalization rules
 
 - The public Form Request for real image generation must validate `model`, `prompt`, and `webhook_url` as required and the other seven fields as optional.
 - The public Form Request must not validate provider-specific allowlists directly. It validates syntax; the provider registry validates the routable `model`.
 - Each `input_images` item must contain `type`, payload, and optional nullable `reference`.
-- `input_images[*].type` must be either `url` or `base64`.
+- `input_images[*].type` must be either `url`, `base64`, or `upload_id`.
+- When `input_images[*].type` is `upload_id`, the payload must be a string matching the upload-id format produced by the image upload endpoint.
 - If `input_images[*].reference` is present, it must be a string or explicit null.
 - `resolution` must match the canonical symbolic tier format with lowercase `k` suffix, such as `1k`, `2k`, or `4k`.
 - `aspect_ratio` must be either `as_input_image` or a strict `WIDTH:HEIGHT` string.
@@ -191,6 +204,7 @@ Rules:
 - `format` must map from the canonical enum into provider-native format names inside the model driver.
 - `input_images` must remain the only public top-level field for input imagery, even when providers require singular image fields, file IDs, or multipart parts.
 - `input_images[*].reference` is canonical metadata for Envai and client correlation. Model drivers must not rely on providers supporting an equivalent field.
+- `input_images[*].type: upload_id` entries must be resolved to the stored uploaded image by the Action or DTO factory or shared helpers before the model driver receives the DTO. Model drivers must not receive upload_ids.
 - `model_settings` must be mapped per nested key according to the resolved model-driver schema and driver rules. Drivers must not forward the object blindly unless the model driver explicitly defines a pass-through mapping for the target provider.
 - `webhook_url` must be consumed only by Envai persistence and outbound webhook delivery. Provider drivers and model drivers must not send it upstream.
 - If provider input requires a different file representation or image format than the canonical client payload, the model driver must invoke shared media/file helpers before transport.
@@ -252,7 +266,9 @@ The canonical image response DTO and Resource must be consistent with the reques
 - **Duplicate model code registration**: application boot must fail before requests are served.
 - **No input images**: request remains valid and routes as text-to-image if the resolved model driver supports that mode.
 - **Input images sent to a model driver without image-input support**: request returns 422 before transport.
-- **Unsupported input image type**: any `input_images[*].type` different from `url` or `base64` returns 422.
+- **Unsupported input image type**: any `input_images[*].type` different from `url`, `base64`, or `upload_id` returns 422.
+- **Expired upload_id**: an `input_images[*].upload_id` whose 24-hour retention window has elapsed returns 422 before transport.
+- **Invalid or missing upload_id**: an `input_images[*].upload_id` that does not reference a stored upload record returns 422 before transport.
 - **Missing or invalid input image reference**: `reference` may be null, but if present with a non-string value it returns 422.
 - **Invalid resolution token**: malformed or non-canonical values such as missing lowercase `k` suffix return 422.
 - **Invalid aspect_ratio token**: malformed values that are neither `as_input_image` nor strict `WIDTH:HEIGHT` return 422.
@@ -276,7 +292,9 @@ The canonical image response DTO and Resource must be consistent with the reques
 - [ ] `model` is resolved through the provider registry and is never treated as a direct upstream model identifier.
 - [ ] Public model codes are globally unique because the canonical request contract does not include a `provider` field.
 - [ ] `input_images` is the only public top-level field for source imagery and can be omitted for text-to-image flows.
-- [ ] Every `input_images` item uses only `url` or `base64` as the canonical source type, and multipart upload is not part of the public contract.
+- [ ] Every `input_images` item uses only `url`, `base64`, or `upload_id` as the canonical source type, and multipart upload files are not sent directly inside the image-generation request body.
+- [ ] `upload_id` values are Envai-generated identifiers from a dedicated image upload endpoint with 24-hour retention.
+- [ ] Expired or invalid `upload_id` references are rejected before provider transport.
 - [ ] Every `input_images` item may carry a nullable `reference` string for caller-side image identification.
 - [ ] `webhook_url` is persisted by Envai and reserved for outbound client webhook delivery rather than provider payload mapping.
 - [ ] `aspect_ratio` is a canonical top-level field supporting ratio strings and `as_input_image`, with effective fallback `1:1`.

@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-05-30
-updated_at: 2026-05-31
+updated_at: 2026-06-01
 reviewer: security-review-specialist
 target: image-generation foundation and Replicate provider flow
 scope: bootstrap exception handling, provider registration, image routes, image actions and requests, provider webhooks, resources, models, services, jobs, listeners, migrations, config, environment example, and related tests
@@ -458,3 +458,61 @@ None.
 ### New validation notes
 
 Retest Flux 2 Max through `POST /api/v1/images/generations` with raw base64, data-URI base64, safe URL, and mixed safe URL/base64 inputs; expect `202`, `effective_payload.input_megapixels`, and non-null stored/exposed price after successful finalization. Retest invalid base64, loopback, link-local, private, redirecting, non-image content type, HTTP-error, over-2 MiB, and unmeasurable URL inputs; expect `422` before `ImageGenerationRequestRecord` creation and before Replicate dispatch. Retest prober hardening with DNS rebinding, IPv4-mapped IPv6, and large streaming bodies. No Docker, scanner, network, live provider calls, migrations, queues, or active endpoint tests run in this pass.
+
+## Update: 2026-06-01 by security-review-specialist
+
+### Prior finding status
+
+- Outbound webhook egress guard DNS and IPv6 gaps (low): unresolved and now reachable through the fixed dispatch path — `DeliverImageGenerationWebhook` is dispatchable, `QueueImageGenerationWebhook` dispatches it from `ImageGenerationFinalized`, and `ResultFinalizer` emits that event after terminal persistence. The job still validates DNS before a normal HTTP client POST to the original URL, returns true when no A or AAAA records resolve, and does not pin the resolved public IP or normalize bracketed IPv6 literals into the denylist.
+- Webhook callback token not bound to signed provider identity for records without provider IDs (low): not reviewed in this dispatchability pass.
+- Local artifacts are bearerless public storage links (low): not reviewed in this dispatchability pass.
+- Remote image prober residual SSRF and transfer-size gaps (low): not reviewed in this dispatchability pass.
+
+### New findings
+
+None. Static dispatchability adds no public dispatch endpoint and queue payloads carry request IDs only. The only security-relevant change is reachability of the existing outbound webhook egress residual.
+
+### New validation notes
+
+Reviewed focused diff, job/listener/command dispatch paths, event wiring, finalizer, webhook payload construction, request validation, route gating, and related unit tests. Retest outbound webhook delivery against unresolved DNS, DNS-to-private, DNS rebinding, bracketed private IPv6, IPv4-mapped IPv6, and duplicate finalized events; expect no internal or private-network POST and no duplicate delivery. No Docker, scanner, Sail tests, queue workers, active endpoint tests, provider calls, or target network tests run. Network use was limited to syncing markdownlint configuration.
+
+## Update: 2026-06-01 by security-review-specialist
+
+### Prior finding status
+
+- Outbound webhook egress guard DNS and IPv6 gaps (low): partially resolved — `DeliverImageGenerationWebhook` now fails closed when DNS returns no A or AAAA records, rejects literal private IPv4 and bracketed private/link-local/unique-local/multicast IPv6, rejects hostnames resolving to private IPs, disables redirects, and pins non-literal hosts with `CURLOPT_RESOLVE`. Residual remains for IPv4-mapped IPv6 literals and AAAA answers because `isDeniedIpv6()` does not map `::ffff:a.b.c.d` back through the IPv4 denylist.
+- Webhook callback token not bound to signed provider identity for records without provider IDs (low): not reviewed in this dispatch and egress-hardening pass.
+- Local artifacts are bearerless public storage links (low): not reviewed in this dispatch and egress-hardening pass.
+- Remote image prober residual SSRF and transfer-size gaps (low): not reviewed in this dispatch and egress-hardening pass.
+
+### New findings
+
+#### Low
+
+##### 🟡 risk: outbound webhook denylist misses IPv4-mapped IPv6 private targets
+
+- **Location** — `app/Jobs/AI/DeliverImageGenerationWebhook.php:42-61`; `app/Jobs/AI/DeliverImageGenerationWebhook.php:84-85`; `app/Jobs/AI/DeliverImageGenerationWebhook.php:126-151`; `app/Jobs/AI/DeliverImageGenerationWebhook.php:194-202`; `app/Jobs/AI/DeliverImageGenerationWebhook.php:242-266`; `tests/Unit/Jobs/AI/DeliverImageGenerationWebhookTest.php:189-199`
+- **Evidence** — Delivery resolves/validates the URL, then posts to the stored `webhook_url`. Literal IP hosts skip `CURLOPT_RESOLVE`. `resolveValidatedIp()` accepts bracketed IPv6 literals and delegates them to `isDeniedIp()`. `isDeniedIp()` routes IPv6 to `isDeniedIpv6()`. `isDeniedIpv6()` denies loopback, unspecified, link-local, unique-local, and multicast, but does not detect IPv4-mapped IPv6 such as `::ffff:127.0.0.1` or `::ffff:169.254.169.254`. Tests cover `::1`, `fe80::1`, `fc00::1`, `ff02::1`, and public `2001:db8::1`, but not IPv4-mapped private IPv6.
+- **Impact** — A stored callback like `https://[::ffff:127.0.0.1]/webhook` or an AAAA record pointing at `::ffff:169.254.169.254` can bypass the job-side private IPv4 denylist on IPv6-capable stacks. That preserves a blind SSRF path for outbound completion payloads if image generation or queued delivery is exposed beyond private local/testing use.
+- **False-positive notes** — Common private IPv4, unresolved DNS, private hostname resolution, normal private IPv6, redirects, and non-literal DNS rebinding are now covered better. Real image routes remain gated by `env.local_testing`, reducing current production exposure. Risk depends on runtime support for IPv4-mapped IPv6 routing.
+- **Remediation** — Detect `::ffff:0:0/96` in `isDeniedIpv6()` and either deny all IPv4-mapped IPv6 addresses or extract the mapped IPv4 and pass it through `isDeniedIpv4()`. Add delivery and resolver tests for `https://[::ffff:127.0.0.1]/webhook`, `https://[::ffff:10.0.0.1]/webhook`, `https://[::ffff:169.254.169.254]/webhook`, and a hostname with an AAAA response in the mapped-private range.
+
+### New validation notes
+
+Retest outbound webhook delivery for unresolved DNS, DNS-to-private, DNS rebinding, literal private IPv4, bracketed private IPv6, and IPv4-mapped IPv6. Expect no HTTP request and no delivery event for rejected targets. Confirm public HTTPS host still delivers with redirects disabled and non-literal host pinning enabled. No Docker, scanner, Sail tests, queue workers, active endpoint tests, provider calls, or target network tests run. Network use was limited to syncing markdownlint configuration.
+
+## Update: 2026-06-01 by security-review-specialist
+
+### Prior finding status
+
+- Outbound webhook denylist misses IPv4-mapped IPv6 private targets (low): resolved — `isDeniedIpv6()` now rejects IPv4-mapped IPv6 before other public IPv6 checks, `isIpv4MappedIpv6()` enforces the `::ffff:0:0/96` byte pattern, and delivery/resolver tests cover mapped loopback, link-local, private, public, and zero-prefix notation. Evidence: `app/Jobs/AI/DeliverImageGenerationWebhook.php:242-285`, `tests/Unit/Jobs/AI/DeliverImageGenerationWebhookTest.php:165-184`, `tests/Unit/Jobs/AI/DeliverImageGenerationWebhookTest.php:247-250`, `tests/Unit/Jobs/AI/DeliverImageGenerationWebhookTest.php:329-343`.
+- Outbound webhook egress guard DNS and IPv6 gaps (low): resolved in the reviewed job path — delivery now requires HTTPS, fails closed on unresolved DNS, rejects denied literal and resolved IPs, disables redirects, pins non-literal hosts with `CURLOPT_RESOLVE`, and rejects IPv4-mapped IPv6. Evidence: `app/Jobs/AI/DeliverImageGenerationWebhook.php:37-44`, `app/Jobs/AI/DeliverImageGenerationWebhook.php:59-61`, `app/Jobs/AI/DeliverImageGenerationWebhook.php:77-104`, `app/Jobs/AI/DeliverImageGenerationWebhook.php:126-191`, `app/Jobs/AI/DeliverImageGenerationWebhook.php:194-285`.
+- Webhook dispatchability path: resolved/no new security issue — `DeliverImageGenerationWebhook` and `PollImageGenerationRequest` are dispatchable, but no public dispatch endpoint was added; the listener dispatches only from `ImageGenerationFinalized`, and `ResultFinalizer` emits that event after locked terminal persistence. Evidence: `app/Jobs/AI/DeliverImageGenerationWebhook.php:15-20`, `app/Jobs/AI/PollImageGenerationRequest.php:15-20`, `app/Listeners/AI/QueueImageGenerationWebhook.php:12-15`, `app/Services/AI/Lifecycle/ResultFinalizer.php:35-110`.
+
+### New findings
+
+None in this focused dispatch and outbound-delivery pass.
+
+### New validation notes
+
+Reviewed focused diff, updated egress guard, listener/event/finalizer dispatch path, polling command/job path, and updated unit tests. Retest with Sail if needed: run `tests/Unit/Jobs/AI/DeliverImageGenerationWebhookTest.php`, `tests/Unit/Jobs/AI/PollImageGenerationRequestTest.php`, and `tests/Unit/Listeners/AI/QueueImageGenerationWebhookTest.php`; include real-network or mocked-curl validation for `CURLOPT_RESOLVE` pinning if adding integration coverage. No Docker, scanner, Sail tests, queue workers, active endpoint tests, provider calls, or target network tests run. Network use was limited to syncing markdownlint configuration.

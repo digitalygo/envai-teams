@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Models\ImageGenerationRequestRecord;
+use App\Models\ImageUploadRecord;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
@@ -13,18 +14,32 @@ final class PruneExpiredArtifacts extends Command
 {
     protected $signature = 'envai:prune-expired-artifacts';
 
-    protected $description = 'Delete generated image files for records older than 24 hours.';
+    protected $description = 'Delete generated image files and expired uploads older than 24 hours.';
 
     public function handle(): int
+    {
+        $deletedCount = 0;
+        $failedCount = 0;
+
+        $this->pruneGenerationArtifacts($deletedCount, $failedCount);
+        $this->pruneExpiredUploads($deletedCount, $failedCount);
+
+        $message = "Pruned {$deletedCount} artifact files.";
+        if ($failedCount > 0) {
+            $message .= " Retained metadata for {$failedCount} failed deletions.";
+        }
+        $this->info($message);
+
+        return self::SUCCESS;
+    }
+
+    private function pruneGenerationArtifacts(int &$deletedCount, int &$failedCount): void
     {
         $records = ImageGenerationRequestRecord::query()
             ->whereNotNull('expires_at')
             ->where('expires_at', '<=', now())
             ->whereNotNull('result_files')
             ->get();
-
-        $deletedCount = 0;
-        $failedCount = 0;
 
         foreach ($records as $record) {
             $files = is_array($record->result_files) ? $record->result_files : [];
@@ -96,13 +111,37 @@ final class PruneExpiredArtifacts extends Command
                 ]);
             }
         }
+    }
 
-        $message = "Pruned {$deletedCount} artifact files across {$records->count()} records.";
-        if ($failedCount > 0) {
-            $message .= " Retained metadata for {$failedCount} failed deletions.";
+    private function pruneExpiredUploads(int &$deletedCount, int &$failedCount): void
+    {
+        $uploads = ImageUploadRecord::query()
+            ->where('expires_at', '<=', now())
+            ->get();
+
+        foreach ($uploads as $upload) {
+            $disk = Storage::disk($upload->disk);
+
+            if (! $disk->exists($upload->file_path)) {
+                $upload->delete();
+
+                continue;
+            }
+
+            $deleted = $disk->delete($upload->file_path);
+
+            if ($deleted) {
+                $deletedCount++;
+                $upload->delete();
+            } else {
+                $failedCount++;
+
+                Log::warning('Failed to delete expired upload file.', [
+                    'upload_id' => (string) $upload->getKey(),
+                    'disk' => $upload->disk,
+                    'path' => $upload->file_path,
+                ]);
+            }
         }
-        $this->info($message);
-
-        return self::SUCCESS;
     }
 }

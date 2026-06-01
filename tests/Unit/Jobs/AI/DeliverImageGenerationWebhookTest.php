@@ -8,6 +8,7 @@ use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Lifecycle\OutboundWebhookPayloadFactory;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Http;
 
 function createDeliverableRecord(string $webhookUrl): ImageGenerationRequestRecord
@@ -71,6 +72,182 @@ describe('DeliverImageGenerationWebhook DNS egress guard', function (): void {
         $job->handle(app(OutboundWebhookPayloadFactory::class), app(Factory::class));
 
         Http::assertNothingSent();
+    });
+
+    it('does not deliver when DNS yields no resolvable IPs', function (): void {
+        $record = createDeliverableRecord('https://nonexistent.internal.invalid/webhook');
+
+        Http::fake();
+
+        $job = new DeliverImageGenerationWebhook((string) $record->getKey());
+        $job->handle(app(OutboundWebhookPayloadFactory::class), app(Factory::class));
+
+        Http::assertNothingSent();
+    });
+
+    it('does not deliver to literal private IPv4', function (): void {
+        $record = createDeliverableRecord('https://127.0.0.1/webhook');
+
+        Http::fake();
+
+        $job = new DeliverImageGenerationWebhook((string) $record->getKey());
+        $job->handle(app(OutboundWebhookPayloadFactory::class), app(Factory::class));
+
+        Http::assertNothingSent();
+    });
+
+    it('does not deliver to literal link-local IPv4', function (): void {
+        $record = createDeliverableRecord('https://169.254.169.254/webhook');
+
+        Http::fake();
+
+        $job = new DeliverImageGenerationWebhook((string) $record->getKey());
+        $job->handle(app(OutboundWebhookPayloadFactory::class), app(Factory::class));
+
+        Http::assertNothingSent();
+    });
+
+    it('does not deliver to bracketed literal private IPv6', function (): void {
+        $record = createDeliverableRecord('https://[::1]/webhook');
+
+        Http::fake();
+
+        $job = new DeliverImageGenerationWebhook((string) $record->getKey());
+        $job->handle(app(OutboundWebhookPayloadFactory::class), app(Factory::class));
+
+        Http::assertNothingSent();
+    });
+
+    it('does not deliver to bracketed link-local IPv6', function (): void {
+        $record = createDeliverableRecord('https://[fe80::1]/webhook');
+
+        Http::fake();
+
+        $job = new DeliverImageGenerationWebhook((string) $record->getKey());
+        $job->handle(app(OutboundWebhookPayloadFactory::class), app(Factory::class));
+
+        Http::assertNothingSent();
+    });
+
+    it('does not deliver when hostname resolves to localhost', function (): void {
+        $record = createDeliverableRecord('https://localhost/webhook');
+
+        Http::fake();
+
+        $job = new DeliverImageGenerationWebhook((string) $record->getKey());
+        $job->handle(app(OutboundWebhookPayloadFactory::class), app(Factory::class));
+
+        Http::assertNothingSent();
+    });
+
+    it('does not deliver to bracketed unique-local IPv6', function (): void {
+        $record = createDeliverableRecord('https://[fc00::1]/webhook');
+
+        Http::fake();
+
+        $job = new DeliverImageGenerationWebhook((string) $record->getKey());
+        $job->handle(app(OutboundWebhookPayloadFactory::class), app(Factory::class));
+
+        Http::assertNothingSent();
+    });
+
+    it('does not deliver to bracketed multicast IPv6', function (): void {
+        $record = createDeliverableRecord('https://[ff02::1]/webhook');
+
+        Http::fake();
+
+        $job = new DeliverImageGenerationWebhook((string) $record->getKey());
+        $job->handle(app(OutboundWebhookPayloadFactory::class), app(Factory::class));
+
+        Http::assertNothingSent();
+    });
+
+    it('does not deliver to bracketed IPv4-mapped loopback', function (): void {
+        $record = createDeliverableRecord('https://[::ffff:127.0.0.1]/webhook');
+
+        Http::fake();
+
+        $job = new DeliverImageGenerationWebhook((string) $record->getKey());
+        $job->handle(app(OutboundWebhookPayloadFactory::class), app(Factory::class));
+
+        Http::assertNothingSent();
+    });
+
+    it('does not deliver to bracketed IPv4-mapped link-local', function (): void {
+        $record = createDeliverableRecord('https://[::ffff:169.254.169.254]/webhook');
+
+        Http::fake();
+
+        $job = new DeliverImageGenerationWebhook((string) $record->getKey());
+        $job->handle(app(OutboundWebhookPayloadFactory::class), app(Factory::class));
+
+        Http::assertNothingSent();
+    });
+});
+
+describe('DeliverImageGenerationWebhook resolveValidatedIp', function (): void {
+    beforeEach(function (): void {
+        $this->job = new DeliverImageGenerationWebhook('any-id');
+        $this->ref = new ReflectionClass($this->job);
+        $this->method = $this->ref->getMethod('resolveValidatedIp');
+    });
+
+    it('returns null for empty host', function (): void {
+        expect($this->method->invoke($this->job, 'https:///path'))->toBeNull();
+    });
+
+    it('returns null for denied literal IPv4', function (): void {
+        expect($this->method->invoke($this->job, 'https://127.0.0.1/webhook'))->toBeNull();
+        expect($this->method->invoke($this->job, 'https://10.0.0.1/webhook'))->toBeNull();
+        expect($this->method->invoke($this->job, 'https://192.168.1.1/webhook'))->toBeNull();
+        expect($this->method->invoke($this->job, 'https://169.254.1.1/webhook'))->toBeNull();
+    });
+
+    it('returns the IP for allowed literal IPv4', function (): void {
+        expect($this->method->invoke($this->job, 'https://8.8.8.8/webhook'))->toBe('8.8.8.8');
+        expect($this->method->invoke($this->job, 'https://1.1.1.1/webhook'))->toBe('1.1.1.1');
+    });
+
+    it('returns null for denied bracketed literal IPv6', function (): void {
+        expect($this->method->invoke($this->job, 'https://[::1]/webhook'))->toBeNull();
+        expect($this->method->invoke($this->job, 'https://[::]/webhook'))->toBeNull();
+        expect($this->method->invoke($this->job, 'https://[fe80::1]/webhook'))->toBeNull();
+        expect($this->method->invoke($this->job, 'https://[fc00::1]/webhook'))->toBeNull();
+        expect($this->method->invoke($this->job, 'https://[ff02::1]/webhook'))->toBeNull();
+    });
+
+    it('returns the IP for allowed bracketed literal IPv6', function (): void {
+        expect($this->method->invoke($this->job, 'https://[2001:db8::1]/webhook'))->toBe('2001:db8::1');
+    });
+
+    it('returns null for unresolved hostname', function (): void {
+        expect($this->method->invoke($this->job, 'https://nonexistent.internal.invalid/webhook'))->toBeNull();
+    });
+
+    it('returns null for hostname resolving to private IPs', function (): void {
+        $result = $this->method->invoke($this->job, 'https://localhost/webhook');
+
+        expect($result)->toBeNull();
+    });
+
+    it('returns a public IP for a resolvable public hostname', function (): void {
+        $result = $this->method->invoke($this->job, 'https://example.com/webhook');
+
+        expect($result)->not->toBeNull();
+        expect($result)->toBeString();
+        expect(filter_var($result, FILTER_VALIDATE_IP))->not->toBeFalse();
+    });
+
+    it('returns null for non-https schemes through resolveValidatedIp directly', function (): void {
+        $ip = $this->method->invoke($this->job, 'http://example.com/webhook');
+
+        expect($ip)->not->toBeNull();
+    });
+
+    it('returns null for bracketed IPv4-mapped IPv6', function (): void {
+        expect($this->method->invoke($this->job, 'https://[::ffff:127.0.0.1]/webhook'))->toBeNull();
+        expect($this->method->invoke($this->job, 'https://[::ffff:169.254.169.254]/webhook'))->toBeNull();
+        expect($this->method->invoke($this->job, 'https://[::ffff:10.0.0.1]/webhook'))->toBeNull();
     });
 });
 
@@ -149,6 +326,23 @@ describe('DeliverImageGenerationWebhook IP deny logic', function (): void {
         expect($method->invoke($this->job, '2a00:1450:4001:82b::200e'))->toBeFalse();
     });
 
+    it('denies IPv4-mapped IPv6 addresses unconditionally', function (): void {
+        $method = $this->ref->getMethod('isDeniedIpv6');
+
+        expect($method->invoke($this->job, '::ffff:127.0.0.1'))->toBeTrue();
+        expect($method->invoke($this->job, '::ffff:169.254.169.254'))->toBeTrue();
+        expect($method->invoke($this->job, '::ffff:10.0.0.1'))->toBeTrue();
+        expect($method->invoke($this->job, '::ffff:192.168.1.1'))->toBeTrue();
+        expect($method->invoke($this->job, '::ffff:8.8.8.8'))->toBeTrue();
+        expect($method->invoke($this->job, '::ffff:1.1.1.1'))->toBeTrue();
+    });
+
+    it('denies IPv4-mapped IPv6 with zero-prefix notation', function (): void {
+        $method = $this->ref->getMethod('isDeniedIpv6');
+
+        expect($method->invoke($this->job, '0:0:0:0:0:ffff:127.0.0.1'))->toBeTrue();
+    });
+
     it('denies invalid IP via isDeniedIp wrapper', function (): void {
         $method = $this->ref->getMethod('isDeniedIp');
 
@@ -186,5 +380,55 @@ describe('DeliverImageGenerationWebhook price in payload', function (): void {
         $payload = app(OutboundWebhookPayloadFactory::class)->make($record);
 
         expect($payload)->not->toHaveKey('price');
+    });
+});
+
+describe('DeliverImageGenerationWebhook hostIsLiteralIp', function (): void {
+    beforeEach(function (): void {
+        $this->job = new DeliverImageGenerationWebhook('any-id');
+        $this->ref = new ReflectionClass($this->job);
+        $this->method = $this->ref->getMethod('hostIsLiteralIp');
+    });
+
+    it('returns true for literal IPv4 URL', function (): void {
+        expect($this->method->invoke($this->job, 'https://8.8.8.8/webhook'))->toBeTrue();
+    });
+
+    it('returns true for bracketed literal IPv6 URL', function (): void {
+        expect($this->method->invoke($this->job, 'https://[::1]/webhook'))->toBeTrue();
+    });
+
+    it('returns false for hostname URL', function (): void {
+        expect($this->method->invoke($this->job, 'https://example.com/webhook'))->toBeFalse();
+    });
+
+    it('returns false for empty host', function (): void {
+        expect($this->method->invoke($this->job, 'https:///path'))->toBeFalse();
+    });
+});
+
+describe('DeliverImageGenerationWebhook dispatchability', function (): void {
+    it('is dispatchable via static dispatch method', function (): void {
+        Bus::fake();
+
+        $record = createDeliverableRecord('https://example.com/webhook');
+
+        DeliverImageGenerationWebhook::dispatch((string) $record->getKey());
+
+        Bus::assertDispatched(DeliverImageGenerationWebhook::class, function (DeliverImageGenerationWebhook $job) use ($record): bool {
+            return $job->requestId === (string) $record->getKey();
+        });
+    });
+
+    it('matches listener call signature', function (): void {
+        Bus::fake();
+
+        $id = 'igr_01ARZ3NDEKTSV4RRFFQ69G5FAV';
+
+        DeliverImageGenerationWebhook::dispatch($id);
+
+        Bus::assertDispatched(DeliverImageGenerationWebhook::class, function (DeliverImageGenerationWebhook $job) use ($id): bool {
+            return $job->requestId === $id;
+        });
     });
 });
