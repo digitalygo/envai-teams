@@ -22,6 +22,7 @@ services:
             REPLICATE_API_TOKEN: '${REPLICATE_API_TOKEN}'
             REPLICATE_WEBHOOK_SECRET: '${REPLICATE_WEBHOOK_SECRET}'
             VERTEX_AI_API_KEY: '${VERTEX_AI_API_KEY}'
+            FAL_API_KEY: '${FAL_API_KEY}'
         volumes:
             - '.:/var/www/html'
         networks:

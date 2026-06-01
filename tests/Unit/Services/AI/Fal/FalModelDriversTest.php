@@ -1,0 +1,503 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Models\ImageGenerationRequestRecord;
+use App\Services\AI\Data\Requests\ImageDimensionsData;
+use App\Services\AI\Data\Requests\ImageGenerationRequestData;
+use App\Services\AI\Data\Requests\InputImageData;
+use App\Services\AI\Data\Responses\GeneratedImageData;
+use App\Services\AI\Data\Responses\ImageGenerationResponseData;
+use App\Services\AI\Enums\GenerationStatus;
+use App\Services\AI\Enums\InputImageType;
+use App\Services\AI\Exceptions\ProviderResponseException;
+use App\Services\AI\Fal\Images\Flux2Pro;
+use App\Services\AI\Fal\Images\FluxSchnell;
+use App\Services\AI\Fal\Images\NanoBanana2;
+use App\Services\AI\Fal\Images\NanoBananaPro;
+
+function falMakeRequestData(array $overrides = []): ImageGenerationRequestData
+{
+    return new ImageGenerationRequestData(
+        model: $overrides['model'] ?? 'fal/nano-banana-2',
+        prompt: $overrides['prompt'] ?? 'Test prompt',
+        webhookUrl: $overrides['webhook_url'] ?? 'https://example.com/webhook',
+        inputImages: $overrides['input_images'] ?? null,
+        resolution: $overrides['resolution'] ?? null,
+        dimensions: $overrides['dimensions'] ?? null,
+        aspectRatio: $overrides['aspect_ratio'] ?? null,
+        format: $overrides['format'] ?? null,
+        quality: $overrides['quality'] ?? null,
+        modelSettings: $overrides['model_settings'] ?? null,
+    );
+}
+
+describe('FalNanoBanana2', function (): void {
+    beforeEach(function (): void {
+        $this->driver = app(NanoBanana2::class);
+    });
+
+    it('has correct model code', function (): void {
+        expect(NanoBanana2::model())->toBe('fal/nano-banana-2');
+        expect(NanoBanana2::provider())->toBe('fal');
+        expect(NanoBanana2::upstreamModel())->toBe('fal-ai/nano-banana-2');
+    });
+
+    it('maps prompt and default values into payload', function (): void {
+        $request = falMakeRequestData();
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('prompt', 'Test prompt');
+        expect($payload)->toHaveKey('output_format', 'png');
+        expect($payload)->toHaveKey('resolution', '1K');
+        expect($payload)->toHaveKey('aspect_ratio', '1:1');
+    });
+
+    it('maps resolution with nearest-higher fallback', function (): void {
+        $request = falMakeRequestData(['resolution' => '3k']);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload['resolution'])->toBe('4K');
+        expect($normalized->toArray()['resolution'])->toBe('4k');
+    });
+
+    it('fallback to 1:1 when as_input_image is passed', function (): void {
+        $request = falMakeRequestData(['aspect_ratio' => 'as_input_image']);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload['aspect_ratio'])->toBe('1:1');
+    });
+
+    it('throws on unknown model_settings key', function (): void {
+        $request = falMakeRequestData([
+            'model_settings' => ['unknown_key' => 'value'],
+        ]);
+
+        expect(fn () => $this->driver->normalizeRequest($request))
+            ->toThrow(ProviderResponseException::class);
+    });
+
+    it('rejects input_images on base text-to-image endpoint', function (): void {
+        $request = falMakeRequestData([
+            'input_images' => [
+                new InputImageData(InputImageType::Url, 'https://example.com/img.jpg'),
+            ],
+        ]);
+
+        expect(fn () => $this->driver->normalizeRequest($request))
+            ->toThrow(ProviderResponseException::class);
+    });
+
+    it('sanitizes failure payload', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'fal/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->callback_token = 'test-token';
+        $record->save();
+
+        $payload = [
+            'status' => 'ERROR',
+            'error' => 'NSFW content detected: prompt contained "forbidden terms here"',
+        ];
+
+        $failure = $this->driver->normalizeFailure($payload, $record);
+
+        expect($failure->code)->toBe('fal_error');
+        expect($failure->message)->toBe('Image generation failed');
+        expect($failure->message)->not->toContain('NSFW');
+        expect($failure->message)->not->toContain('forbidden');
+        expect($failure->meta)->toHaveKey('error_hash');
+        expect($failure->meta)->toHaveKey('fal_status', 'ERROR');
+    });
+
+    it('supports documented model settings', function (): void {
+        $request = falMakeRequestData([
+            'model_settings' => [
+                'num_images' => 2,
+                'seed' => 42,
+                'safety_tolerance' => '5',
+                'enable_web_search' => true,
+                'limit_generations' => false,
+                'thinking_level' => 'high',
+            ],
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('num_images', 2);
+        expect($payload)->toHaveKey('seed', 42);
+        expect($payload)->toHaveKey('safety_tolerance', '5');
+        expect($payload)->toHaveKey('enable_web_search', true);
+        expect($payload)->toHaveKey('limit_generations', false);
+        expect($payload)->toHaveKey('thinking_level', 'high');
+    });
+
+    it('normalizes webhook payload shape', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'fal/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->callback_token = 'test-token';
+        $record->save();
+
+        $payload = [
+            'request_id' => 'req-wh-1',
+            'status' => 'OK',
+            'payload' => [
+                'images' => [
+                    ['url' => 'https://fal.media/files/out.png'],
+                ],
+            ],
+        ];
+
+        $update = $this->driver->interpretLifecyclePayload($payload, $record);
+
+        expect($update->status)->toBe(GenerationStatus::Succeeded);
+        expect($update->response)->not->toBeNull();
+        expect($update->response->images)->toHaveCount(1);
+    });
+
+    it('normalizes queue result shape', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'fal/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->callback_token = 'test-token';
+        $record->save();
+
+        $payload = [
+            'request_id' => 'req-q-1',
+            'status' => 'COMPLETED',
+            'images' => [
+                ['url' => 'https://fal.media/files/out2.png'],
+            ],
+        ];
+
+        $update = $this->driver->interpretLifecyclePayload($payload, $record);
+
+        expect($update->status)->toBe(GenerationStatus::Succeeded);
+        expect($update->response->images)->toHaveCount(1);
+    });
+});
+
+describe('FalNanoBananaPro', function (): void {
+    beforeEach(function (): void {
+        $this->driver = app(NanoBananaPro::class);
+    });
+
+    it('has correct model code', function (): void {
+        expect(NanoBananaPro::model())->toBe('fal/nano-banana-pro');
+        expect(NanoBananaPro::provider())->toBe('fal');
+        expect(NanoBananaPro::upstreamModel())->toBe('fal-ai/nano-banana-pro');
+    });
+
+    it('defaults resolution to 1K and aspect_ratio to 1:1', function (): void {
+        $request = falMakeRequestData(['model' => 'fal/nano-banana-pro']);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload['resolution'])->toBe('1K');
+        expect($payload['aspect_ratio'])->toBe('1:1');
+    });
+
+    it('rejects input_images on base endpoint', function (): void {
+        $request = falMakeRequestData([
+            'model' => 'fal/nano-banana-pro',
+            'input_images' => [
+                new InputImageData(InputImageType::Url, 'https://example.com/img.jpg'),
+            ],
+        ]);
+
+        expect(fn () => $this->driver->normalizeRequest($request))
+            ->toThrow(ProviderResponseException::class);
+    });
+
+    it('supports documented model settings', function (): void {
+        $request = falMakeRequestData([
+            'model' => 'fal/nano-banana-pro',
+            'model_settings' => [
+                'num_images' => 3,
+                'enable_web_search' => true,
+                'limit_generations' => true,
+            ],
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('num_images', 3);
+        expect($payload)->toHaveKey('enable_web_search', true);
+        expect($payload)->toHaveKey('limit_generations', true);
+    });
+});
+
+describe('FalFlux2Pro', function (): void {
+    beforeEach(function (): void {
+        $this->driver = app(Flux2Pro::class);
+    });
+
+    it('has correct model code', function (): void {
+        expect(Flux2Pro::model())->toBe('fal/flux-2-pro');
+        expect(Flux2Pro::provider())->toBe('fal');
+        expect(Flux2Pro::upstreamModel())->toBe('fal-ai/flux-2-pro');
+    });
+
+    it('maps dimensions to image_size object', function (): void {
+        $request = falMakeRequestData([
+            'model' => 'fal/flux-2-pro',
+            'dimensions' => new ImageDimensionsData(1024, 768),
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload['image_size'])->toBe(['width' => 1024, 'height' => 768]);
+    });
+
+    it('defaults image_size to square_hd', function (): void {
+        $request = falMakeRequestData(['model' => 'fal/flux-2-pro']);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload['image_size'])->toBe('square_hd');
+    });
+
+    it('maps aspect_ratio to image_size preset', function (): void {
+        $request = falMakeRequestData([
+            'model' => 'fal/flux-2-pro',
+            'aspect_ratio' => '1:1',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload['image_size'])->toBe('square_hd');
+    });
+
+    it('throws on unsupported resolution', function (): void {
+        $request = falMakeRequestData([
+            'model' => 'fal/flux-2-pro',
+            'resolution' => '2k',
+        ]);
+
+        expect(fn () => $this->driver->normalizeRequest($request))
+            ->toThrow(ProviderResponseException::class);
+    });
+
+    it('rejects input_images on base endpoint', function (): void {
+        $request = falMakeRequestData([
+            'model' => 'fal/flux-2-pro',
+            'input_images' => [
+                new InputImageData(InputImageType::Url, 'https://example.com/img.jpg'),
+            ],
+        ]);
+
+        expect(fn () => $this->driver->normalizeRequest($request))
+            ->toThrow(ProviderResponseException::class);
+    });
+
+    it('supports seed model setting', function (): void {
+        $request = falMakeRequestData([
+            'model' => 'fal/flux-2-pro',
+            'model_settings' => ['seed' => 42],
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('seed', 42);
+    });
+});
+
+describe('FalFluxSchnell', function (): void {
+    beforeEach(function (): void {
+        $this->driver = app(FluxSchnell::class);
+    });
+
+    it('has correct model code', function (): void {
+        expect(FluxSchnell::model())->toBe('fal/flux-schnell');
+        expect(FluxSchnell::provider())->toBe('fal');
+        expect(FluxSchnell::upstreamModel())->toBe('fal-ai/flux/schnell');
+    });
+
+    it('maps dimensions to image_size object', function (): void {
+        $request = falMakeRequestData([
+            'model' => 'fal/flux-schnell',
+            'dimensions' => new ImageDimensionsData(512, 512),
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload['image_size'])->toBe(['width' => 512, 'height' => 512]);
+    });
+
+    it('throws on unsupported resolution', function (): void {
+        $request = falMakeRequestData([
+            'model' => 'fal/flux-schnell',
+            'resolution' => '2k',
+        ]);
+
+        expect(fn () => $this->driver->normalizeRequest($request))
+            ->toThrow(ProviderResponseException::class);
+    });
+
+    it('defaults format to jpeg', function (): void {
+        $request = falMakeRequestData(['model' => 'fal/flux-schnell']);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('output_format', 'jpg');
+    });
+
+    it('rejects input_images on base endpoint', function (): void {
+        $request = falMakeRequestData([
+            'model' => 'fal/flux-schnell',
+            'input_images' => [
+                new InputImageData(InputImageType::Url, 'https://example.com/img.jpg'),
+            ],
+        ]);
+
+        expect(fn () => $this->driver->normalizeRequest($request))
+            ->toThrow(ProviderResponseException::class);
+    });
+
+    it('supports num_inference_steps and guidance_scale model settings', function (): void {
+        $request = falMakeRequestData([
+            'model' => 'fal/flux-schnell',
+            'model_settings' => [
+                'num_inference_steps' => 8,
+                'guidance_scale' => 7.0,
+                'num_images' => 2,
+                'acceleration' => 'high',
+            ],
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('num_inference_steps', 8);
+        expect($payload)->toHaveKey('guidance_scale', 7.0);
+        expect($payload)->toHaveKey('num_images', 2);
+        expect($payload)->toHaveKey('acceleration', 'high');
+    });
+});
+
+describe('Fal Pricing', function (): void {
+    function falMakeRecord(string $model, array $effectivePayload, int $imageCount = 1): ImageGenerationRequestRecord
+    {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = $model;
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->callback_token = 'test-token';
+        $record->effective_payload = $effectivePayload;
+        $record->save();
+
+        return $record;
+    }
+
+    function falMakeResponse(int $imageCount): ImageGenerationResponseData
+    {
+        $images = [];
+        for ($i = 0; $i < $imageCount; $i++) {
+            $images[] = new GeneratedImageData(
+                providerAssetId: null,
+                mimeType: 'image/jpeg',
+                binaryPayload: null,
+                sourceUrl: 'https://example.com/img.jpg',
+            );
+        }
+
+        return new ImageGenerationResponseData(
+            model: 'test/model',
+            provider: 'fal',
+            prompt: 'test',
+            images: $images,
+        );
+    }
+
+    it('NanoBanana2 charges 0.039 USD per 1K image', function (): void {
+        $driver = app(NanoBanana2::class);
+        $record = falMakeRecord('fal/nano-banana-2', ['resolution' => '1k']);
+        $response = falMakeResponse(1);
+
+        $price = $driver->calculatePrice($record, $response);
+
+        expect($price)->not->toBeNull();
+        expect($price->amountMicros)->toBe(39_000);
+        expect($price->currency)->toBe('USD');
+        expect($price->toDecimalString())->toBe('0.039000');
+    });
+
+    it('NanoBanana2 charges correctly for 4K', function (): void {
+        $driver = app(NanoBanana2::class);
+        $record = falMakeRecord('fal/nano-banana-2', ['resolution' => '4k']);
+        $response = falMakeResponse(1);
+
+        $price = $driver->calculatePrice($record, $response);
+
+        expect($price->amountMicros)->toBe(88_000);
+    });
+
+    it('NanoBananaPro charges 0.150 USD per 1K image', function (): void {
+        $driver = app(NanoBananaPro::class);
+        $record = falMakeRecord('fal/nano-banana-pro', ['resolution' => '1k']);
+        $response = falMakeResponse(1);
+
+        $price = $driver->calculatePrice($record, $response);
+
+        expect($price)->not->toBeNull();
+        expect($price->amountMicros)->toBe(150_000);
+        expect($price->toDecimalString())->toBe('0.150000');
+    });
+
+    it('NanoBananaPro charges 0.300 USD for 4K', function (): void {
+        $driver = app(NanoBananaPro::class);
+        $record = falMakeRecord('fal/nano-banana-pro', ['resolution' => '4k']);
+        $response = falMakeResponse(1);
+
+        $price = $driver->calculatePrice($record, $response);
+
+        expect($price->amountMicros)->toBe(300_000);
+    });
+
+    it('Flux2Pro charges 0.030 USD per image', function (): void {
+        $driver = app(Flux2Pro::class);
+        $record = falMakeRecord('fal/flux-2-pro', []);
+        $response = falMakeResponse(1);
+
+        $price = $driver->calculatePrice($record, $response);
+
+        expect($price)->not->toBeNull();
+        expect($price->amountMicros)->toBe(30_000);
+        expect($price->toDecimalString())->toBe('0.030000');
+    });
+
+    it('FluxSchnell charges 0.005 USD per image', function (): void {
+        $driver = app(FluxSchnell::class);
+        $record = falMakeRecord('fal/flux-schnell', []);
+        $response = falMakeResponse(1);
+
+        $price = $driver->calculatePrice($record, $response);
+
+        expect($price)->not->toBeNull();
+        expect($price->amountMicros)->toBe(5_000);
+        expect($price->toDecimalString())->toBe('0.005000');
+    });
+
+    it('multiplies by image count', function (): void {
+        $driver = app(NanoBanana2::class);
+        $record = falMakeRecord('fal/nano-banana-2', ['resolution' => '1k']);
+        $response = falMakeResponse(3);
+
+        $price = $driver->calculatePrice($record, $response);
+
+        expect($price->amountMicros)->toBe(117_000);
+        expect($price->breakdown['image_count'])->toBe(3);
+    });
+
+    it('returns null for zero images', function (): void {
+        $driver = app(NanoBanana2::class);
+        $record = falMakeRecord('fal/nano-banana-2', ['resolution' => '1k']);
+        $response = falMakeResponse(0);
+
+        $price = $driver->calculatePrice($record, $response);
+
+        expect($price)->toBeNull();
+    });
+});

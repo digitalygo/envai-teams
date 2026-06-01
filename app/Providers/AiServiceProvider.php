@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Providers;
 
 use App\Services\AI\Base\AbstractProviderDriver;
+use App\Services\AI\Fal\FalProviderDriver;
 use App\Services\AI\Lifecycle\ArtifactStorageService;
 use App\Services\AI\Lifecycle\OutboundWebhookPayloadFactory;
 use App\Services\AI\Lifecycle\ResultFinalizer;
@@ -58,6 +59,7 @@ final class AiServiceProvider extends ServiceProvider
         return [
             new ReplicateProviderDriver($this->app[Factory::class]),
             new VertexProviderDriver($this->app[Factory::class]),
+            new FalProviderDriver($this->app[Factory::class]),
         ];
     }
 }

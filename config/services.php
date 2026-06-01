@@ -45,4 +45,15 @@ return [
         'api_key' => env('VERTEX_AI_API_KEY'),
     ],
 
+    'fal' => [
+        'api_key' => env('FAL_API_KEY'),
+        'base_url' => env('FAL_BASE_URL', 'https://queue.fal.run'),
+        'webhook' => [
+            'expected_user_id' => env('FAL_WEBHOOK_USER_ID'),
+            'jwks_cache_ttl' => (int) env('FAL_WEBHOOK_JWKS_CACHE_TTL', 86400),
+            'timestamp_tolerance' => (int) env('FAL_WEBHOOK_TIMESTAMP_TOLERANCE', 300),
+            'verification_timeout' => (int) env('FAL_WEBHOOK_VERIFICATION_TIMEOUT', 10),
+        ],
+    ],
+
 ];
