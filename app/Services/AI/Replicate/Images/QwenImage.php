@@ -13,6 +13,11 @@ final class QwenImage extends AbstractReplicateImageModelDriver
 {
     public static function model(): string
     {
+        return 'replicate/qwen/qwen-image';
+    }
+
+    public static function canonicalModel(): string
+    {
         return 'qwen/qwen-image';
     }
 

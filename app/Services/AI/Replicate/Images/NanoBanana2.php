@@ -13,6 +13,11 @@ final class NanoBanana2 extends AbstractReplicateImageModelDriver
 {
     public static function model(): string
     {
+        return 'replicate/google/nano-banana-2';
+    }
+
+    public static function canonicalModel(): string
+    {
         return 'google/nano-banana-2';
     }
 

@@ -13,7 +13,12 @@ final class FluxKontextMax extends AbstractReplicateImageModelDriver
 {
     public static function model(): string
     {
-        return 'black-forest-labs/flux-kontext-max';
+        return 'replicate/black-forest-labs/flux-kontext-max';
+    }
+
+    public static function canonicalModel(): string
+    {
+        return 'flux/flux-kontext';
     }
 
     public static function provider(): string

@@ -13,6 +13,11 @@ final class Seedream5Lite extends AbstractReplicateImageModelDriver
 {
     public static function model(): string
     {
+        return 'replicate/bytedance/seedream-5-lite';
+    }
+
+    public static function canonicalModel(): string
+    {
         return 'bytedance/seedream-5-lite';
     }
 

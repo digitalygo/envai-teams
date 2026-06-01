@@ -22,6 +22,11 @@ final class ProviderRegistry
      */
     private array $modelMap = [];
 
+    /**
+     * @var array<string, list<string>>
+     */
+    private array $canonicalIndex = [];
+
     private bool $booted = false;
 
     /**
@@ -54,6 +59,9 @@ final class ProviderRegistry
                     'provider' => $provider->key(),
                     'modelClass' => $modelDriverClass,
                 ];
+
+                $canonical = $modelDriverClass::canonicalModel();
+                $this->canonicalIndex[$canonical][] = $modelCode;
             }
         }
 
@@ -77,7 +85,21 @@ final class ProviderRegistry
         return $this->providerInstances[$key];
     }
 
-    public function resolveModel(string $model): ResolvedDriverPairData
+    /**
+     * @return list<string>
+     */
+    public function getCandidates(string $canonicalModel): array
+    {
+        $this->boot();
+
+        if (! isset($this->canonicalIndex[$canonicalModel])) {
+            throw new UnknownModelException($canonicalModel);
+        }
+
+        return $this->canonicalIndex[$canonicalModel];
+    }
+
+    public function resolveConcrete(string $model): ResolvedDriverPairData
     {
         $this->boot();
 
@@ -95,6 +117,12 @@ final class ProviderRegistry
         return new ResolvedDriverPairData($providerDriver, $modelDriver);
     }
 
+    /** @deprecated Use resolveConcrete() for concrete codes or resolve via ImageRouter */
+    public function resolveModel(string $model): ResolvedDriverPairData
+    {
+        return $this->resolveConcrete($model);
+    }
+
     public function assertUniqueModelCodes(): void
     {
         $this->boot();
@@ -108,5 +136,15 @@ final class ProviderRegistry
         $this->boot();
 
         return $this->modelMap;
+    }
+
+    /**
+     * @return array<string, list<string>>
+     */
+    public function getCanonicalIndex(): array
+    {
+        $this->boot();
+
+        return $this->canonicalIndex;
     }
 }

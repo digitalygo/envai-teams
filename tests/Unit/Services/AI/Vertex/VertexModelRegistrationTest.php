@@ -19,10 +19,10 @@ describe('Vertex model registration', function (): void {
         $overlap = array_intersect($replicateCodes, $vertexCodes);
         expect($overlap)->toBeEmpty('Model codes must not overlap between Replicate and Vertex providers.');
 
-        expect($replicateCodes)->toContain('google/nano-banana-2');
-        expect($replicateCodes)->toContain('google/nano-banana-pro');
-        expect($vertexCodes)->toContain('vertex/nano-banana-2');
-        expect($vertexCodes)->toContain('vertex/nano-banana-pro');
+        expect($replicateCodes)->toContain('replicate/google/nano-banana-2');
+        expect($replicateCodes)->toContain('replicate/google/nano-banana-pro');
+        expect($vertexCodes)->toContain('vertex/google/nano-banana-2');
+        expect($vertexCodes)->toContain('vertex/google/nano-banana-pro');
     });
 
     it('boots without duplicate model code exception', function (): void {
@@ -34,38 +34,38 @@ describe('Vertex model registration', function (): void {
         expect(fn () => $registry->assertUniqueModelCodes())->not->toThrow(DuplicateModelCodeException::class);
     });
 
-    it('resolves vertex/nano-banana-2 to Vertex provider', function (): void {
+    it('resolves vertex/google/nano-banana-2 to Vertex provider', function (): void {
         $vertex = new VertexProviderDriver(app(Factory::class));
         $registry = new ProviderRegistry([$vertex]);
         $registry->boot();
 
-        $pair = $registry->resolveModel('vertex/nano-banana-2');
+        $pair = $registry->resolveModel('vertex/google/nano-banana-2');
 
         expect($pair->providerDriver->key())->toBe('vertex');
-        expect($pair->modelDriver::model())->toBe('vertex/nano-banana-2');
+        expect($pair->modelDriver::model())->toBe('vertex/google/nano-banana-2');
         expect($pair->modelDriver::provider())->toBe('vertex');
     });
 
-    it('resolves vertex/nano-banana-pro to Vertex provider', function (): void {
+    it('resolves vertex/google/nano-banana-pro to Vertex provider', function (): void {
         $vertex = new VertexProviderDriver(app(Factory::class));
         $registry = new ProviderRegistry([$vertex]);
         $registry->boot();
 
-        $pair = $registry->resolveModel('vertex/nano-banana-pro');
+        $pair = $registry->resolveModel('vertex/google/nano-banana-pro');
 
         expect($pair->providerDriver->key())->toBe('vertex');
-        expect($pair->modelDriver::model())->toBe('vertex/nano-banana-pro');
+        expect($pair->modelDriver::model())->toBe('vertex/google/nano-banana-pro');
     });
 
-    it('still resolves google/nano-banana-2 to replicate provider', function (): void {
+    it('resolves replicate/google/nano-banana-2 to replicate provider', function (): void {
         $replicate = new ReplicateProviderDriver(app(Factory::class));
         $vertex = new VertexProviderDriver(app(Factory::class));
         $registry = new ProviderRegistry([$replicate, $vertex]);
         $registry->boot();
 
-        $pair = $registry->resolveModel('google/nano-banana-2');
+        $pair = $registry->resolveModel('replicate/google/nano-banana-2');
 
         expect($pair->providerDriver->key())->toBe('replicate');
-        expect($pair->modelDriver::model())->toBe('google/nano-banana-2');
+        expect($pair->modelDriver::model())->toBe('replicate/google/nano-banana-2');
     });
 });

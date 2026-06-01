@@ -179,6 +179,11 @@ final class FakeModelDriver extends AbstractModelDriver
         return 'test/model';
     }
 
+    public static function canonicalModel(): string
+    {
+        return 'test/model';
+    }
+
     public static function provider(): string
     {
         return 'test';

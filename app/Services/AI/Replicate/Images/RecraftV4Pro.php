@@ -13,6 +13,11 @@ final class RecraftV4Pro extends AbstractReplicateImageModelDriver
 {
     public static function model(): string
     {
+        return 'replicate/recraft-ai/recraft-v4-pro';
+    }
+
+    public static function canonicalModel(): string
+    {
         return 'recraft-ai/recraft-v4-pro';
     }
 

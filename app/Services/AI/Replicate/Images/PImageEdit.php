@@ -13,6 +13,11 @@ final class PImageEdit extends AbstractReplicateImageModelDriver
 {
     public static function model(): string
     {
+        return 'replicate/prunaai/p-image-edit';
+    }
+
+    public static function canonicalModel(): string
+    {
         return 'prunaai/p-image-edit';
     }
 

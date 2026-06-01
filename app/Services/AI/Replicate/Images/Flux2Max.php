@@ -30,7 +30,12 @@ final class Flux2Max extends AbstractReplicateImageModelDriver
 
     public static function model(): string
     {
-        return 'black-forest-labs/flux-2-max';
+        return 'replicate/black-forest-labs/flux-2-max';
+    }
+
+    public static function canonicalModel(): string
+    {
+        return 'flux/flux-2-max';
     }
 
     public static function provider(): string

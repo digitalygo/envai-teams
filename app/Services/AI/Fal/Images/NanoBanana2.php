@@ -13,7 +13,12 @@ final class NanoBanana2 extends AbstractFalImageModelDriver
 {
     public static function model(): string
     {
-        return 'fal/nano-banana-2';
+        return 'fal/google/nano-banana-2';
+    }
+
+    public static function canonicalModel(): string
+    {
+        return 'google/nano-banana-2';
     }
 
     public static function upstreamModel(): string

@@ -12,7 +12,12 @@ final class NanoBananaPro extends AbstractVertexImageModelDriver
 {
     public static function model(): string
     {
-        return 'vertex/nano-banana-pro';
+        return 'vertex/google/nano-banana-pro';
+    }
+
+    public static function canonicalModel(): string
+    {
+        return 'google/nano-banana-pro';
     }
 
     public static function provider(): string

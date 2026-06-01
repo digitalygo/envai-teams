@@ -18,6 +18,11 @@ final class GptImage2 extends AbstractReplicateImageModelDriver
 
     public static function model(): string
     {
+        return 'replicate/openai/gpt-image-2';
+    }
+
+    public static function canonicalModel(): string
+    {
         return 'openai/gpt-image-2';
     }
 

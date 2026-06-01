@@ -13,6 +13,11 @@ final class PImage extends AbstractReplicateImageModelDriver
 {
     public static function model(): string
     {
+        return 'replicate/prunaai/p-image';
+    }
+
+    public static function canonicalModel(): string
+    {
         return 'prunaai/p-image';
     }
 

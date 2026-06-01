@@ -19,7 +19,7 @@ beforeEach(function (): void {
 describe('Vertex result finalization', function (): void {
     it('finalizes a record with binary image from response', function (): void {
         $record = new ImageGenerationRequestRecord;
-        $record->model = 'vertex/nano-banana-2';
+        $record->model = 'vertex/google/nano-banana-2';
         $record->status = GenerationStatus::Accepted;
         $record->request_payload = ['prompt' => 'test prompt'];
         $record->save();

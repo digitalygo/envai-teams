@@ -24,6 +24,8 @@ abstract class AbstractModelDriver
 
     abstract public static function model(): string;
 
+    abstract public static function canonicalModel(): string;
+
     abstract public static function provider(): string;
 
     abstract public static function capability(): string;

@@ -32,8 +32,8 @@ final class VertexProviderDriver extends AbstractProviderDriver
     public function models(): array
     {
         return [
-            'vertex/nano-banana-2' => NanoBanana2::class,
-            'vertex/nano-banana-pro' => NanoBananaPro::class,
+            'vertex/google/nano-banana-2' => NanoBanana2::class,
+            'vertex/google/nano-banana-pro' => NanoBananaPro::class,
         ];
     }
 

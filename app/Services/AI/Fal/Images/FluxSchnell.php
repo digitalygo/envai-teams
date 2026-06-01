@@ -25,7 +25,12 @@ final class FluxSchnell extends AbstractFalImageModelDriver
 
     public static function model(): string
     {
-        return 'fal/flux-schnell';
+        return 'fal/flux/flux-schnell';
+    }
+
+    public static function canonicalModel(): string
+    {
+        return 'flux/flux-schnell';
     }
 
     public static function upstreamModel(): string

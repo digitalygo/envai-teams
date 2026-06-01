@@ -41,17 +41,17 @@ final class ReplicateProviderDriver extends AbstractProviderDriver
     public function models(): array
     {
         return [
-            'google/nano-banana-2' => NanoBanana2::class,
-            'google/nano-banana-pro' => NanoBananaPro::class,
-            'qwen/qwen-image' => QwenImage::class,
-            'black-forest-labs/flux-2-max' => Flux2Max::class,
-            'black-forest-labs/flux-kontext-max' => FluxKontextMax::class,
-            'prunaai/p-image' => PImage::class,
-            'prunaai/p-image-edit' => PImageEdit::class,
-            'openai/gpt-image-1.5' => GptImage15::class,
-            'openai/gpt-image-2' => GptImage2::class,
-            'bytedance/seedream-5-lite' => Seedream5Lite::class,
-            'recraft-ai/recraft-v4-pro' => RecraftV4Pro::class,
+            'replicate/google/nano-banana-2' => NanoBanana2::class,
+            'replicate/google/nano-banana-pro' => NanoBananaPro::class,
+            'replicate/qwen/qwen-image' => QwenImage::class,
+            'replicate/black-forest-labs/flux-2-max' => Flux2Max::class,
+            'replicate/black-forest-labs/flux-kontext-max' => FluxKontextMax::class,
+            'replicate/prunaai/p-image' => PImage::class,
+            'replicate/prunaai/p-image-edit' => PImageEdit::class,
+            'replicate/openai/gpt-image-1.5' => GptImage15::class,
+            'replicate/openai/gpt-image-2' => GptImage2::class,
+            'replicate/bytedance/seedream-5-lite' => Seedream5Lite::class,
+            'replicate/recraft-ai/recraft-v4-pro' => RecraftV4Pro::class,
         ];
     }
 

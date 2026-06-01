@@ -25,7 +25,12 @@ final class Flux2Pro extends AbstractFalImageModelDriver
 
     public static function model(): string
     {
-        return 'fal/flux-2-pro';
+        return 'fal/flux/flux-2-pro';
+    }
+
+    public static function canonicalModel(): string
+    {
+        return 'flux/flux-2-pro';
     }
 
     public static function upstreamModel(): string
