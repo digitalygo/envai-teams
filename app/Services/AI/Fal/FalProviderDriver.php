@@ -16,13 +16,12 @@ use App\Services\AI\Fal\Images\AbstractFalImageModelDriver;
 use App\Services\AI\Fal\Images\Flux2Pro;
 use App\Services\AI\Fal\Images\FluxSchnell;
 use App\Services\AI\Fal\Images\NanoBanana2;
+use App\Services\AI\Fal\Images\NanoBanana2Edit;
 use App\Services\AI\Fal\Images\NanoBananaPro;
-use App\Services\AI\ProviderDispatcher;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\Log;
 
 final class FalProviderDriver extends AbstractProviderDriver
 {
@@ -41,10 +40,11 @@ final class FalProviderDriver extends AbstractProviderDriver
     public function models(): array
     {
         return [
-            'fal/nano-banana-2' => NanoBanana2::class,
-            'fal/nano-banana-pro' => NanoBananaPro::class,
-            'fal/flux-2-pro' => Flux2Pro::class,
-            'fal/flux-schnell' => FluxSchnell::class,
+            'fal/google/nano-banana-2' => NanoBanana2::class,
+            'fal/google/nano-banana-2-edit' => NanoBanana2Edit::class,
+            'fal/google/nano-banana-pro' => NanoBananaPro::class,
+            'fal/flux/flux-2-pro' => Flux2Pro::class,
+            'fal/flux/flux-schnell' => FluxSchnell::class,
         ];
     }
 
@@ -214,8 +214,18 @@ final class FalProviderDriver extends AbstractProviderDriver
             );
         }
 
-        $pair = app(ProviderDispatcher::class)->resolveRecord($record);
-        $modelDriver = $pair->modelDriver;
+        $modelDriverClass = $record->model_driver;
+        if ($modelDriverClass === null || $modelDriverClass === '' || $modelDriverClass === '0') {
+            return new ProviderWebhookEnvelopeData(
+                providerEventId: null,
+                providerRequestId: null,
+                providerJobId: null,
+                callbackToken: null,
+                payload: ['error' => 'No model driver class on record for polling.'],
+            );
+        }
+
+        $modelDriver = app($modelDriverClass);
         if (! $modelDriver instanceof AbstractFalImageModelDriver) {
             return new ProviderWebhookEnvelopeData(
                 providerEventId: null,

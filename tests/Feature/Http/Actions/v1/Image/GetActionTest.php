@@ -169,7 +169,7 @@ describe('Image Status endpoint', function (): void {
             ->assertJsonPath('data.completed_at', fn ($completedAt) => $completedAt !== null)
             ->assertJsonPath('data.result.model', 'google/nano-banana-2')
             ->assertJsonPath('data.result.prompt', 'A beautiful sunset landscape')
-            ->assertJsonPath('data.result.images.0.format', 'jpeg');
+            ->assertJsonPath('data.result.images.0.format', 'png');
     });
 
     it('returns 404 for non-existent record', function (): void {

@@ -20,6 +20,7 @@ final class ImageGenerationProviderEvent extends Model
 
     protected $fillable = [
         'request_id',
+        'attempt_id',
         'provider',
         'provider_event_id',
         'provider_job_id',

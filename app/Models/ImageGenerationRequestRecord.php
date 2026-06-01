@@ -7,6 +7,7 @@ namespace App\Models;
 use App\Models\Concerns\HasPrefixedUlid;
 use App\Services\AI\Enums\GenerationStatus;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 final class ImageGenerationRequestRecord extends Model
 {
@@ -29,6 +30,11 @@ final class ImageGenerationRequestRecord extends Model
         'provider_job_id',
         'webhook_url',
         'callback_token',
+        'current_attempt_id',
+        'allowed_providers',
+        'routing_strategy',
+        'routing_score',
+        'routing_snapshot',
         'request_payload',
         'effective_payload',
         'result_payload',
@@ -58,6 +64,8 @@ final class ImageGenerationRequestRecord extends Model
             'result_payload' => 'array',
             'result_files' => 'array',
             'error_payload' => 'array',
+            'allowed_providers' => 'array',
+            'routing_snapshot' => 'array',
             'submitted_at' => 'datetime',
             'completed_at' => 'datetime',
             'expires_at' => 'datetime',
@@ -65,6 +73,17 @@ final class ImageGenerationRequestRecord extends Model
             'last_polled_at' => 'datetime',
             'next_poll_at' => 'datetime',
             'price_breakdown' => 'array',
+            'routing_score' => 'float',
         ];
+    }
+
+    public function attempts(): HasMany
+    {
+        return $this->hasMany(ImageGenerationAttemptRecord::class, 'request_id');
+    }
+
+    public function providerEvents(): HasMany
+    {
+        return $this->hasMany(ImageGenerationProviderEvent::class, 'request_id');
     }
 }

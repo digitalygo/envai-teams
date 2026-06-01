@@ -14,6 +14,8 @@ use App\Services\AI\Data\Responses\ImageGenerationResponseData;
 use App\Services\AI\Data\Responses\NormalizedFailureData;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Exceptions\ProviderTransportException;
+use App\Services\AI\Helpers\BinaryImageConverter;
+use App\Services\AI\Helpers\ImageFormatConverter;
 use App\Services\AI\Lifecycle\ArtifactStorageService;
 use App\Services\AI\Lifecycle\ResultFinalizer;
 use App\Services\AI\Lifecycle\StateTransitionService;
@@ -86,7 +88,8 @@ describe('ResultFinalizer', function (): void {
         $registry->boot();
 
         app()->instance(ProviderRegistry::class, $registry);
-        app()->instance(ArtifactStorageService::class, new ArtifactStorageService($registry));
+        $binaryImageConverter = new BinaryImageConverter(new ImageFormatConverter);
+        app()->instance(ArtifactStorageService::class, new ArtifactStorageService($registry, $binaryImageConverter));
 
         $this->finalizer = app(ResultFinalizer::class);
     });
@@ -413,5 +416,195 @@ describe('ResultFinalizer', function (): void {
 
         expect(fn () => $this->finalizer->finalize($record, $update))
             ->toThrow(ProviderTransportException::class);
+    });
+
+    it('converts binary payload from png to webp when target format is webp', function (): void {
+        $pngImage = imagecreatetruecolor(1, 1);
+        imagefill($pngImage, 0, 0, imagecolorallocate($pngImage, 255, 255, 255));
+        ob_start();
+        imagepng($pngImage);
+        $pngBinary = ob_get_clean();
+        imagedestroy($pngImage);
+
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'test/model';
+        $record->provider = 'replicate';
+        $record->status = GenerationStatus::Processing;
+        $record->submitted_at = now();
+        $record->request_payload = ['format' => 'webp', 'prompt' => 'test'];
+        $record->save();
+
+        $update = new LifecycleUpdateData(
+            status: GenerationStatus::Succeeded,
+            response: new ImageGenerationResponseData(
+                model: 'test/model',
+                provider: 'replicate',
+                prompt: 'test prompt',
+                images: [
+                    new GeneratedImageData(
+                        providerAssetId: 'asset-1',
+                        mimeType: 'image/png',
+                        binaryPayload: $pngBinary,
+                        sourceUrl: null,
+                        format: 'png',
+                    ),
+                ],
+            ),
+        );
+
+        $result = $this->finalizer->finalize($record, $update);
+
+        expect($result->status)->toBe(GenerationStatus::Succeeded);
+        expect($result->result_payload['format'])->toBe('webp');
+        expect($result->result_payload['images'][0]['format'])->toBe('webp');
+        expect($result->result_payload['images'][0]['mime_type'])->toBe('image/webp');
+        expect($result->result_files[0]['mime_type'])->toBe('image/webp');
+        expect(str_ends_with($result->result_files[0]['path'], '.webp'))->toBeTrue();
+
+        Storage::disk('public')->assertExists($result->result_files[0]['path']);
+        $stored = Storage::disk('public')->get($result->result_files[0]['path']);
+        expect(strlen($stored))->toBeGreaterThan(0);
+
+        $converter = new ImageFormatConverter;
+        $roundTrip = $converter->convert($stored, 'webp', 'png');
+        expect(strlen($roundTrip))->toBeGreaterThan(0);
+    });
+
+    it('preserves png binary when target format matches source', function (): void {
+        $pngImage = imagecreatetruecolor(1, 1);
+        imagefill($pngImage, 0, 0, imagecolorallocate($pngImage, 255, 255, 255));
+        ob_start();
+        imagepng($pngImage);
+        $pngBinary = ob_get_clean();
+        imagedestroy($pngImage);
+
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'test/model';
+        $record->provider = 'replicate';
+        $record->status = GenerationStatus::Processing;
+        $record->submitted_at = now();
+        $record->request_payload = ['format' => 'png', 'prompt' => 'test'];
+        $record->save();
+
+        $update = new LifecycleUpdateData(
+            status: GenerationStatus::Succeeded,
+            response: new ImageGenerationResponseData(
+                model: 'test/model',
+                provider: 'replicate',
+                prompt: 'test prompt',
+                images: [
+                    new GeneratedImageData(
+                        providerAssetId: 'asset-1',
+                        mimeType: 'image/png',
+                        binaryPayload: $pngBinary,
+                        sourceUrl: null,
+                        format: 'png',
+                    ),
+                ],
+            ),
+        );
+
+        $result = $this->finalizer->finalize($record, $update);
+
+        expect($result->status)->toBe(GenerationStatus::Succeeded);
+        expect($result->result_payload['format'])->toBe('png');
+        expect($result->result_payload['images'][0]['format'])->toBe('png');
+        expect($result->result_payload['images'][0]['mime_type'])->toBe('image/png');
+        expect($result->result_files[0]['mime_type'])->toBe('image/png');
+        expect(str_ends_with($result->result_files[0]['path'], '.png'))->toBeTrue();
+
+        Storage::disk('public')->assertExists($result->result_files[0]['path']);
+        expect(Storage::disk('public')->get($result->result_files[0]['path']))->toBe($pngBinary);
+    });
+
+    it('leaves format unchanged when request_payload has no format', function (): void {
+        $pngImage = imagecreatetruecolor(1, 1);
+        imagefill($pngImage, 0, 0, imagecolorallocate($pngImage, 255, 255, 255));
+        ob_start();
+        imagepng($pngImage);
+        $pngBinary = ob_get_clean();
+        imagedestroy($pngImage);
+
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'test/model';
+        $record->provider = 'replicate';
+        $record->status = GenerationStatus::Processing;
+        $record->submitted_at = now();
+        $record->request_payload = ['prompt' => 'test'];
+        $record->save();
+
+        $update = new LifecycleUpdateData(
+            status: GenerationStatus::Succeeded,
+            response: new ImageGenerationResponseData(
+                model: 'test/model',
+                provider: 'replicate',
+                prompt: 'test prompt',
+                images: [
+                    new GeneratedImageData(
+                        providerAssetId: 'asset-1',
+                        mimeType: 'image/jpeg',
+                        binaryPayload: $pngBinary,
+                        sourceUrl: null,
+                        format: 'jpeg',
+                    ),
+                ],
+            ),
+        );
+
+        $result = $this->finalizer->finalize($record, $update);
+
+        expect($result->status)->toBe(GenerationStatus::Succeeded);
+        expect($result->result_payload['format'])->toBe('png');
+        expect($result->result_payload['images'][0]['format'])->toBe('png');
+        expect($result->result_files[0]['mime_type'])->toBe('image/png');
+        expect(str_ends_with($result->result_files[0]['path'], '.png'))->toBeTrue();
+    });
+
+    it('converts downloaded png to webp when target format is webp', function (): void {
+        $pngImage = imagecreatetruecolor(1, 1);
+        imagefill($pngImage, 0, 0, imagecolorallocate($pngImage, 255, 255, 255));
+        ob_start();
+        imagepng($pngImage);
+        $pngBinary = ob_get_clean();
+        imagedestroy($pngImage);
+
+        $this->providerDriver->shouldDownload = $pngBinary;
+
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'test/model';
+        $record->provider = 'replicate';
+        $record->status = GenerationStatus::Processing;
+        $record->submitted_at = now();
+        $record->request_payload = ['format' => 'webp', 'prompt' => 'test'];
+        $record->save();
+
+        $update = new LifecycleUpdateData(
+            status: GenerationStatus::Succeeded,
+            response: new ImageGenerationResponseData(
+                model: 'test/model',
+                provider: 'replicate',
+                prompt: 'test prompt',
+                images: [
+                    new GeneratedImageData(
+                        providerAssetId: 'asset-1',
+                        mimeType: 'image/png',
+                        binaryPayload: null,
+                        sourceUrl: 'https://replicate.delivery/output.png',
+                        format: 'png',
+                    ),
+                ],
+            ),
+        );
+
+        $result = $this->finalizer->finalize($record, $update);
+
+        expect($result->status)->toBe(GenerationStatus::Succeeded);
+        expect($result->result_payload['format'])->toBe('webp');
+        expect($result->result_payload['images'][0]['format'])->toBe('webp');
+        expect($result->result_payload['images'][0]['mime_type'])->toBe('image/webp');
+        expect($result->result_files[0]['mime_type'])->toBe('image/webp');
+        expect(str_ends_with($result->result_files[0]['path'], '.webp'))->toBeTrue();
+
+        Storage::disk('public')->assertExists($result->result_files[0]['path']);
     });
 });

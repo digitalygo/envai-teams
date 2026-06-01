@@ -26,6 +26,7 @@ describe('Image Generate endpoint', function (): void {
 
         $response = $this->postJson('/api/v1/images/generations', [
             'model' => 'google/nano-banana-2',
+            'providers' => ['replicate'],
             'prompt' => 'A beautiful sunset over the mountains',
             'webhook_url' => 'https://example.com/webhook',
         ]);
@@ -73,7 +74,7 @@ describe('Image Generate endpoint', function (): void {
         ]);
 
         $response = $this->postJson('/api/v1/images/generations', [
-            'model' => 'black-forest-labs/flux-2-max',
+            'model' => 'flux/flux-2-max',
             'prompt' => 'A cyberpunk city at night',
             'webhook_url' => 'https://example.com/webhook',
             'input_images' => [
@@ -97,7 +98,7 @@ describe('Image Generate endpoint', function (): void {
         $response->assertStatus(202);
 
         $record = ImageGenerationRequestRecord::query()
-            ->where('model', 'black-forest-labs/flux-2-max')
+            ->where('model', 'flux/flux-2-max')
             ->first();
 
         expect($record)->not->toBeNull();
@@ -458,5 +459,178 @@ describe('Image Generate endpoint', function (): void {
         expect($details['input_images'])->toBe(['The total size of uploaded images exceeds the maximum allowed aggregate budget.']);
 
         expect(ImageGenerationRequestRecord::query()->count())->toBe(0);
+    });
+
+    describe('input_images URL safety validation', function (): void {
+        beforeEach(function (): void {
+            Http::fake();
+        });
+
+        it('returns 422 when input_images URL targets localhost', function (): void {
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'google/nano-banana-2',
+                'prompt' => 'Edit this image',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_images' => [
+                    ['type' => 'url', 'payload' => 'https://localhost/image.jpg'],
+                ],
+            ]);
+
+            $response
+                ->assertStatus(422)
+                ->assertJsonPath('error.type', 'validation_error');
+
+            $details = $response->json('error.details');
+            expect($details['input_images.0.payload'])->toBe(['Input image URL must not target private, reserved, or metadata network addresses.']);
+
+            Http::assertNothingSent();
+        });
+
+        it('returns 422 when input_images URL targets private IPv4', function (): void {
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'google/nano-banana-2',
+                'prompt' => 'Edit this image',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_images' => [
+                    ['type' => 'url', 'payload' => 'https://127.0.0.1/image.jpg'],
+                ],
+            ]);
+
+            $response
+                ->assertStatus(422)
+                ->assertJsonPath('error.type', 'validation_error');
+
+            $details = $response->json('error.details');
+            expect($details['input_images.0.payload'])->toBe(['Input image URL must not target private, reserved, or metadata network addresses.']);
+        });
+
+        it('returns 422 when input_images URL targets link-local address', function (): void {
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'google/nano-banana-2',
+                'prompt' => 'Edit this image',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_images' => [
+                    ['type' => 'url', 'payload' => 'https://169.254.169.254/image.jpg'],
+                ],
+            ]);
+
+            $response
+                ->assertStatus(422)
+                ->assertJsonPath('error.type', 'validation_error');
+
+            $details = $response->json('error.details');
+            expect($details['input_images.0.payload'])->toBe(['Input image URL must not target private, reserved, or metadata network addresses.']);
+        });
+
+        it('returns 422 when input_images URL targets metadata hostname', function (): void {
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'google/nano-banana-2',
+                'prompt' => 'Edit this image',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_images' => [
+                    ['type' => 'url', 'payload' => 'https://metadata.google.internal/image.jpg'],
+                ],
+            ]);
+
+            $response
+                ->assertStatus(422)
+                ->assertJsonPath('error.type', 'validation_error');
+
+            $details = $response->json('error.details');
+            expect($details['input_images.0.payload'])->toBe(['Input image URL must not target private, reserved, or metadata network addresses.']);
+        });
+
+        it('returns 422 when input_images URL resolves to private IP', function (): void {
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'google/nano-banana-2',
+                'prompt' => 'Edit this image',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_images' => [
+                    ['type' => 'url', 'payload' => 'https://10.0.0.1/image.jpg'],
+                ],
+            ]);
+
+            $response
+                ->assertStatus(422)
+                ->assertJsonPath('error.type', 'validation_error');
+
+            $details = $response->json('error.details');
+            expect($details['input_images.0.payload'])->toBe(['Input image URL must not target private, reserved, or metadata network addresses.']);
+        });
+
+        it('returns 422 when input_images URL targets carrier-grade NAT range', function (): void {
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'google/nano-banana-2',
+                'prompt' => 'Edit this image',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_images' => [
+                    ['type' => 'url', 'payload' => 'https://100.64.0.1/image.jpg'],
+                ],
+            ]);
+
+            $response
+                ->assertStatus(422)
+                ->assertJsonPath('error.type', 'validation_error');
+
+            $details = $response->json('error.details');
+            expect($details['input_images.0.payload'])->toBe(['Input image URL must not target private, reserved, or metadata network addresses.']);
+        });
+
+        it('returns 422 when input_images URL targets benchmarking range', function (): void {
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'google/nano-banana-2',
+                'prompt' => 'Edit this image',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_images' => [
+                    ['type' => 'url', 'payload' => 'https://198.18.0.1/image.jpg'],
+                ],
+            ]);
+
+            $response
+                ->assertStatus(422)
+                ->assertJsonPath('error.type', 'validation_error');
+
+            $details = $response->json('error.details');
+            expect($details['input_images.0.payload'])->toBe(['Input image URL must not target private, reserved, or metadata network addresses.']);
+        });
+
+        it('returns 422 when input_images URL target is unresolvable', function (): void {
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'google/nano-banana-2',
+                'prompt' => 'Edit this image',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_images' => [
+                    ['type' => 'url', 'payload' => 'https://nonexistent.internal.invalid/image.jpg'],
+                ],
+            ]);
+
+            $response
+                ->assertStatus(422)
+                ->assertJsonPath('error.type', 'validation_error');
+
+            $details = $response->json('error.details');
+            expect($details['input_images.0.payload'])->toBe(['Input image URL must not target private, reserved, or metadata network addresses.']);
+        });
+
+        it('accepts input_images with public HTTPS URL', function (): void {
+            Http::fake([
+                'api.replicate.com/*' => Http::response([
+                    'id' => 'pred_'.Str::random(16),
+                    'status' => 'starting',
+                    'version' => 'prunaai/p-image-edit',
+                ], 201),
+            ]);
+
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'prunaai/p-image-edit',
+                'prompt' => 'Edit this image',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_images' => [
+                    ['type' => 'url', 'payload' => 'https://example.com/img.jpg'],
+                ],
+            ]);
+
+            $response->assertStatus(202);
+        });
     });
 });

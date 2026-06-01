@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Requests\v1\Image;
 
 use App\Models\ImageUploadRecord;
+use App\Services\AI\Helpers\HostDnsValidator;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Validator;
@@ -47,6 +48,8 @@ final class GenerateRequest extends FormRequest
             'format' => ['sometimes', 'string', 'in:png,jpeg,webp'],
             'quality' => ['sometimes', 'integer', 'min:1', 'max:100'],
             'model_settings' => ['sometimes', 'array'],
+            'providers' => ['sometimes', 'array', 'min:1', 'distinct'],
+            'providers.*' => ['string'],
         ];
     }
 
@@ -145,6 +148,15 @@ final class GenerateRequest extends FormRequest
                                 "input_images.{$i}.payload",
                                 'Input image URL must use http or https scheme.',
                             );
+
+                            continue;
+                        }
+
+                        if (! HostDnsValidator::isHostSafe($payload)) {
+                            $validator->errors()->add(
+                                "input_images.{$i}.payload",
+                                'Input image URL must not target private, reserved, or metadata network addresses.',
+                            );
                         }
                     }
 
@@ -236,6 +248,7 @@ final class GenerateRequest extends FormRequest
             'format',
             'quality',
             'model_settings',
+            'providers',
         ];
     }
 

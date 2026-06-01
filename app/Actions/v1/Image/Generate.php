@@ -6,6 +6,7 @@ namespace App\Actions\v1\Image;
 
 use App\Http\Requests\v1\Image\GenerateRequest;
 use App\Http\Resources\v1\Image\ImageGenerationAcceptedResource;
+use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
 use App\Services\AI\Data\Internal\LifecycleUpdateData;
@@ -15,9 +16,14 @@ use App\Services\AI\Data\Requests\InputImageData;
 use App\Services\AI\Data\Responses\NormalizedFailureData;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Enums\InputImageType;
+use App\Services\AI\Exceptions\ProviderResponseException;
+use App\Services\AI\Exceptions\ProviderTransportException;
+use App\Services\AI\Lifecycle\FallbackOrchestrator;
 use App\Services\AI\Lifecycle\ResultFinalizer;
 use App\Services\AI\Lifecycle\StateTransitionService;
 use App\Services\AI\ProviderDispatcher;
+use App\Services\AI\ProviderRegistry;
+use App\Services\AI\Routing\ImageRouter;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -30,9 +36,12 @@ final class Generate
     private const int MAX_UPLOAD_AGGREGATE_BYTES = 50 * 1024 * 1024;
 
     public function __construct(
+        private readonly ProviderRegistry $providerRegistry,
         private readonly ProviderDispatcher $providerDispatcher,
+        private readonly ImageRouter $imageRouter,
         private readonly StateTransitionService $stateTransitionService,
         private readonly ResultFinalizer $resultFinalizer,
+        private readonly FallbackOrchestrator $fallbackOrchestrator,
     ) {}
 
     /**
@@ -40,36 +49,68 @@ final class Generate
      */
     public function handle(ImageGenerationRequestData $data, array $requestPayload): ImageGenerationRequestRecord
     {
-        $pair = $this->providerDispatcher->resolve($data->model);
+        $routingDecision = $this->imageRouter->route($data->model, $data->providers, $data);
+
+        $pair = $this->providerRegistry->resolveConcrete($routingDecision->concreteModel);
 
         $normalized = $pair->modelDriver->normalizeRequest($data);
-        $payload = $pair->modelDriver->buildProviderPayload($normalized);
 
         $record = new ImageGenerationRequestRecord;
         $record->model = $data->model;
         $record->webhook_url = $data->webhookUrl;
-        $record->callback_token = (string) Str::uuid();
         $record->request_payload = $requestPayload;
         $record->status = GenerationStatus::Accepted;
-        $record->provider = $pair->providerDriver->key();
-        $record->provider_driver = $pair->providerDriver::class;
-        $record->model_driver = $pair->modelDriver::class;
+        $record->provider = $routingDecision->provider;
+        $record->provider_driver = $routingDecision->providerDriverClass;
+        $record->model_driver = $routingDecision->modelDriverClass;
+        $record->allowed_providers = $data->providers;
+        $record->routing_strategy = $routingDecision->strategy;
+        $record->routing_score = $routingDecision->score;
+        $record->routing_snapshot = $routingDecision->snapshot;
         $record->effective_payload = $normalized->toArray();
         $record->save();
 
-        $submission = $pair->providerDriver->submit($record, $pair->modelDriver, $payload);
+        $attempt = new ImageGenerationAttemptRecord;
+        $attempt->request_id = (string) $record->getKey();
+        $attempt->attempt_number = 1;
+        $attempt->provider = $routingDecision->provider;
+        $attempt->model = $routingDecision->concreteModel;
+        $attempt->canonical_model = $routingDecision->canonicalModel;
+        $attempt->provider_driver = $routingDecision->providerDriverClass;
+        $attempt->model_driver = $routingDecision->modelDriverClass;
+        $attempt->callback_token = (string) Str::uuid();
+        $attempt->request_payload = $requestPayload;
+        $attempt->effective_payload = $normalized->toArray();
+        $attempt->status = GenerationStatus::Accepted;
+        $attempt->routing_score = $routingDecision->score;
+        $attempt->routing_snapshot = $routingDecision->snapshot;
+        $attempt->save();
+
+        $record->update([
+            'current_attempt_id' => (string) $attempt->getKey(),
+            'callback_token' => $attempt->callback_token,
+        ]);
+
+        $payload = $pair->modelDriver->buildProviderPayload($normalized);
+
+        try {
+            $submission = $pair->providerDriver->submit($record, $pair->modelDriver, $payload);
+        } catch (ProviderResponseException $e) {
+            $record = $this->finalizeProviderException($record, $attempt, $e);
+
+            return $record;
+        } catch (ProviderTransportException $e) {
+            $record = $this->finalizeProviderException($record, $attempt, $e);
+
+            return $record;
+        }
 
         if ($submission->status === GenerationStatus::Succeeded) {
             $rawResponse = $submission->meta['raw_response'] ?? null;
             if (is_array($rawResponse)) {
                 $lifecycle = $pair->modelDriver->interpretLifecyclePayload($rawResponse, $record);
-                $record = $this->resultFinalizer->finalize($record, $lifecycle);
-                $record->update([
-                    'provider_request_id' => $submission->providerRequestId,
-                    'provider_job_id' => $submission->providerJobId,
-                    'submitted_at' => now(),
-                ]);
-                $record->refresh();
+                $attempt = $this->resultFinalizer->finalizeAttempt($attempt, $lifecycle);
+                $record = $this->resultFinalizer->finalizeRequestFromAttempt($record, $attempt);
             }
 
             return $record;
@@ -79,23 +120,25 @@ final class Generate
             $lifecycle = new LifecycleUpdateData(
                 status: GenerationStatus::Failed,
                 failure: new NormalizedFailureData(
-                    code: $submission->meta['failure_code'] ?? 'vertex_failure',
-                    message: $submission->meta['failure_message'] ?? 'Vertex generation failed.',
+                    code: $submission->meta['failure_code'] ?? 'submission_failure',
+                    message: $submission->meta['failure_message'] ?? 'Generation submission failed.',
                     meta: [],
                 ),
             );
-            $record = $this->resultFinalizer->finalize($record, $lifecycle);
-            $record->update([
-                'provider_request_id' => $submission->providerRequestId,
-                'provider_job_id' => $submission->providerJobId,
-                'submitted_at' => now(),
-            ]);
-            $record->refresh();
+            $attempt = $this->resultFinalizer->finalizeAttempt($attempt, $lifecycle);
+
+            $fallbackAttempt = $this->fallbackOrchestrator->executeFallback($attempt->fresh() ?? $attempt);
+            if ($fallbackAttempt !== null) {
+                return $record->fresh() ?? $record;
+            }
+
+            $record = $this->resultFinalizer->finalizeRequestFromAttempt($record->fresh() ?? $record, $attempt->fresh() ?? $attempt);
 
             return $record;
         }
 
-        $record = $this->stateTransitionService->applySubmission($record, $submission);
+        $attempt = $this->stateTransitionService->applyAttemptSubmission($attempt, $submission);
+        $record = $this->stateTransitionService->projectAttemptToRequest($record, $attempt);
 
         return $record;
     }
@@ -188,6 +231,11 @@ final class Generate
             );
         }
 
+        $providers = null;
+        if (isset($validated['providers']) && is_array($validated['providers'])) {
+            $providers = $validated['providers'];
+        }
+
         $dto = new ImageGenerationRequestData(
             model: $validated['model'],
             prompt: $validated['prompt'],
@@ -199,10 +247,55 @@ final class Generate
             format: $validated['format'] ?? null,
             quality: isset($validated['quality']) ? (int) $validated['quality'] : null,
             modelSettings: $validated['model_settings'] ?? null,
+            providers: $providers,
         );
 
         $record = $this->handle($dto, $validated);
 
         return new ImageGenerationAcceptedResource($record);
+    }
+
+    private function finalizeProviderException(
+        ImageGenerationRequestRecord $record,
+        ImageGenerationAttemptRecord $attempt,
+        ProviderResponseException|ProviderTransportException $e,
+    ): ImageGenerationRequestRecord {
+        if ($e instanceof ProviderTransportException) {
+            $failureCode = 'provider_transport_error';
+            $failureMessage = 'Provider transport error occurred.';
+        } else {
+            $failureCode = match (true) {
+                $e->statusCode === 408 => 'provider_timeout',
+                $e->statusCode === 429 => 'provider_429',
+                $e->statusCode >= 500 => 'provider_5xx',
+                $e->statusCode >= 400 => 'provider_4xx',
+                default => 'provider_unknown_error',
+            };
+            $failureMessage = match ($failureCode) {
+                'provider_timeout' => 'Provider request timed out.',
+                'provider_429' => 'Provider rate limit exceeded.',
+                'provider_5xx' => 'Provider server error occurred.',
+                'provider_4xx' => 'Provider client error occurred.',
+                default => 'Provider returned an unexpected error.',
+            };
+        }
+
+        $lifecycle = new LifecycleUpdateData(
+            status: GenerationStatus::Failed,
+            failure: new NormalizedFailureData(
+                code: $failureCode,
+                message: $failureMessage,
+                meta: [],
+            ),
+        );
+
+        $attempt = $this->resultFinalizer->finalizeAttempt($attempt, $lifecycle);
+        $fallbackAttempt = $this->fallbackOrchestrator->executeFallback($attempt->fresh() ?? $attempt);
+
+        if ($fallbackAttempt !== null) {
+            return $record->fresh() ?? $record;
+        }
+
+        return $this->resultFinalizer->finalizeRequestFromAttempt($record->fresh() ?? $record, $attempt->fresh() ?? $attempt);
     }
 }

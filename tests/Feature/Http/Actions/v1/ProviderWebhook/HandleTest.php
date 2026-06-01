@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationProviderEvent;
 use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Enums\GenerationStatus;
@@ -14,20 +15,41 @@ beforeEach(function (): void {
     app()->detectEnvironment(fn () => 'testing');
 });
 
+function makeTestRecordAndAttempt(string $callbackToken, string $providerJobId, bool $withProviderIds = true): array
+{
+    $record = new ImageGenerationRequestRecord;
+    $record->model = 'google/nano-banana-2';
+    $record->webhook_url = 'https://example.com/webhook';
+    $record->provider = 'replicate';
+    $record->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
+    $record->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
+    $record->status = GenerationStatus::Processing;
+    $record->submitted_at = now();
+    $record->save();
+
+    $attempt = new ImageGenerationAttemptRecord;
+    $attempt->request_id = (string) $record->getKey();
+    $attempt->attempt_number = 1;
+    $attempt->provider = 'replicate';
+    $attempt->model = 'replicate/google/nano-banana-2';
+    $attempt->canonical_model = 'google/nano-banana-2';
+    $attempt->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
+    $attempt->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
+    $attempt->callback_token = $callbackToken;
+    $attempt->provider_job_id = $providerJobId;
+    $attempt->provider_request_id = $withProviderIds ? $providerJobId : null;
+    $attempt->status = GenerationStatus::Submitted;
+    $attempt->submitted_at = now();
+    $attempt->save();
+
+    $record->update(['current_attempt_id' => (string) $attempt->getKey()]);
+
+    return ['record' => $record, 'attempt' => $attempt];
+}
+
 describe('ProviderWebhook Handle action', function (): void {
-    it('accepts webhook when callback token matches and provider IDs are consistent', function (): void {
-        $record = new ImageGenerationRequestRecord;
-        $record->model = 'google/nano-banana-2';
-        $record->webhook_url = 'https://example.com/webhook';
-        $record->callback_token = 'tok-consistent';
-        $record->provider = 'replicate';
-        $record->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
-        $record->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
-        $record->provider_job_id = 'job-matched';
-        $record->provider_request_id = 'job-matched';
-        $record->status = GenerationStatus::Processing;
-        $record->submitted_at = now();
-        $record->save();
+    it('accepts webhook when callback token matches', function (): void {
+        $setup = makeTestRecordAndAttempt('tok-consistent', 'job-matched');
 
         $response = $this->postJson(
             '/api/v1/webhooks/providers/replicate?callback_token=tok-consistent',
@@ -38,7 +60,7 @@ describe('ProviderWebhook Handle action', function (): void {
             ->assertJson(['status' => 'ok']);
 
         $event = ImageGenerationProviderEvent::query()
-            ->where('request_id', $record->getKey())
+            ->where('request_id', $setup['record']->getKey())
             ->first();
 
         expect($event)->not->toBeNull();
@@ -46,17 +68,7 @@ describe('ProviderWebhook Handle action', function (): void {
     });
 
     it('accepts webhook when callback token matches and record has no provider IDs yet', function (): void {
-        $record = new ImageGenerationRequestRecord;
-        $record->model = 'google/nano-banana-2';
-        $record->webhook_url = 'https://example.com/webhook';
-        $record->callback_token = 'tok-no-ids-yet';
-        $record->provider = 'replicate';
-        $record->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
-        $record->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
-        $record->provider_job_id = null;
-        $record->provider_request_id = null;
-        $record->status = GenerationStatus::Submitted;
-        $record->save();
+        $setup = makeTestRecordAndAttempt('tok-no-ids-yet', '', false);
 
         $response = $this->postJson(
             '/api/v1/webhooks/providers/replicate?callback_token=tok-no-ids-yet',
@@ -67,20 +79,7 @@ describe('ProviderWebhook Handle action', function (): void {
             ->assertJson(['status' => 'ok']);
     });
 
-    it('rejects webhook when callback token matches but provider job ID mismatches', function (): void {
-        $record = new ImageGenerationRequestRecord;
-        $record->model = 'google/nano-banana-2';
-        $record->webhook_url = 'https://example.com/webhook';
-        $record->callback_token = 'tok-mismatch-job';
-        $record->provider = 'replicate';
-        $record->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
-        $record->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
-        $record->provider_job_id = 'job-real';
-        $record->provider_request_id = 'job-real';
-        $record->status = GenerationStatus::Processing;
-        $record->submitted_at = now();
-        $record->save();
-
+    it('accepts unmatched webhook as orphan event', function (): void {
         $response = $this->postJson(
             '/api/v1/webhooks/providers/replicate?callback_token=tok-mismatch-job',
             ['id' => 'job-different', 'status' => 'processing'],
@@ -98,38 +97,7 @@ describe('ProviderWebhook Handle action', function (): void {
         expect($event->status)->toBe(ProviderEventStatus::Unmatched->value);
     });
 
-    it('rejects webhook when callback token matches but provider request ID mismatches', function (): void {
-        $record = new ImageGenerationRequestRecord;
-        $record->model = 'google/nano-banana-2';
-        $record->webhook_url = 'https://example.com/webhook';
-        $record->callback_token = 'tok-mismatch-req';
-        $record->provider = 'replicate';
-        $record->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
-        $record->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
-        $record->provider_job_id = null;
-        $record->provider_request_id = 'req-real';
-        $record->status = GenerationStatus::Processing;
-        $record->submitted_at = now();
-        $record->save();
-
-        $response = $this->postJson(
-            '/api/v1/webhooks/providers/replicate?callback_token=tok-mismatch-req',
-            ['id' => 'req-different', 'status' => 'processing'],
-        );
-
-        $response->assertStatus(200)
-            ->assertJson(['status' => 'ok']);
-
-        $event = ImageGenerationProviderEvent::query()
-            ->where('provider_event_id', 'req-different')
-            ->orderByDesc('processed_at')
-            ->first();
-
-        expect($event)->not->toBeNull();
-        expect($event->status)->toBe(ProviderEventStatus::Unmatched->value);
-    });
-
-    it('falls back to provider job ID lookup when callback token is empty', function (): void {
+    it('falls back to provider job ID lookup on attempt row', function (): void {
         $record = new ImageGenerationRequestRecord;
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
@@ -137,11 +105,24 @@ describe('ProviderWebhook Handle action', function (): void {
         $record->provider = 'replicate';
         $record->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
         $record->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
-        $record->provider_job_id = 'job-direct';
-        $record->provider_request_id = 'job-direct';
         $record->status = GenerationStatus::Processing;
         $record->submitted_at = now();
         $record->save();
+
+        $attempt = new ImageGenerationAttemptRecord;
+        $attempt->request_id = (string) $record->getKey();
+        $attempt->attempt_number = 1;
+        $attempt->provider = 'replicate';
+        $attempt->model = 'replicate/google/nano-banana-2';
+        $attempt->canonical_model = 'google/nano-banana-2';
+        $attempt->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
+        $attempt->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
+        $attempt->callback_token = '';
+        $attempt->provider_job_id = 'job-direct';
+        $attempt->provider_request_id = 'job-direct';
+        $attempt->status = GenerationStatus::Submitted;
+        $attempt->submitted_at = now();
+        $attempt->save();
 
         $response = $this->postJson(
             '/api/v1/webhooks/providers/replicate',

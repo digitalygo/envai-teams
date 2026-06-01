@@ -4,15 +4,15 @@ declare(strict_types=1);
 
 use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Enums\GenerationStatus;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 
 beforeEach(function (): void {
-    Http::fake();
     config()->set('services.fal.api_key', 'test-fal-key');
 });
 
 describe('Fal Image Generate endpoint', function (): void {
-    it('accepts a valid generation request for fal/nano-banana-2', function (): void {
+    it('accepts a valid generation request for google/nano-banana-2 via fal', function (): void {
         Http::fake([
             'queue.fal.run/*' => Http::response([
                 'request_id' => 'req-fal-integration',
@@ -22,7 +22,8 @@ describe('Fal Image Generate endpoint', function (): void {
         ]);
 
         $response = $this->postJson('/api/v1/images/generations', [
-            'model' => 'fal/nano-banana-2',
+            'model' => 'google/nano-banana-2',
+            'providers' => ['fal'],
             'prompt' => 'A beautiful sunset over the mountains',
             'webhook_url' => 'https://example.com/webhook',
         ]);
@@ -40,11 +41,11 @@ describe('Fal Image Generate endpoint', function (): void {
                     'created_at',
                 ],
             ])
-            ->assertJsonPath('data.model', 'fal/nano-banana-2')
+            ->assertJsonPath('data.model', 'google/nano-banana-2')
             ->assertJsonPath('data.provider', 'fal');
 
         $record = ImageGenerationRequestRecord::query()
-            ->where('model', 'fal/nano-banana-2')
+            ->where('model', 'google/nano-banana-2')
             ->first();
 
         expect($record)->not->toBeNull();
@@ -52,7 +53,7 @@ describe('Fal Image Generate endpoint', function (): void {
         expect($record->provider)->toBe('fal');
     });
 
-    it('accepts a request for fal/nano-banana-pro with resolution and aspect_ratio', function (): void {
+    it('accepts a request for google/nano-banana-pro via fal with resolution and aspect_ratio', function (): void {
         Http::fake([
             'queue.fal.run/*' => Http::response([
                 'request_id' => 'req-fal-pro',
@@ -61,7 +62,8 @@ describe('Fal Image Generate endpoint', function (): void {
         ]);
 
         $response = $this->postJson('/api/v1/images/generations', [
-            'model' => 'fal/nano-banana-pro',
+            'model' => 'google/nano-banana-pro',
+            'providers' => ['fal'],
             'prompt' => 'A professional product photo',
             'webhook_url' => 'https://example.com/webhook',
             'resolution' => '2k',
@@ -75,7 +77,7 @@ describe('Fal Image Generate endpoint', function (): void {
         $response->assertStatus(202);
 
         $record = ImageGenerationRequestRecord::query()
-            ->where('model', 'fal/nano-banana-pro')
+            ->where('model', 'google/nano-banana-pro')
             ->first();
 
         expect($record)->not->toBeNull();
@@ -83,7 +85,7 @@ describe('Fal Image Generate endpoint', function (): void {
         expect($record->effective_payload['resolution'])->toBe('2k');
     });
 
-    it('accepts a request for fal/flux-2-pro with dimensions', function (): void {
+    it('accepts a request for flux/flux-2-pro via fal with dimensions', function (): void {
         Http::fake([
             'queue.fal.run/*' => Http::response([
                 'request_id' => 'req-fal-flux',
@@ -92,7 +94,8 @@ describe('Fal Image Generate endpoint', function (): void {
         ]);
 
         $response = $this->postJson('/api/v1/images/generations', [
-            'model' => 'fal/flux-2-pro',
+            'model' => 'flux/flux-2-pro',
+            'providers' => ['fal'],
             'prompt' => 'A cyberpunk city at night',
             'webhook_url' => 'https://example.com/webhook',
             'dimensions' => ['width' => 1024, 'height' => 768],
@@ -105,14 +108,14 @@ describe('Fal Image Generate endpoint', function (): void {
         $response->assertStatus(202);
 
         $record = ImageGenerationRequestRecord::query()
-            ->where('model', 'fal/flux-2-pro')
+            ->where('model', 'flux/flux-2-pro')
             ->first();
 
         expect($record)->not->toBeNull();
         expect($record->provider)->toBe('fal');
     });
 
-    it('accepts a request for fal/flux-schnell', function (): void {
+    it('accepts a request for flux/flux-schnell via fal', function (): void {
         Http::fake([
             'queue.fal.run/*' => Http::response([
                 'request_id' => 'req-fal-schnell',
@@ -121,7 +124,8 @@ describe('Fal Image Generate endpoint', function (): void {
         ]);
 
         $response = $this->postJson('/api/v1/images/generations', [
-            'model' => 'fal/flux-schnell',
+            'model' => 'flux/flux-schnell',
+            'providers' => ['fal'],
             'prompt' => 'A quick sketch of a cat',
             'webhook_url' => 'https://example.com/webhook',
             'dimensions' => ['width' => 512, 'height' => 512],
@@ -130,7 +134,7 @@ describe('Fal Image Generate endpoint', function (): void {
         $response->assertStatus(202);
 
         $record = ImageGenerationRequestRecord::query()
-            ->where('model', 'fal/flux-schnell')
+            ->where('model', 'flux/flux-schnell')
             ->first();
 
         expect($record)->not->toBeNull();
@@ -141,7 +145,8 @@ describe('Fal Image Generate endpoint', function (): void {
         Http::fake();
 
         $response = $this->postJson('/api/v1/images/generations', [
-            'model' => 'fal/flux-2-pro',
+            'model' => 'flux/flux-2-pro',
+            'providers' => ['fal'],
             'prompt' => 'Test prompt',
             'webhook_url' => 'https://example.com/webhook',
             'resolution' => '2k',
@@ -152,12 +157,22 @@ describe('Fal Image Generate endpoint', function (): void {
             ->assertJsonPath('error.type', 'validation_error');
     });
 
-    it('returns 422 with input_images on base banana endpoint', function (): void {
-        Http::fake();
+    it('routes to edit driver when input_images present for fal banana', function (): void {
+        $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', true);
+
+        Http::fake([
+            'queue.fal.run/fal-ai/nano-banana-2/edit*' => Http::response([
+                'request_id' => 'req-fal-edit',
+                'response_url' => 'https://queue.fal.run/fal-ai/nano-banana-2/edit/requests/req-fal-edit',
+                'status_url' => 'https://queue.fal.run/fal-ai/nano-banana-2/edit/requests/req-fal-edit/status',
+            ], 200),
+            'example.com/*' => Http::response($png, 200, ['Content-Type' => 'image/jpeg']),
+        ]);
 
         $response = $this->postJson('/api/v1/images/generations', [
-            'model' => 'fal/nano-banana-2',
-            'prompt' => 'Test prompt',
+            'model' => 'google/nano-banana-2',
+            'providers' => ['fal'],
+            'prompt' => 'Edit this image with a sunset background',
             'webhook_url' => 'https://example.com/webhook',
             'input_images' => [
                 ['type' => 'url', 'payload' => 'https://example.com/img.jpg'],
@@ -165,15 +180,33 @@ describe('Fal Image Generate endpoint', function (): void {
         ]);
 
         $response
-            ->assertStatus(422)
-            ->assertJsonPath('error.type', 'validation_error');
+            ->assertStatus(202)
+            ->assertJsonPath('data.model', 'google/nano-banana-2')
+            ->assertJsonPath('data.provider', 'fal');
+
+        Http::assertSent(function (Request $request): bool {
+            return str_contains($request->url(), '/fal-ai/nano-banana-2/edit')
+                && isset($request->data()['image_urls'])
+                && is_array($request->data()['image_urls'])
+                && str_starts_with($request->data()['image_urls'][0], 'data:');
+        });
+
+        $record = ImageGenerationRequestRecord::query()
+            ->where('model', 'google/nano-banana-2')
+            ->orderBy('created_at', 'desc')
+            ->first();
+
+        expect($record)->not->toBeNull();
+        expect($record->provider)->toBe('fal');
+        expect($record->model_driver)->toContain('Edit');
     });
 
-    it('returns 422 with input_images on base flux endpoint', function (): void {
+    it('returns 422 with input_images on fal flux endpoint', function (): void {
         Http::fake();
 
         $response = $this->postJson('/api/v1/images/generations', [
-            'model' => 'fal/flux-2-pro',
+            'model' => 'flux/flux-2-pro',
+            'providers' => ['fal'],
             'prompt' => 'Test prompt',
             'webhook_url' => 'https://example.com/webhook',
             'input_images' => [
@@ -201,7 +234,7 @@ describe('Fal Image Generate endpoint', function (): void {
 
     it('returns 422 with blank prompt', function (): void {
         $response = $this->postJson('/api/v1/images/generations', [
-            'model' => 'fal/nano-banana-2',
+            'model' => 'google/nano-banana-2',
             'prompt' => '   ',
             'webhook_url' => 'https://example.com/webhook',
         ]);
@@ -212,11 +245,12 @@ describe('Fal Image Generate endpoint', function (): void {
             ->assertJsonPath('error.details.prompt.0', 'The prompt field is required.');
     });
 
-    it('returns 422 with unsupported quality for banana models', function (): void {
+    it('returns 422 with unsupported quality for fal banana models', function (): void {
         Http::fake();
 
         $response = $this->postJson('/api/v1/images/generations', [
-            'model' => 'fal/nano-banana-2',
+            'model' => 'google/nano-banana-2',
+            'providers' => ['fal'],
             'prompt' => 'Test prompt',
             'webhook_url' => 'https://example.com/webhook',
             'quality' => 80,

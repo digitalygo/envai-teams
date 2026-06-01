@@ -22,4 +22,29 @@ final class BinaryImageConverter
 
         return $mime !== false ? $mime : null;
     }
+
+    public function formatFromMimeType(string $mimeType): string
+    {
+        return match ($mimeType) {
+            'image/jpeg' => 'jpeg',
+            'image/webp' => 'webp',
+            default => 'png',
+        };
+    }
+
+    public function detectFormat(string $binary): string
+    {
+        $mime = $this->detectMimeType($binary);
+
+        return $mime !== null ? $this->formatFromMimeType($mime) : 'png';
+    }
+
+    public function mimeTypeForFormat(string $format): string
+    {
+        return match ($format) {
+            'jpeg', 'jpg' => 'image/jpeg',
+            'webp' => 'image/webp',
+            default => 'image/png',
+        };
+    }
 }

@@ -6,6 +6,7 @@ namespace App\Actions\v1\Tests\Images;
 
 use App\Http\Requests\v1\Tests\Images\GenerateImageRequest;
 use App\Http\Resources\v1\Tests\Images\GenerateImageResource;
+use App\Services\AI\Exceptions\UnknownModelException;
 use App\Services\AI\ProviderRegistry;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\UploadedFile;
@@ -51,8 +52,15 @@ final class GenerateImageAction
     {
         $modelCode = $request->validated('model_code');
         if (is_string($modelCode) && $modelCode !== '' && $modelCode !== '0' && $this->providerRegistry !== null) {
-            $map = $this->providerRegistry->getModelMap();
-            if (! isset($map[$modelCode])) {
+            $known = false;
+            try {
+                $candidates = $this->providerRegistry->getCandidates($modelCode);
+                $known = $candidates !== [];
+            } catch (UnknownModelException) {
+                $known = false;
+            }
+
+            if (! $known) {
                 return response()->json([
                     'error' => [
                         'type' => 'validation_error',

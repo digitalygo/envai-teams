@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Jobs\AI\PollImageGenerationRequest;
+use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Enums\GenerationStatus;
 use Illuminate\Support\Facades\Bus;
@@ -19,6 +20,19 @@ it('is dispatchable via static dispatch method', function (): void {
     $record->submitted_at = now();
     $record->request_payload = ['model' => 'google/nano-banana-2'];
     $record->save();
+
+    $attempt = new ImageGenerationAttemptRecord;
+    $attempt->request_id = (string) $record->getKey();
+    $attempt->attempt_number = 1;
+    $attempt->provider = 'replicate';
+    $attempt->model = 'replicate/google/nano-banana-2';
+    $attempt->canonical_model = 'google/nano-banana-2';
+    $attempt->callback_token = '';
+    $attempt->status = GenerationStatus::Submitted;
+    $attempt->submitted_at = now();
+    $attempt->save();
+
+    $record->update(['current_attempt_id' => (string) $attempt->getKey()]);
 
     PollImageGenerationRequest::dispatch((string) $record->getKey());
 

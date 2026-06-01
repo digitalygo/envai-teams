@@ -9,6 +9,7 @@ final readonly class ImageGenerationRequestData
     /**
      * @param  InputImageData[]|null  $inputImages
      * @param  array<string, mixed>|null  $modelSettings
+     * @param  list<string>|null  $providers
      */
     public function __construct(
         public string $model,
@@ -22,6 +23,7 @@ final readonly class ImageGenerationRequestData
         public ?int $quality = null,
         public ?array $modelSettings = null,
         public ?float $inputMegapixels = null,
+        public ?array $providers = null,
     ) {}
 
     /**
@@ -41,6 +43,7 @@ final readonly class ImageGenerationRequestData
             'quality' => $this->quality,
             'model_settings' => $this->modelSettings,
             'input_megapixels' => $this->inputMegapixels,
+            'providers' => $this->providers,
         ], fn ($v) => $v !== null);
     }
 }

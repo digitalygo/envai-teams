@@ -9,7 +9,8 @@
         "php": "^8.4",
         "laravel/framework": "^13.0",
         "laravel/tinker": "^3.0",
-        "digitalygo/laravel-action-request": "dev-alpha"
+        "digitalygo/laravel-action-request": "dev-alpha",
+        "ext-gd": "*"
     },
     "require-dev": {
         "fakerphp/faker": "^1.23",
