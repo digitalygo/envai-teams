@@ -91,6 +91,7 @@ final class FalProviderDriver extends AbstractProviderDriver
                 statusCode: $response->status(),
                 meta: [
                     'error_type' => 'fal_provider_error',
+                    'raw_response' => $response->json() ?? [],
                 ],
             );
         }
@@ -105,6 +106,7 @@ final class FalProviderDriver extends AbstractProviderDriver
                 'fal_queue_position' => $data['queue_position'] ?? null,
                 'fal_response_url' => $data['response_url'] ?? null,
                 'fal_status_url' => $data['status_url'] ?? null,
+                'raw_response' => $data,
             ],
         );
     }
@@ -262,6 +264,7 @@ final class FalProviderDriver extends AbstractProviderDriver
                 statusCode: $statusResponse->status(),
                 meta: [
                     'error_type' => 'fal_provider_error',
+                    'raw_response' => $statusResponse->json() ?? [],
                 ],
             );
         }

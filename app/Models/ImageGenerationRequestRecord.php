@@ -86,4 +86,24 @@ final class ImageGenerationRequestRecord extends Model
     {
         return $this->hasMany(ImageGenerationProviderEvent::class, 'request_id');
     }
+
+    public function getInitialProviderAttribute(): ?string
+    {
+        $firstAttempt = $this->attempts()
+            ->oldest('attempt_number')
+            ->first();
+
+        return $firstAttempt?->provider ?? $this->provider;
+    }
+
+    public function getRoutedAttribute(): bool
+    {
+        $initial = $this->initial_provider;
+
+        if ($initial === null) {
+            return false;
+        }
+
+        return $initial !== ($this->provider ?? null);
+    }
 }

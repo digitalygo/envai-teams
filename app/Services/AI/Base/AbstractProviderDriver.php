@@ -39,6 +39,11 @@ abstract class AbstractProviderDriver
 
     abstract protected function pendingRequest(): PendingRequest;
 
+    public function submitsSynchronously(): bool
+    {
+        return false;
+    }
+
     /**
      * @return string[]
      */

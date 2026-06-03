@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Data\Internal\LifecycleUpdateData;
 use App\Services\AI\Data\Responses\GeneratedImageData;
@@ -23,6 +24,7 @@ describe('Image Status endpoint', function (): void {
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = 'test-token';
+        $record->provider = 'replicate';
         $record->status = GenerationStatus::Accepted;
         $record->save();
 
@@ -35,6 +37,8 @@ describe('Image Status endpoint', function (): void {
                     'id',
                     'status',
                     'provider',
+                    'initial_provider',
+                    'routed',
                     'model',
                     'created_at',
                     'submitted_at',
@@ -44,7 +48,10 @@ describe('Image Status endpoint', function (): void {
             ])
             ->assertJsonPath('data.id', (string) $record->getKey())
             ->assertJsonPath('data.status', 'accepted')
-            ->assertJsonPath('data.model', 'google/nano-banana-2');
+            ->assertJsonPath('data.model', 'google/nano-banana-2')
+            ->assertJsonPath('data.provider', 'replicate')
+            ->assertJsonPath('data.initial_provider', 'replicate')
+            ->assertJsonPath('data.routed', false);
     });
 
     it('returns status with result for a succeeded record', function (): void {
@@ -230,5 +237,104 @@ describe('Image Status endpoint', function (): void {
         $response
             ->assertStatus(200)
             ->assertJsonMissingPath('data.price');
+    });
+
+    it('shows routed false with initial_provider when only one provider used across attempts', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->callback_token = 'test-token';
+        $record->provider = 'replicate';
+        $record->status = GenerationStatus::Failed;
+        $record->submitted_at = now();
+        $record->completed_at = now();
+        $record->save();
+
+        $attempt1 = new ImageGenerationAttemptRecord;
+        $attempt1->request_id = (string) $record->getKey();
+        $attempt1->attempt_number = 1;
+        $attempt1->provider = 'replicate';
+        $attempt1->model = 'replicate/google/nano-banana-2';
+        $attempt1->canonical_model = 'google/nano-banana-2';
+        $attempt1->callback_token = 'token-1';
+        $attempt1->status = GenerationStatus::Failed;
+        $attempt1->submitted_at = now();
+        $attempt1->completed_at = now();
+        $attempt1->request_payload = [];
+        $attempt1->effective_payload = [];
+        $attempt1->save();
+
+        $attempt2 = new ImageGenerationAttemptRecord;
+        $attempt2->request_id = (string) $record->getKey();
+        $attempt2->attempt_number = 2;
+        $attempt2->provider = 'replicate';
+        $attempt2->model = 'replicate/google/nano-banana-2';
+        $attempt2->canonical_model = 'google/nano-banana-2';
+        $attempt2->callback_token = 'token-2';
+        $attempt2->status = GenerationStatus::Failed;
+        $attempt2->submitted_at = now();
+        $attempt2->completed_at = now();
+        $attempt2->request_payload = [];
+        $attempt2->effective_payload = [];
+        $attempt2->save();
+
+        $record->update(['current_attempt_id' => (string) $attempt2->getKey()]);
+
+        $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
+
+        $response
+            ->assertStatus(200)
+            ->assertJsonPath('data.provider', 'replicate')
+            ->assertJsonPath('data.initial_provider', 'replicate')
+            ->assertJsonPath('data.routed', false);
+    });
+
+    it('shows routed true when fallback switched from openai to replicate', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->callback_token = 'test-token';
+        $record->provider = 'replicate';
+        $record->status = GenerationStatus::Processing;
+        $record->submitted_at = now();
+        $record->save();
+
+        $attempt1 = new ImageGenerationAttemptRecord;
+        $attempt1->request_id = (string) $record->getKey();
+        $attempt1->attempt_number = 1;
+        $attempt1->provider = 'openai';
+        $attempt1->model = 'openai/google/nano-banana-2';
+        $attempt1->canonical_model = 'google/nano-banana-2';
+        $attempt1->callback_token = 'token-1';
+        $attempt1->status = GenerationStatus::Failed;
+        $attempt1->submitted_at = now();
+        $attempt1->completed_at = now();
+        $attempt1->error_payload = ['code' => 'provider_5xx', 'message' => 'OpenAI failed'];
+        $attempt1->request_payload = [];
+        $attempt1->effective_payload = [];
+        $attempt1->save();
+
+        $attempt2 = new ImageGenerationAttemptRecord;
+        $attempt2->request_id = (string) $record->getKey();
+        $attempt2->attempt_number = 2;
+        $attempt2->provider = 'replicate';
+        $attempt2->model = 'replicate/google/nano-banana-2';
+        $attempt2->canonical_model = 'google/nano-banana-2';
+        $attempt2->callback_token = 'token-2';
+        $attempt2->status = GenerationStatus::Processing;
+        $attempt2->submitted_at = now();
+        $attempt2->request_payload = [];
+        $attempt2->effective_payload = [];
+        $attempt2->save();
+
+        $record->update(['current_attempt_id' => (string) $attempt2->getKey()]);
+
+        $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
+
+        $response
+            ->assertStatus(200)
+            ->assertJsonPath('data.provider', 'replicate')
+            ->assertJsonPath('data.initial_provider', 'openai')
+            ->assertJsonPath('data.routed', true);
     });
 });

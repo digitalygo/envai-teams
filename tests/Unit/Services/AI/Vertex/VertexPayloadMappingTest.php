@@ -134,6 +134,50 @@ describe('Vertex payload mapping', function (): void {
         expect($payload['generationConfig']['imageConfig']['imageOutputOptions']['mimeType'])->toBe('image/jpeg');
     });
 
+    it('sends image/png upstream when canonical format is webp for nano-banana-2', function (): void {
+        $driver = new NanoBanana2(
+            app(AspectRatioNormalizer::class),
+            app(ResolutionNormalizer::class),
+            app(ImageInputNormalizer::class),
+            app(ImageFormatConverter::class),
+        );
+
+        $request = new ImageGenerationRequestData(
+            model: 'vertex/google/nano-banana-2',
+            prompt: 'Test webp',
+            webhookUrl: 'https://example.com/webhook',
+            format: 'webp',
+        );
+
+        $normalized = $driver->normalizeRequest($request);
+        $payload = $driver->buildProviderPayload($normalized);
+
+        expect($normalized->format)->toBe('webp');
+        expect($payload['generationConfig']['imageConfig']['imageOutputOptions']['mimeType'])->toBe('image/png');
+    });
+
+    it('sends image/png upstream when canonical format is webp for nano-banana-pro', function (): void {
+        $driver = new NanoBananaPro(
+            app(AspectRatioNormalizer::class),
+            app(ResolutionNormalizer::class),
+            app(ImageInputNormalizer::class),
+            app(ImageFormatConverter::class),
+        );
+
+        $request = new ImageGenerationRequestData(
+            model: 'vertex/google/nano-banana-pro',
+            prompt: 'Test webp',
+            webhookUrl: 'https://example.com/webhook',
+            format: 'webp',
+        );
+
+        $normalized = $driver->normalizeRequest($request);
+        $payload = $driver->buildProviderPayload($normalized);
+
+        expect($normalized->format)->toBe('webp');
+        expect($payload['generationConfig']['imageConfig']['imageOutputOptions']['mimeType'])->toBe('image/png');
+    });
+
     it('maps resolution to generationConfig.imageConfig.imageSize', function (): void {
         $driver = new NanoBananaPro(
             app(AspectRatioNormalizer::class),
@@ -734,6 +778,87 @@ describe('Vertex malformed 2xx response', function (): void {
 
         expect($result->status)->toBe(GenerationStatus::Failed);
         expect($result->meta['failure_code'])->toBe('vertex_unusable_response');
+    });
+});
+
+describe('Vertex HTTP request options', function (): void {
+    it('does not send Expect header on generateContent requests', function (): void {
+        Config::set('services.vertex.api_key', 'test-key');
+
+        $factory = app(Factory::class);
+        $provider = new VertexProviderDriver($factory);
+
+        $modelDriver = app(NanoBanana2::class);
+
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'vertex/google/nano-banana-2';
+        $record->request_payload = ['prompt' => 'test'];
+        $record->status = GenerationStatus::Accepted;
+        $record->save();
+
+        Http::fake([
+            'aiplatform.googleapis.com/v1/publishers/google/models/*' => Http::response([
+                'candidates' => [[
+                    'content' => ['parts' => [[
+                        'inlineData' => ['mimeType' => 'image/png', 'data' => base64_encode('x')],
+                    ]]],
+                ]],
+            ], 200),
+        ]);
+
+        $provider->submit($record, $modelDriver, ['contents' => []]);
+
+        Http::assertSent(function (Request $request): bool {
+            return ! $request->hasHeader('Expect');
+        });
+    });
+
+    it('sends large Vertex payload successfully without Expect header', function (): void {
+        Config::set('services.vertex.api_key', 'test-key');
+
+        $factory = app(Factory::class);
+        $provider = new VertexProviderDriver($factory);
+
+        $modelDriver = app(NanoBanana2::class);
+
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'vertex/google/nano-banana-2';
+        $record->request_payload = ['prompt' => 'test with large image'];
+        $record->status = GenerationStatus::Accepted;
+        $record->save();
+
+        $largeB64 = base64_encode(str_repeat('a', 2 * 1024 * 1024));
+
+        $largePayload = [
+            'contents' => [[
+                'role' => 'user',
+                'parts' => [
+                    ['text' => 'Edit this large image'],
+                    ['inlineData' => ['mimeType' => 'image/png', 'data' => $largeB64]],
+                ],
+            ]],
+            'generationConfig' => [
+                'responseModalities' => ['IMAGE', 'TEXT'],
+            ],
+        ];
+
+        Http::fake([
+            'aiplatform.googleapis.com/v1/publishers/google/models/*' => Http::response([
+                'candidates' => [[
+                    'content' => ['parts' => [[
+                        'inlineData' => ['mimeType' => 'image/png', 'data' => base64_encode('y')],
+                    ]]],
+                ]],
+            ], 200),
+        ]);
+
+        $result = $provider->submit($record, $modelDriver, $largePayload);
+
+        expect($result->status)->toBe(GenerationStatus::Succeeded);
+
+        Http::assertSent(function (Request $request): bool {
+            return ! $request->hasHeader('Expect');
+        });
     });
 });
 

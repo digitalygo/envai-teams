@@ -7,6 +7,9 @@ namespace App\Jobs\AI;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Enums\GenerationStatus;
+use App\Services\AI\Exceptions\ProviderResponseException;
+use App\Services\AI\Exceptions\ProviderTransportException;
+use App\Services\AI\Helpers\ProviderEventRecorder;
 use App\Services\AI\Lifecycle\FallbackOrchestrator;
 use App\Services\AI\Lifecycle\ResultFinalizer;
 use App\Services\AI\Lifecycle\StateTransitionService;
@@ -29,6 +32,7 @@ final class PollImageGenerationRequest implements ShouldQueue
         StateTransitionService $stateTransitionService,
         ResultFinalizer $resultFinalizer,
         FallbackOrchestrator $fallbackOrchestrator,
+        ProviderEventRecorder $eventRecorder,
     ): void {
         $record = ImageGenerationRequestRecord::query()->find($this->requestId);
         if ($record === null) {
@@ -58,7 +62,43 @@ final class PollImageGenerationRequest implements ShouldQueue
         }
 
         $pair = $providerRegistry->resolveConcrete($attempt->model);
-        $envelope = $pair->providerDriver->poll($record);
+
+        try {
+            $envelope = $pair->providerDriver->poll($record);
+        } catch (ProviderResponseException $e) {
+            $eventRecorder->recordPollingError(
+                requestId: (string) $attempt->request_id,
+                attemptId: (string) $attempt->getKey(),
+                provider: $attempt->provider,
+                providerRequestId: $attempt->provider_request_id,
+                providerJobId: $attempt->provider_job_id,
+                httpStatus: $e->statusCode,
+                payload: $e->meta,
+            );
+
+            throw $e;
+        } catch (ProviderTransportException $e) {
+            $eventRecorder->recordPollingError(
+                requestId: (string) $attempt->request_id,
+                attemptId: (string) $attempt->getKey(),
+                provider: $attempt->provider,
+                providerRequestId: $attempt->provider_request_id,
+                providerJobId: $attempt->provider_job_id,
+                httpStatus: 0,
+                payload: $e->meta,
+            );
+
+            throw $e;
+        }
+
+        $eventRecorder->recordPolling(
+            requestId: (string) $attempt->request_id,
+            attemptId: (string) $attempt->getKey(),
+            provider: $attempt->provider,
+            providerRequestId: $envelope->providerRequestId,
+            providerJobId: $envelope->providerJobId,
+            payload: $envelope->payload,
+        );
 
         $freshAttempt = ImageGenerationAttemptRecord::query()->find($currentAttemptId);
         if ($freshAttempt === null || $freshAttempt->superseded_at !== null) {

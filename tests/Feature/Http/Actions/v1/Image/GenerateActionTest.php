@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
 use App\Services\AI\Enums\GenerationStatus;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -38,6 +39,8 @@ describe('Image Generate endpoint', function (): void {
                     'id',
                     'status',
                     'provider',
+                    'initial_provider',
+                    'routed',
                     'model',
                     'webhook_url',
                     'status_url',
@@ -45,7 +48,9 @@ describe('Image Generate endpoint', function (): void {
                 ],
             ])
             ->assertJsonPath('data.model', 'google/nano-banana-2')
-            ->assertJsonPath('data.provider', 'replicate');
+            ->assertJsonPath('data.provider', 'replicate')
+            ->assertJsonPath('data.initial_provider', 'replicate')
+            ->assertJsonPath('data.routed', false);
 
         $record = ImageGenerationRequestRecord::query()
             ->where('model', 'google/nano-banana-2')
@@ -54,6 +59,74 @@ describe('Image Generate endpoint', function (): void {
         expect($record)->not->toBeNull();
         expect($record->status)->toBeInstanceOf(GenerationStatus::class);
         expect($record->provider)->toBe('replicate');
+        expect($record->initial_provider)->toBe('replicate');
+        expect($record->routed)->toBeFalse();
+    });
+
+    it('clamps webp to jpg in upstream Replicate payload for Nano Banana 2', function (): void {
+        Http::fake([
+            'api.replicate.com/*' => Http::response([
+                'id' => 'pred_'.Str::random(16),
+                'status' => 'starting',
+                'version' => 'google/nano-banana-2',
+            ], 201),
+        ]);
+
+        $response = $this->postJson('/api/v1/images/generations', [
+            'model' => 'google/nano-banana-2',
+            'providers' => ['replicate'],
+            'prompt' => 'A beautiful sunset over the mountains',
+            'webhook_url' => 'https://example.com/webhook',
+            'format' => 'webp',
+        ]);
+
+        $response->assertStatus(202);
+
+        Http::assertSent(function (Request $request): bool {
+            return str_ends_with($request->url(), '/predictions')
+                && ($request['input']['output_format'] ?? null) === 'jpg';
+        });
+
+        $record = ImageGenerationRequestRecord::query()
+            ->where('model', 'google/nano-banana-2')
+            ->first();
+
+        expect($record)->not->toBeNull();
+        expect($record->request_payload['format'])->toBe('webp');
+        expect($record->effective_payload['format'])->toBe('webp');
+    });
+
+    it('clamps webp to jpg in upstream Replicate payload for Nano Banana Pro', function (): void {
+        Http::fake([
+            'api.replicate.com/*' => Http::response([
+                'id' => 'pred_'.Str::random(16),
+                'status' => 'starting',
+                'version' => 'google/nano-banana-pro',
+            ], 201),
+        ]);
+
+        $response = $this->postJson('/api/v1/images/generations', [
+            'model' => 'google/nano-banana-pro',
+            'providers' => ['replicate'],
+            'prompt' => 'A beautiful sunset over the mountains',
+            'webhook_url' => 'https://example.com/webhook',
+            'format' => 'webp',
+        ]);
+
+        $response->assertStatus(202);
+
+        Http::assertSent(function (Request $request): bool {
+            return str_ends_with($request->url(), '/predictions')
+                && ($request['input']['output_format'] ?? null) === 'jpg';
+        });
+
+        $record = ImageGenerationRequestRecord::query()
+            ->where('model', 'google/nano-banana-pro')
+            ->first();
+
+        expect($record)->not->toBeNull();
+        expect($record->request_payload['format'])->toBe('webp');
+        expect($record->effective_payload['format'])->toBe('webp');
     });
 
     it('accepts a request with all optional fields', function (): void {

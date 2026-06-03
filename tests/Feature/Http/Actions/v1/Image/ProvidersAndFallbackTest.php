@@ -4,19 +4,26 @@ declare(strict_types=1);
 
 use App\Events\AI\ImageGenerationFinalized;
 use App\Models\ImageGenerationAttemptRecord;
+use App\Models\ImageGenerationProviderEvent;
 use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Data\Internal\LifecycleUpdateData;
 use App\Services\AI\Data\Requests\ImageDimensionsData;
 use App\Services\AI\Data\Requests\ImageGenerationRequestData;
 use App\Services\AI\Data\Responses\NormalizedFailureData;
 use App\Services\AI\Enums\GenerationStatus;
+use App\Services\AI\Enums\ProviderEventStatus;
 use App\Services\AI\Exceptions\ProviderResponseException;
+use App\Services\AI\Helpers\ErrorNormalizer;
+use App\Services\AI\Helpers\ProviderEventRecorder;
 use App\Services\AI\Lifecycle\FallbackOrchestrator;
+use App\Services\AI\Lifecycle\OutboundWebhookPayloadFactory;
 use App\Services\AI\Lifecycle\ResultFinalizer;
 use App\Services\AI\Lifecycle\StateTransitionService;
 use App\Services\AI\Routing\ImageRouter;
 use App\Services\AI\Routing\RoutingSnapshotService;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Factory;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
@@ -115,7 +122,7 @@ describe('provider subset fallback boundary', function (): void {
         $failedAttempt->status = GenerationStatus::Failed;
         $failedAttempt->submitted_at = now();
         $failedAttempt->completed_at = now();
-        $failedAttempt->error_payload = ['code' => 'submission_failure', 'message' => 'Submission failure for input images test'];
+        $failedAttempt->error_payload = ['code' => 'provider_5xx', 'message' => 'Provider 5xx failure for input images test'];
         $failedAttempt->request_payload = [
             'model' => 'flux/flux-2-pro',
             'prompt' => 'test dims',
@@ -234,7 +241,7 @@ describe('fallback callback token isolation', function (): void {
         $failedAttempt->status = GenerationStatus::Failed;
         $failedAttempt->submitted_at = now();
         $failedAttempt->completed_at = now();
-        $failedAttempt->error_payload = ['code' => 'submission_failure', 'message' => 'Submission failure'];
+        $failedAttempt->error_payload = ['code' => 'provider_5xx', 'message' => 'Provider 5xx failure'];
         $failedAttempt->request_payload = ['model' => 'google/nano-banana-2', 'prompt' => 'test', 'webhook_url' => 'https://example.com/webhook'];
         $failedAttempt->effective_payload = ['prompt' => 'test'];
         $failedAttempt->save();
@@ -287,7 +294,7 @@ describe('fallback preserves input images', function (): void {
         $failedAttempt->status = GenerationStatus::Failed;
         $failedAttempt->submitted_at = now();
         $failedAttempt->completed_at = now();
-        $failedAttempt->error_payload = ['code' => 'submission_failure', 'message' => 'Submission failure for input images test'];
+        $failedAttempt->error_payload = ['code' => 'provider_5xx', 'message' => 'Provider 5xx failure for input images test'];
         $failedAttempt->request_payload = [
             'model' => 'google/nano-banana-2',
             'prompt' => 'test with image',
@@ -618,7 +625,7 @@ describe('fallback retryability classification', function (): void {
         expect($orchestrator->shouldAttemptFallback($failedAttempt))->toBeTrue();
     });
 
-    it('allows fallback on submission_failure code', function (): void {
+    it('rejects fallback on unknown or unclassified codes like submission_failure', function (): void {
         $record = new ImageGenerationRequestRecord;
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
@@ -646,7 +653,7 @@ describe('fallback retryability classification', function (): void {
 
         $orchestrator = app(FallbackOrchestrator::class);
 
-        expect($orchestrator->shouldAttemptFallback($failedAttempt))->toBeTrue();
+        expect($orchestrator->shouldAttemptFallback($failedAttempt))->toBeFalse();
     });
 
     it('rejects fallback on unsupported_parameter failure', function (): void {
@@ -792,6 +799,85 @@ describe('fallback retryability classification', function (): void {
         $orchestrator = app(FallbackOrchestrator::class);
 
         expect($orchestrator->shouldAttemptFallback($failedAttempt))->toBeFalse();
+    });
+});
+
+describe('fallback failed-submission regression', function (): void {
+    it('does not retry when fallback attempt has missing failure_code', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->provider = 'fal';
+        $record->provider_driver = 'App\\Services\\AI\\Fal\\FalProviderDriver';
+        $record->model_driver = 'App\\Services\\AI\\Fal\\Images\\NanoBanana2';
+        $record->allowed_providers = ['fal', 'replicate'];
+        $record->callback_token = 'no-code-cb';
+        $record->status = GenerationStatus::Submitted;
+        $record->submitted_at = now();
+        $record->save();
+
+        $fallbackAttempt = new ImageGenerationAttemptRecord;
+        $fallbackAttempt->request_id = (string) $record->getKey();
+        $fallbackAttempt->attempt_number = 2;
+        $fallbackAttempt->provider = 'replicate';
+        $fallbackAttempt->model = 'replicate/google/nano-banana-2';
+        $fallbackAttempt->canonical_model = 'google/nano-banana-2';
+        $fallbackAttempt->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
+        $fallbackAttempt->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
+        $fallbackAttempt->callback_token = 'test-missing-code-fb';
+        $fallbackAttempt->status = GenerationStatus::Failed;
+        $fallbackAttempt->submitted_at = now();
+        $fallbackAttempt->completed_at = now();
+        $fallbackAttempt->error_payload = ['code' => 'submission_failure', 'message' => 'Fallback submit failed with no explicit code'];
+        $fallbackAttempt->request_payload = ['model' => 'google/nano-banana-2', 'prompt' => 'test', 'webhook_url' => 'https://example.com/webhook'];
+        $fallbackAttempt->effective_payload = ['prompt' => 'test'];
+        $fallbackAttempt->save();
+
+        $record->update(['current_attempt_id' => (string) $fallbackAttempt->getKey()]);
+
+        $orchestrator = app(FallbackOrchestrator::class);
+
+        expect($orchestrator->shouldAttemptFallback($fallbackAttempt))->toBeFalse();
+
+        $result = $orchestrator->executeFallback($fallbackAttempt);
+        expect($result)->toBeNull();
+    });
+
+    it('allows bounded retry when fallback attempt has explicit retryable code', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->provider = 'fal';
+        $record->provider_driver = 'App\\Services\\AI\\Fal\\FalProviderDriver';
+        $record->model_driver = 'App\\Services\\AI\\Fal\\Images\\NanoBanana2';
+        $record->allowed_providers = ['fal', 'replicate'];
+        $record->callback_token = 'retry-code-cb';
+        $record->status = GenerationStatus::Submitted;
+        $record->submitted_at = now();
+        $record->save();
+
+        $fallbackAttempt2 = new ImageGenerationAttemptRecord;
+        $fallbackAttempt2->request_id = (string) $record->getKey();
+        $fallbackAttempt2->attempt_number = 2;
+        $fallbackAttempt2->provider = 'replicate';
+        $fallbackAttempt2->model = 'replicate/google/nano-banana-2';
+        $fallbackAttempt2->canonical_model = 'google/nano-banana-2';
+        $fallbackAttempt2->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
+        $fallbackAttempt2->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
+        $fallbackAttempt2->callback_token = 'test-retry-code-2';
+        $fallbackAttempt2->status = GenerationStatus::Failed;
+        $fallbackAttempt2->submitted_at = now();
+        $fallbackAttempt2->completed_at = now();
+        $fallbackAttempt2->error_payload = ['code' => 'provider_5xx', 'message' => 'Explicit retryable 5xx from fallback submit'];
+        $fallbackAttempt2->request_payload = ['model' => 'google/nano-banana-2', 'prompt' => 'test', 'webhook_url' => 'https://example.com/webhook'];
+        $fallbackAttempt2->effective_payload = ['prompt' => 'test'];
+        $fallbackAttempt2->save();
+
+        $record->update(['current_attempt_id' => (string) $fallbackAttempt2->getKey()]);
+
+        $orchestrator = app(FallbackOrchestrator::class);
+
+        expect($orchestrator->shouldAttemptFallback($fallbackAttempt2))->toBeTrue();
     });
 });
 
@@ -964,7 +1050,7 @@ describe('fallback submission exception classification', function (): void {
         expect($result)->toBeNull();
     });
 
-    it('classifies provider exception for 403 status as provider_4xx', function (): void {
+    it('classifies provider exception for 403 status as provider_403', function (): void {
         $orchestrator = app(FallbackOrchestrator::class);
         $ref = new ReflectionClass($orchestrator);
         $method = $ref->getMethod('classifyProviderException');
@@ -972,7 +1058,7 @@ describe('fallback submission exception classification', function (): void {
         $exception = new ProviderResponseException('Forbidden', statusCode: 403);
         $code = $method->invoke($orchestrator, $exception);
 
-        expect($code)->toBe('provider_4xx');
+        expect($code)->toBe('provider_403');
     });
 
     it('classifies provider exception for 408 status as provider_timeout', function (): void {
@@ -1012,7 +1098,7 @@ describe('fallback submission sanitizes error messages', function (): void {
         $failedAttempt->status = GenerationStatus::Failed;
         $failedAttempt->submitted_at = now();
         $failedAttempt->completed_at = now();
-        $failedAttempt->error_payload = ['code' => 'submission_failure', 'message' => 'Initial submission failed'];
+        $failedAttempt->error_payload = ['code' => 'provider_5xx', 'message' => 'Initial submission failed'];
         $failedAttempt->request_payload = ['model' => 'google/nano-banana-2', 'prompt' => 'test', 'webhook_url' => 'https://example.com/webhook'];
         $failedAttempt->effective_payload = ['prompt' => 'test'];
         $failedAttempt->save();
@@ -1039,6 +1125,10 @@ describe('fallback submission sanitizes error messages', function (): void {
         expect($freshAttempt->error_payload['message'])->toBe('Provider transport error occurred.');
         expect($freshAttempt->error_payload['message'])->not->toContain('connection refused');
         expect($freshAttempt->error_payload['message'])->not->toContain('port 443');
+        expect($freshAttempt->error_payload['meta'])->not->toBeEmpty();
+        expect($freshAttempt->error_payload['meta']['error_code'] ?? null)->toBe('fal_submit_transport_error');
+        expect($freshAttempt->error_payload['meta'])->not->toContain('connection refused');
+        expect($freshAttempt->error_payload['meta'])->not->toContain('port 443');
     });
 
     it('does not persist raw 4xx provider text in error_payload', function (): void {
@@ -1065,7 +1155,7 @@ describe('fallback submission sanitizes error messages', function (): void {
         $failedAttempt->status = GenerationStatus::Failed;
         $failedAttempt->submitted_at = now();
         $failedAttempt->completed_at = now();
-        $failedAttempt->error_payload = ['code' => 'submission_failure', 'message' => 'Initial submission failed'];
+        $failedAttempt->error_payload = ['code' => 'provider_5xx', 'message' => 'Initial submission failed'];
         $failedAttempt->request_payload = ['model' => 'google/nano-banana-2', 'prompt' => 'test', 'webhook_url' => 'https://example.com/webhook'];
         $failedAttempt->effective_payload = ['prompt' => 'test'];
         $failedAttempt->save();
@@ -1073,7 +1163,7 @@ describe('fallback submission sanitizes error messages', function (): void {
         $record->update(['current_attempt_id' => (string) $failedAttempt->getKey()]);
 
         Http::fake([
-            '*' => fn () => throw new ProviderResponseException('Fal queue submission returned status 403', statusCode: 403),
+            'queue.fal.run/*' => fn () => throw new ProviderResponseException('Fal queue submission returned status 403', statusCode: 403, meta: ['error_type' => 'fal_provider_error']),
         ]);
         config()->set('services.fal.api_key', 'test-fal-key');
 
@@ -1088,10 +1178,15 @@ describe('fallback submission sanitizes error messages', function (): void {
 
         expect($freshAttempt)->not->toBeNull();
         expect($freshAttempt->status)->toBe(GenerationStatus::Failed);
-        expect($freshAttempt->error_payload['code'])->toBe('provider_4xx');
-        expect($freshAttempt->error_payload['message'])->toBe('Provider client error occurred.');
+        expect($freshAttempt->error_payload['code'])->toBe('provider_403');
+        expect($freshAttempt->error_payload['message'])->toBe('Provider denied access.');
         expect($freshAttempt->error_payload['message'])->not->toContain('Fal queue submission');
         expect($freshAttempt->error_payload['message'])->not->toContain('status 403');
+        expect($freshAttempt->error_payload['meta'])->not->toBeEmpty();
+        expect($freshAttempt->error_payload['meta']['http_status'])->toBe(403);
+        expect($freshAttempt->error_payload['meta']['error_type'] ?? null)->toBe('fal_provider_error');
+        expect($freshAttempt->error_payload['meta'])->not->toContain('Fal queue submission');
+        expect($freshAttempt->error_payload['meta'])->not->toContain('status 403');
     });
 });
 
@@ -1877,7 +1972,7 @@ describe('snapshot health-failure filtering', function (): void {
         expect($snapshot['fal']['total_successes'])->toBe(1);
     });
 
-    it('counts provider_400 above threshold in failure tallies', function (): void {
+    it('excludes provider_400 from health-failure tallies', function (): void {
         $record = new ImageGenerationRequestRecord;
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
@@ -1905,8 +2000,8 @@ describe('snapshot health-failure filtering', function (): void {
         $snapshotService = app(RoutingSnapshotService::class);
         $snapshot = $snapshotService->getSnapshot('google/nano-banana-2');
 
-        expect($snapshot['fal']['failure_count'])->toBe(1);
-        expect($snapshot['fal']['total_failures'])->toBe(1);
+        expect($snapshot['fal']['failure_count'])->toBe(0);
+        expect($snapshot['fal']['total_failures'])->toBe(0);
     });
 
     it('excludes vertex_safety_block even when it is the only failure type', function (): void {
@@ -2018,5 +2113,682 @@ describe('snapshot health-failure filtering', function (): void {
         $falInFallback = array_filter($candidates, fn ($c) => $c->provider === 'fal');
         expect($falInFallback)->toBeEmpty();
         expect($decision->provider)->not->toBe('fal');
+    });
+});
+
+describe('enriched error_payload meta', function (): void {
+    it('persists http_status and error_type for 4xx submit exceptions', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->provider = 'replicate';
+        $record->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
+        $record->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
+        $record->allowed_providers = ['replicate', 'fal'];
+        $record->status = GenerationStatus::Submitted;
+        $record->submitted_at = now();
+        $record->save();
+
+        $failedAttempt = new ImageGenerationAttemptRecord;
+        $failedAttempt->request_id = (string) $record->getKey();
+        $failedAttempt->attempt_number = 1;
+        $failedAttempt->provider = 'replicate';
+        $failedAttempt->model = 'replicate/google/nano-banana-2';
+        $failedAttempt->canonical_model = 'google/nano-banana-2';
+        $failedAttempt->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
+        $failedAttempt->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
+        $failedAttempt->callback_token = 'meta-4xx';
+        $failedAttempt->status = GenerationStatus::Failed;
+        $failedAttempt->submitted_at = now();
+        $failedAttempt->completed_at = now();
+        $failedAttempt->error_payload = ['code' => 'provider_5xx', 'message' => 'Initial failure'];
+        $failedAttempt->request_payload = ['model' => 'google/nano-banana-2', 'prompt' => 'test', 'webhook_url' => 'https://example.com/webhook'];
+        $failedAttempt->effective_payload = ['prompt' => 'test'];
+        $failedAttempt->save();
+
+        Http::fake([
+            'queue.fal.run/*' => fn () => throw new ProviderResponseException('Fal queue submission returned status 403', statusCode: 403, meta: ['error_type' => 'fal_provider_error']),
+        ]);
+        config()->set('services.fal.api_key', 'test-fal-key');
+
+        $record->update(['current_attempt_id' => (string) $failedAttempt->getKey()]);
+
+        $orchestrator = app(FallbackOrchestrator::class);
+        $orchestrator->executeFallback($failedAttempt);
+
+        $freshAttempt = ImageGenerationAttemptRecord::query()
+            ->where('request_id', (string) $record->getKey())
+            ->where('attempt_number', 2)
+            ->first();
+
+        expect($freshAttempt)->not->toBeNull();
+        expect($freshAttempt->status)->toBe(GenerationStatus::Failed);
+        expect($freshAttempt->error_payload['code'])->toBe('provider_403');
+        expect($freshAttempt->error_payload['meta']['http_status'])->toBe(403);
+        expect($freshAttempt->error_payload['meta']['error_type'])->toBe('fal_provider_error');
+        expect($freshAttempt->error_payload['message'])->not->toContain('403');
+        expect($freshAttempt->error_payload['message'])->not->toContain('Fal');
+    });
+
+    it('persists error_hash and error_code for transport exceptions in fallback', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->provider = 'replicate';
+        $record->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
+        $record->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
+        $record->allowed_providers = ['replicate', 'fal'];
+        $record->status = GenerationStatus::Submitted;
+        $record->submitted_at = now();
+        $record->save();
+
+        $failedAttempt = new ImageGenerationAttemptRecord;
+        $failedAttempt->request_id = (string) $record->getKey();
+        $failedAttempt->attempt_number = 1;
+        $failedAttempt->provider = 'replicate';
+        $failedAttempt->model = 'replicate/google/nano-banana-2';
+        $failedAttempt->canonical_model = 'google/nano-banana-2';
+        $failedAttempt->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
+        $failedAttempt->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
+        $failedAttempt->callback_token = 'meta-transport';
+        $failedAttempt->status = GenerationStatus::Failed;
+        $failedAttempt->submitted_at = now();
+        $failedAttempt->completed_at = now();
+        $failedAttempt->error_payload = ['code' => 'provider_5xx', 'message' => 'Initial failure'];
+        $failedAttempt->request_payload = ['model' => 'google/nano-banana-2', 'prompt' => 'test', 'webhook_url' => 'https://example.com/webhook'];
+        $failedAttempt->effective_payload = ['prompt' => 'test'];
+        $failedAttempt->save();
+
+        $record->update(['current_attempt_id' => (string) $failedAttempt->getKey()]);
+
+        Http::fake([
+            'queue.fal.run/*' => fn () => throw new ConnectionException('Could not resolve host: queue.fal.run'),
+        ]);
+        config()->set('services.fal.api_key', 'test-fal-key');
+
+        $orchestrator = app(FallbackOrchestrator::class);
+        $orchestrator->executeFallback($failedAttempt);
+
+        $freshAttempt = ImageGenerationAttemptRecord::query()
+            ->where('request_id', (string) $record->getKey())
+            ->where('attempt_number', 2)
+            ->first();
+
+        expect($freshAttempt)->not->toBeNull();
+        expect($freshAttempt->status)->toBe(GenerationStatus::Failed);
+        expect($freshAttempt->error_payload['code'])->toBe('provider_transport_error');
+        expect($freshAttempt->error_payload['meta'])->not->toBeEmpty();
+        expect($freshAttempt->error_payload['meta']['error_code'])->toBe('fal_submit_transport_error');
+        expect($freshAttempt->error_payload['meta'])->not->toContain('resolve');
+        expect($freshAttempt->error_payload['meta'])->not->toContain('queue.fal.run');
+    });
+
+    it('persists 5xx http_status in error_payload meta on 5xx submit failure', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->provider = 'replicate';
+        $record->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
+        $record->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
+        $record->allowed_providers = ['replicate', 'fal'];
+        $record->status = GenerationStatus::Submitted;
+        $record->submitted_at = now();
+        $record->save();
+
+        $failedAttempt = new ImageGenerationAttemptRecord;
+        $failedAttempt->request_id = (string) $record->getKey();
+        $failedAttempt->attempt_number = 1;
+        $failedAttempt->provider = 'replicate';
+        $failedAttempt->model = 'replicate/google/nano-banana-2';
+        $failedAttempt->canonical_model = 'google/nano-banana-2';
+        $failedAttempt->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
+        $failedAttempt->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
+        $failedAttempt->callback_token = 'meta-5xx';
+        $failedAttempt->status = GenerationStatus::Failed;
+        $failedAttempt->submitted_at = now();
+        $failedAttempt->completed_at = now();
+        $failedAttempt->error_payload = ['code' => 'provider_timeout', 'message' => 'Timeout'];
+        $failedAttempt->request_payload = ['model' => 'google/nano-banana-2', 'prompt' => 'test', 'webhook_url' => 'https://example.com/webhook'];
+        $failedAttempt->effective_payload = ['prompt' => 'test'];
+        $failedAttempt->save();
+
+        $record->update(['current_attempt_id' => (string) $failedAttempt->getKey()]);
+
+        Http::fake([
+            'queue.fal.run/*' => fn () => throw new ProviderResponseException('Fal returned 502', statusCode: 502, meta: ['error_type' => 'fal_provider_error']),
+        ]);
+        config()->set('services.fal.api_key', 'test-fal-key');
+
+        $orchestrator = app(FallbackOrchestrator::class);
+        $orchestrator->executeFallback($failedAttempt);
+
+        $freshAttempt = ImageGenerationAttemptRecord::query()
+            ->where('request_id', (string) $record->getKey())
+            ->where('attempt_number', 2)
+            ->first();
+
+        expect($freshAttempt)->not->toBeNull();
+        expect($freshAttempt->status)->toBe(GenerationStatus::Failed);
+        expect($freshAttempt->error_payload['code'])->toBe('provider_5xx');
+        expect($freshAttempt->error_payload['meta']['http_status'])->toBe(502);
+        expect($freshAttempt->error_payload['meta']['error_type'])->toBe('fal_provider_error');
+    });
+});
+
+describe('granular provider failure fallback', function (): void {
+    it('falls back on provider_401 when another allowed provider exists', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->provider = 'replicate';
+        $record->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
+        $record->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
+        $record->allowed_providers = ['replicate', 'fal'];
+        $record->status = GenerationStatus::Submitted;
+        $record->submitted_at = now();
+        $record->save();
+
+        $failedAttempt = new ImageGenerationAttemptRecord;
+        $failedAttempt->request_id = (string) $record->getKey();
+        $failedAttempt->attempt_number = 1;
+        $failedAttempt->provider = 'replicate';
+        $failedAttempt->model = 'replicate/google/nano-banana-2';
+        $failedAttempt->canonical_model = 'google/nano-banana-2';
+        $failedAttempt->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
+        $failedAttempt->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
+        $failedAttempt->callback_token = 'test-401';
+        $failedAttempt->status = GenerationStatus::Failed;
+        $failedAttempt->submitted_at = now();
+        $failedAttempt->completed_at = now();
+        $failedAttempt->error_payload = ['code' => 'provider_401', 'message' => 'Unauthorized'];
+        $failedAttempt->request_payload = ['model' => 'google/nano-banana-2', 'prompt' => 'test', 'webhook_url' => 'https://example.com/webhook'];
+        $failedAttempt->effective_payload = ['prompt' => 'test'];
+        $failedAttempt->save();
+
+        $record->update(['current_attempt_id' => (string) $failedAttempt->getKey()]);
+
+        $orchestrator = app(FallbackOrchestrator::class);
+        expect($orchestrator->shouldAttemptFallback($failedAttempt))->toBeTrue();
+    });
+
+    it('falls back on provider_403 when another allowed provider exists', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->provider = 'replicate';
+        $record->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
+        $record->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
+        $record->allowed_providers = ['replicate', 'fal'];
+        $record->status = GenerationStatus::Submitted;
+        $record->submitted_at = now();
+        $record->save();
+
+        $failedAttempt = new ImageGenerationAttemptRecord;
+        $failedAttempt->request_id = (string) $record->getKey();
+        $failedAttempt->attempt_number = 1;
+        $failedAttempt->provider = 'replicate';
+        $failedAttempt->model = 'replicate/google/nano-banana-2';
+        $failedAttempt->canonical_model = 'google/nano-banana-2';
+        $failedAttempt->callback_token = 'test-403';
+        $failedAttempt->status = GenerationStatus::Failed;
+        $failedAttempt->submitted_at = now();
+        $failedAttempt->completed_at = now();
+        $failedAttempt->error_payload = ['code' => 'provider_403', 'message' => 'Forbidden'];
+        $failedAttempt->request_payload = ['model' => 'google/nano-banana-2', 'prompt' => 'test', 'webhook_url' => 'https://example.com/webhook'];
+        $failedAttempt->effective_payload = ['prompt' => 'test'];
+        $failedAttempt->save();
+
+        $record->update(['current_attempt_id' => (string) $failedAttempt->getKey()]);
+
+        $orchestrator = app(FallbackOrchestrator::class);
+        expect($orchestrator->shouldAttemptFallback($failedAttempt))->toBeTrue();
+    });
+
+    it('does not fallback on provider_413', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->provider = 'fal';
+        $record->provider_driver = 'App\\Services\\AI\\Fal\\FalProviderDriver';
+        $record->model_driver = 'App\\Services\\AI\\Fal\\Images\\NanoBanana2';
+        $record->status = GenerationStatus::Submitted;
+        $record->submitted_at = now();
+        $record->save();
+
+        $failedAttempt = new ImageGenerationAttemptRecord;
+        $failedAttempt->request_id = (string) $record->getKey();
+        $failedAttempt->attempt_number = 1;
+        $failedAttempt->provider = 'fal';
+        $failedAttempt->model = 'fal/google/nano-banana-2';
+        $failedAttempt->canonical_model = 'google/nano-banana-2';
+        $failedAttempt->callback_token = 'test-413';
+        $failedAttempt->status = GenerationStatus::Failed;
+        $failedAttempt->submitted_at = now();
+        $failedAttempt->completed_at = now();
+        $failedAttempt->error_payload = ['code' => 'provider_413', 'message' => 'Payload too large'];
+        $failedAttempt->request_payload = ['model' => 'google/nano-banana-2', 'prompt' => 'test', 'webhook_url' => 'https://example.com/webhook'];
+        $failedAttempt->effective_payload = ['prompt' => 'test'];
+        $failedAttempt->save();
+
+        $record->update(['current_attempt_id' => (string) $failedAttempt->getKey()]);
+
+        $orchestrator = app(FallbackOrchestrator::class);
+        expect($orchestrator->shouldAttemptFallback($failedAttempt))->toBeFalse();
+    });
+
+    it('does not fallback on provider_400', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->provider = 'fal';
+        $record->status = GenerationStatus::Submitted;
+        $record->submitted_at = now();
+        $record->save();
+
+        $failedAttempt = new ImageGenerationAttemptRecord;
+        $failedAttempt->request_id = (string) $record->getKey();
+        $failedAttempt->attempt_number = 1;
+        $failedAttempt->provider = 'fal';
+        $failedAttempt->model = 'fal/google/nano-banana-2';
+        $failedAttempt->canonical_model = 'google/nano-banana-2';
+        $failedAttempt->callback_token = 'test-400';
+        $failedAttempt->status = GenerationStatus::Failed;
+        $failedAttempt->submitted_at = now();
+        $failedAttempt->completed_at = now();
+        $failedAttempt->error_payload = ['code' => 'provider_400', 'message' => 'Bad request'];
+        $failedAttempt->request_payload = ['model' => 'google/nano-banana-2', 'prompt' => 'test', 'webhook_url' => 'https://example.com/webhook'];
+        $failedAttempt->effective_payload = ['prompt' => 'test'];
+        $failedAttempt->save();
+
+        $orchestrator = app(FallbackOrchestrator::class);
+        expect($orchestrator->shouldAttemptFallback($failedAttempt))->toBeFalse();
+    });
+
+    it('does not fallback on provider_422', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->provider = 'fal';
+        $record->status = GenerationStatus::Submitted;
+        $record->submitted_at = now();
+        $record->save();
+
+        $failedAttempt = new ImageGenerationAttemptRecord;
+        $failedAttempt->request_id = (string) $record->getKey();
+        $failedAttempt->attempt_number = 1;
+        $failedAttempt->provider = 'fal';
+        $failedAttempt->model = 'fal/google/nano-banana-2';
+        $failedAttempt->canonical_model = 'google/nano-banana-2';
+        $failedAttempt->callback_token = 'test-422';
+        $failedAttempt->status = GenerationStatus::Failed;
+        $failedAttempt->submitted_at = now();
+        $failedAttempt->completed_at = now();
+        $failedAttempt->error_payload = ['code' => 'provider_422', 'message' => 'Unprocessable'];
+        $failedAttempt->request_payload = ['model' => 'google/nano-banana-2', 'prompt' => 'test', 'webhook_url' => 'https://example.com/webhook'];
+        $failedAttempt->effective_payload = ['prompt' => 'test'];
+        $failedAttempt->save();
+
+        $orchestrator = app(FallbackOrchestrator::class);
+        expect($orchestrator->shouldAttemptFallback($failedAttempt))->toBeFalse();
+    });
+});
+
+describe('granular error code classification', function (): void {
+    $statusToCode = [
+        [400, 'provider_400'],
+        [401, 'provider_401'],
+        [402, 'provider_402'],
+        [403, 'provider_403'],
+        [404, 'provider_404'],
+        [408, 'provider_timeout'],
+        [413, 'provider_413'],
+        [422, 'provider_422'],
+        [429, 'provider_429'],
+        [500, 'provider_5xx'],
+        [502, 'provider_5xx'],
+        [503, 'provider_5xx'],
+        [451, 'provider_4xx'],
+        [418, 'provider_4xx'],
+    ];
+
+    it('maps HTTP statuses to granular codes', function (int $status, string $expectedCode): void {
+        $exception = new ProviderResponseException('test', statusCode: $status);
+        $code = ErrorNormalizer::classifyException($exception);
+
+        expect($code)->toBe($expectedCode);
+    })->with($statusToCode);
+});
+
+describe('provider subset constrains fallback', function (): void {
+    it('does not fallback outside allowed providers', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->provider = 'replicate';
+        $record->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
+        $record->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
+        $record->allowed_providers = ['replicate'];
+        $record->status = GenerationStatus::Submitted;
+        $record->submitted_at = now();
+        $record->save();
+
+        $failedAttempt = new ImageGenerationAttemptRecord;
+        $failedAttempt->request_id = (string) $record->getKey();
+        $failedAttempt->attempt_number = 1;
+        $failedAttempt->provider = 'replicate';
+        $failedAttempt->model = 'replicate/google/nano-banana-2';
+        $failedAttempt->canonical_model = 'google/nano-banana-2';
+        $failedAttempt->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
+        $failedAttempt->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
+        $failedAttempt->callback_token = 'subset-block';
+        $failedAttempt->status = GenerationStatus::Failed;
+        $failedAttempt->submitted_at = now();
+        $failedAttempt->completed_at = now();
+        $failedAttempt->error_payload = ['code' => 'provider_5xx', 'message' => 'Server error'];
+        $failedAttempt->request_payload = ['model' => 'google/nano-banana-2', 'prompt' => 'test', 'webhook_url' => 'https://example.com/webhook'];
+        $failedAttempt->effective_payload = ['prompt' => 'test'];
+        $failedAttempt->save();
+
+        $record->update(['current_attempt_id' => (string) $failedAttempt->getKey()]);
+
+        $orchestrator = app(FallbackOrchestrator::class);
+        $result = $orchestrator->executeFallback($failedAttempt);
+
+        expect($result)->toBeNull();
+    });
+});
+
+describe('provider event history recording', function (): void {
+    it('records submit-ack provider event on async submission', function (): void {
+        Http::fake([
+            'api.replicate.com/*' => Http::response([
+                'id' => 'pred-event-ack',
+                'status' => 'starting',
+                'version' => 'google/nano-banana-2',
+            ], 201),
+        ]);
+
+        $response = $this->postJson('/api/v1/images/generations', [
+            'model' => 'google/nano-banana-2',
+            'providers' => ['replicate'],
+            'prompt' => 'Event recording test',
+            'webhook_url' => 'https://example.com/webhook',
+        ]);
+
+        $response->assertSuccessful();
+
+        $event = ImageGenerationProviderEvent::query()
+            ->where('event_kind', 'submit-ack')
+            ->orderByDesc('processed_at')
+            ->first();
+
+        expect($event)->not->toBeNull();
+        expect($event->provider)->toBe('replicate');
+        expect($event->status)->toBe(ProviderEventStatus::Accepted->value);
+    });
+
+    it('records submit-error provider event on 403 submission failure', function (): void {
+        $factory = app(Factory::class);
+        $ref = new ReflectionProperty($factory, 'stubCallbacks');
+        $ref->setValue($factory, collect());
+
+        Http::fake(function (Request $request) {
+            $url = $request->url();
+
+            if (str_contains($url, 'api.replicate.com')) {
+                return Http::response(['error' => 'Forbidden'], 403);
+            }
+
+            return Http::response([], 200);
+        });
+
+        $response = $this->postJson('/api/v1/images/generations', [
+            'model' => 'google/nano-banana-2',
+            'providers' => ['replicate'],
+            'prompt' => 'Error event test',
+            'webhook_url' => 'https://example.com/webhook',
+        ]);
+
+        $response->assertSuccessful();
+
+        $allEvents = ImageGenerationProviderEvent::query()->get();
+
+        $eventKinds = $allEvents->pluck('event_kind')->toArray();
+
+        expect($allEvents)->not->toBeEmpty();
+        expect(in_array('submit-error', $eventKinds, true))->toBeTrue(
+            'Expected submit-error event but found kinds: '.json_encode($eventKinds),
+        );
+
+        $errorEvent = $allEvents->firstWhere('event_kind', 'submit-error');
+        expect($errorEvent->provider)->toBe('replicate');
+        expect($errorEvent->payload)->toHaveKey('_http_status');
+        expect($errorEvent->payload['_http_status'])->toBe(403);
+    });
+
+    it('sanitized payload redacts sensitive keys', function (): void {
+        $recorder = app(ProviderEventRecorder::class);
+
+        $payload = [
+            'authorization' => 'Bearer secret-token-12345',
+            'api_key' => 'sk-very-secret-key',
+            'safe_field' => 'visible-value',
+            'nested' => [
+                'token' => 'secret-nested-token',
+                'name' => 'public-name',
+            ],
+        ];
+
+        $sanitized = $recorder->sanitize($payload);
+
+        expect($sanitized['authorization'])->toBe('[redacted]');
+        expect($sanitized['api_key'])->toBe('[redacted]');
+        expect($sanitized['safe_field'])->toBe('visible-value');
+        expect($sanitized['nested']['token'])->toBe('[redacted]');
+        expect($sanitized['nested']['name'])->toBe('public-name');
+    });
+
+    it('sanitized payload replaces binary blob fields with hash and size', function (): void {
+        $recorder = app(ProviderEventRecorder::class);
+
+        $payload = [
+            'data' => [
+                ['b64_json' => str_repeat('~', 200)],
+                ['b64_json' => str_repeat('~', 500)],
+            ],
+        ];
+
+        $sanitized = $recorder->sanitize($payload);
+
+        expect($sanitized['data'][0]['b64_json'])->toBeArray();
+        expect($sanitized['data'][0]['b64_json'])->toHaveKeys(['_blob_hash', '_blob_size']);
+        expect($sanitized['data'][0]['b64_json']['_blob_size'])->toBe(200);
+        expect($sanitized['data'][1]['b64_json']['_blob_size'])->toBe(500);
+    });
+
+    it('sanitized payload replaces data-URI blobs with hash and size and mime', function (): void {
+        $recorder = app(ProviderEventRecorder::class);
+
+        $payload = [
+            'image' => 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+        ];
+
+        $sanitized = $recorder->sanitize($payload);
+
+        expect($sanitized['image'])->toBeArray();
+        expect($sanitized['image'])->toHaveKeys(['_blob_hash', '_blob_size', '_blob_mime']);
+        expect($sanitized['image']['_blob_mime'])->toBe('image/png');
+        expect($sanitized['image']['_blob_size'])->toBeInt()->toBeGreaterThan(0);
+    });
+
+    it('does not store raw base64 image bytes in sanitized history', function (): void {
+        $recorder = app(ProviderEventRecorder::class);
+
+        $fakeBase64 = base64_encode(str_repeat('x', 200));
+
+        $payload = [
+            'b64_json' => $fakeBase64,
+        ];
+
+        $sanitized = $recorder->sanitize($payload);
+
+        expect($sanitized['b64_json'])->toBeArray();
+        expect($sanitized['b64_json']['_blob_size'])->toBe(200);
+        expect(json_encode($sanitized))->not->toContain($fakeBase64);
+    });
+});
+
+describe('provider history isolation from public API', function (): void {
+    it('status endpoint does not expose provider event history', function (): void {
+        Http::fake([
+            'api.replicate.com/*' => Http::response([
+                'id' => 'pred-status-isolation',
+                'status' => 'starting',
+                'version' => 'google/nano-banana-2',
+            ], 201),
+        ]);
+
+        $submitResponse = $this->postJson('/api/v1/images/generations', [
+            'model' => 'google/nano-banana-2',
+            'providers' => ['replicate'],
+            'prompt' => 'Isolation test',
+            'webhook_url' => 'https://example.com/webhook',
+        ]);
+
+        $submitResponse->assertSuccessful();
+        $requestId = $submitResponse->json('data.id');
+
+        $statusResponse = $this->getJson("/api/v1/images/generations/{$requestId}");
+
+        $statusResponse->assertSuccessful();
+        expect($statusResponse->json('data'))->not->toHaveKey('provider_events');
+        expect($statusResponse->json('data'))->not->toHaveKey('provider_event');
+        expect(json_encode($statusResponse->json()))->not->toContain('submit-ack');
+    });
+
+    it('outbound webhook payload does not contain provider event history', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->provider = 'replicate';
+        $record->status = GenerationStatus::Failed;
+        $record->submitted_at = now();
+        $record->completed_at = now();
+        $record->error_payload = ['code' => 'provider_5xx', 'message' => 'Server error'];
+        $record->request_payload = ['model' => 'google/nano-banana-2', 'prompt' => 'test', 'webhook_url' => 'https://example.com/webhook'];
+        $record->save();
+
+        $factory = app(OutboundWebhookPayloadFactory::class);
+        $payload = $factory->make($record);
+
+        expect($payload)->not->toHaveKey('provider_events');
+        expect($payload)->not->toHaveKey('provider_event');
+        expect($payload)->not->toHaveKey('attempts');
+        expect(json_encode($payload))->not->toContain('submit-ack');
+        expect(json_encode($payload))->not->toContain('submit-error');
+    });
+});
+
+describe('max attempts enforcement', function (): void {
+    it('prevents fallback when request already has 2 attempts', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->provider = 'replicate';
+        $record->allowed_providers = ['replicate', 'fal'];
+        $record->status = GenerationStatus::Submitted;
+        $record->submitted_at = now();
+        $record->save();
+
+        $firstAttempt = new ImageGenerationAttemptRecord;
+        $firstAttempt->request_id = (string) $record->getKey();
+        $firstAttempt->attempt_number = 1;
+        $firstAttempt->provider = 'replicate';
+        $firstAttempt->model = 'replicate/google/nano-banana-2';
+        $firstAttempt->canonical_model = 'google/nano-banana-2';
+        $firstAttempt->callback_token = 'token-1';
+        $firstAttempt->status = GenerationStatus::Failed;
+        $firstAttempt->superseded_at = now();
+        $firstAttempt->submitted_at = now();
+        $firstAttempt->completed_at = now();
+        $firstAttempt->error_payload = ['code' => 'provider_timeout', 'message' => 'Timeout'];
+        $firstAttempt->request_payload = ['prompt' => 'test'];
+        $firstAttempt->effective_payload = ['prompt' => 'test'];
+        $firstAttempt->save();
+
+        $secondAttempt = new ImageGenerationAttemptRecord;
+        $secondAttempt->request_id = (string) $record->getKey();
+        $secondAttempt->attempt_number = 2;
+        $secondAttempt->provider = 'fal';
+        $secondAttempt->model = 'fal/google/nano-banana-2';
+        $secondAttempt->canonical_model = 'google/nano-banana-2';
+        $secondAttempt->callback_token = 'token-2';
+        $secondAttempt->status = GenerationStatus::Failed;
+        $secondAttempt->submitted_at = now();
+        $secondAttempt->completed_at = now();
+        $secondAttempt->error_payload = ['code' => 'provider_5xx', 'message' => 'Server error'];
+        $secondAttempt->request_payload = ['prompt' => 'test'];
+        $secondAttempt->effective_payload = ['prompt' => 'test'];
+        $secondAttempt->save();
+
+        $record->update(['current_attempt_id' => (string) $secondAttempt->getKey()]);
+
+        $orchestrator = app(FallbackOrchestrator::class);
+        expect($orchestrator->shouldAttemptFallback($secondAttempt))->toBeFalse();
+    });
+
+    it('allows exactly one fallback then blocks second attempt from retrying again', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->provider = 'replicate';
+        $record->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
+        $record->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
+        $record->allowed_providers = ['replicate', 'fal'];
+        $record->status = GenerationStatus::Submitted;
+        $record->submitted_at = now();
+        $record->save();
+
+        $failedAttempt = new ImageGenerationAttemptRecord;
+        $failedAttempt->request_id = (string) $record->getKey();
+        $failedAttempt->attempt_number = 1;
+        $failedAttempt->provider = 'replicate';
+        $failedAttempt->model = 'replicate/google/nano-banana-2';
+        $failedAttempt->canonical_model = 'google/nano-banana-2';
+        $failedAttempt->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
+        $failedAttempt->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
+        $failedAttempt->callback_token = 'token-init';
+        $failedAttempt->status = GenerationStatus::Failed;
+        $failedAttempt->submitted_at = now();
+        $failedAttempt->completed_at = now();
+        $failedAttempt->error_payload = ['code' => 'provider_5xx', 'message' => 'Server error'];
+        $failedAttempt->request_payload = ['model' => 'google/nano-banana-2', 'prompt' => 'test', 'webhook_url' => 'https://example.com/webhook'];
+        $failedAttempt->effective_payload = ['prompt' => 'test'];
+        $failedAttempt->save();
+
+        $record->update(['current_attempt_id' => (string) $failedAttempt->getKey()]);
+
+        $orchestrator = app(FallbackOrchestrator::class);
+
+        expect($orchestrator->shouldAttemptFallback($failedAttempt))->toBeTrue();
+
+        $secondAttempt = new ImageGenerationAttemptRecord;
+        $secondAttempt->request_id = (string) $record->getKey();
+        $secondAttempt->attempt_number = 2;
+        $secondAttempt->provider = 'fal';
+        $secondAttempt->model = 'fal/google/nano-banana-2';
+        $secondAttempt->canonical_model = 'google/nano-banana-2';
+        $secondAttempt->callback_token = 'token-fallback';
+        $secondAttempt->status = GenerationStatus::Failed;
+        $secondAttempt->submitted_at = now();
+        $secondAttempt->completed_at = now();
+        $secondAttempt->error_payload = ['code' => 'provider_429', 'message' => 'Rate limited'];
+        $secondAttempt->request_payload = ['model' => 'google/nano-banana-2', 'prompt' => 'test', 'webhook_url' => 'https://example.com/webhook'];
+        $secondAttempt->effective_payload = ['prompt' => 'test'];
+        $secondAttempt->save();
+
+        $record->update(['current_attempt_id' => (string) $secondAttempt->getKey()]);
+
+        expect($orchestrator->shouldAttemptFallback($secondAttempt))->toBeFalse();
     });
 });

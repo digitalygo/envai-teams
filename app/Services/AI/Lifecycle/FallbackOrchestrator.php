@@ -4,18 +4,19 @@ declare(strict_types=1);
 
 namespace App\Services\AI\Lifecycle;
 
+use App\Jobs\AI\SubmitSynchronousImageGeneration;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Data\Internal\LifecycleUpdateData;
 use App\Services\AI\Data\Internal\ProviderSubmissionResultData;
-use App\Services\AI\Data\Requests\ImageDimensionsData;
 use App\Services\AI\Data\Requests\ImageGenerationRequestData;
-use App\Services\AI\Data\Requests\InputImageData;
-use App\Services\AI\Data\Responses\NormalizedFailureData;
 use App\Services\AI\Enums\GenerationStatus;
-use App\Services\AI\Enums\InputImageType;
 use App\Services\AI\Exceptions\ProviderResponseException;
 use App\Services\AI\Exceptions\ProviderTransportException;
+use App\Services\AI\Exceptions\UploadRehydrationException;
+use App\Services\AI\Helpers\DtoRehydrationHelper;
+use App\Services\AI\Helpers\ErrorNormalizer;
+use App\Services\AI\Helpers\ProviderEventRecorder;
 use App\Services\AI\ProviderRegistry;
 use App\Services\AI\Routing\ImageRouter;
 use Illuminate\Support\Facades\DB;
@@ -24,7 +25,7 @@ use Throwable;
 
 final class FallbackOrchestrator
 {
-    private const int MAX_ATTEMPTS_PER_REQUEST = 5;
+    private const int MAX_ATTEMPTS_PER_REQUEST = 2;
 
     /**
      * Failure codes eligible for automatic provider fallback.
@@ -41,8 +42,11 @@ final class FallbackOrchestrator
         'provider_unavailable',
         'provider_429',
         'provider_unknown_error',
-        'submission_failure',
         'polling_unexpected_response',
+        'provider_401',
+        'provider_402',
+        'provider_403',
+        'provider_404',
     ];
 
     /**
@@ -54,11 +58,8 @@ final class FallbackOrchestrator
         'content_filter',
         'provider_4xx',
         'provider_400',
-        'provider_401',
-        'provider_402',
-        'provider_403',
-        'provider_404',
         'provider_413',
+        'provider_422',
         'validation_error',
         'unsupported_parameter',
         'malformed_response',
@@ -70,6 +71,8 @@ final class FallbackOrchestrator
         private readonly ImageRouter $imageRouter,
         private readonly StateTransitionService $stateTransitionService,
         private readonly ResultFinalizer $resultFinalizer,
+        private readonly DtoRehydrationHelper $dtoRehydrationHelper,
+        private readonly ProviderEventRecorder $eventRecorder,
     ) {}
 
     public function shouldAttemptFallback(ImageGenerationAttemptRecord $attempt): bool
@@ -122,17 +125,7 @@ final class FallbackOrchestrator
 
     private function classifyProviderException(ProviderTransportException|ProviderResponseException $e): string
     {
-        if ($e instanceof ProviderTransportException) {
-            return 'provider_transport_error';
-        }
-
-        return match (true) {
-            $e->statusCode === 408 => 'provider_timeout',
-            $e->statusCode === 429 => 'provider_429',
-            $e->statusCode >= 500 => 'provider_5xx',
-            $e->statusCode >= 400 => 'provider_4xx',
-            default => 'provider_unknown_error',
-        };
+        return ErrorNormalizer::classifyException($e);
     }
 
     public function executeFallback(ImageGenerationAttemptRecord $failedAttempt): ?ImageGenerationAttemptRecord
@@ -152,7 +145,11 @@ final class FallbackOrchestrator
         $requestPayload = $failedAttempt->request_payload ?? [];
         $effectivePayload = $failedAttempt->effective_payload ?? [];
 
-        $dto = $this->buildDtoFromPayload($canonicalModel, $requestPayload, $effectivePayload, $allowedProviders);
+        try {
+            $dto = $this->dtoRehydrationHelper->buildDto($canonicalModel, $requestPayload, $effectivePayload, $allowedProviders);
+        } catch (UploadRehydrationException) {
+            return null;
+        }
 
         try {
             $fallbackCandidates = $this->resolveFallbackCandidates($canonicalModel, $dto, $failedAttempt->provider);
@@ -174,9 +171,11 @@ final class FallbackOrchestrator
             return null;
         }
 
+        $isSynchronous = $preflightPair->providerDriver->submitsSynchronously();
+
         $newAttempt = null;
 
-        DB::transaction(function () use ($failedAttempt, $request, $canonicalModel, $requestPayload, $preflightNormalized, $nextCandidate, &$newAttempt): void {
+        DB::transaction(function () use ($failedAttempt, $request, $canonicalModel, $requestPayload, $preflightNormalized, $nextCandidate, $isSynchronous, &$newAttempt): void {
             $lockedRequest = ImageGenerationRequestRecord::query()
                 ->whereKey($request->getKey())
                 ->lockForUpdate()
@@ -217,6 +216,9 @@ final class FallbackOrchestrator
             $newAttempt->effective_payload = $preflightNormalized->toArray();
             $newAttempt->status = GenerationStatus::Accepted;
             $newAttempt->routing_score = $nextCandidate['score'] ?? null;
+            if ($isSynchronous) {
+                $newAttempt->next_poll_at = now()->addSeconds(130);
+            }
             $newAttempt->save();
 
             $lockedRequest->update([
@@ -234,27 +236,45 @@ final class FallbackOrchestrator
 
         $request->refresh();
 
+        if ($isSynchronous) {
+            SubmitSynchronousImageGeneration::dispatch((string) $request->getKey(), (string) $newAttempt->getKey());
+
+            return $newAttempt;
+        }
+
         try {
             $submission = $preflightPair->providerDriver->submit($request, $preflightPair->modelDriver, $preflightPayload);
 
+            $this->eventRecorder->recordSubmitAck(
+                requestId: (string) $request->getKey(),
+                attemptId: (string) $newAttempt->getKey(),
+                provider: $nextCandidate['provider'],
+                providerRequestId: $submission->providerRequestId,
+                providerJobId: $submission->providerJobId,
+                payload: $submission->meta,
+            );
+
             return $this->handleSubmissionResult($request, $newAttempt, $preflightPair, $submission);
         } catch (ProviderTransportException|ProviderResponseException $e) {
-            $failureCode = $this->classifyProviderException($e);
-            $failureMessage = match ($failureCode) {
-                'provider_transport_error' => 'Provider transport error occurred.',
-                'provider_timeout' => 'Provider request timed out.',
-                'provider_429' => 'Provider rate limit exceeded.',
-                'provider_5xx' => 'Provider server error occurred.',
-                'provider_4xx' => 'Provider client error occurred.',
-                default => 'Provider returned an unexpected error.',
-            };
+            $this->eventRecorder->recordSubmitError(
+                requestId: (string) $request->getKey(),
+                attemptId: (string) $newAttempt->getKey(),
+                provider: $nextCandidate['provider'],
+                providerRequestId: null,
+                providerJobId: null,
+                httpStatus: $e instanceof ProviderResponseException ? $e->statusCode : 0,
+                payload: $e->meta,
+            );
+
+            $failure = ErrorNormalizer::fromException($e);
 
             $newAttempt->update([
                 'status' => GenerationStatus::Failed->value,
                 'completed_at' => now(),
                 'error_payload' => [
-                    'code' => $failureCode,
-                    'message' => $failureMessage,
+                    'code' => $failure->code,
+                    'message' => $failure->message,
+                    'meta' => $failure->meta,
                 ],
             ]);
 
@@ -286,13 +306,11 @@ final class FallbackOrchestrator
         }
 
         if ($submission->status === GenerationStatus::Failed) {
+            $failure = ErrorNormalizer::fromFailedSubmission($submission);
+
             $lifecycle = new LifecycleUpdateData(
                 status: GenerationStatus::Failed,
-                failure: new NormalizedFailureData(
-                    code: $submission->meta['failure_code'] ?? 'fallback_submission_failure',
-                    message: $submission->meta['failure_message'] ?? 'Fallback submission failed.',
-                    meta: [],
-                ),
+                failure: $failure,
             );
             $attempt = $this->resultFinalizer->finalizeAttempt($attempt, $lifecycle);
 
@@ -308,61 +326,6 @@ final class FallbackOrchestrator
         $this->stateTransitionService->projectAttemptToRequest($request, $attempt->fresh() ?? $attempt);
 
         return $attempt;
-    }
-
-    /**
-     * @param  array<string, mixed>  $requestPayload
-     * @param  array<string, mixed>  $effectivePayload
-     * @param  list<string>|null  $providers
-     */
-    private function buildDtoFromPayload(
-        string $canonicalModel,
-        array $requestPayload,
-        array $effectivePayload,
-        ?array $providers,
-    ): ImageGenerationRequestData {
-        $dimensions = null;
-        if (isset($effectivePayload['dimensions']) && is_array($effectivePayload['dimensions'])) {
-            $dimensions = new ImageDimensionsData(
-                width: (int) ($effectivePayload['dimensions']['width'] ?? 0),
-                height: (int) ($effectivePayload['dimensions']['height'] ?? 0),
-            );
-        }
-
-        $inputImages = null;
-        $rawImages = $effectivePayload['input_images'] ?? $requestPayload['input_images'] ?? null;
-        if (is_array($rawImages) && $rawImages !== []) {
-            $inputImages = [];
-            foreach ($rawImages as $img) {
-                if (! is_array($img)) {
-                    continue;
-                }
-
-                $typeStr = (string) ($img['type'] ?? 'url');
-                $type = InputImageType::tryFrom($typeStr) ?? InputImageType::Url;
-
-                $inputImages[] = new InputImageData(
-                    type: $type,
-                    payload: (string) ($img['payload'] ?? ''),
-                    reference: isset($img['reference']) ? (string) $img['reference'] : null,
-                    mimeType: isset($img['mime_type']) ? (string) $img['mime_type'] : null,
-                );
-            }
-        }
-
-        return new ImageGenerationRequestData(
-            model: $canonicalModel,
-            prompt: $effectivePayload['prompt'] ?? ($requestPayload['prompt'] ?? ''),
-            webhookUrl: $requestPayload['webhook_url'] ?? '',
-            inputImages: $inputImages,
-            resolution: $effectivePayload['resolution'] ?? null,
-            dimensions: $dimensions,
-            aspectRatio: $effectivePayload['aspect_ratio'] ?? ($requestPayload['aspect_ratio'] ?? null),
-            format: $effectivePayload['format'] ?? ($requestPayload['format'] ?? null),
-            quality: isset($effectivePayload['quality']) ? (int) $effectivePayload['quality'] : null,
-            modelSettings: $effectivePayload['model_settings'] ?? ($requestPayload['model_settings'] ?? null),
-            providers: $providers,
-        );
     }
 
     /**

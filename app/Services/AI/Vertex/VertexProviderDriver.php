@@ -86,6 +86,7 @@ final class VertexProviderDriver extends AbstractProviderDriver
                 statusCode: $response->status(),
                 meta: [
                     'error_type' => $upstreamCode,
+                    'raw_response' => $response->json() ?? [],
                 ],
             );
         }
@@ -106,6 +107,10 @@ final class VertexProviderDriver extends AbstractProviderDriver
                 meta: [
                     'failure_code' => 'vertex_unusable_response',
                     'failure_message' => 'Vertex returned a response with no usable data.',
+                    ...(is_array($data) ? ['raw_response' => $data] : [
+                        'raw_body_hash' => hash('sha256', (string) $response->body()),
+                        'raw_body_size' => strlen((string) $response->body()),
+                    ]),
                 ],
             );
         }
@@ -139,6 +144,11 @@ final class VertexProviderDriver extends AbstractProviderDriver
         );
     }
 
+    public function submitsSynchronously(): bool
+    {
+        return true;
+    }
+
     public function poll(ImageGenerationRequestRecord $record): ProviderWebhookEnvelopeData
     {
         return new ProviderWebhookEnvelopeData(
@@ -156,7 +166,8 @@ final class VertexProviderDriver extends AbstractProviderDriver
             ->baseUrl($this->baseUrl())
             ->acceptJson()
             ->asJson()
-            ->timeout(120);
+            ->timeout(120)
+            ->withOptions(['expect' => false]);
     }
 
     private function baseUrl(): string

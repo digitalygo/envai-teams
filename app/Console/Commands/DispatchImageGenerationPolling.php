@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Jobs\AI\PollImageGenerationRequest;
+use App\Jobs\AI\SubmitSynchronousImageGeneration;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Services\AI\Enums\GenerationStatus;
 use Illuminate\Console\Command;
@@ -31,6 +32,18 @@ final class DispatchImageGenerationPolling extends Command
 
         foreach ($attempts as $attempt) {
             PollImageGenerationRequest::dispatch($attempt->request_id);
+        }
+
+        $recoveryAttempts = ImageGenerationAttemptRecord::query()
+            ->where('status', GenerationStatus::Accepted->value)
+            ->whereNotNull('next_poll_at')
+            ->where('next_poll_at', '<=', now())
+            ->whereNull('superseded_at')
+            ->limit(50)
+            ->get();
+
+        foreach ($recoveryAttempts as $attempt) {
+            SubmitSynchronousImageGeneration::dispatch($attempt->request_id, (string) $attempt->getKey());
         }
 
         return self::SUCCESS;

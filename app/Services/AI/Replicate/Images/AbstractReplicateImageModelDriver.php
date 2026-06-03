@@ -243,6 +243,11 @@ abstract class AbstractReplicateImageModelDriver extends AbstractImageModelDrive
         return $this->imageFormatConverter->canonicalToProvider($format);
     }
 
+    protected function resolveUpstreamFormatValue(ImageGenerationRequestData $request): ?string
+    {
+        return $this->resolveFormatValue($request);
+    }
+
     protected function resolveQualityValue(ImageGenerationRequestData $request): ?int
     {
         if (! $this->supportsQuality()) {

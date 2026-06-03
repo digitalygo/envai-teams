@@ -95,6 +95,33 @@ final class NanoBanana2 extends AbstractVertexImageModelDriver
 
     public function calculatePrice(ImageGenerationRequestRecord $record, ImageGenerationResponseData $response): ?PriceData
     {
-        return null;
+        $imageCount = count($response->images);
+        if ($imageCount === 0) {
+            return null;
+        }
+
+        $resolution = $record->effective_payload['resolution'] ?? '1k';
+
+        $perImageMicros = match ($resolution) {
+            '1k' => 67_000,
+            '2k' => 101_000,
+            '4k' => 151_000,
+            default => null,
+        };
+
+        if ($perImageMicros === null) {
+            return null;
+        }
+
+        return new PriceData(
+            amountMicros: $perImageMicros * $imageCount,
+            currency: 'USD',
+            source: 'calculated',
+            breakdown: [
+                'per_image_micros' => $perImageMicros,
+                'image_count' => $imageCount,
+                'resolution' => $resolution,
+            ],
+        );
     }
 }

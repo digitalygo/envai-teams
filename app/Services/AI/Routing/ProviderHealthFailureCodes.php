@@ -19,16 +19,14 @@ final class ProviderHealthFailureCodes
         'provider_unknown_error',
         'submission_failure',
         'polling_unexpected_response',
-    ];
-
-    public const array PROVIDER_4XX_CODES = [
-        'provider_4xx',
-        'provider_400',
         'provider_401',
         'provider_402',
         'provider_403',
         'provider_404',
-        'provider_413',
+    ];
+
+    public const array PROVIDER_4XX_CODES = [
+        'provider_4xx',
     ];
 
     public const float PROVIDER_4XX_RATIO_THRESHOLD = 0.20;

@@ -8,13 +8,16 @@ use App\Services\AI\Base\AbstractProviderDriver;
 use App\Services\AI\Fal\FalProviderDriver;
 use App\Services\AI\Helpers\BinaryImageConverter;
 use App\Services\AI\Helpers\DnsPinner;
+use App\Services\AI\Helpers\DtoRehydrationHelper;
 use App\Services\AI\Helpers\HostDnsPinner;
 use App\Services\AI\Helpers\ImageFormatConverter;
+use App\Services\AI\Helpers\ProviderEventRecorder;
 use App\Services\AI\Lifecycle\ArtifactStorageService;
 use App\Services\AI\Lifecycle\FallbackOrchestrator;
 use App\Services\AI\Lifecycle\OutboundWebhookPayloadFactory;
 use App\Services\AI\Lifecycle\ResultFinalizer;
 use App\Services\AI\Lifecycle\StateTransitionService;
+use App\Services\AI\OpenAI\OpenAIProviderDriver;
 use App\Services\AI\ProviderDispatcher;
 use App\Services\AI\ProviderRegistry;
 use App\Services\AI\Replicate\ReplicateProviderDriver;
@@ -69,9 +72,12 @@ final class AiServiceProvider extends ServiceProvider
             $app[ImageRouter::class],
             $app[StateTransitionService::class],
             $app[ResultFinalizer::class],
+            new DtoRehydrationHelper,
+            new ProviderEventRecorder,
         ));
 
         $this->app->singleton(OutboundWebhookPayloadFactory::class, fn (): OutboundWebhookPayloadFactory => new OutboundWebhookPayloadFactory);
+        $this->app->singleton(ProviderEventRecorder::class, fn (): ProviderEventRecorder => new ProviderEventRecorder);
     }
 
     public function boot(): void
@@ -89,6 +95,7 @@ final class AiServiceProvider extends ServiceProvider
             new ReplicateProviderDriver($this->app[Factory::class]),
             new VertexProviderDriver($this->app[Factory::class]),
             new FalProviderDriver($this->app[Factory::class]),
+            new OpenAIProviderDriver($this->app[Factory::class]),
         ];
     }
 }

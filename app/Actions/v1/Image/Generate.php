@@ -6,6 +6,7 @@ namespace App\Actions\v1\Image;
 
 use App\Http\Requests\v1\Image\GenerateRequest;
 use App\Http\Resources\v1\Image\ImageGenerationAcceptedResource;
+use App\Jobs\AI\SubmitSynchronousImageGeneration;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
@@ -13,17 +14,19 @@ use App\Services\AI\Data\Internal\LifecycleUpdateData;
 use App\Services\AI\Data\Requests\ImageDimensionsData;
 use App\Services\AI\Data\Requests\ImageGenerationRequestData;
 use App\Services\AI\Data\Requests\InputImageData;
-use App\Services\AI\Data\Responses\NormalizedFailureData;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Enums\InputImageType;
 use App\Services\AI\Exceptions\ProviderResponseException;
 use App\Services\AI\Exceptions\ProviderTransportException;
+use App\Services\AI\Helpers\ErrorNormalizer;
+use App\Services\AI\Helpers\ProviderEventRecorder;
 use App\Services\AI\Lifecycle\FallbackOrchestrator;
 use App\Services\AI\Lifecycle\ResultFinalizer;
 use App\Services\AI\Lifecycle\StateTransitionService;
 use App\Services\AI\ProviderDispatcher;
 use App\Services\AI\ProviderRegistry;
 use App\Services\AI\Routing\ImageRouter;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -42,6 +45,7 @@ final class Generate
         private readonly StateTransitionService $stateTransitionService,
         private readonly ResultFinalizer $resultFinalizer,
         private readonly FallbackOrchestrator $fallbackOrchestrator,
+        private readonly ProviderEventRecorder $eventRecorder,
     ) {}
 
     /**
@@ -84,22 +88,65 @@ final class Generate
         $attempt->status = GenerationStatus::Accepted;
         $attempt->routing_score = $routingDecision->score;
         $attempt->routing_snapshot = $routingDecision->snapshot;
-        $attempt->save();
 
-        $record->update([
-            'current_attempt_id' => (string) $attempt->getKey(),
-            'callback_token' => $attempt->callback_token,
-        ]);
+        $synchronous = $pair->providerDriver->submitsSynchronously();
+        if ($synchronous) {
+            $attempt->next_poll_at = now()->addSeconds(130);
+        }
+
+        DB::transaction(function () use ($record, $attempt): void {
+            $attempt->save();
+
+            $record->update([
+                'current_attempt_id' => (string) $attempt->getKey(),
+                'callback_token' => $attempt->callback_token,
+            ]);
+        });
+
+        if ($synchronous) {
+            SubmitSynchronousImageGeneration::dispatch((string) $record->getKey(), (string) $attempt->getKey());
+
+            return $record;
+        }
 
         $payload = $pair->modelDriver->buildProviderPayload($normalized);
 
         try {
             $submission = $pair->providerDriver->submit($record, $pair->modelDriver, $payload);
+
+            $this->eventRecorder->recordSubmitAck(
+                requestId: (string) $record->getKey(),
+                attemptId: (string) $attempt->getKey(),
+                provider: $routingDecision->provider,
+                providerRequestId: $submission->providerRequestId,
+                providerJobId: $submission->providerJobId,
+                payload: $submission->meta,
+            );
         } catch (ProviderResponseException $e) {
+            $this->eventRecorder->recordSubmitError(
+                requestId: (string) $record->getKey(),
+                attemptId: (string) $attempt->getKey(),
+                provider: $routingDecision->provider,
+                providerRequestId: null,
+                providerJobId: null,
+                httpStatus: $e->statusCode,
+                payload: $e->meta,
+            );
+
             $record = $this->finalizeProviderException($record, $attempt, $e);
 
             return $record;
         } catch (ProviderTransportException $e) {
+            $this->eventRecorder->recordSubmitError(
+                requestId: (string) $record->getKey(),
+                attemptId: (string) $attempt->getKey(),
+                provider: $routingDecision->provider,
+                providerRequestId: null,
+                providerJobId: null,
+                httpStatus: 0,
+                payload: $e->meta,
+            );
+
             $record = $this->finalizeProviderException($record, $attempt, $e);
 
             return $record;
@@ -117,13 +164,11 @@ final class Generate
         }
 
         if ($submission->status === GenerationStatus::Failed) {
+            $failure = ErrorNormalizer::fromFailedSubmission($submission);
+
             $lifecycle = new LifecycleUpdateData(
                 status: GenerationStatus::Failed,
-                failure: new NormalizedFailureData(
-                    code: $submission->meta['failure_code'] ?? 'submission_failure',
-                    message: $submission->meta['failure_message'] ?? 'Generation submission failed.',
-                    meta: [],
-                ),
+                failure: $failure,
             );
             $attempt = $this->resultFinalizer->finalizeAttempt($attempt, $lifecycle);
 
@@ -260,33 +305,11 @@ final class Generate
         ImageGenerationAttemptRecord $attempt,
         ProviderResponseException|ProviderTransportException $e,
     ): ImageGenerationRequestRecord {
-        if ($e instanceof ProviderTransportException) {
-            $failureCode = 'provider_transport_error';
-            $failureMessage = 'Provider transport error occurred.';
-        } else {
-            $failureCode = match (true) {
-                $e->statusCode === 408 => 'provider_timeout',
-                $e->statusCode === 429 => 'provider_429',
-                $e->statusCode >= 500 => 'provider_5xx',
-                $e->statusCode >= 400 => 'provider_4xx',
-                default => 'provider_unknown_error',
-            };
-            $failureMessage = match ($failureCode) {
-                'provider_timeout' => 'Provider request timed out.',
-                'provider_429' => 'Provider rate limit exceeded.',
-                'provider_5xx' => 'Provider server error occurred.',
-                'provider_4xx' => 'Provider client error occurred.',
-                default => 'Provider returned an unexpected error.',
-            };
-        }
+        $failure = ErrorNormalizer::fromException($e);
 
         $lifecycle = new LifecycleUpdateData(
             status: GenerationStatus::Failed,
-            failure: new NormalizedFailureData(
-                code: $failureCode,
-                message: $failureMessage,
-                meta: [],
-            ),
+            failure: $failure,
         );
 
         $attempt = $this->resultFinalizer->finalizeAttempt($attempt, $lifecycle);

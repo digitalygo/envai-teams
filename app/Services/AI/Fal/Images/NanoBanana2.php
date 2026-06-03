@@ -160,9 +160,9 @@ final class NanoBanana2 extends AbstractFalImageModelDriver
         $resolution = $record->effective_payload['resolution'] ?? '1k';
 
         $perImageMicros = match ($resolution) {
-            '1k' => 39_000,
-            '2k' => 59_000,
-            '4k' => 88_000,
+            '1k' => 82_000,
+            '2k' => 142_000,
+            '4k' => 162_000,
             default => null,
         };
 

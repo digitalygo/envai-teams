@@ -279,3 +279,46 @@ Reviewed current source and focused routing tests covering health-failure filter
 ### New validation notes
 
 Retest with provider-pinned `provider_4xx` attempts from one caller and expect no global score or circuit impact for other callers unless the code is classified as provider-owned health. Retest explicit provider account/config 4xx and expect threshold scoring still works. Reviewed source and focused routing tests only. No Docker, scanner, Sail tests, active endpoint tests, queue workers, migrations, provider calls, target network tests, or Markdown lint run.
+
+## Update: 2026-06-01 by security-review-specialist
+
+### Prior finding status
+
+- Generic provider failures still trigger cross-provider fallback (medium): partially reopened — `ErrorNormalizer::fromFailedSubmission()` now defaults missing submission failure codes to retryable `submission_failure`.
+- Fallback submission 4xx is reclassified as retryable (medium): remains resolved for exception paths — `ErrorNormalizer::fromException()` still maps provider 4xx to non-retryable `provider_4xx`.
+- Public leakage through fallback error payloads (low): remains resolved for reviewed exception paths — enriched exception metadata is allowlisted and contains no raw provider text in current drivers.
+- Latest scoring findings: not re-reviewed in this pass.
+
+### New findings
+
+#### Medium
+
+##### 🟡 risk: fallback submission with missing failure code is retryable again
+
+- **Location** — `app/Services/AI/Helpers/ErrorNormalizer.php:58-64`; `app/Services/AI/Lifecycle/FallbackOrchestrator.php:33-46`; `app/Services/AI/Lifecycle/FallbackOrchestrator.php:271-280`; `app/Services/AI/Replicate/ReplicateProviderDriver.php:110-126`
+- **Evidence** — `fromFailedSubmission()` defaults missing `failure_code` to `submission_failure`. `submission_failure` is in `RETRYABLE_FAILURE_CODES`. Fallback failed-submission handling now uses `fromFailedSubmission()`, so missing-code fallback failures are retried. Replicate submit can map upstream status `failed` to `GenerationStatus::Failed` while returning metadata with only `replicate_status` and `replicate_version`, not `failure_code`.
+- **Impact** — After one transient failure, an immediate failed submit result from the fallback provider can trigger another provider attempt despite no retryable classification. Unknown provider failures can include content policy, user input, deterministic model rejection, or malformed output cases. This reopens cost amplification and cross-provider policy-bypass risk for that submit-result path.
+- **False-positive notes** — Vertex failed submissions currently set explicit `vertex_unusable_response`, and Fal submit normally returns `Submitted`, not `Failed`. The risky path needs a provider submit result with terminal `Failed` and no specific `failure_code`; current Replicate code supports that shape. Real image routes remain `env.local_testing` gated. Source review only.
+- **Remediation** — Make missing submission failure codes fail closed in fallback. Use a non-retryable default such as `provider_unknown_failure`, keep the old fallback-specific `fallback_submission_failure` default, or remove `submission_failure` from retryable codes unless a provider sets an explicit retryable code. Require provider drivers to set normalized retryable or non-retryable `failure_code` before fallback. Add tests for fallback Replicate `failed` submit with no `failure_code` expecting no further provider attempt, plus explicit `provider_5xx` expecting one retry.
+
+### New validation notes
+
+Retest fallback sequence: attempt 1 fails with `provider_5xx`; fallback provider submit returns 2xx with status `failed` and no `failure_code`; expect parent terminal failure or no third provider submission. Retest explicit fallback failed submissions with `provider_5xx`, `provider_429`, and `provider_timeout`; expect bounded retry only for those explicit transient codes. Reviewed source and focused diffs only. No Docker, scanner, Sail tests, active endpoint tests, queue workers, migrations, provider calls, or target network tests run. Network was used only to sync Markdown lint config.
+
+## Update: 2026-06-01 by security-review-specialist
+
+### Prior finding status
+
+- Fallback submission with missing failure code is retryable again (medium): resolved — `submission_failure` is no longer in `RETRYABLE_FAILURE_CODES`, and `isFailureRetryable()` fails closed for missing, empty, and unknown codes. `ErrorNormalizer::fromFailedSubmission()` still defaults missing `failure_code` to `submission_failure`, but that default no longer triggers fallback. Evidence: `app/Services/AI/Helpers/ErrorNormalizer.php:58-64`; `app/Services/AI/Lifecycle/FallbackOrchestrator.php:33-45`; `app/Services/AI/Lifecycle/FallbackOrchestrator.php:104-120`; `tests/Feature/Http/Actions/v1/Image/ProvidersAndFallbackTest.php:621-649`; `tests/Feature/Http/Actions/v1/Image/ProvidersAndFallbackTest.php:798-836`.
+- Fallback submission 4xx is reclassified as retryable (medium): remains resolved — provider response exceptions still normalize 4xx to non-retryable `provider_4xx`; fallback persists that code and recurses only through `shouldAttemptFallback()`. Evidence: `app/Services/AI/Helpers/ErrorNormalizer.php:34-55`; `app/Services/AI/Lifecycle/FallbackOrchestrator.php:230-250`; `tests/Feature/Http/Actions/v1/Image/ProvidersAndFallbackTest.php:1127-1183`; `tests/Feature/Http/Actions/v1/Image/ProvidersAndFallbackTest.php:2112-2164`.
+- Public raw text and token leakage through enriched provider error metadata (low): remains resolved for reviewed paths — exception messages are generic, raw provider body text and connection text are not persisted, and metadata is reduced to scalar allowlisted keys such as `http_status`, `error_type`, `error_code`, and `error_hash`. Replicate now hashes raw `error` or `detail` text before exception metadata. Evidence: `app/Services/AI/Helpers/ErrorNormalizer.php:17-22`; `app/Services/AI/Helpers/ErrorNormalizer.php:24-55`; `app/Services/AI/Helpers/ErrorNormalizer.php:93-119`; `app/Services/AI/Replicate/ReplicateProviderDriver.php:82-105`; `app/Services/AI/Replicate/ReplicateProviderDriver.php:236-259`; `tests/Feature/Http/Actions/v1/Image/VertexGenerateActionTest.php:297-329`; `tests/Feature/Http/Actions/v1/Image/VertexGenerateActionTest.php:332-361`.
+- Unsafe persisted metadata exposure (low): no unresolved finding in reviewed scope — `error_payload` remains publicly exposed through status resources and outbound webhooks, but the new persisted meta is allowlisted and does not include raw provider text, request bodies, URLs, authorization headers, API keys, webhook tokens, or connection strings in scoped drivers. `failure_message` in failed-submission metadata is still trusted input from provider drivers; reviewed drivers either omit it or set fixed internal text, so no current leak path was found. Evidence: `app/Http/Resources/v1/Image/ImageGenerationStatusResource.php:32-33`; `app/Services/AI/Lifecycle/OutboundWebhookPayloadFactory.php:21-22`; `app/Services/AI/Helpers/ErrorNormalizer.php:58-64`; `app/Services/AI/Vertex/VertexProviderDriver.php:102-110`; `app/Services/AI/Replicate/ReplicateProviderDriver.php:119-127`.
+- Latest scoring findings: not re-reviewed in this pass.
+
+### New findings
+
+None.
+
+### New validation notes
+
+Retest missing-code fallback submission and expect no next provider attempt. Retest explicit `provider_5xx`, `provider_429`, `provider_timeout`, and `provider_transport_error` and expect bounded fallback. Retest provider 4xx, raw upstream error text, raw connection messages, and API-key-bearing Vertex URLs and expect only generic messages plus allowlisted metadata. Reviewed source, scoped diffs, focused test assertions, and existing review thread only. Markdown lint config sync and Markdown lint completed after this update. No Docker, scanner, Sail tests, active endpoint tests, queue workers, migrations, provider calls, or target network tests run.

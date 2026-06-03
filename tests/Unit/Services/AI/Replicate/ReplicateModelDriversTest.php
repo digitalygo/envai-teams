@@ -131,6 +131,42 @@ describe('NanoBanana2', function (): void {
         expect(fn () => $this->driver->normalizeRequest($request))
             ->toThrow(ProviderResponseException::class);
     });
+
+    it('clamps webp to jpg upstream while preserving canonical webp', function (): void {
+        $request = makeRequestData(['format' => 'webp']);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('output_format', 'jpg');
+        expect($normalized->toArray()['format'])->toBe('webp');
+    });
+
+    it('passes png through unchanged upstream and canonical', function (): void {
+        $request = makeRequestData(['format' => 'png']);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('output_format', 'png');
+        expect($normalized->toArray()['format'])->toBe('png');
+    });
+
+    it('passes jpeg through as jpg upstream and jpeg canonical', function (): void {
+        $request = makeRequestData(['format' => 'jpeg']);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('output_format', 'jpg');
+        expect($normalized->toArray()['format'])->toBe('jpeg');
+    });
+
+    it('defaults to jpg when no format requested', function (): void {
+        $request = makeRequestData();
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('output_format', 'jpg');
+        expect($normalized->toArray()['format'])->toBe('jpeg');
+    });
 });
 
 describe('Flux2Max', function (): void {
@@ -760,6 +796,41 @@ describe('NanoBananaPro', function (): void {
         $payload = $this->driver->buildProviderPayload($normalized);
 
         expect($payload['resolution'])->toBe('2K');
+    });
+
+    it('clamps webp to jpg upstream while preserving canonical webp', function (): void {
+        $request = makeRequestData([
+            'model' => 'google/nano-banana-pro',
+            'format' => 'webp',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('output_format', 'jpg');
+        expect($normalized->toArray()['format'])->toBe('webp');
+    });
+
+    it('passes png through unchanged upstream and canonical', function (): void {
+        $request = makeRequestData([
+            'model' => 'google/nano-banana-pro',
+            'format' => 'png',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('output_format', 'png');
+        expect($normalized->toArray()['format'])->toBe('png');
+    });
+
+    it('defaults to jpg when no format requested', function (): void {
+        $request = makeRequestData([
+            'model' => 'google/nano-banana-pro',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('output_format', 'jpg');
+        expect($normalized->toArray()['format'])->toBe('jpeg');
     });
 });
 

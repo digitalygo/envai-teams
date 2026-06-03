@@ -194,7 +194,7 @@ abstract class AbstractVertexImageModelDriver extends AbstractImageModelDriver
     {
         return match ($format) {
             'jpeg', 'jpg' => 'image/jpeg',
-            'webp' => 'image/webp',
+            'webp' => 'image/png',
             default => 'image/png',
         };
     }

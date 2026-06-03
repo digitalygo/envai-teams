@@ -83,19 +83,25 @@ final class ReplicateProviderDriver extends AbstractProviderDriver
             $response = $this->pendingRequest()->post('/predictions', $body);
         } catch (ConnectionException $e) {
             throw new ProviderTransportException(
-                'Replicate prediction submission failed: '.$e->getMessage(),
-                ['error' => $e->getMessage()],
+                'Replicate prediction submission failed.',
+                [
+                    'error_hash' => hash('sha256', $e->getMessage()),
+                    'error_code' => 'replicate_transport_error',
+                ],
             );
         }
 
         if (! $response->successful()) {
             $errorPayload = $response->json() ?? [];
+            $rawError = $errorPayload['error'] ?? $errorPayload['detail'] ?? null;
 
             throw new ProviderResponseException(
                 'Replicate prediction submission returned status '.$response->status(),
                 statusCode: $response->status(),
                 meta: [
-                    'error_type' => $errorPayload['error'] ?? $errorPayload['detail'] ?? null,
+                    'error_type' => $response->status() >= 500 ? 'replicate_server_error' : 'replicate_client_error',
+                    'error_hash' => is_string($rawError) ? hash('sha256', $rawError) : null,
+                    'raw_response' => $response->json() ?? [],
                 ],
             );
         }
@@ -118,6 +124,7 @@ final class ReplicateProviderDriver extends AbstractProviderDriver
             meta: [
                 'replicate_status' => $data['status'] ?? null,
                 'replicate_version' => $data['version'] ?? null,
+                'raw_response' => $data,
             ],
         );
     }
@@ -232,19 +239,25 @@ final class ReplicateProviderDriver extends AbstractProviderDriver
             $response = $this->pendingRequest()->get("/predictions/{$providerJobId}");
         } catch (ConnectionException $e) {
             throw new ProviderTransportException(
-                'Replicate poll request failed: '.$e->getMessage(),
-                ['error' => $e->getMessage()],
+                'Replicate poll request failed.',
+                [
+                    'error_hash' => hash('sha256', $e->getMessage()),
+                    'error_code' => 'replicate_poll_transport_error',
+                ],
             );
         }
 
         if (! $response->successful()) {
             $errorPayload = $response->json() ?? [];
+            $rawError = $errorPayload['error'] ?? $errorPayload['detail'] ?? null;
 
             throw new ProviderResponseException(
                 'Replicate poll returned status '.$response->status(),
                 statusCode: $response->status(),
                 meta: [
-                    'error_type' => $errorPayload['error'] ?? $errorPayload['detail'] ?? null,
+                    'error_type' => $response->status() >= 500 ? 'replicate_server_error' : 'replicate_client_error',
+                    'error_hash' => is_string($rawError) ? hash('sha256', $rawError) : null,
+                    'raw_response' => $response->json() ?? [],
                 ],
             );
         }

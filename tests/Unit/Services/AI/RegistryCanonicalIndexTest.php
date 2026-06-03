@@ -30,6 +30,26 @@ describe('ProviderRegistry canonical index', function (): void {
         expect($candidates)->toContain('fal/google/nano-banana-2-edit');
     });
 
+    it('lists openai and replicate concrete codes for shared canonical gpt-image-2', function (): void {
+        $registry = app(ProviderRegistry::class);
+        $candidates = $registry->getCandidates('openai/gpt-image-2');
+
+        expect($candidates)->toBeArray();
+        expect($candidates)->toContain('replicate/openai/gpt-image-2');
+        expect($candidates)->toContain('openai/openai/gpt-image-2');
+        expect($candidates)->toHaveCount(2);
+    });
+
+    it('lists openai and replicate concrete codes for shared canonical gpt-image-1.5', function (): void {
+        $registry = app(ProviderRegistry::class);
+        $candidates = $registry->getCandidates('openai/gpt-image-1.5');
+
+        expect($candidates)->toBeArray();
+        expect($candidates)->toContain('replicate/openai/gpt-image-1.5');
+        expect($candidates)->toContain('openai/openai/gpt-image-1.5');
+        expect($candidates)->toHaveCount(2);
+    });
+
     it('throws on unknown canonical model', function (): void {
         $registry = app(ProviderRegistry::class);
 

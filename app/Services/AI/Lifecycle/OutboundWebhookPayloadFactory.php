@@ -18,6 +18,8 @@ final class OutboundWebhookPayloadFactory
             'status' => $record->status,
             'model' => $record->model,
             'provider' => $record->provider,
+            'initial_provider' => $record->initial_provider,
+            'routed' => $record->routed,
             'result' => $record->result_payload,
             'error' => $record->error_payload,
             'completed_at' => $record->completed_at?->toIso8601String(),

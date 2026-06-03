@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Jobs\AI\DeliverImageGenerationWebhook;
+use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Lifecycle\OutboundWebhookPayloadFactory;
@@ -404,6 +405,69 @@ describe('DeliverImageGenerationWebhook hostIsLiteralIp', function (): void {
 
     it('returns false for empty host', function (): void {
         expect($this->method->invoke($this->job, 'https:///path'))->toBeFalse();
+    });
+});
+
+describe('OutboundWebhookPayloadFactory routing fields', function (): void {
+    it('includes routed false and initial_provider for single-provider request', function (): void {
+        $record = createDeliverableRecord('https://example.com/webhook');
+
+        $payload = app(OutboundWebhookPayloadFactory::class)->make($record);
+
+        expect($payload)->toHaveKey('routed');
+        expect($payload['routed'])->toBeFalse();
+        expect($payload)->toHaveKey('initial_provider');
+        expect($payload['initial_provider'])->toBe('replicate');
+        expect($payload['provider'])->toBe('replicate');
+    });
+
+    it('shows routed true when attempt history has different providers', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->callback_token = '';
+        $record->provider = 'replicate';
+        $record->status = GenerationStatus::Succeeded;
+        $record->submitted_at = now();
+        $record->completed_at = now();
+        $record->result_payload = ['model' => 'google/nano-banana-2', 'images' => []];
+        $record->save();
+
+        $attempt1 = new ImageGenerationAttemptRecord;
+        $attempt1->request_id = (string) $record->getKey();
+        $attempt1->attempt_number = 1;
+        $attempt1->provider = 'openai';
+        $attempt1->model = 'openai/google/nano-banana-2';
+        $attempt1->canonical_model = 'google/nano-banana-2';
+        $attempt1->callback_token = 'token-1';
+        $attempt1->status = GenerationStatus::Failed;
+        $attempt1->submitted_at = now();
+        $attempt1->completed_at = now();
+        $attempt1->request_payload = [];
+        $attempt1->effective_payload = [];
+        $attempt1->save();
+
+        $attempt2 = new ImageGenerationAttemptRecord;
+        $attempt2->request_id = (string) $record->getKey();
+        $attempt2->attempt_number = 2;
+        $attempt2->provider = 'replicate';
+        $attempt2->model = 'replicate/google/nano-banana-2';
+        $attempt2->canonical_model = 'google/nano-banana-2';
+        $attempt2->callback_token = 'token-2';
+        $attempt2->status = GenerationStatus::Succeeded;
+        $attempt2->submitted_at = now();
+        $attempt2->completed_at = now();
+        $attempt2->request_payload = [];
+        $attempt2->effective_payload = [];
+        $attempt2->save();
+
+        $record->update(['current_attempt_id' => (string) $attempt2->getKey()]);
+
+        $payload = app(OutboundWebhookPayloadFactory::class)->make($record);
+
+        expect($payload['routed'])->toBeTrue();
+        expect($payload['initial_provider'])->toBe('openai');
+        expect($payload['provider'])->toBe('replicate');
     });
 });
 

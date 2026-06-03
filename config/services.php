@@ -45,6 +45,11 @@ return [
         'api_key' => env('VERTEX_AI_API_KEY'),
     ],
 
+    'openai' => [
+        'api_key' => env('OPENAI_API_KEY'),
+        'base_url' => env('OPENAI_BASE_URL', 'https://api.openai.com'),
+    ],
+
     'fal' => [
         'api_key' => env('FAL_API_KEY'),
         'base_url' => env('FAL_BASE_URL', 'https://queue.fal.run'),

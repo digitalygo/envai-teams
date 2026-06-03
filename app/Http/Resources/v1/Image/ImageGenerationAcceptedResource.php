@@ -18,6 +18,8 @@ final class ImageGenerationAcceptedResource extends JsonResource
             'id' => (string) $this->resource->getKey(),
             'status' => $this->resource->status,
             'provider' => $this->resource->provider,
+            'initial_provider' => $this->resource->initial_provider,
+            'routed' => $this->resource->routed,
             'model' => $this->resource->model,
             'webhook_url' => $this->resource->webhook_url,
             'status_url' => url("/api/v1/images/generations/{$this->resource->getKey()}"),

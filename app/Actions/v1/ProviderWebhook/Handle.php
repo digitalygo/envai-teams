@@ -11,6 +11,7 @@ use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Data\Internal\ProviderWebhookEnvelopeData;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Enums\ProviderEventStatus;
+use App\Services\AI\Helpers\ProviderEventRecorder;
 use App\Services\AI\Lifecycle\FallbackOrchestrator;
 use App\Services\AI\Lifecycle\ResultFinalizer;
 use App\Services\AI\Lifecycle\StateTransitionService;
@@ -29,6 +30,7 @@ final class Handle
         private readonly StateTransitionService $stateTransitionService,
         private readonly ResultFinalizer $resultFinalizer,
         private readonly FallbackOrchestrator $fallbackOrchestrator,
+        private readonly ProviderEventRecorder $eventRecorder,
     ) {}
 
     public function handle(string $provider, HandleRequest $request): void
@@ -76,30 +78,41 @@ final class Handle
             $attempt = null;
         }
 
-        $providerEvent = new ImageGenerationProviderEvent;
-        $providerEvent->request_id = $attempt?->request_id;
-        $providerEvent->attempt_id = $attempt?->getKey();
-        $providerEvent->provider = $provider;
-        $providerEvent->provider_event_id = $envelope->providerEventId;
-        $providerEvent->provider_job_id = $envelope->providerJobId;
-        $providerEvent->event_kind = 'webhook';
-        $providerEvent->payload_hash = hash('sha256', json_encode($envelope->payload, JSON_THROW_ON_ERROR));
-        $providerEvent->payload = $envelope->payload;
-        $providerEvent->processed_at = now();
-        $providerEvent->status = $attempt !== null ? ProviderEventStatus::Accepted->value : ProviderEventStatus::Unmatched->value;
+        $sanitizedPayload = $this->eventRecorder->sanitize($envelope->payload);
+        $payloadHash = hash('sha256', json_encode($sanitizedPayload, JSON_THROW_ON_ERROR));
 
         $duplicate = ImageGenerationProviderEvent::query()
             ->where('provider', $provider)
             ->where('attempt_id', $attempt?->getKey())
-            ->where('payload_hash', $providerEvent->payload_hash)
+            ->where('payload_hash', $payloadHash)
             ->where('event_kind', 'webhook')
             ->exists();
 
         if ($duplicate) {
-            $providerEvent->status = ProviderEventStatus::IgnoredDuplicate->value;
+            $this->eventRecorder->recordWebhook(
+                requestId: $attempt?->request_id,
+                attemptId: $attempt?->getKey(),
+                provider: $provider,
+                providerEventId: $envelope->providerEventId,
+                providerJobId: $envelope->providerJobId,
+                payload: $envelope->payload,
+                status: ProviderEventStatus::IgnoredDuplicate,
+            );
+
+            return;
         }
 
-        $providerEvent->save();
+        $status = $attempt !== null ? ProviderEventStatus::Accepted : ProviderEventStatus::Unmatched;
+
+        $this->eventRecorder->recordWebhook(
+            requestId: $attempt?->request_id,
+            attemptId: $attempt?->getKey(),
+            provider: $provider,
+            providerEventId: $envelope->providerEventId,
+            providerJobId: $envelope->providerJobId,
+            payload: $envelope->payload,
+            status: $status,
+        );
 
         if ($attempt === null || $duplicate) {
             return;
