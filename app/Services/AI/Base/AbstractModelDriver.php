@@ -63,4 +63,12 @@ abstract class AbstractModelDriver
     }
 
     abstract public function calculatePrice(ImageGenerationRequestRecord $record, ImageGenerationResponseData $response): ?PriceData;
+
+    /**
+     * @return array<string, array{key: string, label: string, amount_micros: int|null, currency: string|null, source: string|null}>
+     */
+    public static function catalogPricingSchema(): array
+    {
+        return [];
+    }
 }

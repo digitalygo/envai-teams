@@ -201,4 +201,14 @@ final class FluxSchnell extends AbstractFalImageModelDriver
             ],
         );
     }
+
+    /**
+     * @return array<string, array{key: string, label: string, amount_micros: int|null, currency: string|null, source: string|null}>
+     */
+    public static function catalogPricingSchema(): array
+    {
+        return [
+            'flat' => ['key' => 'flat', 'label' => 'Flat rate', 'amount_micros' => 5_000, 'currency' => 'USD', 'source' => 'calculated'],
+        ];
+    }
 }

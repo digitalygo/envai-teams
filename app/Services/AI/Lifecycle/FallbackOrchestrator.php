@@ -298,11 +298,27 @@ final class FallbackOrchestrator
             $rawResponse = $submission->meta['raw_response'] ?? null;
             if (is_array($rawResponse)) {
                 $lifecycle = $pair->modelDriver->interpretLifecyclePayload($rawResponse, $request);
-                $attempt = $this->resultFinalizer->finalizeAttempt($attempt, $lifecycle);
-                $this->resultFinalizer->finalizeRequestFromAttempt($request, $attempt->fresh() ?? $attempt);
 
-                return $attempt;
+                if ($lifecycle->status->isTerminal()) {
+                    $attempt = $this->resultFinalizer->finalizeAttempt($attempt, $lifecycle);
+                    $this->resultFinalizer->finalizeRequestFromAttempt($request, $attempt->fresh() ?? $attempt);
+                } else {
+                    ImageGenerationAttemptRecord::query()
+                        ->whereKey($attempt->getKey())
+                        ->whereNotIn('status', ['succeeded', 'failed', 'cancelled'])
+                        ->update([
+                            'provider_request_id' => $submission->providerRequestId,
+                            'provider_job_id' => $submission->providerJobId,
+                            'submitted_at' => now(),
+                            'status' => $lifecycle->status->value,
+                            'next_poll_at' => now()->addSeconds(60),
+                        ]);
+                    $freshAttempt = $attempt->fresh() ?? $attempt;
+                    $this->stateTransitionService->projectAttemptToRequest($request, $freshAttempt);
+                }
             }
+
+            return $attempt;
         }
 
         if ($submission->status === GenerationStatus::Failed) {

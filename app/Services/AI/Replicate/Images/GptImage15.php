@@ -189,4 +189,17 @@ final class GptImage15 extends AbstractReplicateImageModelDriver
             ],
         );
     }
+
+    /**
+     * @return array<string, array{key: string, label: string, amount_micros: int|null, currency: string|null, source: string|null}>
+     */
+    public static function catalogPricingSchema(): array
+    {
+        return [
+            'quality_low' => ['key' => 'quality_low', 'label' => 'Low quality', 'amount_micros' => 13_000, 'currency' => 'USD', 'source' => 'calculated'],
+            'quality_medium' => ['key' => 'quality_medium', 'label' => 'Medium quality', 'amount_micros' => 50_000, 'currency' => 'USD', 'source' => 'calculated'],
+            'quality_high' => ['key' => 'quality_high', 'label' => 'High quality', 'amount_micros' => 136_000, 'currency' => 'USD', 'source' => 'calculated'],
+            'quality_auto' => ['key' => 'quality_auto', 'label' => 'Auto quality', 'amount_micros' => 136_000, 'currency' => 'USD', 'source' => 'calculated'],
+        ];
+    }
 }

@@ -167,4 +167,14 @@ final class FluxKontextMax extends AbstractReplicateImageModelDriver
             ],
         );
     }
+
+    /**
+     * @return array<string, array{key: string, label: string, amount_micros: int|null, currency: string|null, source: string|null}>
+     */
+    public static function catalogPricingSchema(): array
+    {
+        return [
+            'flat' => ['key' => 'flat', 'label' => 'Flat rate', 'amount_micros' => 80_000, 'currency' => 'USD', 'source' => 'calculated'],
+        ];
+    }
 }

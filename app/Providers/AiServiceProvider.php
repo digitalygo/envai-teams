@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Providers;
 
 use App\Services\AI\Base\AbstractProviderDriver;
+use App\Services\AI\BlackForestLabs\BlackForestLabsProviderDriver;
+use App\Services\AI\BytePlus\BytePlusProviderDriver;
 use App\Services\AI\Fal\FalProviderDriver;
 use App\Services\AI\Helpers\BinaryImageConverter;
 use App\Services\AI\Helpers\DnsPinner;
@@ -17,9 +19,11 @@ use App\Services\AI\Lifecycle\FallbackOrchestrator;
 use App\Services\AI\Lifecycle\OutboundWebhookPayloadFactory;
 use App\Services\AI\Lifecycle\ResultFinalizer;
 use App\Services\AI\Lifecycle\StateTransitionService;
+use App\Services\AI\ModelCatalogService;
 use App\Services\AI\OpenAI\OpenAIProviderDriver;
 use App\Services\AI\ProviderDispatcher;
 use App\Services\AI\ProviderRegistry;
+use App\Services\AI\Recraft\RecraftProviderDriver;
 use App\Services\AI\Replicate\ReplicateProviderDriver;
 use App\Services\AI\Routing\ImageRouter;
 use App\Services\AI\Routing\ProviderScorer;
@@ -78,6 +82,11 @@ final class AiServiceProvider extends ServiceProvider
 
         $this->app->singleton(OutboundWebhookPayloadFactory::class, fn (): OutboundWebhookPayloadFactory => new OutboundWebhookPayloadFactory);
         $this->app->singleton(ProviderEventRecorder::class, fn (): ProviderEventRecorder => new ProviderEventRecorder);
+
+        $this->app->singleton(ModelCatalogService::class, fn (Application $app): ModelCatalogService => new ModelCatalogService(
+            $app[ProviderRegistry::class],
+            $app,
+        ));
     }
 
     public function boot(): void
@@ -96,6 +105,9 @@ final class AiServiceProvider extends ServiceProvider
             new VertexProviderDriver($this->app[Factory::class]),
             new FalProviderDriver($this->app[Factory::class]),
             new OpenAIProviderDriver($this->app[Factory::class]),
+            new BlackForestLabsProviderDriver($this->app[Factory::class]),
+            new RecraftProviderDriver($this->app[Factory::class]),
+            new BytePlusProviderDriver($this->app[Factory::class]),
         ];
     }
 }

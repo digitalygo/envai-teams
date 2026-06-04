@@ -156,8 +156,24 @@ final class Generate
             $rawResponse = $submission->meta['raw_response'] ?? null;
             if (is_array($rawResponse)) {
                 $lifecycle = $pair->modelDriver->interpretLifecyclePayload($rawResponse, $record);
-                $attempt = $this->resultFinalizer->finalizeAttempt($attempt, $lifecycle);
-                $record = $this->resultFinalizer->finalizeRequestFromAttempt($record, $attempt);
+
+                if ($lifecycle->status->isTerminal()) {
+                    $attempt = $this->resultFinalizer->finalizeAttempt($attempt, $lifecycle);
+                    $record = $this->resultFinalizer->finalizeRequestFromAttempt($record, $attempt);
+                } else {
+                    ImageGenerationAttemptRecord::query()
+                        ->whereKey($attempt->getKey())
+                        ->whereNotIn('status', ['succeeded', 'failed', 'cancelled'])
+                        ->update([
+                            'provider_request_id' => $submission->providerRequestId,
+                            'provider_job_id' => $submission->providerJobId,
+                            'submitted_at' => now(),
+                            'status' => $lifecycle->status->value,
+                            'next_poll_at' => now()->addSeconds(60),
+                        ]);
+                    $attempt = $attempt->fresh() ?? $attempt;
+                    $record = $this->stateTransitionService->projectAttemptToRequest($record, $attempt);
+                }
             }
 
             return $record;

@@ -270,6 +270,18 @@ final class Flux2Max extends AbstractReplicateImageModelDriver
     }
 
     /**
+     * Baseline for 1 MP output, no input images. Actual price varies by resolution and input image megapixels.
+     *
+     * @return array<string, array{key: string, label: string, amount_micros: int|null, currency: string|null, source: string|null}>
+     */
+    public static function catalogPricingSchema(): array
+    {
+        return [
+            'formula_baseline_1mp' => ['key' => 'formula_baseline_1mp', 'label' => 'Baseline: 1 MP output, no input images', 'amount_micros' => 70_000, 'currency' => 'USD', 'source' => 'calculated'],
+        ];
+    }
+
+    /**
      * @param  InputImageData[]|null  $inputImages
      */
     private function computeInputMegapixelsFromImages(?array $inputImages): ?float

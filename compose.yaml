@@ -24,6 +24,9 @@ services:
             VERTEX_AI_API_KEY: '${VERTEX_AI_API_KEY}'
             FAL_API_KEY: '${FAL_API_KEY}'
             OPENAI_API_KEY: '${OPENAI_API_KEY}'
+            BLACK_FOREST_LABS_API_KEY: '${BLACK_FOREST_LABS_API_KEY}'
+            BLACK_FOREST_LABS_WEBHOOK_SECRET: '${BLACK_FOREST_LABS_WEBHOOK_SECRET}'
+            BYTEPLUS_API_KEY: '${BYTEPLUS_API_KEY}'
         volumes:
             - '.:/var/www/html'
         networks:
@@ -99,6 +102,9 @@ services:
             VERTEX_AI_API_KEY: '${VERTEX_AI_API_KEY}'
             FAL_API_KEY: '${FAL_API_KEY}'
             OPENAI_API_KEY: '${OPENAI_API_KEY}'
+            BLACK_FOREST_LABS_API_KEY: '${BLACK_FOREST_LABS_API_KEY}'
+            BLACK_FOREST_LABS_WEBHOOK_SECRET: '${BLACK_FOREST_LABS_WEBHOOK_SECRET}'
+            BYTEPLUS_API_KEY: '${BYTEPLUS_API_KEY}'
         volumes:
             - '.:/var/www/html'
         networks:
@@ -127,6 +133,9 @@ services:
             VERTEX_AI_API_KEY: '${VERTEX_AI_API_KEY}'
             FAL_API_KEY: '${FAL_API_KEY}'
             OPENAI_API_KEY: '${OPENAI_API_KEY}'
+            BLACK_FOREST_LABS_API_KEY: '${BLACK_FOREST_LABS_API_KEY}'
+            BLACK_FOREST_LABS_WEBHOOK_SECRET: '${BLACK_FOREST_LABS_WEBHOOK_SECRET}'
+            BYTEPLUS_API_KEY: '${BYTEPLUS_API_KEY}'
         volumes:
             - '.:/var/www/html'
         networks:

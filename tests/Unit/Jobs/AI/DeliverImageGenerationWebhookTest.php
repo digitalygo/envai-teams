@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 use App\Jobs\AI\DeliverImageGenerationWebhook;
 use App\Models\ImageGenerationAttemptRecord;
+use App\Models\ImageGenerationDeliveryEvent;
 use App\Models\ImageGenerationRequestRecord;
+use App\Services\AI\Enums\ClientWebhookDeliveryStatus;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Lifecycle\OutboundWebhookPayloadFactory;
 use Illuminate\Http\Client\Factory;
@@ -494,5 +496,336 @@ describe('DeliverImageGenerationWebhook dispatchability', function (): void {
         Bus::assertDispatched(DeliverImageGenerationWebhook::class, function (DeliverImageGenerationWebhook $job) use ($id): bool {
             return $job->requestId === $id;
         });
+    });
+});
+
+describe('DeliverImageGenerationWebhook response status code persistence', function (): void {
+    it('persists response_status_code on 200 response', function (): void {
+        $record = createDeliverableRecord('https://example.com/webhook');
+
+        Http::fake([
+            'https://example.com/webhook' => Http::response('', 200),
+        ]);
+
+        $job = new DeliverImageGenerationWebhook((string) $record->getKey());
+        $job->handle(app(OutboundWebhookPayloadFactory::class), app(Factory::class));
+
+        $deliveryEvent = ImageGenerationDeliveryEvent::query()
+            ->where('request_id', (string) $record->getKey())
+            ->first();
+
+        expect($deliveryEvent)->not->toBeNull();
+        expect($deliveryEvent->status)->toBe(ClientWebhookDeliveryStatus::Delivered);
+        expect($deliveryEvent->response_status_code)->toBe(200);
+    });
+
+    it('persists response_status_code on non-2xx response', function (): void {
+        $record = createDeliverableRecord('https://example.com/webhook');
+
+        Http::fake([
+            'https://example.com/webhook' => Http::response('', 404),
+        ]);
+
+        $job = new DeliverImageGenerationWebhook((string) $record->getKey());
+        $job->handle(app(OutboundWebhookPayloadFactory::class), app(Factory::class));
+
+        $deliveryEvent = ImageGenerationDeliveryEvent::query()
+            ->where('request_id', (string) $record->getKey())
+            ->first();
+
+        expect($deliveryEvent)->not->toBeNull();
+        expect($deliveryEvent->status)->toBe(ClientWebhookDeliveryStatus::Failed);
+        expect($deliveryEvent->response_status_code)->toBe(404);
+    });
+
+    it('persists response_status_code on 500 response', function (): void {
+        $record = createDeliverableRecord('https://example.com/webhook');
+
+        Http::fake([
+            'https://example.com/webhook' => Http::response('', 500),
+        ]);
+
+        $job = new DeliverImageGenerationWebhook((string) $record->getKey());
+        $job->handle(app(OutboundWebhookPayloadFactory::class), app(Factory::class));
+
+        $deliveryEvent = ImageGenerationDeliveryEvent::query()
+            ->where('request_id', (string) $record->getKey())
+            ->first();
+
+        expect($deliveryEvent)->not->toBeNull();
+        expect($deliveryEvent->status)->toBe(ClientWebhookDeliveryStatus::Failed);
+        expect($deliveryEvent->response_status_code)->toBe(500);
+    });
+
+    it('leaves response_status_code null on connection exception', function (): void {
+        $record = createDeliverableRecord('https://example.com/webhook');
+
+        Http::fake([
+            'https://example.com/webhook' => function (Request $request): never {
+                throw new RuntimeException('Connection refused');
+            },
+        ]);
+
+        $job = new DeliverImageGenerationWebhook((string) $record->getKey());
+        $job->handle(app(OutboundWebhookPayloadFactory::class), app(Factory::class));
+
+        $deliveryEvent = ImageGenerationDeliveryEvent::query()
+            ->where('request_id', (string) $record->getKey())
+            ->first();
+
+        expect($deliveryEvent)->not->toBeNull();
+        expect($deliveryEvent->status)->toBe(ClientWebhookDeliveryStatus::Failed);
+        expect($deliveryEvent->response_status_code)->toBeNull();
+    });
+
+    it('nulls stale response_status_code on retry transport failure', function (): void {
+        $record = createDeliverableRecord('https://example.com/webhook');
+
+        $existing = new ImageGenerationDeliveryEvent;
+        $existing->request_id = (string) $record->getKey();
+        $existing->event_name = 'image_generation_finalized';
+        $existing->target_url = 'https://example.com/webhook';
+        $existing->payload = [];
+        $existing->attempt_count = 1;
+        $existing->status = ClientWebhookDeliveryStatus::Failed;
+        $existing->response_status_code = 404;
+        $existing->save();
+
+        Http::fake([
+            'https://example.com/webhook' => function (Request $request): never {
+                throw new RuntimeException('Connection refused');
+            },
+        ]);
+
+        $job = new DeliverImageGenerationWebhook((string) $record->getKey());
+        $job->handle(app(OutboundWebhookPayloadFactory::class), app(Factory::class));
+
+        $deliveryEvent = ImageGenerationDeliveryEvent::query()
+            ->where('request_id', (string) $record->getKey())
+            ->first();
+
+        expect($deliveryEvent)->not->toBeNull();
+        expect($deliveryEvent->status)->toBe(ClientWebhookDeliveryStatus::Failed);
+        expect($deliveryEvent->response_status_code)->toBeNull();
+        expect($deliveryEvent->attempt_count)->toBe(2);
+    });
+});
+
+describe('DeliverImageGenerationWebhook selectPreferredIp', function (): void {
+    beforeEach(function (): void {
+        $this->job = new DeliverImageGenerationWebhook('any-id');
+        $this->ref = new ReflectionClass($this->job);
+        $this->method = $this->ref->getMethod('selectPreferredIp');
+    });
+
+    it('prefers IPv4 over IPv6 when both present', function (): void {
+        $ips = ['2001:db8::1', '93.184.216.34', '2a00:1450::1'];
+
+        $result = $this->method->invoke($this->job, $ips);
+
+        expect($result)->toBe('93.184.216.34');
+    });
+
+    it('returns IPv6 when no IPv4 addresses present', function (): void {
+        $ips = ['2001:db8::1', '2a00:1450::1'];
+
+        $result = $this->method->invoke($this->job, $ips);
+
+        expect($result)->toBe('2001:db8::1');
+    });
+
+    it('returns IPv4 when only IPv4 present', function (): void {
+        $ips = ['93.184.216.34', '8.8.8.8'];
+
+        $result = $this->method->invoke($this->job, $ips);
+
+        expect($result)->toBe('93.184.216.34');
+    });
+
+    it('returns null for empty array', function (): void {
+        $result = $this->method->invoke($this->job, []);
+
+        expect($result)->toBeNull();
+    });
+});
+
+describe('DeliverImageGenerationWebhook idempotency', function (): void {
+    it('skips delivery when already delivered for same request', function (): void {
+        $record = createDeliverableRecord('https://example.com/webhook');
+
+        $existing = new ImageGenerationDeliveryEvent;
+        $existing->request_id = (string) $record->getKey();
+        $existing->event_name = 'image_generation_finalized';
+        $existing->target_url = 'https://example.com/webhook';
+        $existing->payload = [];
+        $existing->attempt_count = 1;
+        $existing->status = ClientWebhookDeliveryStatus::Delivered;
+        $existing->response_status_code = 200;
+        $existing->save();
+
+        Http::fake();
+
+        $job = new DeliverImageGenerationWebhook((string) $record->getKey());
+        $job->handle(app(OutboundWebhookPayloadFactory::class), app(Factory::class));
+
+        Http::assertNothingSent();
+
+        $count = ImageGenerationDeliveryEvent::query()
+            ->where('request_id', (string) $record->getKey())
+            ->count();
+
+        expect($count)->toBe(1);
+    });
+
+    it('reuses existing row on retry instead of creating duplicate', function (): void {
+        $record = createDeliverableRecord('https://example.com/webhook');
+
+        $existing = new ImageGenerationDeliveryEvent;
+        $existing->request_id = (string) $record->getKey();
+        $existing->event_name = 'image_generation_finalized';
+        $existing->target_url = 'https://example.com/webhook';
+        $existing->payload = [];
+        $existing->attempt_count = 1;
+        $existing->status = ClientWebhookDeliveryStatus::Failed;
+        $existing->save();
+
+        Http::fake([
+            'https://example.com/webhook' => Http::response('', 200),
+        ]);
+
+        $job = new DeliverImageGenerationWebhook((string) $record->getKey());
+        $job->handle(app(OutboundWebhookPayloadFactory::class), app(Factory::class));
+
+        $count = ImageGenerationDeliveryEvent::query()
+            ->where('request_id', (string) $record->getKey())
+            ->count();
+
+        expect($count)->toBe(1);
+
+        $deliveryEvent = ImageGenerationDeliveryEvent::query()
+            ->where('request_id', (string) $record->getKey())
+            ->first();
+
+        expect($deliveryEvent)->not->toBeNull();
+        expect($deliveryEvent->attempt_count)->toBe(2);
+        expect($deliveryEvent->status)->toBe(ClientWebhookDeliveryStatus::Delivered);
+        expect($deliveryEvent->response_status_code)->toBe(200);
+    });
+
+    it('does not send HTTP POST when already delivered', function (): void {
+        $record = createDeliverableRecord('https://example.com/webhook');
+
+        $existing = new ImageGenerationDeliveryEvent;
+        $existing->request_id = (string) $record->getKey();
+        $existing->event_name = 'image_generation_finalized';
+        $existing->target_url = 'https://example.com/webhook';
+        $existing->payload = [];
+        $existing->attempt_count = 1;
+        $existing->status = ClientWebhookDeliveryStatus::Delivered;
+        $existing->response_status_code = 200;
+        $existing->save();
+
+        Http::fake([
+            'https://example.com/webhook' => Http::response('', 200),
+        ]);
+
+        $job = new DeliverImageGenerationWebhook((string) $record->getKey());
+        $job->handle(app(OutboundWebhookPayloadFactory::class), app(Factory::class));
+
+        Http::assertNothingSent();
+    });
+
+    it('does not send HTTP POST when a delivery attempt is already in progress', function (): void {
+        $record = createDeliverableRecord('https://example.com/webhook');
+
+        $existing = new ImageGenerationDeliveryEvent;
+        $existing->request_id = (string) $record->getKey();
+        $existing->event_name = 'image_generation_finalized';
+        $existing->target_url = 'https://example.com/webhook';
+        $existing->payload = [];
+        $existing->attempt_count = 1;
+        $existing->status = ClientWebhookDeliveryStatus::Attempting;
+        $existing->save();
+
+        Http::fake([
+            'https://example.com/webhook' => Http::response('', 200),
+        ]);
+
+        $job = new DeliverImageGenerationWebhook((string) $record->getKey());
+        $job->handle(app(OutboundWebhookPayloadFactory::class), app(Factory::class));
+
+        Http::assertNothingSent();
+
+        $deliveryEvent = ImageGenerationDeliveryEvent::query()
+            ->where('request_id', (string) $record->getKey())
+            ->first();
+
+        expect($deliveryEvent)->not->toBeNull();
+        expect($deliveryEvent->status)->toBe(ClientWebhookDeliveryStatus::Attempting);
+        expect($deliveryEvent->attempt_count)->toBe(1);
+    });
+
+    it('reclaims stale attempting row and delivers', function (): void {
+        $record = createDeliverableRecord('https://example.com/webhook');
+
+        $stale = new ImageGenerationDeliveryEvent;
+        $stale->request_id = (string) $record->getKey();
+        $stale->event_name = 'image_generation_finalized';
+        $stale->target_url = 'https://example.com/webhook';
+        $stale->payload = [];
+        $stale->attempt_count = 2;
+        $stale->status = ClientWebhookDeliveryStatus::Attempting;
+        $stale->last_attempt_at = now()->subSeconds(61);
+        $stale->save();
+
+        Http::fake([
+            'https://example.com/webhook' => Http::response('', 200),
+        ]);
+
+        $job = new DeliverImageGenerationWebhook((string) $record->getKey());
+        $job->handle(app(OutboundWebhookPayloadFactory::class), app(Factory::class));
+
+        Http::assertSent(function (Request $request): bool {
+            return $request->url() === 'https://example.com/webhook';
+        });
+
+        $deliveryEvent = ImageGenerationDeliveryEvent::query()
+            ->where('request_id', (string) $record->getKey())
+            ->first();
+
+        expect($deliveryEvent)->not->toBeNull();
+        expect($deliveryEvent->status)->toBe(ClientWebhookDeliveryStatus::Delivered);
+        expect($deliveryEvent->attempt_count)->toBe(3);
+    });
+
+    it('does not reclaim fresh attempting row', function (): void {
+        $record = createDeliverableRecord('https://example.com/webhook');
+
+        $fresh = new ImageGenerationDeliveryEvent;
+        $fresh->request_id = (string) $record->getKey();
+        $fresh->event_name = 'image_generation_finalized';
+        $fresh->target_url = 'https://example.com/webhook';
+        $fresh->payload = [];
+        $fresh->attempt_count = 2;
+        $fresh->status = ClientWebhookDeliveryStatus::Attempting;
+        $fresh->last_attempt_at = now()->subSeconds(30);
+        $fresh->save();
+
+        Http::fake([
+            'https://example.com/webhook' => Http::response('', 200),
+        ]);
+
+        $job = new DeliverImageGenerationWebhook((string) $record->getKey());
+        $job->handle(app(OutboundWebhookPayloadFactory::class), app(Factory::class));
+
+        Http::assertNothingSent();
+
+        $deliveryEvent = ImageGenerationDeliveryEvent::query()
+            ->where('request_id', (string) $record->getKey())
+            ->first();
+
+        expect($deliveryEvent)->not->toBeNull();
+        expect($deliveryEvent->status)->toBe(ClientWebhookDeliveryStatus::Attempting);
+        expect($deliveryEvent->attempt_count)->toBe(2);
     });
 });

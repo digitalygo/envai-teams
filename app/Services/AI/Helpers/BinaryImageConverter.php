@@ -12,6 +12,10 @@ final class BinaryImageConverter
 
     public function toFormat(string $binary, string $targetFormat, string $sourceFormat = 'jpeg'): string
     {
+        if ($sourceFormat === 'svg' || $targetFormat === 'svg') {
+            return $binary;
+        }
+
         return $this->formatConverter->convert($binary, $sourceFormat, $targetFormat);
     }
 
@@ -28,6 +32,7 @@ final class BinaryImageConverter
         return match ($mimeType) {
             'image/jpeg' => 'jpeg',
             'image/webp' => 'webp',
+            'image/svg+xml' => 'svg',
             default => 'png',
         };
     }
@@ -44,6 +49,7 @@ final class BinaryImageConverter
         return match ($format) {
             'jpeg', 'jpg' => 'image/jpeg',
             'webp' => 'image/webp',
+            'svg' => 'image/svg+xml',
             default => 'image/png',
         };
     }

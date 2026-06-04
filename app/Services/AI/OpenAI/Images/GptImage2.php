@@ -159,4 +159,21 @@ final class GptImage2 extends AbstractOpenAIImageModelDriver
             ],
         );
     }
+
+    /**
+     * @return array<string, array{key: string, label: string, amount_micros: int|null, currency: string|null, source: string|null}>
+     */
+    public static function catalogPricingSchema(): array
+    {
+        return [
+            'quality_low_square' => ['key' => 'quality_low_square', 'label' => 'Low quality, square', 'amount_micros' => 6_000, 'currency' => 'USD', 'source' => 'openai_direct'],
+            'quality_medium_square' => ['key' => 'quality_medium_square', 'label' => 'Medium quality, square', 'amount_micros' => 53_000, 'currency' => 'USD', 'source' => 'openai_direct'],
+            'quality_high_square' => ['key' => 'quality_high_square', 'label' => 'High quality, square', 'amount_micros' => 211_000, 'currency' => 'USD', 'source' => 'openai_direct'],
+            'quality_auto_square' => ['key' => 'quality_auto_square', 'label' => 'Auto quality, square', 'amount_micros' => 211_000, 'currency' => 'USD', 'source' => 'openai_direct'],
+            'quality_low_non_square' => ['key' => 'quality_low_non_square', 'label' => 'Low quality, non-square', 'amount_micros' => 5_000, 'currency' => 'USD', 'source' => 'openai_direct'],
+            'quality_medium_non_square' => ['key' => 'quality_medium_non_square', 'label' => 'Medium quality, non-square', 'amount_micros' => 41_000, 'currency' => 'USD', 'source' => 'openai_direct'],
+            'quality_high_non_square' => ['key' => 'quality_high_non_square', 'label' => 'High quality, non-square', 'amount_micros' => 165_000, 'currency' => 'USD', 'source' => 'openai_direct'],
+            'quality_auto_non_square' => ['key' => 'quality_auto_non_square', 'label' => 'Auto quality, non-square', 'amount_micros' => 165_000, 'currency' => 'USD', 'source' => 'openai_direct'],
+        ];
+    }
 }

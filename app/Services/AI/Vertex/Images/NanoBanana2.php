@@ -124,4 +124,16 @@ final class NanoBanana2 extends AbstractVertexImageModelDriver
             ],
         );
     }
+
+    /**
+     * @return array<string, array{key: string, label: string, amount_micros: int|null, currency: string|null, source: string|null}>
+     */
+    public static function catalogPricingSchema(): array
+    {
+        return [
+            'resolution_1k' => ['key' => 'resolution_1k', 'label' => '1K resolution', 'amount_micros' => 67_000, 'currency' => 'USD', 'source' => 'calculated'],
+            'resolution_2k' => ['key' => 'resolution_2k', 'label' => '2K resolution', 'amount_micros' => 101_000, 'currency' => 'USD', 'source' => 'calculated'],
+            'resolution_4k' => ['key' => 'resolution_4k', 'label' => '4K resolution', 'amount_micros' => 151_000, 'currency' => 'USD', 'source' => 'calculated'],
+        ];
+    }
 }

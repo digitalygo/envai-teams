@@ -9,8 +9,10 @@ use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Enums\ClientWebhookDeliveryStatus;
 use App\Services\AI\Lifecycle\OutboundWebhookPayloadFactory;
 use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Http\Client\Factory;
+use Illuminate\Support\Facades\DB;
 
 final class DeliverImageGenerationWebhook implements ShouldQueue
 {
@@ -39,36 +41,103 @@ final class DeliverImageGenerationWebhook implements ShouldQueue
             return;
         }
 
+        $deliveryEvent = $this->acquireOrCreateDeliveryEvent($webhookUrl);
+
+        if ($deliveryEvent->status === ClientWebhookDeliveryStatus::Delivered) {
+            return;
+        }
+
         $resolvedIp = $this->resolveValidatedIp($webhookUrl);
         if ($resolvedIp === null) {
             return;
         }
 
-        $payload = $payloadFactory->make($record);
+        if (! $this->claimDeliveryAttempt($deliveryEvent)) {
+            return;
+        }
 
-        $deliveryEvent = new ImageGenerationDeliveryEvent;
-        $deliveryEvent->request_id = $this->requestId;
-        $deliveryEvent->event_name = 'image_generation_finalized';
+        $payload = $payloadFactory->make($record);
         $deliveryEvent->target_url = $webhookUrl;
         $deliveryEvent->payload = $payload;
-        $deliveryEvent->attempt_count = 1;
-        $deliveryEvent->last_attempt_at = now();
-        $deliveryEvent->status = ClientWebhookDeliveryStatus::Attempting;
-        $deliveryEvent->save();
 
         try {
             $response = $http->withOptions($this->buildHttpOptions($webhookUrl, $resolvedIp))
                 ->post($webhookUrl, $payload);
 
+            $deliveryEvent->response_status_code = $response->status();
             $deliveryEvent->status = $response->successful()
                 ? ClientWebhookDeliveryStatus::Delivered
                 : ClientWebhookDeliveryStatus::Failed;
             $deliveryEvent->delivered_at = $response->successful() ? now() : null;
-        } catch (\Throwable $e) {
+        } catch (\Throwable) {
             $deliveryEvent->status = ClientWebhookDeliveryStatus::Failed;
+            $deliveryEvent->response_status_code = null;
         }
 
         $deliveryEvent->save();
+    }
+
+    private function acquireOrCreateDeliveryEvent(string $webhookUrl): ImageGenerationDeliveryEvent
+    {
+        try {
+            return ImageGenerationDeliveryEvent::query()->firstOrCreate(
+                [
+                    'request_id' => $this->requestId,
+                    'event_name' => 'image_generation_finalized',
+                ],
+                [
+                    'target_url' => $webhookUrl,
+                    'payload' => [],
+                    'attempt_count' => 0,
+                    'status' => ClientWebhookDeliveryStatus::Pending,
+                ],
+            );
+        } catch (UniqueConstraintViolationException) {
+            return ImageGenerationDeliveryEvent::query()
+                ->where('request_id', $this->requestId)
+                ->where('event_name', 'image_generation_finalized')
+                ->firstOrFail();
+        }
+    }
+
+    private function claimDeliveryAttempt(ImageGenerationDeliveryEvent $deliveryEvent): bool
+    {
+        $excluded = [
+            ClientWebhookDeliveryStatus::Attempting->value,
+            ClientWebhookDeliveryStatus::Delivered->value,
+        ];
+
+        $staleThreshold = now()->subSeconds($this->staleAttemptingThresholdSeconds());
+
+        $updated = DB::table('image_generation_delivery_events')
+            ->where('id', $deliveryEvent->id)
+            ->where(function ($query) use ($excluded, $staleThreshold): void {
+                $query
+                    ->whereNotIn('status', $excluded)
+                    ->orWhere(function ($sub) use ($staleThreshold): void {
+                        $sub->where('status', ClientWebhookDeliveryStatus::Attempting->value)
+                            ->where('last_attempt_at', '<', $staleThreshold);
+                    });
+            })
+            ->update([
+                'status' => ClientWebhookDeliveryStatus::Attempting->value,
+                'attempt_count' => DB::raw('attempt_count + 1'),
+                'last_attempt_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+        if ($updated === 0) {
+            return false;
+        }
+
+        $deliveryEvent->refresh();
+
+        return true;
+    }
+
+    private function staleAttemptingThresholdSeconds(): int
+    {
+        return 60;
     }
 
     /**
@@ -182,13 +251,27 @@ final class DeliverImageGenerationWebhook implements ShouldQueue
             }
         }
 
-        foreach ($allIps as $ip) {
+        return $this->selectPreferredIp($allIps);
+    }
+
+    /**
+     * @param  string[]  $ips
+     */
+    private function selectPreferredIp(array $ips): ?string
+    {
+        foreach ($ips as $ip) {
+            if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+                return $ip;
+            }
+        }
+
+        foreach ($ips as $ip) {
             if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
                 return $ip;
             }
         }
 
-        return $allIps[0];
+        return null;
     }
 
     private function isDeniedIp(string $ip): bool

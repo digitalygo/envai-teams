@@ -61,4 +61,20 @@ return [
         ],
     ],
 
+    'black_forest_labs' => [
+        'api_key' => env('BLACK_FOREST_LABS_API_KEY'),
+        'base_url' => env('BLACK_FOREST_LABS_BASE_URL', 'https://api.bfl.ai'),
+        'webhook_secret' => env('BLACK_FOREST_LABS_WEBHOOK_SECRET'),
+    ],
+
+    'recraft' => [
+        'api_key' => env('RECRAFT_API_KEY'),
+        'base_url' => env('RECRAFT_BASE_URL', 'https://external.api.recraft.ai'),
+    ],
+
+    'byteplus' => [
+        'api_key' => env('BYTEPLUS_API_KEY'),
+        'base_url' => env('BYTEPLUS_BASE_URL', 'https://ark.ap-southeast.bytepluses.com/api/v3'),
+    ],
+
 ];

@@ -9,6 +9,7 @@ use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Routing\Exceptions\InvalidSignatureException;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
@@ -61,6 +62,19 @@ return Application::configure(basePath: dirname(__DIR__))
                         'message' => 'The requested resource was not found.',
                     ],
                 ], 404);
+            }
+
+            return null;
+        });
+
+        $exceptions->render(function (InvalidSignatureException $e, Request $request): ?JsonResponse {
+            if ($request->is('api/*')) {
+                return response()->json([
+                    'error' => [
+                        'type' => 'access_denied',
+                        'message' => 'Invalid or expired signature.',
+                    ],
+                ], 403);
             }
 
             return null;

@@ -159,13 +159,16 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
         try {
             $submission = $pair->providerDriver->submit($record, $pair->modelDriver, $payload);
 
+            $eventPayload = $submission->meta;
+            unset($eventPayload['_raw_response_preserved']);
+
             $eventRecorder->recordSubmitAck(
                 requestId: (string) $record->getKey(),
                 attemptId: (string) $attempt->getKey(),
                 provider: $attempt->provider,
                 providerRequestId: $submission->providerRequestId,
                 providerJobId: $submission->providerJobId,
-                payload: $submission->meta,
+                payload: $eventPayload,
             );
         } catch (ProviderResponseException $e) {
             $eventRecorder->recordSubmitError(
@@ -198,11 +201,29 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
         }
 
         if ($submission->status === GenerationStatus::Succeeded) {
-            $rawResponse = $submission->meta['raw_response'] ?? null;
+            $rawResponse = $submission->meta['_raw_response_preserved'] ?? $submission->meta['raw_response'] ?? null;
             if (is_array($rawResponse)) {
                 $lifecycle = $pair->modelDriver->interpretLifecyclePayload($rawResponse, $record);
-                $attempt = $resultFinalizer->finalizeAttempt($attempt, $lifecycle);
-                $resultFinalizer->finalizeRequestFromAttempt($record->fresh() ?? $record, $attempt->fresh() ?? $attempt);
+
+                if ($lifecycle->status->isTerminal()) {
+                    $attempt = $resultFinalizer->finalizeAttempt($attempt, $lifecycle);
+                    $resultFinalizer->finalizeRequestFromAttempt($record->fresh() ?? $record, $attempt->fresh() ?? $attempt);
+                } else {
+                    ImageGenerationAttemptRecord::query()
+                        ->whereKey($attempt->getKey())
+                        ->whereNotIn('status', ['succeeded', 'failed', 'cancelled'])
+                        ->update([
+                            'provider_request_id' => $submission->providerRequestId,
+                            'provider_job_id' => $submission->providerJobId,
+                            'submitted_at' => now(),
+                            'status' => $lifecycle->status->value,
+                            'next_poll_at' => now()->addSeconds(60),
+                        ]);
+                    $stateTransitionService->projectAttemptToRequest(
+                        $record->fresh() ?? $record,
+                        $attempt->fresh() ?? $attempt,
+                    );
+                }
             }
 
             return;

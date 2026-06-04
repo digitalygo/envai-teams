@@ -28,6 +28,7 @@ final class ImageGenerationDeliveryEvent extends Model
         'last_attempt_at',
         'delivered_at',
         'status',
+        'response_status_code',
     ];
 
     /**
@@ -40,6 +41,7 @@ final class ImageGenerationDeliveryEvent extends Model
             'payload' => 'array',
             'last_attempt_at' => 'datetime',
             'delivered_at' => 'datetime',
+            'response_status_code' => 'integer',
         ];
     }
 }

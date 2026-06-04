@@ -11,6 +11,7 @@ use App\Services\AI\Data\Responses\StoredArtifactData;
 use App\Services\AI\Helpers\BinaryImageConverter;
 use App\Services\AI\ProviderRegistry;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\URL;
 use RuntimeException;
 
 final class ArtifactStorageService
@@ -143,7 +144,8 @@ final class ArtifactStorageService
         $actualMime = $this->binaryImageConverter->detectMimeType($binary)
             ?? $this->binaryImageConverter->mimeTypeForFormat($effectiveTarget);
 
-        $disk = 'public';
+        $isSvg = $actualMime === 'image/svg+xml' || $effectiveTarget === 'svg';
+        $disk = $isSvg ? 'local' : 'public';
         $filename = sprintf(
             '%s/%s_%d.%s',
             $recordKey,
@@ -156,12 +158,26 @@ final class ArtifactStorageService
         Storage::disk($disk)->put($path, $binary);
         $size = Storage::disk($disk)->size($path);
 
+        $publicUrl = null;
+        $downloadUrl = null;
+
+        if ($isSvg) {
+            $downloadUrl = URL::temporarySignedRoute(
+                'artifacts.download',
+                now()->addDay(),
+                ['path' => $path],
+            );
+        } else {
+            $publicUrl = Storage::disk($disk)->url($path);
+        }
+
         return new StoredArtifactData(
             disk: $disk,
             path: $path,
             mimeType: $actualMime,
             size: $size,
-            publicUrl: Storage::disk($disk)->url($path),
+            publicUrl: $publicUrl,
+            downloadUrl: $downloadUrl,
         );
     }
 }

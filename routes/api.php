@@ -1,7 +1,9 @@
 <?php
 
+use App\Actions\v1\Artifact\Download as ArtifactDownload;
 use App\Actions\v1\Image\Generate as ImageGenerate;
 use App\Actions\v1\Image\Get as ImageGet;
+use App\Actions\v1\Image\Models as ImageModels;
 use App\Actions\v1\Image\Upload as ImageUpload;
 use App\Actions\v1\ProviderWebhook\Handle as ProviderWebhookHandle;
 use App\Actions\v1\System\UpSystemAction;
@@ -23,7 +25,12 @@ Route::group(['prefix' => 'v1'], function () {
         Route::post('/generations', ImageGenerate::class);
         Route::get('/generations/{record}', ImageGet::class);
         Route::post('/uploads', ImageUpload::class);
+        Route::get('/models', ImageModels::class);
     });
+
+    Route::get('/artifacts/download', ArtifactDownload::class)
+        ->name('artifacts.download')
+        ->middleware('signed');
 
     Route::group(['prefix' => 'webhooks/providers'], function () {
         Route::post('/{provider}', ProviderWebhookHandle::class);

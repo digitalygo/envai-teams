@@ -182,4 +182,15 @@ final class NanoBananaPro extends AbstractFalImageModelDriver
             ],
         );
     }
+
+    /**
+     * @return array<string, array{key: string, label: string, amount_micros: int|null, currency: string|null, source: string|null}>
+     */
+    public static function catalogPricingSchema(): array
+    {
+        return [
+            'resolution_1k_2k' => ['key' => 'resolution_1k_2k', 'label' => '1K-2K resolution', 'amount_micros' => 150_000, 'currency' => 'USD', 'source' => 'calculated'],
+            'resolution_4k' => ['key' => 'resolution_4k', 'label' => '4K resolution', 'amount_micros' => 300_000, 'currency' => 'USD', 'source' => 'calculated'],
+        ];
+    }
 }

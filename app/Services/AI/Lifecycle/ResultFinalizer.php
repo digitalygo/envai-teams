@@ -68,13 +68,14 @@ final class ResultFinalizer
                     'quality' => $update->response->quality,
                     'warnings' => $update->response->warnings,
                 ];
-                $payload['result_files'] = array_map(fn ($f) => [
+                $payload['result_files'] = array_map(fn ($f) => array_filter([
                     'disk' => $f->disk,
                     'path' => $f->path,
                     'mime_type' => $f->mimeType,
                     'size' => $f->size,
                     'public_url' => $f->publicUrl,
-                ], $files);
+                    'download_url' => $f->downloadUrl,
+                ], fn ($v): bool => $v !== null), $files);
 
                 if ($update->price !== null) {
                     $payload['price_amount_micros'] = $update->price->amountMicros;
@@ -115,6 +116,10 @@ final class ResultFinalizer
         }
 
         if ($attempt->superseded_at !== null) {
+            return $record;
+        }
+
+        if (! $attempt->status instanceof GenerationStatus || ! $attempt->status->isTerminal()) {
             return $record;
         }
 
@@ -225,13 +230,14 @@ final class ResultFinalizer
                     'quality' => $update->response->quality,
                     'warnings' => $update->response->warnings,
                 ];
-                $payload['result_files'] = array_map(fn ($f) => [
+                $payload['result_files'] = array_map(fn ($f) => array_filter([
                     'disk' => $f->disk,
                     'path' => $f->path,
                     'mime_type' => $f->mimeType,
                     'size' => $f->size,
                     'public_url' => $f->publicUrl,
-                ], $files);
+                    'download_url' => $f->downloadUrl,
+                ], fn ($v): bool => $v !== null), $files);
 
                 if ($update->price !== null) {
                     $payload['price_amount_micros'] = $update->price->amountMicros;
@@ -287,7 +293,7 @@ final class ResultFinalizer
             $file = $files[$index] ?? null;
             $actualMimeType = $file?->mimeType ?? $img->mimeType;
             $actualFormat = $this->binaryImageConverter->formatFromMimeType($actualMimeType);
-            $localUrl = $file?->publicUrl ?? null;
+            $localUrl = $file?->downloadUrl ?? $file?->publicUrl ?? null;
 
             return [
                 'provider_asset_id' => $img->providerAssetId,
