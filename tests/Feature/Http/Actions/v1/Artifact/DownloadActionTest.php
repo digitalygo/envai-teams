@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
 
@@ -15,7 +16,7 @@ describe('Artifact Download signed route', function (): void {
         $path = 'generated/test-key/test-key_0.svg';
         Storage::disk('local')->put($path, $svgContent);
 
-        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['path' => $path]);
+        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['path' => $path], absolute: false);
 
         $response = $this->get($signedUrl);
 
@@ -35,7 +36,7 @@ describe('Artifact Download signed route', function (): void {
 
     it('rejects tampered signature', function (): void {
         $path = 'generated/test-key/test-key_0.svg';
-        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['path' => $path]);
+        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['path' => $path], absolute: false);
         $tamperedUrl = $signedUrl.'&signature=tampered-hash';
 
         $response = $this->get($tamperedUrl);
@@ -45,7 +46,7 @@ describe('Artifact Download signed route', function (): void {
 
     it('rejects path traversal attempts via signed URL', function (): void {
         $path = '../.env';
-        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['path' => $path]);
+        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['path' => $path], absolute: false);
 
         $response = $this->get($signedUrl);
 
@@ -54,7 +55,7 @@ describe('Artifact Download signed route', function (): void {
 
     it('rejects path not under generated/ prefix', function (): void {
         $path = 'other/secret.txt';
-        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['path' => $path]);
+        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['path' => $path], absolute: false);
 
         $response = $this->get($signedUrl);
 
@@ -62,7 +63,7 @@ describe('Artifact Download signed route', function (): void {
     });
 
     it('returns 404 for non-existent file with valid signature', function (): void {
-        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['path' => 'generated/missing/file.svg']);
+        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['path' => 'generated/missing/file.svg'], absolute: false);
 
         $response = $this->get($signedUrl);
 
@@ -74,12 +75,47 @@ describe('Artifact Download signed route', function (): void {
         $path = 'generated/csp-test/csp-test_0.svg';
         Storage::disk('local')->put($path, $svgContent);
 
-        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['path' => $path]);
+        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['path' => $path], absolute: false);
 
         $response = $this->get($signedUrl);
 
         $response->assertSuccessful();
         $csp = $response->headers->get('Content-Security-Policy');
         expect($csp)->toContain("default-src 'none'");
+    });
+
+    it('relative signed URL validates when requested through a different host', function (): void {
+        Config::set('app.url', 'https://original.example.com');
+
+        $svgContent = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>';
+        $path = 'generated/proxy-test/proxy-test_0.svg';
+        Storage::disk('local')->put($path, $svgContent);
+
+        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['path' => $path], absolute: false);
+
+        expect($signedUrl)->not->toContain('http');
+        expect($signedUrl)->toStartWith('/');
+
+        $response = $this->get($signedUrl, ['Host' => 'ngrok-proxy.example.com']);
+
+        $response->assertSuccessful();
+        expect($response->content())->toBe($svgContent);
+    });
+
+    it('generated relative signed URL does not embed host or scheme', function (): void {
+        Config::set('app.url', 'https://original.example.com');
+
+        $signedUrl = URL::temporarySignedRoute(
+            'artifacts.download',
+            now()->addHour(),
+            ['path' => 'generated/test/test_0.svg'],
+            absolute: false,
+        );
+
+        expect($signedUrl)->not->toContain('http');
+        expect($signedUrl)->not->toContain('original.example.com');
+        expect($signedUrl)->toContain('signature=');
+        expect($signedUrl)->toContain('expires=');
+        expect($signedUrl)->toContain('path=');
     });
 });

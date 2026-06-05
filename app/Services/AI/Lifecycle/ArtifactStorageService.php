@@ -166,6 +166,7 @@ final class ArtifactStorageService
                 'artifacts.download',
                 now()->addDay(),
                 ['path' => $path],
+                absolute: false,
             );
         } else {
             $publicUrl = Storage::disk($disk)->url($path);

@@ -45,7 +45,7 @@ final class GenerateRequest extends FormRequest
             'dimensions.width' => ['required_with:dimensions', 'integer', 'min:1'],
             'dimensions.height' => ['required_with:dimensions', 'integer', 'min:1'],
             'aspect_ratio' => ['sometimes', 'string', 'regex:/^\d+:\d+$|^as_input_image$/'],
-            'format' => ['sometimes', 'string', 'in:png,jpeg,webp'],
+            'format' => ['sometimes', 'string', 'in:png,jpeg,webp,svg'],
             'quality' => ['sometimes', 'integer', 'min:1', 'max:100'],
             'model_settings' => ['sometimes', 'array'],
             'providers' => ['sometimes', 'array', 'min:1', 'distinct'],
@@ -268,7 +268,7 @@ final class GenerateRequest extends FormRequest
             'input_images.*.mime_type.in' => 'The input image mime type must be one of: image/png, image/jpeg, image/webp, image/gif.',
             'resolution.regex' => 'The resolution must be a valid tier such as 1k, 2k, or 4k.',
             'aspect_ratio.regex' => 'The aspect ratio must be in WIDTH:HEIGHT format or as_input_image.',
-            'format.in' => 'The format must be one of: png, jpeg, webp.',
+            'format.in' => 'The format must be one of: png, jpeg, webp, svg.',
             'quality.min' => 'The quality must be between 1 and 100.',
             'quality.max' => 'The quality must be between 1 and 100.',
         ];

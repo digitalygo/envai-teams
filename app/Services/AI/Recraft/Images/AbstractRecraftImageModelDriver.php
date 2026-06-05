@@ -35,9 +35,29 @@ abstract class AbstractRecraftImageModelDriver extends AbstractImageModelDriver
         '9:16' => '1024x1820',
     ];
 
+    private const array ASPECT_TO_SIZE_MAP_PRO = [
+        '1:1' => '2048x2048',
+        '4:3' => '2732x2048',
+        '3:4' => '2048x2732',
+        '3:2' => '3072x2048',
+        '2:3' => '2048x3072',
+        '16:9' => '2688x1536',
+        '9:16' => '1536x2688',
+    ];
+
     abstract public function isVector(): bool;
 
     abstract protected function perImageMicros(): int;
+
+    public function supportsSvgFormat(): bool
+    {
+        return $this->isVector();
+    }
+
+    protected function isProFamily(): bool
+    {
+        return false;
+    }
 
     public static function provider(): string
     {
@@ -49,11 +69,10 @@ abstract class AbstractRecraftImageModelDriver extends AbstractImageModelDriver
      */
     public function supportedFields(): array
     {
-        $fields = ['aspect_ratio'];
+        $fields = ['aspect_ratio', 'format'];
 
         if (! $this->isVector()) {
             $fields[] = 'dimensions';
-            $fields[] = 'format';
         }
 
         return $fields;
@@ -82,15 +101,8 @@ abstract class AbstractRecraftImageModelDriver extends AbstractImageModelDriver
     {
         $schema = [
             'number_of_images' => ['type' => 'int', 'default' => 1, 'range' => [1, 6]],
-            'controls' => ['type' => 'array', 'default' => []],
-            'creativity' => ['type' => 'string', 'default' => 'standard', 'enum' => ['simple', 'standard', 'eccentric']],
-            'random_seed' => ['type' => 'int', 'default' => 0],
-            'block_nsfw' => ['type' => 'bool', 'default' => true],
+            'controls' => ['type' => 'array', 'default' => null],
         ];
-
-        if (! $this->isVector()) {
-            $schema['upscale'] = ['type' => 'string', 'default' => null, 'enum' => ['upscale4mp', 'upscale16mp']];
-        }
 
         if ($this->supportsStyle()) {
             $schema['style'] = ['type' => 'string', 'default' => null];
@@ -99,7 +111,7 @@ abstract class AbstractRecraftImageModelDriver extends AbstractImageModelDriver
         }
 
         if ($this->generationFamily() === 'v3') {
-            $schema['text_layout'] = ['type' => 'array', 'default' => []];
+            $schema['text_layout'] = ['type' => 'array', 'default' => null];
         }
 
         return $schema;
@@ -140,7 +152,7 @@ abstract class AbstractRecraftImageModelDriver extends AbstractImageModelDriver
             if ($key === 'style_id' && ($settings['style_id'] ?? null) === null) {
                 continue;
             }
-            if ($value === null) {
+            if ($value === null || $value === []) {
                 continue;
             }
 
@@ -166,11 +178,13 @@ abstract class AbstractRecraftImageModelDriver extends AbstractImageModelDriver
 
     private function resolveAspectSize(string $aspectRatio): ?string
     {
+        $map = $this->isProFamily() ? self::ASPECT_TO_SIZE_MAP_PRO : self::ASPECT_TO_SIZE_MAP;
+
         if ($aspectRatio === 'as_input_image') {
-            return self::ASPECT_TO_SIZE_MAP[self::DEFAULT_ASPECT_FALLBACK] ?? null;
+            return $map[self::DEFAULT_ASPECT_FALLBACK] ?? null;
         }
 
-        return self::ASPECT_TO_SIZE_MAP[$aspectRatio] ?? null;
+        return $map[$aspectRatio] ?? null;
     }
 
     /**
@@ -208,6 +222,13 @@ abstract class AbstractRecraftImageModelDriver extends AbstractImageModelDriver
                 throw new ProviderResponseException(
                     "Model_setting '{$key}' expected type '{$type}' for model '".static::model()."'.",
                     meta: ['field' => 'model_settings.'.$key, 'model' => static::model()],
+                );
+            }
+
+            if ($key === 'controls' && is_array($value) && array_is_list($value)) {
+                throw new ProviderResponseException(
+                    "Model_setting 'controls' must be an associative array (object) with string keys, not a list, for model '".static::model()."'.",
+                    meta: ['field' => 'model_settings.controls', 'model' => static::model()],
                 );
             }
 
@@ -282,7 +303,7 @@ abstract class AbstractRecraftImageModelDriver extends AbstractImageModelDriver
             resolution: null,
             dimensions: $request->dimensions,
             aspectRatio: $effectiveAspectRatio,
-            format: $this->isVector() ? null : $request->format,
+            format: $request->format,
             quality: null,
             modelSettings: $mergedSettings !== [] ? $mergedSettings : null,
         );
@@ -316,9 +337,9 @@ abstract class AbstractRecraftImageModelDriver extends AbstractImageModelDriver
         }
 
         if ($request->format !== null && $request->format !== '' && $request->format !== '0') {
-            if ($this->isVector()) {
+            if ($this->isVector() && $request->format !== 'svg') {
                 return new ProviderResponseException(
-                    'Model '.static::model().' does not support explicit format.',
+                    'Model '.static::model().' only supports svg format.',
                     meta: ['model' => static::model(), 'field' => 'format'],
                 );
             }

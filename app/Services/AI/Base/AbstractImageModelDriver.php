@@ -15,6 +15,11 @@ abstract class AbstractImageModelDriver extends AbstractModelDriver implements G
         return 'images';
     }
 
+    public function supportsSvgFormat(): bool
+    {
+        return false;
+    }
+
     protected function validateSupportedFields(ImageGenerationRequestData $request): void
     {
         $fields = $this->supportedFields();
@@ -38,6 +43,13 @@ abstract class AbstractImageModelDriver extends AbstractModelDriver implements G
                     meta: ['field' => $field, 'model' => static::model()],
                 );
             }
+        }
+
+        if ($request->format === 'svg' && ! $this->supportsSvgFormat()) {
+            throw new ProviderResponseException(
+                "Model '".static::model()."' does not support svg format.",
+                meta: ['field' => 'format', 'model' => static::model()],
+            );
         }
     }
 }

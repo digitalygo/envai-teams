@@ -26,6 +26,8 @@ beforeEach(function (): void {
     Storage::fake('public');
     Storage::fake('local');
     Config::set('services.vertex.api_key', 'test-vertex-key');
+    Config::set('services.recraft.api_key', 'test-recraft-key');
+    Config::set('services.recraft.base_url', 'https://external.api.recraft.ai');
 });
 
 function buildDeps(): array
@@ -66,6 +68,39 @@ function makeVertexAttemptAndRequest(): array
     $attempt->status = GenerationStatus::Accepted;
     $attempt->request_payload = ['prompt' => 'A sunset', 'webhook_url' => 'https://example.com/webhook'];
     $attempt->effective_payload = ['prompt' => 'A sunset'];
+    $attempt->save();
+
+    $record->update(['current_attempt_id' => (string) $attempt->getKey()]);
+
+    return [$record, $attempt];
+}
+
+function makeRecraftAttemptAndRequest(string $canonicalModel, string $concreteModel, string $modelDriverClass, array $effectivePayload = []): array
+{
+    $record = new ImageGenerationRequestRecord;
+    $record->model = $canonicalModel;
+    $record->webhook_url = 'https://example.com/webhook';
+    $record->provider = 'recraft';
+    $record->provider_driver = 'App\\Services\\AI\\Recraft\\RecraftProviderDriver';
+    $record->model_driver = $modelDriverClass;
+    $record->allowed_providers = ['recraft'];
+    $record->status = GenerationStatus::Accepted;
+    $record->request_payload = array_merge(['prompt' => 'Test prompt', 'webhook_url' => 'https://example.com/webhook'], $effectivePayload);
+    $record->effective_payload = array_merge(['prompt' => 'Test prompt'], $effectivePayload);
+    $record->save();
+
+    $attempt = new ImageGenerationAttemptRecord;
+    $attempt->request_id = (string) $record->getKey();
+    $attempt->attempt_number = 1;
+    $attempt->provider = 'recraft';
+    $attempt->model = $concreteModel;
+    $attempt->canonical_model = $canonicalModel;
+    $attempt->provider_driver = 'App\\Services\\AI\\Recraft\\RecraftProviderDriver';
+    $attempt->model_driver = $modelDriverClass;
+    $attempt->callback_token = 'test-cb';
+    $attempt->status = GenerationStatus::Accepted;
+    $attempt->request_payload = $record->request_payload;
+    $attempt->effective_payload = $record->effective_payload;
     $attempt->save();
 
     $record->update(['current_attempt_id' => (string) $attempt->getKey()]);
@@ -553,5 +588,68 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
         expect($record->error_payload['code'])->toBe('upload_unavailable');
 
         Event::assertDispatched(ImageGenerationFinalized::class);
+    });
+});
+
+describe('SubmitSynchronousImageGeneration Recraft SVG rehydration', function (): void {
+    it('recraft raster with format=svg surfaces provider_validation_error not internal_rehydration_error', function (): void {
+        [$record, $attempt] = makeRecraftAttemptAndRequest(
+            canonicalModel: 'recraft-ai/recraft-v4.1',
+            concreteModel: 'recraft/recraft-ai/recraft-v4.1',
+            modelDriverClass: 'App\\Services\\AI\\Recraft\\Images\\RecraftV41',
+            effectivePayload: ['format' => 'svg'],
+        );
+
+        Http::fake();
+
+        $job = new SubmitSynchronousImageGeneration((string) $record->getKey(), (string) $attempt->getKey());
+        $job->handle(...buildDeps());
+
+        Http::assertNothingSent();
+
+        $record = $record->fresh();
+        expect($record->status)->toBe(GenerationStatus::Failed);
+        expect($record->completed_at)->not->toBeNull();
+        expect($record->error_payload)->not->toBeNull();
+        expect($record->error_payload['code'])->toBe('provider_validation_error');
+        expect($record->error_payload['message'])->toContain('svg');
+
+        Event::assertDispatched(ImageGenerationFinalized::class);
+    });
+
+    it('recraft vector with format=svg succeeds through the queued job path', function (): void {
+        [$record, $attempt] = makeRecraftAttemptAndRequest(
+            canonicalModel: 'recraft-ai/recraft-v4.1-vector',
+            concreteModel: 'recraft/recraft-ai/recraft-v4.1-vector',
+            modelDriverClass: 'App\\Services\\AI\\Recraft\\Images\\RecraftV41Vector',
+            effectivePayload: ['format' => 'svg'],
+        );
+
+        Http::fake([
+            'external.api.recraft.ai/*' => Http::response([
+                'data' => [
+                    ['url' => 'https://img.recraft.ai/generated/image.svg'],
+                ],
+            ], 200),
+            'img.recraft.ai/*' => Http::response(
+                '<svg xmlns="http://www.w3.org/2000/svg"><rect width="100" height="100"/></svg>',
+                200,
+                ['Content-Type' => 'image/svg+xml'],
+            ),
+        ]);
+
+        $job = new SubmitSynchronousImageGeneration((string) $record->getKey(), (string) $attempt->getKey());
+        $job->handle(...buildDeps());
+
+        $record = $record->fresh();
+        expect($record->status)->toBe(GenerationStatus::Succeeded);
+        expect($record->completed_at)->not->toBeNull();
+        expect($record->result_payload)->not->toBeNull();
+        expect($record->result_files)->not->toBeNull();
+
+        Event::assertDispatched(ImageGenerationFinalized::class, function (ImageGenerationFinalized $event) use ($record): bool {
+            return $event->requestId === (string) $record->getKey()
+                && $event->status === GenerationStatus::Succeeded;
+        });
     });
 });

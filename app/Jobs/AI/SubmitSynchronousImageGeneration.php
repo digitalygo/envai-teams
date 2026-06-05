@@ -150,6 +150,10 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
             $this->finalizeRehydrationFailure($record, $attempt, $e, $resultFinalizer);
 
             return;
+        } catch (ProviderResponseException $e) {
+            $this->finalizeRehydrationFailure($record, $attempt, $e, $resultFinalizer);
+
+            return;
         } catch (Throwable $e) {
             $this->finalizeRehydrationFailure($record, $attempt, $e, $resultFinalizer);
 
@@ -335,20 +339,33 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
     private function finalizeRehydrationFailure(
         ImageGenerationRequestRecord $record,
         ImageGenerationAttemptRecord $attempt,
-        UploadRehydrationException|Throwable $e,
+        UploadRehydrationException|ProviderResponseException|Throwable $e,
         ResultFinalizer $resultFinalizer,
     ): void {
-        $code = $e instanceof UploadRehydrationException
-            ? $e->reasonCode
-            : 'internal_rehydration_error';
-
-        $message = $e instanceof UploadRehydrationException
-            ? $e->getMessage()
-            : 'Failed to rebuild generation request data for queued submission.';
+        if ($e instanceof UploadRehydrationException) {
+            $code = $e->reasonCode;
+            $message = $e->getMessage();
+            $meta = [];
+        } elseif ($e instanceof ProviderResponseException) {
+            $code = 'provider_validation_error';
+            $message = $e->getMessage();
+            $meta = [];
+            $allowedKeys = ['field', 'model', 'error_type'];
+            foreach ($allowedKeys as $key) {
+                if (array_key_exists($key, $e->meta)) {
+                    $meta[$key] = $e->meta[$key];
+                }
+            }
+        } else {
+            $code = 'internal_rehydration_error';
+            $message = 'Failed to rebuild generation request data for queued submission.';
+            $meta = [];
+        }
 
         $failure = new NormalizedFailureData(
             code: $code,
             message: $message,
+            meta: $meta,
         );
 
         $lifecycle = new LifecycleUpdateData(

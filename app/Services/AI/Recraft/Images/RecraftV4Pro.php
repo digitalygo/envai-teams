@@ -35,4 +35,9 @@ final class RecraftV4Pro extends AbstractRecraftImageModelDriver
     {
         return 250_000;
     }
+
+    protected function isProFamily(): bool
+    {
+        return true;
+    }
 }

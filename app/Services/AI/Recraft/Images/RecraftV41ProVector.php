@@ -35,4 +35,9 @@ final class RecraftV41ProVector extends AbstractRecraftImageModelDriver
     {
         return 300_000;
     }
+
+    protected function isProFamily(): bool
+    {
+        return true;
+    }
 }

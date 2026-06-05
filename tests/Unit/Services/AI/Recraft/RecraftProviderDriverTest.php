@@ -2,13 +2,16 @@
 
 declare(strict_types=1);
 
+use App\Models\ImageGenerationProviderEvent;
 use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Data\Requests\ImageDimensionsData;
 use App\Services\AI\Data\Requests\ImageGenerationRequestData;
 use App\Services\AI\Data\Responses\GeneratedImageData;
 use App\Services\AI\Data\Responses\ImageGenerationResponseData;
+use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Exceptions\ProviderResponseException;
 use App\Services\AI\Helpers\BinaryImageConverter;
+use App\Services\AI\Helpers\ProviderEventRecorder;
 use App\Services\AI\ModelCatalogService;
 use App\Services\AI\ProviderRegistry;
 use App\Services\AI\Recraft\Images\RecraftV2;
@@ -29,6 +32,8 @@ use App\Services\AI\Recraft\Images\RecraftV4ProVector;
 use App\Services\AI\Recraft\Images\RecraftV4Vector;
 use App\Services\AI\Recraft\RecraftProviderDriver;
 use Illuminate\Http\Client\Factory;
+use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Facades\Http;
 
 function makeRecraftRequest(array $overrides = []): ImageGenerationRequestData
 {
@@ -131,6 +136,62 @@ describe('RecraftProviderDriver registration', function (): void {
         $provider = new RecraftProviderDriver(app(Factory::class));
 
         expect($provider->authorizedDownloadHosts())->toContain('img.recraft.ai');
+    });
+
+    it('persists raw provider error body in provider event DB row on Recraft submit failure', function (): void {
+        Config::set('services.recraft.api_key', 'test-recraft-key');
+        Config::set('services.recraft.base_url', 'https://external.api.recraft.ai');
+
+        Http::fake([
+            'external.api.recraft.ai/*' => Http::response([
+                'code' => 'invalid_request_parameter',
+                'message' => 'Recraft doesn\'t support this size',
+            ], 400),
+        ]);
+
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'recraft-ai/recraft-v4.1-pro-vector';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->provider = 'recraft';
+        $record->provider_driver = RecraftProviderDriver::class;
+        $record->model_driver = RecraftV41ProVector::class;
+        $record->allowed_providers = ['recraft'];
+        $record->callback_token = 'test-cb';
+        $record->status = GenerationStatus::Accepted;
+        $record->request_payload = ['prompt' => 'test', 'webhook_url' => 'https://example.com/webhook'];
+        $record->effective_payload = ['prompt' => 'test', 'aspect_ratio' => '1:1'];
+        $record->save();
+
+        $provider = new RecraftProviderDriver(app(Factory::class));
+        $modelDriver = app(RecraftV41ProVector::class);
+
+        $eventRecorder = app(ProviderEventRecorder::class);
+
+        try {
+            $provider->submit($record, $modelDriver, ['model' => 'recraftv4_1_pro_vector', 'prompt' => 'test', 'size' => '1024x1024']);
+        } catch (ProviderResponseException $e) {
+            $eventRecorder->recordSubmitError(
+                requestId: (string) $record->getKey(),
+                attemptId: null,
+                provider: 'recraft',
+                providerRequestId: null,
+                providerJobId: null,
+                httpStatus: $e->statusCode,
+                payload: $e->meta,
+            );
+        }
+
+        $event = ImageGenerationProviderEvent::query()
+            ->where('request_id', (string) $record->getKey())
+            ->where('event_kind', 'submit-error')
+            ->first();
+
+        expect($event)->not->toBeNull();
+        expect($event->payload)->toBeArray();
+        expect($event->payload)->toHaveKey('raw_response');
+        expect($event->payload['raw_response'])->toHaveKey('code', 'invalid_request_parameter');
+        expect($event->payload['raw_response'])->toHaveKey('message', 'Recraft doesn\'t support this size');
+        expect($event->payload)->toHaveKey('_http_status', 400);
     });
 });
 
@@ -255,17 +316,19 @@ describe('Recraft raster model payload mapping', function (): void {
         $payload = $this->driver->buildProviderPayload($normalized);
 
         expect($payload)->toHaveKey('n', 1);
-        expect($payload)->toHaveKey('creativity', 'standard');
-        expect($payload)->toHaveKey('block_nsfw', true);
         expect($payload)->not->toHaveKey('number_of_images');
+        expect($payload)->not->toHaveKey('controls');
+        expect($payload)->not->toHaveKey('creativity');
+        expect($payload)->not->toHaveKey('block_nsfw');
+        expect($payload)->not->toHaveKey('random_seed');
+        expect($payload)->not->toHaveKey('upscale');
     });
 
-    it('passes through explicit model settings', function (): void {
+    it('passes through explicit valid model settings', function (): void {
         $request = makeRecraftRequest([
             'model_settings' => [
                 'number_of_images' => 3,
-                'creativity' => 'eccentric',
-                'random_seed' => 42,
+                'controls' => ['colors' => ['#FF0000'], 'style' => 'detailed'],
             ],
         ]);
         $normalized = $this->driver->normalizeRequest($request);
@@ -273,8 +336,30 @@ describe('Recraft raster model payload mapping', function (): void {
 
         expect($payload)->toHaveKey('n', 3);
         expect($payload)->not->toHaveKey('number_of_images');
-        expect($payload)->toHaveKey('creativity', 'eccentric');
-        expect($payload)->toHaveKey('random_seed', 42);
+        expect($payload)->toHaveKey('controls');
+        expect($payload['controls'])->toBe(['colors' => ['#FF0000'], 'style' => 'detailed']);
+    });
+
+    it('rejects controls when passed as empty list', function (): void {
+        $request = makeRecraftRequest([
+            'model_settings' => [
+                'controls' => [],
+            ],
+        ]);
+
+        expect(fn () => $this->driver->normalizeRequest($request))
+            ->toThrow(ProviderResponseException::class);
+    });
+
+    it('rejects controls when passed as indexed list', function (): void {
+        $request = makeRecraftRequest([
+            'model_settings' => [
+                'controls' => ['some', 'list', 'values'],
+            ],
+        ]);
+
+        expect(fn () => $this->driver->normalizeRequest($request))
+            ->toThrow(ProviderResponseException::class);
     });
 
     it('throws on input_images', function (): void {
@@ -309,9 +394,9 @@ describe('Recraft raster model payload mapping', function (): void {
             ->toThrow(ProviderResponseException::class);
     });
 
-    it('throws on invalid creativity value', function (): void {
+    it('throws when creativity is used as a model_setting', function (): void {
         $request = makeRecraftRequest([
-            'model_settings' => ['creativity' => 'ultra'],
+            'model_settings' => ['creativity' => 'eccentric'],
         ]);
 
         expect(fn () => $this->driver->normalizeRequest($request))
@@ -325,6 +410,78 @@ describe('Recraft raster model payload mapping', function (): void {
 
         expect(fn () => $this->driver->normalizeRequest($request))
             ->toThrow(ProviderResponseException::class);
+    });
+});
+
+describe('Recraft V4 raster model payload mapping', function (): void {
+    beforeEach(function (): void {
+        $this->driver = app(RecraftV4::class);
+    });
+
+    it('produces minimal payload without invalid default fields', function (): void {
+        $request = makeRecraftRequest(['model' => 'recraft-ai/recraft-v4']);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKeys(['model', 'prompt', 'size', 'n']);
+        expect($payload['model'])->toBe('recraftv4');
+        expect($payload['n'])->toBe(1);
+        expect($payload)->not->toHaveKey('number_of_images');
+        expect($payload)->not->toHaveKey('controls');
+        expect($payload)->not->toHaveKey('creativity');
+        expect($payload)->not->toHaveKey('block_nsfw');
+        expect($payload)->not->toHaveKey('random_seed');
+        expect($payload)->not->toHaveKey('upscale');
+        expect($payload)->not->toHaveKey('style');
+        expect($payload)->not->toHaveKey('style_id');
+        expect($payload)->not->toHaveKey('text_layout');
+    });
+
+    it('passes through valid associative controls for V4', function (): void {
+        $request = makeRecraftRequest([
+            'model' => 'recraft-ai/recraft-v4',
+            'model_settings' => [
+                'controls' => ['colors' => ['#FF0000'], 'style' => 'detailed'],
+                'number_of_images' => 2,
+            ],
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('controls');
+        expect($payload['controls'])->toBe(['colors' => ['#FF0000'], 'style' => 'detailed']);
+        expect($payload)->toHaveKey('n', 2);
+    });
+
+    it('RecraftV4 throws when format is svg', function (): void {
+        $request = makeRecraftRequest(['model' => 'recraft-ai/recraft-v4', 'format' => 'svg']);
+
+        expect(fn () => $this->driver->normalizeRequest($request))
+            ->toThrow(ProviderResponseException::class);
+    });
+
+    it('RecraftV4 supportsSvgFormat returns false', function (): void {
+        expect($this->driver->supportsSvgFormat())->toBeFalse();
+    });
+});
+
+describe('Recraft Pro family size mapping', function (): void {
+    it('RecraftV41ProVector maps 1:1 aspect to 2048x2048', function (): void {
+        $driver = app(RecraftV41ProVector::class);
+        $request = makeRecraftRequest(['model' => 'recraft-ai/recraft-v4.1-pro-vector', 'aspect_ratio' => '1:1']);
+        $normalized = $driver->normalizeRequest($request);
+        $payload = $driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('size', '2048x2048');
+    });
+
+    it('RecraftV41Pro maps 16:9 aspect to 2688x1536', function (): void {
+        $driver = app(RecraftV41Pro::class);
+        $request = makeRecraftRequest(['model' => 'recraft-ai/recraft-v4.1-pro', 'aspect_ratio' => '16:9']);
+        $normalized = $driver->normalizeRequest($request);
+        $payload = $driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('size', '2688x1536');
     });
 });
 
@@ -356,11 +513,20 @@ describe('Recraft vector model payload mapping', function (): void {
             ->toThrow(ProviderResponseException::class);
     });
 
-    it('throws on format for vector model', function (): void {
+    it('throws on non-svg format for vector model', function (): void {
         $request = makeRecraftRequest(['format' => 'png']);
 
         expect(fn () => $this->driver->normalizeRequest($request))
             ->toThrow(ProviderResponseException::class);
+    });
+
+    it('accepts svg format for vector model', function (): void {
+        $request = makeRecraftRequest(['format' => 'svg']);
+        $normalized = $this->driver->normalizeRequest($request);
+
+        expect($normalized->format)->toBe('svg');
+        $array = $normalized->toArray();
+        expect($array)->toHaveKey('format', 'svg');
     });
 
     it('accepts format for raster models', function (): void {
@@ -381,17 +547,35 @@ describe('Recraft vector model payload mapping', function (): void {
         expect($array)->toHaveKey('format', 'jpeg');
     });
 
+    it('throws when raster model receives svg format', function (): void {
+        $rasterDriver = app(RecraftV41::class);
+        $request = makeRecraftRequest(['format' => 'svg']);
+
+        expect(fn () => $rasterDriver->normalizeRequest($request))
+            ->toThrow(ProviderResponseException::class);
+    });
+
+    it('supportsSvgFormat returns true for vector models', function (): void {
+        expect($this->driver->supportsSvgFormat())->toBeTrue();
+    });
+
+    it('supportsSvgFormat returns false for raster models', function (): void {
+        $rasterDriver = app(RecraftV41::class);
+
+        expect($rasterDriver->supportsSvgFormat())->toBeFalse();
+    });
+
     it('does not include upscale in vector model settings', function (): void {
         $schema = $this->driver->modelSettingsSchema();
 
         expect($schema)->not->toHaveKey('upscale');
     });
 
-    it('includes upscale in raster model settings', function (): void {
+    it('does not include upscale in raster model settings', function (): void {
         $rasterDriver = app(RecraftV41::class);
         $schema = $rasterDriver->modelSettingsSchema();
 
-        expect($schema)->toHaveKey('upscale');
+        expect($schema)->not->toHaveKey('upscale');
     });
 });
 
@@ -694,7 +878,7 @@ describe('Recraft V2/V3 style support', function (): void {
 
         expect($schema)->toHaveKey('text_layout');
         expect($schema['text_layout']['type'])->toBe('array');
-        expect($schema['text_layout']['default'])->toBe([]);
+        expect($schema['text_layout']['default'])->toBeNull();
     });
 
     it('V3Vector includes text_layout in model settings schema', function (): void {

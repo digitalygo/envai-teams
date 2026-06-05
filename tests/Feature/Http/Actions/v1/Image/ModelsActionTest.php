@@ -508,8 +508,9 @@ describe('Recraft models in catalog', function (): void {
         $settings = collect($entry['model_settings'])->keyBy('key');
 
         expect($settings->has('number_of_images'))->toBeTrue();
-        expect($settings->has('creativity'))->toBeTrue();
-        expect($settings->has('block_nsfw'))->toBeTrue();
+        expect($settings->has('controls'))->toBeTrue();
+        expect($settings->has('creativity'))->toBeFalse();
+        expect($settings->has('block_nsfw'))->toBeFalse();
     });
 });
 

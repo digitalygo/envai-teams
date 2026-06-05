@@ -99,7 +99,7 @@ describe('Recraft Image Generate endpoint', function (): void {
             'format' => 'webp',
             'model_settings' => [
                 'number_of_images' => 2,
-                'creativity' => 'eccentric',
+                'controls' => ['colors' => ['#FF0000']],
             ],
         ]);
 
@@ -114,9 +114,10 @@ describe('Recraft Image Generate endpoint', function (): void {
                 && ($body['prompt'] ?? null) === 'Test prompt'
                 && ($body['size'] ?? null) === '1820x1024'
                 && ($body['n'] ?? null) === 2
-                && ($body['creativity'] ?? null) === 'eccentric'
+                && ($body['controls'] ?? null) === ['colors' => ['#FF0000']]
                 && ! array_key_exists('format', $body)
-                && ! array_key_exists('number_of_images', $body);
+                && ! array_key_exists('number_of_images', $body)
+                && ! array_key_exists('creativity', $body);
         });
     });
 
@@ -189,7 +190,7 @@ describe('Recraft Image Generate endpoint', function (): void {
         });
     });
 
-    it('returns 422 for vector with format', function (): void {
+    it('returns 422 for vector with non-svg format', function (): void {
         Http::fake();
 
         $response = $this->postJson('/api/v1/images/generations', [
@@ -198,6 +199,46 @@ describe('Recraft Image Generate endpoint', function (): void {
             'prompt' => 'Vector art',
             'webhook_url' => 'https://example.com/webhook',
             'format' => 'png',
+        ]);
+
+        $response
+            ->assertStatus(422)
+            ->assertJsonPath('error.type', 'validation_error');
+    });
+
+    it('accepts vector generation with svg format', function (): void {
+        fakeRecraftVectorSuccess();
+
+        $response = $this->postJson('/api/v1/images/generations', [
+            'model' => 'recraft-ai/recraft-v4.1-vector',
+            'providers' => ['recraft'],
+            'prompt' => 'SVG vector art',
+            'webhook_url' => 'https://example.com/webhook',
+            'format' => 'svg',
+        ]);
+
+        $response
+            ->assertStatus(202)
+            ->assertJsonPath('data.model', 'recraft-ai/recraft-v4.1-vector')
+            ->assertJsonPath('data.provider', 'recraft');
+
+        $record = ImageGenerationRequestRecord::query()
+            ->where('model', 'recraft-ai/recraft-v4.1-vector')
+            ->first();
+
+        expect($record)->not->toBeNull();
+        expect($record->effective_payload['format'])->toBe('svg');
+    });
+
+    it('returns 422 for raster model with svg format', function (): void {
+        Http::fake();
+
+        $response = $this->postJson('/api/v1/images/generations', [
+            'model' => 'recraft-ai/recraft-v4.1',
+            'providers' => ['recraft'],
+            'prompt' => 'Test prompt',
+            'webhook_url' => 'https://example.com/webhook',
+            'format' => 'svg',
         ]);
 
         $response
