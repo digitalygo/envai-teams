@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\AI\Routing;
 
+use App\Services\AI\Base\AbstractModelDriver;
 use App\Services\AI\Data\Requests\ImageGenerationRequestData;
 use App\Services\AI\Exceptions\UnknownModelException;
 use App\Services\AI\Helpers\ImageFormatConverter;
@@ -29,6 +30,12 @@ final class ImageRouter
         foreach ($candidateCodes as $concreteCode) {
             $entry = $this->registry->getModelMap()[$concreteCode] ?? null;
             if ($entry === null) {
+                continue;
+            }
+
+            /** @var class-string<AbstractModelDriver> $modelClass */
+            $modelClass = $entry['modelClass'];
+            if (! $modelClass::isPubliclyAvailable()) {
                 continue;
             }
 
@@ -89,6 +96,9 @@ final class ImageRouter
                     'format' => $request->format !== null,
                     'quality' => $request->quality !== null,
                     'input_images' => $request->inputImages !== null,
+                    'input_image' => $request->inputImage !== null,
+                    'mask_image' => $request->maskImage !== null,
+                    'objects_image' => $request->objectsImage !== null,
                 ],
                 'candidate_count' => count($candidates),
                 'reasons' => $incompatibilityReasons,
@@ -175,6 +185,9 @@ final class ImageRouter
 
         $canonicalFieldsToCheck = [
             'input_images' => $request->inputImages,
+            'input_image' => $request->inputImage,
+            'mask_image' => $request->maskImage,
+            'objects_image' => $request->objectsImage,
             'dimensions' => $request->dimensions,
             'resolution' => $request->resolution,
             'aspect_ratio' => $request->aspectRatio,

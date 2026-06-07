@@ -35,11 +35,27 @@ final class GenerateRequest extends FormRequest
             'model' => ['required', 'string', 'max:255'],
             'prompt' => ['required', 'string', 'max:5000'],
             'webhook_url' => ['required', 'string', 'url:https', 'max:2048'],
-            'input_images' => ['sometimes', 'array', 'max:10'],
+            'input_images' => ['sometimes', 'array', 'list', 'max:10'],
+            'input_images.*' => ['array:type,payload,reference,mime_type'],
             'input_images.*.type' => ['required_with:input_images', 'string', 'in:url,base64,upload_id'],
             'input_images.*.payload' => ['required_with:input_images', 'string', 'max:10485760'],
             'input_images.*.reference' => ['sometimes', 'nullable', 'string', 'max:255'],
             'input_images.*.mime_type' => ['sometimes', 'nullable', 'string', 'in:image/png,image/jpeg,image/webp'],
+            'input_image' => ['sometimes', 'array:type,payload,reference,mime_type'],
+            'input_image.type' => ['required_with:input_image', 'string', 'in:url,base64,upload_id'],
+            'input_image.payload' => ['required_with:input_image', 'string', 'max:10485760'],
+            'input_image.reference' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'input_image.mime_type' => ['sometimes', 'nullable', 'string', 'in:image/png,image/jpeg,image/webp'],
+            'mask_image' => ['sometimes', 'array:type,payload,reference,mime_type'],
+            'mask_image.type' => ['required_with:mask_image', 'string', 'in:url,base64,upload_id'],
+            'mask_image.payload' => ['required_with:mask_image', 'string', 'max:10485760'],
+            'mask_image.reference' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'mask_image.mime_type' => ['sometimes', 'nullable', 'string', 'in:image/png,image/jpeg,image/webp'],
+            'objects_image' => ['sometimes', 'array:type,payload,reference,mime_type'],
+            'objects_image.type' => ['required_with:objects_image', 'string', 'in:url,base64,upload_id'],
+            'objects_image.payload' => ['required_with:objects_image', 'string', 'max:10485760'],
+            'objects_image.reference' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'objects_image.mime_type' => ['sometimes', 'nullable', 'string', 'in:image/png,image/jpeg,image/webp'],
             'resolution' => ['sometimes', 'string', 'in:0.5k,1k,2k,3k,4k'],
             'dimensions' => ['sometimes', 'array:width,height'],
             'dimensions.width' => ['required_with:dimensions', 'integer', 'min:1'],
@@ -115,121 +131,285 @@ final class GenerateRequest extends FormRequest
                 }
             },
             function (Validator $validator): void {
-                $images = $this->input('input_images');
-                if (! is_array($images)) {
-                    return;
-                }
-
-                foreach ($images as $i => $image) {
-                    if (! is_array($image)) {
-                        continue;
-                    }
-
-                    $type = $image['type'] ?? null;
-
-                    if ($type === 'url') {
-                        $payload = $image['payload'] ?? '';
-                        if (! is_string($payload) || $payload === '') {
-                            continue;
-                        }
-
-                        $parsed = parse_url($payload);
-                        if (! is_array($parsed) || ! isset($parsed['scheme'])) {
-                            $validator->errors()->add(
-                                "input_images.{$i}.payload",
-                                'Input image URL is not valid.',
-                            );
-
-                            continue;
-                        }
-
-                        if (! in_array($parsed['scheme'], ['http', 'https'], true)) {
-                            $validator->errors()->add(
-                                "input_images.{$i}.payload",
-                                'Input image URL must use http or https scheme.',
-                            );
-
-                            continue;
-                        }
-
-                        if (! HostDnsValidator::isHostSafe($payload)) {
-                            $validator->errors()->add(
-                                "input_images.{$i}.payload",
-                                'Input image URL must not target private, reserved, or metadata network addresses.',
-                            );
-                        }
-                    }
-
-                    if ($type === 'upload_id') {
-                        $payload = $image['payload'] ?? '';
-                        if (! is_string($payload) || $payload === '') {
-                            $validator->errors()->add(
-                                "input_images.{$i}.payload",
-                                'Upload ID is required when type is upload_id.',
-                            );
-
-                            continue;
-                        }
-
-                        if (! preg_match(ImageUploadRecord::prefixRegex(), $payload)) {
-                            $validator->errors()->add(
-                                "input_images.{$i}.payload",
-                                'Upload ID format is not valid.',
-                            );
-
-                            continue;
-                        }
-
-                        $upload = ImageUploadRecord::query()->find($payload);
-
-                        if ($upload === null) {
-                            $validator->errors()->add(
-                                "input_images.{$i}.payload",
-                                'Upload record not found.',
-                            );
-
-                            continue;
-                        }
-
-                        if ($upload->isExpired()) {
-                            $validator->errors()->add(
-                                "input_images.{$i}.payload",
-                                'Upload record has expired.',
-                            );
-
-                            continue;
-                        }
-
-                        if (! Storage::disk($upload->disk)->exists($upload->file_path)) {
-                            $validator->errors()->add(
-                                "input_images.{$i}.payload",
-                                'Upload record file is no longer available.',
-                            );
-                        }
-                    }
-
-                    if ($type === 'base64') {
-                        $payload = $image['payload'] ?? '';
-                        if (! is_string($payload) || $payload === '') {
-                            continue;
-                        }
-
-                        $raw = $payload;
-                        if (str_contains($raw, ',')) {
-                            $parts = explode(',', $raw, 2);
-                            $raw = $parts[1] ?? $raw;
-                        }
-
-                        if (base64_decode($raw, true) === false) {
-                            $validator->errors()->add(
-                                "input_images.{$i}.payload",
-                                'Input image payload is not valid base64.',
-                            );
-                        }
-                    }
-                }
+                $this->validateMutualExclusion($validator);
+                $this->validateCompanionFields($validator);
+            },
+            function (Validator $validator): void {
+                $this->validateImageField('input_images', 'input_images', $validator);
+                $this->validateSingularImageField('input_image', $validator);
+                $this->validateSingularImageField('mask_image', $validator);
+                $this->validateSingularImageField('objects_image', $validator);
             },
         ];
+    }
+
+    private function validateMutualExclusion(Validator $validator): void
+    {
+        if ($this->has('input_image') && $this->has('input_images')) {
+            $validator->errors()->add(
+                'input_image',
+                "The 'input_image' and 'input_images' fields are mutually exclusive.",
+            );
+        }
+
+        if ($this->has('mask_image') && $this->has('input_images')) {
+            $validator->errors()->add(
+                'mask_image',
+                "The 'mask_image' field cannot be present when 'input_images' is present.",
+            );
+        }
+
+        if ($this->has('objects_image') && $this->has('input_images')) {
+            $validator->errors()->add(
+                'objects_image',
+                "The 'objects_image' field cannot be present when 'input_images' is present.",
+            );
+        }
+    }
+
+    private function validateCompanionFields(Validator $validator): void
+    {
+        if ($this->has('mask_image') && ! $this->has('input_image')) {
+            $validator->errors()->add(
+                'mask_image',
+                "The 'mask_image' field requires 'input_image' to be present.",
+            );
+        }
+
+        if ($this->has('objects_image') && ! $this->has('input_image')) {
+            $validator->errors()->add(
+                'objects_image',
+                "The 'objects_image' field requires 'input_image' to be present.",
+            );
+        }
+    }
+
+    private function validateImageField(string $fieldName, string $errorPrefix, Validator $validator): void
+    {
+        $images = $this->input($fieldName);
+        if (! is_array($images)) {
+            return;
+        }
+
+        foreach ($images as $i => $image) {
+            if (! is_array($image)) {
+                continue;
+            }
+
+            $type = $image['type'] ?? null;
+
+            if ($type === 'url') {
+                $payload = $image['payload'] ?? '';
+                if (! is_string($payload) || $payload === '') {
+                    continue;
+                }
+
+                $parsed = parse_url($payload);
+                if (! is_array($parsed) || ! isset($parsed['scheme'])) {
+                    $validator->errors()->add(
+                        "{$errorPrefix}.{$i}.payload",
+                        'Input image URL is not valid.',
+                    );
+
+                    continue;
+                }
+
+                if (! in_array($parsed['scheme'], ['http', 'https'], true)) {
+                    $validator->errors()->add(
+                        "{$errorPrefix}.{$i}.payload",
+                        'Input image URL must use http or https scheme.',
+                    );
+
+                    continue;
+                }
+
+                if (! HostDnsValidator::isHostSafe($payload)) {
+                    $validator->errors()->add(
+                        "{$errorPrefix}.{$i}.payload",
+                        'Input image URL must not target private, reserved, or metadata network addresses.',
+                    );
+                }
+            }
+
+            if ($type === 'upload_id') {
+                $payload = $image['payload'] ?? '';
+                if (! is_string($payload) || $payload === '') {
+                    $validator->errors()->add(
+                        "{$errorPrefix}.{$i}.payload",
+                        'Upload ID is required when type is upload_id.',
+                    );
+
+                    continue;
+                }
+
+                if (! preg_match(ImageUploadRecord::prefixRegex(), $payload)) {
+                    $validator->errors()->add(
+                        "{$errorPrefix}.{$i}.payload",
+                        'Upload ID format is not valid.',
+                    );
+
+                    continue;
+                }
+
+                $upload = ImageUploadRecord::query()->find($payload);
+
+                if ($upload === null) {
+                    $validator->errors()->add(
+                        "{$errorPrefix}.{$i}.payload",
+                        'Upload record not found.',
+                    );
+
+                    continue;
+                }
+
+                if ($upload->isExpired()) {
+                    $validator->errors()->add(
+                        "{$errorPrefix}.{$i}.payload",
+                        'Upload record has expired.',
+                    );
+
+                    continue;
+                }
+
+                if (! Storage::disk($upload->disk)->exists($upload->file_path)) {
+                    $validator->errors()->add(
+                        "{$errorPrefix}.{$i}.payload",
+                        'Upload record file is no longer available.',
+                    );
+                }
+            }
+
+            if ($type === 'base64') {
+                $payload = $image['payload'] ?? '';
+                if (! is_string($payload) || $payload === '') {
+                    continue;
+                }
+
+                $raw = $payload;
+                if (str_contains($raw, ',')) {
+                    $parts = explode(',', $raw, 2);
+                    $raw = $parts[1] ?? $raw;
+                }
+
+                if (base64_decode($raw, true) === false) {
+                    $validator->errors()->add(
+                        "{$errorPrefix}.{$i}.payload",
+                        'Input image payload is not valid base64.',
+                    );
+                }
+            }
+        }
+    }
+
+    private function validateSingularImageField(string $fieldName, Validator $validator): void
+    {
+        $image = $this->input($fieldName);
+        if (! is_array($image)) {
+            return;
+        }
+
+        $type = $image['type'] ?? null;
+
+        if ($type === 'url') {
+            $payload = $image['payload'] ?? '';
+            if (! is_string($payload) || $payload === '') {
+                return;
+            }
+
+            $parsed = parse_url($payload);
+            if (! is_array($parsed) || ! isset($parsed['scheme'])) {
+                $validator->errors()->add(
+                    "{$fieldName}.payload",
+                    'Input image URL is not valid.',
+                );
+
+                return;
+            }
+
+            if (! in_array($parsed['scheme'], ['http', 'https'], true)) {
+                $validator->errors()->add(
+                    "{$fieldName}.payload",
+                    'Input image URL must use http or https scheme.',
+                );
+
+                return;
+            }
+
+            if (! HostDnsValidator::isHostSafe($payload)) {
+                $validator->errors()->add(
+                    "{$fieldName}.payload",
+                    'Input image URL must not target private, reserved, or metadata network addresses.',
+                );
+            }
+        }
+
+        if ($type === 'upload_id') {
+            $payload = $image['payload'] ?? '';
+            if (! is_string($payload) || $payload === '') {
+                $validator->errors()->add(
+                    "{$fieldName}.payload",
+                    'Upload ID is required when type is upload_id.',
+                );
+
+                return;
+            }
+
+            if (! preg_match(ImageUploadRecord::prefixRegex(), $payload)) {
+                $validator->errors()->add(
+                    "{$fieldName}.payload",
+                    'Upload ID format is not valid.',
+                );
+
+                return;
+            }
+
+            $upload = ImageUploadRecord::query()->find($payload);
+
+            if ($upload === null) {
+                $validator->errors()->add(
+                    "{$fieldName}.payload",
+                    'Upload record not found.',
+                );
+
+                return;
+            }
+
+            if ($upload->isExpired()) {
+                $validator->errors()->add(
+                    "{$fieldName}.payload",
+                    'Upload record has expired.',
+                );
+
+                return;
+            }
+
+            if (! Storage::disk($upload->disk)->exists($upload->file_path)) {
+                $validator->errors()->add(
+                    "{$fieldName}.payload",
+                    'Upload record file is no longer available.',
+                );
+            }
+        }
+
+        if ($type === 'base64') {
+            $payload = $image['payload'] ?? '';
+            if (! is_string($payload) || $payload === '') {
+                return;
+            }
+
+            $raw = $payload;
+            if (str_contains($raw, ',')) {
+                $parts = explode(',', $raw, 2);
+                $raw = $parts[1] ?? $raw;
+            }
+
+            if (base64_decode($raw, true) === false) {
+                $validator->errors()->add(
+                    "{$fieldName}.payload",
+                    'Input image payload is not valid base64.',
+                );
+            }
+        }
     }
 
     /**
@@ -242,6 +422,9 @@ final class GenerateRequest extends FormRequest
             'prompt',
             'webhook_url',
             'input_images',
+            'input_image',
+            'mask_image',
+            'objects_image',
             'resolution',
             'dimensions',
             'aspect_ratio',
@@ -266,6 +449,15 @@ final class GenerateRequest extends FormRequest
             'input_images.*.payload.max' => 'The input image payload must not exceed 10 MB.',
             'input_images.*.type.in' => 'The input image type must be one of: url, base64, upload_id.',
             'input_images.*.mime_type.in' => 'The input image mime type must be one of: image/png, image/jpeg, image/webp.',
+            'input_image.*.payload.max' => 'The input image payload must not exceed 10 MB.',
+            'input_image.*.type.in' => 'The input image type must be one of: url, base64, upload_id.',
+            'input_image.*.mime_type.in' => 'The input image mime type must be one of: image/png, image/jpeg, image/webp.',
+            'mask_image.*.payload.max' => 'The mask image payload must not exceed 10 MB.',
+            'mask_image.*.type.in' => 'The mask image type must be one of: url, base64, upload_id.',
+            'mask_image.*.mime_type.in' => 'The mask image mime type must be one of: image/png, image/jpeg, image/webp.',
+            'objects_image.*.payload.max' => 'The objects image payload must not exceed 10 MB.',
+            'objects_image.*.type.in' => 'The objects image type must be one of: url, base64, upload_id.',
+            'objects_image.*.mime_type.in' => 'The objects image mime type must be one of: image/png, image/jpeg, image/webp.',
             'resolution.in' => 'The resolution must be one of: 0.5k, 1k, 2k, 3k, 4k.',
             'aspect_ratio.in' => 'The aspect ratio must be one of: 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 21:9, 9:21, as_input_image.',
             'format.in' => 'The format must be one of: png, jpeg, webp, svg.',

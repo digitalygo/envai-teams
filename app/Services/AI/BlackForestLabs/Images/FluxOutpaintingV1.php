@@ -27,6 +27,11 @@ final class FluxOutpaintingV1 extends AbstractBflImageModelDriver
         return '/v1/flux-tools/outpainting-v1';
     }
 
+    public static function isPubliclyAvailable(): bool
+    {
+        return false;
+    }
+
     /**
      * @return array<int, string>
      */

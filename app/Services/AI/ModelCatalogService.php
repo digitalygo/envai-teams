@@ -30,6 +30,10 @@ final readonly class ModelCatalogService
             $modelClass = $entry['modelClass'];
             $providerKey = $entry['provider'];
 
+            if (! $modelClass::isPubliclyAvailable()) {
+                continue;
+            }
+
             $canonical = $modelClass::canonicalModel();
 
             if (! isset($grouped[$canonical])) {

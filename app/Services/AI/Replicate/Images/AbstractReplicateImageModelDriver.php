@@ -150,7 +150,7 @@ abstract class AbstractReplicateImageModelDriver extends AbstractImageModelDrive
         $schema = $this->modelSettingsSchema();
         $merged = [];
 
-        $reservedCanonicalKeys = ['prompt', 'input_images', 'resolution', 'dimensions', 'aspect_ratio', 'format', 'quality'];
+        $reservedCanonicalKeys = ['prompt', 'input_images', 'input_image', 'mask_image', 'objects_image', 'resolution', 'dimensions', 'aspect_ratio', 'format', 'quality'];
 
         $providedSettings = $request->modelSettings ?? [];
         foreach ($providedSettings as $key => $value) {
@@ -273,18 +273,29 @@ abstract class AbstractReplicateImageModelDriver extends AbstractImageModelDrive
             return null;
         }
 
-        $images = $request->inputImages;
-
         if ($mode === 'single') {
-            if ($images !== null && count($images) > 1) {
-                throw new ProviderResponseException(
-                    'Model '.static::model().' accepts at most one input image.',
-                    meta: ['model' => static::model()],
-                );
+            $inputImage = $request->inputImage;
+            $inputImages = $request->inputImages;
+
+            if ($inputImage !== null) {
+                return $this->imageInputNormalizer->firstDataUri([$inputImage]);
             }
 
-            return $this->imageInputNormalizer->firstDataUri($images ?? []);
+            if ($inputImages !== null) {
+                if (count($inputImages) > 1) {
+                    throw new ProviderResponseException(
+                        'Model '.static::model().' accepts at most one input image. Use input_image instead of input_images for single-image models.',
+                        meta: ['model' => static::model()],
+                    );
+                }
+
+                return $this->imageInputNormalizer->firstDataUri($inputImages);
+            }
+
+            return null;
         }
+
+        $images = $request->inputImages;
 
         if ($images === null || $images === []) {
             return [];
@@ -342,6 +353,9 @@ abstract class AbstractReplicateImageModelDriver extends AbstractImageModelDrive
             prompt: $request->prompt,
             webhookUrl: $request->webhookUrl,
             inputImages: $request->inputImages,
+            inputImage: $request->inputImage,
+            maskImage: $request->maskImage,
+            objectsImage: $request->objectsImage,
             resolution: $effectiveResolution,
             dimensions: $effectiveDimensions,
             aspectRatio: $effectiveAspectRatio,
@@ -356,13 +370,6 @@ abstract class AbstractReplicateImageModelDriver extends AbstractImageModelDrive
         if ($request->inputImages !== null && $this->inputImageFieldMode() === 'none') {
             return new ProviderResponseException(
                 'Model '.static::model().' does not support input images.',
-                meta: ['model' => static::model(), 'field' => 'input_images'],
-            );
-        }
-
-        if ($this->inputImageFieldMode() === 'single' && $request->inputImages !== null && count($request->inputImages) > 1) {
-            return new ProviderResponseException(
-                'Model '.static::model().' accepts at most one input image.',
                 meta: ['model' => static::model(), 'field' => 'input_images'],
             );
         }

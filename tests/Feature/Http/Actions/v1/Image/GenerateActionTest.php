@@ -945,4 +945,340 @@ describe('Image Generate endpoint', function (): void {
             $response->assertStatus(202);
         });
     });
+
+    describe('singular input_image field', function (): void {
+        it('accepts input_image for flux/flux-kontext', function (): void {
+            $factory = app(Factory::class);
+            $ref = new ReflectionProperty($factory, 'stubCallbacks');
+            $ref->setAccessible(true);
+            $ref->setValue($factory, new Collection);
+
+            Http::fake([
+                'https://93.184.216.34/*' => Http::response(validPngBinary(), 200, ['Content-Type' => 'image/png']),
+                'api.replicate.com/*' => Http::response([
+                    'id' => 'pred_'.Str::random(16),
+                    'status' => 'starting',
+                    'version' => 'black-forest-labs/flux-kontext-max',
+                ], 201),
+            ]);
+
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'flux/flux-kontext',
+                'prompt' => 'Edit this image',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_image' => [
+                    'type' => 'url',
+                    'payload' => 'https://93.184.216.34/img.jpg',
+                ],
+            ]);
+
+            $response->assertStatus(202);
+        });
+
+        it('rejects input_images for flux/flux-kontext single-image-only model', function (): void {
+            Http::fake();
+
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'flux/flux-kontext',
+                'prompt' => 'Edit this image',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_images' => [
+                    ['type' => 'url', 'payload' => 'https://93.184.216.34/img.jpg'],
+                ],
+            ]);
+
+            $response
+                ->assertStatus(422)
+                ->assertJsonPath('error.type', 'validation_error');
+        });
+
+        it('returns 422 with associative input_images object instead of list', function (): void {
+            Http::fake();
+
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'google/nano-banana-2',
+                'prompt' => 'Test prompt',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_images' => [
+                    'foo' => [
+                        'type' => 'base64',
+                        'payload' => 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12Ng+M8AAAACAUEBizaJKwAAAABJRU5ErkJggg==',
+                    ],
+                ],
+            ]);
+
+            $response
+                ->assertStatus(422)
+                ->assertJsonPath('error.type', 'validation_error');
+
+            Http::assertNothingSent();
+        });
+
+        it('returns 422 when input_image and input_images are both present', function (): void {
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'google/nano-banana-2',
+                'prompt' => 'Test prompt',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_image' => [
+                    'type' => 'url',
+                    'payload' => 'https://example.com/img.jpg',
+                ],
+                'input_images' => [
+                    ['type' => 'url', 'payload' => 'https://example.com/img2.jpg'],
+                ],
+            ]);
+
+            $response
+                ->assertStatus(422)
+                ->assertJsonPath('error.type', 'validation_error')
+                ->assertJsonPath('error.details.input_image.0', "The 'input_image' and 'input_images' fields are mutually exclusive.");
+        });
+
+        it('returns 422 when mask_image is present without input_image', function (): void {
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'google/nano-banana-2',
+                'prompt' => 'Test prompt',
+                'webhook_url' => 'https://example.com/webhook',
+                'mask_image' => [
+                    'type' => 'url',
+                    'payload' => 'https://example.com/mask.jpg',
+                ],
+            ]);
+
+            $response
+                ->assertStatus(422)
+                ->assertJsonPath('error.type', 'validation_error')
+                ->assertJsonPath('error.details.mask_image.0', "The 'mask_image' field requires 'input_image' to be present.");
+        });
+
+        it('returns 422 when objects_image is present without input_image', function (): void {
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'google/nano-banana-2',
+                'prompt' => 'Test prompt',
+                'webhook_url' => 'https://example.com/webhook',
+                'objects_image' => [
+                    'type' => 'url',
+                    'payload' => 'https://example.com/object.jpg',
+                ],
+            ]);
+
+            $response
+                ->assertStatus(422)
+                ->assertJsonPath('error.type', 'validation_error')
+                ->assertJsonPath('error.details.objects_image.0', "The 'objects_image' field requires 'input_image' to be present.");
+        });
+
+        it('returns 422 when mask_image is present with input_images', function (): void {
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'google/nano-banana-2',
+                'prompt' => 'Test prompt',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_images' => [
+                    ['type' => 'url', 'payload' => 'https://example.com/img.jpg'],
+                ],
+                'mask_image' => [
+                    'type' => 'url',
+                    'payload' => 'https://example.com/mask.jpg',
+                ],
+            ]);
+
+            $response
+                ->assertStatus(422)
+                ->assertJsonPath('error.type', 'validation_error')
+                ->assertJsonPath('error.details.mask_image.0', "The 'mask_image' field cannot be present when 'input_images' is present.");
+        });
+
+        it('returns 422 when objects_image is present with input_images', function (): void {
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'google/nano-banana-2',
+                'prompt' => 'Test prompt',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_images' => [
+                    ['type' => 'url', 'payload' => 'https://example.com/img.jpg'],
+                ],
+                'objects_image' => [
+                    'type' => 'url',
+                    'payload' => 'https://example.com/object.jpg',
+                ],
+            ]);
+
+            $response
+                ->assertStatus(422)
+                ->assertJsonPath('error.type', 'validation_error')
+                ->assertJsonPath('error.details.objects_image.0', "The 'objects_image' field cannot be present when 'input_images' is present.");
+        });
+
+        it('accepts input_image with upload_id within aggregate budget', function (): void {
+            Storage::disk('local')->put('uploads/test.png', validPngBinary());
+            $upload = ImageUploadRecord::query()->create([
+                'disk' => 'local',
+                'file_path' => 'uploads/test.png',
+                'mime_type' => 'image/png',
+                'size' => 15,
+                'original_filename' => 'test.png',
+                'expires_at' => now()->addDay(),
+            ]);
+
+            Http::fake([
+                'api.replicate.com/*' => Http::response([
+                    'id' => 'pred_'.Str::random(16),
+                    'status' => 'starting',
+                    'version' => 'black-forest-labs/flux-kontext-max',
+                ], 201),
+            ]);
+
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'flux/flux-kontext',
+                'prompt' => 'Edit this image',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_image' => [
+                    'type' => 'upload_id',
+                    'payload' => (string) $upload->getKey(),
+                ],
+            ]);
+
+            $response->assertStatus(202);
+        });
+
+        it('returns 422 when singular upload_id format is invalid', function (): void {
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'flux/flux-kontext',
+                'prompt' => 'Edit this image',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_image' => [
+                    'type' => 'upload_id',
+                    'payload' => 'not-a-valid-ulid',
+                ],
+            ]);
+
+            $response
+                ->assertStatus(422)
+                ->assertJsonPath('error.type', 'validation_error');
+
+            $details = $response->json('error.details');
+            expect($details['input_image.payload'])->toBe(['Upload ID format is not valid.']);
+        });
+
+        it('returns 422 when singular upload_id record is expired', function (): void {
+            Storage::disk('local')->put('uploads/expired.png', validPngBinary());
+            $upload = ImageUploadRecord::query()->create([
+                'disk' => 'local',
+                'file_path' => 'uploads/expired.png',
+                'mime_type' => 'image/png',
+                'size' => 15,
+                'original_filename' => 'expired.png',
+                'expires_at' => now()->subHour(),
+            ]);
+
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'flux/flux-kontext',
+                'prompt' => 'Edit this image',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_image' => [
+                    'type' => 'upload_id',
+                    'payload' => (string) $upload->getKey(),
+                ],
+            ]);
+
+            $response
+                ->assertStatus(422)
+                ->assertJsonPath('error.type', 'validation_error');
+
+            $details = $response->json('error.details');
+            expect($details['input_image.payload'])->toBe(['Upload record has expired.']);
+        });
+
+        it('includes singular upload_id in aggregate budget calculation', function (): void {
+            Storage::disk('local')->put('uploads/near_limit.png', str_repeat('x', 40 * 1024 * 1024));
+            $upload = ImageUploadRecord::query()->create([
+                'disk' => 'local',
+                'file_path' => 'uploads/near_limit.png',
+                'mime_type' => 'image/png',
+                'size' => 40 * 1024 * 1024,
+                'original_filename' => 'near_limit.png',
+                'expires_at' => now()->addDay(),
+            ]);
+
+            Storage::disk('local')->put('uploads/small.png', validPngBinary());
+            $upload2 = ImageUploadRecord::query()->create([
+                'disk' => 'local',
+                'file_path' => 'uploads/small.png',
+                'mime_type' => 'image/png',
+                'size' => 15 * 1024 * 1024,
+                'original_filename' => 'small.png',
+                'expires_at' => now()->addDay(),
+            ]);
+
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'prunaai/p-image-edit',
+                'prompt' => 'Edit these images',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_image' => [
+                    'type' => 'upload_id',
+                    'payload' => (string) $upload->getKey(),
+                ],
+                'mask_image' => [
+                    'type' => 'upload_id',
+                    'payload' => (string) $upload2->getKey(),
+                ],
+            ]);
+
+            $response
+                ->assertStatus(422)
+                ->assertJsonPath('error.type', 'validation_error');
+
+            $details = $response->json('error.details');
+            expect($details['input_images'])->toBe(['The total size of uploaded images exceeds the maximum allowed aggregate budget.']);
+        });
+    });
+
+    describe('disabled paired-image models', function (): void {
+        it('returns 422 when flux/flux-tools/outpainting-v1 is requested', function (): void {
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'flux/flux-tools/outpainting-v1',
+                'prompt' => 'Test prompt',
+                'webhook_url' => 'https://example.com/webhook',
+            ]);
+
+            $response
+                ->assertStatus(422)
+                ->assertJsonPath('error.type', 'validation_error');
+        });
+
+        it('returns 422 when flux/flux-tools/erase-v1 is requested', function (): void {
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'flux/flux-tools/erase-v1',
+                'prompt' => 'Test prompt',
+                'webhook_url' => 'https://example.com/webhook',
+            ]);
+
+            $response
+                ->assertStatus(422)
+                ->assertJsonPath('error.type', 'validation_error');
+        });
+
+        it('returns 422 when flux/flux-tools/vto-v1 is requested', function (): void {
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'flux/flux-tools/vto-v1',
+                'prompt' => 'Test prompt',
+                'webhook_url' => 'https://example.com/webhook',
+            ]);
+
+            $response
+                ->assertStatus(422)
+                ->assertJsonPath('error.type', 'validation_error');
+        });
+
+        it('returns 422 when flux/flux-pro-1.0-fill is requested', function (): void {
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'flux/flux-pro-1.0-fill',
+                'prompt' => 'Test prompt',
+                'webhook_url' => 'https://example.com/webhook',
+            ]);
+
+            $response
+                ->assertStatus(422)
+                ->assertJsonPath('error.type', 'validation_error');
+        });
+    });
 });

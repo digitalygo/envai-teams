@@ -1056,3 +1056,33 @@ describe('Recraft inline b64_json size caps', function (): void {
         expect($lifecycle->failure->message)->toBe('Recraft inline image exceeds size limits.');
     });
 });
+
+describe('Recraft model_settings reserved keys rejection', function (): void {
+    it('rejects input_image as model_setting key', function (): void {
+        $driver = app(RecraftV41::class);
+
+        $request = new ImageGenerationRequestData(
+            model: 'recraft/recraft-ai/recraft-v4.1',
+            prompt: 'Test',
+            webhookUrl: 'https://example.com/webhook',
+            modelSettings: ['input_image' => 'https://example.com/img.png'],
+        );
+
+        expect(fn () => $driver->normalizeRequest($request))
+            ->toThrow(ProviderResponseException::class, "Canonical field 'input_image' cannot be used as a model_setting.");
+    });
+
+    it('rejects mask_image as model_setting key', function (): void {
+        $driver = app(RecraftV41::class);
+
+        $request = new ImageGenerationRequestData(
+            model: 'recraft/recraft-ai/recraft-v4.1',
+            prompt: 'Test',
+            webhookUrl: 'https://example.com/webhook',
+            modelSettings: ['mask_image' => 'https://example.com/mask.png'],
+        );
+
+        expect(fn () => $driver->normalizeRequest($request))
+            ->toThrow(ProviderResponseException::class, "Canonical field 'mask_image' cannot be used as a model_setting.");
+    });
+});

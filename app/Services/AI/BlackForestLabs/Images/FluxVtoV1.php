@@ -27,6 +27,11 @@ final class FluxVtoV1 extends AbstractBflImageModelDriver
         return '/v1/flux-tools/vto-v1';
     }
 
+    public static function isPubliclyAvailable(): bool
+    {
+        return false;
+    }
+
     /**
      * @return array<int, string>
      */

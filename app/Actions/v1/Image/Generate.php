@@ -209,79 +209,49 @@ final class Generate
         $validated = $request->validated();
 
         $uploadLookup = [];
-        if (isset($validated['input_images']) && is_array($validated['input_images'])) {
-            $uploadIds = [];
-            foreach ($validated['input_images'] as $img) {
-                if (($img['type'] ?? null) === 'upload_id' && is_string($img['payload'] ?? null)) {
-                    $uploadIds[] = $img['payload'];
+        $uploadBudget = 0;
+
+        $uploadIds = $this->collectUploadIds($validated);
+
+        if ($uploadIds !== []) {
+            $uploadLookup = ImageUploadRecord::query()
+                ->whereIn('id', $uploadIds)
+                ->get()
+                ->keyBy(fn (ImageUploadRecord $r): string => (string) $r->getKey())
+                ->all();
+
+            foreach ($uploadIds as $uploadId) {
+                $upload = $uploadLookup[$uploadId] ?? null;
+                if ($upload !== null) {
+                    $uploadBudget += $upload->size;
                 }
             }
 
-            if ($uploadIds !== []) {
-                $uploadLookup = ImageUploadRecord::query()
-                    ->whereIn('id', $uploadIds)
-                    ->get()
-                    ->keyBy(fn (ImageUploadRecord $r): string => (string) $r->getKey())
-                    ->all();
-
-                $totalSize = 0;
-                foreach ($uploadIds as $uploadId) {
-                    $upload = $uploadLookup[$uploadId] ?? null;
-                    if ($upload !== null) {
-                        $totalSize += $upload->size;
-                    }
-                }
-
-                if ($totalSize > self::MAX_UPLOAD_AGGREGATE_BYTES) {
-                    throw ValidationException::withMessages([
-                        'input_images' => ['The total size of uploaded images exceeds the maximum allowed aggregate budget.'],
-                    ]);
-                }
+            if ($uploadBudget > self::MAX_UPLOAD_AGGREGATE_BYTES) {
+                throw ValidationException::withMessages([
+                    'input_images' => ['The total size of uploaded images exceeds the maximum allowed aggregate budget.'],
+                ]);
             }
         }
 
         $inputImages = null;
         if (isset($validated['input_images']) && is_array($validated['input_images'])) {
-            $inputImages = [];
-            foreach ($validated['input_images'] as $i => $img) {
-                $type = InputImageType::from($img['type']);
+            $inputImages = $this->buildInputImagesFromArray($validated['input_images'], $uploadLookup);
+        }
 
-                if ($type === InputImageType::UploadId) {
-                    $upload = $uploadLookup[$img['payload']] ?? null;
+        $inputImage = null;
+        if (isset($validated['input_image']) && is_array($validated['input_image'])) {
+            $inputImage = $this->buildInputImageFromSingular($validated['input_image'], $uploadLookup, 'input_image');
+        }
 
-                    if ($upload === null) {
-                        throw ValidationException::withMessages([
-                            "input_images.{$i}.payload" => ['Upload record not found.'],
-                        ]);
-                    }
+        $maskImage = null;
+        if (isset($validated['mask_image']) && is_array($validated['mask_image'])) {
+            $maskImage = $this->buildInputImageFromSingular($validated['mask_image'], $uploadLookup, 'mask_image');
+        }
 
-                    $disk = Storage::disk($upload->disk);
-                    $content = $disk->get($upload->file_path);
-
-                    if ($content === null) {
-                        throw ValidationException::withMessages([
-                            "input_images.{$i}.payload" => ['Upload record file is no longer available.'],
-                        ]);
-                    }
-
-                    $inputImages[] = new InputImageData(
-                        type: InputImageType::Base64,
-                        payload: base64_encode($content),
-                        reference: $img['reference'] ?? null,
-                        mimeType: $img['mime_type'] ?? $upload->mime_type,
-                        uploadId: (string) $upload->getKey(),
-                    );
-
-                    continue;
-                }
-
-                $inputImages[] = new InputImageData(
-                    type: $type,
-                    payload: $img['payload'],
-                    reference: $img['reference'] ?? null,
-                    mimeType: $img['mime_type'] ?? null,
-                );
-            }
+        $objectsImage = null;
+        if (isset($validated['objects_image']) && is_array($validated['objects_image'])) {
+            $objectsImage = $this->buildInputImageFromSingular($validated['objects_image'], $uploadLookup, 'objects_image');
         }
 
         $dimensions = null;
@@ -302,6 +272,9 @@ final class Generate
             prompt: $validated['prompt'],
             webhookUrl: $validated['webhook_url'],
             inputImages: $inputImages,
+            inputImage: $inputImage,
+            maskImage: $maskImage,
+            objectsImage: $objectsImage,
             resolution: $validated['resolution'] ?? null,
             dimensions: $dimensions,
             aspectRatio: $validated['aspect_ratio'] ?? null,
@@ -314,6 +287,125 @@ final class Generate
         $record = $this->handle($dto, $validated);
 
         return new ImageGenerationAcceptedResource($record);
+    }
+
+    /**
+     * @param  array<string, mixed>  $validated
+     * @return list<string>
+     */
+    private function collectUploadIds(array $validated): array
+    {
+        $ids = [];
+
+        $singularFields = ['input_image', 'mask_image', 'objects_image'];
+        foreach ($singularFields as $field) {
+            if (
+                isset($validated[$field]['type'])
+                && $validated[$field]['type'] === 'upload_id'
+                && is_string($validated[$field]['payload'] ?? null)
+            ) {
+                $ids[] = $validated[$field]['payload'];
+            }
+        }
+
+        if (isset($validated['input_images']) && is_array($validated['input_images'])) {
+            foreach ($validated['input_images'] as $img) {
+                if (($img['type'] ?? null) === 'upload_id' && is_string($img['payload'] ?? null)) {
+                    $ids[] = $img['payload'];
+                }
+            }
+        }
+
+        return array_values($ids);
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $images
+     * @param  array<string, ImageUploadRecord>  $uploadLookup
+     * @return InputImageData[]
+     */
+    private function buildInputImagesFromArray(array $images, array $uploadLookup): array
+    {
+        $result = [];
+        foreach ($images as $i => $img) {
+            $result[] = $this->buildInputImageFromArrayItem($img, $i, $uploadLookup);
+        }
+
+        return $result;
+    }
+
+    /**
+     * @param  array<string, mixed>  $img
+     * @param  array<string, ImageUploadRecord>  $uploadLookup
+     */
+    private function buildInputImageFromArrayItem(array $img, int $i, array $uploadLookup): InputImageData
+    {
+        $type = InputImageType::from($img['type']);
+
+        if ($type === InputImageType::UploadId) {
+            return $this->resolveUploadToInputImage($img['payload'], $img, $i, $uploadLookup, 'input_images');
+        }
+
+        return new InputImageData(
+            type: $type,
+            payload: $img['payload'],
+            reference: $img['reference'] ?? null,
+            mimeType: $img['mime_type'] ?? null,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $img
+     * @param  array<string, ImageUploadRecord>  $uploadLookup
+     */
+    private function buildInputImageFromSingular(array $img, array $uploadLookup, string $fieldName): InputImageData
+    {
+        $type = InputImageType::from($img['type']);
+
+        if ($type === InputImageType::UploadId) {
+            return $this->resolveUploadToInputImage($img['payload'], $img, null, $uploadLookup, $fieldName);
+        }
+
+        return new InputImageData(
+            type: $type,
+            payload: $img['payload'],
+            reference: $img['reference'] ?? null,
+            mimeType: $img['mime_type'] ?? null,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $img
+     * @param  array<string, ImageUploadRecord>  $uploadLookup
+     */
+    private function resolveUploadToInputImage(string $uploadId, array $img, ?int $i, array $uploadLookup, string $fieldName): InputImageData
+    {
+        $upload = $uploadLookup[$uploadId] ?? null;
+
+        if ($upload === null) {
+            $errorKey = $i !== null ? "{$fieldName}.{$i}.payload" : "{$fieldName}.payload";
+            throw ValidationException::withMessages([
+                $errorKey => ['Upload record not found.'],
+            ]);
+        }
+
+        $disk = Storage::disk($upload->disk);
+        $content = $disk->get($upload->file_path);
+
+        if ($content === null) {
+            $errorKey = $i !== null ? "{$fieldName}.{$i}.payload" : "{$fieldName}.payload";
+            throw ValidationException::withMessages([
+                $errorKey => ['Upload record file is no longer available.'],
+            ]);
+        }
+
+        return new InputImageData(
+            type: InputImageType::Base64,
+            payload: base64_encode($content),
+            reference: $img['reference'] ?? null,
+            mimeType: $img['mime_type'] ?? $upload->mime_type,
+            uploadId: (string) $upload->getKey(),
+        );
     }
 
     private function finalizeProviderException(

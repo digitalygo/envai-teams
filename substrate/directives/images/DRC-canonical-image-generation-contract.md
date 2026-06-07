@@ -10,7 +10,7 @@ area: images
 
 Envai needs one stable public contract for image generation regardless of the upstream provider or model driver selected behind the gateway. This directive defines the concrete day-one canonical request shape for image-generation endpoints and depends on `substrate/directives/providers/DRC-ai-provider-driver-architecture.md` for the underlying provider-registration, driver, mapping, and response-normalization architecture.
 
-The current bootstrap code in `app/Http/Requests/v1/Tests/Images/GenerateImageRequest.php` and `app/Actions/v1/Tests/Images/GenerateImageAction.php` still uses `model_code` and `files`. That is temporary bootstrap naming only. Any real provider-backed image endpoint must expose the canonical field set defined here: `model`, `prompt`, `webhook_url`, `input_images`, `resolution`, `dimensions`, `aspect_ratio`, `format`, `quality`, `model_settings`, and `providers`. `model`, `prompt`, and `webhook_url` are required.
+The current bootstrap code in `app/Http/Requests/v1/Tests/Images/GenerateImageRequest.php` and `app/Actions/v1/Tests/Images/GenerateImageAction.php` still uses `model_code` and `files`. That is temporary bootstrap naming only. Any real provider-backed image endpoint must expose the canonical field set defined here: `model`, `prompt`, `webhook_url`, `input_image`, `input_images`, `mask_image`, `objects_image`, `resolution`, `dimensions`, `aspect_ratio`, `format`, `quality`, `model_settings`, and `providers`. `model`, `prompt`, and `webhook_url` are required.
 
 This directive exists to prevent provider-specific request fields from leaking into the public API and to fix one canonical meaning for the fields that all drivers must normalize.
 
@@ -33,23 +33,28 @@ Every image-generation endpoint must expose exactly these canonical top-level re
 1. `model`
 2. `prompt`
 3. `webhook_url`
-4. `input_images`
-5. `resolution`
-6. `dimensions`
-7. `aspect_ratio`
-8. `format`
-9. `quality`
-10. `model_settings`
-11. `providers`
+4. `input_image`
+5. `input_images`
+6. `mask_image`
+7. `objects_image`
+8. `resolution`
+9. `dimensions`
+10. `aspect_ratio`
+11. `format`
+12. `quality`
+13. `model_settings`
+14. `providers`
 
 Rules:
 
 - Only `model`, `prompt`, and `webhook_url` are required.
-- `input_images`, `resolution`, `dimensions`, `aspect_ratio`, `format`, `quality`, `model_settings`, and `providers` are optional.
+- `input_image`, `input_images`, `mask_image`, `objects_image`, `resolution`, `dimensions`, `aspect_ratio`, `format`, `quality`, `model_settings`, and `providers` are optional.
 - Unknown top-level request fields must be rejected with a 422 validation error.
 - Provider-specific field names such as `model_code`, `files`, `image`, `size`, `width`, `height`, `output_format`, or similar aliases must not appear in public endpoint contracts.
 - Form Requests validate the canonical HTTP shape first; provider support checks happen only after model resolution.
 - Model resolution must use the class-based provider registry and image router architecture defined by `DRC-ai-provider-driver-architecture.md`; image model definitions must not be stored in or resolved from a database.
+- `input_image` and `input_images` are mutually exclusive. A request must never send both.
+- `mask_image` and `objects_image` are companion single-image fields. They may coexist with `input_image`, but they must not coexist with `input_images`.
 
 ### Canonical field semantics
 
@@ -81,7 +86,10 @@ Rules:
 #### `input_images`
 
 - Optional array of image inputs.
-- Omitted `input_images` means the request is valid as text-to-image.
+- Intended for true multi-image or multi-reference workflows.
+- Must not be sent together with `input_image`.
+- Must not be sent together with `mask_image` or `objects_image`.
+- Omitted `input_images` and omitted `input_image` means the request is valid as text-to-image.
 - Present `input_images` means the request is image-guided, edit, variation, or multimodal image generation depending on model capability.
 - Each item must normalize internally to one canonical image-source object with:
   - `type`: one of `url`, `base64`, or `upload_id`
@@ -97,6 +105,35 @@ Rules:
 - Shared media helpers must normalize and convert file payloads whenever the same transformation is reusable across more than one model driver, including mime-aware conversion such as jpeg to webp.
 - If a resolved input image uses one product-supported format and the selected model surface requires another product-supported format, the model driver must transcode the asset before transport instead of rejecting the request.
 - If the resolved model driver does not support image input, the request must fail before transport.
+
+#### `input_image`
+
+- Optional singular image input object.
+- Uses the exact same canonical image-source object shape as one entry inside `input_images`.
+- Intended for exactly-one-source workflows and must be the preferred public field for single-image-only surfaces.
+- Must not be sent together with `input_images`.
+- May be sent alone or together with `mask_image` or `objects_image` when the resolved model supports those companion fields.
+- If the resolved model supports only one source image, explicit `input_images` must be rejected even when it contains exactly one item; clients must use `input_image` instead.
+
+#### `mask_image`
+
+- Optional singular mask image object.
+- Uses the exact same canonical image-source object shape as `input_image`.
+- Intended for mask-capable edit and fill workflows such as `flux/flux-tools/erase-v1` and `flux/flux-pro-1.0-fill`.
+- Must not be sent unless `input_image` is also present.
+- Must not be sent together with `input_images`.
+- If the resolved model does not support masks, the request must fail before transport.
+- If the resolved model requires a mask and `mask_image` is absent, the request must fail before transport.
+
+#### `objects_image`
+
+- Optional singular companion object image object.
+- Uses the exact same canonical image-source object shape as `input_image`.
+- Intended for workflows where the source subject comes from `input_image` and the worn or applied object comes from a second image, such as `flux/flux-tools/vto-v1`.
+- Must not be sent unless `input_image` is also present.
+- Must not be sent together with `input_images`.
+- If the resolved model does not support object-companion imagery, the request must fail before transport.
+- If the resolved model requires an object companion and `objects_image` is absent, the request must fail before transport.
 
 #### `resolution`
 
@@ -137,7 +174,7 @@ Rules:
 - Optional string.
 - Allowed canonical values are ratio strings in `WIDTH:HEIGHT` form such as `1:1`, `1:2`, `2:1`, `3:2`, `4:5`, `16:9`, and the special token `as_input_image`.
 - If omitted, the effective canonical aspect ratio defaults to `1:1`.
-- If `aspect_ratio` is `as_input_image` and at least one input image exists, the effective canonical aspect ratio becomes the aspect ratio of the first input image.
+- If `aspect_ratio` is `as_input_image` and at least one canonical source image exists, the effective canonical aspect ratio becomes the aspect ratio of `input_image` when present, otherwise of the first `input_images` entry.
 - If `aspect_ratio` is `as_input_image` and no input image exists or the aspect ratio cannot be derived, fallback to `1:1`.
 - If the resolved model exposes a provider-native aspect-ratio preset family and the requested canonical aspect ratio is unavailable, fallback to `1:1`.
 - `dimensions` remains authoritative. When `dimensions` is present, `aspect_ratio` becomes advisory only and must not override explicit width and height.
@@ -164,7 +201,7 @@ Rules:
 - Dedicated canonical container for model-specific settings that Envai does not define as shared top-level canonical fields.
 - The container name is canonical and stable, but the allowed nested keys and value shapes depend on the resolved model driver.
 - Nested keys must be validated only after `model` resolution against the resolved model-driver schema.
-- `model_settings` must not contain duplicates of the shared top-level canonical fields such as `prompt`, `input_images`, `resolution`, `dimensions`, `aspect_ratio`, `format`, or `quality`.
+- `model_settings` must not contain duplicates of the shared top-level canonical fields such as `prompt`, `input_image`, `input_images`, `mask_image`, `objects_image`, `resolution`, `dimensions`, `aspect_ratio`, `format`, or `quality`.
 - Unknown or unsupported nested keys must fail with 422 before provider dispatch.
 - If a setting becomes broadly shared across models and providers, it must be promoted out of `model_settings` into a top-level canonical field through a new directive rather than remaining permanently model-specific.
 
@@ -192,18 +229,26 @@ Envai must expose a dedicated image upload endpoint that produces the canonical 
 
 ### Validation and normalization rules
 
-- The public Form Request for real image generation must validate `model`, `prompt`, and `webhook_url` as required and the other eight fields as optional.
+- The public Form Request for real image generation must validate `model`, `prompt`, and `webhook_url` as required and the other eleven fields as optional.
 - The public Form Request must not validate provider-specific allowlists directly. It validates syntax; the image router validates the routable `model`.
+- `input_image`, `mask_image`, and `objects_image` each use the same canonical image-source object shape as one `input_images[*]` entry.
 - Each `input_images` item must contain `type`, payload, and optional nullable `reference`.
+- `input_image`, `mask_image`, and `objects_image` must each contain `type`, payload, and optional nullable `reference` when present.
 - `input_images[*].type` must be either `url`, `base64`, or `upload_id`.
+- `input_image.type`, `mask_image.type`, and `objects_image.type` must each be either `url`, `base64`, or `upload_id`.
+- `input_image` and `input_images` together must return 422.
+- `mask_image` or `objects_image` together with `input_images` must return 422.
+- `mask_image` or `objects_image` without `input_image` must return 422.
 - When `input_images[*].type` is `upload_id`, the payload must be a string matching the upload-id format produced by the image upload endpoint.
+- When `input_image.type`, `mask_image.type`, or `objects_image.type` is `upload_id`, the payload must be a string matching the upload-id format produced by the image upload endpoint.
 - If `input_images[*].reference` is present, it must be a string or explicit null.
+- If `input_image.reference`, `mask_image.reference`, or `objects_image.reference` is present, it must be a string or explicit null.
 - `resolution` must match the canonical symbolic tier format with lowercase `k` suffix, such as `1k`, `2k`, or `4k`.
 - `aspect_ratio` must be either `as_input_image` or a strict `WIDTH:HEIGHT` string.
 - `dimensions.width` and `dimensions.height` must be integers greater than zero.
 - When both `resolution` and `dimensions` are present, the Action or DTO factory must use `dimensions` as the effective size source.
 - When `aspect_ratio` is absent, the Action or DTO factory must apply effective fallback `1:1`.
-- When `aspect_ratio` is `as_input_image`, the Action or DTO factory or model driver must resolve it from the first input image or fallback to `1:1`.
+- When `aspect_ratio` is `as_input_image`, the Action or DTO factory or model driver must resolve it from `input_image` when present, otherwise from the first `input_images` entry, or fallback to `1:1`.
 - If `format` or `quality` is absent, defaults may be injected by the resolved model driver.
 - `webhook_url` must be persisted as part of the local request row and handed to the outbound Envai webhook system, not to provider payload mapping.
 - `providers` must be an array of distinct provider key strings. An empty array is invalid.
@@ -211,6 +256,8 @@ Envai must expose a dedicated image upload endpoint that produces the canonical 
 - If `model_settings` is present, it must be a JSON object-like structure and not a scalar or top-level array.
 - If `quality`, `dimensions`, or `model_settings` is explicitly supplied by the client but unsupported by the resolved model driver, the request must fail with a validation-style error before the upstream HTTP call.
 - If `input_images` is explicitly supplied but the resolved model driver does not support image input at all, the request must fail with a validation-style error before the upstream HTTP call.
+- If `input_image`, `mask_image`, or `objects_image` is explicitly supplied but the resolved model driver does not support that exact companion field, the request must fail with a validation-style error before the upstream HTTP call.
+- If a resolved model supports only one source image, explicit `input_images` must fail with a validation-style error before the upstream HTTP call even when the array contains exactly one item.
 - If a resolved input image binary format falls outside the product-supported set, the request must fail with a validation-style error before the upstream HTTP call.
 - If `format` is explicitly supplied and belongs to the product-supported set, the model driver must fulfill it through normalization and conversion rules even when the provider-native output format differs.
 - If `resolution` or `aspect_ratio` is explicitly supplied, the model driver must first apply canonical fallback rules when the provider exposes compatible preset families before deciding whether the field is unsupported.
@@ -219,7 +266,7 @@ Envai must expose a dedicated image upload endpoint that produces the canonical 
 
 ### Transport and mapping rules
 
-- Drivers must receive one canonical image request DTO produced from the eleven public fields above.
+- Drivers must receive one canonical image request DTO produced from the fourteen public fields above.
 - Drivers may rename, omit, split, combine, or convert these fields only after the canonical request DTO has been built.
 - `model` resolves to a provider-driver class and model-driver class pair that together supply upstream model ID, provider slug, defaults, and mapping rules.
 - `resolution` and `dimensions` must never both be forwarded independently if the provider accepts only one sizing mechanism. The model driver must choose the provider-native representation from the normalized canonical size state, with `dimensions` taking precedence when both were supplied by the client.
@@ -227,13 +274,29 @@ Envai must expose a dedicated image upload endpoint that produces the canonical 
 - `quality` must map from the canonical 1 to 100 scale into provider-native enums or numeric scales inside the model driver.
 - `format` must map from the canonical enum into provider-native format names inside the model driver.
 - `format` remains the user-facing output contract. The model driver may use another provider-native transport or return format internally, but the finalized canonical response, persisted output artifact, and surfaced metadata must match the effective canonical `format`.
-- `input_images` must remain the only public top-level field for input imagery, even when providers require singular image fields, file IDs, or multipart parts.
+- `input_image` is the canonical singular source-imagery field for single-image-only surfaces.
+- `input_images` is the canonical array field for true multi-image or multi-reference surfaces.
+- `mask_image` is the canonical companion field for mask-based surfaces.
+- `objects_image` is the canonical companion field for object- or garment-companion surfaces.
+- Model drivers must not collapse `input_image`, `mask_image`, or `objects_image` into unordered arrays when provider payload semantics depend on field identity.
 - `input_images[*].reference` is canonical metadata for Envai and client correlation. Model drivers must not rely on providers supporting an equivalent field.
+- `input_image.reference`, `mask_image.reference`, and `objects_image.reference` are canonical metadata for Envai and client correlation. Model drivers must not rely on providers supporting equivalent upstream fields.
 - `input_images[*].type: upload_id` entries must be resolved to the stored uploaded image by the Action or DTO factory or shared helpers before the model driver receives the DTO. Model drivers must not receive upload_ids.
+- `input_image`, `mask_image`, and `objects_image` with `type: upload_id` must also be resolved to stored uploaded images before the model driver receives the DTO. Model drivers must not receive upload_ids.
 - `model_settings` must be mapped per nested key according to the resolved model-driver schema and driver rules. Drivers must not forward the object blindly unless the model driver explicitly defines a pass-through mapping for the target provider.
 - `webhook_url` must be consumed only by Envai persistence and outbound webhook delivery. Provider drivers and model drivers must not send it upstream.
 - If provider input requires a different file representation or image format than the canonical client payload, the model driver must invoke shared media/file helpers before transport.
 - When the resolved input image format differs from the provider-native input format but remains inside the product-supported set, the model driver must transcode before transport rather than reject the request.
+
+### Temporary availability rule for paired-image surfaces
+
+- The canonical contract now reserves `input_image`, `mask_image`, and `objects_image` for the paired-image workflows that need them.
+- Until end-to-end runtime handling, catalog exposure, and routing tests are implemented for those paired fields, the following canonical models must remain disabled from the public model catalog and must not be routable from production image-generation endpoints:
+  - `flux/flux-tools/outpainting-v1`
+  - `flux/flux-tools/erase-v1`
+  - `flux/flux-tools/vto-v1`
+  - `flux/flux-pro-1.0-fill`
+- Re-enabling those models requires a follow-up directive or explicit implementation record proving that `input_image` plus `mask_image` or `objects_image` is validated, normalized, routed, and mapped correctly end to end.
 
 ### Response implications
 
@@ -250,8 +313,8 @@ The canonical image response DTO and Resource must be consistent with the reques
 ### Migration requirement for current bootstrap endpoint
 
 - The current dry-run test endpoint may keep `model_code` and `files` while it remains a test-only bootstrap route.
-- The first real provider-backed image endpoint must use `model` and `input_images` from day one.
-- No production image endpoint may expose both `model` and `model_code` or both `files` and `input_images` in the public request contract.
+- The first real provider-backed image endpoint must use `model` and the canonical image-input fields from day one.
+- No production image endpoint may expose both `model` and `model_code` or the bootstrap alias `files` alongside canonical image-input fields in the public request contract.
 
 ## Inputs & Outputs
 
@@ -262,7 +325,10 @@ The canonical image response DTO and Resource must be consistent with the reques
 | `model` | string | Yes | Stable client-facing canonical alias resolved through the image router |
 | `prompt` | string | Yes | Text instruction for the generation request |
 | `webhook_url` | string | Yes | Client callback target persisted by Envai for outbound completion webhooks |
+| `input_image` | object | No | Optional singular canonical image-source object for single-image workflows; mutually exclusive with `input_images` |
 | `input_images` | array | No | Optional array of canonical image-source inputs |
+| `mask_image` | object | No | Optional singular canonical mask image object; requires `input_image` |
+| `objects_image` | object | No | Optional singular canonical companion object image object; requires `input_image` |
 | `resolution` | string | No | Symbolic target-size tier such as `1k`, `2k`, or `4k` |
 | `dimensions` | object | No | Structured target size `{ width, height }`, authoritative when both size fields are present |
 | `aspect_ratio` | string | No | Optional canonical ratio such as `1:1`, `16:9`, or `as_input_image`; defaults to `1:1` |
@@ -297,12 +363,18 @@ The canonical image response DTO and Resource must be consistent with the reques
 - **Duplicate provider keys in `providers`**: returns 422.
 - **No eligible candidate after `providers` filtering**: when the subset yields zero compatible providers after capability filtering, returns 422.
 - **No input images**: request remains valid and routes as text-to-image if the resolved model driver supports that mode.
+- **Both `input_image` and `input_images` supplied**: returns 422.
+- **`mask_image` or `objects_image` supplied with `input_images`**: returns 422.
+- **`mask_image` or `objects_image` supplied without `input_image`**: returns 422.
 - **Input images sent to a model driver without image-input support**: request returns 422 before transport.
+- **`input_images` sent to a single-image-only surface**: request returns 422 and tells the client to use `input_image`.
+- **Missing required `mask_image` or `objects_image` companion field**: request returns 422 before transport.
 - **Unsupported input image type**: any `input_images[*].type` different from `url`, `base64`, or `upload_id` returns 422.
+- **Unsupported singular companion image type**: any `input_image.type`, `mask_image.type`, or `objects_image.type` different from `url`, `base64`, or `upload_id` returns 422.
 - **Unsupported input image binary format**: if the resolved source image is not `png`, `jpeg`, or `webp`, return 422 before transport.
-- **Expired upload_id**: an `input_images[*].upload_id` whose 24-hour retention window has elapsed returns 422 before transport.
-- **Invalid or missing upload_id**: an `input_images[*].upload_id` that does not reference a stored upload record returns 422 before transport.
-- **Missing or invalid input image reference**: `reference` may be null, but if present with a non-string value it returns 422.
+- **Expired upload_id**: an `input_images[*].upload_id`, `input_image.upload_id`, `mask_image.upload_id`, or `objects_image.upload_id` whose 24-hour retention window has elapsed returns 422 before transport.
+- **Invalid or missing upload_id**: an `input_images[*].upload_id`, `input_image.upload_id`, `mask_image.upload_id`, or `objects_image.upload_id` that does not reference a stored upload record returns 422 before transport.
+- **Missing or invalid input image reference**: `reference` may be null on `input_image`, `input_images[*]`, `mask_image`, or `objects_image`, but if present with a non-string value it returns 422.
 - **Invalid resolution token**: malformed or non-canonical values such as missing lowercase `k` suffix return 422.
 - **Invalid aspect_ratio token**: malformed values that are neither `as_input_image` nor strict `WIDTH:HEIGHT` return 422.
 - **aspect_ratio as_input_image without usable input image**: fallback to `1:1`.
@@ -318,20 +390,26 @@ The canonical image response DTO and Resource must be consistent with the reques
 - **Output-format mismatch**: when the provider returns jpeg but the effective canonical response must be webp, the model driver must transcode before response serialization.
 - **Image conversion failure**: if jpeg to webp or similar transcoding fails, return a stable failure and never emit mismatched metadata and binary payload.
 - **Provider supports neither explicit size nor quality**: omitted field may default silently, but explicit client intent must not be ignored; reject before transport.
+- **Temporarily disabled paired-image models requested**: `flux/flux-tools/outpainting-v1`, `flux/flux-tools/erase-v1`, `flux/flux-tools/vto-v1`, and `flux/flux-pro-1.0-fill` must remain unavailable until paired-field runtime support is implemented and verified.
 
 ## Acceptance Criteria
 
-- [ ] Real image-generation endpoints expose only the eleven canonical top-level fields: `model`, `prompt`, `webhook_url`, `input_images`, `resolution`, `dimensions`, `aspect_ratio`, `format`, `quality`, `model_settings`, and `providers`.
-- [ ] Only `model`, `prompt`, and `webhook_url` are required; the other eight canonical fields remain optional.
+- [ ] Real image-generation endpoints expose only the fourteen canonical top-level fields: `model`, `prompt`, `webhook_url`, `input_image`, `input_images`, `mask_image`, `objects_image`, `resolution`, `dimensions`, `aspect_ratio`, `format`, `quality`, `model_settings`, and `providers`.
+- [ ] Only `model`, `prompt`, and `webhook_url` are required; the other eleven canonical fields remain optional.
 - [ ] `model` is a canonical alias such as `google/nano-banana-2` resolved through the image router and is never treated as a direct upstream model identifier.
 - [ ] Canonical model codes may be shared across providers. Concrete provider-bound model codes such as `vertex/google/nano-banana-2` are globally unique and duplicate concrete registration fails during boot.
 - [ ] `providers` is optional and restricts the router to the specified subset of provider keys. Unknown keys, duplicates, or empty arrays are rejected with 422.
 - [ ] When `providers` is present and yields zero compatible candidates after filtering, the request returns 422.
-- [ ] `input_images` is the only public top-level field for source imagery and can be omitted for text-to-image flows.
+- [ ] `input_image` and `input_images` are mutually exclusive public top-level source-imagery fields, and a request containing both returns 422.
+- [ ] `input_images` is reserved for true multi-image or multi-reference workflows and can be omitted for text-to-image flows.
+- [ ] `input_image` is the canonical public field for single-image-only source workflows.
 - [ ] Every `input_images` item uses only `url`, `base64`, or `upload_id` as the canonical source type, and multipart upload files are not sent directly inside the image-generation request body.
+- [ ] `input_image`, `mask_image`, and `objects_image` use the same canonical source-object shape and the same canonical source types as `input_images[*]`.
+- [ ] `mask_image` and `objects_image` require `input_image` and are rejected when sent with `input_images`.
 - [ ] `upload_id` values are Envai-generated identifiers from a dedicated image upload endpoint with 24-hour retention.
 - [ ] Expired or invalid `upload_id` references are rejected before provider transport.
 - [ ] Every `input_images` item may carry a nullable `reference` string for caller-side image identification.
+- [ ] `input_image`, `mask_image`, and `objects_image` may each carry a nullable `reference` string for caller-side image identification.
 - [ ] `webhook_url` is persisted by Envai and reserved for outbound client webhook delivery rather than provider payload mapping.
 - [ ] `aspect_ratio` is a canonical top-level field supporting ratio strings and `as_input_image`, with effective fallback `1:1`.
 - [ ] `resolution` accepts canonical symbolic tiers such as `1k`, `2k`, and `4k`, with actual support resolved by the selected model driver.
@@ -344,7 +422,8 @@ The canonical image response DTO and Resource must be consistent with the reques
 - [ ] Shared helper classes are used for reusable resolution normalization and file/media conversion logic, including image-format transcoding such as jpeg to webp.
 - [ ] The `format` field in the canonical response always matches the actual emitted binary payload after any helper-driven conversion.
 - [ ] Public responses expose canonical fields and never leak provider-specific request or response names.
-- [ ] The first real provider-backed image endpoint uses `model` and `input_images`, not the bootstrap aliases `model_code` and `files`.
+- [ ] `flux/flux-tools/outpainting-v1`, `flux/flux-tools/erase-v1`, `flux/flux-tools/vto-v1`, and `flux/flux-pro-1.0-fill` remain disabled from the public model catalog and production routing until paired-field runtime handling is implemented and verified.
+- [ ] The first real provider-backed image endpoint uses `model` and canonical image-input fields, not the bootstrap aliases `model_code` and `files`.
 
 ## Constraints / Non-goals
 

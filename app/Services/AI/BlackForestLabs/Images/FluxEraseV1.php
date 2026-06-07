@@ -27,6 +27,11 @@ final class FluxEraseV1 extends AbstractBflImageModelDriver
         return '/v1/flux-tools/erase-v1';
     }
 
+    public static function isPubliclyAvailable(): bool
+    {
+        return false;
+    }
+
     /**
      * @return array<int, string>
      */

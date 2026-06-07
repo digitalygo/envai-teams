@@ -61,11 +61,18 @@ final readonly class DtoRehydrationHelper
             }
         }
 
+        $inputImage = $this->rehydrateSingularImageField($requestPayload, $effectivePayload, 'input_image');
+        $maskImage = $this->rehydrateSingularImageField($requestPayload, $effectivePayload, 'mask_image');
+        $objectsImage = $this->rehydrateSingularImageField($requestPayload, $effectivePayload, 'objects_image');
+
         return new ImageGenerationRequestData(
             model: $canonicalModel,
             prompt: $effectivePayload['prompt'] ?? ($requestPayload['prompt'] ?? ''),
             webhookUrl: $requestPayload['webhook_url'] ?? '',
             inputImages: $inputImages,
+            inputImage: $inputImage,
+            maskImage: $maskImage,
+            objectsImage: $objectsImage,
             resolution: $effectivePayload['resolution'] ?? null,
             dimensions: $dimensions,
             aspectRatio: $effectivePayload['aspect_ratio'] ?? ($requestPayload['aspect_ratio'] ?? null),
@@ -73,6 +80,33 @@ final readonly class DtoRehydrationHelper
             quality: isset($effectivePayload['quality']) ? (int) $effectivePayload['quality'] : null,
             modelSettings: $effectivePayload['model_settings'] ?? ($requestPayload['model_settings'] ?? null),
             providers: $providers,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $requestPayload
+     * @param  array<string, mixed>  $effectivePayload
+     */
+    private function rehydrateSingularImageField(array $requestPayload, array $effectivePayload, string $fieldName): ?InputImageData
+    {
+        $img = $effectivePayload[$fieldName] ?? $requestPayload[$fieldName] ?? null;
+        if (! is_array($img) || $img === []) {
+            return null;
+        }
+
+        $typeStr = (string) ($img['type'] ?? 'url');
+        $type = InputImageType::tryFrom($typeStr) ?? InputImageType::Url;
+        $payload = (string) ($img['payload'] ?? '');
+
+        if ($type === InputImageType::UploadId && $payload !== '') {
+            return $this->resolveUploadImage($payload, $img);
+        }
+
+        return new InputImageData(
+            type: $type,
+            payload: $payload,
+            reference: isset($img['reference']) ? (string) $img['reference'] : null,
+            mimeType: isset($img['mime_type']) ? (string) $img['mime_type'] : null,
         );
     }
 

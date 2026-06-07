@@ -22,6 +22,9 @@ function makeRouterRequestData(array $overrides = []): ImageGenerationRequestDat
         prompt: $overrides['prompt'] ?? 'Test prompt',
         webhookUrl: $overrides['webhook_url'] ?? 'https://example.com/webhook',
         inputImages: $overrides['input_images'] ?? null,
+        inputImage: $overrides['input_image'] ?? null,
+        maskImage: $overrides['mask_image'] ?? null,
+        objectsImage: $overrides['objects_image'] ?? null,
         resolution: $overrides['resolution'] ?? null,
         dimensions: $overrides['dimensions'] ?? null,
         aspectRatio: $overrides['aspect_ratio'] ?? null,
@@ -170,6 +173,74 @@ describe('ImageRouter field-specific compatibility errors', function (): void {
             expect($message)->not->toContain('vertex');
             expect($message)->not->toContain('black-forest-labs');
             expect($message)->not->toContain('openai');
+        }
+    });
+});
+
+describe('ImageRouter singular input_image compatibility', function (): void {
+    it('routes flux/flux-kontext with input_image', function (): void {
+        $request = makeRouterRequestData([
+            'model' => 'flux/flux-kontext',
+            'input_image' => new InputImageData(
+                type: InputImageType::Url,
+                payload: 'https://example.com/img.jpg',
+            ),
+        ]);
+
+        $decision = $this->router->route('flux/flux-kontext', null, $request);
+        expect($decision->canonicalModel)->toBe('flux/flux-kontext');
+        expect($decision->provider)->toBe('replicate');
+    });
+
+    it('rejects flux/flux-kontext with input_images at compatibility level', function (): void {
+        $request = makeRouterRequestData([
+            'model' => 'flux/flux-kontext',
+            'input_images' => [
+                new InputImageData(
+                    type: InputImageType::Url,
+                    payload: 'https://example.com/img.jpg',
+                ),
+            ],
+        ]);
+
+        try {
+            $this->router->route('flux/flux-kontext', null, $request);
+            $this->fail('Expected ValidationException was not thrown.');
+        } catch (ValidationException $e) {
+            expect($e->errors())->toHaveKey('input_images');
+        }
+    });
+
+    it('routes qwen/qwen-image with input_image', function (): void {
+        $request = makeRouterRequestData([
+            'model' => 'qwen/qwen-image',
+            'input_image' => new InputImageData(
+                type: InputImageType::Url,
+                payload: 'https://example.com/img.jpg',
+            ),
+        ]);
+
+        $decision = $this->router->route('qwen/qwen-image', null, $request);
+        expect($decision->canonicalModel)->toBe('qwen/qwen-image');
+        expect($decision->provider)->toBe('replicate');
+    });
+
+    it('rejects qwen/qwen-image with input_images at compatibility level', function (): void {
+        $request = makeRouterRequestData([
+            'model' => 'qwen/qwen-image',
+            'input_images' => [
+                new InputImageData(
+                    type: InputImageType::Url,
+                    payload: 'https://example.com/img.jpg',
+                ),
+            ],
+        ]);
+
+        try {
+            $this->router->route('qwen/qwen-image', null, $request);
+            $this->fail('Expected ValidationException was not thrown.');
+        } catch (ValidationException $e) {
+            expect($e->errors())->toHaveKey('input_images');
         }
     });
 });

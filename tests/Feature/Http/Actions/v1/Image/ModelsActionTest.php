@@ -327,10 +327,10 @@ describe('Image Models endpoint', function (): void {
         expect($canonicalModels)->toContain('flux/flux-2-flex');
         expect($canonicalModels)->toContain('flux/flux-2-klein-4b');
         expect($canonicalModels)->toContain('flux/flux-2-klein-9b');
-        expect($canonicalModels)->toContain('flux/flux-tools/outpainting-v1');
-        expect($canonicalModels)->toContain('flux/flux-tools/erase-v1');
-        expect($canonicalModels)->toContain('flux/flux-tools/vto-v1');
-        expect($canonicalModels)->toContain('flux/flux-pro-1.0-fill');
+        expect($canonicalModels)->not->toContain('flux/flux-tools/outpainting-v1');
+        expect($canonicalModels)->not->toContain('flux/flux-tools/erase-v1');
+        expect($canonicalModels)->not->toContain('flux/flux-tools/vto-v1');
+        expect($canonicalModels)->not->toContain('flux/flux-pro-1.0-fill');
     });
 
     it('flux/flux-2-max includes black-forest-labs and replicate as providers', function (): void {
@@ -393,27 +393,22 @@ describe('Image Models endpoint', function (): void {
         $response = $this->getJson('/api/v1/images/models');
 
         $entry = collect($response->json('data'))
-            ->first(fn (array $item): bool => $item['model'] === 'flux/flux-tools/outpainting-v1');
+            ->first(fn (array $item): bool => $item['model'] === 'flux/flux-2-klein-4b');
 
         $settings = collect($entry['model_settings'])->keyBy('key');
 
-        expect($settings->has('mode'))->toBeTrue();
-        expect($settings->get('mode')['type'])->toBe('string');
-        expect($settings->get('mode')['enum'])->toBe(['fast', 'high']);
+        expect($settings->has('seed'))->toBeTrue();
     });
 
-    it('bfl models expose model_settings for erase dilate_pixels', function (): void {
+    it('disabled paired-image models are not in catalog', function (): void {
         $response = $this->getJson('/api/v1/images/models');
 
-        $entry = collect($response->json('data'))
-            ->first(fn (array $item): bool => $item['model'] === 'flux/flux-tools/erase-v1');
+        $canonicalModels = array_column($response->json('data'), 'model');
 
-        $settings = collect($entry['model_settings'])->keyBy('key');
-
-        expect($settings->has('dilate_pixels'))->toBeTrue();
-        expect($settings->get('dilate_pixels')['type'])->toBe('int');
-        expect($settings->get('dilate_pixels')['range'])->toBe([0, 25]);
-        expect($settings->get('dilate_pixels')['default'])->toBe(10);
+        expect($canonicalModels)->not->toContain('flux/flux-tools/outpainting-v1');
+        expect($canonicalModels)->not->toContain('flux/flux-tools/erase-v1');
+        expect($canonicalModels)->not->toContain('flux/flux-tools/vto-v1');
+        expect($canonicalModels)->not->toContain('flux/flux-pro-1.0-fill');
     });
 
     it('flux/flux-2-max first_output_mp price class has single provider from bfl', function (): void {

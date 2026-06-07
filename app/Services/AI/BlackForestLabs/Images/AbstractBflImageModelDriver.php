@@ -141,7 +141,7 @@ abstract class AbstractBflImageModelDriver extends AbstractImageModelDriver
         $schema = $this->modelSettingsSchema();
         $merged = [];
 
-        $reservedCanonicalKeys = ['prompt', 'input_images', 'resolution', 'dimensions', 'aspect_ratio', 'format', 'quality'];
+        $reservedCanonicalKeys = ['prompt', 'input_images', 'input_image', 'mask_image', 'objects_image', 'resolution', 'dimensions', 'aspect_ratio', 'format', 'quality'];
 
         $providedSettings = $request->modelSettings ?? [];
         foreach ($providedSettings as $key => $value) {
@@ -306,6 +306,9 @@ abstract class AbstractBflImageModelDriver extends AbstractImageModelDriver
             prompt: $request->prompt,
             webhookUrl: $request->webhookUrl,
             inputImages: $request->inputImages,
+            inputImage: $request->inputImage,
+            maskImage: $request->maskImage,
+            objectsImage: $request->objectsImage,
             resolution: $effectiveResolution,
             dimensions: $effectiveDimensions,
             aspectRatio: $effectiveAspectRatio,

@@ -36,7 +36,7 @@ final class FluxKontextMax extends AbstractReplicateImageModelDriver
      */
     public function supportedFields(): array
     {
-        return ['input_images', 'aspect_ratio', 'format'];
+        return ['input_image', 'aspect_ratio', 'format'];
     }
 
     /**

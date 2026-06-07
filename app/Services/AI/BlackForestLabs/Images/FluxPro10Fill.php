@@ -27,6 +27,11 @@ final class FluxPro10Fill extends AbstractBflImageModelDriver
         return '/v1/flux-pro-1.0-fill';
     }
 
+    public static function isPubliclyAvailable(): bool
+    {
+        return false;
+    }
+
     /**
      * @return array<int, string>
      */

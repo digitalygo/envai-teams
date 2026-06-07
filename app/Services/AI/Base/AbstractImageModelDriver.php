@@ -135,8 +135,25 @@ abstract class AbstractImageModelDriver extends AbstractModelDriver implements G
             $this->validateInputImageFormats($request->inputImages);
         }
 
+        $singularImages = [];
+        if ($request->inputImage !== null) {
+            $singularImages[] = $request->inputImage;
+        }
+        if ($request->maskImage !== null) {
+            $singularImages[] = $request->maskImage;
+        }
+        if ($request->objectsImage !== null) {
+            $singularImages[] = $request->objectsImage;
+        }
+        if ($singularImages !== []) {
+            $this->validateInputImageFormats($singularImages);
+        }
+
         $requestData = [
             'input_images' => $request->inputImages,
+            'input_image' => $request->inputImage,
+            'mask_image' => $request->maskImage,
+            'objects_image' => $request->objectsImage,
             'resolution' => $request->resolution,
             'dimensions' => $request->dimensions,
             'aspect_ratio' => $request->aspectRatio,

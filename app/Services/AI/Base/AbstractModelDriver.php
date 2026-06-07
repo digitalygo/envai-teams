@@ -55,6 +55,15 @@ abstract class AbstractModelDriver
     abstract public function modelSettingsSchema(): array;
 
     /**
+     * Whether this model is publicly available for routing and catalog exposure.
+     * Set to false to temporarily hide a model without deleting code.
+     */
+    public static function isPubliclyAvailable(): bool
+    {
+        return true;
+    }
+
+    /**
      * Returns the alternative canonical field that this driver can
      * deterministically adapt the given field into, or null if no
      * adaptation path exists.

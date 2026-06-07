@@ -36,7 +36,7 @@ final class QwenImage extends AbstractReplicateImageModelDriver
      */
     public function supportedFields(): array
     {
-        return ['input_images', 'aspect_ratio', 'format', 'quality'];
+        return ['input_image', 'aspect_ratio', 'format', 'quality'];
     }
 
     /**

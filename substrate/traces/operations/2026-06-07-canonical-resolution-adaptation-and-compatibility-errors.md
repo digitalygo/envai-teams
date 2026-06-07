@@ -3,27 +3,42 @@ status: completed
 created_at: 2026-06-07
 updated_at: 2026-06-07
 files_edited:
+  - app/Actions/v1/Image/Generate.php
   - app/Http/Requests/v1/Image/GenerateRequest.php
   - app/Services/AI/Base/AbstractImageModelDriver.php
   - app/Services/AI/Base/AbstractModelDriver.php
   - app/Services/AI/BlackForestLabs/Images/AbstractBflImageModelDriver.php
+  - app/Services/AI/BlackForestLabs/Images/FluxEraseV1.php
+  - app/Services/AI/BlackForestLabs/Images/FluxOutpaintingV1.php
+  - app/Services/AI/BlackForestLabs/Images/FluxPro10Fill.php
+  - app/Services/AI/BlackForestLabs/Images/FluxVtoV1.php
   - app/Services/AI/BytePlus/Images/AbstractBytePlusImageModelDriver.php
+  - app/Services/AI/Data/Requests/ImageGenerationRequestData.php
   - app/Services/AI/Fal/Images/AbstractFalImageModelDriver.php
   - app/Services/AI/Helpers/CanonicalResolutionTier.php
+  - app/Services/AI/Helpers/DtoRehydrationHelper.php
   - app/Services/AI/Helpers/ResolutionNormalizer.php
   - app/Services/AI/Helpers/ResolutionTierResolver.php
+  - app/Services/AI/ModelCatalogService.php
   - app/Services/AI/OpenAI/Images/AbstractOpenAIImageModelDriver.php
   - app/Services/AI/OpenAI/Images/GptImage15.php
   - app/Services/AI/OpenAI/Images/GptImage2.php
   - app/Services/AI/Recraft/Images/AbstractRecraftImageModelDriver.php
   - app/Services/AI/Replicate/Images/AbstractReplicateImageModelDriver.php
   - app/Services/AI/Replicate/Images/Flux2Max.php
+  - app/Services/AI/Replicate/Images/FluxKontextMax.php
   - app/Services/AI/Replicate/Images/GptImage15.php
   - app/Services/AI/Replicate/Images/GptImage2.php
+  - app/Services/AI/Replicate/Images/QwenImage.php
   - app/Services/AI/Routing/ImageRouter.php
   - app/Services/AI/Vertex/Images/AbstractVertexImageModelDriver.php
+  - substrate/traces/reviews/2026-06-07-gpt-image-dimension-adaptation-security.md
+  - substrate/traces/reviews/2026-06-07-input-image-validation-security.md
+  - substrate/traces/status/2026-06-07-gpt-image-resolution-follow-up-workspace-state.md
+  - substrate/traces/status/2026-06-07-input-image-contract-follow-up-workspace-state.md
   - tests/Feature/Http/Actions/v1/Image/FalGenerateActionTest.php
   - tests/Feature/Http/Actions/v1/Image/GenerateActionTest.php
+  - tests/Feature/Http/Actions/v1/Image/ModelsActionTest.php
   - tests/Feature/Http/Actions/v1/Image/OpenAIGenerateActionTest.php
   - tests/Feature/Http/Actions/v1/Image/RecraftGenerateActionTest.php
   - tests/Unit/Services/AI/Fal/FalModelDriversTest.php
@@ -33,8 +48,6 @@ files_edited:
   - tests/Unit/Services/AI/Replicate/ReplicateModelDriversTest.php
   - tests/Unit/Services/AI/Routing/ImageRouterTest.php
   - tests/Unit/Services/AI/Vertex/VertexPayloadMappingTest.php
-  - substrate/traces/reviews/2026-06-07-gpt-image-dimension-adaptation-security.md
-  - substrate/traces/status/2026-06-07-gpt-image-resolution-follow-up-workspace-state.md
 rationale:
   - Router was rejecting canonical `resolution` values before model-level adaptation could map them into supported fields such as `dimensions` or `aspect_ratio`, and failures were reported under a generic `model` key with no actionable error.
   - Introduced deterministic canonical field adaptation paths so the router sees `resolution` as compatible for models that can adapt it, while aspect-only models now explicitly reject `resolution` instead of silently downgrading.
@@ -54,9 +67,12 @@ supporting_docs:
   - substrate/traces/operations/2026-06-03-black-forest-labs-provider-integration.md
   - substrate/traces/operations/2026-06-04-recraft-provider-integration.md
   - substrate/traces/reviews/2026-06-07-canonical-resolution-adaptation-security.md
+  - substrate/traces/reviews/2026-06-07-input-image-validation-security.md
+  - substrate/traces/status/2026-06-07-input-image-contract-follow-up-workspace-state.md
   - https://developers.openai.com/api/docs/guides/image-generation
   - https://developers.openai.com/api/docs/models/gpt-image-1.5
   - https://developers.openai.com/api/docs/models/gpt-image-2
+  - https://laravel.com/docs/12.x/validation#rule-list
 ---
 
 # Summary of changes
@@ -138,3 +154,56 @@ GPT models no longer silently adapt `dimensions` into `aspect_ratio`. Any client
 - Ran `vendor/bin/sail bin pint --dirty --format agent && vendor/bin/sail artisan test --compact tests/Feature/Http/Actions/v1/Image/OpenAIGenerateActionTest.php tests/Unit/Services/AI/OpenAI/OpenAIPayloadMappingTest.php tests/Unit/Services/AI/Replicate/ReplicateModelDriversTest.php` and verified 230 tests passed after the GPT dimensions adaptation remediation.
 - Confirmed the security-review-specialist created `substrate/traces/reviews/2026-06-07-gpt-image-dimension-adaptation-security.md` with one medium finding, then re-reviewed and reported no remaining findings without updating the file.
 - Cross-referenced the official OpenAI documentation at `https://developers.openai.com/api/docs/guides/image-generation`, `https://developers.openai.com/api/docs/models/gpt-image-1.5`, and `https://developers.openai.com/api/docs/models/gpt-image-2` to validate the quality-to-resolution mapping.
+
+# Update: 2026-06-07 — input-image contract extension and runtime integration
+
+## Summary of changes
+
+Extended the canonical image generation contract directive to add three singular companion fields (`input_image`, `mask_image`, `objects_image`) as alternatives to the existing batch `input_images` collection. The runtime now parses and validates these singular fields with the same SSRF/upload/base64 safety as `input_images`. `input_image` and `input_images` are mutually exclusive; `mask_image` and `objects_image` require `input_image` to be present. Two concrete model drivers (`flux/flux-kontext` and `qwen/qwen-image`) now accept `input_image` and reject `input_images` at the compatibility level, while paired-image models (`flux/erase`, `flux/outpainting`, `flux/fill`, `fluxvto/vto`) remain intentionally disabled from the public catalog and routing. A low security review finding initially caught associative `input_images` payloads causing a potential 500; remediation added Laravel `list` validation and an item-shape rule in the Form Request, and the re-review found no remaining findings.
+
+## Technical reasoning
+
+### Directive extension
+
+The canonical image contract directive (`substrate/directives/images/DRC-canonical-image-generation-contract.md`) was extended to define `input_image`, `mask_image`, and `objects_image` as canonical singular input image fields. Each field accepts the same source types as `input_images` (URL, base64, or upload token) and is validated by `GenerateRequest` using identical SSRF/upload/base64 safety checks. The directive specifies the mutual exclusivity rules: `input_image` and `input_images` cannot coexist in the same request; `mask_image` and `objects_image` are only meaningful when `input_image` is present and return a 422 validation error when `input_image` is missing.
+
+### Runtime integration
+
+`ImageGenerationRequestData` now parses the three singular fields from the validated Form Request payload and hydrates them into the same DTO shape. `DtoRehydrationHelper` was extended with a `rehydrateInputImage` method that mirrors the `rehydrateInputImages` logic. The Form Request (`GenerateRequest.php`) enforces the mutual exclusivity and dependency rules through custom `after()` validation hooks (`validateMutualExclusion` and `validateCompanionFields`). The Action (`Generate.php`) passes the hydrated DTO fields through the existing pipeline without changes.
+
+### Model compatibility
+
+Two concrete model drivers needed compatibility adjustments:
+
+- **`FluxKontextMax`**: Flux Kontext natively accepts a single reference image (not a batch), so the driver was updated to report `input_image` as supported and `input_images` as unsupported. `supportedFields()` now exposes only `input_image` (not `input_images`), so the router rejects `input_images` at the compatibility level. The payload builder reads from the singular `input_image` DTO field.
+- **`QwenImage`**: Qwen Image similarly works with a single reference image. The driver was updated with the same pattern: `supportedFields()` exposes only `input_image` (not `input_images`), so the router rejects `input_images` at the compatibility level.
+
+The shared abstract layers required changes: `AbstractImageModelDriver` was updated to validate singular `inputImage`/`maskImage`/`objectsImage` DTO fields alongside the batch `inputImages` collection, and each provider-family abstract driver (`AbstractReplicateImageModelDriver`, `AbstractBflImageModelDriver`, `AbstractOpenAIImageModelDriver`, `AbstractBytePlusImageModelDriver`, `AbstractFalImageModelDriver`, `AbstractRecraftImageModelDriver`) added `input_image`, `mask_image`, and `objects_image` to its reserved-canonical-keys guard. Concrete drivers still declare field support independently through `supportedFields()`.
+
+### Paired-image model exclusion
+
+Four paired-image models — `FluxEraseV1`, `FluxOutpaintingV1`, `FluxPro10Fill`, and `FluxVtoV1` — exist in the codebase for future implementation but remain intentionally excluded from the public model catalog (`ModelCatalogService`) and the routing table (`ImageRouter`). These models require `input_image` paired with a companion field (`mask_image` or `objects_image`) and their payload schemas, error handling, and provider-side contracts are not yet complete. Excluding them prevents clients from discovering or routing to half-finished models.
+
+### Security review: associative input_images 500 risk
+
+A security review was conducted by a subagent, recorded at `substrate/traces/reviews/2026-06-07-input-image-validation-security.md`. The review found a low-severity issue: if a client sent `input_images` as an associative array (e.g., `{"0": "...", "foo": "..."}`) rather than a sequential list, the DTO hydration could produce a malformed collection, potentially causing a 500 error downstream. The initial Form Request validation only checked that `input_images` was an array without enforcing sequential indexing.
+
+**Remediation**: The Form Request `input_images` rule was changed from `'array'` to `'array' => ['list']`, enforcing numerically indexed sequential arrays. Additionally, an item-shape rule was added in `GenerateRequest` (`input_images.* => array:type,payload,reference,mime_type`) to validate each entry against the expected upload-token shape before hydration. The Form Request now rejects malformed entries with a clean 422 response. The security-review-specialist re-reviewed the changes and confirmed no remaining findings.
+
+## Impact assessment
+
+Clients can now send a single input image via `input_image` instead of wrapping it in `input_images[0]`. This is ergonomically simpler for models that only accept one reference image. The mutual exclusivity rules prevent ambiguity between singular and batch fields. Companion fields (`mask_image`, `objects_image`) are available in the contract and runtime for future paired-image models but currently gate on `input_image` presence.
+
+Model routing for `flux/flux-kontext` and `qwen/qwen-image` now correctly reflects the singular input-image contract, while the broader model catalog remains unchanged for all non-paired-image models. No existing client workflows are affected: `input_images` continues to work for all batch models, and the new `input_image` field is opt-in.
+
+The validation hardening (Laravel `list` rule + Form Request item-shape rule) prevents malformed array payloads from reaching pipeline internals, closing the 500 risk identified in the security review. All rejection paths now produce clean 422 responses with field-specific keys.
+
+## Validation steps
+
+- Read the updated directive, the workspace state, and the security review at `substrate/directives/images/DRC-canonical-image-generation-contract.md`, `substrate/traces/status/2026-06-07-input-image-contract-follow-up-workspace-state.md`, and `substrate/traces/reviews/2026-06-07-input-image-validation-security.md`.
+- Read all modified runtime files: `Generate.php`, `GenerateRequest.php`, `ImageGenerationRequestData.php`, `DtoRehydrationHelper.php`, `ModelCatalogService.php`, `ImageRouter.php`, `FluxKontextMax.php`, `QwenImage.php`, `FluxEraseV1.php`, `FluxOutpaintingV1.php`, `FluxPro10Fill.php`, `FluxVtoV1.php`.
+- Ran the full orchestration validation: `vendor/bin/sail bin pint --dirty --format agent && vendor/bin/sail artisan test --compact tests/Feature/Http/Actions/v1/Image/GenerateActionTest.php tests/Feature/Http/Actions/v1/Image/ModelsActionTest.php tests/Unit/Services/AI/Routing/ImageRouterTest.php tests/Unit/Services/AI/Recraft/RecraftProviderDriverTest.php tests/Unit/Services/AI/Replicate/ReplicateModelDriversTest.php`.
+- Ran focused security-remediation verification from the subagent:
+  - `vendor/bin/sail artisan test --compact --filter="associative input_images" tests/Feature/Http/Actions/v1/Image/GenerateActionTest.php` — confirmed associative arrays produce 422 not 500.
+  - `vendor/bin/sail artisan test --compact tests/Feature/Http/Actions/v1/Image/GenerateActionTest.php` — confirmed all GenerateActionTest assertions pass.
+- Cross-referenced the Laravel validation documentation at `https://laravel.com/docs/12.x/validation#rule-list` to confirm the `list` rule behavior.
