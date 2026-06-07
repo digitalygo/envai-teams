@@ -37,6 +37,11 @@ abstract class AbstractFalImageModelDriver extends AbstractImageModelDriver
 
     abstract protected function acceptsInputImages(): bool;
 
+    /**
+     * @return array<int, string>
+     */
+    abstract protected function upstreamFormatEnum(): array;
+
     protected function defaultAspectRatio(): string
     {
         return self::DEFAULT_ASPECT_FALLBACK;
@@ -243,7 +248,13 @@ abstract class AbstractFalImageModelDriver extends AbstractImageModelDriver
             return $this->defaultValues()['format'] ?? null;
         }
 
-        return $this->imageFormatConverter->canonicalToProvider($format);
+        $enum = $this->upstreamFormatEnum();
+
+        if (! in_array($format, $enum, true)) {
+            return $this->defaultValues()['format'] ?? null;
+        }
+
+        return $format;
     }
 
     protected function resolveQualityValue(ImageGenerationRequestData $request): ?int
@@ -279,6 +290,13 @@ abstract class AbstractFalImageModelDriver extends AbstractImageModelDriver
         $effectiveResolution = $this->resolveEffectiveCanonicalResolution($request);
         $mergedSettings = $this->mergeModelSettings($request);
 
+        $canonicalFormat = $request->format;
+        if ($canonicalFormat === null || $canonicalFormat === '' || $canonicalFormat === '0') {
+            $canonicalFormat = $effectiveFormat !== null
+                ? $this->imageFormatConverter->providerToCanonical($effectiveFormat)
+                : null;
+        }
+
         return new ImageGenerationRequestData(
             model: $request->model,
             prompt: $request->prompt,
@@ -287,7 +305,7 @@ abstract class AbstractFalImageModelDriver extends AbstractImageModelDriver
             resolution: $effectiveResolution,
             dimensions: $request->dimensions,
             aspectRatio: $effectiveAspectRatio,
-            format: $effectiveFormat !== null ? $this->imageFormatConverter->providerToCanonical($effectiveFormat) : null,
+            format: $canonicalFormat,
             quality: $effectiveQuality,
             modelSettings: $mergedSettings !== [] ? $mergedSettings : null,
         );
@@ -324,10 +342,12 @@ abstract class AbstractFalImageModelDriver extends AbstractImageModelDriver
         }
 
         if ($request->format !== null && $request->format !== '' && $request->format !== '0' && ! $this->supportsFormat()) {
-            return new ProviderResponseException(
-                'Model '.static::model().' does not support explicit format.',
-                meta: ['model' => static::model(), 'field' => 'format'],
-            );
+            if (! in_array($request->format, self::supportedRasterFormats(), true)) {
+                return new ProviderResponseException(
+                    'Model '.static::model().' does not support explicit format.',
+                    meta: ['model' => static::model(), 'field' => 'format'],
+                );
+            }
         }
 
         if ($request->quality !== null && ! $this->supportsQuality()) {

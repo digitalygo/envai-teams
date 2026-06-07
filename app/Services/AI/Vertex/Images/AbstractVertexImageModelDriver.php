@@ -217,8 +217,6 @@ abstract class AbstractVertexImageModelDriver extends AbstractImageModelDriver
         $images = $request->inputImages;
         if ($images !== null && $images !== []) {
             foreach ($images as $img) {
-                $mimeType = $img->mimeType ?? 'image/png';
-
                 if (str_starts_with($img->payload, 'data:')) {
                     $commaPos = strpos($img->payload, ',');
                     $data = $commaPos !== false ? substr($img->payload, $commaPos + 1) : $img->payload;
@@ -226,9 +224,11 @@ abstract class AbstractVertexImageModelDriver extends AbstractImageModelDriver
                     $data = $img->payload;
                 }
 
+                $actualMime = $this->imageInputNormalizer->validateBase64ImageContent($data);
+
                 $parts[] = [
                     'inlineData' => [
-                        'mimeType' => $mimeType,
+                        'mimeType' => $actualMime,
                         'data' => $data,
                     ],
                 ];

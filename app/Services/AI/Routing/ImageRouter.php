@@ -6,6 +6,7 @@ namespace App\Services\AI\Routing;
 
 use App\Services\AI\Data\Requests\ImageGenerationRequestData;
 use App\Services\AI\Exceptions\UnknownModelException;
+use App\Services\AI\Helpers\ImageFormatConverter;
 use App\Services\AI\ProviderRegistry;
 use Illuminate\Validation\ValidationException;
 
@@ -143,7 +144,15 @@ final class ImageRouter
         ];
 
         foreach ($canonicalFieldsToCheck as $field => $value) {
-            if ($value !== null && ! in_array($field, $supportedFields, true)) {
+            if ($value === null) {
+                continue;
+            }
+
+            if ($field === 'format' && in_array($value, ImageFormatConverter::SUPPORTED_RASTER_FORMATS, true)) {
+                continue;
+            }
+
+            if (! in_array($field, $supportedFields, true)) {
                 return false;
             }
         }

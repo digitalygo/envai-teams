@@ -69,8 +69,23 @@ final class FluxKontextMax extends AbstractReplicateImageModelDriver
     public function defaultValues(): array
     {
         return [
-            'format' => 'jpg',
+            'format' => 'png',
         ];
+    }
+
+    protected function resolveUpstreamFormatValue(ImageGenerationRequestData $request): ?string
+    {
+        $resolved = $this->resolveFormatValue($request);
+
+        if ($resolved === 'webp') {
+            return $this->defaultValues()['format'] ?? 'png';
+        }
+
+        if ($resolved === 'jpg') {
+            return 'jpeg';
+        }
+
+        return $resolved;
     }
 
     /**
@@ -88,7 +103,7 @@ final class FluxKontextMax extends AbstractReplicateImageModelDriver
     {
         $input = [
             'prompt' => $request->prompt,
-            'output_format' => $this->resolveFormatValue($request),
+            'output_format' => $this->resolveUpstreamFormatValue($request),
             'aspect_ratio' => $this->resolveAspectRatioValue($request),
         ];
 

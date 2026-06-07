@@ -174,6 +174,11 @@ final class Flux2Pro extends AbstractFalImageModelDriver
         return true;
     }
 
+    protected function upstreamFormatEnum(): array
+    {
+        return ['jpeg', 'png'];
+    }
+
     protected function acceptsInputImages(): bool
     {
         return false;

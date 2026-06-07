@@ -88,11 +88,14 @@ Rules:
   - payload value matching that type
   - `reference`: nullable string used as a caller-provided identifier or prompt reference for that image
   - optional normalized metadata such as `mime_type`
+- The canonical source type is separate from the resolved binary image format of the asset behind that source.
+- For day one, product-supported input image formats are `png`, `jpeg`, and `webp`.
 - `url` values must be publicly reachable by the upstream provider. Private network URLs, localhost URLs, or filesystem-only paths are not valid canonical image inputs.
 - `base64` values are allowed canonically, but model drivers and shared helpers must convert them into the provider-accepted transport form before submission.
 - `upload_id` values must be Envai-generated identifiers obtained from a prior call to the dedicated image upload endpoint. Each uploaded image is retained for 24 hours; after expiry the `upload_id` becomes invalid and the generation request must be rejected before transport.
 - Model drivers may transform canonical image-source objects into provider payload semantics, but the canonical contract must not expose multipart upload files as a first-class `input_images[*].type`.
 - Shared media helpers must normalize and convert file payloads whenever the same transformation is reusable across more than one model driver, including mime-aware conversion such as jpeg to webp.
+- If a resolved input image uses one product-supported format and the selected model surface requires another product-supported format, the model driver must transcode the asset before transport instead of rejecting the request.
 - If the resolved model driver does not support image input, the request must fail before transport.
 
 #### `resolution`
@@ -144,8 +147,9 @@ Rules:
 - Optional string enum.
 - Allowed canonical values for day one are `png`, `jpeg`, and `webp`.
 - If omitted, the resolved model driver default format applies.
-- If explicitly provided but unsupported by the resolved model driver, the request must fail before transport.
-- If the resolved model driver or upstream provider returns a different binary image format than the effective canonical `format`, the model driver must use shared conversion helpers to transcode the payload before populating the canonical response DTO.
+- If explicitly provided and inside the product-supported set, the request remains valid even when the resolved model driver does not emit that format natively.
+- If the resolved model driver or upstream provider returns a different binary image format than the effective canonical `format`, the model driver must use shared conversion helpers to transcode the payload before populating the canonical response DTO, persisting final artifacts, and serializing the response.
+- If a client supplies a `format` value outside the product-supported set, the request must fail with 422 before transport.
 
 #### `quality`
 
@@ -205,7 +209,10 @@ Envai must expose a dedicated image upload endpoint that produces the canonical 
 - `providers` must be an array of distinct provider key strings. An empty array is invalid.
 - Each provider key in `providers` must match a registered provider key. Unknown keys must fail with 422.
 - If `model_settings` is present, it must be a JSON object-like structure and not a scalar or top-level array.
-- If `format`, `quality`, `dimensions`, `input_images`, or `model_settings` is explicitly supplied by the client but unsupported by the resolved model driver, the request must fail with a validation-style error before the upstream HTTP call.
+- If `quality`, `dimensions`, or `model_settings` is explicitly supplied by the client but unsupported by the resolved model driver, the request must fail with a validation-style error before the upstream HTTP call.
+- If `input_images` is explicitly supplied but the resolved model driver does not support image input at all, the request must fail with a validation-style error before the upstream HTTP call.
+- If a resolved input image binary format falls outside the product-supported set, the request must fail with a validation-style error before the upstream HTTP call.
+- If `format` is explicitly supplied and belongs to the product-supported set, the model driver must fulfill it through normalization and conversion rules even when the provider-native output format differs.
 - If `resolution` or `aspect_ratio` is explicitly supplied, the model driver must first apply canonical fallback rules when the provider exposes compatible preset families before deciding whether the field is unsupported.
 - The canonical request DTO for images must expose both the raw client intent and the normalized effective values used for provider mapping.
 - Resolution normalization and reusable file/media conversions must go through shared helper classes defined by the provider-driver architecture directive.
@@ -219,12 +226,14 @@ Envai must expose a dedicated image upload endpoint that produces the canonical 
 - `aspect_ratio` must map to provider-native aspect-ratio fields when they exist, or participate in derived size selection when the provider uses coupled size presets.
 - `quality` must map from the canonical 1 to 100 scale into provider-native enums or numeric scales inside the model driver.
 - `format` must map from the canonical enum into provider-native format names inside the model driver.
+- `format` remains the user-facing output contract. The model driver may use another provider-native transport or return format internally, but the finalized canonical response, persisted output artifact, and surfaced metadata must match the effective canonical `format`.
 - `input_images` must remain the only public top-level field for input imagery, even when providers require singular image fields, file IDs, or multipart parts.
 - `input_images[*].reference` is canonical metadata for Envai and client correlation. Model drivers must not rely on providers supporting an equivalent field.
 - `input_images[*].type: upload_id` entries must be resolved to the stored uploaded image by the Action or DTO factory or shared helpers before the model driver receives the DTO. Model drivers must not receive upload_ids.
 - `model_settings` must be mapped per nested key according to the resolved model-driver schema and driver rules. Drivers must not forward the object blindly unless the model driver explicitly defines a pass-through mapping for the target provider.
 - `webhook_url` must be consumed only by Envai persistence and outbound webhook delivery. Provider drivers and model drivers must not send it upstream.
 - If provider input requires a different file representation or image format than the canonical client payload, the model driver must invoke shared media/file helpers before transport.
+- When the resolved input image format differs from the provider-native input format but remains inside the product-supported set, the model driver must transcode before transport rather than reject the request.
 
 ### Response implications
 
@@ -236,6 +245,7 @@ The canonical image response DTO and Resource must be consistent with the reques
 - Generated image artifacts must be exposed through a provider-agnostic output collection.
 - Provider-specific extra metadata may remain internal unless another directive explicitly promotes it into the public contract.
 - Public responses must never claim a canonical `format` that does not match the actual emitted binary payload after any conversion.
+- Persisted generated-file artifacts must match the public canonical `format` after any required conversion.
 
 ### Migration requirement for current bootstrap endpoint
 
@@ -289,6 +299,7 @@ The canonical image response DTO and Resource must be consistent with the reques
 - **No input images**: request remains valid and routes as text-to-image if the resolved model driver supports that mode.
 - **Input images sent to a model driver without image-input support**: request returns 422 before transport.
 - **Unsupported input image type**: any `input_images[*].type` different from `url`, `base64`, or `upload_id` returns 422.
+- **Unsupported input image binary format**: if the resolved source image is not `png`, `jpeg`, or `webp`, return 422 before transport.
 - **Expired upload_id**: an `input_images[*].upload_id` whose 24-hour retention window has elapsed returns 422 before transport.
 - **Invalid or missing upload_id**: an `input_images[*].upload_id` that does not reference a stored upload record returns 422 before transport.
 - **Missing or invalid input image reference**: `reference` may be null, but if present with a non-string value it returns 422.
@@ -301,9 +312,9 @@ The canonical image response DTO and Resource must be consistent with the reques
 - **Invalid model_settings shape**: non-object `model_settings` returns 422.
 - **Unsupported model_settings key**: any nested key not declared by the resolved model driver returns 422 before transport.
 - **Duplicated canonical meaning inside model_settings**: nested keys attempting to override shared canonical fields return 422.
-- **Unsupported explicit format**: client-supplied `format` not supported by the resolved model driver returns 422.
+- **Explicit format outside the product-supported set**: client-supplied `format` outside `png`, `jpeg`, or `webp` returns 422.
 - **Unsupported explicit quality**: client-supplied `quality` not supported by the resolved model driver returns 422.
-- **Input-image conversion required**: when provider input requires a different image encoding than the client supplied, shared media helpers must transcode before transport or fail with a stable transformation error.
+- **Input-image conversion required**: when provider input requires a different product-supported image encoding than the client supplied, shared media helpers must transcode before transport. Only a technical conversion failure may fail the request.
 - **Output-format mismatch**: when the provider returns jpeg but the effective canonical response must be webp, the model driver must transcode before response serialization.
 - **Image conversion failure**: if jpeg to webp or similar transcoding fails, return a stable failure and never emit mismatched metadata and binary payload.
 - **Provider supports neither explicit size nor quality**: omitted field may default silently, but explicit client intent must not be ignored; reject before transport.
@@ -327,7 +338,9 @@ The canonical image response DTO and Resource must be consistent with the reques
 - [ ] When canonical `resolution` cannot be matched exactly inside a provider-native preset family, the effective value falls back to the nearest higher preset or, if none exists, to the highest available preset.
 - [ ] `resolution` and `dimensions` are normalized into one coherent size state, and `dimensions` takes precedence whenever both are present.
 - [ ] `model_settings` is the only approved container for model-specific request settings that are not promoted to shared top-level canonical fields.
-- [ ] Explicit unsupported values for `input_images`, `dimensions`, `format`, `quality`, or `model_settings` fail before the upstream HTTP call instead of being ignored silently, while `resolution` and `aspect_ratio` first apply canonical fallback rules where deterministic preset families exist.
+- [ ] Explicit unsupported values for `dimensions`, `quality`, or `model_settings` fail before the upstream HTTP call instead of being ignored silently, while `resolution` and `aspect_ratio` first apply canonical fallback rules where deterministic preset families exist.
+- [ ] Product-supported input image formats `png`, `jpeg`, and `webp` are accepted across image-capable model drivers and transcoded before transport when the selected model requires another native input format.
+- [ ] Product-supported output formats `png`, `jpeg`, and `webp` are fulfilled through final conversion when the selected model emits another native output format.
 - [ ] Shared helper classes are used for reusable resolution normalization and file/media conversion logic, including image-format transcoding such as jpeg to webp.
 - [ ] The `format` field in the canonical response always matches the actual emitted binary payload after any helper-driven conversion.
 - [ ] Public responses expose canonical fields and never leak provider-specific request or response names.

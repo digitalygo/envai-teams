@@ -5,10 +5,19 @@ declare(strict_types=1);
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
 use App\Services\AI\Enums\GenerationStatus;
+use App\Services\AI\Helpers\DnsPinner;
+use GuzzleHttp\Psr7\Response;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+
+function validPngBinary(): string
+{
+    return pack('H*', '89504E470D0A1A0A0000000D4948445200000001000000010802000000907753DE0000000C4944415408D76360F8CF000000020141018B36892B0000000049454E44AE426082');
+}
 
 beforeEach(function (): void {
     Http::fake();
@@ -270,7 +279,7 @@ describe('Image Generate endpoint', function (): void {
     });
 
     it('accepts a request with upload_id input images', function (): void {
-        Storage::disk('local')->put('uploads/test.png', 'fake-image-data');
+        Storage::disk('local')->put('uploads/test.png', validPngBinary());
         $upload = ImageUploadRecord::query()->create([
             'disk' => 'local',
             'file_path' => 'uploads/test.png',
@@ -347,7 +356,7 @@ describe('Image Generate endpoint', function (): void {
     });
 
     it('returns 422 when upload_id record is expired', function (): void {
-        Storage::disk('local')->put('uploads/expired.png', 'fake-image-data');
+        Storage::disk('local')->put('uploads/expired.png', validPngBinary());
         $upload = ImageUploadRecord::query()->create([
             'disk' => 'local',
             'file_path' => 'uploads/expired.png',
@@ -464,8 +473,8 @@ describe('Image Generate endpoint', function (): void {
     });
 
     it('accepts upload_id input images within the aggregate budget', function (): void {
-        Storage::disk('local')->put('uploads/small_a.png', 'a');
-        Storage::disk('local')->put('uploads/small_b.png', 'b');
+        Storage::disk('local')->put('uploads/small_a.png', validPngBinary());
+        Storage::disk('local')->put('uploads/small_b.png', validPngBinary());
 
         $uploads = [];
         foreach (['a', 'b'] as $letter) {
@@ -536,7 +545,16 @@ describe('Image Generate endpoint', function (): void {
 
     describe('input_images URL safety validation', function (): void {
         beforeEach(function (): void {
-            Http::fake();
+            app()->instance(
+                DnsPinner::class,
+                new class implements DnsPinner
+                {
+                    public function resolveSafeIp(string $url): ?string
+                    {
+                        return '93.184.216.34';
+                    }
+                },
+            );
         });
 
         it('returns 422 when input_images URL targets localhost', function (): void {
@@ -686,6 +704,175 @@ describe('Image Generate endpoint', function (): void {
         });
 
         it('accepts input_images with public HTTPS URL', function (): void {
+            $factory = app(Factory::class);
+            $ref = new ReflectionProperty($factory, 'stubCallbacks');
+            $ref->setAccessible(true);
+            $ref->setValue($factory, new Collection);
+
+            Http::fake([
+                'https://93.184.216.34/*' => Http::response(validPngBinary(), 200, ['Content-Type' => 'image/png']),
+                'api.replicate.com/*' => Http::response(json_encode([
+                    'id' => 'pred_'.Str::random(16),
+                    'status' => 'starting',
+                    'version' => 'prunaai/p-image-edit',
+                ]), 201, ['Content-Type' => 'application/json']),
+            ]);
+
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'prunaai/p-image-edit',
+                'prompt' => 'Edit this image',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_images' => [
+                    ['type' => 'url', 'payload' => 'https://93.184.216.34/img.jpg'],
+                ],
+            ]);
+
+            $response->assertStatus(202);
+        });
+    });
+
+    describe('input_images binary format validation', function (): void {
+        $unsupportedBase64 = 'R0lGODlhAQABAIAAAP///wAAACH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==';
+        $validPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12Ng+M8AAAACAUEBizaJKwAAAABJRU5ErkJggg==';
+
+        it('rejects base64 input with unsupported binary format (GIF) before provider dispatch', function () use ($unsupportedBase64): void {
+            Http::fake();
+
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'prunaai/p-image-edit',
+                'prompt' => 'Edit this image',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_images' => [
+                    [
+                        'type' => 'base64',
+                        'payload' => $unsupportedBase64,
+                    ],
+                ],
+            ]);
+
+            $response
+                ->assertStatus(422)
+                ->assertJsonPath('error.type', 'validation_error')
+                ->assertJsonPath('error.message', "Input image has unsupported format. Detected: 'image/gif'. Supported formats: png, jpeg, webp.");
+        });
+
+        it('rejects upload_id input with unsupported binary format (GIF) before provider dispatch', function () use ($unsupportedBase64): void {
+            $gifBinary = base64_decode($unsupportedBase64, true);
+
+            $upload = ImageUploadRecord::create([
+                'disk' => 'local',
+                'file_path' => 'test-gif.gif',
+                'original_filename' => 'test.gif',
+                'mime_type' => 'image/png',
+                'size' => strlen($gifBinary),
+                'expires_at' => now()->addDay(),
+            ]);
+
+            Storage::fake('local');
+            Storage::disk('local')->put('test-gif.gif', $gifBinary);
+
+            Http::fake();
+
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'prunaai/p-image-edit',
+                'prompt' => 'Edit this image',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_images' => [
+                    [
+                        'type' => 'upload_id',
+                        'payload' => (string) $upload->getKey(),
+                    ],
+                ],
+            ]);
+
+            $response
+                ->assertStatus(422)
+                ->assertJsonPath('error.type', 'validation_error')
+                ->assertJsonPath('error.message', "Input image has unsupported format. Detected: 'image/gif'. Supported formats: png, jpeg, webp.");
+        });
+
+        it('rejects URL input with unsupported binary format before provider dispatch', function () use ($unsupportedBase64): void {
+            $gifBinary = base64_decode($unsupportedBase64, true);
+
+            Http::fake(function (Request $request) use ($gifBinary) {
+                if (str_contains($request->url(), '93.184.216.34')) {
+                    return new Illuminate\Http\Client\Response(
+                        new Response(200, ['Content-Type' => 'image/gif'], $gifBinary)
+                    );
+                }
+            });
+
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'prunaai/p-image-edit',
+                'prompt' => 'Edit this image',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_images' => [
+                    [
+                        'type' => 'url',
+                        'payload' => 'https://93.184.216.34/image.gif',
+                    ],
+                ],
+            ]);
+
+            $response->assertStatus(422);
+            expect($response->json('error.type'))->toBe('validation_error');
+        });
+
+        it('rejects URL input when header says png but actual bytes are gif before provider dispatch', function () use ($unsupportedBase64): void {
+            $gifBinary = base64_decode($unsupportedBase64, true);
+
+            $factory = app(Factory::class);
+            $ref = new ReflectionProperty($factory, 'stubCallbacks');
+            $ref->setAccessible(true);
+            $ref->setValue($factory, new Collection);
+
+            Http::fake([
+                'https://93.184.216.34/*' => Http::response($gifBinary, 200, ['Content-Type' => 'image/png']),
+            ]);
+
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'prunaai/p-image-edit',
+                'prompt' => 'Edit this image',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_images' => [
+                    [
+                        'type' => 'url',
+                        'payload' => 'https://93.184.216.34/image.gif',
+                    ],
+                ],
+            ]);
+
+            $response->assertStatus(422);
+            expect($response->json('error.type'))->toBe('validation_error');
+            expect($response->json('error.message'))->toContain('unsupported binary format');
+        });
+
+        it('rejects prefixed data URI with unsupported actual binary (GIF disguised as PNG) before provider dispatch', function () use ($unsupportedBase64): void {
+            $prefixedGifAsPng = 'data:image/png;base64,'.$unsupportedBase64;
+
+            Http::fake();
+
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'prunaai/p-image-edit',
+                'prompt' => 'Edit this image',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_images' => [
+                    [
+                        'type' => 'base64',
+                        'payload' => $prefixedGifAsPng,
+                    ],
+                ],
+            ]);
+
+            $response
+                ->assertStatus(422)
+                ->assertJsonPath('error.type', 'validation_error')
+                ->assertJsonPath('error.message', "Input image has unsupported format. Detected: 'image/gif'. Supported formats: png, jpeg, webp.");
+        });
+
+        it('accepts prefixed data URI when actual binary is valid PNG', function () use ($validPngBase64): void {
+            $prefixedPng = 'data:image/png;base64,'.$validPngBase64;
+
             Http::fake([
                 'api.replicate.com/*' => Http::response([
                     'id' => 'pred_'.Str::random(16),
@@ -699,7 +886,10 @@ describe('Image Generate endpoint', function (): void {
                 'prompt' => 'Edit this image',
                 'webhook_url' => 'https://example.com/webhook',
                 'input_images' => [
-                    ['type' => 'url', 'payload' => 'https://example.com/img.jpg'],
+                    [
+                        'type' => 'base64',
+                        'payload' => $prefixedPng,
+                    ],
                 ],
             ]);
 

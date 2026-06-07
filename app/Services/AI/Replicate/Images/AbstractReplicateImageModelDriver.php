@@ -275,14 +275,14 @@ abstract class AbstractReplicateImageModelDriver extends AbstractImageModelDrive
                 );
             }
 
-            return $this->imageInputNormalizer->firstUri($images ?? []);
+            return $this->imageInputNormalizer->firstDataUri($images ?? []);
         }
 
         if ($images === null || $images === []) {
             return [];
         }
 
-        return $this->imageInputNormalizer->toUriArray($images);
+        return $this->imageInputNormalizer->toDataUriArray($images);
     }
 
     /**
@@ -361,10 +361,12 @@ abstract class AbstractReplicateImageModelDriver extends AbstractImageModelDrive
         }
 
         if ($request->format !== null && $request->format !== '' && $request->format !== '0' && ! $this->supportsFormat()) {
-            return new ProviderResponseException(
-                'Model '.static::model().' does not support explicit format.',
-                meta: ['model' => static::model(), 'field' => 'format'],
-            );
+            if (! in_array($request->format, self::supportedRasterFormats(), true)) {
+                return new ProviderResponseException(
+                    'Model '.static::model().' does not support explicit format.',
+                    meta: ['model' => static::model(), 'field' => 'format'],
+                );
+            }
         }
 
         if ($request->quality !== null && ! $this->supportsQuality()) {

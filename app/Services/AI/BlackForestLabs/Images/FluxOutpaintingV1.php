@@ -98,7 +98,7 @@ final class FluxOutpaintingV1 extends AbstractBflImageModelDriver
             );
         }
 
-        $input['input_image'] = $this->imageInputNormalizer->firstUri($request->inputImages);
+        $input['input_image'] = $this->imageInputNormalizer->firstDataUri($request->inputImages);
 
         if ($request->prompt !== '' && $request->prompt !== '0') {
             $input['prompt'] = $request->prompt;
@@ -137,6 +137,14 @@ final class FluxOutpaintingV1 extends AbstractBflImageModelDriver
     protected function supportsFormat(): bool
     {
         return true;
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    protected function supportedUpstreamFormats(): array
+    {
+        return ['png', 'jpeg'];
     }
 
     protected function supportsQuality(): bool

@@ -207,6 +207,8 @@ describe('Vertex payload mapping', function (): void {
             app(ImageFormatConverter::class),
         );
 
+        $base64 = validPngBase64();
+
         $request = new ImageGenerationRequestData(
             model: 'vertex/google/nano-banana-2',
             prompt: 'Edit this',
@@ -214,7 +216,7 @@ describe('Vertex payload mapping', function (): void {
             inputImages: [
                 new InputImageData(
                     type: InputImageType::Base64,
-                    payload: 'aW1hZ2VieXRlcw==',
+                    payload: $base64,
                     mimeType: 'image/png',
                 ),
             ],
@@ -225,12 +227,8 @@ describe('Vertex payload mapping', function (): void {
 
         expect($payload['contents'][0]['parts'])->toHaveCount(2);
         expect($payload['contents'][0]['parts'][0])->toBe(['text' => 'Edit this']);
-        expect($payload['contents'][0]['parts'][1])->toBe([
-            'inlineData' => [
-                'mimeType' => 'image/png',
-                'data' => 'aW1hZ2VieXRlcw==',
-            ],
-        ]);
+        expect($payload['contents'][0]['parts'][1]['inlineData']['mimeType'])->toBe('image/png');
+        expect($payload['contents'][0]['parts'][1]['inlineData']['data'])->toBe($base64);
     });
 
     it('strips data: prefix from base64 input images', function (): void {
@@ -241,6 +239,8 @@ describe('Vertex payload mapping', function (): void {
             app(ImageFormatConverter::class),
         );
 
+        $base64 = validPngBase64();
+
         $request = new ImageGenerationRequestData(
             model: 'vertex/google/nano-banana-2',
             prompt: 'Test',
@@ -248,7 +248,7 @@ describe('Vertex payload mapping', function (): void {
             inputImages: [
                 new InputImageData(
                     type: InputImageType::Base64,
-                    payload: 'data:image/png;base64,aW1hZ2VieXRlcw==',
+                    payload: "data:image/png;base64,{$base64}",
                     mimeType: 'image/png',
                 ),
             ],
@@ -257,7 +257,7 @@ describe('Vertex payload mapping', function (): void {
         $normalized = $driver->normalizeRequest($request);
         $payload = $driver->buildProviderPayload($normalized);
 
-        expect($payload['contents'][0]['parts'][1]['inlineData']['data'])->toBe('aW1hZ2VieXRlcw==');
+        expect($payload['contents'][0]['parts'][1]['inlineData']['data'])->toBe($base64);
     });
 });
 
@@ -935,5 +935,157 @@ describe('Vertex inline image byte-size guard', function (): void {
         expect($update->status)->toBe(GenerationStatus::Succeeded);
         expect($update->response)->not->toBeNull();
         expect($update->response->images)->toHaveCount(1);
+    });
+});
+
+describe('Vertex input image binary validation', function (): void {
+    it('accepts valid PNG base64', function (): void {
+        $driver = new NanoBanana2(
+            app(AspectRatioNormalizer::class),
+            app(ResolutionNormalizer::class),
+            app(ImageInputNormalizer::class),
+            app(ImageFormatConverter::class),
+        );
+
+        $base64 = validPngBase64();
+
+        $request = new ImageGenerationRequestData(
+            model: 'vertex/google/nano-banana-2',
+            prompt: 'Test',
+            webhookUrl: 'https://example.com/webhook',
+            inputImages: [
+                new InputImageData(
+                    type: InputImageType::Base64,
+                    payload: $base64,
+                    mimeType: 'image/png',
+                ),
+            ],
+        );
+
+        $normalized = $driver->normalizeRequest($request);
+        $payload = $driver->buildProviderPayload($normalized);
+
+        $inlineData = $payload['contents'][0]['parts'][1]['inlineData'];
+        expect($inlineData['mimeType'])->toBe('image/png');
+        expect($inlineData['data'])->toBe($base64);
+    });
+
+    it('rejects GIF base64 disguised as image/png before payload build', function (): void {
+        $driver = new NanoBanana2(
+            app(AspectRatioNormalizer::class),
+            app(ResolutionNormalizer::class),
+            app(ImageInputNormalizer::class),
+            app(ImageFormatConverter::class),
+        );
+
+        $base64 = validGifBase64();
+
+        $request = new ImageGenerationRequestData(
+            model: 'vertex/google/nano-banana-2',
+            prompt: 'Test',
+            webhookUrl: 'https://example.com/webhook',
+            inputImages: [
+                new InputImageData(
+                    type: InputImageType::Base64,
+                    payload: $base64,
+                    mimeType: 'image/png',
+                ),
+            ],
+        );
+
+        $normalized = $driver->normalizeRequest($request);
+
+        expect(fn () => $driver->buildProviderPayload($normalized))
+            ->toThrow(ProviderResponseException::class);
+    });
+
+    it('uses normalized actual MIME when declared mime_type mismatches but actual bytes are supported', function (): void {
+        $driver = new NanoBanana2(
+            app(AspectRatioNormalizer::class),
+            app(ResolutionNormalizer::class),
+            app(ImageInputNormalizer::class),
+            app(ImageFormatConverter::class),
+        );
+
+        $base64 = validJpegBase64();
+
+        $request = new ImageGenerationRequestData(
+            model: 'vertex/google/nano-banana-2',
+            prompt: 'Test',
+            webhookUrl: 'https://example.com/webhook',
+            inputImages: [
+                new InputImageData(
+                    type: InputImageType::Base64,
+                    payload: $base64,
+                    mimeType: 'image/png',
+                ),
+            ],
+        );
+
+        $normalized = $driver->normalizeRequest($request);
+        $payload = $driver->buildProviderPayload($normalized);
+
+        $inlineData = $payload['contents'][0]['parts'][1]['inlineData'];
+        expect($inlineData['mimeType'])->toBe('image/jpeg');
+        expect($inlineData['data'])->toBe($base64);
+    });
+
+    it('rejects GIF upload-backed input with overridden mime_type before provider dispatch', function (): void {
+        $driver = new NanoBanana2(
+            app(AspectRatioNormalizer::class),
+            app(ResolutionNormalizer::class),
+            app(ImageInputNormalizer::class),
+            app(ImageFormatConverter::class),
+        );
+
+        $base64 = validGifBase64();
+
+        $request = new ImageGenerationRequestData(
+            model: 'vertex/google/nano-banana-2',
+            prompt: 'Test',
+            webhookUrl: 'https://example.com/webhook',
+            inputImages: [
+                new InputImageData(
+                    type: InputImageType::Base64,
+                    payload: $base64,
+                    mimeType: 'image/png',
+                    uploadId: 'upload-123',
+                ),
+            ],
+        );
+
+        $normalized = $driver->normalizeRequest($request);
+
+        expect(fn () => $driver->buildProviderPayload($normalized))
+            ->toThrow(ProviderResponseException::class);
+    });
+
+    it('validates actual bytes for data-URI prefixed base64 input', function (): void {
+        $driver = new NanoBanana2(
+            app(AspectRatioNormalizer::class),
+            app(ResolutionNormalizer::class),
+            app(ImageInputNormalizer::class),
+            app(ImageFormatConverter::class),
+        );
+
+        $base64 = validGifBase64();
+
+        $request = new ImageGenerationRequestData(
+            model: 'vertex/google/nano-banana-2',
+            prompt: 'Test',
+            webhookUrl: 'https://example.com/webhook',
+            inputImages: [
+                new InputImageData(
+                    type: InputImageType::Base64,
+                    payload: "data:image/png;base64,{$base64}",
+                    mimeType: 'image/png',
+                ),
+            ],
+        );
+
+        $normalized = $driver->normalizeRequest($request);
+
+        expect(fn () => $driver->buildProviderPayload($normalized))
+            ->toThrow(ProviderResponseException::class);
     });
 });

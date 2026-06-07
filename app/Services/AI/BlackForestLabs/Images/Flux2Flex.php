@@ -103,7 +103,7 @@ final class Flux2Flex extends AbstractBflImageModelDriver
         }
 
         if ($request->inputImages !== null && $request->inputImages !== []) {
-            $uris = $this->imageInputNormalizer->toUriArray($request->inputImages);
+            $uris = $this->imageInputNormalizer->toDataUriArray($request->inputImages);
             foreach ($uris as $i => $uri) {
                 if ($i >= self::MAX_INPUT_IMAGES) {
                     break;

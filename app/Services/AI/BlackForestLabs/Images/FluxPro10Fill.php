@@ -98,8 +98,8 @@ final class FluxPro10Fill extends AbstractBflImageModelDriver
             );
         }
 
-        $input['image'] = $this->imageInputNormalizer->firstUri([$request->inputImages[0]]);
-        $input['mask'] = $this->imageInputNormalizer->firstUri([$request->inputImages[1]]);
+        $input['image'] = $this->imageInputNormalizer->firstDataUri([$request->inputImages[0]]);
+        $input['mask'] = $this->imageInputNormalizer->firstDataUri([$request->inputImages[1]]);
 
         if ($request->dimensions !== null) {
             $input['width'] = $request->dimensions->width;

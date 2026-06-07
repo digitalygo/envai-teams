@@ -423,6 +423,14 @@ describe('BlackForestLabsProviderDriver parseWebhook', function (): void {
 
 describe('Flux2Max payload mapping', function (): void {
     it('maps single input image', function (): void {
+        Http::fake([
+            'https://example.com/img1.jpg' => Http::response(
+                base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12Ng+M8AAAACAUEBizaJKwAAAABJRU5ErkJggg=='),
+                200,
+                ['Content-Type' => 'image/png'],
+            ),
+        ]);
+
         $driver = app(Flux2Max::class);
         $request = new ImageGenerationRequestData(
             model: 'black-forest-labs/flux/flux-2-max',
@@ -439,11 +447,32 @@ describe('Flux2Max payload mapping', function (): void {
         $normalized = $driver->normalizeRequest($request);
         $payload = $driver->buildProviderPayload($normalized);
 
-        expect($payload)->toHaveKey('input_image', 'https://example.com/img1.jpg');
+        expect($payload)->toHaveKey('input_image');
+        expect($payload['input_image'])->toStartWith('data:image/png;base64,');
         expect($payload)->not->toHaveKey('input_image_2');
     });
 
     it('maps multiple input images up to max', function (): void {
+        Http::fake([
+            'https://example.com/img1.jpg' => Http::response(
+                base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12Ng+M8AAAACAUEBizaJKwAAAABJRU5ErkJggg=='),
+                200,
+                ['Content-Type' => 'image/png'],
+            ),
+            'https://example.com/img2.jpg' => Http::response(
+                base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12Ng+M8AAAACAUEBizaJKwAAAABJRU5ErkJggg=='),
+                200,
+                ['Content-Type' => 'image/png'],
+            ),
+        ] + array_fill_keys(
+            array_map(fn (int $i): string => "https://example.com/img{$i}.jpg", range(3, 10)),
+            Http::response(
+                base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12Ng+M8AAAACAUEBizaJKwAAAABJRU5ErkJggg=='),
+                200,
+                ['Content-Type' => 'image/png'],
+            ),
+        ));
+
         $driver = app(Flux2Max::class);
         $images = [];
         for ($i = 1; $i <= 10; $i++) {
@@ -464,7 +493,9 @@ describe('Flux2Max payload mapping', function (): void {
         $payload = $driver->buildProviderPayload($normalized);
 
         expect($payload)->toHaveKey('input_image');
+        expect($payload['input_image'])->toStartWith('data:image/png;base64,');
         expect($payload)->toHaveKey('input_image_8');
+        expect($payload['input_image_8'])->toStartWith('data:image/png;base64,');
         expect($payload)->not->toHaveKey('input_image_9');
     });
 
@@ -558,6 +589,14 @@ describe('FluxOutpaintingV1 payload mapping', function (): void {
     });
 
     it('uses auto_crop default of false', function (): void {
+        Http::fake([
+            'https://example.com/img.jpg' => Http::response(
+                base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12Ng+M8AAAACAUEBizaJKwAAAABJRU5ErkJggg=='),
+                200,
+                ['Content-Type' => 'image/png'],
+            ),
+        ]);
+
         $driver = app(FluxOutpaintingV1::class);
         $request = new ImageGenerationRequestData(
             model: 'black-forest-labs/flux-tools/outpainting-v1',
@@ -578,6 +617,14 @@ describe('FluxOutpaintingV1 payload mapping', function (): void {
     });
 
     it('uses safety_tolerance default of 2', function (): void {
+        Http::fake([
+            'https://example.com/img.jpg' => Http::response(
+                base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12Ng+M8AAAACAUEBizaJKwAAAABJRU5ErkJggg=='),
+                200,
+                ['Content-Type' => 'image/png'],
+            ),
+        ]);
+
         $driver = app(FluxOutpaintingV1::class);
         $request = new ImageGenerationRequestData(
             model: 'black-forest-labs/flux-tools/outpainting-v1',
@@ -639,6 +686,19 @@ describe('FluxEraseV1 payload mapping', function (): void {
     });
 
     it('uses dilate_pixels default of 10', function (): void {
+        Http::fake([
+            'https://example.com/image.jpg' => Http::response(
+                base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12Ng+M8AAAACAUEBizaJKwAAAABJRU5ErkJggg=='),
+                200,
+                ['Content-Type' => 'image/png'],
+            ),
+            'https://example.com/mask.jpg' => Http::response(
+                base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12Ng+M8AAAACAUEBizaJKwAAAABJRU5ErkJggg=='),
+                200,
+                ['Content-Type' => 'image/png'],
+            ),
+        ]);
+
         $driver = app(FluxEraseV1::class);
         $request = new ImageGenerationRequestData(
             model: 'black-forest-labs/flux-tools/erase-v1',
@@ -704,6 +764,19 @@ describe('FluxVtoV1 payload mapping', function (): void {
     });
 
     it('maps person and garment fields correctly', function (): void {
+        Http::fake([
+            'https://example.com/person.jpg' => Http::response(
+                base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12Ng+M8AAAACAUEBizaJKwAAAABJRU5ErkJggg=='),
+                200,
+                ['Content-Type' => 'image/png'],
+            ),
+            'https://example.com/garment.jpg' => Http::response(
+                base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12Ng+M8AAAACAUEBizaJKwAAAABJRU5ErkJggg=='),
+                200,
+                ['Content-Type' => 'image/png'],
+            ),
+        ]);
+
         $driver = app(FluxVtoV1::class);
         $request = new ImageGenerationRequestData(
             model: 'black-forest-labs/flux-tools/vto-v1',
@@ -724,8 +797,8 @@ describe('FluxVtoV1 payload mapping', function (): void {
         $normalized = $driver->normalizeRequest($request);
         $payload = $driver->buildProviderPayload($normalized);
 
-        expect($payload['person'])->toBe('https://example.com/person.jpg');
-        expect($payload['garment'])->toBe('https://example.com/garment.jpg');
+        expect($payload['person'])->toStartWith('data:image/png;base64,');
+        expect($payload['garment'])->toStartWith('data:image/png;base64,');
     });
 });
 
@@ -770,6 +843,19 @@ describe('FluxPro10Fill payload mapping', function (): void {
     });
 
     it('sends steps and guidance when set', function (): void {
+        Http::fake([
+            'https://example.com/image.jpg' => Http::response(
+                base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12Ng+M8AAAACAUEBizaJKwAAAABJRU5ErkJggg=='),
+                200,
+                ['Content-Type' => 'image/png'],
+            ),
+            'https://example.com/mask.jpg' => Http::response(
+                base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12Ng+M8AAAACAUEBizaJKwAAAABJRU5ErkJggg=='),
+                200,
+                ['Content-Type' => 'image/png'],
+            ),
+        ]);
+
         $driver = app(FluxPro10Fill::class);
         $request = new ImageGenerationRequestData(
             model: 'black-forest-labs/flux/flux-pro-1.0-fill',
@@ -1097,6 +1183,147 @@ describe('format defaults', function (): void {
     it('FluxEraseV1 defaults to png', function (): void {
         $driver = app(FluxEraseV1::class);
         expect($driver->defaultValues()['format'])->toBe('png');
+    });
+});
+
+describe('BFL format resolution', function (): void {
+    it('sends jpeg upstream for canonical jpeg', function (): void {
+        $driver = app(Flux2Max::class);
+        $request = new ImageGenerationRequestData(
+            model: 'black-forest-labs/flux/flux-2-max',
+            prompt: 'A cat',
+            webhookUrl: 'https://example.com/webhook',
+            format: 'jpeg',
+        );
+
+        $normalized = $driver->normalizeRequest($request);
+        $payload = $driver->buildProviderPayload($normalized);
+
+        expect($payload['output_format'])->toBe('jpeg');
+        expect($payload['output_format'])->not->toBe('jpg');
+    });
+
+    it('sends webp upstream for canonical webp on Flux2Max', function (): void {
+        $driver = app(Flux2Max::class);
+        $request = new ImageGenerationRequestData(
+            model: 'black-forest-labs/flux/flux-2-max',
+            prompt: 'A cat',
+            webhookUrl: 'https://example.com/webhook',
+            format: 'webp',
+        );
+
+        $normalized = $driver->normalizeRequest($request);
+        $payload = $driver->buildProviderPayload($normalized);
+
+        expect($payload['output_format'])->toBe('webp');
+    });
+
+    it('sends png upstream for canonical png on Flux2Max', function (): void {
+        $driver = app(Flux2Max::class);
+        $request = new ImageGenerationRequestData(
+            model: 'black-forest-labs/flux/flux-2-max',
+            prompt: 'A cat',
+            webhookUrl: 'https://example.com/webhook',
+            format: 'png',
+        );
+
+        $normalized = $driver->normalizeRequest($request);
+        $payload = $driver->buildProviderPayload($normalized);
+
+        expect($payload['output_format'])->toBe('png');
+    });
+
+    it('clamps webp to png upstream for FluxEraseV1 but preserves webp in canonical payload', function (): void {
+        Http::fake([
+            'https://example.com/image.jpg' => Http::response(
+                base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12Ng+M8AAAACAUEBizaJKwAAAABJRU5ErkJggg=='),
+                200,
+                ['Content-Type' => 'image/png'],
+            ),
+            'https://example.com/mask.jpg' => Http::response(
+                base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12Ng+M8AAAACAUEBizaJKwAAAABJRU5ErkJggg=='),
+                200,
+                ['Content-Type' => 'image/png'],
+            ),
+        ]);
+
+        $driver = app(FluxEraseV1::class);
+        $request = new ImageGenerationRequestData(
+            model: 'black-forest-labs/flux-tools/erase-v1',
+            prompt: '',
+            webhookUrl: 'https://example.com/webhook',
+            format: 'webp',
+            inputImages: [
+                new InputImageData(type: InputImageType::Url, payload: 'https://example.com/image.jpg'),
+                new InputImageData(type: InputImageType::Url, payload: 'https://example.com/mask.jpg'),
+            ],
+        );
+
+        $normalized = $driver->normalizeRequest($request);
+        $payload = $driver->buildProviderPayload($normalized);
+
+        expect($payload['output_format'])->toBe('png');
+        expect($normalized->format)->toBe('webp');
+    });
+
+    it('clamps webp to png upstream for FluxOutpaintingV1 but preserves webp in canonical payload', function (): void {
+        Http::fake([
+            'https://example.com/img.jpg' => Http::response(
+                base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12Ng+M8AAAACAUEBizaJKwAAAABJRU5ErkJggg=='),
+                200,
+                ['Content-Type' => 'image/png'],
+            ),
+        ]);
+
+        $driver = app(FluxOutpaintingV1::class);
+        $request = new ImageGenerationRequestData(
+            model: 'black-forest-labs/flux-tools/outpainting-v1',
+            prompt: '',
+            webhookUrl: 'https://example.com/webhook',
+            format: 'webp',
+            inputImages: [
+                new InputImageData(type: InputImageType::Url, payload: 'https://example.com/img.jpg'),
+            ],
+        );
+
+        $normalized = $driver->normalizeRequest($request);
+        $payload = $driver->buildProviderPayload($normalized);
+
+        expect($payload['output_format'])->toBe('png');
+        expect($normalized->format)->toBe('webp');
+    });
+
+    it('sends jpeg upstream for FluxEraseV1 with explicit jpeg', function (): void {
+        Http::fake([
+            'https://example.com/image.jpg' => Http::response(
+                base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12Ng+M8AAAACAUEBizaJKwAAAABJRU5ErkJggg=='),
+                200,
+                ['Content-Type' => 'image/png'],
+            ),
+            'https://example.com/mask.jpg' => Http::response(
+                base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12Ng+M8AAAACAUEBizaJKwAAAABJRU5ErkJggg=='),
+                200,
+                ['Content-Type' => 'image/png'],
+            ),
+        ]);
+
+        $driver = app(FluxEraseV1::class);
+        $request = new ImageGenerationRequestData(
+            model: 'black-forest-labs/flux-tools/erase-v1',
+            prompt: '',
+            webhookUrl: 'https://example.com/webhook',
+            format: 'jpeg',
+            inputImages: [
+                new InputImageData(type: InputImageType::Url, payload: 'https://example.com/image.jpg'),
+                new InputImageData(type: InputImageType::Url, payload: 'https://example.com/mask.jpg'),
+            ],
+        );
+
+        $normalized = $driver->normalizeRequest($request);
+        $payload = $driver->buildProviderPayload($normalized);
+
+        expect($payload['output_format'])->toBe('jpeg');
+        expect($payload['output_format'])->not->toBe('jpg');
     });
 });
 

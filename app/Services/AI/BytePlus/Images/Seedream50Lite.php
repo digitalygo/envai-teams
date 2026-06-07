@@ -58,7 +58,16 @@ final class Seedream50Lite extends AbstractBytePlusImageModelDriver
 
     protected function defaultOutputFormat(): string
     {
-        return 'png';
+        return 'jpeg';
+    }
+
+    protected function resolveUpstreamOutputFormat(?string $canonicalFormat): ?string
+    {
+        if ($canonicalFormat === 'webp') {
+            return 'jpeg';
+        }
+
+        return $canonicalFormat;
     }
 
     protected function supportsResolution(): bool

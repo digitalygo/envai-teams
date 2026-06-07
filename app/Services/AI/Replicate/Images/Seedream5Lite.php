@@ -88,11 +88,26 @@ final class Seedream5Lite extends AbstractReplicateImageModelDriver
         ];
     }
 
+    protected function resolveUpstreamFormatValue(ImageGenerationRequestData $request): ?string
+    {
+        $resolved = $this->resolveFormatValue($request);
+
+        if ($resolved === 'webp') {
+            return $this->defaultValues()['format'] ?? 'png';
+        }
+
+        if ($resolved === 'jpg') {
+            return 'jpeg';
+        }
+
+        return $resolved;
+    }
+
     protected function mapCanonicalToInput(ImageGenerationRequestData $request): array
     {
         $input = [
             'prompt' => $request->prompt,
-            'output_format' => $this->resolveFormatValue($request),
+            'output_format' => $this->resolveUpstreamFormatValue($request),
             'aspect_ratio' => $this->resolveAspectRatioValue($request),
         ];
 

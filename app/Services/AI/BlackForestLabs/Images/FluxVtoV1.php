@@ -93,8 +93,8 @@ final class FluxVtoV1 extends AbstractBflImageModelDriver
             );
         }
 
-        $input['person'] = $this->imageInputNormalizer->firstUri([$request->inputImages[0]]);
-        $input['garment'] = $this->imageInputNormalizer->firstUri([$request->inputImages[1]]);
+        $input['person'] = $this->imageInputNormalizer->firstDataUri([$request->inputImages[0]]);
+        $input['garment'] = $this->imageInputNormalizer->firstDataUri([$request->inputImages[1]]);
 
         $format = $this->resolveFormatValue($request);
         if ($format !== null) {

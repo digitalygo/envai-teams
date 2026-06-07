@@ -187,6 +187,31 @@ describe('FalNanoBanana2', function (): void {
         expect($update->status)->toBe(GenerationStatus::Succeeded);
         expect($update->response->images)->toHaveCount(1);
     });
+
+    it('uses documented jpeg token not jpg alias', function (): void {
+        $request = falMakeRequestData(['format' => 'jpeg']);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload['output_format'])->toBe('jpeg');
+    });
+
+    it('passes webp through to NanoBanana2', function (): void {
+        $request = falMakeRequestData(['format' => 'webp']);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload['output_format'])->toBe('webp');
+        expect($normalized->toArray()['format'])->toBe('webp');
+    });
+
+    it('passes png through to NanoBanana2', function (): void {
+        $request = falMakeRequestData(['format' => 'png']);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload['output_format'])->toBe('png');
+    });
 });
 
 describe('FalNanoBanana2Edit', function (): void {
@@ -228,7 +253,7 @@ describe('FalNanoBanana2Edit', function (): void {
     it('converts base64 images to data URIs in image_urls', function (): void {
         $request = falMakeRequestData([
             'input_images' => [
-                new InputImageData(InputImageType::Base64, 'aW1hZ2VieXRlcw==', mimeType: 'image/png'),
+                new InputImageData(InputImageType::Base64, validPngBase64(), mimeType: 'image/png'),
             ],
         ]);
         $normalized = $this->driver->normalizeRequest($request);
@@ -554,6 +579,40 @@ describe('FalFlux2Pro', function (): void {
 
         expect($payload)->toHaveKey('seed', 42);
     });
+
+    it('uses documented jpeg token not jpg alias', function (): void {
+        $request = falMakeRequestData([
+            'model' => 'fal/flux/flux-2-pro',
+            'format' => 'jpeg',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload['output_format'])->toBe('jpeg');
+    });
+
+    it('passes png through to Flux2Pro', function (): void {
+        $request = falMakeRequestData([
+            'model' => 'fal/flux/flux-2-pro',
+            'format' => 'png',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload['output_format'])->toBe('png');
+    });
+
+    it('clamps webp to documented default jpeg', function (): void {
+        $request = falMakeRequestData([
+            'model' => 'fal/flux/flux-2-pro',
+            'format' => 'webp',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload['output_format'])->toBe('jpeg');
+        expect($normalized->toArray()['format'])->toBe('webp');
+    });
 });
 
 describe('FalFluxSchnell', function (): void {
@@ -594,7 +653,7 @@ describe('FalFluxSchnell', function (): void {
         $normalized = $this->driver->normalizeRequest($request);
         $payload = $this->driver->buildProviderPayload($normalized);
 
-        expect($payload)->toHaveKey('output_format', 'jpg');
+        expect($payload)->toHaveKey('output_format', 'jpeg');
     });
 
     it('rejects input_images on base endpoint', function (): void {
@@ -626,6 +685,40 @@ describe('FalFluxSchnell', function (): void {
         expect($payload)->toHaveKey('guidance_scale', 7.0);
         expect($payload)->toHaveKey('num_images', 2);
         expect($payload)->toHaveKey('acceleration', 'high');
+    });
+
+    it('uses documented jpeg token not jpg alias', function (): void {
+        $request = falMakeRequestData([
+            'model' => 'fal/flux/flux-schnell',
+            'format' => 'jpeg',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload['output_format'])->toBe('jpeg');
+    });
+
+    it('passes png through to FluxSchnell', function (): void {
+        $request = falMakeRequestData([
+            'model' => 'fal/flux/flux-schnell',
+            'format' => 'png',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload['output_format'])->toBe('png');
+    });
+
+    it('clamps webp to documented default jpeg', function (): void {
+        $request = falMakeRequestData([
+            'model' => 'fal/flux/flux-schnell',
+            'format' => 'webp',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload['output_format'])->toBe('jpeg');
+        expect($normalized->toArray()['format'])->toBe('webp');
     });
 });
 

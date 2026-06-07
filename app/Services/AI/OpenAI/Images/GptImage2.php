@@ -52,7 +52,7 @@ final class GptImage2 extends AbstractOpenAIImageModelDriver
     public function defaultValues(): array
     {
         return [
-            'format' => 'webp',
+            'format' => 'png',
             'quality' => 80,
         ];
     }

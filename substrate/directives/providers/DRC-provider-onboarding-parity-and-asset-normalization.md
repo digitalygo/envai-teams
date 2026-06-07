@@ -38,6 +38,7 @@ It makes provider parity mandatory and defines how canonical file or asset input
   - map it correctly inside the model driver,
   - derive or convert it through approved shared helpers, or
   - reject it with the same stable pre-transport validation-style failure pattern used by the rest of Envai.
+- For supported-format mismatches, the derive-or-convert path is mandatory. The reject path does not apply merely because a provider or model surface prefers another native input or output format.
 - Provider-specific behavior must be absorbed inside provider drivers, model drivers, and shared helpers. It must never leak into clients, routes, Actions, Form Requests, or Resources.
 
 ### Asset normalization belongs to the model driver
@@ -59,6 +60,7 @@ It makes provider parity mandatory and defines how canonical file or asset input
 ### Bidirectional format conversion is mandatory
 
 - Format normalization must work in both directions: canonical client asset to provider-native input, and provider-native output back to the effective canonical response format requested by the client.
+- A provider or model surface native format limitation alone is never a valid reason to reject a product-supported input or output format.
 - If the provider accepts only one input format and the client supplies another supported canonical format, the model driver must transcode the asset before transport.
 - If the provider returns one output format but the effective canonical response must use another supported format, the model driver must transcode the returned bytes before building the canonical response DTO.
 - Example input rule: if the provider accepts only `jpeg` but the client sends `png`, Envai must convert the input asset to `jpeg` before the upstream call.
@@ -137,6 +139,7 @@ It makes provider parity mandatory and defines how canonical file or asset input
 - **`upload_id` cannot be resolved**: if the referenced stored asset is missing or unreadable, fail before transport with a stable application or validation-style error.
 - **Unknown or incompatible MIME type**: if the provider requires a supported image format and the canonical asset cannot be validated or converted safely, fail before transport instead of sending ambiguous bytes.
 - **Inline payload size limits**: if a provider surface only supports inline bytes up to a specific size and the canonical asset exceeds that limit, fail with a stable error unless another approved provider-native upload flow exists for that exact surface.
+- **Format outside the product-supported set**: reject before transport with a clear validation-style failure rather than relying on provider-native validation errors.
 - **Provider input format mismatch**: if the provider accepts only a different supported input format than the client supplied, convert the input asset through shared helpers before transport instead of rejecting the request prematurely.
 - **Provider output format mismatch**: if the provider returns a different supported format than the effective canonical response format, transcode the returned bytes before persistence, finalization, and response serialization.
 - **Output conversion failure**: if the provider response cannot be converted safely into the effective canonical response format, fail with a stable transformation error and do not emit mismatched binary data and metadata.
@@ -150,6 +153,7 @@ It makes provider parity mandatory and defines how canonical file or asset input
 - [ ] Provider-specific asset normalization lives in model drivers and shared helpers, not in Actions, Form Requests, Resources, routes, or clients.
 - [ ] When an upstream surface requires inline bytes or base64, canonical `url` and `upload_id` inputs are resolved into bytes and encoded before the provider transport call.
 - [ ] When an upstream surface accepts only a different supported input format than the client supplied, the model driver transcodes the asset before the provider transport call.
+- [ ] Product-supported formats are never rejected solely because the provider or model surface prefers a different native format.
 - [ ] When an upstream surface officially accepts file or URI references, the model driver may use that provider-native representation without forcing unnecessary base64 conversion.
 - [ ] Vertex-family model drivers that target image surfaces requiring inline base64 do not send raw remote URLs upstream.
 - [ ] Shared helpers are reused for byte retrieval, MIME detection, transcoding, and encoding instead of duplicating low-level conversion logic across model drivers.

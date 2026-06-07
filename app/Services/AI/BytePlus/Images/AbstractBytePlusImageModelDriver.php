@@ -52,6 +52,11 @@ abstract class AbstractBytePlusImageModelDriver extends AbstractImageModelDriver
      */
     abstract protected function optimizePromptModes(): array;
 
+    protected function resolveUpstreamOutputFormat(?string $canonicalFormat): ?string
+    {
+        return $canonicalFormat;
+    }
+
     public static function provider(): string
     {
         return 'byteplus';
@@ -113,7 +118,7 @@ abstract class AbstractBytePlusImageModelDriver extends AbstractImageModelDriver
     public function modelSettingsSchema(): array
     {
         $schema = [
-            'watermark' => ['type' => 'bool', 'default' => true],
+            'watermark' => ['type' => 'bool', 'default' => false],
             'sequential_image_generation' => ['type' => 'string', 'default' => 'disabled', 'enum' => ['auto', 'disabled']],
             'max_images' => ['type' => 'int', 'default' => 1, 'range' => [1, 15]],
         ];
@@ -310,7 +315,9 @@ abstract class AbstractBytePlusImageModelDriver extends AbstractImageModelDriver
                 ? $request->format
                 : $this->defaultOutputFormat();
         } else {
-            $effectiveFormat = null;
+            $effectiveFormat = ($request->format !== null && $request->format !== '' && $request->format !== '0')
+                ? $request->format
+                : null;
         }
 
         return new ImageGenerationRequestData(
@@ -372,10 +379,12 @@ abstract class AbstractBytePlusImageModelDriver extends AbstractImageModelDriver
         }
 
         if ($request->format !== null && $request->format !== '' && $request->format !== '0' && ! $this->supportsFormat()) {
-            return new ProviderResponseException(
-                'Model '.static::model().' does not support explicit format.',
-                meta: ['model' => static::model(), 'field' => 'format'],
-            );
+            if (! in_array($request->format, self::supportedRasterFormats(), true)) {
+                return new ProviderResponseException(
+                    'Model '.static::model().' does not support explicit format.',
+                    meta: ['model' => static::model(), 'field' => 'format'],
+                );
+            }
         }
 
         if ($request->quality !== null) {
@@ -426,7 +435,7 @@ abstract class AbstractBytePlusImageModelDriver extends AbstractImageModelDriver
         }
 
         if ($this->supportsFormat() && $request->format !== null && $request->format !== '' && $request->format !== '0') {
-            $payload['output_format'] = $request->format;
+            $payload['output_format'] = $this->resolveUpstreamOutputFormat($request->format);
         }
 
         if ($inputImages !== null && $inputImages !== []) {
@@ -527,18 +536,19 @@ abstract class AbstractBytePlusImageModelDriver extends AbstractImageModelDriver
 
         $requestPayload = $record->request_payload ?? [];
         $effectivePayload = $record->effective_payload ?? [];
-        $effectiveFormat = $effectivePayload['format']
+        $canonicalFormat = $effectivePayload['format']
             ?? $requestPayload['format']
             ?? $this->defaultOutputFormat();
 
-        $mimeType = $effectiveFormat === 'jpeg' ? 'image/jpeg' : 'image/png';
+        $upstreamFormat = $this->resolveUpstreamOutputFormat($canonicalFormat);
+        $mimeType = $upstreamFormat === 'jpeg' ? 'image/jpeg' : 'image/png';
 
         $emptyResponse = fn (): ImageGenerationResponseData => new ImageGenerationResponseData(
             model: static::model(),
             provider: static::provider(),
             prompt: $requestPayload['prompt'] ?? '',
             images: [],
-            format: $effectiveFormat,
+            format: $upstreamFormat,
         );
 
         $aggregateEstimated = 0;
@@ -611,7 +621,7 @@ abstract class AbstractBytePlusImageModelDriver extends AbstractImageModelDriver
                     mimeType: $mimeType,
                     binaryPayload: $decoded,
                     sourceUrl: null,
-                    format: $effectiveFormat,
+                    format: $upstreamFormat,
                 );
 
                 continue;
@@ -623,7 +633,7 @@ abstract class AbstractBytePlusImageModelDriver extends AbstractImageModelDriver
             provider: static::provider(),
             prompt: $requestPayload['prompt'] ?? '',
             images: $images,
-            format: $effectiveFormat,
+            format: $upstreamFormat,
         );
     }
 

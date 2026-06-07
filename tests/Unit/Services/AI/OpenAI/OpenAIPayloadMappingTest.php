@@ -51,8 +51,8 @@ describe('OpenAI gpt-image-2 payload mapping', function (): void {
         expect($payload)->toHaveKey('model', 'gpt-image-2');
         expect($payload)->toHaveKey('prompt', 'Test prompt');
         expect($payload)->not->toHaveKey('response_format');
-        expect($payload)->toHaveKey('output_format', 'webp');
-        expect($payload)->toHaveKey('output_compression', 80);
+        expect($payload)->toHaveKey('output_format', 'png');
+        expect($payload)->not->toHaveKey('output_compression');
         expect($payload)->toHaveKey('quality', 'auto');
         expect($payload)->toHaveKey('n', 1);
         expect($payload)->not->toHaveKey('aspect_ratio');
@@ -125,6 +125,7 @@ describe('OpenAI gpt-image-2 payload mapping', function (): void {
         $request = makeOpenAIRequestData([
             'model' => 'openai/gpt-image-2',
             'quality' => 50,
+            'format' => 'webp',
         ]);
         $normalized = $driver->normalizeRequest($request);
         $payload = $driver->buildProviderPayload($normalized);
@@ -364,7 +365,7 @@ describe('OpenAI gpt-image-1.5 payload mapping', function (): void {
             'input_images' => [
                 new InputImageData(
                     type: InputImageType::Base64,
-                    payload: base64_encode('fake-image'),
+                    payload: validPngBase64(),
                     mimeType: 'image/png',
                 ),
             ],
@@ -588,12 +589,14 @@ describe('OpenAI input image handling', function (): void {
     it('converts base64 input images to images array with image_url for edits', function (): void {
         $driver = app(GptImage2::class);
 
+        $pngBase64 = validPngBase64();
+
         $request = makeOpenAIRequestData([
             'model' => 'openai/gpt-image-2',
             'input_images' => [
                 new InputImageData(
                     type: InputImageType::Base64,
-                    payload: 'aW1hZ2VieXRlcw==',
+                    payload: $pngBase64,
                     mimeType: 'image/png',
                 ),
             ],
@@ -604,25 +607,28 @@ describe('OpenAI input image handling', function (): void {
         expect($payload)->toHaveKey('images');
         expect($payload['images'])->toBeArray()->toHaveCount(1);
         expect($payload['images'][0])->toHaveKey('image_url');
-        expect($payload['images'][0]['image_url'])->toBe('data:image/png;base64,aW1hZ2VieXRlcw==');
+        expect($payload['images'][0]['image_url'])->toBe("data:image/png;base64,{$pngBase64}");
         expect($payload)->not->toHaveKey('image');
     });
 
     it('includes multiple input images in images array preserving order', function (): void {
         $driver = app(GptImage2::class);
 
+        $img1 = validPngBase64();
+        $img2 = '/9j/4AAQSkZJRgABAQEAYABgAAD//gA7Q1JFQVRPUjogZ2QtanBlZyB2MS4wICh1c2luZyBJSkcgSlBFRyB2ODApLCBxdWFsaXR5ID0gOTAK/9sAQwADAgIDAgIDAwMDBAMDBAUIBQUEBAUKBwcGCAwKDAwLCgsLDQ4SEA0OEQ4LCxAWEBETFBUVFQwPFxgWFBgSFBUU/9sAQwEDBAQFBAUJBQUJFA0LDRQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU/8AAEQgAAQABAwERAAIRAQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/aAAwDAQACEQMRAD8A/VOgD//Z';
+
         $request = makeOpenAIRequestData([
             'model' => 'openai/gpt-image-2',
             'input_images' => [
                 new InputImageData(
                     type: InputImageType::Base64,
-                    payload: 'aW1hZ2VvbmU=',
+                    payload: $img1,
                     mimeType: 'image/png',
                     reference: 'ref1',
                 ),
                 new InputImageData(
                     type: InputImageType::Base64,
-                    payload: 'aW1hZ2V0d28=',
+                    payload: $img2,
                     mimeType: 'image/jpeg',
                     reference: 'ref2',
                 ),
@@ -632,8 +638,8 @@ describe('OpenAI input image handling', function (): void {
         $payload = $driver->buildProviderPayload($normalized);
 
         expect($payload['images'])->toHaveCount(2);
-        expect($payload['images'][0]['image_url'])->toBe('data:image/png;base64,aW1hZ2VvbmU=');
-        expect($payload['images'][1]['image_url'])->toBe('data:image/jpeg;base64,aW1hZ2V0d28=');
+        expect($payload['images'][0]['image_url'])->toBe("data:image/png;base64,{$img1}");
+        expect($payload['images'][1]['image_url'])->toBe("data:image/jpeg;base64,{$img2}");
         expect($payload)->not->toHaveKey('image');
     });
 });
@@ -1140,7 +1146,7 @@ describe('OpenAI normalization preserves format not leaking jpeg->jpg conversion
         expect($payload['output_format'])->toBe('png');
     });
 
-    it('defaults to webp when no format specified', function (): void {
+    it('defaults to png when no format specified', function (): void {
         $driver = app(GptImage2::class);
 
         $request = makeOpenAIRequestData([
@@ -1150,8 +1156,8 @@ describe('OpenAI normalization preserves format not leaking jpeg->jpg conversion
         $normalized = $driver->normalizeRequest($request);
         $payload = $driver->buildProviderPayload($normalized);
 
-        expect($normalized->format)->toBe('webp');
-        expect($payload['output_format'])->toBe('webp');
+        expect($normalized->format)->toBe('png');
+        expect($payload['output_format'])->toBe('png');
     });
 });
 

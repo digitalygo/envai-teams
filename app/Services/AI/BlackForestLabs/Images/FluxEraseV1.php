@@ -95,8 +95,8 @@ final class FluxEraseV1 extends AbstractBflImageModelDriver
         $imageRef = $request->inputImages[0];
         $maskRef = $request->inputImages[1];
 
-        $input['image'] = $this->imageInputNormalizer->firstUri([$imageRef]);
-        $input['mask'] = $this->imageInputNormalizer->firstUri([$maskRef]);
+        $input['image'] = $this->imageInputNormalizer->firstDataUri([$imageRef]);
+        $input['mask'] = $this->imageInputNormalizer->firstDataUri([$maskRef]);
 
         $format = $this->resolveFormatValue($request);
         if ($format !== null) {
@@ -126,6 +126,14 @@ final class FluxEraseV1 extends AbstractBflImageModelDriver
     protected function supportsFormat(): bool
     {
         return true;
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    protected function supportedUpstreamFormats(): array
+    {
+        return ['png', 'jpeg'];
     }
 
     protected function supportsQuality(): bool

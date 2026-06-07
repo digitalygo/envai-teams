@@ -14,10 +14,16 @@ beforeEach(function (): void {
 
 function fakeBytePlusB64Success(int $imageCount = 1, string $format = 'png'): void
 {
+    $img = imagecreatetruecolor(1, 1);
+    imagefill($img, 0, 0, imagecolorallocate($img, 255, 255, 255));
+    ob_start();
+    imagepng($img);
+    $binary = ob_get_clean();
+    imagedestroy($img);
+
     $dataItems = [];
     for ($i = 0; $i < $imageCount; $i++) {
-        $binary = str_repeat('x', 1024);
-        $dataItems[] = ['b64_json' => base64_encode($binary)];
+        $dataItems[] = ['b64_json' => base64_encode($binary !== false ? $binary : '')];
     }
 
     Http::fake([
@@ -260,8 +266,8 @@ describe('BytePlus Image Generate endpoint', function (): void {
         });
     });
 
-    it('returns 422 for Seedream 4.5 with explicit format', function (): void {
-        Http::fake();
+    it('accepts explicit supported raster format for Seedream 4.5', function (): void {
+        fakeBytePlusB64Success();
 
         $response = $this->postJson('/api/v1/images/generations', [
             'model' => 'seedream/seedream-4-5',
@@ -272,12 +278,13 @@ describe('BytePlus Image Generate endpoint', function (): void {
         ]);
 
         $response
-            ->assertStatus(422)
-            ->assertJsonPath('error.type', 'validation_error');
+            ->assertStatus(202)
+            ->assertJsonPath('data.model', 'seedream/seedream-4-5')
+            ->assertJsonPath('data.provider', 'byteplus');
     });
 
-    it('returns 422 for Seedream 4.0 with explicit format', function (): void {
-        Http::fake();
+    it('accepts explicit supported raster format for Seedream 4.0', function (): void {
+        fakeBytePlusB64Success();
 
         $response = $this->postJson('/api/v1/images/generations', [
             'model' => 'seedream/seedream-4-0',
@@ -288,8 +295,9 @@ describe('BytePlus Image Generate endpoint', function (): void {
         ]);
 
         $response
-            ->assertStatus(422)
-            ->assertJsonPath('error.type', 'validation_error');
+            ->assertStatus(202)
+            ->assertJsonPath('data.model', 'seedream/seedream-4-0')
+            ->assertJsonPath('data.provider', 'byteplus');
     });
 
     it('returns 422 for byteplus with aspect_ratio', function (): void {
@@ -329,7 +337,7 @@ describe('BytePlus Image Generate endpoint', function (): void {
 
         $images = array_fill(0, 15, [
             'type' => 'base64',
-            'payload' => base64_encode('test-image-data'),
+            'payload' => validPngBase64(),
             'mime_type' => 'image/png',
         ]);
 
@@ -351,7 +359,7 @@ describe('BytePlus Image Generate endpoint', function (): void {
 
         $images = array_fill(0, 10, [
             'type' => 'base64',
-            'payload' => base64_encode('test-image-data'),
+            'payload' => validPngBase64(),
             'mime_type' => 'image/png',
         ]);
 

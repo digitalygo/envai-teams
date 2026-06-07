@@ -12,6 +12,8 @@ Envai is a multi-provider AI proxy and must keep a stable public API even when u
 
 This directive defines the mandatory base architecture for provider integrations. Every public endpoint must accept a canonical Envai request contract independent from the selected upstream provider. Every provider integration must normalize both directions: canonical input to provider payload, then provider response to canonical output. The architecture must support many providers, capability-first routing by `model`, and the mapping cases already expected by the project: pass-through, field rename, value conversion, derived defaults, and field omission. When a capability needs model-specific request options that are not shared as top-level canonical fields, it must use one explicit canonical container such as `model_settings`, never ad hoc provider-specific top-level keys.
 
+For image capabilities, a product-supported format mismatch is a normalization problem, not a validation shortcut. If a client supplies or requests a product-supported format that the resolved model does not handle natively, the model driver must convert it through shared helpers before transport or before response finalization instead of rejecting it merely because the provider prefers another format.
+
 The internal implementation must be class-based, not config-profile-based. Every provider has one provider driver class. Every routable model of every provider has its own model driver class extending a shared abstract base model-driver class. A registry service maps provider keys to provider driver classes, and each provider driver maps concrete model codes to model-driver classes. The public API accepts canonical model aliases such as `google/nano-banana-2` for client-facing routing. The image router resolves canonical aliases to candidate concrete codes such as `vertex/google/nano-banana-2`. Canonical aliases may be shared across providers, but concrete model codes must be globally unique across all provider drivers, and duplicate concrete registration must fail during boot.
 
 ## Actors and Roles
@@ -154,7 +156,7 @@ Drivers must support the following mapping modes as first-class behavior:
 | Convert | Transform value format or type | `resolution: 2k` becomes provider-native size data based on the resolved model driver |
 | Derive default | Inject provider-required value from the resolved model driver | default `quality` for one concrete model driver |
 | Omit optional | Drop unsupported optional field before transport | provider model does not support `background` |
-| Reject unsupported | Fail before transport when a required canonical field cannot be represented | provider model cannot accept mandatory `input_images` |
+| Reject unsupported | Fail before transport when a required canonical field cannot be represented even after approved normalization or conversion | provider model cannot accept mandatory `input_images` |
 | Split or combine | Expand one canonical field into multiple provider fields or compress multiple fields into one | aspect ratio to width and height, or file array to multipart parts |
 
 These mapping rules must be implemented in model-driver code. They must not be hard-coded inside route actions.
@@ -175,7 +177,7 @@ Every concrete model-driver implementation must:
 2. Validate supported fields and `model_settings` for the resolved model.
 3. Normalize resolution, dimensions, aspect ratio, and input-image representations through shared helpers when needed.
 4. Build the provider payload from the canonical DTO.
-5. Use shared image-format conversion helpers when provider input or output formats differ from canonical client intent.
+5. Use shared image-format conversion helpers when provider input or output formats differ from canonical client intent. Product-supported format mismatches must be converted, not rejected, unless conversion itself fails for technical reasons.
 6. Hand the payload to the resolved provider driver for transport execution.
 7. Normalize the upstream response into a canonical response DTO.
 8. Translate model-specific response mismatches into stable Envai exceptions.
@@ -333,10 +335,10 @@ No production test may depend on live upstream network calls.
 - **No eligible candidate after provider-subset and capability filtering**: reject with 422 before transport.
 - **Capability mismatch**: if the resolved model driver is not compatible with the endpoint capability, fail before transport.
 - **Optional field unsupported by model driver**: omit it quietly when omission does not change endpoint semantics.
-- **Required field unsupported by model driver**: reject before transport with explicit validation-style details.
+- **Required field unsupported by model driver**: reject before transport with explicit validation-style details when the field cannot be represented even after approved normalization or conversion.
 - **Unsupported nested model setting**: reject with 422 before transport when `model_settings` contains a key not declared by the resolved model driver.
 - **Same upstream model, different Envai model codes**: allow distinct concrete model-driver classes with different defaults or policies.
-- **Provider input format mismatch**: when provider requires a different input image format, the model driver must use shared conversion helpers before transport or fail with a stable transformation error.
+- **Provider input format mismatch**: when provider requires a different input image format and the client supplied a product-supported format, the model driver must use shared conversion helpers before transport. Only a technical conversion failure may produce a stable transformation error.
 - **Provider output format mismatch**: when provider output format differs from effective canonical `format`, the model driver must transcode through shared helpers before building the canonical response DTO.
 - **Image conversion failure**: if jpeg to webp or similar transcoding fails, return a stable failure without leaking raw binary internals.
 - **Provider returns partial data**: normalize whatever is valid, attach warning metadata internally, and fail only if the canonical response contract cannot be satisfied.
@@ -360,6 +362,9 @@ No production test may depend on live upstream network calls.
 - [ ] Canonical nested containers such as `model_settings` are validated against the resolved model-driver schema and mapped per nested key rather than forwarded blindly.
 - [ ] Shared helper classes exist for resolution normalization and media/file conversion, including image-format transcoding such as jpeg to webp.
 - [ ] Model drivers reuse shared helpers for common conversion logic instead of duplicating low-level conversion code across classes.
+- [ ] When the client supplies a product-supported input image format that differs from the resolved model native input format, the model driver converts it before transport instead of rejecting it.
+- [ ] When the client requests a product-supported output format that differs from the resolved model native output format, the model driver converts the returned bytes before finalization and response emission.
+- [ ] Native model format limitations alone do not cause validation failures for product-supported formats.
 - [ ] Terminal canonical responses are finalized by an application-layer Action or dedicated service that persists normalized result data and generated files.
 - [ ] Internal domain events are emitted only after final result persistence succeeds, enabling Envai-owned outbound webhooks.
 - [ ] No config-array or database-backed model catalog is used as the source of truth for model definitions.
@@ -374,6 +379,7 @@ No production test may depend on live upstream network calls.
 - Do not treat raw `model` as a direct upstream model identifier.
 - Do not create one monolithic concrete driver for all models or one giant branching class that switches on `model`.
 - Do not let provider drivers or model drivers send client-facing outbound webhooks directly.
+- Do not treat product-supported format mismatches as unsupported-parameter errors.
 - Do not add live upstream calls to tests.
 - This directive does not define tenant billing, the full persistence schema, outbound client webhook payload contracts, fallback retry policy, or the final public schema for every capability. It defines the mandatory provider-driver and model-driver foundation plus the handoff to application-layer finalization that later directives must build on.
 

@@ -23,6 +23,37 @@ final class ImageInputNormalizer
     ) {}
 
     /**
+     * Decode a base64 payload, detect the actual MIME type from binary bytes,
+     * and validate it against the supported raster set.
+     *
+     * @return string The verified MIME type (image/png, image/jpeg, image/webp).
+     *
+     * @throws ProviderResponseException
+     */
+    public function validateBase64ImageContent(string $base64Payload): string
+    {
+        $binary = base64_decode($base64Payload, true);
+        if ($binary === false || $binary === '') {
+            throw new ProviderResponseException(
+                'Input image base64 payload could not be decoded.',
+                meta: ['field' => 'input_images'],
+            );
+        }
+
+        $finfo = new \finfo(FILEINFO_MIME_TYPE);
+        $actualMime = $finfo->buffer($binary);
+
+        if ($actualMime === false || ! in_array($actualMime, ImageFormatConverter::SUPPORTED_RASTER_MIME_TYPES, true)) {
+            throw new ProviderResponseException(
+                'Input image has unsupported format. Detected: '.($actualMime !== false ? "'{$actualMime}'" : 'unknown').'. Supported formats: png, jpeg, webp.',
+                meta: ['field' => 'input_images', 'detected_mime_type' => $actualMime !== false ? $actualMime : null],
+            );
+        }
+
+        return $actualMime;
+    }
+
+    /**
      * @param  InputImageData[]  $images
      * @return array<int, string>
      */
@@ -30,17 +61,22 @@ final class ImageInputNormalizer
     {
         return array_map(function (InputImageData $image): string {
             if ($image->type->value === 'url') {
+                $this->validateUrlImageContent($image->payload);
+
                 return $image->payload;
             }
 
             if ($image->type->value === 'base64') {
                 if (str_starts_with($image->payload, 'data:')) {
-                    return $image->payload;
+                    $base64Payload = $this->extractBase64FromDataUri($image->payload);
+                    $actualMime = $this->validateBase64ImageContent($base64Payload);
+
+                    return "data:{$actualMime};base64,{$base64Payload}";
                 }
 
-                $mime = $image->mimeType ?? 'image/png';
+                $actualMime = $this->validateBase64ImageContent($image->payload);
 
-                return "data:{$mime};base64,{$image->payload}";
+                return "data:{$actualMime};base64,{$image->payload}";
             }
 
             return $image->payload;
@@ -57,6 +93,20 @@ final class ImageInputNormalizer
         }
 
         return $this->toUriArray([$images[0]])[0];
+    }
+
+    /**
+     * @param  InputImageData[]  $images
+     *
+     * @throws ProviderResponseException
+     */
+    public function firstDataUri(array $images): ?string
+    {
+        if (empty($images)) {
+            return null;
+        }
+
+        return $this->toDataUriArray([$images[0]])[0];
     }
 
     /**
@@ -78,7 +128,8 @@ final class ImageInputNormalizer
 
     /**
      * Convert all input images to data URIs, fetching URL images through strict
-     * Envai-controlled egress. Fails closed on any fetch or validation failure.
+     * Envai-controlled egress. Fails closed on any fetch or binary validation
+     * failure.
      *
      * @param  InputImageData[]  $images
      * @return array<int, string>
@@ -94,12 +145,15 @@ final class ImageInputNormalizer
 
             if ($image->type === InputImageType::Base64) {
                 if (str_starts_with($image->payload, 'data:')) {
-                    return $image->payload;
+                    $base64Payload = $this->extractBase64FromDataUri($image->payload);
+                    $actualMime = $this->validateBase64ImageContent($base64Payload);
+
+                    return "data:{$actualMime};base64,{$base64Payload}";
                 }
 
-                $mime = $image->mimeType ?? 'image/png';
+                $actualMime = $this->validateBase64ImageContent($image->payload);
 
-                return "data:{$mime};base64,{$image->payload}";
+                return "data:{$actualMime};base64,{$image->payload}";
             }
 
             return $image->payload;
@@ -174,9 +228,17 @@ final class ImageInputNormalizer
     }
 
     /**
+     * Fetch a URL image and validate content-type, actual binary format,
+     * size, and structural integrity before any provider sees the data.
+     *
+     * Shared by toDataUriArray (which wraps the result in a data URI) and
+     * toUriArray (which preserves the original URL after validation).
+     *
+     * @return array{body: string, contentType: string}
+     *
      * @throws ProviderResponseException
      */
-    private function fetchUrlAsDataUri(string $url): string
+    private function fetchAndValidateUrlImage(string $url): array
     {
         if (! HostDnsValidator::isHostSafe($url)) {
             throw new ProviderResponseException(
@@ -214,6 +276,13 @@ final class ImageInputNormalizer
             );
         }
 
+        if (! in_array($contentType, ImageFormatConverter::SUPPORTED_RASTER_MIME_TYPES, true)) {
+            throw new ProviderResponseException(
+                "Input image URL has unsupported content type '{$contentType}'. Supported formats: png, jpeg, webp.",
+                meta: ['url' => $url, 'content_type' => $contentType],
+            );
+        }
+
         $body = $response->body();
         $bodyLength = strlen($body);
 
@@ -238,6 +307,67 @@ final class ImageInputNormalizer
                 meta: ['url' => $url],
             );
         }
+
+        $finfo = new \finfo(FILEINFO_MIME_TYPE);
+        $actualMime = $finfo->buffer($body);
+
+        if ($actualMime === false || ! in_array($actualMime, ImageFormatConverter::SUPPORTED_RASTER_MIME_TYPES, true)) {
+            throw new ProviderResponseException(
+                'Input image URL has unsupported binary format. Detected: '.($actualMime !== false ? "'{$actualMime}'" : 'unknown').'. Supported formats: png, jpeg, webp.',
+                meta: ['url' => $url, 'content_type' => $contentType, 'detected_mime_type' => $actualMime !== false ? $actualMime : null],
+            );
+        }
+
+        return ['body' => $body, 'contentType' => $actualMime];
+    }
+
+    /**
+     * Validate a URL image input by fetching and checking the actual binary
+     * format before provider dispatch. Keeps the URL as-is for providers that
+     * accept raw URLs.
+     *
+     * @throws ProviderResponseException
+     */
+    public function validateUrlImageContent(string $url): void
+    {
+        $this->fetchAndValidateUrlImage($url);
+    }
+
+    /**
+     * Parse a data URI (data:[<type>][;base64],<data>) and return the raw
+     * base64 payload portion.
+     *
+     * @throws ProviderResponseException
+     */
+    private function extractBase64FromDataUri(string $dataUri): string
+    {
+        $commaPos = strpos($dataUri, ',');
+        if ($commaPos === false) {
+            throw new ProviderResponseException(
+                'Input image data URI is malformed.',
+                meta: ['field' => 'input_images'],
+            );
+        }
+
+        $header = substr($dataUri, 0, $commaPos);
+        $data = substr($dataUri, $commaPos + 1);
+
+        if (! str_contains($header, ';base64')) {
+            throw new ProviderResponseException(
+                'Input image data URI is not base64 encoded.',
+                meta: ['field' => 'input_images'],
+            );
+        }
+
+        return $data;
+    }
+
+    /**
+     * @throws ProviderResponseException
+     */
+    private function fetchUrlAsDataUri(string $url): string
+    {
+        ['body' => $body, 'contentType' => $contentType] = $this->fetchAndValidateUrlImage($url);
 
         return "data:{$contentType};base64,".base64_encode($body);
     }

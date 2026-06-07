@@ -228,6 +228,14 @@ abstract class AbstractBflImageModelDriver extends AbstractImageModelDriver
         return $ratio;
     }
 
+    /**
+     * @return array<int, string>|null null means all canonical raster formats supported
+     */
+    protected function supportedUpstreamFormats(): ?array
+    {
+        return null;
+    }
+
     protected function resolveFormatValue(ImageGenerationRequestData $request): ?string
     {
         if (! $this->supportsFormat()) {
@@ -239,7 +247,18 @@ abstract class AbstractBflImageModelDriver extends AbstractImageModelDriver
             return $this->defaultValues()['format'] ?? null;
         }
 
-        return $this->imageFormatConverter->canonicalToProvider($format);
+        return $this->clampUpstreamFormat($format);
+    }
+
+    protected function clampUpstreamFormat(string $canonicalFormat): string
+    {
+        $allowed = $this->supportedUpstreamFormats();
+
+        if ($allowed !== null && ! in_array($canonicalFormat, $allowed, true)) {
+            return $this->defaultValues()['format'] ?? 'png';
+        }
+
+        return $canonicalFormat;
     }
 
     protected function resolveQualityValue(ImageGenerationRequestData $request): ?int
@@ -275,6 +294,8 @@ abstract class AbstractBflImageModelDriver extends AbstractImageModelDriver
         $effectiveResolution = $this->resolveEffectiveCanonicalResolution($request);
         $mergedSettings = $this->mergeModelSettings($request);
 
+        $canonicalFormat = $this->resolveNormalizedCanonicalFormat($request, $effectiveFormat);
+
         return new ImageGenerationRequestData(
             model: $request->model,
             prompt: $request->prompt,
@@ -283,10 +304,27 @@ abstract class AbstractBflImageModelDriver extends AbstractImageModelDriver
             resolution: $effectiveResolution,
             dimensions: $request->dimensions,
             aspectRatio: $effectiveAspectRatio,
-            format: $effectiveFormat !== null ? $this->imageFormatConverter->providerToCanonical($effectiveFormat) : null,
+            format: $canonicalFormat,
             quality: $effectiveQuality,
             modelSettings: $mergedSettings !== [] ? $mergedSettings : null,
         );
+    }
+
+    /**
+     * Preserve original canonical format intent even when upstream format is clamped.
+     */
+    private function resolveNormalizedCanonicalFormat(ImageGenerationRequestData $request, ?string $effectiveFormat): ?string
+    {
+        if ($effectiveFormat === null) {
+            return null;
+        }
+
+        $explicitFormat = $request->format ?? null;
+        if ($explicitFormat !== null && $explicitFormat !== '' && $explicitFormat !== '0') {
+            return $explicitFormat;
+        }
+
+        return $effectiveFormat;
     }
 
     protected function checkUnsupportedExplicitFields(ImageGenerationRequestData $request): ?ProviderResponseException
@@ -320,10 +358,12 @@ abstract class AbstractBflImageModelDriver extends AbstractImageModelDriver
         }
 
         if ($request->format !== null && $request->format !== '' && $request->format !== '0' && ! $this->supportsFormat()) {
-            return new ProviderResponseException(
-                'Model '.static::model().' does not support explicit format.',
-                meta: ['model' => static::model(), 'field' => 'format'],
-            );
+            if (! in_array($request->format, self::supportedRasterFormats(), true)) {
+                return new ProviderResponseException(
+                    'Model '.static::model().' does not support explicit format.',
+                    meta: ['model' => static::model(), 'field' => 'format'],
+                );
+            }
         }
 
         if ($request->quality !== null && ! $this->supportsQuality()) {

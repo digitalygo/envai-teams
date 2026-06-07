@@ -146,6 +146,11 @@ final class NanoBananaPro extends AbstractFalImageModelDriver
         return false;
     }
 
+    protected function upstreamFormatEnum(): array
+    {
+        return ['jpeg', 'png', 'webp'];
+    }
+
     protected function acceptsInputImages(): bool
     {
         return false;

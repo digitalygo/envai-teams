@@ -7,6 +7,20 @@ namespace App\Services\AI\Helpers;
 final class ImageFormatConverter
 {
     /**
+     * @var array<int, string>
+     */
+    public const array SUPPORTED_RASTER_FORMATS = ['png', 'jpeg', 'webp'];
+
+    /**
+     * @var array<int, string>
+     */
+    public const array SUPPORTED_RASTER_MIME_TYPES = [
+        'image/png',
+        'image/jpeg',
+        'image/webp',
+    ];
+
+    /**
      * @return array<int, string>
      */
     public function supportedFormats(): array
@@ -30,6 +44,26 @@ final class ImageFormatConverter
         }
 
         return $providerFormat;
+    }
+
+    public function isSupportedRasterFormat(string $format): bool
+    {
+        return in_array($format, self::SUPPORTED_RASTER_FORMATS, true);
+    }
+
+    public function isSupportedRasterMimeType(string $mimeType): bool
+    {
+        return in_array($mimeType, self::SUPPORTED_RASTER_MIME_TYPES, true);
+    }
+
+    public function formatFromMimeType(string $mimeType): ?string
+    {
+        return match ($mimeType) {
+            'image/png' => 'png',
+            'image/jpeg' => 'jpeg',
+            'image/webp' => 'webp',
+            default => null,
+        };
     }
 
     public function convert(string $binary, string $fromFormat, string $toFormat): string

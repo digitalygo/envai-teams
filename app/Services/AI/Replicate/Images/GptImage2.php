@@ -92,11 +92,22 @@ final class GptImage2 extends AbstractReplicateImageModelDriver
         ];
     }
 
+    protected function resolveUpstreamFormatValue(ImageGenerationRequestData $request): ?string
+    {
+        $resolved = $this->resolveFormatValue($request);
+
+        if ($resolved === 'jpg') {
+            return 'jpeg';
+        }
+
+        return $resolved;
+    }
+
     protected function mapCanonicalToInput(ImageGenerationRequestData $request): array
     {
         $input = [
             'prompt' => $request->prompt,
-            'output_format' => $this->resolveFormatValue($request),
+            'output_format' => $this->resolveUpstreamFormatValue($request),
             'output_compression' => $this->resolveQualityValue($request),
             'aspect_ratio' => $this->resolveAspectRatioValue($request),
         ];

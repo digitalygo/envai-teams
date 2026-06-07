@@ -230,6 +230,22 @@ describe('BytePlus payload mapping for Seedream 5.0 Lite', function (): void {
         expect($payload)->toHaveKey('output_format', 'jpeg');
     });
 
+    it('clamps output_format to jpeg when canonical format is webp', function (): void {
+        $request = makeBytePlusRequest(['format' => 'webp']);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('output_format', 'jpeg');
+    });
+
+    it('sends output_format as png when explicitly requested', function (): void {
+        $request = makeBytePlusRequest(['format' => 'png']);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('output_format', 'png');
+    });
+
     it('includes default watermark in payload', function (): void {
         $request = makeBytePlusRequest();
         $normalized = $this->driver->normalizeRequest($request);
@@ -327,9 +343,10 @@ describe('BytePlus payload mapping for Seedream 5.0 Lite', function (): void {
 
     it('throws when reference images exceed max of 14', function (): void {
         $driver = app(Seedream50Lite::class);
+        $validPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12Ng+M8AAAACAUEBizaJKwAAAABJRU5ErkJggg==';
         $images = array_fill(0, 15, [
             'type' => 'base64',
-            'payload' => base64_encode('test'),
+            'payload' => $validPngBase64,
         ]);
         $inputImages = array_map(
             fn (array $i): InputImageData => new InputImageData(
@@ -347,9 +364,10 @@ describe('BytePlus payload mapping for Seedream 5.0 Lite', function (): void {
 
     it('throws when batch ref+generated exceeds 15', function (): void {
         $driver = app(Seedream50Lite::class);
+        $validPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12Ng+M8AAAACAUEBizaJKwAAAABJRU5ErkJggg==';
         $images = array_fill(0, 10, [
             'type' => 'base64',
-            'payload' => base64_encode('test'),
+            'payload' => $validPngBase64,
         ]);
         $inputImages = array_map(
             fn (array $i): InputImageData => new InputImageData(
@@ -373,9 +391,10 @@ describe('BytePlus payload mapping for Seedream 5.0 Lite', function (): void {
 
     it('accepts batch when ref+generated equals 15', function (): void {
         $driver = app(Seedream50Lite::class);
+        $validPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12Ng+M8AAAACAUEBizaJKwAAAABJRU5ErkJggg==';
         $images = array_fill(0, 10, [
             'type' => 'base64',
-            'payload' => base64_encode('test'),
+            'payload' => $validPngBase64,
         ]);
         $inputImages = array_map(
             fn (array $i): InputImageData => new InputImageData(
@@ -405,14 +424,16 @@ describe('BytePlus payload mapping for Seedream 4.5', function (): void {
         $this->driver = app(Seedream45::class);
     });
 
-    it('throws on explicit format for Seedream 4.5', function (): void {
+    it('accepts explicit supported raster format for Seedream 4.5', function (): void {
         $request = makeBytePlusRequest([
             'model' => 'seedream/seedream-4-5',
             'format' => 'png',
         ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
 
-        expect(fn () => $this->driver->normalizeRequest($request))
-            ->toThrow(ProviderResponseException::class);
+        expect($normalized->format)->toBe('png');
+        expect($payload)->not->toHaveKey('output_format');
     });
 
     it('maps resolution 4k to size 4K', function (): void {
@@ -443,14 +464,16 @@ describe('BytePlus payload mapping for Seedream 4.0', function (): void {
         $this->driver = app(Seedream40::class);
     });
 
-    it('throws on explicit format for Seedream 4.0', function (): void {
+    it('accepts explicit supported raster format for Seedream 4.0', function (): void {
         $request = makeBytePlusRequest([
             'model' => 'seedream/seedream-4-0',
             'format' => 'png',
         ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
 
-        expect(fn () => $this->driver->normalizeRequest($request))
-            ->toThrow(ProviderResponseException::class);
+        expect($normalized->format)->toBe('png');
+        expect($payload)->not->toHaveKey('output_format');
     });
 
     it('maps resolution 1k to size 1K', function (): void {
@@ -592,7 +615,7 @@ describe('BytePlus normalizeSuccess', function (): void {
         expect($response->images)->toBeEmpty();
     });
 
-    it('normalizes 5.0 Lite with png format and mime when default', function (): void {
+    it('normalizes 5.0 Lite with png format and mime when explicit png', function (): void {
         $driver = app(Seedream50Lite::class);
         $record = makeBytePlusRecordWithPayload('byteplus/seedream/seedream-5-0-lite', [
             'format' => 'png',
@@ -609,6 +632,25 @@ describe('BytePlus normalizeSuccess', function (): void {
         expect($response->images)->toHaveCount(1);
         expect($response->images[0]->mimeType)->toBe('image/png');
         expect($response->images[0]->format)->toBe('png');
+    });
+
+    it('normalizes 5.0 Lite with webp canonical format using jpeg mime', function (): void {
+        $driver = app(Seedream50Lite::class);
+        $record = makeBytePlusRecordWithPayload('byteplus/seedream/seedream-5-0-lite', [
+            'format' => 'webp',
+        ]);
+
+        $rawResponse = [
+            'data' => [
+                ['b64_json' => base64_encode('test')],
+            ],
+        ];
+
+        $response = $driver->normalizeSuccess($rawResponse, $record);
+
+        expect($response->images)->toHaveCount(1);
+        expect($response->images[0]->mimeType)->toBe('image/jpeg');
+        expect($response->images[0]->format)->toBe('jpeg');
     });
 
     it('normalizes 5.0 Lite with jpeg format and mime when explicit', function (): void {

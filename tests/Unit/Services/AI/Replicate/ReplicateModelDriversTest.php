@@ -525,6 +525,53 @@ describe('GptImage15', function (): void {
         expect(fn () => $this->driver->normalizeRequest($request))
             ->toThrow(ProviderResponseException::class);
     });
+
+    it('sends jpeg as jpeg upstream and jpeg canonical', function (): void {
+        $request = makeRequestData([
+            'model' => 'openai/gpt-image-1.5',
+            'format' => 'jpeg',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('output_format', 'jpeg');
+        expect($normalized->toArray()['format'])->toBe('jpeg');
+    });
+
+    it('passes png through unchanged upstream and canonical', function (): void {
+        $request = makeRequestData([
+            'model' => 'openai/gpt-image-1.5',
+            'format' => 'png',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('output_format', 'png');
+        expect($normalized->toArray()['format'])->toBe('png');
+    });
+
+    it('passes webp through unchanged upstream and canonical', function (): void {
+        $request = makeRequestData([
+            'model' => 'openai/gpt-image-1.5',
+            'format' => 'webp',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('output_format', 'webp');
+        expect($normalized->toArray()['format'])->toBe('webp');
+    });
+
+    it('defaults to webp when no format requested', function (): void {
+        $request = makeRequestData([
+            'model' => 'openai/gpt-image-1.5',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('output_format', 'webp');
+        expect($normalized->toArray()['format'])->toBe('webp');
+    });
 });
 
 describe('GptImage2', function (): void {
@@ -559,7 +606,15 @@ describe('GptImage2', function (): void {
         expect($payload)->toHaveKey('quality', 'auto');
     });
 
-    it('maps input_images into payload', function (): void {
+    it('maps input_images into payload as data URIs', function (): void {
+        Http::fake([
+            'https://example.com/img.jpg' => Http::response(
+                makeMinimalPng(50, 50),
+                200,
+                ['Content-Type' => 'image/png'],
+            ),
+        ]);
+
         $request = makeRequestData([
             'model' => 'openai/gpt-image-2',
             'input_images' => [
@@ -571,6 +626,7 @@ describe('GptImage2', function (): void {
 
         expect($payload)->toHaveKey('input_images');
         expect($payload['input_images'])->toBeArray()->toHaveCount(1);
+        expect($payload['input_images'][0])->toStartWith('data:image/png;base64,');
     });
 
     it('passes through valid aspect_ratio 3:2', function (): void {
@@ -710,6 +766,29 @@ describe('GptImage2', function (): void {
 
         expect($payload)->toHaveKey('aspect_ratio', '1:1');
     });
+
+    it('sends jpeg as jpeg upstream and jpeg canonical', function (): void {
+        $request = makeRequestData([
+            'model' => 'openai/gpt-image-2',
+            'format' => 'jpeg',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('output_format', 'jpeg');
+        expect($normalized->toArray()['format'])->toBe('jpeg');
+    });
+
+    it('defaults to webp when no format requested', function (): void {
+        $request = makeRequestData([
+            'model' => 'openai/gpt-image-2',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('output_format', 'webp');
+        expect($normalized->toArray()['format'])->toBe('webp');
+    });
 });
 
 describe('Seedream5Lite', function (): void {
@@ -769,6 +848,53 @@ describe('Seedream5Lite', function (): void {
         $payload = $this->driver->buildProviderPayload($normalized);
 
         expect($payload['aspect_ratio'])->toBe('match_input_image');
+    });
+
+    it('clamps webp to png upstream while preserving canonical webp', function (): void {
+        $request = makeRequestData([
+            'model' => 'bytedance/seedream-5-lite',
+            'format' => 'webp',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('output_format', 'png');
+        expect($normalized->toArray()['format'])->toBe('webp');
+    });
+
+    it('passes png through unchanged upstream and canonical', function (): void {
+        $request = makeRequestData([
+            'model' => 'bytedance/seedream-5-lite',
+            'format' => 'png',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('output_format', 'png');
+        expect($normalized->toArray()['format'])->toBe('png');
+    });
+
+    it('sends jpeg as jpeg upstream and jpeg canonical', function (): void {
+        $request = makeRequestData([
+            'model' => 'bytedance/seedream-5-lite',
+            'format' => 'jpeg',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('output_format', 'jpeg');
+        expect($normalized->toArray()['format'])->toBe('jpeg');
+    });
+
+    it('defaults to png when no format requested', function (): void {
+        $request = makeRequestData([
+            'model' => 'bytedance/seedream-5-lite',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('output_format', 'png');
+        expect($normalized->toArray()['format'])->toBe('png');
     });
 });
 
@@ -848,6 +974,70 @@ describe('QwenImage', function (): void {
         $payload = $this->driver->buildProviderPayload($normalized);
 
         expect($payload['aspect_ratio'])->toBe('1:1');
+    });
+});
+
+describe('FluxKontextMax', function (): void {
+    beforeEach(function (): void {
+        $this->driver = app(FluxKontextMax::class);
+    });
+
+    it('defaults to png when no format requested', function (): void {
+        $request = makeRequestData([
+            'model' => 'black-forest-labs/flux-kontext-max',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('output_format', 'png');
+        expect($normalized->toArray()['format'])->toBe('png');
+    });
+
+    it('passes png through unchanged upstream and canonical', function (): void {
+        $request = makeRequestData([
+            'model' => 'black-forest-labs/flux-kontext-max',
+            'format' => 'png',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('output_format', 'png');
+        expect($normalized->toArray()['format'])->toBe('png');
+    });
+
+    it('sends jpeg as jpeg upstream and jpeg canonical', function (): void {
+        $request = makeRequestData([
+            'model' => 'black-forest-labs/flux-kontext-max',
+            'format' => 'jpeg',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('output_format', 'jpeg');
+        expect($normalized->toArray()['format'])->toBe('jpeg');
+    });
+
+    it('clamps webp to png upstream while preserving canonical webp', function (): void {
+        $request = makeRequestData([
+            'model' => 'black-forest-labs/flux-kontext-max',
+            'format' => 'webp',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('output_format', 'png');
+        expect($normalized->toArray()['format'])->toBe('webp');
+    });
+
+    it('maps as_input_image to match_input_image', function (): void {
+        $request = makeRequestData([
+            'model' => 'black-forest-labs/flux-kontext-max',
+            'aspect_ratio' => 'as_input_image',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload['aspect_ratio'])->toBe('match_input_image');
     });
 });
 
