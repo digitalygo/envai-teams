@@ -108,6 +108,11 @@ final class GptImage2 extends AbstractOpenAIImageModelDriver
         return false;
     }
 
+    protected function supportsResolutionAsQualityMode(): bool
+    {
+        return true;
+    }
+
     protected function supportsDimensions(): bool
     {
         return false;

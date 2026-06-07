@@ -72,7 +72,7 @@ abstract class AbstractFalImageModelDriver extends AbstractImageModelDriver
             return $map[$request->resolution];
         }
 
-        $requestedTier = (int) rtrim($request->resolution, 'kK');
+        $requestedTier = $this->canonicalResolutionTier->tierToFloat($request->resolution);
         $available = $this->resolutionTiers();
         $numericTiers = array_map(fn (string $t): int => (int) $t, $available);
         sort($numericTiers);
@@ -121,7 +121,7 @@ abstract class AbstractFalImageModelDriver extends AbstractImageModelDriver
             return $request->resolution;
         }
 
-        $requestedTier = (int) rtrim($request->resolution, 'kK');
+        $requestedTier = $this->canonicalResolutionTier->tierToFloat($request->resolution);
         $available = $this->resolutionTiers();
         $numericTiers = array_map(fn (string $t): int => (int) $t, $available);
         sort($numericTiers);
@@ -297,13 +297,18 @@ abstract class AbstractFalImageModelDriver extends AbstractImageModelDriver
                 : null;
         }
 
+        $effectiveDimensions = $request->dimensions;
+        if ($effectiveResolution === null && $request->resolution !== null && $request->resolution !== '' && $request->resolution !== '0' && $this->deterministicAdaptationPath('resolution') === 'dimensions') {
+            $effectiveDimensions = $this->canonicalResolutionTier->toDimensions($request->resolution, $request->aspectRatio);
+        }
+
         return new ImageGenerationRequestData(
             model: $request->model,
             prompt: $request->prompt,
             webhookUrl: $request->webhookUrl,
             inputImages: $request->inputImages,
             resolution: $effectiveResolution,
-            dimensions: $request->dimensions,
+            dimensions: $effectiveDimensions,
             aspectRatio: $effectiveAspectRatio,
             format: $canonicalFormat,
             quality: $effectiveQuality,
@@ -321,10 +326,12 @@ abstract class AbstractFalImageModelDriver extends AbstractImageModelDriver
         }
 
         if ($request->resolution !== null && $request->resolution !== '' && $request->resolution !== '0' && ! $this->supportsResolution()) {
-            return new ProviderResponseException(
-                'Model '.static::model().' does not support explicit resolution.',
-                meta: ['model' => static::model(), 'field' => 'resolution'],
-            );
+            if ($this->deterministicAdaptationPath('resolution') === null) {
+                return new ProviderResponseException(
+                    'Model '.static::model().' does not support explicit resolution.',
+                    meta: ['model' => static::model(), 'field' => 'resolution'],
+                );
+            }
         }
 
         if ($request->dimensions !== null && ! $this->supportsDimensions()) {

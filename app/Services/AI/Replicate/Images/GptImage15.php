@@ -163,6 +163,11 @@ final class GptImage15 extends AbstractReplicateImageModelDriver
         return false;
     }
 
+    protected function supportsResolutionAsQualityMode(): bool
+    {
+        return true;
+    }
+
     protected function supportsDimensions(): bool
     {
         return false;

@@ -42,6 +42,14 @@ abstract class AbstractReplicateImageModelDriver extends AbstractImageModelDrive
     /**
      * @return array<int, string>
      */
+    protected function supportedAspectRatios(): array
+    {
+        return ['1:1', '3:2', '2:3', '4:3', '3:4', '16:9', '9:16'];
+    }
+
+    /**
+     * @return array<int, string>
+     */
     abstract protected function resolutionTiers(): array;
 
     /**
@@ -64,7 +72,7 @@ abstract class AbstractReplicateImageModelDriver extends AbstractImageModelDrive
             return $map[$request->resolution];
         }
 
-        $requestedTier = (int) rtrim($request->resolution, 'kK');
+        $requestedTier = $this->canonicalResolutionTier->tierToFloat($request->resolution);
         $available = $this->resolutionTiers();
         $numericTiers = array_map(fn (string $t): int => (int) $t, $available);
         sort($numericTiers);
@@ -113,7 +121,7 @@ abstract class AbstractReplicateImageModelDriver extends AbstractImageModelDrive
             return $request->resolution;
         }
 
-        $requestedTier = (int) rtrim($request->resolution, 'kK');
+        $requestedTier = $this->canonicalResolutionTier->tierToFloat($request->resolution);
         $available = $this->resolutionTiers();
         $numericTiers = array_map(fn (string $t): int => (int) $t, $available);
         sort($numericTiers);
@@ -309,13 +317,33 @@ abstract class AbstractReplicateImageModelDriver extends AbstractImageModelDrive
         $effectiveResolution = $this->resolveEffectiveCanonicalResolution($request);
         $mergedSettings = $this->mergeModelSettings($request);
 
+        $effectiveDimensions = $request->dimensions;
+
+        if ($effectiveResolution === null && $request->resolution !== null && $request->resolution !== '' && $request->resolution !== '0') {
+            $adaptation = $this->deterministicAdaptationPath('resolution');
+            if ($adaptation === 'dimensions') {
+                $effectiveDimensions = $this->canonicalResolutionTier->toDimensions($request->resolution, $request->aspectRatio);
+            } elseif ($adaptation === 'aspect_ratio') {
+                $effectiveAspectRatio = '1:1';
+            } elseif ($adaptation === 'quality_mode') {
+                $mergedSettings['quality_mode'] = static::mapResolutionToQualityMode($request->resolution);
+            }
+        }
+
+        if ($request->dimensions !== null && $this->deterministicAdaptationPath('dimensions') === 'aspect_ratio') {
+            $effectiveAspectRatio = $this->deriveAspectRatioFromDimensions(
+                $request->dimensions,
+                $this->supportedAspectRatios(),
+            );
+        }
+
         return new ImageGenerationRequestData(
             model: $request->model,
             prompt: $request->prompt,
             webhookUrl: $request->webhookUrl,
             inputImages: $request->inputImages,
             resolution: $effectiveResolution,
-            dimensions: $request->dimensions,
+            dimensions: $effectiveDimensions,
             aspectRatio: $effectiveAspectRatio,
             format: $effectiveFormat !== null ? $this->imageFormatConverter->providerToCanonical($effectiveFormat) : null,
             quality: $effectiveQuality,
@@ -340,17 +368,21 @@ abstract class AbstractReplicateImageModelDriver extends AbstractImageModelDrive
         }
 
         if ($request->resolution !== null && $request->resolution !== '' && $request->resolution !== '0' && ! $this->supportsResolution()) {
-            return new ProviderResponseException(
-                'Model '.static::model().' does not support explicit resolution.',
-                meta: ['model' => static::model(), 'field' => 'resolution'],
-            );
+            if ($this->deterministicAdaptationPath('resolution') === null) {
+                return new ProviderResponseException(
+                    'Model '.static::model().' does not support explicit resolution.',
+                    meta: ['model' => static::model(), 'field' => 'resolution'],
+                );
+            }
         }
 
         if ($request->dimensions !== null && ! $this->supportsDimensions()) {
-            return new ProviderResponseException(
-                'Model '.static::model().' does not support explicit dimensions.',
-                meta: ['model' => static::model(), 'field' => 'dimensions'],
-            );
+            if ($this->deterministicAdaptationPath('dimensions') === null) {
+                return new ProviderResponseException(
+                    'Model '.static::model().' does not support explicit dimensions.',
+                    meta: ['model' => static::model(), 'field' => 'dimensions'],
+                );
+            }
         }
 
         if ($request->aspectRatio !== null && $request->aspectRatio !== '' && $request->aspectRatio !== '0' && ! $this->supportsAspectRatio()) {

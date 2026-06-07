@@ -20,14 +20,18 @@ final class ResolutionNormalizer
         }
 
         $tiers = array_keys($presetMap);
-        $numericTiers = array_map(fn (string $t): int => (int) rtrim($t, 'kK'), $tiers);
-        $requested = (int) rtrim($resolution, 'kK');
+        $mapped = [];
+        foreach ($tiers as $t) {
+            $mapped[CanonicalResolutionTier::tierToFloat($t)] = $t;
+        }
+        $numericTiers = array_keys($mapped);
+        $requested = CanonicalResolutionTier::tierToFloat($resolution);
 
         sort($numericTiers);
 
         foreach ($numericTiers as $tier) {
             if ($tier >= $requested) {
-                $key = "{$tier}k";
+                $key = $mapped[$tier];
 
                 return new ImageDimensionsData(
                     $presetMap[$key]['width'],
@@ -37,7 +41,7 @@ final class ResolutionNormalizer
         }
 
         $highest = end($numericTiers);
-        $key = "{$highest}k";
+        $key = $mapped[$highest];
 
         return new ImageDimensionsData(
             $presetMap[$key]['width'],

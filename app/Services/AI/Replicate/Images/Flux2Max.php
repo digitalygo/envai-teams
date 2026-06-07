@@ -11,6 +11,7 @@ use App\Services\AI\Data\Responses\ImageGenerationResponseData;
 use App\Services\AI\Data\Responses\PriceData;
 use App\Services\AI\Exceptions\ProviderResponseException;
 use App\Services\AI\Helpers\AspectRatioNormalizer;
+use App\Services\AI\Helpers\CanonicalResolutionTier;
 use App\Services\AI\Helpers\ImageFormatConverter;
 use App\Services\AI\Helpers\ImageInputNormalizer;
 use App\Services\AI\Helpers\RemoteImageProber;
@@ -23,9 +24,10 @@ final class Flux2Max extends AbstractReplicateImageModelDriver
         ResolutionNormalizer $resolutionNormalizer,
         ImageInputNormalizer $imageInputNormalizer,
         ImageFormatConverter $imageFormatConverter,
+        CanonicalResolutionTier $canonicalResolutionTier,
         private readonly RemoteImageProber $remoteImageProber,
     ) {
-        parent::__construct($aspectRatioNormalizer, $resolutionNormalizer, $imageInputNormalizer, $imageFormatConverter);
+        parent::__construct($aspectRatioNormalizer, $resolutionNormalizer, $imageInputNormalizer, $imageFormatConverter, $canonicalResolutionTier);
     }
 
     public static function model(): string

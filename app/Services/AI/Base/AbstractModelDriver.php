@@ -9,6 +9,7 @@ use App\Services\AI\Data\Requests\ImageGenerationRequestData;
 use App\Services\AI\Data\Responses\ImageGenerationResponseData;
 use App\Services\AI\Data\Responses\PriceData;
 use App\Services\AI\Helpers\AspectRatioNormalizer;
+use App\Services\AI\Helpers\CanonicalResolutionTier;
 use App\Services\AI\Helpers\ImageFormatConverter;
 use App\Services\AI\Helpers\ImageInputNormalizer;
 use App\Services\AI\Helpers\ResolutionNormalizer;
@@ -20,6 +21,7 @@ abstract class AbstractModelDriver
         protected ResolutionNormalizer $resolutionNormalizer,
         protected ImageInputNormalizer $imageInputNormalizer,
         protected ImageFormatConverter $imageFormatConverter,
+        protected CanonicalResolutionTier $canonicalResolutionTier,
     ) {}
 
     abstract public static function model(): string;
@@ -51,6 +53,43 @@ abstract class AbstractModelDriver
      * @return array<string, array{type: string, default: mixed, required?: bool}>
      */
     abstract public function modelSettingsSchema(): array;
+
+    /**
+     * Returns the alternative canonical field that this driver can
+     * deterministically adapt the given field into, or null if no
+     * adaptation path exists.
+     */
+    public function deterministicAdaptationPath(string $canonicalField): ?string
+    {
+        if ($canonicalField === 'resolution' && $this->supportsResolutionAsQualityMode()) {
+            return 'quality_mode';
+        }
+
+        if ($canonicalField === 'resolution' && in_array('dimensions', $this->supportedFields(), true)) {
+            return 'dimensions';
+        }
+
+        if ($canonicalField === 'dimensions' && in_array('aspect_ratio', $this->supportedFields(), true) && ! $this->supportsResolutionAsQualityMode()) {
+            return 'aspect_ratio';
+        }
+
+        return null;
+    }
+
+    protected function supportsResolutionAsQualityMode(): bool
+    {
+        return false;
+    }
+
+    protected static function mapResolutionToQualityMode(string $resolution): string
+    {
+        return match ($resolution) {
+            '0.5k', '1k' => 'low',
+            '2k' => 'medium',
+            '3k', '4k' => 'high',
+            default => 'medium',
+        };
+    }
 
     abstract public function normalizeRequest(ImageGenerationRequestData $request): ImageGenerationRequestData;
 

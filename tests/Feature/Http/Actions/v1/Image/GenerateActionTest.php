@@ -226,13 +226,12 @@ describe('Image Generate endpoint', function (): void {
             ->assertJsonPath('error.details.unknown_field.0', "The 'unknown_field' field is not recognized.");
     });
 
-    it('returns 422 with unsupported resolution for model without resolution support', function (): void {
+    it('accepts resolution for GPT image models and maps to quality_mode', function (): void {
         Http::fake([
-            'api.replicate.com/*' => Http::response([
-                'id' => 'pred_'.Str::random(16),
-                'status' => 'processing',
-                'version' => 'openai/gpt-image-1.5',
-            ], 201),
+            'api.openai.com/*' => Http::response([
+                'created' => time(),
+                'data' => [['b64_json' => base64_encode('gpt-resolution')]],
+            ], 200),
         ]);
 
         $response = $this->postJson('/api/v1/images/generations', [
@@ -242,9 +241,59 @@ describe('Image Generate endpoint', function (): void {
             'resolution' => '2k',
         ]);
 
+        $response->assertStatus(202);
+    });
+
+    it('rejects resolution 5k before dispatch', function (): void {
+        $response = $this->postJson('/api/v1/images/generations', [
+            'model' => 'google/nano-banana-2',
+            'prompt' => 'Test prompt',
+            'webhook_url' => 'https://example.com/webhook',
+            'resolution' => '5k',
+        ]);
+
+        $response
+            ->assertStatus(422)
+            ->assertJsonPath('error.type', 'validation_error')
+            ->assertJsonPath('error.details.resolution.0', 'The resolution must be one of: 0.5k, 1k, 2k, 3k, 4k.');
+    });
+
+    it('rejects extreme aspect_ratio values before dispatch', function (string $aspectRatio): void {
+        $response = $this->postJson('/api/v1/images/generations', [
+            'model' => 'google/nano-banana-2',
+            'prompt' => 'Test prompt',
+            'webhook_url' => 'https://example.com/webhook',
+            'aspect_ratio' => $aspectRatio,
+        ]);
+
         $response
             ->assertStatus(422)
             ->assertJsonPath('error.type', 'validation_error');
+    })->with([
+        'ultra-wide' => '1000000:1',
+        'ultra-tall' => '1:1000000',
+        'zero-width' => '0:1',
+        'zero-height' => '1:0',
+        'malformed' => 'abc:def',
+    ]);
+
+    it('accepts resolution 2k for models with deterministic dimensions adaptation', function (): void {
+        Http::fake([
+            'api.replicate.com/*' => Http::response([
+                'id' => 'pred_'.Str::random(16),
+                'status' => 'processing',
+                'version' => 'flux/flux-2-max',
+            ], 201),
+        ]);
+
+        $response = $this->postJson('/api/v1/images/generations', [
+            'model' => 'flux/flux-2-max',
+            'prompt' => 'Test prompt',
+            'webhook_url' => 'https://example.com/webhook',
+            'resolution' => '2k',
+        ]);
+
+        $response->assertStatus(202);
     });
 
     it('returns 422 with unsupported quality for model without quality support', function (): void {

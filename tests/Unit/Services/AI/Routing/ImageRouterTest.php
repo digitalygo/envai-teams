@@ -121,3 +121,55 @@ describe('ImageRouter', function (): void {
         expect($decision1->provider)->toBe($decision2->provider);
     });
 });
+
+describe('ImageRouter field-specific compatibility errors', function (): void {
+    it('returns error under specific field when all candidates fail on same unsupported field', function (): void {
+        $request = makeRouterRequestData([
+            'model' => 'prunaai/p-image',
+            'quality' => 95,
+        ]);
+
+        try {
+            $this->router->route('prunaai/p-image', null, $request);
+            $this->fail('Expected ValidationException was not thrown.');
+        } catch (ValidationException $e) {
+            expect($e->errors())->toHaveKey('quality');
+            expect($e->errors())->not->toHaveKey('model');
+        }
+    });
+
+    it('returns error under model when candidates fail on different unsupported fields', function (): void {
+        try {
+            $this->router->route('prunaai/p-image', null, makeRouterRequestData([
+                'model' => 'prunaai/p-image',
+                'quality' => 95,
+                'aspect_ratio' => '16:9',
+            ]));
+            $this->fail('Expected ValidationException was not thrown.');
+        } catch (ValidationException $e) {
+            expect($e->errors())->toHaveKey('model');
+        }
+    });
+
+    it('does not expose concrete model codes or provider slugs in compatibility error messages', function (): void {
+        try {
+            $this->router->route('prunaai/p-image', null, makeRouterRequestData([
+                'model' => 'prunaai/p-image',
+                'quality' => 95,
+            ]));
+            $this->fail('Expected ValidationException was not thrown.');
+        } catch (ValidationException $e) {
+            $messages = $e->errors()['quality'];
+            $message = implode(' ', $messages);
+
+            expect($message)->not->toContain('/');
+            expect($message)->not->toContain('fal');
+            expect($message)->not->toContain('replicate');
+            expect($message)->not->toContain('recraft');
+            expect($message)->not->toContain('byteplus');
+            expect($message)->not->toContain('vertex');
+            expect($message)->not->toContain('black-forest-labs');
+            expect($message)->not->toContain('openai');
+        }
+    });
+});

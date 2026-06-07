@@ -516,14 +516,17 @@ describe('GptImage15', function (): void {
         expect($payload)->toHaveKey('number_of_images', 2);
     });
 
-    it('throws on unsupported resolution', function (): void {
+    it('maps resolution 2k to quality_mode medium for gpt-image-1.5', function (): void {
         $request = makeRequestData([
             'model' => 'openai/gpt-image-1.5',
             'resolution' => '2k',
         ]);
 
-        expect(fn () => $this->driver->normalizeRequest($request))
-            ->toThrow(ProviderResponseException::class);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('quality', 'medium');
+        expect($normalized->toArray()['model_settings'])->toHaveKey('quality_mode', 'medium');
     });
 
     it('sends jpeg as jpeg upstream and jpeg canonical', function (): void {
@@ -571,6 +574,38 @@ describe('GptImage15', function (): void {
 
         expect($payload)->toHaveKey('output_format', 'webp');
         expect($normalized->toArray()['format'])->toBe('webp');
+    });
+
+    it('maps resolution 0.5k to low quality for gpt-image-1.5', function (): void {
+        $request = makeRequestData([
+            'model' => 'openai/gpt-image-1.5',
+            'resolution' => '0.5k',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('quality', 'low');
+    });
+
+    it('maps resolution 4k to high quality for gpt-image-1.5', function (): void {
+        $request = makeRequestData([
+            'model' => 'openai/gpt-image-1.5',
+            'resolution' => '4k',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('quality', 'high');
+    });
+
+    it('rejects explicit dimensions for gpt-image-1.5', function (): void {
+        $request = makeRequestData([
+            'model' => 'openai/gpt-image-1.5',
+            'dimensions' => new ImageDimensionsData(1536, 1024),
+        ]);
+
+        expect(fn () => $this->driver->normalizeRequest($request))
+            ->toThrow(ProviderResponseException::class);
     });
 });
 
@@ -677,20 +712,23 @@ describe('GptImage2', function (): void {
         expect($payload)->toHaveKey('aspect_ratio', '1:1');
     });
 
-    it('throws on unsupported resolution', function (): void {
+    it('maps resolution 2k to quality_mode medium for gpt-image-2', function (): void {
         $request = makeRequestData([
             'model' => 'openai/gpt-image-2',
             'resolution' => '2k',
         ]);
 
-        expect(fn () => $this->driver->normalizeRequest($request))
-            ->toThrow(ProviderResponseException::class);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('quality', 'medium');
+        expect($normalized->toArray()['model_settings'])->toHaveKey('quality_mode', 'medium');
     });
 
-    it('throws on unsupported dimensions', function (): void {
+    it('rejects explicit dimensions for gpt-image-2', function (): void {
         $request = makeRequestData([
             'model' => 'openai/gpt-image-2',
-            'dimensions' => new ImageDimensionsData(1024, 1024),
+            'dimensions' => new ImageDimensionsData(1536, 1024),
         ]);
 
         expect(fn () => $this->driver->normalizeRequest($request))
@@ -788,6 +826,41 @@ describe('GptImage2', function (): void {
 
         expect($payload)->toHaveKey('output_format', 'webp');
         expect($normalized->toArray()['format'])->toBe('webp');
+    });
+
+    it('maps resolution 0.5k to low quality for gpt-image-2', function (): void {
+        $request = makeRequestData([
+            'model' => 'openai/gpt-image-2',
+            'resolution' => '0.5k',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('quality', 'low');
+    });
+
+    it('maps resolution 4k to high quality for gpt-image-2', function (): void {
+        $request = makeRequestData([
+            'model' => 'openai/gpt-image-2',
+            'resolution' => '4k',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('quality', 'high');
+    });
+
+    it('resolution-derived quality_mode wins over explicit model_settings for gpt-image-2', function (): void {
+        $request = makeRequestData([
+            'model' => 'openai/gpt-image-2',
+            'resolution' => '2k',
+            'model_settings' => ['quality_mode' => 'high'],
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('quality', 'medium');
+        expect($normalized->toArray()['model_settings'])->toHaveKey('quality_mode', 'medium');
     });
 });
 
@@ -975,11 +1048,31 @@ describe('QwenImage', function (): void {
 
         expect($payload['aspect_ratio'])->toBe('1:1');
     });
+
+    it('rejects resolution 2k for qwen-image aspect-only model', function (): void {
+        $request = makeRequestData([
+            'model' => 'qwen/qwen-image',
+            'resolution' => '2k',
+        ]);
+
+        expect(fn () => $this->driver->normalizeRequest($request))
+            ->toThrow(ProviderResponseException::class, "Field 'resolution' is not supported");
+    });
 });
 
 describe('FluxKontextMax', function (): void {
     beforeEach(function (): void {
         $this->driver = app(FluxKontextMax::class);
+    });
+
+    it('rejects resolution 2k for flux-kontext-max aspect-only model', function (): void {
+        $request = makeRequestData([
+            'model' => 'black-forest-labs/flux-kontext-max',
+            'resolution' => '2k',
+        ]);
+
+        expect(fn () => $this->driver->normalizeRequest($request))
+            ->toThrow(ProviderResponseException::class, "Field 'resolution' is not supported");
     });
 
     it('defaults to png when no format requested', function (): void {
@@ -1038,6 +1131,49 @@ describe('FluxKontextMax', function (): void {
         $payload = $this->driver->buildProviderPayload($normalized);
 
         expect($payload['aspect_ratio'])->toBe('match_input_image');
+    });
+});
+
+describe('PImageEdit', function (): void {
+    beforeEach(function (): void {
+        $this->driver = app(PImageEdit::class);
+    });
+
+    it('rejects resolution 2k for p-image-edit aspect-only model', function (): void {
+        $request = makeRequestData([
+            'model' => 'prunaai/p-image-edit',
+            'resolution' => '2k',
+        ]);
+
+        expect(fn () => $this->driver->normalizeRequest($request))
+            ->toThrow(ProviderResponseException::class, "Field 'resolution' is not supported");
+    });
+
+    it('maps as_input_image to match_input_image', function (): void {
+        $request = makeRequestData([
+            'model' => 'prunaai/p-image-edit',
+            'aspect_ratio' => 'as_input_image',
+        ]);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload['aspect_ratio'])->toBe('match_input_image');
+    });
+});
+
+describe('RecraftV4Pro', function (): void {
+    beforeEach(function (): void {
+        $this->driver = app(RecraftV4Pro::class);
+    });
+
+    it('rejects resolution 2k for recraft-v4-pro aspect-only model', function (): void {
+        $request = makeRequestData([
+            'model' => 'recraft-ai/recraft-v4-pro',
+            'resolution' => '2k',
+        ]);
+
+        expect(fn () => $this->driver->normalizeRequest($request))
+            ->toThrow(ProviderResponseException::class, "Field 'resolution' is not supported");
     });
 });
 

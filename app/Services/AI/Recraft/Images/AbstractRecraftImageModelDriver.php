@@ -295,13 +295,18 @@ abstract class AbstractRecraftImageModelDriver extends AbstractImageModelDriver
         $effectiveAspectRatio = $this->resolveAspectRatioValue($request);
         $mergedSettings = $this->mergeModelSettings($request);
 
+        $effectiveDimensions = $request->dimensions;
+        if ($request->resolution !== null && $request->resolution !== '' && $request->resolution !== '0' && $this->deterministicAdaptationPath('resolution') === 'dimensions') {
+            $effectiveDimensions = $this->canonicalResolutionTier->toDimensions($request->resolution, $request->aspectRatio);
+        }
+
         return new ImageGenerationRequestData(
             model: $request->model,
             prompt: $request->prompt,
             webhookUrl: $request->webhookUrl,
             inputImages: null,
             resolution: null,
-            dimensions: $request->dimensions,
+            dimensions: $effectiveDimensions,
             aspectRatio: $effectiveAspectRatio,
             format: $request->format,
             quality: null,
@@ -330,10 +335,12 @@ abstract class AbstractRecraftImageModelDriver extends AbstractImageModelDriver
         }
 
         if ($request->resolution !== null && $request->resolution !== '' && $request->resolution !== '0') {
-            return new ProviderResponseException(
-                'Model '.static::model().' does not support explicit resolution.',
-                meta: ['model' => static::model(), 'field' => 'resolution'],
-            );
+            if ($this->deterministicAdaptationPath('resolution') === null) {
+                return new ProviderResponseException(
+                    'Model '.static::model().' does not support explicit resolution.',
+                    meta: ['model' => static::model(), 'field' => 'resolution'],
+                );
+            }
         }
 
         if ($request->format !== null && $request->format !== '' && $request->format !== '0') {

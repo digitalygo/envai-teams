@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\AI\Base;
 
 use App\Services\AI\Contracts\GeneratesImages;
+use App\Services\AI\Data\Requests\ImageDimensionsData;
 use App\Services\AI\Data\Requests\ImageGenerationRequestData;
 use App\Services\AI\Data\Requests\InputImageData;
 use App\Services\AI\Exceptions\ProviderResponseException;
@@ -12,6 +13,24 @@ use App\Services\AI\Helpers\ImageFormatConverter;
 
 abstract class AbstractImageModelDriver extends AbstractModelDriver implements GeneratesImages
 {
+    /**
+     * Common aspect ratios ordered by frequency of use. Each entry is
+     * [label, width/height ratio, tolerance for matching].
+     *
+     * @var array<int, array{string, float, float}>
+     */
+    protected const COMMON_ASPECT_RATIOS = [
+        ['1:1', 1.0, 0.05],
+        ['4:3', 1.3333, 0.08],
+        ['3:2', 1.5, 0.08],
+        ['16:9', 1.7778, 0.08],
+        ['2:3', 0.6667, 0.08],
+        ['3:4', 0.75, 0.08],
+        ['9:16', 0.5625, 0.08],
+        ['21:9', 2.3333, 0.1],
+        ['9:21', 0.4286, 0.1],
+    ];
+
     public static function capability(): string
     {
         return 'images';
@@ -62,6 +81,52 @@ abstract class AbstractImageModelDriver extends AbstractModelDriver implements G
         }
     }
 
+    /**
+     * Derive the nearest supported aspect ratio from given dimensions.
+     * Falls back to '1:1' if no reasonable match found.
+     *
+     * @param  array<int, string>  $supportedRatios
+     */
+    protected function deriveAspectRatioFromDimensions(ImageDimensionsData $dims, array $supportedRatios): string
+    {
+        if ($dims->height <= 0 || $dims->width <= 0) {
+            return '1:1';
+        }
+
+        $ratio = (float) $dims->width / (float) $dims->height;
+
+        $best = '1:1';
+        $bestDistance = INF;
+        $supportedFloats = [];
+
+        foreach ($supportedRatios as $label) {
+            $parts = explode(':', $label);
+            if (count($parts) !== 2) {
+                continue;
+            }
+
+            $wr = is_numeric($parts[0]) ? (float) $parts[0] : 0;
+            $hr = is_numeric($parts[1]) ? (float) $parts[1] : 0;
+            if ($hr <= 0) {
+                continue;
+            }
+
+            $supportedFloats[$label] = $wr / $hr;
+        }
+
+        $threshold = 1.2;
+
+        foreach ($supportedFloats as $label => $supportedRatio) {
+            $distance = $ratio > 0 ? abs($supportedRatio - $ratio) / $ratio : INF;
+            if ($distance < $threshold && $distance < $bestDistance) {
+                $bestDistance = $distance;
+                $best = $label;
+            }
+        }
+
+        return $best;
+    }
+
     protected function validateSupportedFields(ImageGenerationRequestData $request): void
     {
         $fields = $this->supportedFields();
@@ -91,10 +156,12 @@ abstract class AbstractImageModelDriver extends AbstractModelDriver implements G
             }
 
             if (! in_array($field, $fields, true)) {
-                throw new ProviderResponseException(
-                    "Field '{$field}' is not supported by model '".static::model()."'.",
-                    meta: ['field' => $field, 'model' => static::model()],
-                );
+                if ($this->deterministicAdaptationPath($field) === null) {
+                    throw new ProviderResponseException(
+                        "Field '{$field}' is not supported by model '".static::model()."'.",
+                        meta: ['field' => $field, 'model' => static::model()],
+                    );
+                }
             }
         }
 

@@ -280,8 +280,8 @@ describe('Recraft Image Generate endpoint', function (): void {
             ->assertJsonPath('error.type', 'validation_error');
     });
 
-    it('returns 422 for recraft with resolution', function (): void {
-        Http::fake();
+    it('adapts resolution to dimensions for recraft non-vector models', function (): void {
+        fakeRecraftRasterSuccess();
 
         $response = $this->postJson('/api/v1/images/generations', [
             'model' => 'recraft-ai/recraft-v4.1',
@@ -292,8 +292,15 @@ describe('Recraft Image Generate endpoint', function (): void {
         ]);
 
         $response
-            ->assertStatus(422)
-            ->assertJsonPath('error.type', 'validation_error');
+            ->assertStatus(202)
+            ->assertJsonPath('data.status', 'accepted');
+
+        $record = ImageGenerationRequestRecord::query()
+            ->where('model', 'recraft-ai/recraft-v4.1')
+            ->first();
+
+        expect($record)->not->toBeNull();
+        expect($record->effective_payload['dimensions'])->not->toBeNull();
     });
 
     it('accepts a multi-provider request preferring recraft over replicate', function (): void {

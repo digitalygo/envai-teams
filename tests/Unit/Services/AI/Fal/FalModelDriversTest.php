@@ -547,14 +547,17 @@ describe('FalFlux2Pro', function (): void {
         expect($payload['image_size'])->toBe('square_hd');
     });
 
-    it('throws on unsupported resolution', function (): void {
+    it('adapts resolution to dimensions for Flux2Pro', function (): void {
         $request = falMakeRequestData([
             'model' => 'fal/flux/flux-2-pro',
             'resolution' => '2k',
         ]);
 
-        expect(fn () => $this->driver->normalizeRequest($request))
-            ->toThrow(ProviderResponseException::class);
+        $normalized = $this->driver->normalizeRequest($request);
+
+        expect($normalized->dimensions)->not->toBeNull();
+        expect($normalized->dimensions->width)->toBe(2048);
+        expect($normalized->dimensions->height)->toBe(2048);
     });
 
     it('rejects input_images on base endpoint', function (): void {
@@ -638,14 +641,17 @@ describe('FalFluxSchnell', function (): void {
         expect($payload['image_size'])->toBe(['width' => 512, 'height' => 512]);
     });
 
-    it('throws on unsupported resolution', function (): void {
+    it('adapts resolution to dimensions for FluxSchnell', function (): void {
         $request = falMakeRequestData([
             'model' => 'fal/flux/flux-schnell',
             'resolution' => '2k',
         ]);
 
-        expect(fn () => $this->driver->normalizeRequest($request))
-            ->toThrow(ProviderResponseException::class);
+        $normalized = $this->driver->normalizeRequest($request);
+
+        expect($normalized->dimensions)->not->toBeNull();
+        expect($normalized->dimensions->width)->toBe(2048);
+        expect($normalized->dimensions->height)->toBe(2048);
     });
 
     it('defaults format to jpeg', function (): void {

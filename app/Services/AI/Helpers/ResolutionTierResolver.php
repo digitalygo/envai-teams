@@ -17,18 +17,18 @@ final class ResolutionTierResolver
 
         $availableTierNumbers = [];
         foreach (array_keys($tierMap) as $t) {
-            $availableTierNumbers[(int) rtrim($t, 'kK')] = $t;
+            $availableTierNumbers[(string) CanonicalResolutionTier::tierToFloat($t)] = $t;
         }
-        $requested = (int) rtrim($canonicalTier, 'kK');
-        ksort($availableTierNumbers);
+        $requested = CanonicalResolutionTier::tierToFloat($canonicalTier);
+        ksort($availableTierNumbers, SORT_NUMERIC);
 
         foreach ($availableTierNumbers as $num => $tierKey) {
-            if ($num >= $requested) {
+            if ((float) $num >= $requested) {
                 return $tierMap[$tierKey];
             }
         }
 
-        return $tierMap[end(array_keys($availableTierNumbers))] ?? $default;
+        return $tierMap[end(array_keys($tierMap))] ?? $default;
     }
 
     public function resolveToProviderValue(string $canonicalTier, string $providerValue, string $default): string

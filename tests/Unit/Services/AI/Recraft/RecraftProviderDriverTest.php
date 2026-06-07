@@ -371,11 +371,14 @@ describe('Recraft raster model payload mapping', function (): void {
             ->toThrow(ProviderResponseException::class);
     });
 
-    it('throws on resolution', function (): void {
+    it('adapts resolution to dimensions', function (): void {
         $request = makeRecraftRequest(['resolution' => '2k']);
 
-        expect(fn () => $this->driver->normalizeRequest($request))
-            ->toThrow(ProviderResponseException::class);
+        $normalized = $this->driver->normalizeRequest($request);
+
+        expect($normalized->dimensions)->not->toBeNull();
+        expect($normalized->dimensions->width)->toBe(2048);
+        expect($normalized->dimensions->height)->toBe(2048);
     });
 
     it('throws on quality', function (): void {
@@ -506,11 +509,12 @@ describe('Recraft vector model payload mapping', function (): void {
         expect($payload)->toHaveKey('model', 'recraftv4_1_vector');
     });
 
-    it('throws on dimensions for vector model', function (): void {
+    it('handles dimensions gracefully for vector model', function (): void {
         $request = makeRecraftRequest(['dimensions' => new ImageDimensionsData(1024, 1024)]);
 
-        expect(fn () => $this->driver->normalizeRequest($request))
-            ->toThrow(ProviderResponseException::class);
+        $normalized = $this->driver->normalizeRequest($request);
+
+        expect($normalized->aspectRatio)->toBe('1:1');
     });
 
     it('throws on non-svg format for vector model', function (): void {

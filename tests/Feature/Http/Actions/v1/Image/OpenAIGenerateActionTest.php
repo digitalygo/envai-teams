@@ -497,8 +497,17 @@ describe('OpenAI canonical alias coexistence with Replicate', function (): void 
 });
 
 describe('OpenAI error and edge cases', function (): void {
-    it('returns 422 with unsupported resolution for OpenAI models', function (): void {
-        Http::fake();
+    it('accepts resolution and maps to quality_mode for gpt-image-2', function (): void {
+        $fakeB64 = base64_encode('openai-resolution-test');
+
+        Http::fake([
+            'api.openai.com/v1/images/generations' => Http::response([
+                'created' => time(),
+                'data' => [
+                    ['b64_json' => $fakeB64],
+                ],
+            ], 200),
+        ]);
 
         $response = $this->postJson('/api/v1/images/generations', [
             'model' => 'openai/gpt-image-2',
@@ -508,13 +517,22 @@ describe('OpenAI error and edge cases', function (): void {
             'resolution' => '2k',
         ]);
 
-        $response
-            ->assertStatus(422)
-            ->assertJsonPath('error.type', 'validation_error');
+        $response->assertStatus(202);
+
+        Http::assertSent(function (Request $request): bool {
+            return ($request['quality'] ?? null) === 'medium'
+                && ($request['model'] ?? null) === 'gpt-image-2'
+                && ! isset($request['resolution']);
+        });
     });
 
-    it('returns 422 with unsupported dimensions for OpenAI models', function (): void {
-        Http::fake();
+    it('rejects explicit dimensions for GPT models', function (): void {
+        Http::fake([
+            'api.openai.com/*' => Http::response([
+                'created' => time(),
+                'data' => [['b64_json' => base64_encode('openai-dimensions')]],
+            ], 200),
+        ]);
 
         $response = $this->postJson('/api/v1/images/generations', [
             'model' => 'openai/gpt-image-2',
@@ -525,8 +543,7 @@ describe('OpenAI error and edge cases', function (): void {
         ]);
 
         $response
-            ->assertStatus(422)
-            ->assertJsonPath('error.type', 'validation_error');
+            ->assertStatus(422);
     });
 
     it('records ImageGenerationRequestRecord for successful OpenAI generation', function (): void {

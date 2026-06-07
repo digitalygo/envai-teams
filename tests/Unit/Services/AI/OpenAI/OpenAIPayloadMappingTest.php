@@ -271,20 +271,39 @@ describe('OpenAI gpt-image-2 model settings validation', function (): void {
         expect($payload)->toHaveKey('background', 'opaque');
     });
 
-    it('throws on unsupported resolution', function (): void {
+    it('maps resolution 2k to quality_mode medium for gpt-image-2', function (): void {
         $request = makeOpenAIRequestData([
             'model' => 'openai/gpt-image-2',
             'resolution' => '2k',
         ]);
 
-        expect(fn () => $this->driver->normalizeRequest($request))
-            ->toThrow(ProviderResponseException::class);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('quality', 'medium');
+        expect($normalized->modelSettings)->toHaveKey('quality_mode', 'medium');
+        expect($normalized->resolution)->toBeNull();
     });
 
-    it('throws on unsupported dimensions', function (): void {
+    it('resolution 2k overrides explicit model_settings quality_mode for gpt-image-2', function (): void {
         $request = makeOpenAIRequestData([
             'model' => 'openai/gpt-image-2',
-            'dimensions' => new ImageDimensionsData(1024, 1024),
+            'resolution' => '2k',
+            'aspect_ratio' => '3:2',
+            'model_settings' => ['quality_mode' => 'high'],
+        ]);
+
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('quality', 'medium');
+        expect($normalized->modelSettings)->toHaveKey('quality_mode', 'medium');
+    });
+
+    it('rejects explicit dimensions for gpt-image-2', function (): void {
+        $request = makeOpenAIRequestData([
+            'model' => 'openai/gpt-image-2',
+            'dimensions' => new ImageDimensionsData(1024, 768),
         ]);
 
         expect(fn () => $this->driver->normalizeRequest($request))
@@ -329,6 +348,85 @@ describe('OpenAI gpt-image-2 model settings validation', function (): void {
 
         expect(fn () => $this->driver->normalizeRequest($request))
             ->toThrow(ProviderResponseException::class);
+    });
+});
+
+describe('OpenAI GPT Image resolution to quality_mode mapping', function (): void {
+    it('maps 0.5k to low for gpt-image-2', function (): void {
+        $driver = app(GptImage2::class);
+        $request = makeOpenAIRequestData(['model' => 'openai/gpt-image-2', 'resolution' => '0.5k']);
+        $normalized = $driver->normalizeRequest($request);
+        $payload = $driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('quality', 'low');
+        expect($normalized->modelSettings)->toHaveKey('quality_mode', 'low');
+    });
+
+    it('maps 1k to low for gpt-image-2', function (): void {
+        $driver = app(GptImage2::class);
+        $request = makeOpenAIRequestData(['model' => 'openai/gpt-image-2', 'resolution' => '1k']);
+        $normalized = $driver->normalizeRequest($request);
+        $payload = $driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('quality', 'low');
+    });
+
+    it('maps 2k to medium for gpt-image-2', function (): void {
+        $driver = app(GptImage2::class);
+        $request = makeOpenAIRequestData(['model' => 'openai/gpt-image-2', 'resolution' => '2k']);
+        $normalized = $driver->normalizeRequest($request);
+        $payload = $driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('quality', 'medium');
+    });
+
+    it('maps 3k to high for gpt-image-2', function (): void {
+        $driver = app(GptImage2::class);
+        $request = makeOpenAIRequestData(['model' => 'openai/gpt-image-2', 'resolution' => '3k']);
+        $normalized = $driver->normalizeRequest($request);
+        $payload = $driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('quality', 'high');
+    });
+
+    it('maps 4k to high for gpt-image-2', function (): void {
+        $driver = app(GptImage2::class);
+        $request = makeOpenAIRequestData(['model' => 'openai/gpt-image-2', 'resolution' => '4k']);
+        $normalized = $driver->normalizeRequest($request);
+        $payload = $driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('quality', 'high');
+    });
+
+    it('resolution-derived quality_mode wins over explicit model_settings for gpt-image-2', function (): void {
+        $driver = app(GptImage2::class);
+        $request = makeOpenAIRequestData([
+            'model' => 'openai/gpt-image-2',
+            'resolution' => '2k',
+            'model_settings' => ['quality_mode' => 'high'],
+        ]);
+        $normalized = $driver->normalizeRequest($request);
+        $payload = $driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('quality', 'medium');
+        expect($normalized->modelSettings)->toHaveKey('quality_mode', 'medium');
+    });
+
+    it('canonical quality compression unchanged when resolution sets quality_mode for gpt-image-2', function (): void {
+        $driver = app(GptImage2::class);
+        $request = makeOpenAIRequestData([
+            'model' => 'openai/gpt-image-2',
+            'resolution' => '2k',
+            'quality' => 50,
+            'format' => 'webp',
+        ]);
+        $normalized = $driver->normalizeRequest($request);
+        $payload = $driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('quality', 'medium');
+        expect($payload)->toHaveKey('output_compression', 50);
+        expect($normalized->quality)->toBe(50);
+        expect($normalized->modelSettings)->toHaveKey('quality_mode', 'medium');
     });
 });
 
@@ -533,20 +631,23 @@ describe('OpenAI gpt-image-1.5 model settings validation', function (): void {
             ->toThrow(ProviderResponseException::class);
     });
 
-    it('throws on unsupported resolution for gpt-image-1.5', function (): void {
+    it('maps resolution 2k to quality_mode medium for gpt-image-1.5', function (): void {
         $request = makeOpenAIRequestData([
             'model' => 'openai/gpt-image-1.5',
-            'resolution' => '4k',
+            'resolution' => '2k',
         ]);
 
-        expect(fn () => $this->driver->normalizeRequest($request))
-            ->toThrow(ProviderResponseException::class);
+        $normalized = $this->driver->normalizeRequest($request);
+        $payload = $this->driver->buildProviderPayload($normalized);
+
+        expect($payload)->toHaveKey('quality', 'medium');
+        expect($normalized->modelSettings)->toHaveKey('quality_mode', 'medium');
     });
 
-    it('throws on unsupported dimensions for gpt-image-1.5', function (): void {
+    it('rejects explicit dimensions for gpt-image-1.5', function (): void {
         $request = makeOpenAIRequestData([
             'model' => 'openai/gpt-image-1.5',
-            'dimensions' => new ImageDimensionsData(2048, 2048),
+            'dimensions' => new ImageDimensionsData(1536, 1024),
         ]);
 
         expect(fn () => $this->driver->normalizeRequest($request))

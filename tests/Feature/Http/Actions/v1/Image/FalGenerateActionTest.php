@@ -141,8 +141,12 @@ describe('Fal Image Generate endpoint', function (): void {
         expect($record->provider)->toBe('fal');
     });
 
-    it('returns 422 with unsupported resolution for flux models', function (): void {
-        Http::fake();
+    it('adapts resolution to dimensions for flux models that support explicit dimensions', function (): void {
+        Http::fake([
+            'queue.fal.run/fal-ai/flux-2-pro*' => Http::response([
+                'request_id' => 'req-flux-2-pro',
+            ], 200),
+        ]);
 
         $response = $this->postJson('/api/v1/images/generations', [
             'model' => 'flux/flux-2-pro',
@@ -153,8 +157,16 @@ describe('Fal Image Generate endpoint', function (): void {
         ]);
 
         $response
-            ->assertStatus(422)
-            ->assertJsonPath('error.type', 'validation_error');
+            ->assertStatus(202);
+
+        $record = ImageGenerationRequestRecord::query()
+            ->where('model', 'flux/flux-2-pro')
+            ->first();
+
+        expect($record)->not->toBeNull();
+        expect($record->effective_payload['dimensions'])->not->toBeNull();
+        expect($record->effective_payload['dimensions']['width'])->toBeGreaterThan(0);
+        expect($record->effective_payload['dimensions']['height'])->toBeGreaterThan(0);
     });
 
     it('routes to edit driver when input_images present for fal banana', function (): void {

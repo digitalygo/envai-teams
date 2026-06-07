@@ -10,6 +10,7 @@ use App\Services\AI\Enums\InputImageType;
 use App\Services\AI\Exceptions\ProviderResponseException;
 use App\Services\AI\Exceptions\ProviderTransportException;
 use App\Services\AI\Helpers\AspectRatioNormalizer;
+use App\Services\AI\Helpers\CanonicalResolutionTier;
 use App\Services\AI\Helpers\ImageFormatConverter;
 use App\Services\AI\Helpers\ImageInputNormalizer;
 use App\Services\AI\Helpers\ResolutionNormalizer;
@@ -29,6 +30,7 @@ describe('Vertex payload mapping', function (): void {
             app(ResolutionNormalizer::class),
             app(ImageInputNormalizer::class),
             app(ImageFormatConverter::class),
+            app(CanonicalResolutionTier::class),
         );
 
         $request = new ImageGenerationRequestData(
@@ -54,6 +56,7 @@ describe('Vertex payload mapping', function (): void {
             app(ResolutionNormalizer::class),
             app(ImageInputNormalizer::class),
             app(ImageFormatConverter::class),
+            app(CanonicalResolutionTier::class),
         );
 
         $request = new ImageGenerationRequestData(
@@ -77,6 +80,7 @@ describe('Vertex payload mapping', function (): void {
             app(ResolutionNormalizer::class),
             app(ImageInputNormalizer::class),
             app(ImageFormatConverter::class),
+            app(CanonicalResolutionTier::class),
         );
 
         $request = new ImageGenerationRequestData(
@@ -98,6 +102,7 @@ describe('Vertex payload mapping', function (): void {
             app(ResolutionNormalizer::class),
             app(ImageInputNormalizer::class),
             app(ImageFormatConverter::class),
+            app(CanonicalResolutionTier::class),
         );
 
         $request = new ImageGenerationRequestData(
@@ -119,6 +124,7 @@ describe('Vertex payload mapping', function (): void {
             app(ResolutionNormalizer::class),
             app(ImageInputNormalizer::class),
             app(ImageFormatConverter::class),
+            app(CanonicalResolutionTier::class),
         );
 
         $request = new ImageGenerationRequestData(
@@ -140,6 +146,7 @@ describe('Vertex payload mapping', function (): void {
             app(ResolutionNormalizer::class),
             app(ImageInputNormalizer::class),
             app(ImageFormatConverter::class),
+            app(CanonicalResolutionTier::class),
         );
 
         $request = new ImageGenerationRequestData(
@@ -162,6 +169,7 @@ describe('Vertex payload mapping', function (): void {
             app(ResolutionNormalizer::class),
             app(ImageInputNormalizer::class),
             app(ImageFormatConverter::class),
+            app(CanonicalResolutionTier::class),
         );
 
         $request = new ImageGenerationRequestData(
@@ -184,6 +192,7 @@ describe('Vertex payload mapping', function (): void {
             app(ResolutionNormalizer::class),
             app(ImageInputNormalizer::class),
             app(ImageFormatConverter::class),
+            app(CanonicalResolutionTier::class),
         );
 
         $request = new ImageGenerationRequestData(
@@ -205,6 +214,7 @@ describe('Vertex payload mapping', function (): void {
             app(ResolutionNormalizer::class),
             app(ImageInputNormalizer::class),
             app(ImageFormatConverter::class),
+            app(CanonicalResolutionTier::class),
         );
 
         $base64 = validPngBase64();
@@ -237,6 +247,7 @@ describe('Vertex payload mapping', function (): void {
             app(ResolutionNormalizer::class),
             app(ImageInputNormalizer::class),
             app(ImageFormatConverter::class),
+            app(CanonicalResolutionTier::class),
         );
 
         $base64 = validPngBase64();
@@ -268,6 +279,7 @@ describe('Vertex url input image rejection', function (): void {
             app(ResolutionNormalizer::class),
             app(ImageInputNormalizer::class),
             app(ImageFormatConverter::class),
+            app(CanonicalResolutionTier::class),
         );
 
         $request = new ImageGenerationRequestData(
@@ -292,6 +304,7 @@ describe('Vertex url input image rejection', function (): void {
             app(ResolutionNormalizer::class),
             app(ImageInputNormalizer::class),
             app(ImageFormatConverter::class),
+            app(CanonicalResolutionTier::class),
         );
 
         $request = new ImageGenerationRequestData(
@@ -316,6 +329,7 @@ describe('Vertex url input image rejection', function (): void {
             app(ResolutionNormalizer::class),
             app(ImageInputNormalizer::class),
             app(ImageFormatConverter::class),
+            app(CanonicalResolutionTier::class),
         );
 
         $request = new ImageGenerationRequestData(
@@ -623,6 +637,7 @@ describe('Vertex model_settings rejection', function (): void {
             app(ResolutionNormalizer::class),
             app(ImageInputNormalizer::class),
             app(ImageFormatConverter::class),
+            app(CanonicalResolutionTier::class),
         );
 
         $request = new ImageGenerationRequestData(
@@ -642,6 +657,7 @@ describe('Vertex model_settings rejection', function (): void {
             app(ResolutionNormalizer::class),
             app(ImageInputNormalizer::class),
             app(ImageFormatConverter::class),
+            app(CanonicalResolutionTier::class),
         );
 
         $request = new ImageGenerationRequestData(
@@ -661,6 +677,7 @@ describe('Vertex model_settings rejection', function (): void {
             app(ResolutionNormalizer::class),
             app(ImageInputNormalizer::class),
             app(ImageFormatConverter::class),
+            app(CanonicalResolutionTier::class),
         );
 
         $request = new ImageGenerationRequestData(
@@ -681,6 +698,7 @@ describe('Vertex model_settings rejection', function (): void {
             app(ResolutionNormalizer::class),
             app(ImageInputNormalizer::class),
             app(ImageFormatConverter::class),
+            app(CanonicalResolutionTier::class),
         );
 
         $request = new ImageGenerationRequestData(
@@ -945,6 +963,7 @@ describe('Vertex input image binary validation', function (): void {
             app(ResolutionNormalizer::class),
             app(ImageInputNormalizer::class),
             app(ImageFormatConverter::class),
+            app(CanonicalResolutionTier::class),
         );
 
         $base64 = validPngBase64();
@@ -976,6 +995,7 @@ describe('Vertex input image binary validation', function (): void {
             app(ResolutionNormalizer::class),
             app(ImageInputNormalizer::class),
             app(ImageFormatConverter::class),
+            app(CanonicalResolutionTier::class),
         );
 
         $base64 = validGifBase64();
@@ -1005,6 +1025,7 @@ describe('Vertex input image binary validation', function (): void {
             app(ResolutionNormalizer::class),
             app(ImageInputNormalizer::class),
             app(ImageFormatConverter::class),
+            app(CanonicalResolutionTier::class),
         );
 
         $base64 = validJpegBase64();
@@ -1036,6 +1057,7 @@ describe('Vertex input image binary validation', function (): void {
             app(ResolutionNormalizer::class),
             app(ImageInputNormalizer::class),
             app(ImageFormatConverter::class),
+            app(CanonicalResolutionTier::class),
         );
 
         $base64 = validGifBase64();
@@ -1066,6 +1088,7 @@ describe('Vertex input image binary validation', function (): void {
             app(ResolutionNormalizer::class),
             app(ImageInputNormalizer::class),
             app(ImageFormatConverter::class),
+            app(CanonicalResolutionTier::class),
         );
 
         $base64 = validGifBase64();

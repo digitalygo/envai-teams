@@ -46,13 +46,19 @@ abstract class AbstractVertexImageModelDriver extends AbstractImageModelDriver
         $effectiveFormat = $this->resolveFormatValue($request);
         $effectiveAspectRatio = $this->resolveAspectRatio($request->aspectRatio);
 
+        $effectiveResolution = $this->resolveEffectiveCanonicalResolution($request);
+        $effectiveDimensions = $request->dimensions;
+        if ($effectiveResolution === null && $request->resolution !== null && $request->resolution !== '' && $request->resolution !== '0' && $this->deterministicAdaptationPath('resolution') === 'dimensions') {
+            $effectiveDimensions = $this->canonicalResolutionTier->toDimensions($request->resolution, $request->aspectRatio);
+        }
+
         return new ImageGenerationRequestData(
             model: $request->model,
             prompt: $request->prompt,
             webhookUrl: $request->webhookUrl,
             inputImages: $request->inputImages,
-            resolution: $this->resolveEffectiveCanonicalResolution($request),
-            dimensions: $request->dimensions,
+            resolution: $effectiveResolution,
+            dimensions: $effectiveDimensions,
             aspectRatio: $effectiveAspectRatio,
             format: $effectiveFormat !== null ? $this->imageFormatConverter->providerToCanonical($effectiveFormat) : null,
             quality: null,
@@ -118,7 +124,7 @@ abstract class AbstractVertexImageModelDriver extends AbstractImageModelDriver
             return $map[$request->resolution];
         }
 
-        $requestedTier = (int) rtrim($request->resolution, 'kK');
+        $requestedTier = $this->canonicalResolutionTier->tierToFloat($request->resolution);
         $available = $this->resolutionTiers();
         $numericTiers = array_map('intval', $available);
         sort($numericTiers);
@@ -154,7 +160,7 @@ abstract class AbstractVertexImageModelDriver extends AbstractImageModelDriver
             return $request->resolution;
         }
 
-        $requestedTier = (int) rtrim($request->resolution, 'kK');
+        $requestedTier = $this->canonicalResolutionTier->tierToFloat($request->resolution);
         $available = $this->resolutionTiers();
         $numericTiers = array_map('intval', $available);
         sort($numericTiers);

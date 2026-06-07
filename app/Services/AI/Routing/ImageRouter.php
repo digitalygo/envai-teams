@@ -58,15 +58,46 @@ final class ImageRouter
         }
 
         $compatible = [];
+        $incompatibilityReasons = [];
         foreach ($candidates as $candidate) {
-            if ($this->isCandidateCompatible($candidate, $request)) {
+            $reason = $this->checkCandidateCompatibility($candidate, $request);
+            if ($reason === null) {
                 $compatible[] = $candidate;
+            } else {
+                $incompatibilityReasons[] = $reason;
             }
         }
 
         if ($compatible === []) {
+            $allUnsupportedFields = [];
+            $allMissingRequiredFields = [];
+            foreach ($incompatibilityReasons as $reason) {
+                foreach ($reason['unsupportedFields'] as $f) {
+                    $allUnsupportedFields[] = $f;
+                }
+                foreach ($reason['missingRequiredFields'] as $f) {
+                    $allMissingRequiredFields[] = $f;
+                }
+            }
+
+            logger()->info('Image router: no compatible candidate found', [
+                'canonical_model' => $canonicalModel,
+                'present_fields' => [
+                    'resolution' => $request->resolution !== null,
+                    'dimensions' => $request->dimensions !== null,
+                    'aspect_ratio' => $request->aspectRatio !== null,
+                    'format' => $request->format !== null,
+                    'quality' => $request->quality !== null,
+                    'input_images' => $request->inputImages !== null,
+                ],
+                'candidate_count' => count($candidates),
+                'reasons' => $incompatibilityReasons,
+            ]);
+
+            $errorKey = $this->resolveCompatibilityErrorKey($allUnsupportedFields, $allMissingRequiredFields);
+
             throw ValidationException::withMessages([
-                'model' => ['No compatible provider found for the requested model and parameters.'],
+                $errorKey => ['No compatible provider found for the requested model and parameters.'],
             ]);
         }
 
@@ -122,14 +153,22 @@ final class ImageRouter
         );
     }
 
-    private function isCandidateCompatible(RoutingCandidateData $candidate, ImageGenerationRequestData $request): bool
+    /**
+     * @return array{model: string, provider: string, unsupportedFields: list<string>, missingRequiredFields: list<string>}|null
+     */
+    private function checkCandidateCompatibility(RoutingCandidateData $candidate, ImageGenerationRequestData $request): ?array
     {
         $modelClass = $candidate->modelDriverClass;
 
         try {
             $modelDriver = app($modelClass);
         } catch (\Throwable) {
-            return false;
+            return [
+                'model' => $candidate->concreteModel,
+                'provider' => $candidate->provider,
+                'unsupportedFields' => [],
+                'missingRequiredFields' => [],
+            ];
         }
 
         $supportedFields = $modelDriver->supportedFields();
@@ -143,6 +182,9 @@ final class ImageRouter
             'quality' => $request->quality,
         ];
 
+        $unsupportedFields = [];
+        $missingRequiredFields = [];
+
         foreach ($canonicalFieldsToCheck as $field => $value) {
             if ($value === null) {
                 continue;
@@ -153,7 +195,10 @@ final class ImageRouter
             }
 
             if (! in_array($field, $supportedFields, true)) {
-                return false;
+                $adaptationPath = $modelDriver->deterministicAdaptationPath($field);
+                if ($adaptationPath === null) {
+                    $unsupportedFields[] = $field;
+                }
             }
         }
 
@@ -162,11 +207,43 @@ final class ImageRouter
         foreach ($requiredFields as $field) {
             $requestValue = $canonicalFieldsToCheck[$field] ?? null;
             if ($requestValue === null || $requestValue === '' || $requestValue === '0' || $requestValue === []) {
-                return false;
+                $missingRequiredFields[] = $field;
             }
         }
 
-        return true;
+        if ($unsupportedFields !== [] || $missingRequiredFields !== []) {
+            return [
+                'model' => $candidate->concreteModel,
+                'provider' => $candidate->provider,
+                'unsupportedFields' => $unsupportedFields,
+                'missingRequiredFields' => $missingRequiredFields,
+            ];
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  list<string>  $unsupportedFields
+     * @param  list<string>  $missingRequiredFields
+     */
+    private function resolveCompatibilityErrorKey(array $unsupportedFields, array $missingRequiredFields): string
+    {
+        if ($unsupportedFields !== [] && $missingRequiredFields === []) {
+            $uniqueFields = array_unique($unsupportedFields);
+            if (count($uniqueFields) === 1) {
+                return reset($uniqueFields);
+            }
+        }
+
+        if ($unsupportedFields === [] && $missingRequiredFields !== []) {
+            $uniqueFields = array_unique($missingRequiredFields);
+            if (count($uniqueFields) === 1) {
+                return reset($uniqueFields);
+            }
+        }
+
+        return 'model';
     }
 
     /**
