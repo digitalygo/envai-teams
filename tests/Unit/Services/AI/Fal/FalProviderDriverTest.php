@@ -2,16 +2,17 @@
 
 declare(strict_types=1);
 
+use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Data\Internal\ProviderSubmissionResultData;
 use App\Services\AI\Data\Internal\ProviderWebhookEnvelopeData;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Exceptions\ProviderResponseException;
 use App\Services\AI\Exceptions\ProviderTransportException;
-use App\Services\AI\Fal\FalProviderDriver;
-use App\Services\AI\Fal\Images\NanoBanana2;
 use App\Services\AI\ProviderRegistry;
-use App\Services\AI\Replicate\ReplicateProviderDriver;
+use App\Services\AI\Providers\Fal\FalProviderDriver;
+use App\Services\AI\Providers\Fal\Images\NanoBanana2;
+use App\Services\AI\Providers\Replicate\ReplicateProviderDriver;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Request;
@@ -27,6 +28,40 @@ beforeEach(function (): void {
 function resolveFalDriver(): FalProviderDriver
 {
     return new FalProviderDriver(app(Factory::class));
+}
+
+function makeFalPollingFixture(
+    string $concreteModel = 'fal/google/nano-banana-2',
+    string $canonicalModel = 'google/nano-banana-2',
+    array $requestOverrides = [],
+    ?string $attemptModel = null,
+): array {
+    $record = new ImageGenerationRequestRecord;
+    $record->model = $canonicalModel;
+    $record->provider = 'fal';
+    $record->provider_driver = $requestOverrides['provider_driver'] ?? FalProviderDriver::class;
+    $record->model_driver = $requestOverrides['model_driver'] ?? NanoBanana2::class;
+    $record->provider_job_id = $requestOverrides['provider_job_id'] ?? null;
+    $record->webhook_url = 'https://example.com/webhook';
+    $record->callback_token = 'test-token';
+    $record->save();
+
+    $attempt = new ImageGenerationAttemptRecord;
+    $attempt->request_id = (string) $record->getKey();
+    $attempt->attempt_number = 1;
+    $attempt->provider = 'fal';
+    $attempt->model = $attemptModel ?? $concreteModel;
+    $attempt->canonical_model = $canonicalModel;
+    $attempt->provider_driver = $requestOverrides['attempt_provider_driver'] ?? 'App\\Services\\AI\\Fal\\FalProviderDriver';
+    $attempt->model_driver = $requestOverrides['attempt_model_driver'] ?? 'App\\Services\\AI\\Fal\\Images\\NanoBanana2';
+    $attempt->status = GenerationStatus::Submitted;
+    $attempt->submitted_at = now();
+    $attempt->save();
+
+    $record->current_attempt_id = (string) $attempt->getKey();
+    $record->save();
+
+    return ['record' => $record, 'attempt' => $attempt];
 }
 
 describe('FalProviderDriver registration', function (): void {
@@ -228,15 +263,9 @@ describe('FalProviderDriver polling', function (): void {
 
         $driver = resolveFalDriver();
 
-        $record = new ImageGenerationRequestRecord;
-        $record->model = 'fal/google/nano-banana-2';
-        $record->provider = 'fal';
-        $record->provider_driver = FalProviderDriver::class;
-        $record->model_driver = NanoBanana2::class;
-        $record->provider_job_id = 'req-poll';
-        $record->webhook_url = 'https://example.com/webhook';
-        $record->callback_token = 'test-token';
-        $record->save();
+        ['record' => $record] = makeFalPollingFixture(
+            requestOverrides: ['provider_job_id' => 'req-poll'],
+        );
 
         $result = $driver->poll($record);
 
@@ -261,15 +290,9 @@ describe('FalProviderDriver polling', function (): void {
 
         $driver = resolveFalDriver();
 
-        $record = new ImageGenerationRequestRecord;
-        $record->model = 'fal/google/nano-banana-2';
-        $record->provider = 'fal';
-        $record->provider_driver = FalProviderDriver::class;
-        $record->model_driver = NanoBanana2::class;
-        $record->provider_job_id = 'req-done';
-        $record->webhook_url = 'https://example.com/webhook';
-        $record->callback_token = 'test-token';
-        $record->save();
+        ['record' => $record] = makeFalPollingFixture(
+            requestOverrides: ['provider_job_id' => 'req-done'],
+        );
 
         $result = $driver->poll($record);
 
@@ -289,15 +312,9 @@ describe('FalProviderDriver polling', function (): void {
 
         $driver = resolveFalDriver();
 
-        $record = new ImageGenerationRequestRecord;
-        $record->model = 'fal/google/nano-banana-2';
-        $record->provider = 'fal';
-        $record->provider_driver = FalProviderDriver::class;
-        $record->model_driver = NanoBanana2::class;
-        $record->provider_job_id = 'req-broken';
-        $record->webhook_url = 'https://example.com/webhook';
-        $record->callback_token = 'test-token';
-        $record->save();
+        ['record' => $record] = makeFalPollingFixture(
+            requestOverrides: ['provider_job_id' => 'req-broken'],
+        );
 
         $result = $driver->poll($record);
 
@@ -319,15 +336,9 @@ describe('FalProviderDriver polling', function (): void {
 
         $driver = resolveFalDriver();
 
-        $record = new ImageGenerationRequestRecord;
-        $record->model = 'fal/google/nano-banana-2';
-        $record->provider = 'fal';
-        $record->provider_driver = FalProviderDriver::class;
-        $record->model_driver = NanoBanana2::class;
-        $record->provider_job_id = 'req-empty';
-        $record->webhook_url = 'https://example.com/webhook';
-        $record->callback_token = 'test-token';
-        $record->save();
+        ['record' => $record] = makeFalPollingFixture(
+            requestOverrides: ['provider_job_id' => 'req-empty'],
+        );
 
         $result = $driver->poll($record);
 
@@ -337,15 +348,59 @@ describe('FalProviderDriver polling', function (): void {
     it('returns empty payload when no provider job id', function (): void {
         $driver = resolveFalDriver();
 
-        $record = new ImageGenerationRequestRecord;
-        $record->model = 'fal/google/nano-banana-2';
-        $record->provider = 'fal';
-        $record->webhook_url = 'https://example.com/webhook';
-        $record->save();
+        ['record' => $record] = makeFalPollingFixture();
 
         $result = $driver->poll($record);
 
         expect($result->payload)->toHaveKey('error');
+    });
+
+    it('polls successfully when model_driver has old pre-refactor FQCN', function (): void {
+        Http::fake([
+            'queue.fal.run/*' => Http::response([
+                'request_id' => 'req-old-fqcn',
+                'status' => 'IN_PROGRESS',
+            ], 200),
+        ]);
+
+        $driver = resolveFalDriver();
+
+        ['record' => $record] = makeFalPollingFixture(
+            requestOverrides: [
+                'provider_job_id' => 'req-old-fqcn',
+                'provider_driver' => 'App\\Services\\AI\\Fal\\FalProviderDriver',
+                'model_driver' => 'App\\Services\\AI\\Fal\\Images\\NanoBanana2',
+                'attempt_model_driver' => 'App\\Services\\AI\\Fal\\Images\\NanoBanana2',
+            ],
+        );
+
+        $result = $driver->poll($record);
+
+        expect($result)->toBeInstanceOf(ProviderWebhookEnvelopeData::class);
+        expect($result->providerRequestId)->toBe('req-old-fqcn');
+    });
+
+    it('returns error envelope for unknown concrete model without attempting transport', function (): void {
+        Http::fake();
+
+        $driver = resolveFalDriver();
+
+        ['record' => $record] = makeFalPollingFixture(
+            attemptModel: 'unknown/model-code',
+            requestOverrides: [
+                'provider_job_id' => 'req-unknown',
+                'provider_driver' => 'App\\Services\\AI\\Providers\\Fal\\FalProviderDriver',
+                'attempt_provider_driver' => 'App\\Services\\AI\\Providers\\Fal\\FalProviderDriver',
+                'attempt_model_driver' => 'App\\Services\\AI\\Providers\\Fal\\Images\\UnknownModel',
+            ],
+        );
+
+        $result = $driver->poll($record);
+
+        expect($result->payload)->toHaveKey('error');
+        expect($result->payload['error'])->toBe('Concrete model not registered with this provider.');
+
+        Http::assertNothingSent();
     });
 });
 

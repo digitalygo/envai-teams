@@ -104,21 +104,22 @@ app/
 │       │   ├── OutboundWebhookPayloadFactory.php
 │       │   ├── ResultFinalizer.php
 │       │   └── StateTransitionService.php
-│       ├── OpenAI/
-│       │   ├── OpenAIProviderDriver.php
-│       │   └── Images/
-│       │       ├── AbstractOpenAIImageModelDriver.php
-│       │       └── GptImage1.php
-│       ├── Fal/
-│       │   ├── FalProviderDriver.php
-│       │   └── Images/
-│       │       ├── AbstractFalImageModelDriver.php
-│       │       └── FluxPro.php
-│       ├── Replicate/
-│       │   ├── ReplicateProviderDriver.php
-│       │   └── Images/
-│       │       ├── AbstractReplicateImageModelDriver.php
-│       │       └── FluxSchnell.php
+│       ├── Providers/
+│       │   ├── OpenAI/
+│       │   │   ├── OpenAIProviderDriver.php
+│       │   │   └── Images/
+│       │   │       ├── AbstractOpenAIImageModelDriver.php
+│       │   │       └── GptImage1.php
+│       │   ├── Fal/
+│       │   │   ├── FalProviderDriver.php
+│       │   │   └── Images/
+│       │   │       ├── AbstractFalImageModelDriver.php
+│       │   │       └── FluxPro.php
+│       │   └── Replicate/
+│       │       ├── ReplicateProviderDriver.php
+│       │       └── Images/
+│       │           ├── AbstractReplicateImageModelDriver.php
+│       │           └── FluxSchnell.php
 │       ├── ProviderDispatcher.php
 │       └── ProviderRegistry.php
 ├── Events/
@@ -139,7 +140,7 @@ app/
 
 - All non-Eloquent AI classes must live under the `App\Services\AI` namespace.
 - `app/Models/` remains reserved for actual Laravel Eloquent models only.
-- Concrete model-driver classes must live under `app/Services/AI/<Provider>/<Capability>/<Model>.php`.
+- Concrete model-driver classes must live under `app/Services/AI/Providers/<Provider>/<Capability>/<Model>.php`.
 - Shared helpers must live under `app/Services/AI/Helpers/`.
 
 ### Action and request classes

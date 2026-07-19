@@ -14,8 +14,8 @@ function createRequestRecord(): ImageGenerationRequestRecord
     $record->model = 'test/model';
     $record->callback_token = '';
     $record->provider = 'replicate';
-    $record->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
-    $record->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
+    $record->provider_driver = 'App\\Services\\AI\\Providers\\Replicate\\ReplicateProviderDriver';
+    $record->model_driver = 'App\\Services\\AI\\Providers\\Replicate\\Images\\NanoBanana2';
     $record->status = GenerationStatus::Submitted;
     $record->submitted_at = now();
     $record->save();

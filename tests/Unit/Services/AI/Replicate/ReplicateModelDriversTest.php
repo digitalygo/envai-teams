@@ -10,17 +10,17 @@ use App\Services\AI\Data\Responses\GeneratedImageData;
 use App\Services\AI\Data\Responses\ImageGenerationResponseData;
 use App\Services\AI\Enums\InputImageType;
 use App\Services\AI\Exceptions\ProviderResponseException;
-use App\Services\AI\Replicate\Images\Flux2Max;
-use App\Services\AI\Replicate\Images\FluxKontextMax;
-use App\Services\AI\Replicate\Images\GptImage15;
-use App\Services\AI\Replicate\Images\GptImage2;
-use App\Services\AI\Replicate\Images\NanoBanana2;
-use App\Services\AI\Replicate\Images\NanoBananaPro;
-use App\Services\AI\Replicate\Images\PImage;
-use App\Services\AI\Replicate\Images\PImageEdit;
-use App\Services\AI\Replicate\Images\QwenImage;
-use App\Services\AI\Replicate\Images\RecraftV4Pro;
-use App\Services\AI\Replicate\Images\Seedream5Lite;
+use App\Services\AI\Providers\Replicate\Images\Flux2Max;
+use App\Services\AI\Providers\Replicate\Images\FluxKontextMax;
+use App\Services\AI\Providers\Replicate\Images\GptImage15;
+use App\Services\AI\Providers\Replicate\Images\GptImage2;
+use App\Services\AI\Providers\Replicate\Images\NanoBanana2;
+use App\Services\AI\Providers\Replicate\Images\NanoBananaPro;
+use App\Services\AI\Providers\Replicate\Images\PImage;
+use App\Services\AI\Providers\Replicate\Images\PImageEdit;
+use App\Services\AI\Providers\Replicate\Images\QwenImage;
+use App\Services\AI\Providers\Replicate\Images\RecraftV4Pro;
+use App\Services\AI\Providers\Replicate\Images\Seedream5Lite;
 use Illuminate\Support\Facades\Http;
 
 function makeRequestData(array $overrides = []): ImageGenerationRequestData

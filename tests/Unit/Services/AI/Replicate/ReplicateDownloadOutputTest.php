@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 use App\Services\AI\Exceptions\ProviderTransportException;
-use App\Services\AI\Replicate\ReplicateProviderDriver;
+use App\Services\AI\Providers\Replicate\ReplicateProviderDriver;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 

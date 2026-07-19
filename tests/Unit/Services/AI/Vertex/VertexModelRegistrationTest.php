@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 use App\Services\AI\Exceptions\DuplicateModelCodeException;
 use App\Services\AI\ProviderRegistry;
-use App\Services\AI\Replicate\ReplicateProviderDriver;
-use App\Services\AI\Vertex\VertexProviderDriver;
+use App\Services\AI\Providers\Replicate\ReplicateProviderDriver;
+use App\Services\AI\Providers\Vertex\VertexProviderDriver;
 use Illuminate\Http\Client\Factory;
 
 describe('Vertex model registration', function (): void {

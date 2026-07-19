@@ -21,8 +21,8 @@ function makeTestRecordAndAttempt(string $callbackToken, string $providerJobId, 
     $record->model = 'google/nano-banana-2';
     $record->webhook_url = 'https://example.com/webhook';
     $record->provider = 'replicate';
-    $record->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
-    $record->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
+    $record->provider_driver = 'App\\Services\\AI\\Providers\\Replicate\\ReplicateProviderDriver';
+    $record->model_driver = 'App\\Services\\AI\\Providers\\Replicate\\Images\\NanoBanana2';
     $record->status = GenerationStatus::Processing;
     $record->submitted_at = now();
     $record->save();
@@ -33,8 +33,8 @@ function makeTestRecordAndAttempt(string $callbackToken, string $providerJobId, 
     $attempt->provider = 'replicate';
     $attempt->model = 'replicate/google/nano-banana-2';
     $attempt->canonical_model = 'google/nano-banana-2';
-    $attempt->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
-    $attempt->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
+    $attempt->provider_driver = 'App\\Services\\AI\\Providers\\Replicate\\ReplicateProviderDriver';
+    $attempt->model_driver = 'App\\Services\\AI\\Providers\\Replicate\\Images\\NanoBanana2';
     $attempt->callback_token = $callbackToken;
     $attempt->provider_job_id = $providerJobId;
     $attempt->provider_request_id = $withProviderIds ? $providerJobId : null;
@@ -103,8 +103,8 @@ describe('ProviderWebhook Handle action', function (): void {
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = '';
         $record->provider = 'replicate';
-        $record->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
-        $record->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
+        $record->provider_driver = 'App\\Services\\AI\\Providers\\Replicate\\ReplicateProviderDriver';
+        $record->model_driver = 'App\\Services\\AI\\Providers\\Replicate\\Images\\NanoBanana2';
         $record->status = GenerationStatus::Processing;
         $record->submitted_at = now();
         $record->save();
@@ -115,8 +115,8 @@ describe('ProviderWebhook Handle action', function (): void {
         $attempt->provider = 'replicate';
         $attempt->model = 'replicate/google/nano-banana-2';
         $attempt->canonical_model = 'google/nano-banana-2';
-        $attempt->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
-        $attempt->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
+        $attempt->provider_driver = 'App\\Services\\AI\\Providers\\Replicate\\ReplicateProviderDriver';
+        $attempt->model_driver = 'App\\Services\\AI\\Providers\\Replicate\\Images\\NanoBanana2';
         $attempt->callback_token = '';
         $attempt->provider_job_id = 'job-direct';
         $attempt->provider_request_id = 'job-direct';

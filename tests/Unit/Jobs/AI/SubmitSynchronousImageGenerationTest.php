@@ -48,8 +48,8 @@ function makeVertexAttemptAndRequest(): array
     $record->model = 'vertex/google/nano-banana-2';
     $record->webhook_url = 'https://example.com/webhook';
     $record->provider = 'vertex';
-    $record->provider_driver = 'App\\Services\\AI\\Vertex\\VertexProviderDriver';
-    $record->model_driver = 'App\\Services\\AI\\Vertex\\Images\\NanoBanana2';
+    $record->provider_driver = 'App\\Services\\AI\\Providers\\Vertex\\VertexProviderDriver';
+    $record->model_driver = 'App\\Services\\AI\\Providers\\Vertex\\Images\\NanoBanana2';
     $record->allowed_providers = ['vertex'];
     $record->status = GenerationStatus::Accepted;
     $record->request_payload = ['prompt' => 'A sunset', 'webhook_url' => 'https://example.com/webhook'];
@@ -62,8 +62,8 @@ function makeVertexAttemptAndRequest(): array
     $attempt->provider = 'vertex';
     $attempt->model = 'vertex/google/nano-banana-2';
     $attempt->canonical_model = 'google/nano-banana-2';
-    $attempt->provider_driver = 'App\\Services\\AI\\Vertex\\VertexProviderDriver';
-    $attempt->model_driver = 'App\\Services\\AI\\Vertex\\Images\\NanoBanana2';
+    $attempt->provider_driver = 'App\\Services\\AI\\Providers\\Vertex\\VertexProviderDriver';
+    $attempt->model_driver = 'App\\Services\\AI\\Providers\\Vertex\\Images\\NanoBanana2';
     $attempt->callback_token = 'test-cb';
     $attempt->status = GenerationStatus::Accepted;
     $attempt->request_payload = ['prompt' => 'A sunset', 'webhook_url' => 'https://example.com/webhook'];
@@ -81,7 +81,7 @@ function makeRecraftAttemptAndRequest(string $canonicalModel, string $concreteMo
     $record->model = $canonicalModel;
     $record->webhook_url = 'https://example.com/webhook';
     $record->provider = 'recraft';
-    $record->provider_driver = 'App\\Services\\AI\\Recraft\\RecraftProviderDriver';
+    $record->provider_driver = 'App\\Services\\AI\\Providers\\Recraft\\RecraftProviderDriver';
     $record->model_driver = $modelDriverClass;
     $record->allowed_providers = ['recraft'];
     $record->status = GenerationStatus::Accepted;
@@ -95,7 +95,7 @@ function makeRecraftAttemptAndRequest(string $canonicalModel, string $concreteMo
     $attempt->provider = 'recraft';
     $attempt->model = $concreteModel;
     $attempt->canonical_model = $canonicalModel;
-    $attempt->provider_driver = 'App\\Services\\AI\\Recraft\\RecraftProviderDriver';
+    $attempt->provider_driver = 'App\\Services\\AI\\Providers\\Recraft\\RecraftProviderDriver';
     $attempt->model_driver = $modelDriverClass;
     $attempt->callback_token = 'test-cb';
     $attempt->status = GenerationStatus::Accepted;
@@ -132,8 +132,8 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
         $attempt->provider = 'vertex';
         $attempt->model = 'vertex/google/nano-banana-2';
         $attempt->canonical_model = 'google/nano-banana-2';
-        $attempt->provider_driver = 'App\\Services\\AI\\Vertex\\VertexProviderDriver';
-        $attempt->model_driver = 'App\\Services\\AI\\Vertex\\Images\\NanoBanana2';
+        $attempt->provider_driver = 'App\\Services\\AI\\Providers\\Vertex\\VertexProviderDriver';
+        $attempt->model_driver = 'App\\Services\\AI\\Providers\\Vertex\\Images\\NanoBanana2';
         $attempt->callback_token = 'test-token';
         $attempt->status = GenerationStatus::Succeeded;
         $attempt->completed_at = now();
@@ -178,8 +178,8 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
         $attempt->provider = 'vertex';
         $attempt->model = 'vertex/google/nano-banana-2';
         $attempt->canonical_model = 'google/nano-banana-2';
-        $attempt->provider_driver = 'App\\Services\\AI\\Vertex\\VertexProviderDriver';
-        $attempt->model_driver = 'App\\Services\\AI\\Vertex\\Images\\NanoBanana2';
+        $attempt->provider_driver = 'App\\Services\\AI\\Providers\\Vertex\\VertexProviderDriver';
+        $attempt->model_driver = 'App\\Services\\AI\\Providers\\Vertex\\Images\\NanoBanana2';
         $attempt->callback_token = 'test-token';
         $attempt->status = GenerationStatus::Accepted;
         $attempt->superseded_at = now();
@@ -375,8 +375,8 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
         $record->model = 'vertex/google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'vertex';
-        $record->provider_driver = 'App\\Services\\AI\\Vertex\\VertexProviderDriver';
-        $record->model_driver = 'App\\Services\\AI\\Vertex\\Images\\NanoBanana2';
+        $record->provider_driver = 'App\\Services\\AI\\Providers\\Vertex\\VertexProviderDriver';
+        $record->model_driver = 'App\\Services\\AI\\Providers\\Vertex\\Images\\NanoBanana2';
         $record->allowed_providers = ['vertex'];
         $record->status = GenerationStatus::Accepted;
         $record->request_payload = [
@@ -400,8 +400,8 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
         $attempt->provider = 'vertex';
         $attempt->model = 'vertex/google/nano-banana-2';
         $attempt->canonical_model = 'google/nano-banana-2';
-        $attempt->provider_driver = 'App\\Services\\AI\\Vertex\\VertexProviderDriver';
-        $attempt->model_driver = 'App\\Services\\AI\\Vertex\\Images\\NanoBanana2';
+        $attempt->provider_driver = 'App\\Services\\AI\\Providers\\Vertex\\VertexProviderDriver';
+        $attempt->model_driver = 'App\\Services\\AI\\Providers\\Vertex\\Images\\NanoBanana2';
         $attempt->callback_token = 'test-cb';
         $attempt->status = GenerationStatus::Accepted;
         $attempt->request_payload = $record->request_payload;
@@ -499,8 +499,8 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
         $record->model = 'vertex/google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'vertex';
-        $record->provider_driver = 'App\\Services\\AI\\Vertex\\VertexProviderDriver';
-        $record->model_driver = 'App\\Services\\AI\\Vertex\\Images\\NanoBanana2';
+        $record->provider_driver = 'App\\Services\\AI\\Providers\\Vertex\\VertexProviderDriver';
+        $record->model_driver = 'App\\Services\\AI\\Providers\\Vertex\\Images\\NanoBanana2';
         $record->allowed_providers = ['vertex'];
         $record->status = GenerationStatus::Accepted;
         $record->request_payload = [
@@ -524,8 +524,8 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
         $attempt->provider = 'vertex';
         $attempt->model = 'vertex/google/nano-banana-2';
         $attempt->canonical_model = 'google/nano-banana-2';
-        $attempt->provider_driver = 'App\\Services\\AI\\Vertex\\VertexProviderDriver';
-        $attempt->model_driver = 'App\\Services\\AI\\Vertex\\Images\\NanoBanana2';
+        $attempt->provider_driver = 'App\\Services\\AI\\Providers\\Vertex\\VertexProviderDriver';
+        $attempt->model_driver = 'App\\Services\\AI\\Providers\\Vertex\\Images\\NanoBanana2';
         $attempt->callback_token = 'test-cb';
         $attempt->status = GenerationStatus::Accepted;
         $attempt->request_payload = $record->request_payload;
@@ -596,7 +596,7 @@ describe('SubmitSynchronousImageGeneration Recraft SVG rehydration', function ()
         [$record, $attempt] = makeRecraftAttemptAndRequest(
             canonicalModel: 'recraft-ai/recraft-v4.1',
             concreteModel: 'recraft/recraft-ai/recraft-v4.1',
-            modelDriverClass: 'App\\Services\\AI\\Recraft\\Images\\RecraftV41',
+            modelDriverClass: 'App\\Services\\AI\\Providers\\Recraft\\Images\\RecraftV41',
             effectivePayload: ['format' => 'svg'],
         );
 
@@ -621,7 +621,7 @@ describe('SubmitSynchronousImageGeneration Recraft SVG rehydration', function ()
         [$record, $attempt] = makeRecraftAttemptAndRequest(
             canonicalModel: 'recraft-ai/recraft-v4.1-vector',
             concreteModel: 'recraft/recraft-ai/recraft-v4.1-vector',
-            modelDriverClass: 'App\\Services\\AI\\Recraft\\Images\\RecraftV41Vector',
+            modelDriverClass: 'App\\Services\\AI\\Providers\\Recraft\\Images\\RecraftV41Vector',
             effectivePayload: ['format' => 'svg'],
         );
 

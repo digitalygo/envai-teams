@@ -3,10 +3,6 @@
 declare(strict_types=1);
 
 use App\Models\ImageGenerationRequestRecord;
-use App\Services\AI\BytePlus\BytePlusProviderDriver;
-use App\Services\AI\BytePlus\Images\Seedream40;
-use App\Services\AI\BytePlus\Images\Seedream45;
-use App\Services\AI\BytePlus\Images\Seedream50Lite;
 use App\Services\AI\Data\Requests\ImageDimensionsData;
 use App\Services\AI\Data\Requests\ImageGenerationRequestData;
 use App\Services\AI\Data\Requests\InputImageData;
@@ -16,6 +12,10 @@ use App\Services\AI\Enums\InputImageType;
 use App\Services\AI\Exceptions\ProviderResponseException;
 use App\Services\AI\ModelCatalogService;
 use App\Services\AI\ProviderRegistry;
+use App\Services\AI\Providers\BytePlus\BytePlusProviderDriver;
+use App\Services\AI\Providers\BytePlus\Images\Seedream40;
+use App\Services\AI\Providers\BytePlus\Images\Seedream45;
+use App\Services\AI\Providers\BytePlus\Images\Seedream50Lite;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\Http;
 

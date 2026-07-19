@@ -60,8 +60,8 @@ describe('Image Status endpoint', function (): void {
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = 'test-token';
         $record->provider = 'replicate';
-        $record->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
-        $record->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
+        $record->provider_driver = 'App\\Services\\AI\\Providers\\Replicate\\ReplicateProviderDriver';
+        $record->model_driver = 'App\\Services\\AI\\Providers\\Replicate\\Images\\NanoBanana2';
         $record->status = GenerationStatus::Succeeded;
         $record->submitted_at = now();
         $record->completed_at = now();
@@ -138,8 +138,8 @@ describe('Image Status endpoint', function (): void {
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = 'test-token';
         $record->provider = 'replicate';
-        $record->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
-        $record->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
+        $record->provider_driver = 'App\\Services\\AI\\Providers\\Replicate\\ReplicateProviderDriver';
+        $record->model_driver = 'App\\Services\\AI\\Providers\\Replicate\\Images\\NanoBanana2';
         $record->status = GenerationStatus::Processing;
         $record->submitted_at = now();
         $record->save();

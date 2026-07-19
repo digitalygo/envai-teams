@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 use App\Services\AI\Exceptions\ProviderResponseException;
-use App\Services\AI\Replicate\ReplicateProviderDriver;
+use App\Services\AI\Providers\Replicate\ReplicateProviderDriver;
 use Illuminate\Http\Request;
 
 describe('Replicate webhook verification', function (): void {

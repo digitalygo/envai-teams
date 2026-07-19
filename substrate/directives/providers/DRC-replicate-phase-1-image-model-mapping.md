@@ -32,7 +32,7 @@ The CSV currently contains 11 rows but only 10 distinct upstream model slugs. Th
 ### CSV handling rules
 
 - `substrate/tmp/replicate_models_with_params.csv` is a planning input only.
-- The runtime implementation must encode the resulting model definitions in PHP classes under `app/Services/AI/<Provider>/<Capability>/<Model>.php`.
+- The runtime implementation must encode the resulting model definitions in PHP classes under `app/Services/AI/Providers/<Provider>/<Capability>/<Model>.php`.
 - Do not read the CSV at runtime.
 - Do not mirror CSV rows into database model definitions.
 - `invisible_to_user` from the CSV is presentation metadata from another project and has no direct meaning in Envai. It must not hide fields in this project.

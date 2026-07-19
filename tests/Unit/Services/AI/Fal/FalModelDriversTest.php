@@ -11,11 +11,11 @@ use App\Services\AI\Data\Responses\ImageGenerationResponseData;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Enums\InputImageType;
 use App\Services\AI\Exceptions\ProviderResponseException;
-use App\Services\AI\Fal\Images\Flux2Pro;
-use App\Services\AI\Fal\Images\FluxSchnell;
-use App\Services\AI\Fal\Images\NanoBanana2;
-use App\Services\AI\Fal\Images\NanoBanana2Edit;
-use App\Services\AI\Fal\Images\NanoBananaPro;
+use App\Services\AI\Providers\Fal\Images\Flux2Pro;
+use App\Services\AI\Providers\Fal\Images\FluxSchnell;
+use App\Services\AI\Providers\Fal\Images\NanoBanana2;
+use App\Services\AI\Providers\Fal\Images\NanoBanana2Edit;
+use App\Services\AI\Providers\Fal\Images\NanoBananaPro;
 use Illuminate\Support\Facades\Http;
 
 function fakePngBytes(): string

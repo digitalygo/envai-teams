@@ -7,7 +7,7 @@ use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Data\Internal\LifecycleUpdateData;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Lifecycle\ResultFinalizer;
-use App\Services\AI\Vertex\Images\NanoBanana2;
+use App\Services\AI\Providers\Vertex\Images\NanoBanana2;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Storage;
 

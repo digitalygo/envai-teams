@@ -70,10 +70,10 @@ Implementation must introduce one dedicated application subtree for AI integrati
   - `ProviderScorer.php` for computing provider scores from recent and historical attempt metrics
   - `CircuitBreakerState.php` for per-`(canonical_model, provider)` circuit breaker tracking
   - `RoutingSnapshotService.php` for caching and refreshing minute-level routing snapshots from attempt history
-- `app/Services/AI/<Provider>/`
+- `app/Services/AI/Providers/<Provider>/`
   - one provider subtree per upstream provider such as `OpenAI/`, `Fal/`, or `Replicate/`
   - provider-driver classes must live inside the provider subtree, not in a global drivers folder
-  - concrete model-driver classes must live inside `app/Services/AI/<Provider>/<Capability>/<Model>.php`, for example `app/Services/AI/OpenAI/Images/GptImage1.php` or `app/Services/AI/Fal/Images/FluxPro.php`
+  - concrete model-driver classes must live inside `app/Services/AI/Providers/<Provider>/<Capability>/<Model>.php`, for example `app/Services/AI/Providers/OpenAI/Images/GptImage1.php` or `app/Services/AI/Providers/Fal/Images/FluxPro.php`
   - optional provider-specific abstract bases may live inside the same provider subtree when shared behavior exists
 - `app/Events/AI/`
   - domain events such as `ImageGenerationFinalized.php`, `ImageGenerationSucceeded.php`, and `ImageGenerationFailed.php`
@@ -96,7 +96,7 @@ Laravel container registration must be handled by a dedicated `app/Providers/AiS
 
 - A **provider driver** represents one upstream provider, not one capability and not one model.
 - Each provider driver must expose a stable provider key.
-- Each provider driver class must live inside its provider subtree under `app/Services/AI/<Provider>/`.
+- Each provider driver class must live inside its provider subtree under `app/Services/AI/Providers/<Provider>/`.
 - Each provider driver must own the mapping `concrete model code -> model-driver class` for all models it serves.
 - The concrete model code is the globally unique route key in the form `<provider>/<vendor>/<model>`. It is not the canonical alias exposed to clients.
 - Each provider driver must own provider-level HTTP transport concerns, including credentials, base URL, common headers, retry policy if approved later, and provider-wide error translation.
@@ -110,7 +110,7 @@ Laravel container registration must be handled by a dedicated `app/Providers/AiS
 - Every routable model of every provider must have its own dedicated model-driver class.
 - Every concrete model-driver class must extend `AbstractModelDriver` directly or indirectly.
 - Capability-specific abstract subclasses may sit between `AbstractModelDriver` and concrete model drivers when stronger typed helpers are needed.
-- Every concrete model-driver class must live inside `app/Services/AI/<Provider>/<Capability>/`.
+- Every concrete model-driver class must live inside `app/Services/AI/Providers/<Provider>/<Capability>/`.
 - Each concrete model-driver class corresponds to exactly one concrete model code, which is the globally unique route key.
 - Each concrete model driver must also declare its canonical model alias through a `canonicalModel()` method. The canonical alias is not unique by design; many providers may advertise the same canonical model.
 - If the same upstream model must be exposed with different defaults, policies, or field behavior, create separate concrete model-driver classes with distinct concrete model codes.
