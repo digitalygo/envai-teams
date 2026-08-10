@@ -1,0 +1,101 @@
+---
+type: security
+priority: high
+area: auth
+---
+
+# Auth and workspace isolation with long lived api keys
+
+## Purpose and context
+
+Envai AaaS is a multi tenant agents as a service platform where every execution is scoped to a workspace and a chat, every stream can run in parallel for a different chat id on the same workspace, and every completion must be billable per token, Sprite time and tool cost without persisting message content. Clients include external programs that call the server with long lived keys, so short lived session tickets are not acceptable. This directive defines the mandatory auth model with jwt long lived api keys, the jwks validation performed directly by the Go gateway, the workspace and chat isolation contract, and the completions metadata only rule. It builds on `docs/envai-aaas-infra.md` authority model and `docs/envai-aaas-progetto.md` section 6.4 for model defaults.
+
+## Actors and roles
+
+- **Control plane**: Laravel in `apps/control-plane` that creates api keys through `POST /v1/api-keys`, stores `jti`, `kid`, expiry and revocation state, signs jwt with RS256 or EdDSA, exposes `GET /.well-known/jwks.json` for key rotation, and issues `DELETE /v1/api-keys/{key_id}` for revocation. It also creates `workspaces` and `chats` that own wiki, skills and memory.
+- **Execution plane**: Go gateway in `apps/execution-plane/internal/gateway` that receives `Authorization: Bearer <jwt>` directly from the client on `POST /v1/chat/completions`, `POST /v1/completions/native` and `WS /v1/completions/native/ws`. It validates the jwt locally without calling Laravel at handshake time.
+- **Api client**: external program that stores one or more long lived api keys created in the dashboard with configurable `expires_at` per key, including 30 days, 90 days, one year or never, and different scopes per key.
+- **Billing layer**: aggregates `usage` and `cost_cents` per completion without ever persisting message content.
+
+## Implementation requirements
+
+### Long lived api key model
+
+- `POST /v1/api-keys` on the control plane must accept `name`, `scopes` for workspaces, chats and teams, and `expires_at` configurable as 30 days, 90 days, one year or never. The response must be `envai_sk_<ulid><jwt>` shown once. The control plane must store only `jti`, hash, `kid`, `exp` when present and `revoked_at`.
+- Every jwt must carry header `{alg: RS256, kid: key_<ulid>}` and payload `{sub: usr_<ulid>, jti: key_<ulid>, workspaces: [wsp_*], scopes: [completions:write], iat, exp}` where `exp` is omitted when the key has no expiry and validity lasts until revocation. Rotation must be handled through `kid` in both the jwt header and the jwks document.
+- The control plane must publish `GET /.well-known/jwks.json` with public keys and `kid` rotation. Dashboard callers must be able to create several keys with different scopes and expiries for the same user.
+
+### Go validation without per chunk calls
+
+- Every streaming request to Go must carry `Authorization: Bearer <jwt>` and `workspace_id` plus `chat_id` in the body or path. Go must validate locally without an http call to Laravel for every chunk: verify signature through a cached jwks with refresh every 5 minutes, verify `exp` when present, verify revocation through a Redis denylist of `jti` values written by Laravel on revocation with an LRU of around 10 seconds on the Go side, and verify that the `workspaces` and `scopes` claims authorize the requested `workspace_id` and `chat_id`.
+- A revoked key must stop working immediately even when the jwt has a far future expiry. A key with `exp` omitted must remain valid until explicit revocation. No ticket endpoint is needed. The same api key must be valid for calling both Laravel and Go directly.
+
+### Workspace and chat isolation
+
+- `workspace_id` must be the isolation key for wiki, skills and `MEMORY.md`. Two workspaces must never share data. `chat_id` must distinguish conversations inside a workspace. Every completion and event must belong to a single `workspace_id` plus `chat_id` pair.
+- Streams must be parallel for `chat_id` values on the same `workspace_id`. The websocket contract is one socket per `chat_id`. Go isolation must cover streaming state, the handshake authorization for the pair, the history isolation per `chat_id`, and the `chat_id -> []child_completion_id` registry used for cancellation propagation.
+- Jwt creation may scope a key to a subset of workspaces through `workspaces: [wsp_*]`. Go must reject a request for a workspace id outside that scope with a stable permission error.
+
+### Completions without content persistence
+
+- The Go gateway must write `completions` as metadata only with fields `id`, `workspace_id`, `chat_id`, `team_id`, `user_id`, `model_orchestrator`, `models_subagents`, `started_at`, `finished_at`, `duration_ms`, `usage` as `{prompt_tokens, completion_tokens, sprite_cpu_ms, sprite_ram_gb_ms}`, `cost_cents` as the sum of large language model tokens plus Sprite duration times published rates plus tool cost, `status`, `finish_reason` and optional `content_hash`. No field may store `messages`, `delta` or tool output. The history endpoints `GET /v1/workspaces/{workspace_id}/chats/{chat_id}/completions` and `GET /v1/workspaces/{workspace_id}/chats/{chat_id}/completions/{completion_id}` must return only metadata.
+
+### Pricing and model defaults
+
+- Pricing must be per completion as the sum of large language model tokens for orchestrator plus subagents, Sprite time on `cpu × rates` and `ram × rates` plus storage, and external tool cost, all aggregated in `completion.done` as `usage` and `cost_cents`. Fly.io does not expose a per run cost through an official billing api so the gateway must compute Sprite cost as `duration × rates`. The current published rates are around cpu 0.07 per cpu hour and ram 0.04375 per gb hour and must be described in the provider documentation.
+- Every agent must resolve its large language model as `subagent.model ?? parent.model ?? default_per_role` where the two platform defaults for orchestrator and for subagent leaf come from `GET /v1/models`. Deprecation must be one year after release and unavailable models must fall back silently to the defaults while `completion.started` reports the effective model.
+
+### Single Postgres rule
+
+- Laravel remains the only owner of migrations. Go connects through `pgbouncer:6432` with a limited role that may `SELECT` `workspaces`, `chats`, `teams`, `team_agent` and `agent_definitions` and may `SELECT` plus `INSERT` plus `UPDATE` on `completions` metadata and on wiki, skills and memory through the fake filesystem api. No direct agent sql may be allowed.
+
+## Inputs and outputs
+
+### Input to the auth layer
+
+| Input | Type | Required | Description |
+| --- | --- | --- | --- |
+| `POST /v1/api-keys` with `name`, `scopes`, `expires_at` | object | Yes | Dashboard creation payload with configurable expiry including never |
+| jwt bearer on streaming request | string | Yes | Long lived jwt for Go validation on every stream open |
+| `workspace_id` | string | Yes | Isolation key for wiki, skills and memory |
+| `chat_id` | string | Yes | Conversation key inside the workspace |
+
+### Output from the auth layer
+
+| Output | Type | Nullable | Description |
+| --- | --- | --- | --- |
+| dashboard jwt | string | No | `envai_sk_<ulid><jwt>` shown once at creation |
+| jwks document | object | No | `GET /.well-known/jwks.json` with rotated public keys |
+| authorization verdict for `workspace_id` plus `chat_id` | boolean | No | Local Go decision without Laravel round trip |
+| completions metadata | record | No | Duration, usage and cost_cents aggregated per completion without content |
+
+## Edge and failure cases
+
+- **Expired jwt**: reject with a stable unauthenticated error before any Postgres read.
+- **Revoked jwt with a far future expiry**: reject through the Redis `jti` denylist even when `exp` is not yet reached.
+- **Key with no expiry**: stays valid until revocation. Go must not infer a default expiry.
+- **Scope outside allowed workspaces**: reject with a stable permission error for the pair `workspace_id` plus `chat_id`.
+- **Parallel streams on different chat ids with the same workspace**: allowed. One of them being revoked must not affect the other.
+- **Content request on completions history**: must never return message content. Only metadata is persisted.
+- **jwks cache stale during key rotation**: refresh the cache and retry the signature check once before rejecting.
+
+## Acceptance criteria
+
+- [ ] Dashboard keys are long lived jwt values created through `POST /v1/api-keys` with configurable expiry including never and distinct scopes per key.
+- [ ] The control plane stores only `jti`, hash, `kid`, `exp` and `revoked_at` and exposes rotated public keys through `GET /.well-known/jwks.json`.
+- [ ] The Go gateway validates `Authorization: Bearer <jwt>` at the handshake through cached jwks and the Redis `jti` denylist without calling Laravel for every chunk.
+- [ ] `workspace_id` isolates wiki, skills and memory while `chat_id` isolates conversations, history and the websocket per chat contract.
+- [ ] Parallel streams for several `chat_id` values on the same `workspace_id` are allowed and a revoked key stops working immediately.
+- [ ] `completions` is persisted as metadata only with `usage`, `cost_cents` and optional `content_hash` and pricing is the sum of large language model, Sprite and tool cost per completion.
+- [ ] Large language model resolution follows `subagent.model ?? parent.model ?? default_per_role` with the one year deprecation and silent fallback reported in `completion.started`.
+
+## Constraints and non goals
+
+- This directive does not define the streaming envelope or the OpenAI compatible server sent events. That is defined in the streaming interface directive.
+- This directive does not define team orchestration internals beyond isolation and auth.
+- This directive does not define billing invoices. It defines the per completion cost aggregation that billing consumes.
+
+## Open questions
+
+- Should `scopes` support fine grained permissions such as read only on wiki versus read write on memory per workspace?
+- Should completions metadata with no content be enough for debugging or does an opt in temporary retention of content per workspace need to be added behind explicit consent?
