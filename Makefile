@@ -11,12 +11,12 @@ EDGE_PORT         ?= 8080
 FORWARD_DB_PORT   ?= 5432
 
 .PHONY: help up down restart ps logs
-.PHONY: php artisan tinker migrate fresh test pint install
+.PHONY: php artisan tinker migrate migrate-fresh fresh test test-laravel test-php test-go test-all pint install
 .PHONY: go gateway gateway-logs
 .PHONY: build rebuild clean
 
 help: ## Show this help
-	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
 
 # --- lifecycle ---
 
@@ -42,7 +42,7 @@ logs: ## Tail logs for all services
 
 # --- php / laravel (control-plane) ---
 
-php: ## Run php inside control-plane (use ARGS="artisan migrate") — e.g. make php ARGS="--version"
+php: ## Run php inside control-plane (use ARGS="--version") — e.g. make php ARGS="--version"
 	$(DC) $(CP) php $(ARGS)
 
 artisan: ## Run artisan — e.g. make artisan ARGS="migrate --help"
@@ -51,14 +51,14 @@ artisan: ## Run artisan — e.g. make artisan ARGS="migrate --help"
 tinker: ## Open tinker
 	$(DC) $(CP) php artisan tinker
 
-migrate: ## Run migrations
-	$(DC) $(CP) php artisan migrate --no-interaction
+migrate: ## Run migrations (artisan migrate)
+	$(DC) $(CP) php artisan migrate --no-interaction $(ARGS)
 
-fresh: ## Fresh migrate with seed
-	$(DC) $(CP) php artisan migrate:fresh --seed --no-interaction
+migrate-fresh: ## Fresh migrate with seed (artisan migrate:fresh --seed) — drops all tables
+	$(DC) $(CP) php artisan migrate:fresh --seed --no-interaction $(ARGS)
 
-test: ## Run pest tests (control-plane)
-	$(DC) $(CP) php artisan test --compact $(ARGS)
+fresh: ## Alias for migrate-fresh
+	@$(MAKE) migrate-fresh $(if $(ARGS),ARGS="$(ARGS)",)
 
 pint: ## Run pint formatter
 	$(DC) $(CP) ./vendor/bin/pint --dirty $(ARGS)
@@ -79,6 +79,26 @@ composer: ## Run composer — e.g. make composer ARGS="require foo/bar"
 
 npm: ## Run npm inside control-plane — e.g. make npm ARGS="install"
 	$(DC) $(CP) npm $(ARGS)
+
+# --- tests ---
+
+test-laravel: ## Run Laravel pest tests only
+	$(DC) $(CP) php artisan test --compact $(ARGS)
+
+test-php: ## Alias for test-laravel
+	@$(MAKE) test-laravel $(if $(ARGS),ARGS="$(ARGS)",)
+
+test-go: ## Run Go tests (execution-plane) — runs inside gateway container
+	$(DC) $(GW) go test ./... $(ARGS)
+
+test: ## Run all tests (Go + Laravel)
+	@echo "==> Go tests"
+	@$(MAKE) test-go || (echo "Go tests failed" && exit 1)
+	@echo "==> Laravel tests"
+	@$(MAKE) test-laravel || (echo "Laravel tests failed" && exit 1)
+
+test-all: ## Alias for test (all)
+	@$(MAKE) test $(if $(ARGS),ARGS="$(ARGS)",)
 
 # --- go (execution-plane) ---
 
