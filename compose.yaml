@@ -178,7 +178,7 @@ services:
     edge:
         image: caddy:2-alpine
         ports:
-            - "${EDGE_PORT:-8080}:80"
+            - "${EDGE_PORT:-8111}:80"
         volumes:
             - ./infra/edge/Caddyfile:/etc/caddy/Caddyfile:ro
         networks:
