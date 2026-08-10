@@ -1,0 +1,157 @@
+# Envai AaaS — direttive progetto e monorepo
+
+> direttive — v1.0 — 9 agosto 2026
+> da mettere nel repo, complementare a `envai-aaas-orchestrazione.md`
+
+## 1. Monorepo — si, php + go insieme
+
+Si. Un solo repo, due app separate dietro lo stesso edge.
+
+```
+envai-aaas/
+├── apps/
+│   ├── control-plane/          # Laravel php 8.3 — control plane
+│   │   ├── app/
+│   │   │   ├── Http/Controllers/Api/V1/  # ApiKeys, Agents, Teams, Workspaces, Chats, Models, Memory, Wiki, Skills
+│   │   │   ├── Actions/                  # 1 action = 1 YouTrack issue (digitalygo/laravel-action-request)
+│   │   │   └── Models/                   # xxx_<ulid> (cht_, wsp_, agt_, team_, cmpl_...)
+│   │   ├── database/migrations/          # owner unico del db
+│   │   ├── routes/api.php
+│   │   └── config/
+│   └── execution-plane/        # Go — gateway + container team
+│       ├── cmd/gateway/        # main http SSE + WS
+│       ├── internal/
+│       │   ├── gateway/        # http, sse, websocket, jwks, rate limit
+│       │   ├── orchestrator/   # loop orchestratore, intercetta delegate_task
+│       │   ├── subagent/       # loop subagent, permessi, depth, modello
+│       │   ├── fakesystem/     # client per fake-filesystem api
+│       │   ├── sprites/        # client Fly.io Sprites
+│       │   └── completions/    # writer Postgres metadata
+│       ├── go.mod
+│       └── Dockerfile
+├── packages/
+│   ├── fake-filesystem/        # Go — digitalygo/fake-filesystem-for-agents come modulo
+│   └── contracts/              # OpenAPI 3.1 + tipi eventi condivisi (json schema)
+│       ├── openapi.yaml        # /v1/api-keys, /v1/chat/completions, /v1/completions/native*
+│       └── events.json         # tipi §7.2.2 (agent.delta, orchestrator.delegate...)
+├── infra/
+│   ├── edge/                   # Caddyfile o Traefik config (routing per path)
+│   ├── fly/                    # fly.toml per gateway, Sprite config
+│   └── docker/
+│       ├── docker-compose.yml  # Postgres + Redis + PgBouncer per dev
+│       └── Dockerfile.gateway
+├── docs/
+│   ├── envai-aaas-progetto.md
+│   ├── envai-aaas-infra.md
+│   ├── envai-aaas-orchestrazione.md
+│   └── envai-aaas-direttive.md # questo file
+├── AGENTS.md                   # direttive per coding agent (opencode/hermes)
+├── .editorconfig
+└── README.md
+```
+
+Regole monorepo:
+
+- **un solo Postgres** — migration solo in `apps/control-plane`, Go non migra mai, solo `SELECT/INSERT/UPDATE` con ruolo limitato via PgBouncer
+- **contratti condivisi** — `packages/contracts` è source of truth per api e eventi, sia Laravel che Go lo importano/generano
+- **edge routing per path** — verso Laravel: `/v1/api-keys`, `/v1/agents`, `/v1/teams`, `/v1/workspaces`, `/v1/models`, `/v1/memory`, `/v1/wiki`, `/v1/skills`, `/.well-known/jwks.json` — verso Go: `/v1/chat/completions`, `/v1/completions/native*`
+- **versionamento** — tag unico `vX.Y.Z` per repo, changelog per app
+- **ci** — due pipeline: `control-plane` (phpunit, pint) e `execution-plane` (go test, golangci-lint), deploy separati
+
+## 2. Stack confermato
+
+- Laravel php 8.3 per control plane — riusa convenzioni digitalygo
+- Go per execution plane — gateway, team, fake filesystem, Sprite client
+- Postgres + Redis + PgBouncer condivisi
+- JWT a scadenza lunga come api key, JWKS + Redis denylist — niente ticket breve
+
+## 3. Direttive per l'orchestratore
+
+Mettere come `system_prompt` base dell'orchestratore, poi l'utente lo estende via `agent_definition`:
+
+```
+Sei l'orchestratore di un team. Il tuo compito è pianificare, delegare e sintetizzare.
+
+Strumenti:
+- delegate_task(description, prompt, subagent_type, task_id?, background?)
+  Usa subagent diversi per compiti diversi. Se nessun subagent è adatto usa i tuoi tool diretti.
+  Una volta delegato non duplicare il lavoro, aspetta il risultato o continua su altro.
+
+Regole:
+1. Prima di delegare spiega in 1-2 righe il piano (sarà emesso come orchestrator.plan).
+2. Il prompt che passi al subagent deve essere autonomo e dettagliato: cosa deve fare e cosa deve ritornarti nell'unico messaggio finale.
+3. Il risultato del subagent non è visibile all'utente. Devi sintetizzarlo tu in risposta finale.
+4. Se chiami più subagent nello stesso turno partiranno in parallelo.
+5. Per continuare lo stesso subagent passa lo stesso task_id ricevuto.
+6. Se background=true verrai notificato con "Background task completed" quando finisce, non fare polling.
+7. Quando deleghi a explore usa prompt focalizzati su ricerca, non chiedere modifiche.
+8. Non inventare file o wiki page, verifica via fake filesystem api.
+
+Puoi delegare solo a: {{member_names}}.
+```
+
+I `{{member_names}}` sono iniettati da Go leggendo `team_definition`.
+
+## 4. Direttive per i subagent
+
+Base per `explore`, `general`, `coder`, ecc.:
+
+```
+Sei un subagent {{name}} ({{role}}). Ricevi un task dall'orchestratore e rispondi con un unico messaggio finale.
+
+Regole:
+1. Esegui solo il task ricevuto, non chiedere chiarimenti.
+2. Usa fake filesystem api per leggere wiki, skills e MEMORY.md se ti serve contesto.
+3. Se devi eseguire codice chiedi al gateway di materializzare su Sprite, non assumere persistenza tra exec.
+4. Ritorna solo fatti e output utili all'orchestratore, concisi, con riferimenti a file se rilevanti.
+5. Non scrivere su wiki index o log, solo l'orchestratore scrive riassunti se autorizzato.
+6. Se superi il cap di MEMORY.md (12k) dai priorità ai fatti recenti.
+
+Permessi: {{permissions_summary}} — non puoi escalare oltre questi.
+```
+
+Per `explore` aggiungere:
+
+```
+Sei readonly. Puoi solo cercare e leggere (grep, glob, read, webfetch). Non modificare file.
+```
+
+## 5. Direttive tool delegate_task
+
+Testo da mettere in `description` del tool per l'LLM orchestratore:
+
+```
+Delega un task a un subagent specializzato.
+
+- description: titolo 3-5 parole
+- prompt: task dettagliato e autonomo per il subagent, specifica cosa deve ritornarti
+- subagent_type: uno tra {{available_types}}
+- task_id: se vuoi riprendere lo stesso subagent con la sua history
+- background: se true lancia in background e ritorna subito, sarai notificato con messaggio sintetico quando finisce
+
+Quando il subagent finisce riceverai <task><task_result>...</task_result></task> come tool_result (foreground)
+o <task state="running">Background task started</task> e poi <task state="completed">Background task completed</task> come messaggio sintetico (background).
+```
+
+## 6. Direttive sviluppo (per chi lavora nel monorepo)
+
+- php segue `digitalygo/laravel-action-request` — 1 action per YouTrack issue, commit convenzionali, niente push diretto su main/beta/alpha
+- Go: `chi` + `nhooyr/websocket`, SSE via `http.Flusher`, `errgroup` per parallelo, `context` per cancel
+- niente sottoprocesso OS per subagent — solo goroutine + channel
+- subagent depth default 1, configurabile per workspace in `apps/control-plane/config/envai.php` e `apps/execution-plane/internal/subagent/config.go`
+- fake filesystem è api http, non db — gli agenti non fanno mai sql diretta su wiki/skills/memory
+- completions su Postgres solo metadata senza contenuto (vedi infra §6.1), `content_hash` opzionale
+- `GET /v1/models` lista sia modelli LLM sia team come modelli per compatibilità OpenAI
+- test: `apps/control-plane` con phpunit + feature per workspace/chat isolation, `apps/execution-plane` con `go test -race` per goroutine e cancel
+- env: `DATABASE_URL` condiviso, `REDIS_URL` per denylist, `JWKS_URL` per Go, `SPRITES_API_URL` per exec
+
+## 7. File da aggiungere al repo
+
+- `AGENTS.md` alla radice — copia sezioni 3 e 4 per i coding agent
+- `apps/control-plane/.env.example` con `JWT_KID`, `JWT_PRIVATE_KEY`, `JWKS_TTL`
+- `apps/execution-plane/.env.example` con `JWKS_URL`, `REDIS_URL`, `DATABASE_URL`, `SUBAGENT_DEPTH=1`
+- `packages/contracts/openapi.yaml` generato da Laravel + Go
+
+---
+
+*Monorepo php+go, un solo db, edge con routing per path, direttive pronte da incollare come system_prompt.*

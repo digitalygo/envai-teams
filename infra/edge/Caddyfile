@@ -1,0 +1,13 @@
+# Edge routing — stream never goes through php.
+# See docs/envai-aaas-infra.md §4
+
+:80 {
+	@php path /v1/api-keys* /v1/agents* /v1/teams* /v1/workspaces* /v1/models* /v1/memory* /v1/wiki* /v1/skills* /.well-known/jwks.json
+	reverse_proxy @php laravel.test:80
+
+	@go path /v1/chat/completions* /v1/completions/native*
+	reverse_proxy @go gateway:8081
+
+	# fallback to Laravel for everything else (docs, health)
+	reverse_proxy laravel.test:80
+}

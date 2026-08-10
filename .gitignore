@@ -28,3 +28,7 @@ Thumbs.db
 /substrate/traces/status/
 docker/compose.override.yml
 tmp/
+
+# Go execution plane
+/apps/execution-plane/gateway
+/apps/execution-plane/*.sum

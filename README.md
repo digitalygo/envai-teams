@@ -1,4 +1,8 @@
-# Laravel API app template
+# Envai AaaS — agents as a service
+
+Monorepo: **Laravel control plane** (`app/`, `docs/envai-aaas-*.md`) + **Go execution plane** (`apps/execution-plane/`, `infra/edge/`). Stream never through php. See `docs/envai-aaas-progetto.md` (product v0.7), `docs/envai-aaas-infra.md` (infra), `docs/envai-aaas-orchestrazione.md` (orchestrator→subagent), `AGENTS.md` (agent directives).
+
+## Laravel API app template (base)
 
 Starter template for building Laravel APIs with an **action-first** architecture,
 Docker development via **Laravel Sail**, and testing with **Pest**.

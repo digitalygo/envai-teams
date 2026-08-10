@@ -1,0 +1,235 @@
+# Envai AaaS — infrastruttura
+
+> documento infra — v1.0 — 9 agosto 2026
+> complementare a `envai-aaas-progetto.md`, copre solo infrastruttura, auth, db e rete
+
+## 1. Obiettivo
+
+Separare control plane ed execution plane così che lo streaming non passi mai da php, mantenendo Laravel come source of truth per configurazione e fatturazione e Go come gateway per esecuzione, websocket e code execution.
+
+Requisiti:
+
+- stream paralleli per `chat_id` sullo stesso `workspace_id`
+- websocket uno per `chat_id` con `cancel` e `send_input`
+- fake filesystem come api, non come vista sul db
+- Sprite Fly.io effimeri, vuoti all'avvio, solo per eseguire codice
+- api key jwt a scadenza lunga configurabile in dashboard
+- Go legge configurazione agenti e salva completions metadata senza contenuto direttamente su Postgres
+
+## 2. Panoramica
+
+```
+internet
+   |
+edge proxy (Caddy / Traefik / Fly proxy) — TLS + rate limiting + routing per path
+   |
+   +-------------------------------+-------------------------------+
+   |                                                               |
+/v1/api-keys                                                 /v1/chat/completions
+/v1/agents                                                   /v1/completions/native
+/v1/teams                                                    /v1/completions/native/ws  (uno per chat_id)
+/v1/workspaces                                               |
+/v1/chats                                                    |
+/v1/models  ─────────────────> Laravel                        ────────────────> Go gateway
+/v1/memory                    (control plane, php 8.3)                      (execution plane, Go)
+/v1/wiki/skills                                              |
+/.well-known/jwks.json                                        +--> container team Go (orchestratore + subagent)
+                                                              |         |
+                                                              |         +--> fake filesystem Go — api http interna (non db)
+                                                              |         +--> Fly.io Sprites — microVM effimera
+                                                              |
+                                                              +--> Postgres (unico db, due ruoli) via PgBouncer
+                                                              +--> Redis (JWKS cache + jti denylist)
+```
+
+- **Laravel** non tiene mai connessioni SSE o websocket aperte.
+- **Go** non chiama Laravel al path caldo. Valida jwt via JWKS e legge o scrive su Postgres con ruolo limitato.
+- **Fake filesystem** è api http interna al container team, non una tabella letta dagli agenti.
+- **Sprite** è solo esecuzione, senza file utente precaricati, distrutto a fine exec.
+
+## 3. Componenti
+
+| componente | runtime | responsabilità |
+|---|---|---|
+| edge proxy | Caddy o Traefik (o Fly proxy se deploy su Fly) | TLS, rate limiting, routing per path, header `X-Request-Id` |
+| Laravel control plane | php 8.3, Laravel con `laravel-action-request`, `xxx_<ulid>` | CRUD `agents`, `teams`, `workspaces`, `chats`, `wiki`, `skills`, `MEMORY.md`, gestione api key, `GET /v1/models`, `GET /.well-known/jwks.json`, dashboard, fatturazione per completion |
+| Go gateway | Go, `chi` + `nhooyr.io/websocket`, SSE via `http.Flusher` | validazione jwt, handshake SSE e websocket, orchestrazione team, multiplex eventi orchestratore e subagent, heartbeat, `cancel` e `send_input`, calcolo usage e costo per completion, scrittura completions metadata |
+| container team | Go nello stesso container del gateway (o pool di container) | orchestratore + subagent, stesso processo, coordinamento via memoria e fake filesystem api |
+| fake filesystem | Go, `digitalygo/fake-filesystem-for-agents` come api http | espone `wiki`, `skills`, `MEMORY.md` e file virtuali agli agenti. Unico contratto file visto dagli agenti |
+| Sprite Fly.io | microVM Fly.io | code execution effimera. Filesystem reale vuoto, popolato solo con codice da eseguire, poi scartato. Tariffe note: CPU circa $0.07 per CPU-hour, RAM circa $0.04375 per GB-hour (vedi progetto §4.2) |
+| Postgres | unico db, gestito da Laravel | stato durevole workspace. Vedi §6 |
+| Redis | singolo o cluster | JWKS cache per Go e denylist `jti` per revoca api key |
+| PgBouncer | davanti a Postgres | pool per Go (transazionale) |
+
+## 4. Edge e routing
+
+Regola di routing per path:
+
+- verso Laravel: `/v1/api-keys`, `/v1/agents`, `/v1/teams`, `/v1/workspaces`, `/v1/models`, `/v1/memory`, `/v1/wiki`, `/v1/skills`, `/.well-known/jwks.json`
+- verso Go: `/v1/chat/completions`, `/v1/completions/native`, `/v1/completions/native/ws`
+
+Tutte le richieste che toccano lo streaming sono autenticate con jwt sullo stesso edge, ma non passano da php. L'edge propaga `X-Request-Id` e `X-Workspace-Id` e `X-Chat-Id` per tracing.
+
+Rate limiting a due livelli: edge (per ip e per `sub` del jwt) e applicativo (Go limita per `chat_id` e per `workspace_id`).
+
+## 5. Auth — api key jwt a scadenza lunga
+
+Le api key create in dashboard sono jwt, non opaque.
+
+### 5.1 Creazione (Laravel)
+
+`POST /v1/api-keys` con `name`, `scopes` (`workspaces`, `chats`, `teams`), `expires_at` a scelta (30 giorni, 90 giorni, 1 anno, mai).
+
+Laravel genera:
+
+```
+header:  { "alg": "RS256", "kid": "key_01j..." }
+payload: { "sub": "usr_...", "jti": "key_01j...", "workspaces": ["wsp_*"], "scopes": ["completions:write"], "iat": ..., "exp": ... }
+```
+
+- se `expires_at` è mai, il jwt non ha `exp` e vale fino a revoca
+- risposta: `envai_sk_01j...<jwt>` mostrato una volta sola
+- su Postgres Laravel salva solo `jti`, hash, `kid`, `exp`, `revoked_at`
+- Laravel espone `GET /.well-known/jwks.json` con chiavi pubbliche per rotazione `kid`
+- `DELETE /v1/api-keys/{key_id}` revoca: imposta `revoked_at` e scrive `jti` nella denylist Redis
+
+### 5.2 Validazione (Go)
+
+Il client chiama direttamente Go:
+
+```
+POST /v1/chat/completions
+Authorization: Bearer <jwt>
+body: { workspace_id, chat_id, model, messages }
+```
+
+Go valida al handshake, senza http verso Laravel e senza validare per ogni chunk:
+
+1. verifica firma via JWKS in cache (refresh ogni 5 minuti, `kid` per rotazione)
+2. verifica `exp` se presente
+3. verifica revoca: lookup `jti` in Redis denylist (scritta da Laravel alla revoca, LRU circa 10 secondi su Go)
+4. verifica `workspaces` e `scopes` del jwt contro `workspace_id` e `chat_id` richiesti
+
+Se valido, Go passa a §6 per caricare la configurazione. Una chiave revocata smette di funzionare subito anche se il jwt è lungo.
+
+Non esiste endpoint `/tickets` separato. La stessa api key vale sia per chiamare Laravel sia per aprire stream su Go.
+
+## 6. Postgres condiviso — un solo db, due ruoli
+
+Laravel è owner delle migration. Go non esegue mai migrate.
+
+```
+Postgres (unico)
+  Laravel role = owner (DDL + tutto)
+  Go role      = limitato (solo tabelle che gli servono)
+```
+
+Privilegi Go:
+
+- read: `workspaces`, `chats`, `teams`, `team_agent`, `agent_definitions`, `models_defaults`, `api_keys` (solo `jti` e `revoked_at` se non si usa Redis)
+- read e write via fake filesystem api: `wiki`, `skills`, `memory` (esposte solo come api, non lette dagli agenti via sql)
+- write: `completions` (solo metadata, senza contenuto)
+
+Go si connette via `pgx` attraverso `PgBouncer` in modalità transazionale. Tutte le query sono per `workspace_id` e `chat_id`.
+
+### 6.1 Tabella completions (scritta da Go, letta da Laravel)
+
+Solo metadata, mai contenuto:
+
+```sql
+completions (
+  id                  text primary key, -- cmpl_01j...
+  workspace_id        text not null,
+  chat_id             text not null,
+  team_id             text not null,
+  user_id             text not null,
+  model_orchestrator  text,
+  models_subagents    jsonb,
+  started_at          timestamptz not null,
+  finished_at         timestamptz,
+  duration_ms         integer,
+  usage               jsonb,  -- { prompt_tokens, completion_tokens, sprite_cpu_ms, sprite_ram_gb_ms }
+  cost_cents          integer, -- aggregato LLM + Sprite (durata × tariffe) + tool
+  status              text,   -- succeeded, failed, canceled
+  finish_reason       text,   -- stop, error, canceled
+  content_hash        text    -- sha256 opzionale per audit senza salvare testo
+  -- nessun campo messages, delta o tool output
+)
+```
+
+Il costo per completion è calcolato da Go come durata Sprite per tariffe Fly.io più costo token LLM più costo tool, ed esposto in `completion.done` (`usage` + `cost_cents`). Fly.io non espone un costo per singola run via api ufficiale, quindi il calcolo è a carico di Envai.
+
+Storico esposto da Laravel:
+
+```
+GET /v1/workspaces/{workspace_id}/chats/{chat_id}/completions
+GET /v1/workspaces/{workspace_id}/chats/{chat_id}/completions/{completion_id}
+```
+
+restituiscono solo metadata, non il contenuto.
+
+## 7. Fake filesystem come api
+
+`digitalygo/fake-filesystem-for-agents` è Go ed è esposto come api http interna al container team.
+
+- gli agenti non fanno query su Postgres e non vedono un filesystem reale
+- tutte le operazioni su file (`read`, `write`, `list`, `stat`) sono chiamate http verso l'api del fake filesystem
+- l'api internamente legge e scrive su Postgres (`wiki`, `skills`, `memory`) e su storage se necessario, ma per gli agenti è solo un'api
+- scope per `workspace_id` e `chat_id` applicato dall'api, non dagli agenti
+
+Questo mantiene disaccoppiamento tra runtime agenti e storage e permette di cambiare storage senza toccare il codice degli agenti.
+
+## 8. Sprite Fly.io
+
+- creati on demand da Go, solo quando serve `exec(code, language, timeout)`
+- filesystem reale ma vuoto all'avvio, senza file utente precaricati
+- non è garantito che due `exec` consecutive avvengano sullo stesso Sprite
+- al termine dell'esecuzione lo Sprite può essere distrutto senza perdita di stato, perché lo stato del workspace è su Postgres
+- se l'agente deve persistere un artefatto, lo salva tramite fake filesystem api, non affidandosi allo Sprite
+
+## 9. Flusso di una completion
+
+```
+1. client crea workspace, chat e api key su Laravel (jwt con exp a scelta)
+2. client apre stream su Go con jwt + workspace_id + chat_id
+   Go: valida firma via JWKS, verifica exp, verifica jti su Redis, verifica scopes
+3. Go: SELECT workspaces, chats, teams, agent_definitions su Postgres
+       risolve modello per ogni agente (richiesta > config > default per ruolo, fallback se non disponibile)
+       inizializza fake filesystem api con wiki, skills, MEMORY.md
+4. Go: avvia orchestratore e subagent nello stesso container, multiplexa eventi su SSE o websocket (uno per chat_id)
+   agenti -> fake filesystem api e -> Sprite effimeri
+5. Go: a fine completion INSERT su completions (solo metadata, duration, usage, cost_cents)
+       se wiki, skills o MEMORY.md sono stati modificati, UPDATE via fake filesystem api
+6. Laravel: legge completions per storico e fatturazione per completion
+```
+
+Più chat e stream possono essere attivi in parallelo sullo stesso workspace. Più socket websocket = più `chat_id`.
+
+## 10. Deploy e scalabilità
+
+- Laravel e Go sono deploy separati, dietro lo stesso edge. Possono girare entrambi su Fly.io o su provider diversi, purché condividano Postgres e Redis.
+- Postgres gestito (Fly Postgres, Supabase, Neon o RDS) con PgBouncer davanti per Go.
+- Redis per denylist e JWKS cache. Non usato come coda.
+- Go scala orizzontalmente per numero di stream paralleli (una goroutine per stream). Laravel scala per richieste control plane, non per streaming.
+- Sprite scalano con i piani Fly ($20–$2000 al mese regolano max Sprite attivi in parallelo, oltre si paga a consumo standard).
+
+## 11. Osservabilità
+
+- `X-Request-Id` propagato da edge a Laravel e Go.
+- Go emette log strutturati per `completion_id`, `workspace_id`, `chat_id`, `team_id`, durata, usage e costo.
+- metriche: stream attivi per workspace e chat, durata Sprite, token per agente, errori per tool, revoche jwt.
+- nessuna retention del contenuto delle completions. Solo metadata.
+
+## 12. Sicurezza e isolamento
+
+- tra workspace: isolamento logico per `workspace_id` su Postgres, validato ad ogni handshake
+- tra chat: isolamento per `chat_id`, websocket uno per chat
+- tra team: container diversi
+- dentro il team: stesso container, fiducia reciproca
+- code execution: sandbox Sprite con rete limitata, timeout e limiti risorse
+- scrittura conoscenza: `can_write_knowledge` per skills, solo wiki-updater asincrono per wiki (orchestratore solo riassunti, mai index o log), cap 12k per MEMORY.md con priorità ai fatti recenti
+- revoca api key immediata via Redis anche con jwt a scadenza lunga
+
+---
+
+*infra v1.0 — Go execution plane con fake filesystem come api, edge con routing per path, Postgres condiviso con completions senza contenuto, jwt lunghi validati via JWKS.*
