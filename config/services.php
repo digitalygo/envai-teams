@@ -35,4 +35,46 @@ return [
         ],
     ],
 
+    'replicate' => [
+        'api_token' => env('REPLICATE_API_TOKEN'),
+        'base_url' => env('REPLICATE_BASE_URL', 'https://api.replicate.com/v1'),
+        'webhook_secret' => env('REPLICATE_WEBHOOK_SECRET'),
+    ],
+
+    'vertex' => [
+        'api_key' => env('VERTEX_AI_API_KEY'),
+    ],
+
+    'openai' => [
+        'api_key' => env('OPENAI_API_KEY'),
+        'base_url' => env('OPENAI_BASE_URL', 'https://api.openai.com'),
+    ],
+
+    'fal' => [
+        'api_key' => env('FAL_API_KEY'),
+        'base_url' => env('FAL_BASE_URL', 'https://queue.fal.run'),
+        'webhook' => [
+            'expected_user_id' => env('FAL_WEBHOOK_USER_ID'),
+            'jwks_cache_ttl' => (int) env('FAL_WEBHOOK_JWKS_CACHE_TTL', 86400),
+            'timestamp_tolerance' => (int) env('FAL_WEBHOOK_TIMESTAMP_TOLERANCE', 300),
+            'verification_timeout' => (int) env('FAL_WEBHOOK_VERIFICATION_TIMEOUT', 10),
+        ],
+    ],
+
+    'black_forest_labs' => [
+        'api_key' => env('BLACK_FOREST_LABS_API_KEY'),
+        'base_url' => env('BLACK_FOREST_LABS_BASE_URL', 'https://api.bfl.ai'),
+        'webhook_secret' => env('BLACK_FOREST_LABS_WEBHOOK_SECRET'),
+    ],
+
+    'recraft' => [
+        'api_key' => env('RECRAFT_API_KEY'),
+        'base_url' => env('RECRAFT_BASE_URL', 'https://external.api.recraft.ai'),
+    ],
+
+    'byteplus' => [
+        'api_key' => env('BYTEPLUS_API_KEY'),
+        'base_url' => env('BYTEPLUS_BASE_URL', 'https://ark.ap-southeast.bytepluses.com/api/v3'),
+    ],
+
 ];

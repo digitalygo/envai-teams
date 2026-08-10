@@ -25,5 +25,6 @@ Thumbs.db
 .env.*
 !.env.example
 /thoughts/shared/status/
+/substrate/traces/status/
 docker/compose.override.yml
 tmp/
