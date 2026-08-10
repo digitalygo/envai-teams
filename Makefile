@@ -7,7 +7,7 @@ GW            := gateway
 # Defaults if not in .env
 APP_PORT          ?= 80
 GATEWAY_PORT      ?= 8081
-EDGE_PORT         ?= 8080
+EDGE_PORT         ?= 8111
 FORWARD_REVERB_PORT ?= 8082
 FORWARD_DB_PORT   ?= 5432
 
