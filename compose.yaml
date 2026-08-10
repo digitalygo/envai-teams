@@ -41,7 +41,7 @@ services:
             - sail
 
     pgbouncer:
-        image: edoburu/pgbouncer:1.22.1
+        image: edoburu/pgbouncer:v1.25.2-p0
         environment:
             DB_HOST: pgsql
             DB_PORT: 5432

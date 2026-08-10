@@ -20,12 +20,12 @@ help: ## Show this help
 
 # --- lifecycle ---
 
-up: ## Start all services (postgres, redis, control-plane, gateway)
-	$(COMPOSE) up -d
+up: ## Build local images and start all services
+	$(COMPOSE) up -d --build
 	@echo "control-plane: http://localhost:$(APP_PORT)  gateway: http://localhost:$(GATEWAY_PORT)  edge: http://localhost:$(EDGE_PORT) (make up-edge)"
 
-up-edge: ## Start with edge proxy (single entrypoint :8080 -> path routing)
-	$(COMPOSE) --profile edge up -d
+up-edge: ## Build local images and start with edge proxy (single entrypoint :8080)
+	$(COMPOSE) --profile edge up -d --build
 
 down: ## Stop all services
 	$(COMPOSE) down
