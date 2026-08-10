@@ -8,6 +8,7 @@ GW            := gateway
 APP_PORT          ?= 80
 GATEWAY_PORT      ?= 8081
 EDGE_PORT         ?= 8080
+FORWARD_REVERB_PORT ?= 8082
 FORWARD_DB_PORT   ?= 5432
 
 .PHONY: help up down restart ps logs
@@ -63,16 +64,16 @@ fresh: ## Alias for migrate-fresh
 pint: ## Run pint formatter
 	$(DC) $(CP) ./vendor/bin/pint --dirty $(ARGS)
 
-install: ## First-time setup (cp env, key, migrate, npm)
+install: ## First-time setup (env, control-plane deps, key, migrate)
 	cp -n .env.example .env 2>/dev/null || true
 	cp -n apps/control-plane/.env.example apps/control-plane/.env 2>/dev/null || true
-	$(COMPOSE) up -d pgsql redis
-	@echo "waiting for pgsql..."
+	$(COMPOSE) up -d --build pgsql redis $(CP)
+	@echo "waiting for Postgres and the control-plane container..."
 	@sleep 4
 	$(DC) $(CP) composer install --no-interaction
 	$(DC) $(CP) php artisan key:generate --no-interaction || true
 	$(DC) $(CP) php artisan migrate --no-interaction
-	@echo "install done — run: make up"
+	@echo "install done — run: make up or make up-edge"
 
 composer: ## Run composer — e.g. make composer ARGS="require foo/bar"
 	$(DC) $(CP) composer $(ARGS)
