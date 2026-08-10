@@ -32,3 +32,13 @@ tmp/
 # Go execution plane
 /apps/execution-plane/gateway
 /apps/execution-plane/*.sum
+
+# monorepo
+/apps/control-plane/vendor
+/apps/control-plane/node_modules
+/apps/control-plane/public/build
+/apps/control-plane/public/hot
+/apps/control-plane/public/storage
+/apps/control-plane/storage/*.key
+/apps/control-plane/storage/pail
+/apps/execution-plane/gateway

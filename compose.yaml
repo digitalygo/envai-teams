@@ -1,152 +1,198 @@
 services:
-    laravel.test:
+    # --- shared infra ---
+    pgsql:
+        image: postgres:18-alpine
+        ports:
+            - "${FORWARD_DB_PORT:-5432}:5432"
+        environment:
+            PGPASSWORD: "${DB_PASSWORD:-secret}"
+            POSTGRES_DB: "${DB_DATABASE:-laravel}"
+            POSTGRES_USER: "${DB_USERNAME:-sail}"
+            POSTGRES_PASSWORD: "${DB_PASSWORD:-secret}"
+        volumes:
+            - sail-pgsql:/var/lib/postgresql
+            - ./apps/control-plane/docker/pgsql/create-testing-database.sql:/docker-entrypoint-initdb.d/10-create-testing-database.sql
+        networks:
+            - sail
+        healthcheck:
+            test: ["CMD", "pg_isready", "-q", "-d", "${DB_DATABASE:-laravel}", "-U", "${DB_USERNAME:-sail}"]
+            retries: 3
+            timeout: 5s
+
+    redis:
+        image: redis:alpine
+        ports:
+            - "${FORWARD_REDIS_PORT:-6379}:6379"
+        volumes:
+            - sail-redis:/data
+        networks:
+            - sail
+        healthcheck:
+            test: ["CMD", "redis-cli", "ping"]
+            retries: 3
+            timeout: 5s
+
+    mailpit:
+        image: axllent/mailpit:latest
+        ports:
+            - "${FORWARD_MAILPIT_PORT:-1025}:1025"
+            - "${FORWARD_MAILPIT_DASHBOARD_PORT:-8025}:8025"
+        networks:
+            - sail
+
+    pgbouncer:
+        image: edoburu/pgbouncer:1.22.1
+        environment:
+            DB_HOST: pgsql
+            DB_PORT: 5432
+            DB_USER: "${DB_USERNAME:-sail}"
+            DB_PASSWORD: "${DB_PASSWORD:-secret}"
+            DB_NAME: "${DB_DATABASE:-laravel}"
+            POOL_MODE: transaction
+            MAX_CLIENT_CONN: 200
+            DEFAULT_POOL_SIZE: 25
+            ADMIN_USERS: "${DB_USERNAME:-sail}"
+        ports:
+            - "${FORWARD_PGBOUNCER_PORT:-6432}:6432"
+        depends_on:
+            pgsql:
+                condition: service_healthy
+        networks:
+            - sail
+        # Gateway Go connects via pgbouncer:6432, Laravel via pgsql:5432 directly.
+        # Set DATABASE_URL for Go to: postgres://sail:secret@pgbouncer:6432/laravel
+
+    # --- control plane (Laravel php 8.5) ---
+    control-plane:
         build:
-            context: ./docker/8.5
+            context: ./apps/control-plane/docker/8.5
             dockerfile: Dockerfile
             args:
-                WWWGROUP: '${WWWGROUP}'
+                WWWGROUP: "${WWWGROUP:-1000}"
         image: sail-8.5/app
         extra_hosts:
-            - 'host.docker.internal:host-gateway'
+            - "host.docker.internal:host-gateway"
         ports:
-            - '${APP_PORT:-80}:80'
-            - '${VITE_PORT:-5173}:${VITE_PORT:-5173}'
-            - '${FORWARD_REVERB_PORT:-8080}:${REVERB_PORT:-8080}'
+            - "${APP_PORT:-80}:80"
+            - "${VITE_PORT:-5173}:${VITE_PORT:-5173}"
+            - "${FORWARD_REVERB_PORT:-8080}:${REVERB_PORT:-8080}"
         environment:
-            APP_URL: '${APP_URL}'
-            WWWUSER: '${WWWUSER}'
+            APP_URL: "${APP_URL:-http://localhost}"
+            WWWUSER: "${WWWUSER:-1000}"
             LARAVEL_SAIL: 1
-            XDEBUG_MODE: '${SAIL_XDEBUG_MODE:-off}'
-            XDEBUG_CONFIG: '${SAIL_XDEBUG_CONFIG:-client_host=host.docker.internal}'
-            IGNITION_LOCAL_SITES_PATH: '${PWD}'
-            REPLICATE_API_TOKEN: '${REPLICATE_API_TOKEN}'
-            REPLICATE_WEBHOOK_SECRET: '${REPLICATE_WEBHOOK_SECRET}'
-            VERTEX_AI_API_KEY: '${VERTEX_AI_API_KEY}'
-            FAL_API_KEY: '${FAL_API_KEY}'
-            OPENAI_API_KEY: '${OPENAI_API_KEY}'
-            BLACK_FOREST_LABS_API_KEY: '${BLACK_FOREST_LABS_API_KEY}'
-            BLACK_FOREST_LABS_WEBHOOK_SECRET: '${BLACK_FOREST_LABS_WEBHOOK_SECRET}'
-            BYTEPLUS_API_KEY: '${BYTEPLUS_API_KEY}'
+            XDEBUG_MODE: "${SAIL_XDEBUG_MODE:-off}"
+            XDEBUG_CONFIG: "${SAIL_XDEBUG_CONFIG:-client_host=host.docker.internal}"
+            IGNITION_LOCAL_SITES_PATH: "${PWD}/apps/control-plane"
+            REPLICATE_API_TOKEN: "${REPLICATE_API_TOKEN:-}"
+            REPLICATE_WEBHOOK_SECRET: "${REPLICATE_WEBHOOK_SECRET:-}"
+            VERTEX_AI_API_KEY: "${VERTEX_AI_API_KEY:-}"
+            FAL_API_KEY: "${FAL_API_KEY:-}"
+            OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+            BLACK_FOREST_LABS_API_KEY: "${BLACK_FOREST_LABS_API_KEY:-}"
+            BLACK_FOREST_LABS_WEBHOOK_SECRET: "${BLACK_FOREST_LABS_WEBHOOK_SECRET:-}"
+            BYTEPLUS_API_KEY: "${BYTEPLUS_API_KEY:-}"
         volumes:
-            - '.:/var/www/html'
+            - ./apps/control-plane:/var/www/html
         networks:
             - sail
         depends_on:
-            - pgsql
-            - redis
-            - mailpit
-    pgsql:
-        image: 'postgres:18-alpine'
-        ports:
-            - '${FORWARD_DB_PORT:-5432}:5432'
-        environment:
-            PGPASSWORD: '${DB_PASSWORD:-secret}'
-            POSTGRES_DB: '${DB_DATABASE}'
-            POSTGRES_USER: '${DB_USERNAME}'
-            POSTGRES_PASSWORD: '${DB_PASSWORD:-secret}'
-        volumes:
-            - 'sail-pgsql:/var/lib/postgresql'
-            - './docker/pgsql/create-testing-database.sql:/docker-entrypoint-initdb.d/10-create-testing-database.sql'
-        networks:
-            - sail
-        healthcheck:
-            test:
-                - CMD
-                - pg_isready
-                - '-q'
-                - '-d'
-                - '${DB_DATABASE}'
-                - '-U'
-                - '${DB_USERNAME}'
-            retries: 3
-            timeout: 5s
-    redis:
-        image: 'redis:alpine'
-        ports:
-            - '${FORWARD_REDIS_PORT:-6379}:6379'
-        volumes:
-            - 'sail-redis:/data'
-        networks:
-            - sail
-        healthcheck:
-            test:
-                - CMD
-                - redis-cli
-                - ping
-            retries: 3
-            timeout: 5s
-    mailpit:
-        image: 'axllent/mailpit:latest'
-        ports:
-            - '${FORWARD_MAILPIT_PORT:-1025}:1025'
-            - '${FORWARD_MAILPIT_DASHBOARD_PORT:-8025}:8025'
-        networks:
-            - sail
+            pgsql:
+                condition: service_healthy
+            redis:
+                condition: service_healthy
+            mailpit:
+                condition: service_started
+
     scheduler:
         build:
-            context: ./docker/8.5
+            context: ./apps/control-plane/docker/8.5
             dockerfile: Dockerfile
             args:
-                WWWGROUP: '${WWWGROUP}'
+                WWWGROUP: "${WWWGROUP:-1000}"
         image: sail-8.5/app
         command: php artisan schedule:work
         environment:
-            APP_URL: '${APP_URL}'
-            WWWUSER: '${WWWUSER}'
+            APP_URL: "${APP_URL:-http://localhost}"
+            WWWUSER: "${WWWUSER:-1000}"
             LARAVEL_SAIL: 1
-            XDEBUG_MODE: '${SAIL_XDEBUG_MODE:-off}'
-            XDEBUG_CONFIG: '${SAIL_XDEBUG_CONFIG:-client_host=host.docker.internal}'
-            IGNITION_LOCAL_SITES_PATH: '${PWD}'
-            REPLICATE_API_TOKEN: '${REPLICATE_API_TOKEN}'
-            REPLICATE_WEBHOOK_SECRET: '${REPLICATE_WEBHOOK_SECRET}'
-            VERTEX_AI_API_KEY: '${VERTEX_AI_API_KEY}'
-            FAL_API_KEY: '${FAL_API_KEY}'
-            OPENAI_API_KEY: '${OPENAI_API_KEY}'
-            BLACK_FOREST_LABS_API_KEY: '${BLACK_FOREST_LABS_API_KEY}'
-            BLACK_FOREST_LABS_WEBHOOK_SECRET: '${BLACK_FOREST_LABS_WEBHOOK_SECRET}'
-            BYTEPLUS_API_KEY: '${BYTEPLUS_API_KEY}'
         volumes:
-            - '.:/var/www/html'
+            - ./apps/control-plane:/var/www/html
         networks:
             - sail
         depends_on:
             - pgsql
             - redis
             - mailpit
+
     queue-worker:
         build:
-            context: ./docker/8.5
+            context: ./apps/control-plane/docker/8.5
             dockerfile: Dockerfile
             args:
-                WWWGROUP: '${WWWGROUP}'
+                WWWGROUP: "${WWWGROUP:-1000}"
         image: sail-8.5/app
         command: php artisan queue:work --timeout=180
         environment:
-            APP_URL: '${APP_URL}'
-            WWWUSER: '${WWWUSER}'
+            APP_URL: "${APP_URL:-http://localhost}"
+            WWWUSER: "${WWWUSER:-1000}"
             LARAVEL_SAIL: 1
-            XDEBUG_MODE: '${SAIL_XDEBUG_MODE:-off}'
-            XDEBUG_CONFIG: '${SAIL_XDEBUG_CONFIG:-client_host=host.docker.internal}'
-            IGNITION_LOCAL_SITES_PATH: '${PWD}'
-            REPLICATE_API_TOKEN: '${REPLICATE_API_TOKEN}'
-            REPLICATE_WEBHOOK_SECRET: '${REPLICATE_WEBHOOK_SECRET}'
-            VERTEX_AI_API_KEY: '${VERTEX_AI_API_KEY}'
-            FAL_API_KEY: '${FAL_API_KEY}'
-            OPENAI_API_KEY: '${OPENAI_API_KEY}'
-            BLACK_FOREST_LABS_API_KEY: '${BLACK_FOREST_LABS_API_KEY}'
-            BLACK_FOREST_LABS_WEBHOOK_SECRET: '${BLACK_FOREST_LABS_WEBHOOK_SECRET}'
-            BYTEPLUS_API_KEY: '${BYTEPLUS_API_KEY}'
         volumes:
-            - '.:/var/www/html'
+            - ./apps/control-plane:/var/www/html
         networks:
             - sail
         depends_on:
             - pgsql
             - redis
             - mailpit
+
+    # --- execution plane (Go gateway) ---
+    gateway:
+        build:
+            context: ./apps/execution-plane
+            dockerfile: Dockerfile
+        image: envai-gateway:local
+        ports:
+            - "${GATEWAY_PORT:-8081}:8081"
+        environment:
+            GATEWAY_ADDR: ":8081"
+            DATABASE_URL: "postgres://${DB_USERNAME:-sail}:${DB_PASSWORD:-secret}@pgbouncer:6432/${DB_DATABASE:-laravel}?sslmode=disable"
+            DIRECT_DATABASE_URL: "postgres://${DB_USERNAME:-sail}:${DB_PASSWORD:-secret}@pgsql:5432/${DB_DATABASE:-laravel}?sslmode=disable"
+            REDIS_URL: "redis://redis:6379/0"
+            JWKS_URL: "http://control-plane/.well-known/jwks.json"
+            SUBAGENT_DEPTH: "${SUBAGENT_DEPTH:-1}"
+            SPRITES_API_URL: "${SPRITES_API_URL:-}"
+        networks:
+            - sail
+        depends_on:
+            pgbouncer:
+                condition: service_started
+            redis:
+                condition: service_healthy
+            control-plane:
+                condition: service_started
+
+    # --- edge (optional, use directly via ports in dev) ---
+    # Caddy routes by path so stream never goes through php.
+    # In local dev you can call control-plane:80 and gateway:8081 directly.
+    # Enable this service when you want single entrypoint :80 -> path routing.
+    edge:
+        image: caddy:2-alpine
+        ports:
+            - "${EDGE_PORT:-8080}:80"
+        volumes:
+            - ./infra/edge/Caddyfile:/etc/caddy/Caddyfile:ro
+        networks:
+            - sail
+        depends_on:
+            - control-plane
+            - gateway
+        profiles:
+            - edge
+
 networks:
     sail:
         driver: bridge
+
 volumes:
     sail-pgsql:
         driver: local
