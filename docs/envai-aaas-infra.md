@@ -78,13 +78,13 @@ Le api key create in dashboard sono jwt, non opaque.
 
 ### 5.1 Creazione (Laravel)
 
-`POST /v1/api-keys` con `name`, `scopes` (`workspaces`, `chats`, `teams`), `expires_at` a scelta (30 giorni, 90 giorni, 1 anno, mai).
+`POST /v1/api-keys` con `name`, capability `scopes`, `expires_at` a scelta (30 giorni, 90 giorni, 1 anno, mai). La chiave non contiene né limita l'accesso a workspace/chat specifici: la stessa chiave può creare nuovi workspace in momenti diversi e accedere a quelli di cui il suo proprietario è autorizzato.
 
 Laravel genera:
 
 ```
 header:  { "alg": "RS256", "kid": "key_01j..." }
-payload: { "sub": "usr_...", "jti": "key_01j...", "workspaces": ["wsp_*"], "scopes": ["completions:write"], "iat": ..., "exp": ... }
+payload: { "sub": "usr_...", "jti": "key_01j...", "scopes": ["completions:write"], "iat": ..., "exp": ... }
 ```
 
 - se `expires_at` è mai, il jwt non ha `exp` e vale fino a revoca
@@ -108,9 +108,10 @@ Go valida al handshake, senza http verso Laravel e senza validare per ogni chunk
 1. verifica firma via JWKS in cache (refresh ogni 5 minuti, `kid` per rotazione)
 2. verifica `exp` se presente
 3. verifica revoca: lookup `jti` in Redis denylist (scritta da Laravel alla revoca, LRU circa 10 secondi su Go)
-4. verifica `workspaces` e `scopes` del jwt contro `workspace_id` e `chat_id` richiesti
+4. verifica il capability scope richiesto
+5. legge Postgres con il ruolo Go: verifica che la api key attiva identificata da `jti` appartenga a `sub`, che il `workspace_id` richiesto appartenga a `sub` e che il `chat_id` richiesto appartenga a quel workspace
 
-Se valido, Go passa a §6 per caricare la configurazione. Una chiave revocata smette di funzionare subito anche se il jwt è lungo.
+Il controllo su workspace/chat avviene sempre su database, non nei claim: una chiave lunga può essere emessa prima che esistano workspace e può crearne e usarne di nuovi nel tempo. Se valido, Go passa a §6 per caricare la configurazione. Una chiave revocata smette di funzionare subito anche se il jwt è lungo.
 
 Non esiste endpoint `/tickets` separato. La stessa api key vale sia per chiamare Laravel sia per aprire stream su Go.
 

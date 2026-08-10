@@ -21,20 +21,21 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 
 ### Long lived api key model
 
-- `POST /v1/api-keys` on the control plane must accept `name`, `scopes` for workspaces, chats and teams, and `expires_at` configurable as 30 days, 90 days, one year or never. The response must be `envai_sk_<ulid><jwt>` shown once. The control plane must store only `jti`, hash, `kid`, `exp` when present and `revoked_at`.
-- Every jwt must carry header `{alg: RS256, kid: key_<ulid>}` and payload `{sub: usr_<ulid>, jti: key_<ulid>, workspaces: [wsp_*], scopes: [completions:write], iat, exp}` where `exp` is omitted when the key has no expiry and validity lasts until revocation. Rotation must be handled through `kid` in both the jwt header and the jwks document.
-- The control plane must publish `GET /.well-known/jwks.json` with public keys and `kid` rotation. Dashboard callers must be able to create several keys with different scopes and expiries for the same user.
+- `POST /v1/api-keys` on the control plane must accept `name`, capability `scopes` and `expires_at` configurable as 30 days, 90 days, one year or never. The response must be `envai_sk_<ulid><jwt>` shown once. The control plane must store only `jti`, hash, `kid`, `exp` when present and `revoked_at`.
+- Every jwt must carry header `{alg: RS256, kid: key_<ulid>}` and payload `{sub: usr_<ulid>, jti: key_<ulid>, scopes: [completions:write], iat, exp}` where `exp` is omitted when the key has no expiry and validity lasts until revocation. The jwt must **not** contain `workspace_id`, a list of workspaces, `chat_id` or a workspace-access claim: the same key can create workspaces and later use any workspace the token owner is authorized to access. Rotation must be handled through `kid` in both the jwt header and the jwks document.
+- The control plane must publish `GET /.well-known/jwks.json` with public keys and `kid` rotation. Dashboard callers must be able to create several keys with different capability scopes and expiries for the same user.
 
 ### Go validation without per chunk calls
 
-- Every streaming request to Go must carry `Authorization: Bearer <jwt>` and `workspace_id` plus `chat_id` in the body or path. Go must validate locally without an http call to Laravel for every chunk: verify signature through a cached jwks with refresh every 5 minutes, verify `exp` when present, verify revocation through a Redis denylist of `jti` values written by Laravel on revocation with an LRU of around 10 seconds on the Go side, and verify that the `workspaces` and `scopes` claims authorize the requested `workspace_id` and `chat_id`.
+- Every streaming request to Go must carry `Authorization: Bearer <jwt>` and `workspace_id` plus `chat_id` in the body or path. Go must validate the token cryptographically without an http call to Laravel for every chunk: verify signature through a cached jwks with refresh every 5 minutes, verify `exp` when present, verify revocation through a Redis denylist of `jti` values written by Laravel on revocation with an LRU of around 10 seconds on the Go side, and verify the requested capability scope.
+- After cryptographic validation, Go must authorize the requested resource against Postgres with its limited database role: load the api key by `jti` and ensure it is active and owned by `sub`; load `workspace_id` and ensure it belongs to that same owner; load `chat_id` and ensure it belongs to the requested workspace. This database authorization is required because the jwt intentionally carries no workspace or chat access claims and a key can create new workspaces after it has been issued.
 - A revoked key must stop working immediately even when the jwt has a far future expiry. A key with `exp` omitted must remain valid until explicit revocation. No ticket endpoint is needed. The same api key must be valid for calling both Laravel and Go directly.
 
 ### Workspace and chat isolation
 
 - `workspace_id` must be the isolation key for wiki, skills and `MEMORY.md`. Two workspaces must never share data. `chat_id` must distinguish conversations inside a workspace. Every completion and event must belong to a single `workspace_id` plus `chat_id` pair.
 - Streams must be parallel for `chat_id` values on the same `workspace_id`. The websocket contract is one socket per `chat_id`. Go isolation must cover streaming state, the handshake authorization for the pair, the history isolation per `chat_id`, and the `chat_id -> []child_completion_id` registry used for cancellation propagation.
-- Jwt creation may scope a key to a subset of workspaces through `workspaces: [wsp_*]`. Go must reject a request for a workspace id outside that scope with a stable permission error.
+- Workspace and chat ownership must never be copied into jwt claims. A long lived key can be issued before any workspace exists and can later create or access additional workspaces owned by `sub`. Go must query Postgres at stream open to reject a `workspace_id` that does not belong to `sub` and a `chat_id` that does not belong to that workspace with a stable permission error.
 
 ### Completions without content persistence
 
@@ -55,10 +56,10 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
-| `POST /v1/api-keys` with `name`, `scopes`, `expires_at` | object | Yes | Dashboard creation payload with configurable expiry including never |
-| jwt bearer on streaming request | string | Yes | Long lived jwt for Go validation on every stream open |
-| `workspace_id` | string | Yes | Isolation key for wiki, skills and memory |
-| `chat_id` | string | Yes | Conversation key inside the workspace |
+| `POST /v1/api-keys` with `name`, capability `scopes`, `expires_at` | object | Yes | Dashboard creation payload with configurable expiry including never; it does not include workspace or chat grants |
+| jwt bearer on streaming request | string | Yes | Long lived jwt for Go cryptographic validation on every stream open |
+| `workspace_id` | string | Yes | Isolation key for wiki, skills and memory; Go authorizes ownership from Postgres |
+| `chat_id` | string | Yes | Conversation key inside the workspace; Go authorizes its workspace relationship from Postgres |
 
 ### Output from the auth layer
 
@@ -74,7 +75,8 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 - **Expired jwt**: reject with a stable unauthenticated error before any Postgres read.
 - **Revoked jwt with a far future expiry**: reject through the Redis `jti` denylist even when `exp` is not yet reached.
 - **Key with no expiry**: stays valid until revocation. Go must not infer a default expiry.
-- **Scope outside allowed workspaces**: reject with a stable permission error for the pair `workspace_id` plus `chat_id`.
+- **Workspace owned by another user**: reject with a stable permission error after Go verifies from Postgres that `workspace_id` is not owned by jwt `sub`.
+- **Chat not in requested workspace**: reject with a stable permission error after Go verifies from Postgres that `chat_id.workspace_id != workspace_id`.
 - **Parallel streams on different chat ids with the same workspace**: allowed. One of them being revoked must not affect the other.
 - **Content request on completions history**: must never return message content. Only metadata is persisted.
 - **jwks cache stale during key rotation**: refresh the cache and retry the signature check once before rejecting.
@@ -83,7 +85,8 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 
 - [ ] Dashboard keys are long lived jwt values created through `POST /v1/api-keys` with configurable expiry including never and distinct scopes per key.
 - [ ] The control plane stores only `jti`, hash, `kid`, `exp` and `revoked_at` and exposes rotated public keys through `GET /.well-known/jwks.json`.
-- [ ] The Go gateway validates `Authorization: Bearer <jwt>` at the handshake through cached jwks and the Redis `jti` denylist without calling Laravel for every chunk.
+- [ ] The Go gateway validates `Authorization: Bearer <jwt>` at the handshake through cached jwks and the Redis `jti` denylist without calling Laravel for every chunk, then authorizes workspace and chat ownership through Postgres.
+- [ ] The jwt contains no workspace or chat access claim, so a key issued before workspace creation can create and access later workspaces owned by its `sub`.
 - [ ] `workspace_id` isolates wiki, skills and memory while `chat_id` isolates conversations, history and the websocket per chat contract.
 - [ ] Parallel streams for several `chat_id` values on the same `workspace_id` are allowed and a revoked key stops working immediately.
 - [ ] `completions` is persisted as metadata only with `usage`, `cost_cents` and optional `content_hash` and pricing is the sum of large language model, Sprite and tool cost per completion.
