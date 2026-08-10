@@ -31,7 +31,6 @@ tmp/
 
 # Go execution plane
 /apps/execution-plane/gateway
-/apps/execution-plane/*.sum
 
 # monorepo
 /apps/control-plane/vendor
