@@ -15,14 +15,14 @@ Envai AaaS must execute a team of agents with a single orchestrator that plans, 
 - **Orchestrator**: large language model that owns planning and synthesis. It is the only agent that can call `delegate_task`. It sees the full `workspace_id` and `chat_id` context and decides which team members to involve for the current turn.
 - **Subagent**: specialized agent such as `explore`, `general` or `coder` that executes one task and returns a single final message. Subagents are defined with `name`, `system_prompt`, `model` optional, `mode` (`primary` or `subagent`) and `permission` rules. Products of this directive treat `mode: subagent` as invocable only through `delegate_task`, not selectable as the default agent.
 - **Gateway**: Go service in `apps/execution-plane/internal/orchestrator` and `apps/execution-plane/internal/subagent` that intercepts `delegate_task` calls, validates depth and permissions, resolves the model, creates a child completion record, launches the subagent in a goroutine, and routes results back to the orchestrator.
-- **API client**: calls `POST /v1/chat/completions` or the native streaming endpoints with `workspace_id` and `chat_id` and receives a multiplexed stream that distinguishes orchestrator and subagent events through the `agent` envelope.
+- **API client**: calls `POST /api/v1/chat/completions` or the native streaming endpoints with `workspace_id` and `chat_id` and receives a multiplexed stream that distinguishes orchestrator and subagent events through the `agent` envelope.
 
 ## Implementation requirements
 
 ### Team definition
 
 - The team definition is persisted in Postgres under `apps/control-plane` and owns `{orchestrator, members: [researcher, coder, explore, ...]}`. Every member record must carry `name`, `system_prompt`, `mode`, `permission` and optional `model`. Product code must forbid exposing `MAX_TOKENS` on agent definitions.
-- A team can be referenced through `GET /v1/models` as a selectable model alias such as `envai-team-default` or `team_<ulid>` for OpenAI compatibility. The concrete large language model for each agent is resolved at completion time according to the cascade `request > config > default per role` defined in `docs/envai-aaas-progetto.md` section 6.4.
+- A team can be referenced through `GET /api/v1/models` as a selectable model alias such as `envai-team-default` or `team_<ulid>` for OpenAI compatibility. The concrete large language model for each agent is resolved at completion time according to the cascade `request > config > default per role` defined in `docs/envai-aaas-progetto.md` section 6.4.
 
 ### Single delegation tool
 
@@ -52,7 +52,7 @@ Envai AaaS must execute a team of agents with a single orchestrator that plans, 
 
 ### Model resolution
 
-- The child model must be resolved as `subagent.model ?? parent.model ?? default_per_role` where the defaults are the platform defaults for orchestrator and for subagent leaf from `GET /v1/models`. Model deprecation must follow the one year after release rule and the fallback must be silent with the effective model reported in `completion.started`.
+- The child model must be resolved as `subagent.model ?? parent.model ?? default_per_role` where the defaults are the platform defaults for orchestrator and for subagent leaf from `GET /api/v1/models`. Model deprecation must follow the one year after release rule and the fallback must be silent with the effective model reported in `completion.started`.
 
 ### Cancellation and resume
 
@@ -109,6 +109,9 @@ Envai AaaS must execute a team of agents with a single orchestrator that plans, 
 - [ ] Child model resolution follows `subagent.model ?? parent.model ?? default_per_role` with the one year deprecation and silent fallback reported in `completion.started`.
 - [ ] Multiple delegations in the same turn run in parallel through `errgroup` and cancellation on `chat_id` propagates from parent context to all children.
 - [ ] Events for orchestrator and subagents are multiplexed on one stream per `chat_id` with the shared envelope and `completion.done` carries aggregated `usage` and `cost_cents`.
+- [ ] Streaming endpoints are served only under the canonical `/api/v1` prefix;
+      legacy `/v1` paths are rejected without redirect for `POST` and streaming
+      requests.
 
 ## Constraints and non goals
 

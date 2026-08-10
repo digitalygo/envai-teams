@@ -25,21 +25,21 @@ edge proxy (Caddy / Traefik / Fly proxy) — TLS + rate limiting + routing per p
    |
    +-------------------------------+-------------------------------+
    |                                                               |
-/v1/api-keys                                                 /v1/chat/completions
-/v1/agents                                                   /v1/completions/native
-/v1/teams                                                    /v1/completions/native/ws  (uno per chat_id)
-/v1/workspaces                                               |
-/v1/chats                                                    |
-/v1/models  ─────────────────> Laravel                        ────────────────> Go gateway
-/v1/memory                    (control plane, php 8.3)                      (execution plane, Go)
-/v1/wiki/skills                                              |
-/.well-known/jwks.json                                        +--> container team Go (orchestratore + subagent)
-                                                              |         |
-                                                              |         +--> fake filesystem Go — api http interna (non db)
-                                                              |         +--> Fly.io Sprites — microVM effimera
-                                                              |
-                                                              +--> Postgres (unico db, due ruoli) via PgBouncer
-                                                              +--> Redis (JWKS cache + jti denylist)
+/api/v1/api-keys                                            /api/v1/chat/completions
+/api/v1/agents                                              /api/v1/completions/native
+/api/v1/teams                                               /api/v1/completions/native/ws  (uno per chat_id)
+/api/v1/workspaces                                          |
+/api/v1/chats                                               |
+/api/v1/models  ─────────────────> Laravel                  ────────────────> Go gateway
+/api/v1/memory              (control plane, php 8.3)                      (execution plane, Go)
+/api/v1/wiki/skills                                         |
+/.well-known/jwks.json                                       +--> container team Go (orchestratore + subagent)
+                                                             |         |
+                                                             |         +--> fake filesystem Go — api http interna (non db)
+                                                             |         +--> Fly.io Sprites — microVM effimera
+                                                             |
+                                                             +--> Postgres (unico db, due ruoli) via PgBouncer
+                                                             +--> Redis (JWKS cache + jti denylist)
 ```
 
 - **Laravel** non tiene mai connessioni SSE o websocket aperte.
@@ -52,7 +52,7 @@ edge proxy (Caddy / Traefik / Fly proxy) — TLS + rate limiting + routing per p
 | componente | runtime | responsabilità |
 |---|---|---|
 | edge proxy | Caddy o Traefik (o Fly proxy se deploy su Fly) | TLS, rate limiting, routing per path, header `X-Request-Id` |
-| Laravel control plane | php 8.3, Laravel con `laravel-action-request`, `xxx_<ulid>` | CRUD `agents`, `teams`, `workspaces`, `chats`, `wiki`, `skills`, `MEMORY.md`, gestione api key, `GET /v1/models`, `GET /.well-known/jwks.json`, dashboard, fatturazione per completion |
+| Laravel control plane | php 8.3, Laravel con `laravel-action-request`, `xxx_<ulid>` | CRUD `agents`, `teams`, `workspaces`, `chats`, `wiki`, `skills`, `MEMORY.md`, gestione api key, `GET /api/v1/models`, `GET /.well-known/jwks.json`, dashboard, fatturazione per completion |
 | Go gateway | Go, `chi` + `nhooyr.io/websocket`, SSE via `http.Flusher` | validazione jwt, handshake SSE e websocket, orchestrazione team, multiplex eventi orchestratore e subagent, heartbeat, `cancel` e `send_input`, calcolo usage e costo per completion, scrittura completions metadata |
 | container team | Go nello stesso container del gateway (o pool di container) | orchestratore + subagent, stesso processo, coordinamento via memoria e fake filesystem api |
 | fake filesystem | Go, `digitalygo/fake-filesystem-for-agents` come api http | espone `wiki`, `skills`, `MEMORY.md` e file virtuali agli agenti. Unico contratto file visto dagli agenti |
@@ -65,8 +65,11 @@ edge proxy (Caddy / Traefik / Fly proxy) — TLS + rate limiting + routing per p
 
 Regola di routing per path:
 
-- verso Laravel: `/v1/api-keys`, `/v1/agents`, `/v1/teams`, `/v1/workspaces`, `/v1/models`, `/v1/memory`, `/v1/wiki`, `/v1/skills`, `/.well-known/jwks.json`
-- verso Go: `/v1/chat/completions`, `/v1/completions/native`, `/v1/completions/native/ws`
+- verso Laravel: `/api/v1/api-keys`, `/api/v1/agents`, `/api/v1/teams`, `/api/v1/workspaces`, `/api/v1/models`, `/api/v1/memory`, `/api/v1/wiki`, `/api/v1/skills`, `/.well-known/jwks.json`
+- verso Go: `/api/v1/chat/completions`, `/api/v1/completions/native`, `/api/v1/completions/native/ws`
+
+I path legacy `/v1` non sono alias supportati: nessun redirect, in particolare
+per POST e stream.
 
 Tutte le richieste che toccano lo streaming sono autenticate con jwt sullo stesso edge, ma non passano da php. L'edge propaga `X-Request-Id` e `X-Workspace-Id` e `X-Chat-Id` per tracing.
 
@@ -78,7 +81,7 @@ Le api key create in dashboard sono jwt, non opaque.
 
 ### 5.1 Creazione (Laravel)
 
-`POST /v1/api-keys` con `name`, capability `scopes`, `expires_at` a scelta (30 giorni, 90 giorni, 1 anno, mai). La chiave non contiene né limita l'accesso a workspace/chat specifici: la stessa chiave può creare nuovi workspace in momenti diversi e accedere a quelli di cui il suo proprietario è autorizzato.
+`POST /api/v1/api-keys` con `name`, capability `scopes`, `expires_at` a scelta (30 giorni, 90 giorni, 1 anno, mai). La chiave non contiene né limita l'accesso a workspace/chat specifici: la stessa chiave può creare nuovi workspace in momenti diversi e accedere a quelli di cui il suo proprietario è autorizzato.
 
 Laravel genera:
 
@@ -91,14 +94,14 @@ payload: { "sub": "usr_...", "jti": "key_01j...", "scopes": ["completions:write"
 - risposta: `envai_sk_01j...<jwt>` mostrato una volta sola
 - su Postgres Laravel salva solo `jti`, hash, `kid`, `exp`, `revoked_at`
 - Laravel espone `GET /.well-known/jwks.json` con chiavi pubbliche per rotazione `kid`
-- `DELETE /v1/api-keys/{key_id}` revoca: imposta `revoked_at` e scrive `jti` nella denylist Redis
+- `DELETE /api/v1/api-keys/{key_id}` revoca: imposta `revoked_at` e scrive `jti` nella denylist Redis
 
 ### 5.2 Validazione (Go)
 
 Il client chiama direttamente Go:
 
 ```
-POST /v1/chat/completions
+POST /api/v1/chat/completions
 Authorization: Bearer <jwt>
 body: { workspace_id, chat_id, model, messages }
 ```
@@ -163,8 +166,8 @@ Il costo per completion è calcolato da Go come durata Sprite per tariffe Fly.io
 Storico esposto da Laravel:
 
 ```
-GET /v1/workspaces/{workspace_id}/chats/{chat_id}/completions
-GET /v1/workspaces/{workspace_id}/chats/{chat_id}/completions/{completion_id}
+GET /api/v1/workspaces/{workspace_id}/chats/{chat_id}/completions
+GET /api/v1/workspaces/{workspace_id}/chats/{chat_id}/completions/{completion_id}
 ```
 
 restituiscono solo metadata, non il contenuto.

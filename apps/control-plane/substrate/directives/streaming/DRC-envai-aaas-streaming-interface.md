@@ -21,17 +21,21 @@ Envai AaaS must expose execution only as streaming and must support both standar
 
 ### No synchronous run endpoint
 
-- No synchronous run endpoint such as `POST /v1/workspaces/{id}/run` or polling on `GET /runs/{id}` may be exposed. Every execution must be a stream. `stream: false` on the OpenAI endpoint may be kept as a final aggregation for compatibility but it is discouraged when observability is needed. History must be exposed as `GET /v1/workspaces/{workspace_id}/chats/{chat_id}/completions` for metadata only.
+- No synchronous run endpoint such as `POST /api/v1/workspaces/{id}/run` or polling on `GET /api/v1/runs/{id}` may be exposed. Every execution must be a stream. `stream: false` on the OpenAI endpoint may be kept as a final aggregation for compatibility but it is discouraged when observability is needed. History must be exposed as `GET /api/v1/workspaces/{workspace_id}/chats/{chat_id}/completions` for metadata only.
 
 ### OpenAI compatible surface on Go
 
-- `POST /v1/chat/completions` must run on the Go gateway and accept the OpenAI body plus two Envai fields: `workspace_id` required and `chat_id` required. Optional `team_id` may override the team linked to the workspace when the caller wants a deployment time selection. `model` may be a team alias such as `envai-team-default` or `team_<ulid>` listed in `GET /v1/models` or the orchestrator model. Subagent models remain those configured on `agent_definitions` with fallback to the default per subagent.
+- `POST /api/v1/chat/completions` must run on the Go gateway and accept the OpenAI body plus two Envai fields: `workspace_id` required and `chat_id` required. Optional `team_id` may override the team linked to the workspace when the caller wants a deployment time selection. `model` may be a team alias such as `envai-team-default` or `team_<ulid>` listed in `GET /api/v1/models` or the orchestrator model. Subagent models remain those configured on `agent_definitions` with fallback to the default per subagent.
+- OpenAI compatibility covers schema, body and server sent events format only,
+  not the path. Clients must configure their base url on `/api/v1`. The OpenAI
+  standard path `/v1` is not served and legacy `/v1` endpoints are rejected
+  without redirect, in particular for `POST` and streaming requests.
 - `stream: true` is the only mode that shows all events. Every `data:` line must be a valid `chat.completion.chunk` with the standard `choices[0].delta` plus Envai field `envai: {agent_id, agent_name, agent_role}` that identifies which agent produced the chunk. All chunks for orchestrator and for subagents must be multiplexed on the same server sent events connection in temporal order. Tool calls must be sent as `delta.tool_calls` with `envai.agent_id` identifying the caller. Every stream must close with `data: [DONE]` and report `usage` as `{prompt_tokens, completion_tokens, total_tokens}` plus aggregated Sprite time when available.
 
 ### Native surface on Go
 
-- `POST /v1/completions/native` must expose the same stream as server sent events with Envai request body `{workspace_id, chat_id, team_id, input: {messages, context}, stream_options: {include_usage}}` and `Content-Type: text/event-stream` with `data: <event_json>` lines closed by `data: [DONE]`.
-- `WS /v1/completions/native/ws` must expose the same event set as websocket frames with one socket per `chat_id`. More chats in parallel means more sockets on the same workspace. A websocket is bound to a single `workspace_id` plus `chat_id` pair.
+- `POST /api/v1/completions/native` must expose the same stream as server sent events with Envai request body `{workspace_id, chat_id, team_id, input: {messages, context}, stream_options: {include_usage}}` and `Content-Type: text/event-stream` with `data: <event_json>` lines closed by `data: [DONE]`.
+- `WS /api/v1/completions/native/ws` must expose the same event set as websocket frames with one socket per `chat_id`. More chats in parallel means more sockets on the same workspace. A websocket is bound to a single `workspace_id` plus `chat_id` pair.
 
 ### Native envelope and event types
 
@@ -48,7 +52,7 @@ Envai AaaS must expose execution only as streaming and must support both standar
 
 ### Catalog of teams as models
 
-- `GET /v1/models` on the control plane must list both the available large language models and every team configured by the user as a selectable model alias. The native surfaces and the OpenAI surface must accept the alias through `model`. History endpoints must accept filtering and pagination by `workspace_id` and `chat_id`.
+- `GET /api/v1/models` on the control plane must list both the available large language models and every team configured by the user as a selectable model alias. The native surfaces and the OpenAI surface must accept the alias through `model`. History endpoints must accept filtering and pagination by `workspace_id` and `chat_id`.
 
 ## Inputs and outputs
 
@@ -58,7 +62,7 @@ Envai AaaS must expose execution only as streaming and must support both standar
 | --- | --- | --- | --- |
 | `workspace_id` on every completion request | string | Yes | Isolation key scoped to the caller jwt |
 | `chat_id` on every completion request | string | Yes | Conversation key inside the workspace that owns the stream |
-| `model` on OpenAI request | string | No | Team alias or orchestrator model identifier listed in `GET /v1/models` |
+| `model` on OpenAI request | string | No | Team alias or orchestrator model identifier listed in `GET /api/v1/models` |
 | `messages` | array | Yes | Chat messages where the goal is carried as a message body |
 | `input.context` on native request | object | No | Arbitrary json context forwarded to the team |
 | `start` frame on websocket | object | Yes | First client to server frame that opens the completion |
@@ -70,7 +74,7 @@ Envai AaaS must expose execution only as streaming and must support both standar
 | server sent events stream on OpenAI surface | stream | No | `chat.completion.chunk` frames with `envai.agent_*` and closing `usage` plus `[DONE]` |
 | server sent events stream on native surface | stream | No | `data:` lines with native envelope events closed by `[DONE]` |
 | websocket frames on native surface | frames | No | One event per frame per `chat_id` closed by `completion.done` or `completion.error` |
-| history metadata | record | Yes | `GET /workspaces/{id}/chats/{chat_id}/completions` returning metadata only |
+| history metadata | record | Yes | `GET /api/v1/workspaces/{id}/chats/{chat_id}/completions` returning metadata only |
 
 ## Edge and failure cases
 
@@ -83,11 +87,14 @@ Envai AaaS must expose execution only as streaming and must support both standar
 ## Acceptance criteria
 
 - [ ] No synchronous run endpoint is exposed. Every execution is a stream with metadata only history.
-- [ ] `POST /v1/chat/completions` serves `chat.completion.chunk` with `envai.agent_*`, multiplexes orchestrator plus subagent deltas, supports `tool_calls` and closes with `usage` and `[DONE]`.
-- [ ] `POST /v1/completions/native` serves native envelope events on server sent events with the envelope and types defined above.
-- [ ] `WS /v1/completions/native/ws` serves the same envelope on websocket with one socket per `chat_id` and supports `start`, `cancel`, `send_input` and `ping` with immediate synthetic injection for background subagent completion.
+- [ ] `POST /api/v1/chat/completions` serves `chat.completion.chunk` with `envai.agent_*`, multiplexes orchestrator plus subagent deltas, supports `tool_calls` and closes with `usage` and `[DONE]`.
+- [ ] `POST /api/v1/completions/native` serves native envelope events on server sent events with the envelope and types defined above.
+- [ ] `WS /api/v1/completions/native/ws` serves the same envelope on websocket with one socket per `chat_id` and supports `start`, `cancel`, `send_input` and `ping` with immediate synthetic injection for background subagent completion.
 - [ ] All native events for orchestator and subagents share one stream per `chat_id` in temporal order with `completion.done` carrying `usage` and `cost_cents` aggregated per completion.
-- [ ] `GET /v1/models` lists both large language model identifiers and team aliases and the alias is accepted through `model`.
+- [ ] `GET /api/v1/models` lists both large language model identifiers and team aliases and the alias is accepted through `model`.
+- [ ] OpenAI compatible clients work through a base url configured on `/api/v1`;
+      legacy `/v1` paths are rejected without redirect for `POST` and streaming
+      requests.
 - [ ] The edge routing in `infra/edge/Caddyfile` forwards the three streaming paths to the Go gateway and the stream never flows through php.
 
 ## Constraints and non goals
@@ -98,5 +105,5 @@ Envai AaaS must expose execution only as streaming and must support both standar
 
 ## Open questions
 
-- Should a synchronous aggregation alias with richer filtering on `GET /v1/models` include team capabilities plus model family and context length per entry?
+- Should a synchronous aggregation alias with richer filtering on `GET /api/v1/models` include team capabilities plus model family and context length per entry?
 - Should a future binary payload event be added for streaming file artifacts such as generated images before finalization?

@@ -3,19 +3,24 @@
 # See docs/envai-aaas-infra.md §4.
 
 :80 {
-	@go_chat path /v1/chat/completions*
+	@go_chat path /api/v1/chat/completions*
 	handle @go_chat {
 		reverse_proxy gateway:8081
 	}
 
-	@go_native path /v1/completions/native*
+	@go_native path /api/v1/completions/native*
 	handle @go_native {
 		reverse_proxy gateway:8081
 	}
 
-	@control_plane path /v1/api-keys* /v1/agents* /v1/teams* /v1/workspaces* /v1/models* /v1/memory* /v1/wiki* /v1/skills* /.well-known/jwks.json
+	@control_plane path /api/v1/api-keys* /api/v1/agents* /api/v1/teams* /api/v1/workspaces* /api/v1/models* /api/v1/memory* /api/v1/wiki* /api/v1/skills* /.well-known/jwks.json
 	handle @control_plane {
 		reverse_proxy control-plane:80
+	}
+
+	@legacy_v1 path /v1 /v1/*
+	handle @legacy_v1 {
+		respond "Not Found" 404
 	}
 
 	# Health, documentation and all remaining Laravel routes.

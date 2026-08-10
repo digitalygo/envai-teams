@@ -32,7 +32,7 @@ envai-aaas/
 ├── packages/
 │   ├── fake-filesystem/        # Go — digitalygo/fake-filesystem-for-agents come modulo
 │   └── contracts/              # OpenAPI 3.1 + tipi eventi condivisi (json schema)
-│       ├── openapi.yaml        # /v1/api-keys, /v1/chat/completions, /v1/completions/native*
+│       ├── openapi.yaml        # /api/v1/api-keys, /api/v1/chat/completions, /api/v1/completions/native*
 │       └── events.json         # tipi §7.2.2 (agent.delta, orchestrator.delegate...)
 ├── infra/
 │   ├── edge/                   # Caddyfile o Traefik config (routing per path)
@@ -54,7 +54,7 @@ Regole monorepo:
 
 - **un solo Postgres** — migration solo in `apps/control-plane`, Go non migra mai, solo `SELECT/INSERT/UPDATE` con ruolo limitato via PgBouncer
 - **contratti condivisi** — `packages/contracts` è source of truth per api e eventi, sia Laravel che Go lo importano/generano
-- **edge routing per path** — verso Laravel: `/v1/api-keys`, `/v1/agents`, `/v1/teams`, `/v1/workspaces`, `/v1/models`, `/v1/memory`, `/v1/wiki`, `/v1/skills`, `/.well-known/jwks.json` — verso Go: `/v1/chat/completions`, `/v1/completions/native*`
+- **edge routing per path** — verso Laravel: `/api/v1/api-keys`, `/api/v1/agents`, `/api/v1/teams`, `/api/v1/workspaces`, `/api/v1/models`, `/api/v1/memory`, `/api/v1/wiki`, `/api/v1/skills`, `/.well-known/jwks.json` — verso Go: `/api/v1/chat/completions`, `/api/v1/completions/native*`
 - **versionamento** — tag unico `vX.Y.Z` per repo, changelog per app
 - **ci** — due pipeline: `control-plane` (phpunit, pint) e `execution-plane` (go test, golangci-lint), deploy separati
 
@@ -141,7 +141,7 @@ o <task state="running">Background task started</task> e poi <task state="comple
 - subagent depth default 1, configurabile per workspace in `apps/control-plane/config/envai.php` e `apps/execution-plane/internal/subagent/config.go`
 - fake filesystem è api http, non db — gli agenti non fanno mai sql diretta su wiki/skills/memory
 - completions su Postgres solo metadata senza contenuto (vedi infra §6.1), `content_hash` opzionale
-- `GET /v1/models` lista sia modelli LLM sia team come modelli per compatibilità OpenAI
+- `GET /api/v1/models` lista sia modelli LLM sia team come modelli per compatibilità OpenAI
 - test: `apps/control-plane` con phpunit + feature per workspace/chat isolation, `apps/execution-plane` con `go test -race` per goroutine e cancel
 - env: `DATABASE_URL` condiviso, `REDIS_URL` per denylist, `JWKS_URL` per Go, `SPRITES_API_URL` per exec
 

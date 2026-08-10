@@ -12,7 +12,7 @@ Envai AaaS must serve configuration and streaming through separate runtimes insi
 
 ## Actors and roles
 
-- **Control plane**: Laravel application in `apps/control-plane` on php 8.5 with Sail image `apps/control-plane/docker/8.5`. It owns all migrations, configuration for agents, teams, workspaces, chats, wiki, skills, memory, api key lifecycle and the catalog exposed through `GET /v1/models`. It never handles streaming bytes.
+- **Control plane**: Laravel application in `apps/control-plane` on php 8.5 with Sail image `apps/control-plane/docker/8.5`. It owns all migrations, configuration for agents, teams, workspaces, chats, wiki, skills, memory, api key lifecycle and the catalog exposed through `GET /api/v1/models`. It never handles streaming bytes.
 - **Execution plane**: Go application in `apps/execution-plane` with module `github.com/digitalygo/envai-api/apps/execution-plane` on Go 1.23, `chi`, `jackc/pgx`, `nhooyr/websocket` and `golang.org/x/sync/errgroup`. Package `internal/gateway` owns the http edge, `internal/orchestrator` and `internal/subagent` own team execution, `internal/fakesystem` owns the fake filesystem api client, `internal/sprites` owns Fly.io Sprite execution, `internal/completions` owns completions metadata persistence.
 - **Edge**: Caddy or Traefik or Fly proxy that terminates tls, applies rate limiting and routes by path. File `infra/edge/Caddyfile` is the source of truth for the routing contract.
 - **Runtime maintainer**: owns `compose.yaml` at the repository root and the `Makefile` that replaces `sail`. The maintainer must keep the root composition valid with `docker compose config` and must expose `pgbouncer` for the Go gateway.
@@ -35,7 +35,13 @@ Envai AaaS must serve configuration and streaming through separate runtimes insi
 
 ### Edge path routing
 
-- The Caddyfile contract must route `php` paths `/v1/api-keys*`, `/v1/agents*`, `/v1/teams*`, `/v1/workspaces*`, `/v1/models*`, `/v1/memory*`, `/v1/wiki*`, `/v1/skills*` and `/.well-known/jwks.json` to `control-plane:80`. It must route `go` paths `/v1/chat/completions*` and `/v1/completions/native*` including the websocket upgrade on `/v1/completions/native/ws` to `gateway:8081`. All other paths fall back to `control-plane:80`. The stream must never flow through php.
+- The Caddyfile contract must route `php` paths `/api/v1/api-keys*`, `/api/v1/agents*`, `/api/v1/teams*`, `/api/v1/workspaces*`, `/api/v1/models*`, `/api/v1/memory*`, `/api/v1/wiki*`, `/api/v1/skills*` and `/.well-known/jwks.json` to `control-plane:80`. It must route `go` paths `/api/v1/chat/completions*` and `/api/v1/completions/native*` including the websocket upgrade on `/api/v1/completions/native/ws` to `gateway:8081`. All other paths fall back to `control-plane:80`. The stream must never flow through php.
+- The canonical public prefix is `/api/v1` for both planes. Legacy `/v1` paths are
+  not supported aliases: the edge must not route them, must not redirect them,
+  and must reject them with a standard not found or method not allowed error,
+  in particular for `POST` and streaming requests.
+- Go `/health` and the Laravel framework `/up` remain internal probes without the
+  `/api/v1` prefix. Laravel public health stays `/api/v1/up` where documented.
 - In local development the client may call `control-plane:80` and `gateway:8081` directly without the edge profile. The `make up-edge` profile must enable the single entrypoint on `EDGE_PORT` 8080.
 
 ### Makefile replacing sail
@@ -83,7 +89,7 @@ Envai AaaS must serve configuration and streaming through separate runtimes insi
 
 - **Compose file not at root**: fail the contribution check. A compose file under `apps/control-plane` alone does not satisfy this directive.
 - **Gateway connecting directly to pgsql without pgbouncer**: rejected. Pooling through 6432 is mandatory for the Go plane.
-- **Edge missing the websocket upgrade on native ws**: the native websocket at `/v1/completions/native/ws` must use the go target with upgrade headers, otherwise the `one per chat_id` contract breaks.
+- **Edge missing the websocket upgrade on native ws**: the native websocket at `/api/v1/completions/native/ws` must use the go target with upgrade headers, otherwise the `one per chat_id` contract breaks.
 - **Running sail instead of make**: discouraged. The repository contract is makefile based. Legacy `apps/control-plane/sail` can remain on disk but must be ignored.
 - **Go running migrations**: rejected. Only the control plane migrations may mutate the Postgres schema.
 
@@ -92,6 +98,8 @@ Envai AaaS must serve configuration and streaming through separate runtimes insi
 - [ ] The repository follows monorepo layout B with `apps/control-plane` owning Laravel and `apps/execution-plane` owning Go, with `compose.yaml` and `Makefile` at the root.
 - [ ] `docker compose config` succeeds at the repository root and the two planes share a single Postgres plus Redis plus pgbouncer topology.
 - [ ] `infra/edge/Caddyfile` routes the php and go path sets defined above and the stream never flows through php.
+- [ ] The edge serves the canonical `/api/v1` path set only: legacy `/v1` paths
+      are rejected without redirect for `POST` and streaming requests.
 - [ ] `Makefile` exposes `migrate`, `migrate-fresh` and `fresh` and `test-laravel`, `test-php`, `test-go`, `test`, `test-all` with the mappings defined above.
 - [ ] The fake filesystem is exposed as an http api through `internal/fakesystem`, not as a direct database view for agents.
 - [ ] The Go plane never runs migrations and connects through `pgbouncer:6432` while the control plane connects through `pgsql:5432`.

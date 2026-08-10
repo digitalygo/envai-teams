@@ -4,7 +4,7 @@
 
 Monorepo con due piani su un solo Postgres. Lo stream non passa mai da php.
 
-- **Control plane** — `apps/control-plane/` (Laravel 13, php 8.5, action-first con `digitalygo/laravel-action-request`). Owner delle migration, CRUD per agenti, team, workspace, chat, wiki, skills, memory, gestione api key e `GET /v1/models`.
+- **Control plane** — `apps/control-plane/` (Laravel 13, php 8.5, action-first con `digitalygo/laravel-action-request`). Owner delle migration, CRUD per agenti, team, workspace, chat, wiki, skills, memory, gestione api key e `GET /api/v1/models`.
 - **Execution plane** — `apps/execution-plane/` (Go 1.23, `chi`, `pgx`, `nhooyr/websocket`, `errgroup`). Riceve lo stream, orchestra il team e parla con fake filesystem e Fly.io Sprites.
 - **Shared** — `packages/contracts/` (OpenAPI + tipi eventi), `infra/edge/Caddyfile` (routing per path), `compose.yaml` + `Makefile` a root, `docs/envai-aaas-*.md`.
 
@@ -42,17 +42,17 @@ envai-api/                               # monorepo root
 
 ### Come funziona
 
-1. **Configurazione** — l'utente crea `agent_definition`, `team_definition`, `workspace` e `chat` su Laravel (`apps/control-plane`). I modelli si risolvono con `GET /v1/models` (default per orchestratore e per subagent, vedi `docs/envai-aaas-progetto.md` §6.4).
+1. **Configurazione** — l'utente crea `agent_definition`, `team_definition`, `workspace` e `chat` su Laravel (`apps/control-plane`). I modelli si risolvono con `GET /api/v1/models` (default per orchestratore e per subagent, vedi `docs/envai-aaas-progetto.md` §6.4).
 
-2. **Auth** — `POST /v1/api-keys` su Laravel crea api key jwt a scadenza lunga (fino a mai), con `kid` e `jti`. Laravel espone `GET /.well-known/jwks.json`. Go valida al handshake via JWKS cache + Redis denylist dei `jti` revocati. Niente ticket breve, stream non passa da php.
+2. **Auth** — `POST /api/v1/api-keys` su Laravel crea api key jwt a scadenza lunga (fino a mai), con `kid` e `jti`. Laravel espone `GET /.well-known/jwks.json`. Go valida al handshake via JWKS cache + Redis denylist dei `jti` revocati. Niente ticket breve, stream non passa da php.
 
-3. **Esecuzione** — il client apre uno stream direttamente su Go: `POST /v1/chat/completions` (SSE compatibile OpenAI) o `POST /v1/completions/native` (SSE) o `WS /v1/completions/native/ws` (uno per `chat_id`). Go carica team e agenti da Postgres (ruolo limitato via pgbouncer), inizializza il fake filesystem api con wiki, skills e `MEMORY.md` del workspace e avvia il team.
+3. **Esecuzione** — il client apre uno stream direttamente su Go: `POST /api/v1/chat/completions` (SSE compatibile OpenAI) o `POST /api/v1/completions/native` (SSE) o `WS /api/v1/completions/native/ws` (uno per `chat_id`). Go carica team e agenti da Postgres (ruolo limitato via pgbouncer), inizializza il fake filesystem api con wiki, skills e `MEMORY.md` del workspace e avvia il team.
 
 4. **Orchestrazione** — `docs/envai-aaas-orchestrazione.md` §3-5. L'orchestratore vede un solo tool `delegate_task(description, prompt, subagent_type, task_id?, background?)`. Il gateway Go lo intercetta, controlla `depth < subagent_depth` (default 1), deriva permessi ristretti, risolve modello (`request > config > default`), lancia il subagent in goroutine. Foreground blocca e ritorna `<task><task_result>`, background ritorna subito `state=running` e poi inietta un messaggio sintetico `state=completed` nella coda del parent. Più task nello stesso turno partono in parallelo con `errgroup`. Cancel propaga via `context`. Il fake filesystem è api http, gli Sprite Fly.io sono effimeri e vuoti all'avvio. I prompt di sistema degli agenti runtime sono definiti in `docs/envai-aaas-direttive.md` e implementati in Go, non qui.
 
-5. **Persistenza** — `docs/envai-aaas-infra.md` §6. Un solo Postgres (migration solo da control-plane). Go legge `workspaces`, `chats`, `teams`, `agent_definitions` e wiki/skills/memory via fake filesystem api, scrive `completions` solo metadata senza contenuto (usage, `cost_cents` aggregato LLM + Sprite `durata × tariffe` + tool, `content_hash` opzionale). Lo storico è `GET /v1/workspaces/{id}/chats/{chat_id}/completions`.
+5. **Persistenza** — `docs/envai-aaas-infra.md` §6. Un solo Postgres (migration solo da control-plane). Go legge `workspaces`, `chats`, `teams`, `agent_definitions` e wiki/skills/memory via fake filesystem api, scrive `completions` solo metadata senza contenuto (usage, `cost_cents` aggregato LLM + Sprite `durata × tariffe` + tool, `content_hash` opzionale). Lo storico è `GET /api/v1/workspaces/{id}/chats/{chat_id}/completions`.
 
-6. **Routing** — `infra/edge/Caddyfile` §4. Edge su `/v1/api-keys*`, `/v1/agents*`, `/v1/teams*`, `/v1/workspaces*`, `/v1/models*`, `/v1/memory*`, `/v1/wiki*`, `/v1/skills*`, `/.well-known/jwks.json` verso `control-plane:80`; `/v1/chat/completions*`, `/v1/completions/native*` verso `gateway:8081`. In dev puoi chiamare i due direttamente senza edge.
+6. **Routing** — `infra/edge/Caddyfile` §4. Edge su `/api/v1/api-keys*`, `/api/v1/agents*`, `/api/v1/teams*`, `/api/v1/workspaces*`, `/api/v1/models*`, `/api/v1/memory*`, `/api/v1/wiki*`, `/api/v1/skills*`, `/.well-known/jwks.json` verso `control-plane:80`; `/api/v1/chat/completions*`, `/api/v1/completions/native*` verso `gateway:8081`. In dev puoi chiamare i due direttamente senza edge.
 
 ### Comandi (Makefile a root, non sail)
 
@@ -74,6 +74,10 @@ Esempio: `make artisan ARGS="migrate:fresh --seed"` invece di `vendor/bin/sail a
 
 - Un solo Postgres, migration solo da `apps/control-plane`. Go non migra, solo `SELECT`/`INSERT`/`UPDATE` con utente limitato via `pgbouncer:6432` (Laravel via `pgsql:5432`).
 - Edge by path: lo stream non passa da php.
+- Path pubblici canonici sotto `/api/v1` (Laravel e Go). I path legacy `/v1`
+  non sono alias supportati e non ricevono redirect, in particolare per POST e
+  stream. `/.well-known/jwks.json` resta eccezione pubblica. Go `/health` e
+  Laravel framework `/up` sono probe interni e non hanno prefisso.
 - Fake filesystem è api, non vista sul db. Gli agenti runtime non fanno sql diretto.
 - `completions` senza contenuto — metadata only.
 - Nessun `MAX_TOKENS` su `agent_definitions`. Limiti solo a livello di completion.

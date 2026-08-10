@@ -12,8 +12,8 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 
 ## Actors and roles
 
-- **Control plane**: Laravel in `apps/control-plane` that creates api keys through `POST /v1/api-keys`, stores `jti`, `kid`, expiry and revocation state, signs jwt with RS256 or EdDSA, exposes `GET /.well-known/jwks.json` for key rotation, and issues `DELETE /v1/api-keys/{key_id}` for revocation. It also creates `workspaces` and `chats` that own wiki, skills and memory.
-- **Execution plane**: Go gateway in `apps/execution-plane/internal/gateway` that receives `Authorization: Bearer <jwt>` directly from the client on `POST /v1/chat/completions`, `POST /v1/completions/native` and `WS /v1/completions/native/ws`. It validates the jwt locally without calling Laravel at handshake time.
+- **Control plane**: Laravel in `apps/control-plane` that creates api keys through `POST /api/v1/api-keys`, stores `jti`, `kid`, expiry and revocation state, signs jwt with RS256 or EdDSA, exposes `GET /.well-known/jwks.json` for key rotation, and issues `DELETE /api/v1/api-keys/{key_id}` for revocation. It also creates `workspaces` and `chats` that own wiki, skills and memory.
+- **Execution plane**: Go gateway in `apps/execution-plane/internal/gateway` that receives `Authorization: Bearer <jwt>` directly from the client on `POST /api/v1/chat/completions`, `POST /api/v1/completions/native` and `WS /api/v1/completions/native/ws`. It validates the jwt locally without calling Laravel at handshake time.
 - **Api client**: external program that stores one or more long lived api keys created in the dashboard with configurable `expires_at` per key, including 30 days, 90 days, one year or never, and different scopes per key.
 - **Billing layer**: aggregates `usage` and `cost_cents` per completion without ever persisting message content.
 
@@ -21,7 +21,7 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 
 ### Long lived api key model
 
-- `POST /v1/api-keys` on the control plane must accept `name`, capability `scopes` and `expires_at` configurable as 30 days, 90 days, one year or never. The response must be `envai_sk_<ulid><jwt>` shown once. The control plane must store only `jti`, hash, `kid`, `exp` when present and `revoked_at`.
+- `POST /api/v1/api-keys` on the control plane must accept `name`, capability `scopes` and `expires_at` configurable as 30 days, 90 days, one year or never. The response must be `envai_sk_<ulid><jwt>` shown once. The control plane must store only `jti`, hash, `kid`, `exp` when present and `revoked_at`.
 - Every jwt must carry header `{alg: RS256, kid: key_<ulid>}` and payload `{sub: usr_<ulid>, jti: key_<ulid>, scopes: [completions:write], iat, exp}` where `exp` is omitted when the key has no expiry and validity lasts until revocation. The jwt must **not** contain `workspace_id`, a list of workspaces, `chat_id` or a workspace-access claim: the same key can create workspaces and later use any workspace the token owner is authorized to access. Rotation must be handled through `kid` in both the jwt header and the jwks document.
 - The control plane must publish `GET /.well-known/jwks.json` with public keys and `kid` rotation. Dashboard callers must be able to create several keys with different capability scopes and expiries for the same user.
 
@@ -39,12 +39,12 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 
 ### Completions without content persistence
 
-- The Go gateway must write `completions` as metadata only with fields `id`, `workspace_id`, `chat_id`, `team_id`, `user_id`, `model_orchestrator`, `models_subagents`, `started_at`, `finished_at`, `duration_ms`, `usage` as `{prompt_tokens, completion_tokens, sprite_cpu_ms, sprite_ram_gb_ms}`, `cost_cents` as the sum of large language model tokens plus Sprite duration times published rates plus tool cost, `status`, `finish_reason` and optional `content_hash`. No field may store `messages`, `delta` or tool output. The history endpoints `GET /v1/workspaces/{workspace_id}/chats/{chat_id}/completions` and `GET /v1/workspaces/{workspace_id}/chats/{chat_id}/completions/{completion_id}` must return only metadata.
+- The Go gateway must write `completions` as metadata only with fields `id`, `workspace_id`, `chat_id`, `team_id`, `user_id`, `model_orchestrator`, `models_subagents`, `started_at`, `finished_at`, `duration_ms`, `usage` as `{prompt_tokens, completion_tokens, sprite_cpu_ms, sprite_ram_gb_ms}`, `cost_cents` as the sum of large language model tokens plus Sprite duration times published rates plus tool cost, `status`, `finish_reason` and optional `content_hash`. No field may store `messages`, `delta` or tool output. The history endpoints `GET /api/v1/workspaces/{workspace_id}/chats/{chat_id}/completions` and `GET /api/v1/workspaces/{workspace_id}/chats/{chat_id}/completions/{completion_id}` must return only metadata.
 
 ### Pricing and model defaults
 
 - Pricing must be per completion as the sum of large language model tokens for orchestrator plus subagents, Sprite time on `cpu × rates` and `ram × rates` plus storage, and external tool cost, all aggregated in `completion.done` as `usage` and `cost_cents`. Fly.io does not expose a per run cost through an official billing api so the gateway must compute Sprite cost as `duration × rates`. The current published rates are around cpu 0.07 per cpu hour and ram 0.04375 per gb hour and must be described in the provider documentation.
-- Every agent must resolve its large language model as `subagent.model ?? parent.model ?? default_per_role` where the two platform defaults for orchestrator and for subagent leaf come from `GET /v1/models`. Deprecation must be one year after release and unavailable models must fall back silently to the defaults while `completion.started` reports the effective model.
+- Every agent must resolve its large language model as `subagent.model ?? parent.model ?? default_per_role` where the two platform defaults for orchestrator and for subagent leaf come from `GET /api/v1/models`. Deprecation must be one year after release and unavailable models must fall back silently to the defaults while `completion.started` reports the effective model.
 
 ### Single Postgres rule
 
@@ -56,7 +56,7 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
-| `POST /v1/api-keys` with `name`, capability `scopes`, `expires_at` | object | Yes | Dashboard creation payload with configurable expiry including never; it does not include workspace or chat grants |
+| `POST /api/v1/api-keys` with `name`, capability `scopes`, `expires_at` | object | Yes | Dashboard creation payload with configurable expiry including never; it does not include workspace or chat grants |
 | jwt bearer on streaming request | string | Yes | Long lived jwt for Go cryptographic validation on every stream open |
 | `workspace_id` | string | Yes | Isolation key for wiki, skills and memory; Go authorizes ownership from Postgres |
 | `chat_id` | string | Yes | Conversation key inside the workspace; Go authorizes its workspace relationship from Postgres |
@@ -83,7 +83,10 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 
 ## Acceptance criteria
 
-- [ ] Dashboard keys are long lived jwt values created through `POST /v1/api-keys` with configurable expiry including never and distinct scopes per key.
+- [ ] Dashboard keys are long lived jwt values created through `POST /api/v1/api-keys` with configurable expiry including never and distinct scopes per key.
+- [ ] The control plane and the Go gateway expose api key and streaming endpoints
+      only under the canonical `/api/v1` prefix. Legacy `/v1` paths are rejected
+      without redirect, in particular for `POST` and streaming requests.
 - [ ] The control plane stores only `jti`, hash, `kid`, `exp` and `revoked_at` and exposes rotated public keys through `GET /.well-known/jwks.json`.
 - [ ] The Go gateway validates `Authorization: Bearer <jwt>` at the handshake through cached jwks and the Redis `jti` denylist without calling Laravel for every chunk, then authorizes workspace and chat ownership through Postgres.
 - [ ] The jwt contains no workspace or chat access claim, so a key issued before workspace creation can create and access later workspaces owned by its `sub`.

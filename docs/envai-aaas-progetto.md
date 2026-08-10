@@ -15,7 +15,7 @@ Principi chiave:
 - **code execution isolata ed effimera**: tramite Fly.io Sprites, non legata al ciclo di vita del team.
 - **filesystem virtuale come api**: gli agenti non vedono un filesystem reale né un db. Usano `fake-filesystem-for-agents` (Go) esposto come api http interna. Il filesystem reale esiste solo dentro gli Sprite ed è effimero, vuoto all'avvio.
 - **agenti configurabili dall'utente**: prompt di sistema e configurazioni per agente, gestiti via api, salvati sul backend e richiamati ad ogni esecuzione.
-- **esecuzioni solo streaming**: niente endpoint `run` sincrono. Due modalità: compatibile OpenAI `/chat/completions` e standard nativo Envai (SSE + websocket uno per `chat_id`). Tutti gli eventi di orchestratore e subagent sono multiplexati sullo stesso stream.
+- **esecuzioni solo streaming**: niente endpoint `run` sincrono. Due modalità: compatibile OpenAI `/api/v1/chat/completions` e standard nativo Envai (SSE + websocket uno per `chat_id`). Tutti gli eventi di orchestratore e subagent sono multiplexati sullo stesso stream.
 - **control plane ed execution plane separati**: Laravel gestisce controllo, configurazione e fatturazione. Go gestisce esecuzione e streaming senza far passare i byte da php.
 - **auth con jwt a scadenza lunga**: le api key create in dashboard sono jwt con scadenza configurabile (fino a mai), validate da Go via JWKS senza chiamare Laravel per ogni chunk.
 
@@ -45,16 +45,16 @@ Envai AaaS fornisce un runtime dove:
 ```
                          edge proxy (Caddy / Traefik / Fly proxy)
                          TLS + rate limiting + routing per path
-                                     |
-                 +-------------------+-------------------+
-                 |                                       |
-           /v1/api-keys                            /v1/chat/completions
-           /v1/agents                              /v1/completions/native
-           /v1/teams                               /v1/completions/native/ws
-           /v1/workspaces                          (uno per chat_id)
-           /v1/models  ──────────> Laravel         ──────────> Go gateway
-           /v1/memory              (control plane)              (execution plane)
-           /.well-known/jwks.json                        |
+                                                 |
+                 +------------------------------+------------------------------+
+                 |                                                             |
+           /api/v1/api-keys                          /api/v1/chat/completions
+           /api/v1/agents                            /api/v1/completions/native
+           /api/v1/teams                             /api/v1/completions/native/ws
+           /api/v1/workspaces                        (uno per chat_id)
+           /api/v1/models  ──────────> Laravel       ──────────> Go gateway
+           /api/v1/memory               (control plane)          (execution plane)
+           /.well-known/jwks.json                          |
                                                           |  container team (Go)
                                                           +--> orchestratore + subagent
                                                           |         |
@@ -65,8 +65,8 @@ Envai AaaS fornisce un runtime dove:
                                                           +--> Redis (JWKS cache + jti denylist)
 ```
 
-- **Laravel (control plane)**: CRUD `agents` / `teams` / `workspaces` / `chats` / `memory` / `wiki` / `skills`, gestione api key, `GET /v1/models` (LLM + team come modelli), dashboard, fatturazione per completion, JWKS. Non tocca mai i byte dello stream.
-- **Go gateway (execution plane)**: `POST /v1/chat/completions` (SSE compatibile OpenAI), `POST /v1/completions/native` (SSE), `WS /v1/completions/native/ws` (uno per `chat_id`). Multiplexa orchestratore e subagent, gestisce heartbeat, `cancel` e `send_input`, calcola usage per pricing per completion, scrive su Postgres solo metadata senza contenuto.
+- **Laravel (control plane)**: CRUD `agents` / `teams` / `workspaces` / `chats` / `memory` / `wiki` / `skills`, gestione api key, `GET /api/v1/models` (LLM + team come modelli), dashboard, fatturazione per completion, JWKS. Non tocca mai i byte dello stream.
+- **Go gateway (execution plane)**: `POST /api/v1/chat/completions` (SSE compatibile OpenAI), `POST /api/v1/completions/native` (SSE), `WS /api/v1/completions/native/ws` (uno per `chat_id`). Multiplexa orchestratore e subagent, gestisce heartbeat, `cancel` e `send_input`, calcola usage per pricing per completion, scrive su Postgres solo metadata senza contenuto.
 - **fake filesystem Go**: servizio http interno al container team, consumato dagli agenti come api. Non è una vista sul db.
 - **Sprite Fly.io**: solo code execution, vuoti all'avvio, effimeri.
 
@@ -198,7 +198,7 @@ Gli agenti membri non comunicano direttamente con il chiamante, solo con l'orche
 
 ### 5.3 Ciclo di vita di una sessione streaming
 
-1. chiamante apre uno stream (`POST /v1/chat/completions` con `stream: true`, oppure `POST /v1/completions/native`, oppure websocket) passando `workspace_id` + `chat_id` e jwt
+1. chiamante apre uno stream (`POST /api/v1/chat/completions` con `stream: true`, oppure `POST /api/v1/completions/native`, oppure websocket) passando `workspace_id` + `chat_id` e jwt
 2. Go valida il jwt via JWKS (vedi §8), verifica `workspace_id` e `chat_id`, carica configurazioni agenti e stato workspace esposto via fake filesystem api
 3. bootstrap del team nello stesso container Go (più stream e chat parallele possibili sullo stesso workspace)
 4. orchestratore pianifica ed esegue. Gli agenti leggono wiki, skills e memory via fake filesystem api. Ogni token, tool call e risultato viene emesso come evento sullo stream
@@ -230,53 +230,53 @@ Lo stato wiki, skills e `MEMORY.md` è collegato al workspace, non allo Sprite, 
 
 ```
 # gestione api key (dashboard)
-POST   /v1/api-keys                  — crea api key (name, scopes, expires_at a scelta, fino a mai)
-GET    /v1/api-keys                  — lista chiavi (solo metadata, mai il jwt in chiaro)
-DELETE /v1/api-keys/{key_id}         — revoca (scrive jti in denylist Redis)
-GET    /.well-known/jwks.json        — chiavi pubbliche per validazione jwt (kid, rotazione)
+POST   /api/v1/api-keys                  — crea api key (name, scopes, expires_at a scelta, fino a mai)
+GET    /api/v1/api-keys                  — lista chiavi (solo metadata, mai il jwt in chiaro)
+DELETE /api/v1/api-keys/{key_id}         — revoca (scrive jti in denylist Redis)
+GET    /.well-known/jwks.json            — chiavi pubbliche per validazione jwt (kid, rotazione)
 
 # gestione definizioni agente (Laravel)
-POST   /v1/agents                    — crea o aggiorna definizione
-GET    /v1/agents                    — lista definizioni utente
-GET    /v1/agents/{agent_id}
-DELETE /v1/agents/{agent_id}
+POST   /api/v1/agents                    — crea o aggiorna definizione
+GET    /api/v1/agents                    — lista definizioni utente
+GET    /api/v1/agents/{agent_id}
+DELETE /api/v1/agents/{agent_id}
 
 # gestione team (Laravel)
-POST   /v1/teams                     — crea team da lista agent_ids + orchestratore
-GET    /v1/teams
-GET    /v1/teams/{team_id}
-PUT    /v1/teams/{team_id}
+POST   /api/v1/teams                     — crea team da lista agent_ids + orchestratore
+GET    /api/v1/teams
+GET    /api/v1/teams/{team_id}
+PUT    /api/v1/teams/{team_id}
 
 # gestione workspace e chat (Laravel)
-POST   /v1/workspaces                — crea workspace (assegna id, collega team)
-GET    /v1/workspaces
-GET    /v1/workspaces/{workspace_id}
-PUT    /v1/workspaces/{workspace_id} — cambia team o configurazione
-POST   /v1/workspaces/{workspace_id}/chats
-GET    /v1/workspaces/{workspace_id}/chats
+POST   /api/v1/workspaces                — crea workspace (assegna id, collega team)
+GET    /api/v1/workspaces
+GET    /api/v1/workspaces/{workspace_id}
+PUT    /api/v1/workspaces/{workspace_id} — cambia team o configurazione
+POST   /api/v1/workspaces/{workspace_id}/chats
+GET    /api/v1/workspaces/{workspace_id}/chats
 
 # modelli (ricicla Envai model list, esteso)
-GET    /v1/models                    — lista modelli LLM + team come modelli (vedi §6.4 e §7.1)
+GET    /api/v1/models                    — lista modelli LLM + team come modelli (vedi §6.4 e §7.1)
 
 # esecuzione — solo su Go gateway, nessun endpoint run sincrono (vedi §6.4 e §7)
-POST   /v1/chat/completions          — standard OpenAI compatibile (streaming, richiede workspace_id + chat_id)
-POST   /v1/completions/native        — standard nativo Envai (SSE, richiede workspace_id + chat_id)
-WS     /v1/completions/native/ws     — standard nativo Envai (websocket, uno per chat_id)
+POST   /api/v1/chat/completions          — standard OpenAI compatibile (streaming, richiede workspace_id + chat_id)
+POST   /api/v1/completions/native        — standard nativo Envai (SSE, richiede workspace_id + chat_id)
+WS     /api/v1/completions/native/ws     — standard nativo Envai (websocket, uno per chat_id)
 
 # storico e stato (lettura metadata, senza contenuto)
-GET    /v1/workspaces/{workspace_id}/chats/{chat_id}/completions
-GET    /v1/workspaces/{workspace_id}/chats/{chat_id}/completions/{completion_id}
-GET    /v1/workspaces/{workspace_id}/memory
-PUT    /v1/workspaces/{workspace_id}/memory
+GET    /api/v1/workspaces/{workspace_id}/chats/{chat_id}/completions
+GET    /api/v1/workspaces/{workspace_id}/chats/{chat_id}/completions/{completion_id}
+GET    /api/v1/workspaces/{workspace_id}/memory
+PUT    /api/v1/workspaces/{workspace_id}/memory
 
 # conoscenza (alternativa a modifica diretta via agenti curatori, Laravel)
-GET    /v1/workspaces/{workspace_id}/wiki
-PUT    /v1/workspaces/{workspace_id}/wiki/{page}
-GET    /v1/workspaces/{workspace_id}/skills
-PUT    /v1/workspaces/{workspace_id}/skills/{skill}
+GET    /api/v1/workspaces/{workspace_id}/wiki
+PUT    /api/v1/workspaces/{workspace_id}/wiki/{page}
+GET    /api/v1/workspaces/{workspace_id}/skills
+PUT    /api/v1/workspaces/{workspace_id}/skills/{skill}
 ```
 
-L'edge proxy instrada le richieste per path: `/v1/api-keys`, `/v1/agents`, `/v1/teams`, `/v1/workspaces`, `/v1/models`, `/v1/memory`, `/v1/wiki`, `/v1/skills` verso Laravel, `/v1/chat/completions` e `/v1/completions/native*` verso Go.
+L'edge proxy instrada le richieste per path: `/api/v1/api-keys`, `/api/v1/agents`, `/api/v1/teams`, `/api/v1/workspaces`, `/api/v1/models`, `/api/v1/memory`, `/api/v1/wiki`, `/api/v1/skills` verso Laravel, `/api/v1/chat/completions` e `/api/v1/completions/native*` verso Go. I path legacy `/v1` non sono alias supportati e non ricevono redirect.
 
 ### 6.3 Configurazione agente — campi
 
@@ -302,7 +302,7 @@ L'orchestratore ha `role: orchestrator` e `can_write_knowledge` a discrezione de
 
 ### 6.4 Modelli — default, override e deprecazione
 
-Si ricicla `GET /v1/models` di Envai (lista modelli disponibili). La piattaforma definisce due default:
+Si ricicla `GET /api/v1/models` di Envai (lista modelli disponibili). La piattaforma definisce due default:
 
 - **default per agente** (orchestratore): usato quando nessun modello è specificato
 - **default per subagent** (leaf): usato per i membri quando non specificato
@@ -313,11 +313,11 @@ Regola di risoluzione del modello per ogni agente ad ogni completion:
 2. altrimenti se l'`agent_definition` ha un `model` configurato e quel modello è ancora disponibile si usa quello
 3. altrimenti si usa il default per quel ruolo (orchestratore o subagent)
 
-Se un modello richiesto (da config o da chiamata) non è più disponibile, si fa fallback silenzioso al default del ruolo e l'evento `completion.started` riporta il modello effettivamente usato. Il chiamante può scoprire i modelli disponibili e i default correnti via `GET /v1/models`.
+Se un modello richiesto (da config o da chiamata) non è più disponibile, si fa fallback silenzioso al default del ruolo e l'evento `completion.started` riporta il modello effettivamente usato. Il chiamante può scoprire i modelli disponibili e i default correnti via `GET /api/v1/models`.
 
-**Team come modelli in `GET /v1/models`**: oltre ai modelli LLM, `GET /v1/models` lista anche i team configurati dall'utente come modelli selezionabili (es. `envai-team-default`, `team_01j...`). Questo permette compatibilità OpenAI: il chiamante sceglie un team passando il suo id come `model` in `/chat/completions`.
+**Team come modelli in `GET /api/v1/models`**: oltre ai modelli LLM, `GET /api/v1/models` lista anche i team configurati dall'utente come modelli selezionabili (es. `envai-team-default`, `team_01j...`). Questo permette compatibilità OpenAI: il chiamante sceglie un team passando il suo id come `model` in `/api/v1/chat/completions`.
 
-**Deprecazione modelli**: a differenza di Envai interno, con le api pubbliche non si può deprecare subito un modello. Regola: **1 anno dopo l'uscita (release date) il modello viene deprecato** (annuncio + periodo di sunset), poi rimosso. Durante il periodo di deprecazione resta utilizzabile ma `GET /v1/models` lo segnala come `deprecated: true` con `sunset_at`.
+**Deprecazione modelli**: a differenza di Envai interno, con le api pubbliche non si può deprecare subito un modello. Regola: **1 anno dopo l'uscita (release date) il modello viene deprecato** (annuncio + periodo di sunset), poi rimosso. Durante il periodo di deprecazione resta utilizzabile ma `GET /api/v1/models` lo segnala come `deprecated: true` con `sunset_at`.
 
 ### 6.5 Risoluzione al runtime e db condiviso
 
@@ -337,11 +337,15 @@ A fine completion Go scrive su Postgres **solo metadata senza contenuto** (vedi 
 
 ## 7. Interfaccia di esecuzione — streaming
 
-Tutte le esecuzioni sono streaming. Non esiste modalità sincrona non streaming: anche `stream: false` su `/chat/completions` è supportato solo come aggregazione finale degli stessi eventi, ed è sconsigliato se serve osservabilità.
+Tutte le esecuzioni sono streaming. Non esiste modalità sincrona non streaming: anche `stream: false` su `/api/v1/chat/completions` è supportato solo come aggregazione finale degli stessi eventi, ed è sconsigliato se serve osservabilità.
 
-### 7.1 Endpoint compatibile OpenAI — `POST /v1/chat/completions` (Go)
+### 7.1 Endpoint compatibile OpenAI — `POST /api/v1/chat/completions` (Go)
 
 Compatibilità intenzionale con lo standard OpenAI Chat Completions, così i client esistenti (SDK OpenAI, LangChain, Vercel AI SDK) funzionano senza modifiche se non per l'aggiunta di `workspace_id` e `chat_id`.
+
+La compatibilità riguarda schema, body e formato SSE, non il path: il client
+deve configurare la base URL su `/api/v1`. Il path OpenAI standard `/v1` non è
+servito da Envai e non riceve redirect.
 
 **Richiesta** — identica a OpenAI, con campi aggiuntivi:
 
@@ -362,7 +366,7 @@ Compatibilità intenzionale con lo standard OpenAI Chat Completions, così i cli
 - `workspace_id` (obbligatorio): seleziona lo stato (wiki, skills, memory) e il team se `team_id` non è specificato.
 - `chat_id` (obbligatorio): identifica la chat dentro il workspace. Più chat possono avere stream attivi in parallelo sullo stesso workspace.
 - `team_id` (opzionale): override del team collegato al workspace. Se omesso si usa quello del workspace.
-- `model` può indicare un team (es. `envai-team-default`, `team_01j...`, listato in `GET /v1/models`) o il modello dell'orchestratore. I modelli dei subagent restano quelli configurati nelle `agent_definitions` con fallback a default per subagent (vedi §6.4).
+- `model` può indicare un team (es. `envai-team-default`, `team_01j...`, listato in `GET /api/v1/models`) o il modello dell'orchestratore. I modelli dei subagent restano quelli configurati nelle `agent_definitions` con fallback a default per subagent (vedi §6.4).
 - `stream: true` è la modalità raccomandata e unica che mostra tutti gli eventi. `stream: false` restituisce solo la risposta finale aggregata.
 
 **Risposta streaming (SSE)** — `Content-Type: text/event-stream`:
@@ -397,7 +401,7 @@ Regole:
 }
 ```
 
-### 7.2 Standard nativo Envai — `POST /v1/completions/native` (SSE) e `WS /v1/completions/native/ws` (websocket, Go)
+### 7.2 Standard nativo Envai — `POST /api/v1/completions/native` (SSE) e `WS /api/v1/completions/native/ws` (websocket, Go)
 
 Standard proprietario che mostra **tutto quello che fanno gli agenti**, non solo i token. Pensato per UI che vogliono timeline completa, debug e controllo fine.
 
@@ -450,7 +454,7 @@ Tipi definiti (estendibili):
 
 Tutti gli eventi di tutti gli agenti sono emessi sullo stesso stream in ordine temporale.
 
-#### 7.2.3 Trasporto SSE — `POST /v1/completions/native` (Go)
+#### 7.2.3 Trasporto SSE — `POST /api/v1/completions/native` (Go)
 
 Richiesta:
 
@@ -471,14 +475,14 @@ Richiesta:
 
 Risposta: `Content-Type: text/event-stream`, ogni riga `data: <event_json>` con gli eventi sopra, chiusura con `data: [DONE]`.
 
-#### 7.2.4 Trasporto websocket — `WS /v1/completions/native/ws` (Go, uno per `chat_id`)
+#### 7.2.4 Trasporto websocket — `WS /api/v1/completions/native/ws` (uno per `chat_id`)
 
 Stessi eventi di §7.2.2, ma su websocket per interazione bidirezionale e minore overhead.
 
 **Connessione:**
 
 ```
-GET /v1/completions/native/ws
+GET /api/v1/completions/native/ws
 Authorization: Bearer <jwt>
 ```
 
@@ -514,7 +518,7 @@ Caratteristiche websocket:
 
 |  | OpenAI SSE | Native SSE | Native WS |
 |---|---|---|---|
-| endpoint | `POST /v1/chat/completions` (+ `workspace_id`/`chat_id`) | `POST /v1/completions/native` (+ `workspace_id`/`chat_id`) | `WS /v1/completions/native/ws` (uno per `chat_id`) |
+| endpoint | `POST /api/v1/chat/completions` (+ `workspace_id`/`chat_id`) | `POST /api/v1/completions/native` (+ `workspace_id`/`chat_id`) | `WS /api/v1/completions/native/ws` (uno per `chat_id`) |
 | gateway | Go | Go | Go |
 | compatibilità | SDK OpenAI esistenti | client Envai | client Envai realtime |
 | cosa si vede | token di tutti gli agenti + tool_calls standard | tutto (token, tool, wiki, memory, code, deleghe) | tutto, come native SSE |
@@ -529,8 +533,11 @@ Caratteristiche websocket:
 
 Un edge proxy (Caddy, Traefik o Fly proxy) termina TLS, applica rate limiting e instrada per path:
 
-- `/v1/api-keys`, `/v1/agents`, `/v1/teams`, `/v1/workspaces`, `/v1/models`, `/v1/memory`, `/v1/wiki`, `/v1/skills`, `/.well-known/jwks.json` verso Laravel (control plane)
-- `/v1/chat/completions`, `/v1/completions/native`, `/v1/completions/native/ws` verso Go gateway (execution plane)
+- `/api/v1/api-keys`, `/api/v1/agents`, `/api/v1/teams`, `/api/v1/workspaces`, `/api/v1/models`, `/api/v1/memory`, `/api/v1/wiki`, `/api/v1/skills`, `/.well-known/jwks.json` verso Laravel (control plane)
+- `/api/v1/chat/completions`, `/api/v1/completions/native`, `/api/v1/completions/native/ws` verso Go gateway (execution plane)
+
+I path legacy `/v1` non sono alias supportati: non vengono instradati né
+ricevono redirect, in particolare per POST e stream.
 
 Lo stream non passa mai da php. Laravel non tiene connessioni SSE o websocket aperte.
 
@@ -538,7 +545,7 @@ Lo stream non passa mai da php. Laravel non tiene connessioni SSE o websocket ap
 
 Le api key che il chiamante usa da altri programmi sono jwt, create dalla dashboard Laravel:
 
-- `POST /v1/api-keys` con `name`, capability `scopes`, `expires_at` a scelta (30 giorni, 90 giorni, 1 anno, mai). Se `expires_at` è mai, il jwt non ha `exp` e vale fino a revoca. La chiave non contiene workspace o chat: può essere emessa prima che esistano e può creare/usare quelli futuri del suo proprietario.
+- `POST /api/v1/api-keys` con `name`, capability `scopes`, `expires_at` a scelta (30 giorni, 90 giorni, 1 anno, mai). Se `expires_at` è mai, il jwt non ha `exp` e vale fino a revoca. La chiave non contiene workspace o chat: può essere emessa prima che esistano e può creare/usare quelli futuri del suo proprietario.
 - Laravel genera jwt firmato `RS256` o `EdDSA`:
 
   ```
@@ -548,7 +555,7 @@ Le api key che il chiamante usa da altri programmi sono jwt, create dalla dashbo
 
   Risposta: `envai_sk_01j...<jwt>` mostrato una volta sola. Su Postgres Laravel salva solo `jti`, hash del jwt, `kid`, `exp` e `revoked_at`.
 - Laravel espone `GET /.well-known/jwks.json` con chiavi pubbliche e `kid` per rotazione.
-- `DELETE /v1/api-keys/{key_id}` revoca la chiave: Laravel imposta `revoked_at` e scrive `jti` nella denylist Redis.
+- `DELETE /api/v1/api-keys/{key_id}` revoca la chiave: Laravel imposta `revoked_at` e scrive `jti` nella denylist Redis.
 
 L'utente può creare più chiavi con scadenze e scopes diversi, come ritiene meglio.
 
@@ -557,7 +564,7 @@ L'utente può creare più chiavi con scadenze e scopes diversi, come ritiene meg
 Il client chiama direttamente Go con:
 
 ```
-POST /v1/chat/completions
+POST /api/v1/chat/completions
 Authorization: Bearer <jwt>
 ```
 
@@ -602,11 +609,11 @@ Da definire:
 
 ### 10.1 Primo utilizzo
 
-1. utente crea definizioni agenti via `POST /v1/agents` (Laravel)
-2. utente crea team via `POST /v1/teams` (Laravel)
-3. utente crea workspace via `POST /v1/workspaces` e chat via `POST /v1/workspaces/{id}/chats` (Laravel)
-4. utente crea api key via `POST /v1/api-keys` con scadenza a scelta (Laravel, riceve jwt)
-5. utente apre stream su Go (`POST /v1/chat/completions` con `stream: true` o `POST /v1/completions/native` o websocket) con `workspace_id` + `chat_id` e jwt. Go valida via JWKS, carica team, avvia container, multiplexa eventi di orchestratore e subagent via fake filesystem api e Sprite effimeri
+1. utente crea definizioni agenti via `POST /api/v1/agents` (Laravel)
+2. utente crea team via `POST /api/v1/teams` (Laravel)
+3. utente crea workspace via `POST /api/v1/workspaces` e chat via `POST /api/v1/workspaces/{id}/chats` (Laravel)
+4. utente crea api key via `POST /api/v1/api-keys` con scadenza a scelta (Laravel, riceve jwt)
+5. utente apre stream su Go (`POST /api/v1/chat/completions` con `stream: true` o `POST /api/v1/completions/native` o websocket) con `workspace_id` + `chat_id` e jwt. Go valida via JWKS, carica team, avvia container, multiplexa eventi di orchestratore e subagent via fake filesystem api e Sprite effimeri
 
 ### 10.2 Esecuzioni successive (anche parallele)
 
@@ -616,9 +623,9 @@ Da definire:
 
 ### 10.3 Personalizzazione a caldo
 
-1. utente aggiorna `system_prompt` di un agente via `PUT /v1/agents/{id}` (Laravel)
+1. utente aggiorna `system_prompt` di un agente via `PUT /api/v1/agents/{id}` (Laravel)
 2. esecuzioni successive su Go leggono la nuova definizione da Postgres senza ricreare workspace
-3. opzionale: `PUT /v1/workspaces/{id}` per cambiare team intero
+3. opzionale: `PUT /api/v1/workspaces/{id}` per cambiare team intero
 
 ---
 
@@ -685,8 +692,8 @@ I transcript con contenuto non vengono salvati. Se in futuro serve debug con con
 Consultazione storico:
 
 ```
-GET /v1/workspaces/{workspace_id}/chats/{chat_id}/completions
-GET /v1/workspaces/{workspace_id}/chats/{chat_id}/completions/{completion_id}
+GET /api/v1/workspaces/{workspace_id}/chats/{chat_id}/completions
+GET /api/v1/workspaces/{workspace_id}/chats/{chat_id}/completions/{completion_id}
 ```
 
 restituiscono solo metadata (usage, cost, modelli, durata, stato), non il contenuto.
@@ -696,14 +703,15 @@ restituiscono solo metadata (usage, cost, modelli, durata, stato), non il conten
 ## 12. Roadmap proposta
 
 **fase 1 — MVP api**
-- Laravel: CRUD agent, team, workspace, chat, api-keys con jwt a scadenza configurabile, `GET /v1/models` con LLM + team, JWKS
-- Go gateway: `POST /v1/chat/completions` (SSE compatibile OpenAI, multiplex orchestratore e subagent) + `POST /v1/completions/native` (SSE)
+- Laravel: CRUD agent, team, workspace, chat, api-keys con jwt a scadenza configurabile, `GET /api/v1/models` con LLM + team, JWKS
+- Go gateway: `POST /api/v1/chat/completions` (SSE compatibile OpenAI, multiplex orchestratore e subagent) + `POST /api/v1/completions/native` (SSE)
 - Postgres condiviso (Laravel owner, Go ruolo limitato), Redis per denylist e JWKS cache
 - fake filesystem Go come api http, Sprite effimeri per code execution
 - completions solo metadata senza contenuto, pricing per completion aggregato
 
 **fase 2 — robustezza**
-- websocket `WS /v1/completions/native/ws` (uno per `chat_id`) con `cancel` e `send_input`
+- websocket `WS /api/v1/completions/native/ws` (uno per `chat_id`) con
+  `cancel` e `send_input`
 - gestione ciclo vita Sprite (pool, timeout, limiti)
 - log, metriche, trace e pricing per completion (costo aggregato LLM + Sprite + tool)
 
@@ -711,7 +719,7 @@ restituiscono solo metadata (usage, cost, modelli, durata, stato), non il conten
 - template di workspace e team condivisibili
 - import ed export workspace
 - policy granulari per tool e scrittura
-- paginazione e filtri su `GET /workspaces/{id}/chats/{chat_id}/completions`
+- paginazione e filtri su `GET /api/v1/workspaces/{id}/chats/{chat_id}/completions`
 
 ---
 
@@ -722,11 +730,11 @@ restituiscono solo metadata (usage, cost, modelli, durata, stato), non il conten
 - **concorrenza** — stream paralleli. Oltre al `workspace_id` ogni esecuzione è legata a un `chat_id`. Più chat e più completion possono procedere in parallelo sullo stesso workspace. Il websocket è uno per `chat_id`.
 - **versionamento wiki e skills** — nessun versionamento. Wiki, skills e `MEMORY.md` vivono su Postgres come stato corrente del workspace, senza cronologia git o snapshot.
 - **pricing** — per completion. Il prezzo è la somma di tutti i costi della completion: token LLM (orchestratore + subagent) + tempo Sprite (CPU, RAM, storage) + tool esterni. Esposto in `completion.done.usage` e `cost_cents` e fatturazione per `completion_id`. Vedi §4.2 per le tariffe Fly.io.
-- **compatibilità OpenAI `GET /v1/models`** — sì. `GET /v1/models` lista sia i modelli LLM disponibili sia i team come modelli selezionabili (es. `envai-team-default`, `team_01j...`), così il chiamante può scegliere il team passando il suo id come `model` in `/chat/completions`.
+- **compatibilità OpenAI `GET /api/v1/models`** — sì. `GET /api/v1/models` lista sia i modelli LLM disponibili sia i team come modelli selezionabili (es. `envai-team-default`, `team_01j...`), così il chiamante può scegliere il team passando il suo id come `model` in `/api/v1/chat/completions`.
 - **websocket** — uno per `chat_id`. Un socket è legato a una chat (`workspace_id` + `chat_id`). Più chat parallele = più socket.
 - **costo Fly.io per singola esecuzione** — documentato in §4.2: Fly.io non espone un costo per singola run o Sprite via api billing ufficiale (GraphQL `billables` rimosso, nessuna REST billing supportata, solo dashboard Cost Explorer e preview invoice). Tariffe a consumo note (CPU circa $0.07 per CPU-hour, RAM circa $0.04375 per GB-hour). Envai calcola il costo Sprite come durata × tariffe e lo somma al costo LLM e tool per ottenere il costo per completion.
 - **cap MEMORY.md** — 12k caratteri, priorità ai fatti recenti quando l'agente deve potare. Se un'informazione resta utile ma non entra nel cap, l'agente può riversarla nella wiki se lo ritiene opportuno.
-- **modello LLM per agente** — risolto in §6.4: due default di piattaforma (uno per orchestratore, uno per subagent) via `GET /v1/models`. Risoluzione a cascata richiesta > config > default, con fallback se il modello non è più disponibile. Deprecazione a 1 anno dalla release, non immediata come in Envai interno.
+- **modello LLM per agente** — risolto in §6.4: due default di piattaforma (uno per orchestratore, uno per subagent) via `GET /api/v1/models`. Risoluzione a cascata richiesta > config > default, con fallback se il modello non è più disponibile. Deprecazione a 1 anno dalla release, non immediata come in Envai interno.
 - **limite agenti per team** — nessun max fisso. L'orchestratore usa solo gli agenti che gli servono per il task, quindi un limite rigido non ha senso. Se serve contenere costi o latenza si agisce su policy (timeout, budget token, concorrenza) non su cap numerico.
 - **max_tokens** — rimosso dalla configurazione agente (vedi §6.3). Se serve un limite di output, va come parametro della completion o policy globale.
 - **infrastruttura** — Laravel per control plane, Go per execution plane. Lo stream non passa da php. Edge proxy instrada per path.

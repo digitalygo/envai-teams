@@ -8,8 +8,8 @@ import (
 )
 
 // NewRouter builds the chi router for the execution plane.
-// SSE routes: POST /v1/chat/completions, POST /v1/completions/native
-// WS  route:  WS  /v1/completions/native/ws (one per chat_id)
+// SSE routes: POST /api/v1/chat/completions, POST /api/v1/completions/native
+// WS  route:  WS  /api/v1/completions/native/ws (one per chat_id)
 func NewRouter(_ context.Context) (http.Handler, error) {
 	r := chi.NewRouter()
 	r.Get("/health", func(w http.ResponseWriter, _ *http.Request) {
@@ -17,9 +17,9 @@ func NewRouter(_ context.Context) (http.Handler, error) {
 		_, _ = w.Write([]byte(`{"status":"up"}`))
 	})
 	// TODO: wire jwks validation, sse, ws (see docs/envai-aaas-infra.md §5, §8)
-	r.Post("/v1/chat/completions", notImplemented)
-	r.Post("/v1/completions/native", notImplemented)
-	r.Get("/v1/completions/native/ws", notImplemented)
+	r.Post("/api/v1/chat/completions", notImplemented)
+	r.Post("/api/v1/completions/native", notImplemented)
+	r.Get("/api/v1/completions/native/ws", notImplemented)
 	return r, nil
 }
 

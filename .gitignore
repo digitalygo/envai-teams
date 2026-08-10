@@ -26,6 +26,7 @@ Thumbs.db
 !.env.example
 /thoughts/shared/status/
 /substrate/traces/status/
+/apps/control-plane/substrate/traces/status/
 docker/compose.override.yml
 tmp/
 

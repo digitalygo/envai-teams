@@ -46,7 +46,7 @@ envai-api/                         # monorepo root (this repo)
 │   └── internal/{gateway,orchestrator,subagent,fakesystem,sprites,completions}/
 ├── packages/contracts/            # shared OpenAPI + event types
 ├── packages/fake-filesystem/      # (Go module, digitalygo/fake-filesystem-for-agents)
-├── infra/edge/Caddyfile           # path routing: /v1/* -> php, /v1/chat|completions -> Go
+├── infra/edge/Caddyfile           # path routing: /api/v1/* -> php, /api/v1/chat|completions -> Go
 ├── compose.yaml                   # root, all services + pgbouncer + edge
 ├── Makefile                       # replaces sail
 └── docs/envai-aaas-*.md
