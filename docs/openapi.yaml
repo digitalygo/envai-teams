@@ -1,11 +1,25 @@
-openapi: 3.0.3
+openapi: 3.1.0
 info:
-  title: Laravel API Template
-  description: Generic API template with standardized error responses and health endpoint
+  title: Envai AaaS control plane API
+  description: >
+    Contract for the Envai AaaS control plane HTTP surface. HTTP endpoints are
+    served under `/api/v1`; legacy `/v1` paths are not aliases and receive
+    no redirect. The document covers the health probe, the workspace and chat
+    surface (a workspace owns the wiki, skills and `MEMORY.md` state and does
+    not own a team; a chat has id `cht_<ulid>`, `workspace_id`, `user_id` and a
+    nullable `team_id` selected at chat creation, with the execution plane
+    resolving the team from `chat.team_id` with fallback to the platform
+    default team) and the image and support surface (test generation,
+    generation lifecycle, uploads, model catalog, signed artifact download and
+    provider webhooks). Responses follow Laravel JsonResource with a
+    `{data: ...}` wrapper for single resources and collections, except the
+    provider webhook endpoint which answers a bare `{status: ok}`. The
+    streaming contract is out of scope for this document and is defined in
+    `docs/envai-aaas-progetto.md` section 7.
   version: 1.0.0
 
 servers:
-  - url: http://localhost/api/v1
+  - url: http://localhost:8111/api/v1
     description: Local development server
 
 paths:
@@ -41,7 +55,637 @@ paths:
                         type: string
                         example: local
 
+  /workspaces:
+    post:
+      operationId: createWorkspace
+      summary: Create a workspace
+      description: >
+        Creates a workspace with id `wsp_<ulid>` owned by the authenticated
+        user. The workspace owns the wiki, skills and `MEMORY.md` state and does
+        not own a team. Teams are selected per chat at chat creation.
+      tags:
+        - Workspaces
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkspaceCreateRequest'
+      responses:
+        '201':
+          description: Workspace created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+    get:
+      operationId: listWorkspaces
+      summary: List workspaces
+      description: Lists the workspaces owned by the authenticated user.
+      tags:
+        - Workspaces
+      responses:
+        '200':
+          description: Workspaces owned by the authenticated user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceCollection'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+
+  /workspaces/{workspace_id}:
+    get:
+      operationId: getWorkspace
+      summary: Get a workspace
+      tags:
+        - Workspaces
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+      responses:
+        '200':
+          description: Workspace found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+
+    put:
+      operationId: updateWorkspace
+      summary: Update a workspace
+      description: >
+        Updates the workspace configuration. The workspace does not own a team,
+        so no team field is accepted here. The team is selected at chat creation
+        through `team_id`.
+      tags:
+        - Workspaces
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkspaceUpdateRequest'
+      responses:
+        '200':
+          description: Workspace updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /workspaces/{workspace_id}/chats:
+    post:
+      operationId: createChat
+      summary: Create a chat inside a workspace
+      description: >
+        Creates a chat with id `cht_<ulid>` inside the workspace. The chat
+        selects the team through the nullable `team_id`. The request body is
+        optional: an absent or empty object creates a chat with `team_id` null,
+        which resolves to the platform default team at runtime. `chats.team_id`
+        is a soft reference without a foreign key and without team existence
+        validation in M2.
+      tags:
+        - Chats
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChatCreateRequest'
+      responses:
+        '201':
+          description: Chat created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+    get:
+      operationId: listChats
+      summary: List chats of a workspace
+      tags:
+        - Chats
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+      responses:
+        '200':
+          description: Chats of the workspace
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatCollection'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+
+  /workspaces/{workspace_id}/chats/{chat_id}:
+    get:
+      operationId: getChat
+      summary: Get a chat
+      tags:
+        - Chats
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/ChatId'
+      responses:
+        '200':
+          description: Chat found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+
+  /tests/images/generate:
+    post:
+      operationId: testGenerateImage
+      summary: Test image generation endpoint
+      description: >
+        Local and testing only echo endpoint for image generation contract
+        validation. Accepts a multipart upload of up to 4 images and echoes the
+        received prompt, model code and file metadata. No authentication. The
+        request is rate limited to 10 requests per minute. The request is
+        rejected with 403 when the application environment is not `local` or
+        `testing`, and with 422 when the payload or the `model_code` is
+        invalid or unsupported.
+      tags:
+        - Tests
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/TestImageGenerateRequest'
+      responses:
+        '200':
+          description: Multipart upload received and echoed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestImageGenerateResource'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequestsError'
+
+  /images/generations:
+    post:
+      operationId: createImageGeneration
+      summary: Create an asynchronous image generation
+      description: >
+        Accepts a canonical JSON image generation request and returns 202 with
+        the accepted generation record. The request is processed
+        asynchronously: the caller tracks progress through `status_url`. No
+        authentication. The route is mounted with the `env.local_testing`
+        middleware, so it answers 404 outside the `local` and `testing`
+        environments. Validation follows the Laravel `GenerateRequest`:
+        required `model`, `prompt` and `webhook_url` (public HTTPS only, no
+        private or reserved addresses), optional input images (`input_images`
+        list up to 10 items, or singular `input_image`), `mask_image` and
+        `objects_image` (each requiring `input_image` and mutually exclusive
+        with `input_images`), `resolution`, `dimensions`, `aspect_ratio`,
+        `format`, `quality`, `model_settings` and `providers`. Model specific
+        validation happens server side: unknown or unsupported models,
+        unsupported quality, resolution or aspect ratio combinations and
+        unsafe input image URLs are rejected with 422 before provider
+        dispatch. Upload records referenced with `upload_id` are subject to an
+        aggregate budget of 50 MiB: the `size` of every referenced upload
+        record is summed across all collected inputs (`input_images`,
+        `input_image`, `mask_image` and `objects_image`) and every occurrence
+        counts, so repeating the same `upload_id` in multiple inputs is
+        counted multiple times. Exceeding the budget rejects the request with
+        422 before any record is created and before provider dispatch.
+      tags:
+        - Images
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ImageGenerationRequest'
+      responses:
+        '202':
+          description: Generation accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImageGenerationAcceptedResource'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /images/generations/{record}:
+    get:
+      operationId: getImageGeneration
+      summary: Get image generation status
+      description: >
+        Returns the current lifecycle status of an asynchronous image
+        generation. The `record` path segment is the generation request id
+        `igr_<ulid>`. Timestamps `submitted_at`, `completed_at` and `expires_at`
+        are null until the corresponding lifecycle phase happens; `result`,
+        `error`, `files` and `price` appear only when available. The route is
+        mounted with the `env.local_testing` middleware, so it answers 404
+        outside the `local` and `testing` environments and for unknown ids. No
+        authentication.
+      tags:
+        - Images
+      parameters:
+        - $ref: '#/components/parameters/ImageGenerationRecordId'
+      responses:
+        '200':
+          description: Generation status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImageGenerationStatusResource'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /images/uploads:
+    post:
+      operationId: uploadImage
+      summary: Upload an input image
+      description: >
+        Uploads a single image for later use in a generation request through
+        `upload_id`. The route is mounted with the `env.local_testing`
+        middleware, so it answers 404 outside the `local` and `testing`
+        environments. The file must be an image of type png, jpeg, webp or gif
+        and at most 10240 kilobytes. The uploaded record is retained for 24
+        hours and returns id `upl_<ulid>`. No authentication.
+      tags:
+        - Images
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ImageUploadRequest'
+      responses:
+        '201':
+          description: Image uploaded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImageUploadResource'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /images/models:
+    get:
+      operationId: listImageModels
+      summary: List the image model catalog
+      description: >
+        Returns the image model catalog grouped by canonical model. Each entry
+        lists the providers able to serve the model, the price classes with a
+        provider weighted average price and the model settings. Price classes
+        are informational: `average_price` is a provider weighted average, not
+        a guaranteed quote, and a setting applies to the providers listed in
+        its `providers` array, not as a universal constraint. The route is
+        mounted with the `env.local_testing` middleware, so it answers 404
+        outside the `local` and `testing` environments. No authentication.
+      tags:
+        - Images
+      responses:
+        '200':
+          description: Model catalog
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelCatalogResource'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /artifacts/download:
+    get:
+      operationId: downloadArtifact
+      summary: Download a generated artifact
+      description: >
+        Serves a generated artifact from the local disk through a relative
+        signed URL. The `path` and `signature` query parameters are required
+        and the signature must be valid (`signed:relative` middleware),
+        otherwise the request is rejected with 403. The optional `expires`
+        parameter is included in every temporary signed URL emitted by the
+        application; a permanent signed URL may omit it. The path must start
+        with `generated/` and must not contain traversal sequences or repeated
+        slashes, otherwise the request is rejected with 400. The body is the
+        raw artifact with the detected content type (png, jpeg, webp, svg or
+        octet-stream), `Content-Disposition: attachment`,
+        `X-Content-Type-Options: nosniff` and a restrictive
+        `Content-Security-Policy`. No authentication.
+      tags:
+        - Artifacts
+      parameters:
+        - $ref: '#/components/parameters/ArtifactPath'
+        - $ref: '#/components/parameters/ArtifactExpires'
+        - $ref: '#/components/parameters/ArtifactSignature'
+      responses:
+        '200':
+          description: Artifact content
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/webp:
+              schema:
+                type: string
+                format: binary
+            image/svg+xml:
+              schema:
+                type: string
+                format: binary
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+          headers:
+            Content-Disposition:
+              description: Always `attachment` with the artifact file name
+              schema:
+                type: string
+                example: 'attachment; filename="01ARZ3NDEK_0.jpeg"'
+            X-Content-Type-Options:
+              description: Always `nosniff`
+              schema:
+                type: string
+                example: nosniff
+            Content-Security-Policy:
+              description: Restrictive policy for SVG responses
+              schema:
+                type: string
+                example: "default-src 'none'; style-src 'unsafe-inline'"
+        '400':
+          $ref: '#/components/responses/InvalidRequestError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /webhooks/providers/{provider}:
+    post:
+      operationId: handleProviderWebhook
+      summary: Receive a provider webhook
+      description: >
+        Receives an asynchronous image generation webhook from a provider. The
+        `provider` path segment selects the provider and the body is a
+        provider specific JSON object; an empty body is tolerated by the
+        parsers. The optional `callback_token` query
+        parameter matches the attempt callback token, with fallback to
+        provider job and request id lookup. Webhooks that match an attempt are
+        applied to the lifecycle, unmatched webhooks are recorded as orphan
+        events and duplicates are ignored; all three cases answer 200 with
+        `{status: ok}` without a data wrapper. Signature headers are optional
+        per provider: replicate uses Svix style `webhook-id`,
+        `webhook-timestamp` and `webhook-signature`, fal uses
+        `X-Fal-Webhook-Request-Id`, `X-Fal-Webhook-User-Id`,
+        `X-Fal-Webhook-Timestamp` and `X-Fal-Webhook-Signature`, and
+        black-forest-labs uses `X-BFL-Signature`. Missing or invalid signatures
+        answer 401 with type `provider_error`; vertex, openai, recraft and
+        byteplus do not support webhooks and answer 405 with type
+        `provider_error`; unknown providers answer 422. No authentication.
+      tags:
+        - Webhooks
+      parameters:
+        - $ref: '#/components/parameters/Provider'
+        - $ref: '#/components/parameters/WebhookCallbackToken'
+        - $ref: '#/components/parameters/WebhookIdHeader'
+        - $ref: '#/components/parameters/WebhookTimestampHeader'
+        - $ref: '#/components/parameters/WebhookSignatureHeader'
+        - $ref: '#/components/parameters/FalWebhookRequestIdHeader'
+        - $ref: '#/components/parameters/FalWebhookUserIdHeader'
+        - $ref: '#/components/parameters/FalWebhookTimestampHeader'
+        - $ref: '#/components/parameters/FalWebhookSignatureHeader'
+        - $ref: '#/components/parameters/BflSignatureHeader'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProviderWebhookPayload'
+      responses:
+        '200':
+          description: Webhook acknowledged
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookOk'
+        '401':
+          $ref: '#/components/responses/ProviderAuthError'
+        '405':
+          $ref: '#/components/responses/ProviderMethodNotAllowedError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
 components:
+  parameters:
+    WorkspaceId:
+      name: workspace_id
+      in: path
+      required: true
+      description: Workspace id `wsp_<ulid>`, 30 characters
+      schema:
+        type: string
+        pattern: '^[wW][sS][pP]_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
+        example: wsp_01j5abcdefghjkmnpqrstvwxyz
+    ChatId:
+      name: chat_id
+      in: path
+      required: true
+      description: Chat id `cht_<ulid>`, 30 characters
+      schema:
+        type: string
+        pattern: '^[cC][hH][tT]_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
+        example: cht_01j5abcdefghjkmnpqrstvwxyz
+    ImageGenerationRecordId:
+      name: record
+      in: path
+      required: true
+      description: Image generation request id `igr_<ulid>`, 30 characters
+      schema:
+        type: string
+        pattern: '^[iI][gG][rR]_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
+        example: igr_01j5abcdefghjkmnpqrstvwxyz
+    Provider:
+      name: provider
+      in: path
+      required: true
+      description: Provider receiving the webhook
+      schema:
+        type: string
+        enum:
+          - replicate
+          - vertex
+          - fal
+          - openai
+          - black-forest-labs
+          - recraft
+          - byteplus
+        example: replicate
+    WebhookCallbackToken:
+      name: callback_token
+      in: query
+      required: false
+      description: >
+        Optional attempt callback token. When present it must match the
+        callback token of an attempt for the provider, with fallback to
+        provider job id and provider request id lookup.
+      schema:
+        type: string
+        example: 0192f3a4-6b1c-4a3e-8f2d-5c9b1a2d3e4f
+    WebhookIdHeader:
+      name: webhook-id
+      in: header
+      required: false
+      description: Replicate webhook event id, sent as plain value for signature verification
+      schema:
+        type: string
+        example: msg_01j5abcdefghjkmnpqrstvwxyz
+    WebhookTimestampHeader:
+      name: webhook-timestamp
+      in: header
+      required: false
+      description: Replicate webhook event timestamp, unix seconds within the tolerance window
+      schema:
+        type: string
+        example: '1786320000'
+    WebhookSignatureHeader:
+      name: webhook-signature
+      in: header
+      required: false
+      description: Replicate webhook HMAC signature over `webhook-id.webhook-timestamp.body`
+      schema:
+        type: string
+        example: v1,abc123def456ghi789
+    FalWebhookRequestIdHeader:
+      name: X-Fal-Webhook-Request-Id
+      in: header
+      required: false
+      description: Fal webhook request id
+      schema:
+        type: string
+        example: req_01j5abcdefghjkmnpqrstvwxyz
+    FalWebhookUserIdHeader:
+      name: X-Fal-Webhook-User-Id
+      in: header
+      required: false
+      description: Fal webhook user id
+      schema:
+        type: string
+        example: usr_01j5abcdefghjkmnpqrstvwxyz
+    FalWebhookTimestampHeader:
+      name: X-Fal-Webhook-Timestamp
+      in: header
+      required: false
+      description: Fal webhook timestamp
+      schema:
+        type: string
+        example: '1786320000'
+    FalWebhookSignatureHeader:
+      name: X-Fal-Webhook-Signature
+      in: header
+      required: false
+      description: Fal webhook signature
+      schema:
+        type: string
+        example: abc123def456
+    BflSignatureHeader:
+      name: X-BFL-Signature
+      in: header
+      required: false
+      description: Black Forest Labs webhook signature
+      schema:
+        type: string
+        example: abc123def456
+    ArtifactPath:
+      name: path
+      in: query
+      required: true
+      description: >
+        Artifact path on the local disk. Must start with `generated/` and must
+        not contain traversal sequences or repeated slashes.
+      schema:
+        type: string
+        example: generated/01ARZ3NDEK/01ARZ3NDEK_0.jpeg
+    ArtifactExpires:
+      name: expires
+      in: query
+      required: false
+      description: >
+        Signed URL expiration timestamp. All temporary signed URLs emitted by
+        the application include it, but a permanent signed URL may omit it.
+      schema:
+        type: integer
+        format: int64
+        example: 1786320000
+    ArtifactSignature:
+      name: signature
+      in: query
+      required: true
+      description: HMAC signature of the relative URL
+      schema:
+        type: string
+        example: 6f8d2c4a9b1e5f7a3c8d0e2b4a6c8e0f
+
   schemas:
     Error:
       type: object
@@ -57,13 +701,1016 @@ components:
                 - validation_error
                 - not_found
                 - access_denied
+                - invalid_request
+                - provider_error
                 - server_error
             message:
               type: string
               description: Human-readable error message
             details:
-              type: object
+              type:
+                - object
+                - 'null'
               description: Additional error details (e.g., validation errors)
+
+    Workspace:
+      type: object
+      description: >
+        A workspace owns the wiki, skills and `MEMORY.md` state. It does not own
+        a team. Teams are selected per chat through `chat.team_id`. The
+        `user_id` property is the owner user.
+      required:
+        - id
+        - user_id
+        - name
+        - metadata
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          description: Workspace id `wsp_<ulid>`, 30 characters
+          example: wsp_01j5abcdefghjkmnpqrstvwxyz
+        user_id:
+          type: string
+          description: Owner user id `usr_<ulid>`, 30 characters
+          example: usr_01j5abcdefghjkmnpqrstvwxyz
+        name:
+          type: string
+          maxLength: 255
+          example: Product analytics
+        metadata:
+          $ref: '#/components/schemas/WorkspaceMetadata'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    WorkspaceResource:
+      type: object
+      description: Laravel JsonResource wrapper for a single workspace
+      required:
+        - data
+      properties:
+        data:
+          $ref: '#/components/schemas/Workspace'
+
+    WorkspaceCollection:
+      type: object
+      description: Laravel JsonResource collection wrapper
+      required:
+        - data
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Workspace'
+
+    WorkspaceMetadata:
+      type: object
+      description: >
+        Laravel metadata is stored and returned as JSON derived from a PHP
+        array, so it can be an associative JSON object or a JSON list. The
+        default is an empty array.
+      oneOf:
+        - type: object
+          description: Associative JSON object
+        - type: array
+          description: JSON list
+
+    WorkspaceCreateRequest:
+      type: object
+      description: >
+        Payload to create a workspace. No team field: the workspace does not own
+        a team.
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          example: Product analytics
+        metadata:
+          $ref: '#/components/schemas/WorkspaceMetadata'
+
+    WorkspaceUpdateRequest:
+      type: object
+      description: >
+        Payload to update a workspace. No team field: teams are selected per
+        chat. At least one of `name` or `metadata` must be provided.
+      anyOf:
+        - required:
+            - name
+        - required:
+            - metadata
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          example: Product analytics
+        metadata:
+          $ref: '#/components/schemas/WorkspaceMetadata'
+
+    Chat:
+      type: object
+      description: >
+        A chat inside a workspace with id `cht_<ulid>`. The nullable `team_id`
+        selects the team for the chat. It is a soft reference without a foreign
+        key and without team existence validation in M2. The `user_id` property
+        is the owner user.
+      required:
+        - id
+        - workspace_id
+        - user_id
+        - team_id
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          description: Chat id `cht_<ulid>`, 30 characters
+          example: cht_01j5abcdefghjkmnpqrstvwxyz
+        workspace_id:
+          type: string
+          description: Workspace id `wsp_<ulid>`, 30 characters
+          example: wsp_01j5abcdefghjkmnpqrstvwxyz
+        user_id:
+          type: string
+          description: Owner user id `usr_<ulid>`, 30 characters
+          example: usr_01j5abcdefghjkmnpqrstvwxyz
+        team_id:
+          type:
+            - string
+            - 'null'
+          maxLength: 31
+          description: >
+            Team id (conventionally `team_<ulid>`), up to 31 characters,
+            selected at chat creation. Null means the execution plane resolves
+            the platform default team. M2 validates only a nullable string with
+            max length 31: no team existence validation and no foreign key
+            check until the team task introduces the `teams` table.
+          example: team_01j5abcdefghjkmnpqrstvwxyz
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    ChatResource:
+      type: object
+      description: Laravel JsonResource wrapper for a single chat
+      required:
+        - data
+      properties:
+        data:
+          $ref: '#/components/schemas/Chat'
+
+    ChatCollection:
+      type: object
+      description: Laravel JsonResource collection wrapper
+      required:
+        - data
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Chat'
+
+    ChatCreateRequest:
+      type: object
+      description: >
+        Optional payload to create a chat inside a workspace. The chat selects
+        the team through the nullable `team_id`. A null or absent `team_id`
+        resolves to the platform default team at runtime. M2 performs no team
+        existence validation.
+      properties:
+        team_id:
+          type:
+            - string
+            - 'null'
+          maxLength: 31
+          description: >
+            Team id (conventionally `team_<ulid>`), up to 31 characters, or
+            null to use the platform default team at runtime. M2 validates only
+            a nullable string with max length 31: no existence or foreign key
+            validation.
+          example: team_01j5abcdefghjkmnpqrstvwxyz
+
+    TestImageGenerateRequest:
+      type: object
+      description: >
+        Multipart payload for `POST /tests/images/generate`. Sends up to 4
+        image files together with the prompt and the model code. The files
+        array must contain at least one image and each file must be a valid
+        image of at most 10240 kilobytes.
+      required:
+        - files
+        - prompt
+        - model_code
+      properties:
+        files:
+          type: array
+          description: Image files to echo back, 1 to 4 items, each at most 10240 KB
+          minItems: 1
+          maxItems: 4
+          items:
+            type: string
+            format: binary
+            description: Image file
+        prompt:
+          type: string
+          description: Prompt echoed back unchanged
+          minLength: 1
+          maxLength: 5000
+          example: A beautiful sunset over the mountains
+        model_code:
+          type: string
+          description: >
+            Model code echoed back unchanged. When present it must be known to
+            the provider registry, otherwise the request is rejected with 422.
+          minLength: 1
+          maxLength: 255
+          example: google/nano-banana-2
+
+    TestImageFileMetadata:
+      type: object
+      description: Metadata of a single uploaded file
+      required:
+        - original_name
+        - mime_type
+        - size
+      properties:
+        original_name:
+          type: string
+          description: Original client file name
+          example: photo1.jpg
+        mime_type:
+          type: string
+          description: Client declared mime type
+          example: image/jpeg
+        size:
+          type: integer
+          format: int64
+          description: File size in bytes
+          example: 24576
+
+    TestImageGenerateResource:
+      type: object
+      description: Laravel JsonResource wrapper for the test generation echo
+      required:
+        - data
+      properties:
+        data:
+          type: object
+          description: Echoed test generation payload
+          required:
+            - status
+            - prompt
+            - model_code
+            - files_count
+            - files
+            - received_at
+          properties:
+            status:
+              type: string
+              description: Echo status, always `received` on success
+              enum:
+                - received
+            prompt:
+              type: string
+              description: Received prompt
+              example: A beautiful sunset over the mountains
+            model_code:
+              type: string
+              description: Received model code
+              example: google/nano-banana-2
+            files_count:
+              type: integer
+              description: Number of received files
+              example: 2
+            files:
+              type: array
+              description: Metadata of each received file
+              items:
+                $ref: '#/components/schemas/TestImageFileMetadata'
+            received_at:
+              type: string
+              format: date-time
+              description: ISO 8601 reception timestamp
+              example: '2026-08-11T10:00:00+00:00'
+
+    InputImage:
+      type: object
+      description: >
+        Input image reference used by `input_images`, `input_image`,
+        `mask_image` and `objects_image`. The `type` selects how `payload`
+        must be interpreted: `url` (public http or https URL, private and
+        reserved addresses rejected), `base64` (raw or data URI prefixed base64
+        of a png, jpeg or webp image, at most 10485760 characters) or
+        `upload_id` (id of an existing, unexpired image upload record).
+      additionalProperties: false
+      required:
+        - type
+        - payload
+      properties:
+        type:
+          type: string
+          enum:
+            - url
+            - base64
+            - upload_id
+          description: Input image payload type
+        payload:
+          type: string
+          description: >
+            URL, base64 image data or upload record id depending on `type`.
+            Max length 10485760 characters.
+          maxLength: 10485760
+        reference:
+          type:
+            - string
+            - 'null'
+          description: Optional client reference for the image
+          maxLength: 255
+          example: style_ref
+        mime_type:
+          type:
+            - string
+            - 'null'
+          description: Declared image mime type; null when not declared
+          enum:
+            - image/png
+            - image/jpeg
+            - image/webp
+            - null
+
+    ImageDimensions:
+      type: object
+      description: Explicit output dimensions
+      additionalProperties: false
+      required:
+        - width
+        - height
+      properties:
+        width:
+          type: integer
+          minimum: 1
+          example: 1024
+        height:
+          type: integer
+          minimum: 1
+          example: 1024
+
+    ImageGenerationRequest:
+      type: object
+      description: >
+        Canonical JSON payload for `POST /images/generations`. Mutual
+        exclusions are enforced: `input_image` and `input_images` are mutually
+        exclusive, `mask_image` and `objects_image` require `input_image` and
+        cannot be combined with `input_images`. Unknown top level fields are
+        rejected with 422. Upload records referenced with `upload_id` count
+        against an aggregate budget of 50 MiB summed across all inputs, one
+        occurrence at a time; exceeding the budget is rejected with 422 before
+        record creation and provider dispatch.
+      additionalProperties: false
+      required:
+        - model
+        - prompt
+        - webhook_url
+      properties:
+        model:
+          type: string
+          description: >
+            Canonical model code, for example `google/nano-banana-2`,
+            `flux/flux-2-max` or `openai/gpt-image-1.5`. Unknown or
+            unsupported models are rejected with 422 before provider dispatch.
+          maxLength: 255
+          example: google/nano-banana-2
+        prompt:
+          type: string
+          description: Generation prompt, trimmed before validation
+          minLength: 1
+          maxLength: 5000
+          example: A beautiful sunset over the mountains
+        webhook_url:
+          type: string
+          description: >
+            Public HTTPS callback URL, at most 2048 characters. Private,
+            reserved, loopback or metadata addresses are rejected.
+          maxLength: 2048
+          format: uri
+          example: https://example.com/webhook
+        input_images:
+          type: array
+          description: >
+            List of input images, at most 10 items. Mutually exclusive with
+            `input_image`, `mask_image` and `objects_image`.
+          maxItems: 10
+          items:
+            $ref: '#/components/schemas/InputImage'
+        input_image:
+          $ref: '#/components/schemas/InputImage'
+        mask_image:
+          $ref: '#/components/schemas/InputImage'
+        objects_image:
+          $ref: '#/components/schemas/InputImage'
+        resolution:
+          type: string
+          description: Output resolution; model dependent support
+          enum:
+            - 0.5k
+            - 1k
+            - 2k
+            - 3k
+            - 4k
+        dimensions:
+          $ref: '#/components/schemas/ImageDimensions'
+        aspect_ratio:
+          type: string
+          description: Output aspect ratio; extreme or malformed values rejected
+          enum:
+            - 1:1
+            - 16:9
+            - 9:16
+            - 4:3
+            - 3:4
+            - 3:2
+            - 2:3
+            - 21:9
+            - 9:21
+            - as_input_image
+        format:
+          type: string
+          description: Output format; some models clamp `webp` upstream
+          enum:
+            - png
+            - jpeg
+            - webp
+            - svg
+        quality:
+          type: integer
+          description: Output quality between 1 and 100; model dependent support
+          minimum: 1
+          maximum: 100
+          example: 90
+        model_settings:
+          type: object
+          description: Free form model specific settings, for example `safety_tolerance` or `seed`
+          additionalProperties: true
+          example:
+            safety_tolerance: 2
+            seed: 42
+        providers:
+          type: array
+          description: >
+            Allowed provider list, at least 1 distinct entry, for example
+            `replicate`. Absent means the router picks the provider.
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+
+    ImageGenerationAcceptedRecord:
+      type: object
+      description: Image generation record returned at 202
+      required:
+        - id
+        - status
+        - provider
+        - initial_provider
+        - routed
+        - model
+        - webhook_url
+        - status_url
+        - created_at
+      properties:
+        id:
+          type: string
+          description: Image generation request id `igr_<ulid>`, 30 characters
+          pattern: '^[iI][gG][rR]_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
+          example: igr_01j5abcdefghjkmnpqrstvwxyz
+        status:
+          $ref: '#/components/schemas/ImageGenerationLifecycleStatus'
+        provider:
+          type: string
+          description: Provider selected by the router
+          example: replicate
+        initial_provider:
+          type: string
+          description: Provider selected before fallback routing
+          example: replicate
+        routed:
+          type: boolean
+          description: Whether the request was routed to a provider different from the initial one
+          example: false
+        model:
+          type: string
+          description: Requested canonical model code
+          example: google/nano-banana-2
+        webhook_url:
+          type: string
+          format: uri
+          description: Webhook URL notified on completion
+          example: https://example.com/webhook
+        status_url:
+          type: string
+          format: uri
+          description: URL to poll the generation status
+          example: http://localhost:8111/api/v1/images/generations/igr_01j5abcdefghjkmnpqrstvwxyz
+        created_at:
+          type: string
+          format: date-time
+          description: ISO 8601 creation timestamp
+          example: '2026-08-11T10:00:00+00:00'
+
+    ImageGenerationLifecycleStatus:
+      type: string
+      description: >
+        Current persisted lifecycle status of the generation. The 202 response
+        reflects the lifecycle state persisted at creation time and is not
+        guaranteed to be `accepted`: it may already reflect a later state when
+        the provider answers synchronously.
+      enum:
+        - accepted
+        - submitted
+        - queued
+        - processing
+        - succeeded
+        - failed
+        - cancelled
+      example: accepted
+
+    ImageGenerationAcceptedResource:
+      type: object
+      description: Laravel JsonResource wrapper for an accepted generation
+      required:
+        - data
+      properties:
+        data:
+          $ref: '#/components/schemas/ImageGenerationAcceptedRecord'
+
+    ImageGenerationStatusRecord:
+      type: object
+      description: Image generation lifecycle status record
+      required:
+        - id
+        - status
+        - provider
+        - initial_provider
+        - routed
+        - model
+        - created_at
+        - submitted_at
+        - completed_at
+        - expires_at
+      properties:
+        id:
+          type: string
+          description: Image generation request id `igr_<ulid>`, 30 characters
+          pattern: '^[iI][gG][rR]_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
+          example: igr_01j5abcdefghjkmnpqrstvwxyz
+        status:
+          $ref: '#/components/schemas/ImageGenerationLifecycleStatus'
+        provider:
+          type: string
+          description: Current provider serving the request
+          example: replicate
+        initial_provider:
+          type: string
+          description: Provider selected before fallback routing
+          example: replicate
+        routed:
+          type: boolean
+          description: Whether the request was routed to a provider different from the initial one
+          example: false
+        model:
+          type: string
+          description: Requested canonical model code
+          example: google/nano-banana-2
+        created_at:
+          type: string
+          format: date-time
+          description: ISO 8601 creation timestamp
+        submitted_at:
+          type:
+            - string
+            - 'null'
+          format: date-time
+          description: ISO 8601 submission timestamp, null until submitted
+        completed_at:
+          type:
+            - string
+            - 'null'
+          format: date-time
+          description: ISO 8601 completion timestamp, null until a terminal state
+        expires_at:
+          type:
+            - string
+            - 'null'
+          format: date-time
+          description: ISO 8601 result retention expiry, null when not set
+        result:
+          type: object
+          description: Normalized result payload persisted at finalization, present when available
+          properties:
+            model:
+              type: string
+              description: Canonical model code
+            provider:
+              type: string
+              description: Provider that produced the result
+            prompt:
+              type: string
+              description: Generation prompt
+            images:
+              type: array
+              description: Generated images
+              items:
+                type: object
+                properties:
+                  provider_asset_id:
+                    type:
+                      - string
+                      - 'null'
+                    description: Provider asset id when reported
+                  mime_type:
+                    type:
+                      - string
+                      - 'null'
+                    description: Detected mime type, null when unknown
+                  source_url:
+                    type:
+                      - string
+                      - 'null'
+                    description: Source URL of the image, local download or public URL when available
+                  format:
+                    type:
+                      - string
+                      - 'null'
+                    description: Output format, null when not derivable from the mime type
+            dimensions:
+              type:
+                - object
+                - 'null'
+              description: Output dimensions, present when reported by the provider
+              properties:
+                width:
+                  type: integer
+                  minimum: 1
+                height:
+                  type: integer
+                  minimum: 1
+            aspect_ratio:
+              type:
+                - string
+                - 'null'
+              description: Output aspect ratio, present when reported by the provider
+              example: 16:9
+            format:
+              type:
+                - string
+                - 'null'
+              description: Effective output format, resolved from the requested format or the first file mime type
+              example: jpeg
+            quality:
+              type:
+                - integer
+                - 'null'
+              description: Output quality between 1 and 100, present when reported by the provider
+              minimum: 1
+              maximum: 100
+            warnings:
+              oneOf:
+                - type: object
+                  description: Associative warnings object
+                  additionalProperties: true
+                - type: array
+                  description: Warnings list, empty when none
+        error:
+          type: object
+          description: Failure payload, present when the generation failed
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            meta:
+              type: object
+              additionalProperties: true
+        files:
+          type: array
+          description: Result files, present when the generation produced files
+          items:
+            type: object
+            required:
+              - disk
+              - path
+              - mime_type
+              - size
+            properties:
+              disk:
+                type: string
+                description: Storage disk holding the file
+              path:
+                type: string
+                description: File path on the disk
+              mime_type:
+                type: string
+                description: Detected mime type
+              size:
+                type: integer
+                format: int64
+                description: File size in bytes
+              public_url:
+                type:
+                  - string
+                  - 'null'
+                description: >
+                  Public URL of the file. Raster images are exposed through
+                  `public_url`; absent or null when the file is only available
+                  through a signed download URL.
+              download_url:
+                type:
+                  - string
+                  - 'null'
+                description: >
+                  Signed download URL of the file. SVG files are exposed
+                  through `download_url`; absent or null when the file has a
+                  public URL. Either `public_url` or `download_url` (or both)
+                  can be absent.
+        price:
+          $ref: '#/components/schemas/ImagePrice'
+
+    ImageGenerationStatusResource:
+      type: object
+      description: Laravel JsonResource wrapper for a generation status
+      required:
+        - data
+      properties:
+        data:
+          $ref: '#/components/schemas/ImageGenerationStatusRecord'
+
+    ImagePrice:
+      type: object
+      description: >
+        Price persisted with the generation record and calculated at
+        finalization. The amount is a decimal string with 6 digits after the
+        point in the given currency.
+      required:
+        - amount
+        - currency
+        - source
+      properties:
+        amount:
+          type: string
+          description: Decimal amount with 6 decimal digits
+          pattern: '^\d+\.\d{6}$'
+          example: '0.067000'
+        currency:
+          type: string
+          description: ISO 4217 currency code
+          example: USD
+        source:
+          type: string
+          description: Price source
+          example: calculated
+
+    ImageUploadRecord:
+      type: object
+      description: Uploaded input image record retained for 24 hours
+      required:
+        - id
+        - mime_type
+        - size
+        - original_filename
+        - expires_at
+        - created_at
+      properties:
+        id:
+          type: string
+          description: Image upload id `upl_<ulid>`, 30 characters
+          pattern: '^[uU][pP][lL]_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
+          example: upl_01j5abcdefghjkmnpqrstvwxyz
+        mime_type:
+          type: string
+          description: Detected mime type
+          example: image/png
+        size:
+          type: integer
+          format: int64
+          description: File size in bytes
+          example: 24576
+        original_filename:
+          type: string
+          description: Original client file name
+          example: test.png
+        expires_at:
+          type: string
+          format: date-time
+          description: ISO 8601 retention expiry, 24 hours after creation
+          example: '2026-08-12T10:00:00+00:00'
+        created_at:
+          type: string
+          format: date-time
+          description: ISO 8601 creation timestamp
+          example: '2026-08-11T10:00:00+00:00'
+
+    ImageUploadResource:
+      type: object
+      description: Laravel JsonResource wrapper for an uploaded image
+      required:
+        - data
+      properties:
+        data:
+          $ref: '#/components/schemas/ImageUploadRecord'
+
+    ImageUploadRequest:
+      type: object
+      description: >
+        Multipart payload for `POST /images/uploads`. A single image file of
+        type png, jpeg, webp or gif, at most 10240 kilobytes.
+      required:
+        - file
+      properties:
+        file:
+          type: string
+          format: binary
+          description: Image file to store
+
+    ModelCatalogEntry:
+      type: object
+      description: Canonical model entry of the image model catalog
+      required:
+        - model
+        - providers
+        - price_classes
+        - model_settings
+      properties:
+        model:
+          type: string
+          description: Canonical model code
+          example: google/nano-banana-2
+        providers:
+          type: array
+          description: Providers able to serve the model
+          items:
+            type: string
+          example:
+            - vertex
+            - fal
+            - replicate
+        price_classes:
+          type: array
+          description: Price classes of the model
+          items:
+            $ref: '#/components/schemas/ModelPriceClass'
+        model_settings:
+          type: array
+          description: Model settings exposed by the providers
+          items:
+            $ref: '#/components/schemas/ModelSetting'
+
+    ModelPriceClass:
+      type: object
+      description: >
+        Informational price class of a model. `average_price` is the provider
+        weighted average across the providers that expose the class, not a
+        guaranteed quote.
+      required:
+        - key
+        - label
+        - providers_count
+        - average_price
+      properties:
+        key:
+          type: string
+          description: Price class key, for example `resolution_1k` or `flat`
+          example: resolution_1k
+        label:
+          type: string
+          description: Human readable label
+          example: 1K resolution
+        providers_count:
+          type: integer
+          description: Number of providers contributing to the average
+          example: 3
+        average_price:
+          type: object
+          description: Provider weighted average price
+          required:
+            - amount
+            - currency
+          properties:
+            amount:
+              type:
+                - string
+                - 'null'
+              description: Decimal amount with 6 decimal digits, null when unknown
+              pattern: '^\d+\.\d{6}$'
+              example: '0.064833'
+            currency:
+              type:
+                - string
+                - 'null'
+              description: ISO 4217 currency code
+              example: USD
+
+    ModelSetting:
+      type: object
+      description: >
+        Model setting exposed by one or more providers. The setting applies to
+        the providers listed in `providers` only; it is not a universal
+        constraint for the model.
+      required:
+        - key
+        - type
+        - providers
+      properties:
+        key:
+          type: string
+          description: Setting key, for example `quality_mode` or `seed`
+          example: quality_mode
+        type:
+          type: string
+          description: Setting value type
+          example: string
+        providers:
+          type: array
+          description: Providers supporting the setting
+          items:
+            type: string
+        default:
+          description: Default value when supported
+        enum:
+          type:
+            - array
+            - 'null'
+          description: Allowed values when the setting is an enum
+          items:
+            type: string
+        range:
+          type:
+            - array
+            - 'null'
+          description: Inclusive minimum and maximum when the setting is numeric
+          items:
+            type: integer
+          minItems: 2
+          maxItems: 2
+        defaults_by_provider:
+          type:
+            - object
+            - 'null'
+          description: Per provider default values when they differ
+          additionalProperties: true
+
+    ModelCatalogResource:
+      type: object
+      description: Laravel JsonResource collection wrapper for the model catalog
+      required:
+        - data
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ModelCatalogEntry'
+
+    ProviderWebhookPayload:
+      type: object
+      description: >
+        Provider specific webhook body. The shape depends on the provider;
+        common fields are the provider job or request id and the lifecycle
+        status. Unknown fields are tolerated by the provider parsers.
+      additionalProperties: true
+      example:
+        id: job-matched
+        status: processing
+
+    WebhookOk:
+      type: object
+      description: Webhook acknowledgement, no data wrapper
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+
+    ThrottleError:
+      type: object
+      description: Default Laravel throttle response body
+      required:
+        - message
+      properties:
+        message:
+          type: string
+          example: Too Many Requests
 
   responses:
     UnauthenticatedError:
@@ -113,6 +1760,41 @@ components:
               type: access_denied
               message: You do not have permission to access this resource.
 
+    InvalidRequestError:
+      description: Invalid request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              type: invalid_request
+              message: Invalid artifact path.
+
+    ProviderAuthError:
+      description: Provider webhook authentication failed
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              type: provider_error
+              message: Invalid Replicate webhook signature.
+              details: null
+
+    ProviderMethodNotAllowedError:
+      description: Provider does not support webhooks
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              type: provider_error
+              message: OpenAI provider does not support webhooks.
+              details: null
+
     ServerError:
       description: Internal server error
       content:
@@ -123,3 +1805,16 @@ components:
             error:
               type: server_error
               message: An unexpected error occurred.
+
+    TooManyRequestsError:
+      description: Rate limit exceeded
+      headers:
+        Retry-After:
+          description: Seconds until the rate limit window resets
+          schema:
+            type: integer
+            example: 60
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ThrottleError'
