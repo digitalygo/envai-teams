@@ -761,7 +761,7 @@ describe('Fal Pricing', function (): void {
         );
     }
 
-    it('NanoBanana2 charges 0.039 USD per 1K image', function (): void {
+    it('NanoBanana2 charges 0.082 USD per 1K image', function (): void {
         $driver = app(NanoBanana2::class);
         $record = falMakeRecord('fal/google/nano-banana-2', ['resolution' => '1k']);
         $response = falMakeResponse(1);
@@ -769,19 +769,19 @@ describe('Fal Pricing', function (): void {
         $price = $driver->calculatePrice($record, $response);
 
         expect($price)->not->toBeNull();
-        expect($price->amountMicros)->toBe(39_000);
+        expect($price->amountMicros)->toBe(82_000);
         expect($price->currency)->toBe('USD');
-        expect($price->toDecimalString())->toBe('0.039000');
+        expect($price->toDecimalString())->toBe('0.082000');
     });
 
-    it('NanoBanana2 charges correctly for 4K', function (): void {
+    it('NanoBanana2 charges 0.162 USD for 4K', function (): void {
         $driver = app(NanoBanana2::class);
         $record = falMakeRecord('fal/google/nano-banana-2', ['resolution' => '4k']);
         $response = falMakeResponse(1);
 
         $price = $driver->calculatePrice($record, $response);
 
-        expect($price->amountMicros)->toBe(88_000);
+        expect($price->amountMicros)->toBe(162_000);
     });
 
     it('NanoBananaPro charges 0.150 USD per 1K image', function (): void {
@@ -830,14 +830,14 @@ describe('Fal Pricing', function (): void {
         expect($price->toDecimalString())->toBe('0.005000');
     });
 
-    it('multiplies by image count', function (): void {
+    it('NanoBanana2 charges 0.246 USD for 3 1K images', function (): void {
         $driver = app(NanoBanana2::class);
         $record = falMakeRecord('fal/google/nano-banana-2', ['resolution' => '1k']);
         $response = falMakeResponse(3);
 
         $price = $driver->calculatePrice($record, $response);
 
-        expect($price->amountMicros)->toBe(117_000);
+        expect($price->amountMicros)->toBe(246_000);
         expect($price->breakdown['image_count'])->toBe(3);
     });
 

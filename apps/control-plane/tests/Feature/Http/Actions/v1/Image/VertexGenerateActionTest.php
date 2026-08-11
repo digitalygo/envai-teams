@@ -170,7 +170,7 @@ describe('Vertex generate endpoint', function (): void {
                                 [
                                     'inlineData' => [
                                         'mimeType' => 'image/png',
-                                        'data' => 'ZmFrZS1pbWFnZS1kYXRh',
+                                        'data' => validPngBase64(),
                                     ],
                                 ],
                             ],
@@ -216,14 +216,14 @@ describe('Vertex generate endpoint', function (): void {
     it('accepts vertex request with upload_id image input', function (): void {
         Queue::fake();
 
-        $fakeImage = 'fake-upload-content';
-        Storage::disk('local')->put('uploads/vertex-test.png', $fakeImage);
+        $fakeImageBytes = base64_decode(validPngBase64(), true);
+        Storage::disk('local')->put('uploads/vertex-test.png', $fakeImageBytes);
 
         $upload = ImageUploadRecord::query()->create([
             'disk' => 'local',
             'file_path' => 'uploads/vertex-test.png',
             'mime_type' => 'image/png',
-            'size' => strlen($fakeImage),
+            'size' => strlen($fakeImageBytes),
             'original_filename' => 'vertex-test.png',
             'expires_at' => now()->addDay(),
         ]);
@@ -237,7 +237,7 @@ describe('Vertex generate endpoint', function (): void {
                                 [
                                     'inlineData' => [
                                         'mimeType' => 'image/png',
-                                        'data' => 'ZmFrZS1pbWFnZS1kYXRh',
+                                        'data' => validPngBase64(),
                                     ],
                                 ],
                             ],
@@ -274,19 +274,19 @@ describe('Vertex generate endpoint', function (): void {
     it('resolves upload_id to base64 bytes when the queued job builds the vertex payload', function (): void {
         Queue::fake();
 
-        $fakeImageContent = 'vertex-upload-job-test-content';
-        Storage::disk('local')->put('uploads/vertex-job-upload.png', $fakeImageContent);
+        $fakeImageBytes = base64_decode(validPngBase64(), true);
+        Storage::disk('local')->put('uploads/vertex-job-upload.png', $fakeImageBytes);
 
         $upload = ImageUploadRecord::query()->create([
             'disk' => 'local',
             'file_path' => 'uploads/vertex-job-upload.png',
             'mime_type' => 'image/png',
-            'size' => strlen($fakeImageContent),
+            'size' => strlen($fakeImageBytes),
             'original_filename' => 'vertex-job-upload.png',
             'expires_at' => now()->addDay(),
         ]);
 
-        $expectedBase64 = base64_encode($fakeImageContent);
+        $expectedBase64 = base64_encode($fakeImageBytes);
 
         Http::fake([
             'aiplatform.googleapis.com/v1/publishers/google/models/*' => Http::response([
@@ -297,7 +297,7 @@ describe('Vertex generate endpoint', function (): void {
                                 [
                                     'inlineData' => [
                                         'mimeType' => 'image/png',
-                                        'data' => base64_encode('output-image-data'),
+                                        'data' => validPngBase64(),
                                     ],
                                 ],
                             ],

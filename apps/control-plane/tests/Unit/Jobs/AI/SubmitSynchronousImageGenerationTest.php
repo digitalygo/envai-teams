@@ -209,7 +209,7 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
                                 [
                                     'inlineData' => [
                                         'mimeType' => 'image/png',
-                                        'data' => base64_encode('fake-image-binary'),
+                                        'data' => validPngBase64(),
                                     ],
                                 ],
                             ],
@@ -292,7 +292,7 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
                                 [
                                     'inlineData' => [
                                         'mimeType' => 'image/png',
-                                        'data' => base64_encode('fake-image-binary'),
+                                        'data' => validPngBase64(),
                                     ],
                                 ],
                             ],
@@ -359,14 +359,14 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
     it('resolves upload_id inputs to base64 bytes in the upstream provider payload', function (): void {
         Storage::fake('local');
 
-        $fakeImageContent = 'fake-upload-content-for-vertex';
-        Storage::disk('local')->put('uploads/vertex-rehydrate-test.png', $fakeImageContent);
+        $fakeImageBytes = base64_decode(validPngBase64(), true);
+        Storage::disk('local')->put('uploads/vertex-rehydrate-test.png', $fakeImageBytes);
 
         $upload = ImageUploadRecord::query()->create([
             'disk' => 'local',
             'file_path' => 'uploads/vertex-rehydrate-test.png',
             'mime_type' => 'image/png',
-            'size' => strlen($fakeImageContent),
+            'size' => strlen($fakeImageBytes),
             'original_filename' => 'vertex-rehydrate-test.png',
             'expires_at' => now()->addDay(),
         ]);
@@ -410,7 +410,7 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
 
         $record->update(['current_attempt_id' => (string) $attempt->getKey()]);
 
-        $expectedBase64 = base64_encode($fakeImageContent);
+        $expectedBase64 = base64_encode($fakeImageBytes);
 
         Http::fake([
             'aiplatform.googleapis.com/v1/publishers/google/models/*' => Http::response([
@@ -421,7 +421,7 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
                                 [
                                     'inlineData' => [
                                         'mimeType' => 'image/png',
-                                        'data' => base64_encode('output-image'),
+                                        'data' => validPngBase64(),
                                     ],
                                 ],
                             ],

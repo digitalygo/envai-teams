@@ -88,7 +88,7 @@ describe('BytePlus Image Generate endpoint', function (): void {
             return ($body['model'] ?? null) === 'seedream-5-0-260128'
                 && ($body['prompt'] ?? null) === 'Test prompt'
                 && ($body['response_format'] ?? null) === 'b64_json'
-                && ($body['watermark'] ?? null) === true
+                && ($body['watermark'] ?? null) === false
                 && ($body['size'] ?? null) === '2K'
                 && ! array_key_exists('sequential_image_generation', $body);
         });
