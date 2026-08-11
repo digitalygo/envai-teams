@@ -12,7 +12,7 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 
 ## Actors and roles
 
-- **Control plane**: Laravel in `apps/control-plane` that creates api keys through `POST /api/v1/api-keys`, stores `jti`, `kid`, expiry and revocation state, signs jwt with RS256 or EdDSA, exposes `GET /.well-known/jwks.json` for key rotation, and issues `DELETE /api/v1/api-keys/{key_id}` for revocation. It also creates `workspaces` and `chats` that own wiki, skills and memory.
+- **Control plane**: Laravel in `apps/control-plane` that creates api keys through `POST /api/v1/api-keys`, stores `jti`, `kid`, expiry and revocation state, signs jwt with RS256 or EdDSA, exposes `GET /.well-known/jwks.json` for key rotation, and issues `DELETE /api/v1/api-keys/{key_id}` for revocation. It also creates `workspaces` that own the wiki, skills and memory state and `chats` with id `cht_<ulid>`, `workspace_id`, `user_id` (the owner) and nullable `team_id` selected at chat creation.
 - **Execution plane**: Go gateway in `apps/execution-plane/internal/gateway` that receives `Authorization: Bearer <jwt>` directly from the client on `POST /api/v1/chat/completions`, `POST /api/v1/completions/native` and `WS /api/v1/completions/native/ws`. It validates the jwt locally without calling Laravel at handshake time.
 - **Api client**: external program that stores one or more long lived api keys created in the dashboard with configurable `expires_at` per key, including 30 days, 90 days, one year or never, and different scopes per key.
 - **Billing layer**: aggregates `usage` and `cost_cents` per completion without ever persisting message content.
@@ -34,6 +34,7 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 ### Workspace and chat isolation
 
 - `workspace_id` must be the isolation key for wiki, skills and `MEMORY.md`. Two workspaces must never share data. `chat_id` must distinguish conversations inside a workspace. Every completion and event must belong to a single `workspace_id` plus `chat_id` pair.
+- The workspace owns wiki, skills and memory state, not a team. The team for an execution is resolved by Go from `chat.team_id` with fallback to the platform default team when `team_id` is null. Completion requests must not accept a per completion team override.
 - Streams must be parallel for `chat_id` values on the same `workspace_id`. The websocket contract is one socket per `chat_id`. Go isolation must cover streaming state, the handshake authorization for the pair, the history isolation per `chat_id`, and the `chat_id -> []child_completion_id` registry used for cancellation propagation.
 - Workspace and chat ownership must never be copied into jwt claims. A long lived key can be issued before any workspace exists and can later create or access additional workspaces owned by `sub`. Go must query Postgres at stream open to reject a `workspace_id` that does not belong to `sub` and a `chat_id` that does not belong to that workspace with a stable permission error.
 
@@ -59,7 +60,7 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 | `POST /api/v1/api-keys` with `name`, capability `scopes`, `expires_at` | object | Yes | Dashboard creation payload with configurable expiry including never; it does not include workspace or chat grants |
 | jwt bearer on streaming request | string | Yes | Long lived jwt for Go cryptographic validation on every stream open |
 | `workspace_id` | string | Yes | Isolation key for wiki, skills and memory; Go authorizes ownership from Postgres |
-| `chat_id` | string | Yes | Conversation key inside the workspace; Go authorizes its workspace relationship from Postgres |
+| `chat_id` | string | Yes | Conversation key (`cht_<ulid>`) inside the workspace; Go authorizes its workspace relationship from Postgres |
 
 ### Output from the auth layer
 
@@ -92,6 +93,7 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 - [ ] The jwt contains no workspace or chat access claim, so a key issued before workspace creation can create and access later workspaces owned by its `sub`.
 - [ ] `workspace_id` isolates wiki, skills and memory while `chat_id` isolates conversations, history and the websocket per chat contract.
 - [ ] Parallel streams for several `chat_id` values on the same `workspace_id` are allowed and a revoked key stops working immediately.
+- [ ] The team for an execution is resolved from `chat.team_id` with fallback to the platform default team and no per completion team override is accepted.
 - [ ] `completions` is persisted as metadata only with `usage`, `cost_cents` and optional `content_hash` and pricing is the sum of large language model, Sprite and tool cost per completion.
 - [ ] Large language model resolution follows `subagent.model ?? parent.model ?? default_per_role` with the one year deprecation and silent fallback reported in `completion.started`.
 
@@ -100,6 +102,7 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 - This directive does not define the streaming envelope or the OpenAI compatible server sent events. That is defined in the streaming interface directive.
 - This directive does not define team orchestration internals beyond isolation and auth.
 - This directive does not define billing invoices. It defines the per completion cost aggregation that billing consumes.
+- Fine grained api key capability scopes beyond the fixed `completions:write` scope remain a future auth task. This directive fixes jwt creation, rotation, revocation and the database authorization of workspace and chat ownership, not the scope matrix.
 
 ## Open questions
 

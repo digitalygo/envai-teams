@@ -1,0 +1,132 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Models\Chat;
+use App\Models\User;
+use App\Models\Workspace;
+
+describe('Store Chat endpoint', function (): void {
+    it('creates a chat without a team in an owned workspace', function (): void {
+        $user = User::factory()->create();
+        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+
+        $response = $this->actingAs($user)->postJson("/api/v1/workspaces/{$workspace->getKey()}/chats", []);
+
+        $response
+            ->assertCreated()
+            ->assertJsonPath('data.workspace_id', $workspace->getKey())
+            ->assertJsonPath('data.user_id', $user->getKey())
+            ->assertJsonPath('data.team_id', null)
+            ->assertJsonStructure([
+                'data' => [
+                    'id',
+                    'workspace_id',
+                    'user_id',
+                    'team_id',
+                    'created_at',
+                    'updated_at',
+                ],
+            ]);
+
+        expect($response->json('data.id'))->toStartWith('cht_');
+        expect(Chat::query()->where('workspace_id', $workspace->getKey())->count())->toBe(1);
+    });
+
+    it('preserves a canonical 31 character team_id on chat creation', function (): void {
+        $user = User::factory()->create();
+        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        $teamId = 'team_01ARZ3NDEKTSV4RRFFQ69G5FAV';
+        expect(strlen($teamId))->toBe(31);
+
+        $response = $this->actingAs($user)->postJson("/api/v1/workspaces/{$workspace->getKey()}/chats", [
+            'team_id' => $teamId,
+        ]);
+
+        $response
+            ->assertCreated()
+            ->assertJsonPath('data.team_id', $teamId);
+
+        $chat = Chat::query()->where('workspace_id', $workspace->getKey())->sole();
+        expect($chat->team_id)->toBe($teamId);
+    });
+
+    it('rejects a team_id longer than 31 characters', function (): void {
+        $user = User::factory()->create();
+        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+
+        $response = $this->actingAs($user)->postJson("/api/v1/workspaces/{$workspace->getKey()}/chats", [
+            'team_id' => str_repeat('t', 32),
+        ]);
+
+        $response
+            ->assertStatus(422)
+            ->assertJsonPath('error.type', 'validation_error')
+            ->assertJsonPath('error.details.team_id', ['The team id field must not be greater than 31 characters.']);
+    });
+
+    it('rejects a non-string team_id', function (): void {
+        $user = User::factory()->create();
+        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+
+        $response = $this->actingAs($user)->postJson("/api/v1/workspaces/{$workspace->getKey()}/chats", [
+            'team_id' => 123,
+        ]);
+
+        $response
+            ->assertStatus(422)
+            ->assertJsonPath('error.type', 'validation_error')
+            ->assertJsonPath('error.details.team_id', ['The team id field must be a string.']);
+    });
+
+    it('rejects workspace_id and user_id in the payload', function (): void {
+        $user = User::factory()->create();
+        $other = User::factory()->create();
+        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+
+        $response = $this->actingAs($user)->postJson("/api/v1/workspaces/{$workspace->getKey()}/chats", [
+            'workspace_id' => $workspace->getKey(),
+            'user_id' => $other->getKey(),
+        ]);
+
+        $response
+            ->assertStatus(422)
+            ->assertJsonPath('error.type', 'validation_error')
+            ->assertJsonPath('error.details.workspace_id', ['The workspace id field is prohibited.'])
+            ->assertJsonPath('error.details.user_id', ['The user id field is prohibited.'])
+            ->assertJsonMissingPath('data');
+    });
+
+    it('returns 403 when the workspace is owned by another user', function (): void {
+        $owner = User::factory()->create();
+        $intruder = User::factory()->create();
+        $workspace = Workspace::factory()->create(['user_id' => $owner->getKey()]);
+
+        $response = $this->actingAs($intruder)->postJson("/api/v1/workspaces/{$workspace->getKey()}/chats", []);
+
+        $response
+            ->assertStatus(403)
+            ->assertJsonPath('error.type', 'access_denied');
+    });
+
+    it('returns 404 for a non-existent workspace', function (): void {
+        $user = User::factory()->create();
+
+        $response = $this->actingAs($user)->postJson('/api/v1/workspaces/wsp_doesnotexist/chats', []);
+
+        $response
+            ->assertStatus(404)
+            ->assertJsonPath('error.type', 'not_found');
+    });
+
+    it('returns 401 for unauthenticated requests', function (): void {
+        $user = User::factory()->create();
+        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+
+        $response = $this->postJson("/api/v1/workspaces/{$workspace->getKey()}/chats", []);
+
+        $response
+            ->assertStatus(401)
+            ->assertJsonPath('error.type', 'unauthenticated');
+    });
+});

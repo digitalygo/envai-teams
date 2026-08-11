@@ -42,11 +42,11 @@ envai-api/                               # monorepo root
 
 ### Come funziona
 
-1. **Configurazione** — l'utente crea `agent_definition`, `team_definition`, `workspace` e `chat` su Laravel (`apps/control-plane`). I modelli si risolvono con `GET /api/v1/models` (default per orchestratore e per subagent, vedi `docs/envai-aaas-progetto.md` §6.4).
+1. **Configurazione** — l'utente crea `agent_definition`, `team_definition`, `workspace` e `chat` su Laravel (`apps/control-plane`); la chat seleziona il team alla creazione via `team_id`. I modelli si risolvono con `GET /api/v1/models` (default per orchestratore e per subagent, vedi `docs/envai-aaas-progetto.md` §6.4).
 
 2. **Auth** — `POST /api/v1/api-keys` su Laravel crea api key jwt a scadenza lunga (fino a mai), con `kid` e `jti`. Laravel espone `GET /.well-known/jwks.json`. Go valida al handshake via JWKS cache + Redis denylist dei `jti` revocati. Niente ticket breve, stream non passa da php.
 
-3. **Esecuzione** — il client apre uno stream direttamente su Go: `POST /api/v1/chat/completions` (SSE compatibile OpenAI) o `POST /api/v1/completions/native` (SSE) o `WS /api/v1/completions/native/ws` (uno per `chat_id`). Go carica team e agenti da Postgres (ruolo limitato via pgbouncer), inizializza il fake filesystem api con wiki, skills e `MEMORY.md` del workspace e avvia il team.
+3. **Esecuzione** — il client apre uno stream direttamente su Go: `POST /api/v1/chat/completions` (SSE compatibile OpenAI) o `POST /api/v1/completions/native` (SSE) o `WS /api/v1/completions/native/ws` (uno per `chat_id`). Go risolve il team persistito su `chat.team_id` (fallback al default di piattaforma quando null) e carica gli agenti da Postgres (ruolo limitato via pgbouncer), inizializza il fake filesystem api con wiki, skills e `MEMORY.md` del workspace e avvia il team.
 
 4. **Orchestrazione** — `docs/envai-aaas-orchestrazione.md` §3-5. L'orchestratore vede un solo tool `delegate_task(description, prompt, subagent_type, task_id?, background?)`. Il gateway Go lo intercetta, controlla `depth < subagent_depth` (default 1), deriva permessi ristretti, risolve modello (`request > config > default`), lancia il subagent in goroutine. Foreground blocca e ritorna `<task><task_result>`, background ritorna subito `state=running` e poi inietta un messaggio sintetico `state=completed` nella coda del parent. Più task nello stesso turno partono in parallelo con `errgroup`. Cancel propaga via `context`. Il fake filesystem è api http, gli Sprite Fly.io sono effimeri e vuoti all'avvio. I prompt di sistema degli agenti runtime sono definiti in `docs/envai-aaas-direttive.md` e implementati in Go, non qui.
 
@@ -82,6 +82,7 @@ Esempio: `make artisan ARGS="migrate:fresh --seed"` invece di `vendor/bin/sail a
 - `completions` senza contenuto — metadata only.
 - Nessun `MAX_TOKENS` su `agent_definitions`. Limiti solo a livello di completion.
 - Nessun `versionamento` per wiki/skills/memory — solo stato corrente (12k cap per `MEMORY.md`, priorità ai fatti recenti).
+- Workspace possiede lo stato wiki/skills/MEMORY, non un team. Chat seleziona il team alla creazione (`team_id` nullable, soft reference senza FK finché il task Team non introduce `teams`). Go risolve `chat.team_id` con fallback al default di piattaforma; nessun override team per singola completion.
 - Jwt lungo, revoca via Redis `jti` denylist, `kid` per rotazione.
 - Subagent come goroutine + `errgroup` + `context`, non sottoprocesso OS.
 

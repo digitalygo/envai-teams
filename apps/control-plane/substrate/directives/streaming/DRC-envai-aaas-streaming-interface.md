@@ -12,7 +12,7 @@ Envai AaaS must expose execution only as streaming and must support both standar
 
 ## Actors and roles
 
-- **OpenAI compatible client**: sdk based caller such as OpenAI sdk, LangChain or Vercel AI sdk that sends standard Chat Completions fields plus Envai `workspace_id` and `chat_id` and optionally a team alias through `model`. The client expects standard `chat.completion.chunk` frames multiplexed on a single server sent events connection.
+- **OpenAI compatible client**: sdk based caller such as OpenAI sdk, LangChain or Vercel AI sdk that sends standard Chat Completions fields plus Envai `workspace_id` and `chat_id`. The client expects standard `chat.completion.chunk` frames multiplexed on a single server sent events connection.
 - **Native Envai client**: first party dashboard or advanced caller that wants the full timeline including tool calls, wiki, skills, memory and Sprite execution plus bidirectional control for cancel and additional input mid execution.
 - **Execution plane gateway**: Go service in `apps/execution-plane` that multiplexes orchestrator and subagent events, maps tool calls to the fake filesystem api and to Fly.io Sprites, and emits the unified stream for the requested `chat_id` and `workspace_id`.
 - **Billing aggregator**: consumes the terminal `completion.done` event with `usage` and `cost_cents` per completion.
@@ -25,7 +25,7 @@ Envai AaaS must expose execution only as streaming and must support both standar
 
 ### OpenAI compatible surface on Go
 
-- `POST /api/v1/chat/completions` must run on the Go gateway and accept the OpenAI body plus two Envai fields: `workspace_id` required and `chat_id` required. Optional `team_id` may override the team linked to the workspace when the caller wants a deployment time selection. `model` may be a team alias such as `envai-team-default` or `team_<ulid>` listed in `GET /api/v1/models` or the orchestrator model. Subagent models remain those configured on `agent_definitions` with fallback to the default per subagent.
+- `POST /api/v1/chat/completions` must run on the Go gateway and accept the OpenAI body plus two Envai fields: `workspace_id` required and `chat_id` required. The request carries no `team_id`: the gateway resolves the team from `chat.team_id` with fallback to the platform default team when it is null (see the team orchestration directive). `model` identifies the orchestrator large language model; team aliases listed in `GET /api/v1/models` are selected at chat creation, not per completion. Subagent models remain those configured on `agent_definitions` with fallback to the default per subagent.
 - OpenAI compatibility covers schema, body and server sent events format only,
   not the path. Clients must configure their base url on `/api/v1`. The OpenAI
   standard path `/v1` is not served and legacy `/v1` endpoints are rejected
@@ -34,7 +34,7 @@ Envai AaaS must expose execution only as streaming and must support both standar
 
 ### Native surface on Go
 
-- `POST /api/v1/completions/native` must expose the same stream as server sent events with Envai request body `{workspace_id, chat_id, team_id, input: {messages, context}, stream_options: {include_usage}}` and `Content-Type: text/event-stream` with `data: <event_json>` lines closed by `data: [DONE]`.
+- `POST /api/v1/completions/native` must expose the same stream as server sent events with Envai request body `{workspace_id, chat_id, input: {messages, context}, stream_options: {include_usage}}` and `Content-Type: text/event-stream` with `data: <event_json>` lines closed by `data: [DONE]`.
 - `WS /api/v1/completions/native/ws` must expose the same event set as websocket frames with one socket per `chat_id`. More chats in parallel means more sockets on the same workspace. A websocket is bound to a single `workspace_id` plus `chat_id` pair.
 
 ### Native envelope and event types
@@ -47,12 +47,12 @@ Envai AaaS must expose execution only as streaming and must support both standar
 
 ### Websocket controls
 
-- Client to server frames must be `{type: start, workspace_id, chat_id, team_id, input: {messages}}`, `{type: cancel}`, `{type: send_input, message: {role: user, content}}` and `{type: ping}`. Server to client frames must be one event per frame terminated by a `completion.done` or `completion.error` event before closing with code 1000. Authentication must be allowed through `Authorization: Bearer <jwt>` or `Sec-WebSocket-Protocol` or `?token=` query when the client cannot set headers. One `start` per socket is allowed and a new completion on the same `chat_id` is started by sending a new `start` after `completion.done`.
+- Client to server frames must be `{type: start, workspace_id, chat_id, input: {messages}}`, `{type: cancel}`, `{type: send_input, message: {role: user, content}}` and `{type: ping}`. Server to client frames must be one event per frame terminated by a `completion.done` or `completion.error` event before closing with code 1000. Authentication must be allowed through `Authorization: Bearer <jwt>` or `Sec-WebSocket-Protocol` or `?token=` query when the client cannot set headers. One `start` per socket is allowed and a new completion on the same `chat_id` is started by sending a new `start` after `completion.done`.
 - Heartbeat `ping` and `pong` must run every 20 seconds on both server sent events and websocket transports.
 
 ### Catalog of teams as models
 
-- `GET /api/v1/models` on the control plane must list both the available large language models and every team configured by the user as a selectable model alias. The native surfaces and the OpenAI surface must accept the alias through `model`. History endpoints must accept filtering and pagination by `workspace_id` and `chat_id`.
+- `GET /api/v1/models` on the control plane must list both the available large language models and every team configured by the user as catalog entries. Team selection happens at chat creation through `team_id` on `POST /api/v1/workspaces/{workspace_id}/chats`; completion requests carry no team field and accept no per completion team override. History endpoints must accept filtering and pagination by `workspace_id` and `chat_id`.
 
 ## Inputs and outputs
 
@@ -62,7 +62,7 @@ Envai AaaS must expose execution only as streaming and must support both standar
 | --- | --- | --- | --- |
 | `workspace_id` on every completion request | string | Yes | Isolation key scoped to the caller jwt |
 | `chat_id` on every completion request | string | Yes | Conversation key inside the workspace that owns the stream |
-| `model` on OpenAI request | string | No | Team alias or orchestrator model identifier listed in `GET /api/v1/models` |
+| `model` on OpenAI request | string | No | Orchestrator model identifier listed in `GET /api/v1/models` |
 | `messages` | array | Yes | Chat messages where the goal is carried as a message body |
 | `input.context` on native request | object | No | Arbitrary json context forwarded to the team |
 | `start` frame on websocket | object | Yes | First client to server frame that opens the completion |
@@ -80,7 +80,7 @@ Envai AaaS must expose execution only as streaming and must support both standar
 
 - **Synchronous run request**: must be rejected. No polling id is issued.
 - **Missing chat id on OpenAI request**: validation error before any orchestrator turn. Two different `chat_id` values on the same `workspace_id` may stream in parallel.
-- **Unknown team alias through model**: fallback silently to the default team or model per role and report the effective model in `completion.started`. Unknown `subagent_type` inside `delegate_task` is handled by the orchestration directive.
+- **Team resolution failure**: when `chat.team_id` references a missing or unavailable team, fall back to the platform default team and report the effective team in `completion.started`. Unknown `model` falls back silently to the default per role. Unknown `subagent_type` inside `delegate_task` is handled by the orchestration directive.
 - **Client cancel mid stream**: abort on server sent events or `cancel` frame on websocket must cancel the parent context and propagate `ctx.Done()` to all children before the gateway closes with `completion.error` or a terminal `completion.done`.
 - **Heartbeat timeout**: close the transport after the configured idle period when the client stops sending `ping` or `pong`.
 
@@ -91,7 +91,8 @@ Envai AaaS must expose execution only as streaming and must support both standar
 - [ ] `POST /api/v1/completions/native` serves native envelope events on server sent events with the envelope and types defined above.
 - [ ] `WS /api/v1/completions/native/ws` serves the same envelope on websocket with one socket per `chat_id` and supports `start`, `cancel`, `send_input` and `ping` with immediate synthetic injection for background subagent completion.
 - [ ] All native events for orchestator and subagents share one stream per `chat_id` in temporal order with `completion.done` carrying `usage` and `cost_cents` aggregated per completion.
-- [ ] `GET /api/v1/models` lists both large language model identifiers and team aliases and the alias is accepted through `model`.
+- [ ] `GET /api/v1/models` lists both large language model identifiers and team aliases as catalog entries; team selection happens at chat creation, not per completion.
+- [ ] Completion requests accept no per completion team override: the gateway resolves the team from `chat.team_id` with fallback to the platform default team.
 - [ ] OpenAI compatible clients work through a base url configured on `/api/v1`;
       legacy `/v1` paths are rejected without redirect for `POST` and streaming
       requests.

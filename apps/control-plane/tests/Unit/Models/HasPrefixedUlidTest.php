@@ -2,11 +2,13 @@
 
 declare(strict_types=1);
 
+use App\Models\Chat;
 use App\Models\ImageGenerationDeliveryEvent;
 use App\Models\ImageGenerationProviderEvent;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
 use App\Models\User;
+use App\Models\Workspace;
 use Illuminate\Support\Str;
 
 describe('HasPrefixedUlid', function (): void {
@@ -80,6 +82,32 @@ describe('HasPrefixedUlid', function (): void {
 
         expect($id)->toBeString();
         expect($id)->toStartWith('upl_');
+        expect($id)->toHaveLength(30);
+
+        $ulidPart = substr($id, 4);
+        expect(Str::isUlid($ulidPart))->toBeTrue();
+    });
+
+    it('generates wsp_ prefixed string IDs for Workspace', function (): void {
+        $workspace = Workspace::factory()->create();
+
+        $id = $workspace->getKey();
+
+        expect($id)->toBeString();
+        expect($id)->toStartWith('wsp_');
+        expect($id)->toHaveLength(30);
+
+        $ulidPart = substr($id, 4);
+        expect(Str::isUlid($ulidPart))->toBeTrue();
+    });
+
+    it('generates cht_ prefixed string IDs for Chat', function (): void {
+        $chat = Chat::factory()->create();
+
+        $id = $chat->getKey();
+
+        expect($id)->toBeString();
+        expect($id)->toStartWith('cht_');
         expect($id)->toHaveLength(30);
 
         $ulidPart = substr($id, 4);
