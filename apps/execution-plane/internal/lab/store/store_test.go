@@ -14,12 +14,12 @@ import (
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/vfs"
 )
 
-// store_test exercises SQLite file semantics and task/event persistence strictly
-// through the intended store API (TDD RED). The implementation backs store on
-// modernc.org/sqlite but the test must never touch raw SQL or the driver directly.
+// store_test verifies SQLite file semantics and task/event persistence strictly
+// through the store API (backed on modernc.org/sqlite); the test must never
+// touch raw SQL or the driver directly.
 
-// intPtr is a compile helper for Message.CallIndex (*int). This line was added
-// as an unavoidable compilation fix (an untyped int cannot be assigned to *int).
+// intPtr converts n to a *int for Message.CallIndex. An untyped int literal
+// cannot be assigned to a *int field, so the conversion is explicit.
 func intPtr(n int) *int { return &n }
 
 func newStore(t *testing.T) *Store {
@@ -204,9 +204,9 @@ func TestTaskStatePersistence(t *testing.T) {
 	}
 }
 
-// TestUpdateTaskStateCompareAndSetMismatch is the regression for the CAS contract:
-// supplying a stale `from` must fail with ErrStateMismatch and leave the persisted
-// state untouched — a stale writer can never overwrite a newer transition.
+// TestUpdateTaskStateCompareAndSetMismatch verifies the CAS contract: supplying a
+// stale `from` must fail with ErrStateMismatch and leave the persisted
+// state untouched — a stale writer can never overwrite the current persisted transition.
 func TestUpdateTaskStateCompareAndSetMismatch(t *testing.T) {
 	s := newStore(t)
 	ctx := context.Background()
@@ -339,7 +339,7 @@ func TestProviderCallRecording(t *testing.T) {
 
 // TestProviderCallWindowPersistence exercises the real-window runtime API: an
 // explicit started/finished window must round-trip through persistence so live
-// overlap proofs (item 4) can rely on persisted windows.
+// overlap proofs can rely on persisted windows.
 func TestProviderCallWindowPersistence(t *testing.T) {
 	s := newStore(t)
 	ctx := context.Background()
@@ -462,8 +462,8 @@ func TestPragmasConfigured(t *testing.T) {
 	defer disk.Close()
 	assertPragma(t, disk, "busy_timeout", func(n int64) bool { return n == 5000 })
 	assertPragma(t, disk, "foreign_keys", func(n int64) bool { return n == 1 })
-	// The regression being pinned: the on-disk database must actually be in WAL
-	// journal mode (multi-reader durability), queried straight from the disk DB.
+	// The on-disk database must actually be in WAL journal mode (multi-reader
+	// durability), queried straight from the disk DB.
 	assertJournalMode(t, disk, "wal")
 }
 
@@ -552,10 +552,10 @@ func TestResourceSamplePersistence(t *testing.T) {
 	mustSession(t, s, "ses_1")
 
 	at := time.Unix(1700000000, 0)
-	if err := s.RecordResourceSample(ctx, "ses_1", "", ResourceSample{At: at, Goroutines: 5, HeapAlloc: 1024, RSS: 2048, CPUUser: 0.1, CPUSystem: 0.0}); err != nil {
+	if err := s.RecordResourceSample(ctx, "ses_1", "", ResourceSample{At: at, Goroutines: 5, HeapAlloc: 1024, TotalAlloc: 2048, RSS: 2048, RSSHighWater: 4096, CPUUser: 0.1, CPUSystem: 0.0}); err != nil {
 		t.Fatalf("RecordResourceSample: %v", err)
 	}
-	if err := s.RecordResourceSample(ctx, "ses_1", "task_1", ResourceSample{At: at.Add(time.Second), Goroutines: 8, HeapAlloc: 2048, RSS: 4096, CPUUser: 0.2, CPUSystem: 0.1}); err != nil {
+	if err := s.RecordResourceSample(ctx, "ses_1", "task_1", ResourceSample{At: at.Add(time.Second), Goroutines: 8, HeapAlloc: 2048, TotalAlloc: 4096, RSS: 4096, RSSHighWater: 8192, CPUUser: 0.2, CPUSystem: 0.1}); err != nil {
 		t.Fatalf("RecordResourceSample: %v", err)
 	}
 
@@ -572,8 +572,19 @@ func TestResourceSamplePersistence(t *testing.T) {
 	if samples[1].Goroutines != 8 || samples[1].HeapAlloc != 2048 || samples[1].RSS != 4096 {
 		t.Errorf("sample values not persisted: %+v", samples[1])
 	}
+	if samples[1].TotalAlloc != 4096 || samples[1].RSSHighWater != 8192 {
+		t.Errorf("total_alloc / rss_hwm not persisted: %+v", samples[1])
+	}
 	if !samples[1].At.After(samples[0].At) {
 		t.Errorf("sample order not chronological: %v then %v", samples[0].At, samples[1].At)
+	}
+}
+
+func TestUpdateTaskOutcomeMissingTask(t *testing.T) {
+	s := newStore(t)
+	err := s.UpdateTaskOutcome(context.Background(), "task_missing", "result", "")
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateTaskOutcome missing task = %v, want ErrNotFound", err)
 	}
 }
 

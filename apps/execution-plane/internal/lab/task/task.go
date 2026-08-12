@@ -48,7 +48,7 @@ type Task struct {
 	Description    string
 	RequestedModel string
 	Model          string
-	// PID is the OS process ID in which the task ran. Parent and children are
+	// PID is the OS process ID in which the task runs. Parent and children are
 	// goroutines of the single lab process, so all tasks must report the same PID
 	// — proving no OS subprocess is ever forked.
 	PID int
@@ -60,7 +60,7 @@ type Task struct {
 	Result string
 	Error  string
 
-	// ContextUpdates collects updates delivered while the task was active.
+	// ContextUpdates collects updates delivered while the task is active.
 	ContextUpdates []ContextUpdate
 }
 
@@ -69,7 +69,7 @@ var allowedTransitions = map[State][]State{
 	StateRunning: {StateCompleted, StateFailed, StateCancelled},
 }
 
-// Terminal reports whether the task has reached a terminal state.
+// Terminal reports whether the task is in a terminal state.
 func (t *Task) Terminal() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -101,18 +101,37 @@ func (t *Task) Transition(to State) error {
 	return nil
 }
 
-// AppendContextUpdate appends a context update to the task and returns it with
-// a generated ID and timestamp.
-func (t *Task) AppendContextUpdate(content string) ContextUpdate {
+// PrepareContextUpdate constructs a context update for the task WITHOUT mutating
+// the task's in-memory history. The caller persists the returned record first and
+// only commits it with CommitContextUpdate after a durable save, so no in-memory
+// history entry is ever created for an update whose save failed.
+func (t *Task) PrepareContextUpdate(content string) ContextUpdate {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	cu := ContextUpdate{
+	return ContextUpdate{
 		ID:        fmt.Sprintf("cu_%d_%d", time.Now().UnixNano(), len(t.ContextUpdates)),
 		TaskID:    t.ID,
 		Content:   content,
 		CreatedAt: time.Now(),
 	}
+}
+
+// CommitContextUpdate appends a prepared context update to the task's
+// in-memory history. It is only called after the update persists durably.
+func (t *Task) CommitContextUpdate(cu ContextUpdate) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.ContextUpdates = append(t.ContextUpdates, cu)
+}
+
+// AppendContextUpdate constructs a context update and commits it to the task's
+// in-memory history in one step. It is the convenience API equivalent of
+// PrepareContextUpdate followed by CommitContextUpdate. Persistence-aware callers
+// (the lab runtime) use Prepare/Commit so a failed durable save leaves no
+// in-memory history entry behind.
+func (t *Task) AppendContextUpdate(content string) ContextUpdate {
+	cu := t.PrepareContextUpdate(content)
+	t.CommitContextUpdate(cu)
 	return cu
 }
 

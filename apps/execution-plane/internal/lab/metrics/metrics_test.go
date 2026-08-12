@@ -5,9 +5,10 @@ import (
 	"testing"
 )
 
-// metrics_test documents the intended metrics.Snapshot contract (TDD RED).
-// The live suite reads this snapshot to enforce budgets, concurrency limits and
-// the provider-parallelism assertions, so every field below is load-bearing.
+// metrics_test pins the metrics.Snapshot contract: it verifies the implemented
+// snapshot and accumulator. The live suite reads this snapshot to enforce
+// budgets, concurrency limits and the provider-parallelism assertions, so every
+// field below is load-bearing.
 
 func TestZeroSnapshot(t *testing.T) {
 	var s Snapshot
@@ -25,10 +26,10 @@ func TestZeroSnapshot(t *testing.T) {
 	}
 }
 
-// TestTotalCostPreservesMicroCosts is the regression for the cost accumulator:
-// real provider micro-costs (e.g. $0.000412) must round-trip through the atomic
-// counter instead of being truncated to zero (a cents×100 integer scale lost all
-// values below $0.01).
+// TestTotalCostPreservesMicroCosts verifies the cost accumulator: real provider
+// micro-costs (e.g. $0.000412) must round-trip through the atomic counter instead
+// of being truncated to zero (a cents×100 integer scale loses all values below
+// $0.01).
 func TestTotalCostPreservesMicroCosts(t *testing.T) {
 	m := New()
 	m.AddCost(0.000412)
@@ -51,9 +52,9 @@ func TestAddCostSingleSubCentNotZeroed(t *testing.T) {
 	}
 }
 
-// TestAddCostIgnoresInvalid pins the AddCost guards (item 8): non-finite (NaN,
-// ±Inf) and negative amounts must be ignored so a bad price can never corrupt,
-// underflow or decrease the accumulated cost.
+// TestAddCostIgnoresInvalid pins the invalid-value guards on AddCost: non-finite
+// (NaN, ±Inf) and negative amounts must be ignored so a bad price can never
+// corrupt, underflow or decrease the accumulated cost.
 func TestAddCostIgnoresInvalid(t *testing.T) {
 	m := New()
 	m.AddCost(math.NaN())
@@ -94,8 +95,8 @@ func TestGaugesNeverBelowZero(t *testing.T) {
 	}
 }
 
-// TestTaskQueuedCancelled pins that cancelling a task that was only queued (never
-// ran) decrements queued and increments cancelled, without touching the running
+// TestTaskQueuedCancelled pins that cancelling a task that is only queued (never
+// runs) decrements queued and increments cancelled, without touching the running
 // gauge — the correct accounting for a queued-task cancellation.
 func TestTaskQueuedCancelled(t *testing.T) {
 	m := New()
@@ -134,6 +135,28 @@ func TestEstimateCostUSDMicro(t *testing.T) {
 	m.AddCost(0.000054)
 	if got := m.Snapshot().TotalCostUSD; got < 0.0001079 || got > 0.0001081 {
 		t.Errorf("TotalCostUSD = %.8f, want ~0.000108", got)
+	}
+}
+
+// TestPersistenceDegradationCounters pins that the best-effort persistence
+// degradation counters (event_persistence_failures and
+// resource_sample_persistence_failures) increment monotonically and surface in
+// the Snapshot/JSON, so a store that silently discards events or resource samples
+// remains observable via /metrics and live/load assertions can fail on nonzero.
+func TestPersistenceDegradationCounters(t *testing.T) {
+	m := New()
+	if s := m.Snapshot(); s.EventPersistenceFailures != 0 || s.ResourceSamplePersistenceFailures != 0 {
+		t.Fatalf("zero counters not zero: %+v", s)
+	}
+	m.EventPersistenceFailure()
+	m.EventPersistenceFailure()
+	m.ResourceSamplePersistenceFailure()
+	s := m.Snapshot()
+	if s.EventPersistenceFailures != 2 {
+		t.Errorf("EventPersistenceFailures = %d, want 2", s.EventPersistenceFailures)
+	}
+	if s.ResourceSamplePersistenceFailures != 1 {
+		t.Errorf("ResourceSamplePersistenceFailures = %d, want 1", s.ResourceSamplePersistenceFailures)
 	}
 }
 

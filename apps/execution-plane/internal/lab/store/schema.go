@@ -87,7 +87,9 @@ CREATE TABLE IF NOT EXISTS resource_samples (
   at         INTEGER NOT NULL,
   goroutines INTEGER NOT NULL DEFAULT 0,
   heap_alloc INTEGER NOT NULL DEFAULT 0,
+  total_alloc INTEGER NOT NULL DEFAULT 0,
   rss        INTEGER NOT NULL DEFAULT 0,
+  rss_hwm    INTEGER NOT NULL DEFAULT 0,
   cpu_user   REAL NOT NULL DEFAULT 0,
   cpu_system REAL NOT NULL DEFAULT 0
 );
@@ -96,5 +98,6 @@ CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id);
 CREATE INDEX IF NOT EXISTS idx_tasks_session ON tasks(session_id);
 CREATE INDEX IF NOT EXISTS idx_cu_task ON task_context_updates(task_id);
 CREATE INDEX IF NOT EXISTS idx_pc_session ON provider_calls(session_id);
+CREATE INDEX IF NOT EXISTS idx_pc_task ON provider_calls(task_id);
 CREATE INDEX IF NOT EXISTS idx_rs_session ON resource_samples(session_id);
 `

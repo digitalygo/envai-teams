@@ -14,12 +14,12 @@ import (
 )
 
 // Usage records token usage and, when reported by the provider, the actual cost
-// in USD. CostReported is set to true whenever the provider body carried a
+// in USD. CostReported is set to true whenever the provider body carries a
 // usage.cost field — even when its value is 0 — so a provider-reported cost of
 // zero is never conflated with a call whose cost is unknown/absent. ReasoningTokens
 // is surfaced from the documented nested form
-// usage.completion_tokens_details.reasoning_tokens (and the legacy top-level
-// form) so it is auditable separately from completion tokens.
+// usage.completion_tokens_details.reasoning_tokens (and the supported top-level
+// compatibility form) so it is auditable separately from completion tokens.
 type Usage struct {
 	PromptTokens     int
 	CompletionTokens int
@@ -43,7 +43,7 @@ func (u Usage) EstimateCostUSD(p Price) float64 {
 		float64(u.CompletionTokens)/1000*p.CompletionUSDPer1K
 }
 
-// CostSource distinguishes where a monetary cost value came from. The three
+// CostSource distinguishes where a monetary cost value originates. The three
 // values are distinct and must never be conflated.
 type CostSource string
 
@@ -57,7 +57,7 @@ const (
 )
 
 // CostSourceForUsage returns Actual whenever the provider reported a usage.cost
-// (CostReported), including a zero value, or carried a positive cost; otherwise
+// (CostReported), including a zero value, or carries a positive cost; otherwise
 // Unknown. An estimated cost without a provider-reported value must never be
 // flagged Actual.
 func CostSourceForUsage(u Usage) CostSource {
@@ -65,6 +65,14 @@ func CostSourceForUsage(u Usage) CostSource {
 		return CostSourceActual
 	}
 	return CostSourceUnknown
+}
+
+// ProviderRouting is the OpenRouter `provider` request field: preferred
+// provider order with optional fallbacks. AllowFallbacks may be nil; a nil
+// routing value on ChatRequest means the field is omitted entirely.
+type ProviderRouting struct {
+	Order          []string
+	AllowFallbacks *bool
 }
 
 // ToolCall is an assistant tool invocation parsed from a response.
@@ -211,18 +219,31 @@ func ParseChatResponse(body []byte) (ChatResponse, error) {
 
 // unwrapArguments normalizes a tool call's arguments field. OpenRouter encodes
 // arguments as a JSON string; decode it to the underlying JSON object. When the
-// provider already sent a raw object, it is returned unchanged.
+// provider sends a raw object, it is returned unchanged. It NEVER returns
+// syntactically invalid JSON: malformed input (including truncated objects or
+// strings) yields "{}" so the executor surfaces a structured invalid_args error
+// while the echo stays protocol-valid. Echoing malformed tool-call arguments
+// back to the provider corrupts the next request (observed as an upstream 400
+// invalid_parameter that kills the whole session under load); "{}" keeps the
+// echo valid and the tool executor still surfaces the parse error.
 func unwrapArguments(raw json.RawMessage) json.RawMessage {
 	if len(raw) == 0 {
 		return nil
 	}
+	var out json.RawMessage
 	if raw[0] == '"' {
 		var s string
-		if err := json.Unmarshal(raw, &s); err == nil {
-			return json.RawMessage(s)
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return json.RawMessage("{}") // truncated/invalid string-encoded args
 		}
+		out = json.RawMessage(s)
+	} else {
+		out = raw
 	}
-	return raw
+	if !json.Valid(out) {
+		return json.RawMessage("{}") // truncated/invalid raw args
+	}
+	return out
 }
 
 // ParseToolArguments parses a tool call's arguments JSON into v.

@@ -7,7 +7,8 @@ import (
 	"time"
 )
 
-// task_test defines the intended task state machine contract (TDD RED).
+// task_test pins the task state machine contract and verifies the implemented
+// state transitions.
 
 func TestValidTransitions(t *testing.T) {
 	cases := []struct {

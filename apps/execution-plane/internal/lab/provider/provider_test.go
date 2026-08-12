@@ -3,15 +3,18 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 )
 
-// provider_test defines the intended OpenAI-compatible response parsing,
+// provider_test pins the OpenAI-compatible response parsing,
 // request-serialization, retry-classification and pricing-resolution contracts
-// (TDD RED). All of these are PURE tests: they build wire structures, parse
-// bodies and classify errors directly, with no server and no fake provider. The
+// of the provider package. All of these are PURE tests: they build wire
+// structures, parse bodies and classify errors directly, with no server and no
+// fake provider. The
 // real HTTP client is exercised only by the live acceptance suite against
 // OpenRouter; the httptest server in the live harness is the real lab server,
 // never a fake provider.
@@ -178,9 +181,10 @@ func TestParseUsageCostAbsent(t *testing.T) {
 	}
 }
 
-// TestParseUsageCostZeroStillReported pins item 3: the PRESENCE of usage.cost is
-// tracked independently of its value. A provider-reported cost of exactly 0 is
-// genuine provider data (actual), never unknown, never estimated.
+// TestParseUsageCostZeroStillReported pins the reported-zero-cost contract: the
+// PRESENCE of usage.cost is tracked independently of its value. A
+// provider-reported cost of exactly 0 is genuine provider data (actual), never
+// unknown, never estimated.
 func TestParseUsageCostZeroStillReported(t *testing.T) {
 	body := `{"choices":[{"message":{"role":"assistant","content":"x"},"finish_reason":"stop"}],
 	  "usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15,"cost":0}}`
@@ -204,7 +208,7 @@ func TestCostSourceForUsage(t *testing.T) {
 	if got := CostSourceForUsage(Usage{}); got != CostSourceUnknown {
 		t.Errorf("CostSourceForUsage(no cost) = %v, want CostSourceUnknown", got)
 	}
-	// Item 3: a reported cost of zero is still Actual, not Unknown.
+	// A reported cost of zero is still Actual, not Unknown.
 	if got := CostSourceForUsage(Usage{CostUSD: 0, CostReported: true}); got != CostSourceActual {
 		t.Errorf("CostSourceForUsage(reported zero) = %v, want CostSourceActual", got)
 	}
@@ -419,6 +423,106 @@ func TestBuildWireRequestBoundedDefaultMaxTokens(t *testing.T) {
 	}
 }
 
+// TestBuildWireRequestProviderRouting asserts the OpenRouter `provider` routing
+// field serializes with exact order and allow_fallbacks when set, and that a
+// request without routing omits the provider key entirely.
+func TestBuildWireRequestProviderRouting(t *testing.T) {
+	// With routing: the provider field must serialize exactly.
+	allow := true
+	req := ChatRequest{
+		Model:    "deepseek/deepseek-v4-flash-0731",
+		Messages: []ChatMessage{{Role: RoleUser, Content: "hi"}},
+		Provider: &ProviderRouting{
+			Order:          []string{"DeepSeek"},
+			AllowFallbacks: &allow,
+		},
+	}
+	body, err := buildWireRequest(req)
+	if err != nil {
+		t.Fatalf("buildWireRequest(with routing): %v", err)
+	}
+	var wr struct {
+		Provider *struct {
+			Order          []string `json:"order"`
+			AllowFallbacks *bool    `json:"allow_fallbacks"`
+		} `json:"provider"`
+	}
+	if err := json.Unmarshal(body, &wr); err != nil {
+		t.Fatalf("unmarshal request: %v (%s)", err, body)
+	}
+	if wr.Provider == nil {
+		t.Fatalf("provider routing field missing from wire body: %s", body)
+	}
+	if len(wr.Provider.Order) != 1 || wr.Provider.Order[0] != "DeepSeek" {
+		t.Errorf("provider order = %v, want [DeepSeek]", wr.Provider.Order)
+	}
+	if wr.Provider.AllowFallbacks == nil || !*wr.Provider.AllowFallbacks {
+		t.Errorf("provider allow_fallbacks = %v, want true", wr.Provider.AllowFallbacks)
+	}
+	if !strings.Contains(string(body), `"provider":{"order":["DeepSeek"],"allow_fallbacks":true}`) {
+		t.Errorf("wire body does not contain the exact provider routing JSON: %s", body)
+	}
+
+	// Without routing: the provider key must be absent from the JSON.
+	plain, err := buildWireRequest(ChatRequest{
+		Model:    "deepseek/deepseek-v4-flash-0731",
+		Messages: []ChatMessage{{Role: RoleUser, Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("buildWireRequest(no routing): %v", err)
+	}
+	if strings.Contains(string(plain), `"provider"`) {
+		t.Errorf("wire body without routing unexpectedly contains provider key: %s", plain)
+	}
+}
+
+// TestBuildWireRequestProviderRoutingDoesNotAlias asserts the Order slice is
+// copied, so mutating the caller's slice after building the request can never
+// change the already-serialized body.
+func TestBuildWireRequestProviderRoutingDoesNotAlias(t *testing.T) {
+	allow := true
+	order := []string{"DeepSeek"}
+	req := ChatRequest{
+		Model:    "m",
+		Messages: []ChatMessage{{Role: RoleUser, Content: "hi"}},
+		Provider: &ProviderRouting{Order: order, AllowFallbacks: &allow},
+	}
+	body, err := buildWireRequest(req)
+	if err != nil {
+		t.Fatalf("buildWireRequest: %v", err)
+	}
+	order[0] = "Mutated"
+	if strings.Contains(string(body), "Mutated") {
+		t.Errorf("wire body aliased the caller's Order slice: %s", body)
+	}
+}
+
+// TestUnwrapArgumentsNeverInvalid asserts unwrapArguments never returns
+// syntactically invalid JSON: truncated string-encoded and raw args collapse to
+// "{}" while valid raw objects and valid string-encoded objects pass through
+// unchanged/unwrapped.
+func TestUnwrapArgumentsNeverInvalid(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  json.RawMessage
+		want json.RawMessage
+	}{
+		{"truncated string-encoded args", json.RawMessage(`"{\"a\":1`), json.RawMessage("{}")},
+		{"truncated raw object", json.RawMessage(`{"a":`), json.RawMessage("{}")},
+		{"valid raw object unchanged", json.RawMessage(`{"a":1}`), json.RawMessage(`{"a":1}`)},
+		{"valid string-encoded object unwrapped", json.RawMessage(`"{\"a\":1}"`), json.RawMessage(`{"a":1}`)},
+	}
+	for _, c := range cases {
+		got := unwrapArguments(c.raw)
+		if string(got) != string(c.want) {
+			t.Errorf("%s: unwrapArguments(%s) = %s, want %s", c.name, c.raw, got, c.want)
+		}
+		if !json.Valid(got) {
+			t.Errorf("%s: unwrapArguments returned invalid JSON %q", c.name, got)
+		}
+	}
+}
+
 // --- retry classification and backoff policy (pure, no server) --------------
 
 // TestResponseRetryableClassification asserts which provider statuses are
@@ -452,6 +556,54 @@ func TestResponseRetryableClassification(t *testing.T) {
 		t.Errorf("responseRetryable(transport error) = true, want false (network errors are not retried)")
 	}
 }
+
+// transientNet is a minimal net.Error standing in for a wrapped network/transport
+// timeout so IsTransient can be classified purely, without any real network.
+type transientNet struct{}
+
+func (transientNet) Error() string   { return "dial tcp: i/o timeout" }
+func (transientNet) Timeout() bool   { return true }
+func (transientNet) Temporary() bool { return false }
+
+// TestIsTransient asserts the pure transient classification used by the bounded
+// runtime retry: a wrapped deadline and a wrapped network timeout are transient,
+// a 429/5xx status is transient, while a permanent 400, context.Canceled, a nil
+// error and unrelated errors are never transient. No HTTP server is involved.
+func TestIsTransient(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"wrapped context deadline", fmt.Errorf("provider: request: %w", context.DeadlineExceeded), true},
+		{"bare context deadline", context.DeadlineExceeded, true},
+		{"wrapped network timeout", fmt.Errorf("provider: request: %w", transientNet{}), true},
+		{"status 429", &httpStatusError{StatusCode: 429, Body: []byte(`{}`)}, true},
+		{"status 500", &httpStatusError{StatusCode: 500, Body: []byte(`{}`)}, true},
+		{"status 503", &httpStatusError{StatusCode: 503, Body: []byte(`{}`)}, true},
+		{"status 400 permanent", &httpStatusError{StatusCode: 400, Body: []byte(`{}`)}, false},
+		{"status 401 permanent", &httpStatusError{StatusCode: 401, Body: []byte(`{}`)}, false},
+		{"context canceled", context.Canceled, false},
+		{"plain error", errors.New("some other error"), false},
+		{"nil error", nil, false},
+	}
+	for _, c := range cases {
+		if got := IsTransient(c.err); got != c.want {
+			t.Errorf("IsTransient(%q) = %v, want %v", c.name, got, c.want)
+		}
+	}
+	// A net.Error that is only temporary (not a timeout) is also transient.
+	if !IsTransient(fmt.Errorf("provider: request: %w", temporaryNet{})) {
+		t.Error("temporary-only network error must be transient")
+	}
+}
+
+// temporaryNet implements net.Error with Temporary()==true and Timeout()==false.
+type temporaryNet struct{}
+
+func (temporaryNet) Error() string   { return "connection reset by peer" }
+func (temporaryNet) Timeout() bool   { return false }
+func (temporaryNet) Temporary() bool { return true }
 
 // TestShouldRetryAssertPolicy pins the retry decision point: retries are opt-in
 // (a positive cap), bounded (total attempts never exceed maxRetries+1) and only
@@ -559,8 +711,8 @@ func TestParseModelsMetadata(t *testing.T) {
 }
 
 func TestParseModelsMetadataInputOutputAlias(t *testing.T) {
-	// Newer schema exposes input/output instead of prompt/completion; the parser
-	// must fall back to them so no live pricing metadata is missed.
+	// When the schema exposes input/output instead of prompt/completion, the
+	// parser falls back to them so no live pricing metadata is missed.
 	body := `{"data":[{"id":"m","pricing":{"input":"1e-06","output":"3e-06","request":"2e-05"}}]}`
 	models, err := ParseModelsMetadata([]byte(body))
 	if err != nil {
@@ -568,6 +720,17 @@ func TestParseModelsMetadataInputOutputAlias(t *testing.T) {
 	}
 	if models[0].Price.PromptUSD != 1e-6 || models[0].Price.CompletionUSD != 3e-6 || models[0].Price.RequestUSD != 2e-5 {
 		t.Errorf("aliased price = %+v", models[0].Price)
+	}
+}
+
+func TestParseModelsMetadataRejectsUnsafeNumericPrices(t *testing.T) {
+	body := `{"data":[{"id":"m","pricing":{"prompt":"NaN","completion":"-1","request":"+Inf"}}]}`
+	models, err := ParseModelsMetadata([]byte(body))
+	if err != nil {
+		t.Fatalf("ParseModelsMetadata: %v", err)
+	}
+	if got := models[0].Price; got != (ModelPrice{}) {
+		t.Fatalf("unsafe metadata prices = %+v, want zero/unknown", got)
 	}
 }
 
@@ -618,8 +781,9 @@ func TestResolveCostReportedVsEstimatedVsUnknown(t *testing.T) {
 	}
 }
 
-// TestResolveCostReportedZero pins item 3 end-to-end: when usage.cost is present
-// with value 0, the resolved cost is actual (reported), never unknown/estimated —
+// TestResolveCostReportedZero pins the reported-zero-cost contract end-to-end:
+// when usage.cost is present with value 0, the resolved cost is actual
+// (reported), never unknown/estimated —
 // even though the dollar amount is zero.
 func TestResolveCostReportedZero(t *testing.T) {
 	c := ResolveCost(Usage{CostReported: true, CostUSD: 0}, ModelPrice{})

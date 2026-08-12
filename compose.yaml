@@ -171,6 +171,30 @@ services:
             control-plane:
                 condition: service_started
 
+    # --- execution plane: Go dev/test toolchain (NOT started by `up`) ---
+    # The production gateway image intentionally has no Go toolchain. All local Go
+    # dev/test commands (make test-go / test-go-live / go) run through this reusable
+    # dev image with the working tree bind-mounted, so they physically work without
+    # bloating the minimal production image. It is invoked via `docker compose run
+    # --rm gateway-dev ...` and has no depends_on so it never drags up the stack.
+    gateway-dev:
+        build:
+            context: ./apps/execution-plane
+            dockerfile: Dockerfile
+            target: dev
+        image: envai-gateway-dev:local
+        working_dir: /src
+        # Match the host developer uid/gid so bind-mounted reports, SQLite files
+        # and source edits never become root-owned. Go's build cache lives in the
+        # container-local /tmp; the read-only module cache is pre-populated by the
+        # Dockerfile dev stage.
+        user: "${WWWUSER:-1000}:${WWWGROUP:-1000}"
+        environment:
+            HOME: /tmp
+            GOCACHE: /tmp/go-build
+        volumes:
+            - ./apps/execution-plane:/src
+
     # --- edge (optional, use directly via ports in dev) ---
     # Caddy routes by path so stream never goes through php.
     # In local dev you can call control-plane:80 and gateway:8081 directly.

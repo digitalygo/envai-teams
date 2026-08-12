@@ -11,11 +11,14 @@ import (
 // Scenario 2 — real foreground delegation. The parent calls delegate_task once,
 // the child (a goroutine in the same process) creates a SQLite file and returns a
 // known output; the parent blocks until the child is terminal, then synthesizes.
-// State must flow queued -> running -> completed with a real provider call.
+// State must flow queued -> running -> completed with a real provider call. The
+// same-process / no-child-OS-process proof (that child agents run as goroutines in
+// this process) is applied to this session's real foreground child, so no separate
+// paid scenario is needed under the shared 40-call cap.
 
 func TestLiveScenario02Foreground(t *testing.T) {
 	h := startLive(t, nil)
-	h.requireBudgetFor(t, 2)
+	h.requireBudgetFor(t, 3) // parent + child + parent synth turn, the honest minimum
 	const sessionID = "live_s2"
 	h.createSession(t, sessionID)
 
@@ -36,7 +39,7 @@ Do not call delegate_task more than once.`
 	}
 	tid := tasks[0]
 
-	// Child must have passed through queued/running/completed with a real provider call.
+	// Child must pass through queued/running/completed with a real provider call.
 	tv := h.waitForTaskState(t, tid, map[string]bool{"completed": true}, 3*time.Minute)
 	if tv.ProviderCalls < 1 {
 		t.Errorf("child task %s had %d provider calls, want >=1", tid, tv.ProviderCalls)
@@ -48,7 +51,7 @@ Do not call delegate_task more than once.`
 		t.Errorf("child final output does not contain S2_CHILD_DONE: %q", sanitize(tv.FinalOutputPreview))
 	}
 
-	// Timeline proof: the child must have flowed queued -> running -> completed, in
+	// Timeline proof: the child must follow queued -> running -> completed, in
 	// that order, with a real provider window in between.
 	evs := h.allEvents(t, sessionID)
 	qIdx, sIdx, cIdx := -1, -1, -1
@@ -98,7 +101,11 @@ Do not call delegate_task more than once.`
 	// The child artifact must exist in the same-process SQLite store.
 	h.assertStoreFile(t, sessionID, "/r2/child_note.txt", "S2_CHILD_MARKER")
 
-	// The parent must have run its own real turn AFTER the child went terminal.
+	// Same-process proof: every child task runs in this lab process's PID and no
+	// child OS process is ever forked — child agents are goroutines, not subprocesses.
+	assertSameProcessNoChildProcess(t, h, sessionID)
+
+	// The parent must run its own real turn AFTER the child reaches terminal.
 	if got := h.metrics().ProviderCallsTotal; got < 2 {
 		t.Errorf("expected >=2 provider calls (parent+child), got %d", got)
 	}

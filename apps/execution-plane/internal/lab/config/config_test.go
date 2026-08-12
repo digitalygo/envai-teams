@@ -8,9 +8,8 @@ import (
 	"time"
 )
 
-// config_test exercises the intended config package API for the lab.
-// The implementation does not exist yet (TDD RED): these tests define the
-// contract that config.LoadFromEnv / Config.Validate must satisfy.
+// config_test pins the config package API for the lab: it verifies the contract
+// of config.LoadFromEnv and Config.Validate.
 
 func TestDefaultOpenRouterModelExact(t *testing.T) {
 	// The live suite MUST send exactly this model. Freeze it here.
@@ -119,7 +118,7 @@ func TestValidateNonPositiveTimeouts(t *testing.T) {
 	}
 }
 
-// --- regression: temperature, max output tokens, local-only DB default ------
+// --- defaults: temperature, max output tokens, local-only DB default ------
 
 func TestDefaultTemperatureZero(t *testing.T) {
 	if got := Default().Temperature; got != 0 {
@@ -137,7 +136,7 @@ func TestDefaultMaxOutputTokensPrudent(t *testing.T) {
 		t.Errorf("Default().MaxOutputTokens = %d, want a conservative bounded cap", got)
 	}
 	// The spike's small-file scenarios need only modest output; pin the deliberate
-	// prudent cap at 1024 (regression for the earlier 2048 default).
+	// prudent cap at 1024.
 	if DefaultMaxOutputTokens != 1024 {
 		t.Errorf("DefaultMaxOutputTokens = %d, want 1024", DefaultMaxOutputTokens)
 	}
@@ -240,6 +239,22 @@ func TestValidateNegativeLiveBudget(t *testing.T) {
 	}
 }
 
+// TestValidateZeroLiveBudget pins that budgets must be POSITIVE hard limits, not
+// merely non-negative: a zero request or zero cost budget can never cover the
+// run and must be rejected before New.
+func TestValidateZeroLiveBudget(t *testing.T) {
+	c := validConfig(t)
+	c.LiveMaxRequests = 0
+	if err := c.Validate(); !errors.Is(err, ErrInvalidLiveMaxRequests) {
+		t.Fatalf("LiveMaxRequests=0 Validate() = %v, want ErrInvalidLiveMaxRequests", err)
+	}
+	c = validConfig(t)
+	c.LiveMaxCostUSD = 0
+	if err := c.Validate(); !errors.Is(err, ErrInvalidLiveMaxCostUSD) {
+		t.Fatalf("LiveMaxCostUSD=0 Validate() = %v, want ErrInvalidLiveMaxCostUSD", err)
+	}
+}
+
 func TestLoadFromEnvAll(t *testing.T) {
 	t.Setenv("OPENROUTER_API_KEY", "sk-env-test")
 	t.Setenv("OPENROUTER_MODEL", "deepseek/deepseek-v4-flash-0731")
@@ -316,6 +331,55 @@ func TestLoadFromEnvDefaultsForUnset(t *testing.T) {
 	}
 	if c.ParentTimeout != d.ParentTimeout {
 		t.Errorf("ParentTimeout = %v, want %v", c.ParentTimeout, d.ParentTimeout)
+	}
+}
+
+func TestLoadFromEnvProviderRouting(t *testing.T) {
+	t.Setenv("OPENROUTER_API_KEY", "sk-env-test")
+	// Comma-separated order, trimmed, empties dropped; allow_fallbacks default true.
+	t.Setenv("LAB_PROVIDER_ORDER", "DeepSeek, Fireworks ,, , OpenRouter")
+	t.Setenv("LAB_PROVIDER_ALLOW_FALLBACKS", "")
+	c, err := LoadFromEnv()
+	if err != nil {
+		t.Fatalf("LoadFromEnv() error: %v", err)
+	}
+	want := []string{"DeepSeek", "Fireworks", "OpenRouter"}
+	if len(c.ProviderOrder) != len(want) {
+		t.Fatalf("ProviderOrder = %v, want %v", c.ProviderOrder, want)
+	}
+	for i := range want {
+		if c.ProviderOrder[i] != want[i] {
+			t.Errorf("ProviderOrder[%d] = %q, want %q", i, c.ProviderOrder[i], want[i])
+		}
+	}
+	if !c.ProviderAllowFallbacks {
+		t.Error("ProviderAllowFallbacks = false, want default true")
+	}
+
+	// Explicit false.
+	t.Setenv("LAB_PROVIDER_ALLOW_FALLBACKS", "false")
+	c2, err := LoadFromEnv()
+	if err != nil {
+		t.Fatalf("LoadFromEnv() error: %v", err)
+	}
+	if c2.ProviderAllowFallbacks {
+		t.Error("ProviderAllowFallbacks = true, want false")
+	}
+}
+
+func TestLoadFromEnvProviderOrderUnset(t *testing.T) {
+	t.Setenv("OPENROUTER_API_KEY", "sk-env-test")
+	t.Setenv("LAB_PROVIDER_ORDER", "")
+	t.Setenv("LAB_PROVIDER_ALLOW_FALLBACKS", "")
+	c, err := LoadFromEnv()
+	if err != nil {
+		t.Fatalf("LoadFromEnv() error: %v", err)
+	}
+	if c.ProviderOrder != nil && len(c.ProviderOrder) != 0 {
+		t.Errorf("ProviderOrder = %v, want empty/nil", c.ProviderOrder)
+	}
+	if !c.ProviderAllowFallbacks {
+		t.Error("ProviderAllowFallbacks = false, want default true")
 	}
 }
 

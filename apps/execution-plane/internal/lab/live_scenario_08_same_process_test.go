@@ -6,34 +6,28 @@ import (
 	"os"
 	"runtime"
 	"testing"
-	"time"
 )
 
-// Scenario 8 — same-process / no child OS process. Parent and child must be
-// goroutines of the single lab Go process, never fork/exec'd subprocesses. Robust
-// proof: every task records the PID of the process it ran in (must equal our own),
-// and on Linux a best-effort /proc read confirms the lab process forked no child
-// OS processes. Coordination uses real events, never runtime sleeps.
+// Same-process / no-child-OS-process proof: this is part of Scenario 2's real
+// foreground child (there is no separate eighth paid scenario: the live suite runs
+// exactly seven paid scenarios under the shared 40-call cap). Parent and child
+// are goroutines of the single lab Go process, never fork/exec'd subprocesses.
+// Robust proof: every task records the PID of the process it runs in (must equal
+// our own), and on Linux a best-effort /proc read confirms the lab process forks
+// no child OS processes. Coordination uses real events, never runtime sleeps.
 
-func TestLiveScenario08SameProcessNoChildProcess(t *testing.T) {
-	h := startLive(t, nil)
-	h.requireBudgetFor(t, 2)
-	const sessionID = "live_s8"
-	h.createSession(t, sessionID)
-
+// assertSameProcessNoChildProcess verifies that every delegated child task of the
+// session runs in the SAME OS PID as the test/lab process (goroutines, not
+// subprocesses) and, on Linux, that the lab process forks no child OS processes
+// when inspected after a terminal run. It is applied inside Scenario 2's real
+// foreground child (whose run is terminal here, ensured by real completion
+// events), so no separate paid scenario is needed.
+func assertSameProcessNoChildProcess(t *testing.T, h *harness, sessionID string) {
+	t.Helper()
 	me := os.Getpid()
 
-	const prompt = `You are the orchestrator in a same-process lab scenario.
-Use delegate_task EXACTLY ONCE, foreground (background false or omitted),
-subagent_type "general".
-The child must create_file path "/r8/child.txt" content "S8_CHILD" and return an
-output containing "S8_DONE". After it completes reply ending with "SCENARIO_EIGHT_DONE".`
-	h.postMessage(t, sessionID, prompt)
-
-	h.waitForFinalMarker(t, sessionID, "SCENARIO_EIGHT_DONE", 4*time.Minute)
-
 	// Every task (parent + child) must report the SAME OS PID as this test process:
-	// they are goroutines, not separate processes. No sleep — the run is already
+	// they are goroutines, not separate processes. No sleep — the run is
 	// terminal here, ensured by real completion events.
 	for _, tid := range h.childTaskIDs(t, sessionID) {
 		tv := h.getTask(t, tid)
@@ -46,7 +40,7 @@ output containing "S8_DONE". After it completes reply ending with "SCENARIO_EIGH
 		}
 	}
 
-	// Best-effort Linux proof: after the whole run our process must have forked no
+	// Best-effort Linux proof: after the whole run our process forks no
 	// child OS processes (goroutines are threads inside the process, invisible in
 	// /proc/<pid>/task/<pid>/children).
 	if runtime.GOOS == "linux" {
@@ -57,8 +51,4 @@ output containing "S8_DONE". After it completes reply ending with "SCENARIO_EIGH
 			}
 		}
 	}
-
-	// The child really wrote same-process SQLite state.
-	h.assertStoreFile(t, sessionID, "/r8/child.txt", "S8_CHILD")
-	h.assertAllCallsUseModel(t, sessionID)
 }

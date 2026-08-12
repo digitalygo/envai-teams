@@ -83,7 +83,7 @@ func (s *Store) SessionMeta(ctx context.Context, id string) (SessionMeta, error)
 	return m, nil
 }
 
-// SessionExists reports whether the session exists and has not been deleted.
+// SessionExists reports whether the session exists and is not deleted.
 func (s *Store) SessionExists(ctx context.Context, id string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

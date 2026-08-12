@@ -15,7 +15,8 @@ import (
 
 func TestLiveScenario04Parallel(t *testing.T) {
 	h := startLive(t, nil)
-	h.requireBudgetFor(t, 2)
+	// Honest minimum: the parent turn + two parallel child calls = at least 3.
+	h.requireBudgetFor(t, 3)
 	const sessionID = "live_s4"
 	h.createSession(t, sessionID)
 
@@ -111,7 +112,7 @@ reply ending with marker "SCENARIO_FOUR_DONE".`
 			saw0, saw1, h.transcript(sessionID))
 	}
 
-	// Parent synthesized (has text) and all calls used the exact required model.
+	// Parent synthesizes (has text) and all calls use the exact required model.
 	if !sessionContains(h.getSession(t, sessionID), "SCENARIO_FOUR_DONE") {
 		t.Errorf("final marker missing in session; transcript=\n%s", h.transcript(sessionID))
 	}

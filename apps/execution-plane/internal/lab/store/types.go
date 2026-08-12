@@ -14,7 +14,7 @@ var (
 	ErrNotFound     = errors.New("store: record not found")
 	// ErrStateMismatch is returned when an UpdateTaskState call supplies a `from`
 	// state that does not match the task's current persisted state (compare-and-set
-	// mismatch), so a stale writer can never overwrite a newer transition.
+	// mismatch), so a stale writer can never overwrite the current persisted transition.
 	ErrStateMismatch = errors.New("store: task state compare-and-set mismatch")
 )
 
@@ -78,14 +78,20 @@ type ProviderCall struct {
 	CreatedAt      time.Time
 }
 
-// ResourceSample is a point-in-time process resource measurement.
+// ResourceSample is a point-in-time process resource measurement. TotalAlloc is
+// the cumulative bytes allocated by the Go runtime (monotonic, never decreasing)
+// and RSSHighWater is the peak resident set size (VmHWM); RSS is the current
+// resident set size (VmRSS). Together they expose both allocatable memory volume
+// and peak physical footprint.
 type ResourceSample struct {
-	At         time.Time
-	SessionID  string
-	TaskID     string
-	Goroutines int64
-	HeapAlloc  int64
-	RSS        int64
-	CPUUser    float64
-	CPUSystem  float64
+	At           time.Time
+	SessionID    string
+	TaskID       string
+	Goroutines   int64
+	HeapAlloc    int64
+	TotalAlloc   int64
+	RSS          int64
+	RSSHighWater int64
+	CPUUser      float64
+	CPUSystem    float64
 }

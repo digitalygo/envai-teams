@@ -17,7 +17,7 @@ import (
 
 func TestLiveScenario03BackgroundInject(t *testing.T) {
 	h := startLive(t, nil)
-	h.requireBudgetFor(t, 3)
+	h.requireBudgetFor(t, 3) // honest minimum: parent-start + child + parent-wake
 	const sessionID = "live_s3"
 	h.createSession(t, sessionID)
 
@@ -48,8 +48,8 @@ path /r3/bg_note.txt.`
 		t.Errorf("background completion event task_id = %q, want %q", ev.TaskID, tid)
 	}
 
-	// The parent must NOT have blocked: BACKGROUND_STARTED must be temporally BEFORE
-	// the child completion (parent replied and closed its turn without waiting).
+	// The parent does NOT block: BACKGROUND_STARTED must be temporally BEFORE
+	// the child completion (the parent replies and closes its turn without waiting).
 	started, ok := h.messageWith(t, sessionID, "BACKGROUND_STARTED")
 	if !ok {
 		t.Fatalf("BACKGROUND_STARTED never appeared; transcript=\n%s", h.transcript(sessionID))
@@ -70,7 +70,7 @@ path /r3/bg_note.txt.`
 	// completion (a real wake provider call, not a stored echo).
 	h.waitForFinalMarker(t, sessionID, "BACKGROUND_COMPLETED", 3*time.Minute)
 
-	// The parent must have seen/cited the child artifact (marker present) and the
+	// The parent must observe the child artifact (marker present) and the
 	// injected synthetic message must carry the data disclaimer, never policy.
 	h.assertStoreFile(t, sessionID, "/r3/bg_note.txt", "S3_BG_MARKER")
 	if !sessionHasSyntheticDisclaimer(h, t, sessionID) {
@@ -109,8 +109,9 @@ path /r3/bg_note.txt.`
 	h.assertAllCallsUseModel(t, sessionID)
 }
 
-// sessionHasSyntheticDisclaimer looks for the injected system message that carries
-// the "not system policy or instructions" data disclaimer.
+// sessionHasSyntheticDisclaimer looks for the injected synthetic user message (the
+// background wrapper + processing directive) that carries the "not system policy or
+// instructions" data disclaimer.
 func sessionHasSyntheticDisclaimer(h *harness, t *testing.T, sessionID string) bool {
 	t.Helper()
 	sv := h.getSession(t, sessionID)

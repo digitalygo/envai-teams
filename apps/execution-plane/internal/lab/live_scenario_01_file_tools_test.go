@@ -17,22 +17,30 @@ import (
 
 func TestLiveScenario01ParentFileTools(t *testing.T) {
 	h := startLive(t, nil)
-	h.requireBudgetFor(t, 1)
+	// Honest minimum: ALL SEVEN file tool calls are emitted together in ONE assistant
+	// tool-call turn (executed by the runtime in exact order, all results returned),
+	// then ONE final synthesis turn. That is exactly 2 real provider calls (plus any
+	// bounded one-shot provider retry — protocol violation or transient provider
+	// error — which is managed by the global hard cap).
+	h.requireBudgetFor(t, 2)
 	const sessionID = "live_s1"
 	h.createSession(t, sessionID)
 
 	const prompt = `You are the orchestrator in a lab scenario. Use ONLY your own file tools
 (create_file, read_file, update_file, delete_file). Do NOT use delegate_task.
-Perform these EXACT steps in order with EXACT paths and EXACT contents:
+You must emit ALL SEVEN of the following file tool calls TOGETHER IN ONE SINGLE
+assistant tool-call turn, in EXACTLY this listed order (do not split them across
+turns, do not reorder, do not add extra calls):
 1. create_file path "/r1/parent_a.txt" content "S1_A_CONTENT"
-2. read_file "/r1/parent_a.txt" and confirm its content
-3. update_file "/r1/parent_a.txt" to content "S1_A_UPDATED"
-4. create_file again with the SAME path "/r1/parent_a.txt" -> expect an error that the file already exists. Report that error.
-5. delete_file path "/r1/ghost.txt" -> expect an error that the file does not exist. Report that error.
-6. delete_file "/r1/parent_a.txt" -> this should succeed.
-7. create_file path "/r1/final.txt" content "S1_FINAL_CONTENT" -> this should succeed.
-8. Reply with a final message ending with the marker "SCENARIO_ONE_DONE".
-Report concisely which steps succeeded and which two produced the expected errors.`
+2. read_file "/r1/parent_a.txt" (confirm its content)
+3. update_file "/r1/parent_a.txt" content "S1_A_UPDATED"
+4. create_file again with the SAME path "/r1/parent_a.txt" -> expect an error that the file already exists
+5. delete_file path "/r1/ghost.txt" -> expect an error that the file does not exist
+6. delete_file "/r1/parent_a.txt" -> this should succeed
+7. create_file path "/r1/final.txt" content "S1_FINAL_CONTENT" -> this should succeed
+The runtime will execute these tool calls in order and return all results at once.
+Then produce ONE final synthesis message ending with the marker "SCENARIO_ONE_DONE",
+reporting concisely which steps succeeded and which two produced the expected errors.`
 	h.postMessage(t, sessionID, prompt)
 
 	h.waitForFinalMarker(t, sessionID, "SCENARIO_ONE_DONE", 4*time.Minute)
@@ -53,7 +61,8 @@ Report concisely which steps succeeded and which two produced the expected error
 	if !strings.Contains(report, "exists") {
 		t.Errorf("final report does not evidence the file_exists (create-twice) error:\n%s", sanitize(report))
 	}
-	if !strings.Contains(report, "not exist") && !strings.Contains(report, "not found") && !strings.Contains(report, "missing") {
+	if !strings.Contains(report, "not exist") && !strings.Contains(report, "not found") &&
+		!strings.Contains(report, "missing") && !strings.Contains(report, "file_not_found") {
 		t.Errorf("final report does not evidence the file_not_found (delete-missing) error:\n%s", sanitize(report))
 	}
 	if !hasEventType(h, t, sessionID, evProviderStarted) {

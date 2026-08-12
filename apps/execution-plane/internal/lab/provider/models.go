@@ -8,12 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 )
 
 // ModelPrice holds per-token pricing parsed from OpenRouter metadata. Values are
 // USD per token; RequestUSD is a fixed per-request fee (often 0). A zero-valued
-// field means that component was not priced/reported.
+// field means that the component lacks pricing/reporting.
 type ModelPrice struct {
 	PromptUSD     float64
 	CompletionUSD float64
@@ -37,8 +38,8 @@ type wireModel struct {
 		Prompt     string `json:"prompt"`
 		Completion string `json:"completion"`
 		Request    string `json:"request"`
-		// Newer OpenRouter schema exposes input/output aliases; keep both for
-		// robustness, preferring prompt/completion when present.
+		// OpenRouter metadata may expose input/output aliases; the parser supports
+		// both, preferring prompt/completion when present.
 		Input  string `json:"input"`
 		Output string `json:"output"`
 	} `json:"pricing"`
@@ -77,7 +78,7 @@ func parsePrice(primary, alias string) float64 {
 			continue
 		}
 		f, err := strconv.ParseFloat(s, 64)
-		if err == nil {
+		if err == nil && f >= 0 && !math.IsNaN(f) && !math.IsInf(f, 0) {
 			return f
 		}
 	}

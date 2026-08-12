@@ -1,6 +1,8 @@
 //go:build live
 
-// Package lab — live acceptance suite for the subagent lab (TDD RED).
+// Package lab — live acceptance suite for the subagent lab. The tests drive the
+// implemented lab end-to-end against a real server, a real on-disk SQLite
+// database and real OpenRouter calls.
 //
 // This suite is NOT the fake/scripted unit tests: it drives a real HTTP server
 // backed by a real on-disk SQLite database and real OpenRouter calls against
@@ -19,6 +21,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +31,7 @@ import (
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/config"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/metrics"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/msg"
+	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/provider"
 )
 
 const (
@@ -51,6 +55,12 @@ const (
 // sharedBudget is a single cross-suite hard cap on total provider requests and
 // cost. Every scenario accounts into it; the suite stops the moment a cap is
 // exceeded so no scenario is ever silently multiplied.
+//
+// The live suite runs EXACTLY SEVEN paid scenarios (1–7) under this shared
+// 40-request cap; the same-process / no-child-process proof is covered by
+// Scenario 2's real foreground child via assertSameProcessNoChildProcess and is
+// NOT a separate paid scenario. See
+// requireBudgetFor and the per-scenario honest minima for the call accounting.
 var sharedBudget = &liveBudget{maxRequest: 40, maxCostUSD: 0.05}
 
 type liveBudget struct {
@@ -115,6 +125,7 @@ type harness struct {
 	mu       sync.Mutex
 	sessions []string
 	baseline metrics.Snapshot
+	start    time.Time
 }
 
 func envInt(key string, def int) int {
@@ -160,6 +171,19 @@ func startLive(t *testing.T, mutate func(*config.Config)) *harness {
 	cfg.OpenRouterBaseURL = config.DefaultOpenRouterBaseURL
 	cfg.DatabasePath = filepath.Join(t.TempDir(), "lab.db") // real on-disk SQLite
 	cfg.Temperature = 0
+	// LIVE-SUITE-ONLY timeout override (never in config.Default, so the standalone
+	// lab keeps its production defaults). Give the parent turn and each delegate
+	// child a full logical turn plus headroom for the single bounded transient
+	// retry: with the default ParentTimeout=2m a slow final-synthesis provider call
+	// could expire the whole parent-turn context before the one-shot retry could
+	// run (ctx.Err()!=nil), leaving the scenario to poll until its own deadline.
+	// 5m lifts that bound while ProviderTimeout (90s) still bounds each individual
+	// HTTP call and all request/cost caps are untouched: the timeout permits one
+	// bounded 90s retry within the turn. Scenario deadlines stay bounded
+	// (4-5m) and remain the real overall stop — this only removes the spurious
+	// parent-turn expiry, it never weakens an assertion.
+	cfg.ParentTimeout = 5 * time.Minute
+	cfg.ChildTimeout = 5 * time.Minute
 	// Budget enforcement must consider the REMAINING cross-suite capacity, not the
 	// full cap: each Lab gets only what is left and must stop before the next
 	// provider call that would exceed it (never only accounted at cleanup).
@@ -185,15 +209,15 @@ func startLive(t *testing.T, mutate func(*config.Config)) *harness {
 		t.Fatalf("lab.New: %v", err)
 	}
 	srv := httptest.NewServer(l.Handler())
-	h := &harness{t: t, l: l, srv: srv, cfg: cfg, base: srv.URL}
+	h := &harness{t: t, l: l, srv: srv, cfg: cfg, base: srv.URL, start: time.Now()}
 	h.baseline = h.metrics()
 
 	t.Cleanup(func() {
 		final := h.metrics()
 		usedReq := final.ProviderCallsTotal - h.baseline.ProviderCallsTotal
 		usedCost := final.TotalCostUSD - h.baseline.TotalCostUSD
-		// The Lab was handed exactly the remaining budget: it must never exceed it
-		// (claimed previously that enforcement happens before the next provider call).
+		// The Lab receives exactly the remaining budget and never exceeds it before the next provider call.
+		// Enforcement happens before the next provider call.
 		if usedReq > cfg.LiveMaxRequests {
 			t.Errorf("scenario used %d provider calls > assigned remaining budget %d; budget was NOT enforced before the call",
 				usedReq, cfg.LiveMaxRequests)
@@ -202,14 +226,49 @@ func startLive(t *testing.T, mutate func(*config.Config)) *harness {
 			t.Errorf("scenario used cost $%.5f > assigned remaining budget $%.5f; budget was NOT enforced before the call",
 				usedCost, cfg.LiveMaxCostUSD)
 		}
+		// Pre-close persistence-health check: any timeline event or resource sample
+		// that could not be durably persisted by THIS scenario (delta over the harness
+		// baseline) invalidates the evidence. Both counters are monotonic, so the
+		// delta is the scenario's own loss and must be zero.
+		h.assertNoPersistenceDegradation(t, final)
+		// Always-on, safe live-scenario evidence: grounded in persisted/current real
+		// samples BEFORE the DB is closed. Never logs keys, raw requests or .env.
+		h.logScenarioEvidence(t, usedReq)
 		sharedBudget.account(t, usedReq, usedCost)
 		if t.Failed() {
 			h.dumpTranscript()
 		}
 		srv.Close()
-		_ = l.Close()
+		// Never ignore a Close failure: a store that fails to close durably (or leaks)
+		// must fail the scenario loudly, not pass silently.
+		if err := l.Close(); err != nil {
+			t.Errorf("lab.Close: %v", err)
+		}
+		// Re-snapshot AFTER Close so close/drain-time persistence degradation (writes
+		// attempted while the store is shutting down) is caught, not just the pre-close
+		// state read above.
+		h.assertNoPersistenceDegradation(t, l.Metrics().Snapshot())
 	})
 	return h
+}
+
+// assertNoPersistenceDegradation fails the scenario when its best-effort
+// persistence-degradation counters moved over the harness baseline. Both are
+// monotonic counters, so a non-zero scenario delta means timeline events or
+// resource samples were silently lost by the store -- which invalidates this
+// scenario's evidence. It never logs keys, raw requests or .env values.
+func (h *harness) assertNoPersistenceDegradation(t *testing.T, snap metrics.Snapshot) {
+	t.Helper()
+	ev := snap.EventPersistenceFailures - h.baseline.EventPersistenceFailures
+	rs := snap.ResourceSamplePersistenceFailures - h.baseline.ResourceSamplePersistenceFailures
+	if ev != 0 {
+		t.Errorf("scenario persistence degradation: %d timeline event(s) failed to persist (event_persistence_failures delta %d over baseline %d)",
+			ev, snap.EventPersistenceFailures, h.baseline.EventPersistenceFailures)
+	}
+	if rs != 0 {
+		t.Errorf("scenario persistence degradation: %d resource sample(s) failed to persist (resource_sample_persistence_failures delta %d over baseline %d)",
+			rs, snap.ResourceSamplePersistenceFailures, h.baseline.ResourceSamplePersistenceFailures)
+	}
 }
 
 // --- HTTP client plumbing ---------------------------------------------------
@@ -264,21 +323,25 @@ type messageView struct {
 }
 
 type taskView struct {
-	ID                 string  `json:"id"`
-	SessionID          string  `json:"session_id"`
-	ParentID           string  `json:"parent_id"`
-	SubagentType       string  `json:"subagent_type"`
-	Mode               string  `json:"mode"`
-	Background         bool    `json:"background"`
-	State              string  `json:"state"`
-	CreatedAt          string  `json:"created_at"`
-	StartedAt          string  `json:"started_at"`
-	FinishedAt         string  `json:"finished_at"`
-	FinalOutputPreview string  `json:"final_output_preview"`
-	PID                int     `json:"pid"`
-	ProviderCalls      int     `json:"provider_calls"`
-	CostUSD            float64 `json:"cost_usd"`
-	ContextUpdates     []struct {
+	ID                       string  `json:"id"`
+	SessionID                string  `json:"session_id"`
+	ParentID                 string  `json:"parent_id"`
+	SubagentType             string  `json:"subagent_type"`
+	Mode                     string  `json:"mode"`
+	Background               bool    `json:"background"`
+	State                    string  `json:"state"`
+	CreatedAt                string  `json:"created_at"`
+	StartedAt                string  `json:"started_at"`
+	FinishedAt               string  `json:"finished_at"`
+	FinalOutputPreview       string  `json:"final_output_preview"`
+	PID                      int     `json:"pid"`
+	ProviderCalls            int     `json:"provider_calls"`
+	ProviderPromptTokens     int     `json:"provider_prompt_tokens"`
+	ProviderCompletionTokens int     `json:"provider_completion_tokens"`
+	ProviderTotalTokens      int     `json:"provider_total_tokens"`
+	ProviderReasoningTokens  int     `json:"provider_reasoning_tokens"`
+	CostUSD                  float64 `json:"cost_usd"`
+	ContextUpdates           []struct {
 		ID      string `json:"id"`
 		Content string `json:"content"`
 		At      string `json:"at"`
@@ -447,8 +510,22 @@ func (h *harness) waitForFinalMarker(t *testing.T, sessionID, marker string, tim
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		sv := h.getSession(t, sessionID)
-		if sv.Status == "completed" && sessionContains(sv, marker) {
-			return sv
+		if sessionContains(sv, marker) {
+			if sv.Status == "completed" {
+				return sv
+			}
+			// Marker present but the session is not yet settled to completed (e.g. a
+			// background wake still in flight): keep waiting for the final transaction.
+			time.Sleep(500 * time.Millisecond)
+			continue
+		}
+		// Fail fast on an impossible terminal state: by the lifecycle invariant a
+		// session reaches "completed" only when its queue is empty AND no background
+		// task remains (bgActive==0), so no background work can ever produce the
+		// marker later. Polling further to the deadline would only burn time.
+		if sv.Status == "completed" {
+			t.Fatalf("session %s reached completed status without producing marker %q (no background work remains); transcript follows:\n%s",
+				sessionID, marker, h.transcript(sessionID))
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
@@ -458,7 +535,7 @@ func (h *harness) waitForFinalMarker(t *testing.T, sessionID, marker string, tim
 }
 
 // waitForMessageContaining returns the first non-synthetic assistant/user message
-// that contains the substring, without requiring the session to have completed.
+// that contains the substring, without requiring the session to be completed.
 func (h *harness) waitForMessageContaining(t *testing.T, sessionID, sub string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -466,6 +543,12 @@ func (h *harness) waitForMessageContaining(t *testing.T, sessionID, sub string, 
 		sv := h.getSession(t, sessionID)
 		if sessionContains(sv, sub) {
 			return
+		}
+		// Fail fast when the session settles to completed without the message: no
+		// background work remains to produce it, so polling to the deadline is wasted.
+		if sv.Status == "completed" {
+			t.Fatalf("session %s reached completed status without producing message containing %q (no background work remains); transcript follows:\n%s",
+				sessionID, sub, h.transcript(sessionID))
 		}
 		time.Sleep(400 * time.Millisecond)
 	}
@@ -480,6 +563,14 @@ func (h *harness) waitForTaskState(t *testing.T, taskID string, wanted map[strin
 		tv := h.getTask(t, taskID)
 		if wanted[tv.State] {
 			return tv
+		}
+		// Fail fast on an impossible terminal state: the task state machine has no
+		// terminal->non-terminal transition, so once the task lands on completed/
+		// failed/cancelled it can never become a wanted state. Polling to the deadline
+		// would only burn time; surface the terminal state with the transcript now.
+		if tv.State == "completed" || tv.State == "failed" || tv.State == "cancelled" {
+			t.Fatalf("task %s reached terminal state %q, not in wanted %v (no further progress possible); transcript follows:\n%s",
+				taskID, tv.State, keysOf(wanted), h.transcript(tv.SessionID))
 		}
 		time.Sleep(400 * time.Millisecond)
 	}
@@ -518,6 +609,8 @@ func (h *harness) childTaskIDs(t *testing.T, sessionID string) []string {
 // requireBudgetFor fails BEFORE the next provider call when the remaining shared
 // budget cannot safely cover the number of calls a scenario needs. This turns a
 // late cleanup-time accounting failure into an early, honest NOT-VERIFIED stop.
+// The minCalls passed by each of the seven paid scenarios is its HONEST minimum
+// real provider-call count (see the per-scenario comments), not a token value.
 func (h *harness) requireBudgetFor(t *testing.T, minCalls int) {
 	t.Helper()
 	remReq, remCost := sharedBudget.remaining()
@@ -548,7 +641,7 @@ func (h *harness) messageWith(t *testing.T, sessionID, sub string) (messageView,
 
 // waitForNonUserMessageContaining polls until a non-user (assistant/tool/system)
 // non-synthetic message contains the substring — proof the runtime actually
-// produced it, not the user prompt echoing it.
+// produces it, not the user prompt echoing it.
 func (h *harness) waitForNonUserMessageContaining(t *testing.T, sessionID, sub string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -561,6 +654,12 @@ func (h *harness) waitForNonUserMessageContaining(t *testing.T, sessionID, sub s
 			if strings.Contains(m.Content, sub) {
 				return
 			}
+		}
+		// Fail fast when the session settles to completed without the message: no
+		// background work remains to produce it, so polling to the deadline is wasted.
+		if sv.Status == "completed" {
+			t.Fatalf("session %s reached completed status without producing a non-user message containing %q (no background work remains); transcript follows:\n%s",
+				sessionID, sub, h.transcript(sessionID))
 		}
 		time.Sleep(400 * time.Millisecond)
 	}
@@ -634,7 +733,7 @@ func (h *harness) assertStoreFile(t *testing.T, sessionID, path string, want str
 	}
 }
 
-// assertStoreFileAbsent verifies a virtual file was deleted.
+// assertStoreFileAbsent verifies that a virtual file is absent.
 func (h *harness) assertStoreFileAbsent(t *testing.T, sessionID, path string) {
 	t.Helper()
 	if _, err := h.l.Store().ReadFile(context.Background(), sessionID, path); err == nil {
@@ -642,7 +741,7 @@ func (h *harness) assertStoreFileAbsent(t *testing.T, sessionID, path string) {
 	}
 }
 
-// assertAllCallsUseModel checks every recorded provider call used the required model.
+// assertAllCallsUseModel checks every recorded provider call uses the required model.
 func (h *harness) assertAllCallsUseModel(t *testing.T, sessionID string) {
 	t.Helper()
 	calls, err := h.l.Store().ProviderCalls(context.Background(), sessionID)
@@ -653,11 +752,22 @@ func (h *harness) assertAllCallsUseModel(t *testing.T, sessionID string) {
 		t.Fatalf("no provider calls recorded for session %s", sessionID)
 	}
 	for _, c := range calls {
-		if c.Model != config.DefaultOpenRouterModel {
-			t.Errorf("provider call used model %q, want %q", c.Model, config.DefaultOpenRouterModel)
-		}
+		// The requested model must ALWAYS equal the exact required model for every
+		// call, successful or not.
 		if c.RequestedModel != config.DefaultOpenRouterModel {
 			t.Errorf("provider call requested %q, want %q", c.RequestedModel, config.DefaultOpenRouterModel)
+		}
+		// The REPORTED model must equal the exact model on success; but an EMPTY
+		// reported model is valid for a failed/cancelled provider call whose persisted
+		// note is an error (the runtime records model="" with note "error: ...").
+		// Never allow any nonempty mismatch, and never accept an empty reported model
+		// without an error note.
+		if c.Model != config.DefaultOpenRouterModel {
+			if c.Model != "" {
+				t.Errorf("provider call reported model %q, want %q", c.Model, config.DefaultOpenRouterModel)
+			} else if !strings.Contains(c.Note, "error") {
+				t.Errorf("provider call has empty reported model but note %q is not an error", c.Note)
+			}
 		}
 	}
 }
@@ -685,8 +795,10 @@ func (h *harness) transcript(sessionID string) string {
 		}
 		for _, tid := range sv.Tasks {
 			tv := h.getTask(h.t, tid)
-			fmt.Fprintf(sb, "\n--- task %s state=%s calls=%d preview=%q",
-				tv.ID, tv.State, tv.ProviderCalls, msg.SanitizeDiagnostic(msg.Redact(tv.FinalOutputPreview, key)))
+			fmt.Fprintf(sb, "\n--- task %s state=%s calls=%d prompt=%d completion=%d total=%d reasoning=%d cost=$%.6f preview=%q",
+				tv.ID, tv.State, tv.ProviderCalls, tv.ProviderPromptTokens, tv.ProviderCompletionTokens,
+				tv.ProviderTotalTokens, tv.ProviderReasoningTokens, tv.CostUSD,
+				msg.SanitizeDiagnostic(msg.Redact(tv.FinalOutputPreview, key)))
 		}
 	}
 	// Audit events are retained even after session deletion: query them directly so
@@ -713,11 +825,135 @@ func (h *harness) dumpTranscript() {
 	}
 }
 
+// logScenarioEvidence emits always-on, safe live-scenario evidence grounded in
+// persisted (SQLite) and current real samples, called in harness cleanup BEFORE the
+// DB is closed. It reports per scenario: duration; actual provider_calls; the
+// requested and reported model set; prompt/completion/reasoning/total tokens;
+// actual/estimated/unknown completion costs separated; the metadata (models) call
+// count; max observed provider concurrency; goroutines; and heap/RSS/HWM/CPU from
+// persisted + current real samples. It NEVER logs the API key, raw request bodies
+// or .env values. Correlation is by task_id, so we only aggregate rows that are
+// persisted and attributable to this scenario's sessions.
+func (h *harness) logScenarioEvidence(t *testing.T, usedReq int) {
+	t.Helper()
+	duration := time.Since(h.start)
+	final := h.metrics()
+
+	requested := map[string]bool{}
+	reported := map[string]bool{}
+	var promptTok, compTok, reasTok, totalTok int
+	var costActual, costEstimated, costUnknown float64
+	metadataCalls := 0
+	// providerProtocolFailures counts persisted provider calls whose sanitized note
+	// carries the provider protocol violation marker. It reports how often the
+	// strict validation rejected a malformed response (and typically triggered
+	// the single bounded provider retry, which also covers transient provider errors).
+	// It never includes raw bodies, keys or secrets.
+	providerProtocolFailures := 0
+
+	ctx := context.Background()
+	for _, sid := range h.sessions {
+		calls, err := h.l.Store().ProviderCalls(ctx, sid)
+		if err != nil {
+			t.Logf("[%s] evidence: could not read provider_calls (%v)", sid, err)
+			continue
+		}
+		for _, c := range calls {
+			if c.RequestedModel != "" {
+				requested[c.RequestedModel] = true
+			}
+			if c.Model != "" {
+				reported[c.Model] = true
+			}
+			promptTok += c.Usage.PromptTokens
+			compTok += c.Usage.CompletionTokens
+			reasTok += c.Usage.ReasoningTokens
+			totalTok += c.Usage.TotalTokens
+			switch c.CostSource {
+			case provider.CostSourceActual:
+				costActual += c.CostUSD
+			case provider.CostSourceEstimated:
+				costEstimated += c.CostUSD
+			case provider.CostSourceUnknown:
+				costUnknown += c.CostUSD
+			}
+			if strings.Contains(c.Note, "models metadata") {
+				metadataCalls++
+			}
+			if strings.Contains(c.Note, "provider protocol violation") {
+				providerProtocolFailures++
+			}
+		}
+	}
+
+	// Resource samples from persisted rows (peak/current across this scenario) + a
+	// current sampleResources() snapshot.
+	var nSamples int
+	var peakGoroutines, peakHeap, peakRSS, peakHWM int64
+	var peakCPUUser, peakCPUSys float64
+	cur := sampleResources()
+	for _, sid := range h.sessions {
+		samples, err := h.l.Store().ResourceSamples(ctx, sid)
+		if err != nil {
+			continue
+		}
+		for _, rs := range samples {
+			nSamples++
+			peakGoroutines = max64(peakGoroutines, rs.Goroutines)
+			peakHeap = max64(peakHeap, rs.HeapAlloc)
+			peakRSS = max64(peakRSS, rs.RSS)
+			peakHWM = max64(peakHWM, rs.RSSHighWater)
+			if rs.CPUUser > peakCPUUser {
+				peakCPUUser = rs.CPUUser
+			}
+			if rs.CPUSystem > peakCPUSys {
+				peakCPUSys = rs.CPUSystem
+			}
+		}
+	}
+
+	usageTag := ""
+	if len(h.sessions) > 0 {
+		usageTag = h.sessions[0]
+	}
+	t.Logf("[%s] live-evidence: duration=%s actual_provider_calls=%d (delta vs baseline) metadata_models_calls=%d provider_calls_failed_total=%d provider_protocol_failures=%d",
+		usageTag, duration.Round(time.Millisecond), usedReq, metadataCalls, final.ProviderCallsFailed, providerProtocolFailures)
+	t.Logf("[%s] live-evidence: event_persistence_failures_delta=%d resource_sample_persistence_failures_delta=%d (must be 0 for verified evidence)",
+		usageTag,
+		final.EventPersistenceFailures-h.baseline.EventPersistenceFailures,
+		final.ResourceSamplePersistenceFailures-h.baseline.ResourceSamplePersistenceFailures)
+	t.Logf("[%s] live-evidence: requested_models=%v reported_models=%v", usageTag, sortedKeys(requested), sortedKeys(reported))
+	t.Logf("[%s] live-evidence: tokens prompt=%d completion=%d reasoning=%d total=%d", usageTag, promptTok, compTok, reasTok, totalTok)
+	t.Logf("[%s] live-evidence: cost actual=$%.6f estimated=$%.6f unknown=$%.6f", usageTag, costActual, costEstimated, costUnknown)
+	t.Logf("[%s] live-evidence: max_provider_concurrency=%d goroutines_current=%d goroutines_peak(persist)=%d",
+		usageTag, final.MaxObservedProviderConcurrency, final.GoroutinesCurrent, peakGoroutines)
+	t.Logf("[%s] live-evidence: resources_heap_peak=%dB rss_peak=%dB rss_hwm_peak=%dB cpu_user=%.4fs cpu_system=%.4fs samples=%d current_goroutines=%d current_rss=%dB",
+		usageTag, peakHeap, peakRSS, peakHWM, peakCPUUser, peakCPUSys, nSamples, cur.Goroutines, cur.RSS)
+}
+
+func max64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func sortedKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		if k != "" {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // --- small helpers -----------------------------------------------------------
 
 // sessionContains reports whether any non-user, non-synthetic message contains the
 // substring. User and synthetic messages carry the marker in the prompt/synthetic
-// wrappers and must never be accepted as proof the runtime produced the marker.
+// wrappers and must never be accepted as proof the runtime produces the marker.
 func sessionContains(sv sessionView, sub string) bool {
 	for _, m := range sv.Messages {
 		if m.Role == "user" || m.Synthetic {

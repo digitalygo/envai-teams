@@ -66,3 +66,37 @@ func (s *Store) ProviderCalls(ctx context.Context, sessionID string) ([]Provider
 	}
 	return out, rows.Err()
 }
+
+// TaskProviderCalls returns the provider calls attributable to a single task
+// (taskID) in insertion order. The parent's own calls carry an empty task id, so
+// this isolates the child's real provider calls for per-task counts and cost.
+func (s *Store) TaskProviderCalls(ctx context.Context, taskID string) ([]ProviderCall, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, session_id, task_id, requested_model, model,
+		   prompt_tokens, completion_tokens, total_tokens, reasoning_tokens, cost_usd, cost_source, note,
+		   started_at, finished_at, created_at
+		 FROM provider_calls WHERE task_id = ? ORDER BY id`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ProviderCall
+	for rows.Next() {
+		var p ProviderCall
+		var cs string
+		var started, finished, at int64
+		if err := rows.Scan(&p.ID, &p.SessionID, &p.TaskID, &p.RequestedModel, &p.Model,
+			&p.Usage.PromptTokens, &p.Usage.CompletionTokens, &p.Usage.TotalTokens, &p.Usage.ReasoningTokens,
+			&p.CostUSD, &cs, &p.Note, &started, &finished, &at); err != nil {
+			return nil, err
+		}
+		p.CostSource = provider.CostSource(cs)
+		p.StartedAt = fromNano(started)
+		p.FinishedAt = fromNano(finished)
+		p.CreatedAt = fromNano(at)
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}

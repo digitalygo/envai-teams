@@ -6,9 +6,9 @@ import (
 	"testing"
 )
 
-// vfs_test defines the intended path canonicalization contract (TDD RED).
-// The implementation must reject traversal, empty, non-absolute and non-canonical
-// virtual paths before any storage operation.
+// vfs_test pins the path canonicalization contract: Canonicalize must reject
+// traversal, empty, non-absolute and non-canonical virtual paths before any
+// storage operation.
 
 func TestCanonicalizeAcceptsValid(t *testing.T) {
 	cases := []string{

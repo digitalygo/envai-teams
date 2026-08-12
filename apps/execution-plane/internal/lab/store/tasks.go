@@ -30,7 +30,7 @@ func (s *Store) CreateTask(ctx context.Context, tk *task.Task) error {
 // UpdateTaskState validates and applies a state transition, persisting the new
 // state and timestamps. It is a true compare-and-set on `from`: the UPDATE only
 // matches rows whose current state equals `from`, and a different current state
-// returns ErrStateMismatch so a stale writer can never overwrite a newer one.
+// returns ErrStateMismatch so a stale writer can never overwrite the current persisted state.
 // It returns task.ErrInvalidTransition for illegal moves that still pass CAS.
 func (s *Store) UpdateTaskState(ctx context.Context, taskID string, from, to task.State) error {
 	s.mu.Lock()
@@ -148,4 +148,51 @@ func (s *Store) ListContextUpdates(ctx context.Context, taskID string) ([]task.C
 		out = append(out, cu)
 	}
 	return out, rows.Err()
+}
+
+// TasksBySession returns the task IDs persisted for a session in creation order.
+// Parent and child tasks are goroutines of the single lab process; every task
+// recorded for a session is a delegated child, so the returned list is the set
+// of delegated task ids surfaced by the session view.
+func (s *Store) TasksBySession(ctx context.Context, sessionID string) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id FROM tasks WHERE session_id = ? ORDER BY created_at, id`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// UpdateTaskOutcome writes the task's result/error text regardless of the task's
+// current state — the UPDATE has no state filter, so it deliberately does NOT
+// enforce a terminal state. It is invoked by the caller (persistResult, used by
+// toCompleted/toFailed) BEFORE the terminal compare-and-set transition, and the
+// caller claims the task as terminal only after BOTH this outcome write AND the
+// state CAS have durably succeeded, so a failed outcome write aborts the
+// transition before any terminal state is reported. The stored result/error is
+// what the task view sanitizes into its final-output preview.
+func (s *Store) UpdateTaskOutcome(ctx context.Context, taskID, result, errText string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE tasks SET result = ?, error = ? WHERE id = ?`,
+		result, errText, taskID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

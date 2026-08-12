@@ -6,9 +6,10 @@ import (
 	"testing"
 )
 
-// msg_test defines the intended synthetic-message formatting + escaping contract
-// (TDD RED). The exact delimited wrappers must match docs/envai-aaas-orchestrazione.md
-// so foreground/background task results are unambiguous to the parent LLM.
+// msg_test pins the synthetic-message formatting and escaping contract of the
+// msg package. The exact delimited wrappers must match
+// docs/envai-aaas-orchestrazione.md so foreground/background task results are
+// unambiguous to the parent LLM.
 
 func TestEscapeXML(t *testing.T) {
 	cases := map[string]string{

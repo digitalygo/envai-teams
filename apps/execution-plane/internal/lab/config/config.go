@@ -11,6 +11,7 @@ import (
 	"errors"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -46,8 +47,8 @@ var (
 	ErrInvalidProviderConcurrency = errors.New("config: MaxProviderConcurrency must be > 0")
 	ErrInvalidLimit               = errors.New("config: background/pending/delegation limits must be > 0")
 	ErrInvalidTimeout             = errors.New("config: timeouts must be > 0")
-	ErrInvalidLiveMaxRequests     = errors.New("config: LiveMaxRequests must be >= 0")
-	ErrInvalidLiveMaxCostUSD      = errors.New("config: LiveMaxCostUSD must be >= 0")
+	ErrInvalidLiveMaxRequests     = errors.New("config: LiveMaxRequests must be > 0")
+	ErrInvalidLiveMaxCostUSD      = errors.New("config: LiveMaxCostUSD must be > 0")
 	ErrInvalidTemperature         = errors.New("config: Temperature must be within [0, 2]")
 	ErrInvalidMaxOutputTokens     = errors.New("config: MaxOutputTokens must be > 0")
 )
@@ -74,6 +75,12 @@ type Config struct {
 
 	LiveMaxRequests int
 	LiveMaxCostUSD  float64
+
+	// ProviderOrder is the OpenRouter provider routing hint: a preferred provider
+	// order. Empty means no routing field is sent at all. ProviderAllowFallbacks
+	// lets the provider fall back when the preferred provider is capacity-limited.
+	ProviderOrder          []string
+	ProviderAllowFallbacks bool
 }
 
 // Default returns a Config populated with conservative lab defaults. It never
@@ -95,6 +102,7 @@ func Default() Config {
 		ProviderTimeout:            90 * time.Second,
 		LiveMaxRequests:            40,
 		LiveMaxCostUSD:             0.05,
+		ProviderAllowFallbacks:     true,
 	}
 }
 
@@ -125,10 +133,10 @@ func (c Config) Validate() error {
 	if c.ParentTimeout <= 0 || c.ChildTimeout <= 0 || c.ProviderTimeout <= 0 {
 		return ErrInvalidTimeout
 	}
-	if c.LiveMaxRequests < 0 {
+	if c.LiveMaxRequests <= 0 {
 		return ErrInvalidLiveMaxRequests
 	}
-	if c.LiveMaxCostUSD < 0 {
+	if c.LiveMaxCostUSD <= 0 {
 		return ErrInvalidLiveMaxCostUSD
 	}
 	return nil
@@ -160,6 +168,8 @@ func LoadFromEnv() (Config, error) {
 	c.ProviderTimeout = envDurOr("LAB_PROVIDER_TIMEOUT", c.ProviderTimeout)
 	c.LiveMaxRequests = envIntOr("LAB_LIVE_MAX_REQUESTS", c.LiveMaxRequests)
 	c.LiveMaxCostUSD = envFloatOr("LAB_LIVE_MAX_COST_USD", c.LiveMaxCostUSD)
+	c.ProviderOrder = envList("LAB_PROVIDER_ORDER")
+	c.ProviderAllowFallbacks = envBoolOr("LAB_PROVIDER_ALLOW_FALLBACKS", c.ProviderAllowFallbacks)
 
 	if c.OpenRouterAPIKey == "" {
 		return c, ErrMissingOpenRouterAPIKey
@@ -172,6 +182,37 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// envList parses a comma-separated environment value into a slice of non-empty,
+// trimmed strings. Unset or empty input yields an empty (nil) slice.
+func envList(key string) []string {
+	v := os.Getenv(key)
+	if v == "" {
+		return nil
+	}
+	parts := strings.Split(v, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// envBoolOr parses an environment value as a bool, falling back to def for an
+// unset or unparseable value.
+func envBoolOr(key string, def bool) bool {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return def
+	}
+	return b
 }
 
 func envIntOr(key string, def int) int {
