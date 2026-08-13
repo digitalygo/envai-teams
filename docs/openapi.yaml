@@ -9,13 +9,17 @@ info:
     not own a team; a chat has id `cht_<ulid>`, `workspace_id`, `user_id` and a
     nullable `team_id` selected at chat creation, with the execution plane
     resolving the team from `chat.team_id` with fallback to the platform
-    default team) and the image and support surface (test generation,
-    generation lifecycle, uploads, model catalog, signed artifact download and
-    provider webhooks). Responses follow Laravel JsonResource with a
-    `{data: ...}` wrapper for single resources and collections, except the
-    provider webhook endpoint which answers a bare `{status: ok}`. The
-    streaming contract is out of scope for this document and is defined in
-    `docs/envai-aaas-progetto.md` section 7.
+    default team), the agent and team surface (user owned agent definitions
+    and teams with one primary orchestrator and ordered members) and the image
+    and support surface (test generation, generation lifecycle, uploads, image
+    model catalog, signed artifact download and provider webhooks), plus the
+    LLM model catalog (`GET /api/v1/models` listing LLM models, team aliases
+    and platform defaults per role). Responses follow Laravel JsonResource
+    with a `{data: ...}` wrapper for single resources and collections, except
+    the provider webhook endpoint which answers a bare `{status: ok}` and the
+    LLM model catalog which answers a top-level `{object, data, defaults}`
+    object. The streaming contract is out of scope for this document and is
+    defined in `docs/envai-aaas-progetto.md` section 7.
   version: 1.0.0
 
 servers:
@@ -163,8 +167,9 @@ paths:
         selects the team through the nullable `team_id`. The request body is
         optional: an absent or empty object creates a chat with `team_id` null,
         which resolves to the platform default team at runtime. `chats.team_id`
-        is a soft reference without a foreign key and without team existence
-        validation in M2.
+        is a nullable 31-character `team_<ulid>` reference with a foreign key
+        to `teams`; chat creation validates that the team exists and belongs to
+        the chat owner, 422 otherwise.
       tags:
         - Chats
       parameters:
@@ -234,6 +239,279 @@ paths:
           $ref: '#/components/responses/AccessDeniedError'
         '404':
           $ref: '#/components/responses/NotFoundError'
+
+  /agents:
+    post:
+      operationId: createAgent
+      summary: Create an agent definition
+      description: >
+        Creates an agent definition with id `agt_<ulid>` owned by the
+        authenticated user. `mode` is `primary` or `subagent`. The optional
+        `model` must be available in the catalog, `name` must be unique among
+        the owner's agent definitions and `config` must not contain
+        `max_tokens` at any nesting depth. The four jsonb fields default to
+        empty values when omitted.
+      tags:
+        - Agents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentCreateRequest'
+      responses:
+        '201':
+          description: Agent definition created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+    get:
+      operationId: listAgents
+      summary: List agent definitions
+      description: Lists the agent definitions owned by the authenticated user.
+      tags:
+        - Agents
+      responses:
+        '200':
+          description: Agent definitions owned by the authenticated user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentCollection'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+
+  /agents/{agent_id}:
+    get:
+      operationId: getAgent
+      summary: Get an agent definition
+      tags:
+        - Agents
+      parameters:
+        - $ref: '#/components/parameters/AgentId'
+      responses:
+        '200':
+          description: Agent definition found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+
+    put:
+      operationId: updateAgent
+      summary: Update an agent definition
+      description: >
+        Updates the agent definition with a subset of the creation fields;
+        at least one updatable field is required and `user_id` is prohibited.
+        Field semantics match creation, including the `max_tokens` prohibition
+        on `config` and the catalog availability check on `model`.
+      tags:
+        - Agents
+      parameters:
+        - $ref: '#/components/parameters/AgentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentUpdateRequest'
+      responses:
+        '200':
+          description: Agent definition updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+    delete:
+      operationId: deleteAgent
+      summary: Delete an agent definition
+      description: >
+        Deletes the agent definition. The request is rejected with 422 when
+        the agent is the orchestrator of at least one team.
+      tags:
+        - Agents
+      parameters:
+        - $ref: '#/components/parameters/AgentId'
+      responses:
+        '204':
+          description: Agent definition deleted
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /teams:
+    post:
+      operationId: createTeam
+      summary: Create a team
+      description: >
+        Creates a team with id `team_<ulid>` owned by the authenticated user.
+        `orchestrator_id` is required and must reference a primary-mode agent
+        owned by the caller. The optional `members` array is ordered:
+        `position` is derived from the array order, `role` is nullable and a
+        member cannot be the orchestrator.
+      tags:
+        - Teams
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TeamCreateRequest'
+      responses:
+        '201':
+          description: Team created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TeamResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+    get:
+      operationId: listTeams
+      summary: List teams
+      description: Lists the teams owned by the authenticated user with their members.
+      tags:
+        - Teams
+      responses:
+        '200':
+          description: Teams owned by the authenticated user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TeamCollection'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+
+  /teams/{team_id}:
+    get:
+      operationId: getTeam
+      summary: Get a team
+      tags:
+        - Teams
+      parameters:
+        - $ref: '#/components/parameters/TeamId'
+      responses:
+        '200':
+          description: Team found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TeamResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+
+    put:
+      operationId: updateTeam
+      summary: Update a team
+      description: >
+        Updates the team with a subset of `name`, `description`,
+        `orchestrator_id` and `members`; at least one updatable field is
+        required. When `members` is present the member list is replaced
+        wholesale, and an empty array clears all members. `user_id` and
+        per-member `position` and `user_id` are prohibited.
+      tags:
+        - Teams
+      parameters:
+        - $ref: '#/components/parameters/TeamId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TeamUpdateRequest'
+      responses:
+        '200':
+          description: Team updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TeamResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+    delete:
+      operationId: deleteTeam
+      summary: Delete a team
+      description: >
+        Deletes the team. Chats referencing the team keep existing with a null
+        `team_id` reference, which resolves to the platform default team at
+        runtime.
+      tags:
+        - Teams
+      parameters:
+        - $ref: '#/components/parameters/TeamId'
+      responses:
+        '204':
+          description: Team deleted
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+
+  /models:
+    get:
+      operationId: listModels
+      summary: List the LLM model catalog
+      description: >
+        Returns the LLM model catalog with team aliases and the platform
+        defaults per role. LLM entries report `deprecated` and `sunset_at`;
+        removed models never appear, deprecated models appear with
+        `deprecated: true`. Team alias entries include the caller's teams and
+        the synthetic `envai-team-default` entry, which has no `created` key.
+        The response is a top-level `{object, data, defaults}` object without
+        a data wrapper.
+      tags:
+        - Models
+      responses:
+        '200':
+          description: Model catalog
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelList'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
 
   /tests/images/generate:
     post:
@@ -556,6 +834,24 @@ components:
         type: string
         pattern: '^[cC][hH][tT]_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
         example: cht_01j5abcdefghjkmnpqrstvwxyz
+    AgentId:
+      name: agent_id
+      in: path
+      required: true
+      description: Agent definition id `agt_<ulid>`, 30 characters
+      schema:
+        type: string
+        pattern: '^[aA][gG][tT]_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
+        example: agt_01j5abcdefghjkmnpqrstvwxyz
+    TeamId:
+      name: team_id
+      in: path
+      required: true
+      description: Team id `team_<ulid>`, 31 characters
+      schema:
+        type: string
+        pattern: '^[tT][eE][aA][mM]_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
+        example: team_01j5abcdefghjkmnpqrstvwxyz
     ImageGenerationRecordId:
       name: record
       in: path
@@ -819,9 +1115,10 @@ components:
       type: object
       description: >
         A chat inside a workspace with id `cht_<ulid>`. The nullable `team_id`
-        selects the team for the chat. It is a soft reference without a foreign
-        key and without team existence validation in M2. The `user_id` property
-        is the owner user.
+        selects the team for the chat. It is a nullable 31-character
+        `team_<ulid>` reference with a foreign key to `teams`, validated at
+        chat creation to exist and belong to the chat owner. The `user_id`
+        property is the owner user.
       required:
         - id
         - workspace_id
@@ -849,10 +1146,10 @@ components:
           maxLength: 31
           description: >
             Team id (conventionally `team_<ulid>`), up to 31 characters,
-            selected at chat creation. Null means the execution plane resolves
-            the platform default team. M2 validates only a nullable string with
-            max length 31: no team existence validation and no foreign key
-            check until the team task introduces the `teams` table.
+            selected at chat creation. It is a foreign key to `teams`; chat
+            creation validates that the team exists and belongs to the chat
+            owner, 422 otherwise. Null means the execution plane resolves the
+            platform default team.
           example: team_01j5abcdefghjkmnpqrstvwxyz
         created_at:
           type: string
@@ -886,8 +1183,9 @@ components:
       description: >
         Optional payload to create a chat inside a workspace. The chat selects
         the team through the nullable `team_id`. A null or absent `team_id`
-        resolves to the platform default team at runtime. M2 performs no team
-        existence validation.
+        resolves to the platform default team at runtime. Chat creation
+        validates that the team exists and belongs to the chat owner, 422
+        otherwise.
       properties:
         team_id:
           type:
@@ -896,10 +1194,666 @@ components:
           maxLength: 31
           description: >
             Team id (conventionally `team_<ulid>`), up to 31 characters, or
-            null to use the platform default team at runtime. M2 validates only
-            a nullable string with max length 31: no existence or foreign key
-            validation.
+            null to use the platform default team at runtime. It is a foreign
+            key to `teams`; chat creation validates that the team exists and
+            belongs to the chat owner, 422 otherwise.
           example: team_01j5abcdefghjkmnpqrstvwxyz
+
+    Agent:
+      type: object
+      description: >
+        An agent definition with id `agt_<ulid>` owned by a user with id
+        `usr_<ulid>`. `mode` is `primary` (usable as team orchestrator) or
+        `subagent`. `config` must not contain `max_tokens` at any nesting
+        depth. The `user_id` property is the owner user.
+      required:
+        - id
+        - user_id
+        - name
+        - description
+        - system_prompt
+        - model
+        - mode
+        - tools_enabled
+        - external_tools_enabled
+        - permissions
+        - can_write_knowledge
+        - can_write_skills
+        - config
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          description: Agent definition id `agt_<ulid>`, 30 characters
+          example: agt_01j5abcdefghjkmnpqrstvwxyz
+        user_id:
+          type: string
+          description: Owner user id `usr_<ulid>`, 30 characters
+          example: usr_01j5abcdefghjkmnpqrstvwxyz
+        name:
+          type: string
+          maxLength: 255
+          description: Agent name, unique per owner
+          example: researcher
+        description:
+          type:
+            - string
+            - 'null'
+          maxLength: 65535
+          description: Free text description, null when not set
+          example: Research specialist
+        system_prompt:
+          type: string
+          description: System prompt of the agent
+        model:
+          type:
+            - string
+            - 'null'
+          maxLength: 255
+          description: >
+            Model id of the catalog, for example
+            `anthropic/claude-sonnet-4-5`. Null means the platform default
+            for the role is used at runtime.
+          example: anthropic/claude-sonnet-4-5
+        mode:
+          type: string
+          description: Agent mode
+          enum:
+            - primary
+            - subagent
+        tools_enabled:
+          type: array
+          description: Tools enabled for the agent, default empty list
+          items:
+            $ref: '#/components/schemas/AgentTool'
+        external_tools_enabled:
+          type: array
+          description: >
+            Tools the agent may receive from the caller, default empty list
+          items:
+            $ref: '#/components/schemas/AgentTool'
+        permissions:
+          type: object
+          additionalProperties: true
+          description: Free form permissions object, default empty object
+        can_write_knowledge:
+          type: boolean
+          description: Whether the agent may write wiki knowledge, default false
+        can_write_skills:
+          type: boolean
+          description: Whether the agent may write skills, default false
+        config:
+          type: object
+          additionalProperties: true
+          description: >
+            Free form agent configuration, default empty object. Must not
+            contain `max_tokens` at any nesting depth.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    AgentResource:
+      type: object
+      description: Laravel JsonResource wrapper for a single agent definition
+      required:
+        - data
+      properties:
+        data:
+          $ref: '#/components/schemas/Agent'
+
+    AgentCollection:
+      type: object
+      description: Laravel JsonResource collection wrapper
+      required:
+        - data
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Agent'
+
+    AgentCreateRequest:
+      type: object
+      description: >
+        Payload to create an agent definition. `name`, `system_prompt` and
+        `mode` are required; `user_id` is prohibited. `description` and
+        `model` are optional and `model` must be available in the catalog
+        when provided. The four jsonb fields default to empty values when
+        omitted.
+      required:
+        - name
+        - system_prompt
+        - mode
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Agent name, unique per owner
+          example: researcher
+        description:
+          type:
+            - string
+            - 'null'
+          maxLength: 65535
+          description: Free text description
+        system_prompt:
+          type: string
+          minLength: 1
+          description: System prompt of the agent
+        model:
+          type:
+            - string
+            - 'null'
+          maxLength: 255
+          description: >
+            Model id of the catalog. When provided it must be available (not
+            removed or past sunset), otherwise the request is rejected with
+            422.
+          example: anthropic/claude-sonnet-4-5
+        mode:
+          type: string
+          description: Agent mode
+          enum:
+            - primary
+            - subagent
+        tools_enabled:
+          type: array
+          description: Tools enabled for the agent, default empty list
+          items:
+            $ref: '#/components/schemas/AgentTool'
+        external_tools_enabled:
+          type: array
+          description: Tools the agent may receive from the caller, default empty list
+          items:
+            $ref: '#/components/schemas/AgentTool'
+        permissions:
+          type: object
+          additionalProperties: true
+          description: Free form permissions object, default empty object
+        can_write_knowledge:
+          type: boolean
+          description: Whether the agent may write wiki knowledge, default false
+        can_write_skills:
+          type: boolean
+          description: Whether the agent may write skills, default false
+        config:
+          type: object
+          additionalProperties: true
+          description: >
+            Free form agent configuration, default empty object. Must not
+            contain `max_tokens` at any nesting depth.
+
+    AgentUpdateRequest:
+      type: object
+      description: >
+        Payload to update an agent definition. Any subset of the creation
+        fields is accepted and at least one updatable field is required;
+        `user_id` is prohibited. Field semantics match creation.
+      anyOf:
+        - required:
+            - name
+        - required:
+            - description
+        - required:
+            - system_prompt
+        - required:
+            - model
+        - required:
+            - mode
+        - required:
+            - tools_enabled
+        - required:
+            - external_tools_enabled
+        - required:
+            - permissions
+        - required:
+            - can_write_knowledge
+        - required:
+            - can_write_skills
+        - required:
+            - config
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Agent name, unique per owner
+          example: researcher
+        description:
+          type:
+            - string
+            - 'null'
+          maxLength: 65535
+          description: Free text description
+        system_prompt:
+          type: string
+          minLength: 1
+          description: System prompt of the agent
+        model:
+          type:
+            - string
+            - 'null'
+          maxLength: 255
+          description: >
+            Model id of the catalog. When provided it must be available (not
+            removed or past sunset), otherwise the request is rejected with
+            422.
+          example: anthropic/claude-sonnet-4-5
+        mode:
+          type: string
+          description: Agent mode
+          enum:
+            - primary
+            - subagent
+        tools_enabled:
+          type: array
+          description: Tools enabled for the agent, default empty list
+          items:
+            $ref: '#/components/schemas/AgentTool'
+        external_tools_enabled:
+          type: array
+          description: Tools the agent may receive from the caller, default empty list
+          items:
+            $ref: '#/components/schemas/AgentTool'
+        permissions:
+          type: object
+          additionalProperties: true
+          description: Free form permissions object, default empty object
+        can_write_knowledge:
+          type: boolean
+          description: Whether the agent may write wiki knowledge, default false
+        can_write_skills:
+          type: boolean
+          description: Whether the agent may write skills, default false
+        config:
+          type: object
+          additionalProperties: true
+          description: >
+            Free form agent configuration, default empty object. Must not
+            contain `max_tokens` at any nesting depth.
+
+    AgentTool:
+      type: object
+      description: >
+        Tool reference of `tools_enabled` or `external_tools_enabled`. The
+        `name` is required; additional keys are allowed.
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          maxLength: 255
+          description: Tool name
+          example: read_wiki
+      additionalProperties: true
+
+    Team:
+      type: object
+      description: >
+        A team with id `team_<ulid>` owned by a user with id `usr_<ulid>`.
+        It has exactly one orchestrator, a primary-mode agent owned by the
+        same user, and an ordered member list. The `user_id` property is
+        the owner user.
+      required:
+        - id
+        - user_id
+        - name
+        - description
+        - orchestrator_id
+        - members
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          description: Team id `team_<ulid>`, 31 characters
+          example: team_01j5abcdefghjkmnpqrstvwxyz
+        user_id:
+          type: string
+          description: Owner user id `usr_<ulid>`, 30 characters
+          example: usr_01j5abcdefghjkmnpqrstvwxyz
+        name:
+          type: string
+          maxLength: 255
+          description: Team name, unique per owner
+          example: Research team
+        description:
+          type:
+            - string
+            - 'null'
+          maxLength: 65535
+          description: Free text description, null when not set
+        orchestrator_id:
+          type: string
+          description: >
+            Agent definition id `agt_<ulid>`, 30 characters, of the
+            primary-mode orchestrator agent owned by the same user
+          example: agt_01j5abcdefghjkmnpqrstvwxyz
+        members:
+          type: array
+          description: Ordered team members, sorted by position
+          items:
+            $ref: '#/components/schemas/TeamMember'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    TeamResource:
+      type: object
+      description: Laravel JsonResource wrapper for a single team
+      required:
+        - data
+      properties:
+        data:
+          $ref: '#/components/schemas/Team'
+
+    TeamCollection:
+      type: object
+      description: Laravel JsonResource collection wrapper
+      required:
+        - data
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Team'
+
+    TeamCreateRequest:
+      type: object
+      description: >
+        Payload to create a team. `name` and `orchestrator_id` are required;
+        `orchestrator_id` must reference a primary-mode agent owned by the
+        caller. `members` is optional and ordered: `position` is derived from
+        the array order. `user_id` and per-member `position` and `user_id`
+        are prohibited.
+      required:
+        - name
+        - orchestrator_id
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Team name, unique per owner
+          example: Research team
+        description:
+          type:
+            - string
+            - 'null'
+          maxLength: 65535
+          description: Free text description
+        orchestrator_id:
+          type: string
+          description: >
+            Agent definition id `agt_<ulid>`, 30 characters. Must reference a
+            primary-mode agent owned by the caller, otherwise the request is
+            rejected with 422.
+          example: agt_01j5abcdefghjkmnpqrstvwxyz
+        members:
+          type: array
+          description: >
+            Ordered member list; `position` is derived from the array order.
+            Empty when absent.
+          items:
+            $ref: '#/components/schemas/TeamMemberCreateRequest'
+
+    TeamUpdateRequest:
+      type: object
+      description: >
+        Payload to update a team. Any subset of `name`, `description`,
+        `orchestrator_id` and `members` is accepted and at least one updatable
+        field is required. When `members` is present the member list is
+        replaced wholesale, and an empty array clears all members. `user_id`
+        and per-member `position` and `user_id` are prohibited.
+      anyOf:
+        - required:
+            - name
+        - required:
+            - description
+        - required:
+            - orchestrator_id
+        - required:
+            - members
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Team name, unique per owner
+          example: Research team
+        description:
+          type:
+            - string
+            - 'null'
+          maxLength: 65535
+          description: Free text description
+        orchestrator_id:
+          type: string
+          description: >
+            Agent definition id `agt_<ulid>`, 30 characters. Must reference a
+            primary-mode agent owned by the caller, otherwise the request is
+            rejected with 422. When the orchestrator changes without
+            `members`, it must not be an existing member.
+          example: agt_01j5abcdefghjkmnpqrstvwxyz
+        members:
+          type: array
+          description: >
+            Ordered member list; `position` is derived from the array order.
+            When present the previous member list is replaced; an empty array
+            clears all members.
+          items:
+            $ref: '#/components/schemas/TeamMemberCreateRequest'
+
+    TeamMember:
+      type: object
+      description: >
+        Team member record with the resolved agent name and the pivot
+        position and role.
+      required:
+        - agent_definition_id
+        - name
+        - position
+        - role
+      properties:
+        agent_definition_id:
+          type: string
+          description: Agent definition id `agt_<ulid>`, 30 characters
+          example: agt_01j5abcdefghjkmnpqrstvwxyz
+        name:
+          type: string
+          description: Name of the member agent definition
+          example: researcher
+        position:
+          type: integer
+          description: Member position in the team, derived from the request array order
+          example: 0
+        role:
+          type:
+            - string
+            - 'null'
+          description: Team scoped role label, null when not set
+          example: research
+
+    TeamMemberCreateRequest:
+      type: object
+      description: >
+        Member reference accepted in team create and update payloads.
+        `agent_definition_id` must reference an agent definition owned by the
+        caller, must be distinct from the other members and cannot be the
+        orchestrator. `position` is derived from the array order and is
+        prohibited here; `user_id` is prohibited.
+      required:
+        - agent_definition_id
+      properties:
+        agent_definition_id:
+          type: string
+          description: Agent definition id `agt_<ulid>`, 30 characters
+          example: agt_01j5abcdefghjkmnpqrstvwxyz
+        role:
+          type:
+            - string
+            - 'null'
+          maxLength: 255
+          description: Team scoped role label, null when not set
+          example: research
+
+    ModelList:
+      type: object
+      description: >
+        Top-level model catalog response without a data wrapper: `object` is
+        always `list`, `data` mixes LLM entries and team alias entries and
+        `defaults` carries the platform default model id per role.
+      required:
+        - object
+        - data
+        - defaults
+      properties:
+        object:
+          type: string
+          enum:
+            - list
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ModelListEntry'
+        defaults:
+          $ref: '#/components/schemas/ModelDefaults'
+
+    ModelListEntry:
+      type: object
+      description: Single catalog entry, either an LLM or a team alias
+      oneOf:
+        - $ref: '#/components/schemas/LlmModelEntry'
+        - $ref: '#/components/schemas/TeamModelEntry'
+
+    LlmModelEntry:
+      type: object
+      description: >
+        LLM entry of the catalog. `owned_by` is the model provider. Models
+        past sunset are removed from the catalog and never appear; deprecated
+        models appear with `deprecated: true` until sunset.
+      required:
+        - id
+        - object
+        - created
+        - owned_by
+        - type
+        - deprecated
+        - sunset_at
+      properties:
+        id:
+          type: string
+          description: Canonical model id
+          example: anthropic/claude-sonnet-4-5
+        object:
+          type: string
+          enum:
+            - model
+        created:
+          type: integer
+          description: Unix timestamp of the model release date
+          example: 1759190400
+        owned_by:
+          type: string
+          description: Model provider
+          example: anthropic
+        type:
+          type: string
+          enum:
+            - llm
+        deprecated:
+          type: boolean
+          description: Whether the model is in the deprecation period before sunset
+          example: false
+        sunset_at:
+          type:
+            - string
+            - 'null'
+          format: date-time
+          description: ISO 8601 sunset date, null when the model is never removed
+          example: '2027-05-21T00:00:00+00:00'
+
+    TeamModelEntry:
+      type: object
+      description: >
+        Team alias entry of the catalog. `team_id` is the team key, or null
+        for the synthetic `envai-team-default` entry which has no `created`
+        key. `deprecated` is always false and `sunset_at` is always null.
+      required:
+        - id
+        - object
+        - type
+        - owned_by
+        - team_id
+        - deprecated
+        - sunset_at
+      properties:
+        id:
+          type: string
+          description: >
+            Team key `team_<ulid>` or `envai-team-default` for the synthetic
+            entry
+          example: envai-team-default
+        object:
+          type: string
+          enum:
+            - model
+        type:
+          type: string
+          enum:
+            - team
+        owned_by:
+          type: string
+          enum:
+            - envai
+        team_id:
+          type:
+            - string
+            - 'null'
+          description: Team id `team_<ulid>`, null for the synthetic default entry
+          example: team_01j5abcdefghjkmnpqrstvwxyz
+        created:
+          type: integer
+          description: >
+            Unix timestamp of the team creation; absent for the synthetic
+            `envai-team-default` entry
+          example: 1759190400
+        deprecated:
+          type: boolean
+          enum:
+            - false
+        sunset_at:
+          type:
+            - string
+            - 'null'
+          enum:
+            - null
+
+    ModelDefaults:
+      type: object
+      description: >
+        Platform default model id per role, used at runtime when no model is
+        configured.
+      required:
+        - orchestrator
+        - subagent
+      properties:
+        orchestrator:
+          type: string
+          description: Default model id for the orchestrator role
+          example: anthropic/claude-sonnet-4-5
+        subagent:
+          type: string
+          description: Default model id for the subagent role
+          example: openai/gpt-5-mini
 
     TestImageGenerateRequest:
       type: object
