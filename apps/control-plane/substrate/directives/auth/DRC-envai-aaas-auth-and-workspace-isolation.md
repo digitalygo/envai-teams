@@ -49,7 +49,7 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 
 ### Single Postgres rule
 
-- Laravel remains the only owner of migrations. Go connects through `pgbouncer:6432` with a limited role that may `SELECT` `workspaces`, `chats`, `teams`, `team_agent` and `agent_definitions` and may `SELECT` plus `INSERT` plus `UPDATE` on `completions` metadata and on wiki, skills and memory through the fake filesystem api. No direct agent sql may be allowed.
+- Laravel remains the only owner of migrations. Go connects through `pgbouncer:6432` with a limited role that may `SELECT` `workspaces`, `chats`, `teams`, `team_agents` and `agent_definitions` and may `SELECT` plus `INSERT` plus `UPDATE` on `completions` metadata and on wiki, skills and memory through the fake filesystem api. No direct agent sql may be allowed.
 
 ## Inputs and outputs
 

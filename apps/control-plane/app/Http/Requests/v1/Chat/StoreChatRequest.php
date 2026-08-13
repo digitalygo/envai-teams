@@ -8,6 +8,7 @@ use App\Models\Chat;
 use App\Models\Workspace;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Validation\Rule;
 
 final class StoreChatRequest extends FormRequest
 {
@@ -21,12 +22,14 @@ final class StoreChatRequest extends FormRequest
     }
 
     /**
-     * @return array<string, array<int, string>>
+     * @return array<string, array<int, mixed>>
      */
     public function rules(): array
     {
+        $user = $this->user();
+
         return [
-            'team_id' => ['nullable', 'string', 'max:31'],
+            'team_id' => ['nullable', 'string', 'max:31', Rule::exists('teams', 'id')->where('user_id', $user->getKey())],
             'workspace_id' => ['prohibited'],
             'user_id' => ['prohibited'],
         ];

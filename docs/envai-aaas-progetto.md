@@ -224,7 +224,7 @@ Entità:
 - **chat** — istanza con `id` `cht_<ulid>`, `workspace_id`, `user_id` e `team_id` nullable
 - **api_key** — jwt a scadenza configurabile, con `jti`, `kid`, `scopes` e `exp`
 
-`chats.team_id` è oggi una soft reference senza vincolo di foreign key: la tabella `teams` arriverà con il task Team, che introdurrà anche la FK. Quando `team_id` è null, al runtime Go si usa il team default di piattaforma (vedi §6.5). Non esiste override del team per singola completion.
+`chats.team_id` ha ora la foreign key verso `teams` con validazione in creazione chat: il team deve esistere e appartenere al proprietario della chat (422 altrimenti), come implementato dal task Team M3. Quando `team_id` è null, al runtime Go si usa il team default di piattaforma (vedi §6.5). Non esiste override del team per singola completion.
 
 Lo stato wiki, skills e `MEMORY.md` è collegato al workspace, non allo Sprite, ed è esposto solo via fake filesystem api.
 
@@ -332,7 +332,7 @@ Ad ogni richiesta di completamento (qualsiasi dei tre trasporti), Go:
 
 1. valida il jwt via JWKS + Redis denylist (vedi §8), autorizza `workspace_id` + `chat_id` contro gli scopes del jwt
 2. carica la chat e risolve il team con `SELECT` su `chats`: usa il `team_id` persistito sulla chat e, se è null, il team default di piattaforma. Nessun override del team per singola completion
-3. per ogni `agent_definition` risolve prompt, modello secondo §6.4 e tool effettivi con `SELECT` su `teams`, `team_agent` e `agent_definitions`
+3. per ogni `agent_definition` risolve prompt, modello secondo §6.4 e tool effettivi con `SELECT` su `teams`, `team_agents` e `agent_definitions`
 4. inizializza il fake filesystem api con wiki, skills e `MEMORY.md` del workspace
 5. inietta la configurazione nel container del team e avvia lo stream di eventi. Più chat e stream in parallelo sono possibili sullo stesso workspace
 
@@ -643,7 +643,7 @@ Laravel (control plane) — owner delle migration
     └── completions (solo metadata, senza contenuto — scritta da Go)
 
 Go gateway (execution plane) — ruolo limitato su Postgres, via PgBouncer
-  ├── read: workspaces, chats, teams, team_agent, agent_definitions, models_defaults
+  ├── read: workspaces, chats, teams, team_agents, agent_definitions, models_defaults
   │         wiki, skills, memory (solo via fake filesystem api, non via query diretta degli agenti)
   └── write: completions metadata + wiki, skills, memory se modificati via fake filesystem api
 

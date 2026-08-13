@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Models\Chat;
+use App\Models\Team;
 use App\Models\User;
 use App\Models\Workspace;
 use Illuminate\Support\Str;
@@ -11,9 +12,10 @@ describe('Get Chat endpoint', function (): void {
     it('returns a chat inside an owned workspace', function (): void {
         $user = User::factory()->create();
         $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        $team = Team::factory()->create(['user_id' => $user->getKey()]);
         $chat = Chat::factory()->create([
             'workspace_id' => $workspace->getKey(),
-            'team_id' => 'team_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+            'team_id' => $team->getKey(),
         ]);
 
         $response = $this->actingAs($user)->getJson("/api/v1/workspaces/{$workspace->getKey()}/chats/{$chat->getKey()}");
@@ -23,7 +25,7 @@ describe('Get Chat endpoint', function (): void {
             ->assertJsonPath('data.id', $chat->getKey())
             ->assertJsonPath('data.workspace_id', $workspace->getKey())
             ->assertJsonPath('data.user_id', $user->getKey())
-            ->assertJsonPath('data.team_id', 'team_01ARZ3NDEKTSV4RRFFQ69G5FAV')
+            ->assertJsonPath('data.team_id', $team->getKey())
             ->assertJsonStructure([
                 'data' => [
                     'id',
@@ -40,9 +42,10 @@ describe('Get Chat endpoint', function (): void {
         $user = User::factory()->create();
         $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
         $otherWorkspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        $team = Team::factory()->create(['user_id' => $user->getKey()]);
         $chat = Chat::factory()->create([
             'workspace_id' => $workspace->getKey(),
-            'team_id' => 'team_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+            'team_id' => $team->getKey(),
         ]);
 
         $response = $this->actingAs($user)->getJson("/api/v1/workspaces/{$otherWorkspace->getKey()}/chats/{$chat->getKey()}");
@@ -74,14 +77,14 @@ describe('Get Chat endpoint', function (): void {
     it('returns the correct chat detail per chat id inside the same workspace namespace (no completion history in scope)', function (): void {
         $user = User::factory()->create();
         $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $teamId = 'team_01ARZ3NDEKTSV4RRFFQ69G5FAV';
+        $team = Team::factory()->create(['user_id' => $user->getKey()]);
         $chatWithoutTeam = Chat::factory()->create([
             'workspace_id' => $workspace->getKey(),
             'team_id' => null,
         ]);
         $chatWithTeam = Chat::factory()->create([
             'workspace_id' => $workspace->getKey(),
-            'team_id' => $teamId,
+            'team_id' => $team->getKey(),
         ]);
 
         $this->actingAs($user)->getJson("/api/v1/workspaces/{$workspace->getKey()}/chats/{$chatWithoutTeam->getKey()}")
@@ -92,7 +95,7 @@ describe('Get Chat endpoint', function (): void {
         $this->actingAs($user)->getJson("/api/v1/workspaces/{$workspace->getKey()}/chats/{$chatWithTeam->getKey()}")
             ->assertOk()
             ->assertJsonPath('data.id', $chatWithTeam->getKey())
-            ->assertJsonPath('data.team_id', $teamId);
+            ->assertJsonPath('data.team_id', $team->getKey());
     });
 
     it('returns 404 for a non-existent chat', function (): void {

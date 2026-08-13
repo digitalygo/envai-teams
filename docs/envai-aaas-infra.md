@@ -130,13 +130,13 @@ Postgres (unico)
 
 Privilegi Go:
 
-- read: `workspaces`, `chats`, `teams`, `team_agent`, `agent_definitions`, `models_defaults`, `api_keys` (solo `jti` e `revoked_at` se non si usa Redis)
+- read: `workspaces`, `chats`, `teams`, `team_agents`, `agent_definitions`, `models_defaults`, `api_keys` (solo `jti` e `revoked_at` se non si usa Redis)
 - read e write via fake filesystem api: `wiki`, `skills`, `memory` (esposte solo come api, non lette dagli agenti via sql)
 - write: `completions` (solo metadata, senza contenuto)
 
 Go si connette via `pgx` attraverso `PgBouncer` in modalità transazionale. Tutte le query sono per `workspace_id` e `chat_id`.
 
-`chats.team_id` è una soft reference senza vincolo di foreign key: la tabella `teams` arriverà con il task Team, che aggiungerà anche la FK. Al runtime Go risolve il team da `chat.team_id`; quando è null usa il team default di piattaforma. Non esiste override del team per singola completion.
+`chats.team_id` ha ora la foreign key verso `teams`, introdotta dal task Team M3: la creazione della chat valida che il team esista e appartenga al proprietario della chat (422 altrimenti). Al runtime Go risolve il team da `chat.team_id`; quando è null usa il team default di piattaforma. Non esiste override del team per singola completion.
 
 ### 6.1 Tabella completions (scritta da Go, letta da Laravel)
 

@@ -37,19 +37,15 @@ describe('workspaces and chats schema', function (): void {
         ]))->toThrow(QueryException::class);
     });
 
-    it('accepts a nullable team_id without a foreign key', function (): void {
+    it('rejects a chat referencing a missing team', function (): void {
         $owner = User::factory()->create();
         $workspace = Workspace::factory()->create(['user_id' => $owner->getKey()]);
 
-        $teamId = 'team_01ARZ3NDEKTSV4RRFFQ69G5FAV';
-        $chat = Chat::factory()->create([
+        expect(fn () => Chat::factory()->create([
             'workspace_id' => $workspace->getKey(),
             'user_id' => $owner->getKey(),
-            'team_id' => $teamId,
-        ]);
-
-        expect($chat->team_id)->toBe($teamId);
-        expect(strlen($chat->team_id))->toBe(31);
+            'team_id' => 'team_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+        ]))->toThrow(QueryException::class);
     });
 
     it('cascades chat deletion when the workspace is deleted', function (): void {

@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Models\Chat;
+use App\Models\Team;
 use App\Models\User;
 use App\Models\Workspace;
 
@@ -36,19 +37,19 @@ describe('Store Chat endpoint', function (): void {
     it('preserves a canonical 31 character team_id on chat creation', function (): void {
         $user = User::factory()->create();
         $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $teamId = 'team_01ARZ3NDEKTSV4RRFFQ69G5FAV';
-        expect(strlen($teamId))->toBe(31);
+        $team = Team::factory()->create(['user_id' => $user->getKey()]);
+        expect(strlen($team->getKey()))->toBe(31);
 
         $response = $this->actingAs($user)->postJson("/api/v1/workspaces/{$workspace->getKey()}/chats", [
-            'team_id' => $teamId,
+            'team_id' => $team->getKey(),
         ]);
 
         $response
             ->assertCreated()
-            ->assertJsonPath('data.team_id', $teamId);
+            ->assertJsonPath('data.team_id', $team->getKey());
 
         $chat = Chat::query()->where('workspace_id', $workspace->getKey())->sole();
-        expect($chat->team_id)->toBe($teamId);
+        expect($chat->team_id)->toBe($team->getKey());
     });
 
     it('rejects a team_id longer than 31 characters', function (): void {
@@ -77,6 +78,38 @@ describe('Store Chat endpoint', function (): void {
             ->assertStatus(422)
             ->assertJsonPath('error.type', 'validation_error')
             ->assertJsonPath('error.details.team_id', ['The team id field must be a string.']);
+    });
+
+    it('rejects a team_id owned by another user', function (): void {
+        $user = User::factory()->create();
+        $other = User::factory()->create();
+        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        $foreignTeam = Team::factory()->create(['user_id' => $other->getKey()]);
+
+        $response = $this->actingAs($user)->postJson("/api/v1/workspaces/{$workspace->getKey()}/chats", [
+            'team_id' => $foreignTeam->getKey(),
+        ]);
+
+        $response
+            ->assertStatus(422)
+            ->assertJsonPath('error.type', 'validation_error')
+            ->assertJsonValidationErrors('team_id', 'error.details')
+            ->assertJsonMissingPath('data');
+    });
+
+    it('rejects a nonexistent team_id', function (): void {
+        $user = User::factory()->create();
+        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+
+        $response = $this->actingAs($user)->postJson("/api/v1/workspaces/{$workspace->getKey()}/chats", [
+            'team_id' => 'team_doesnotexist',
+        ]);
+
+        $response
+            ->assertStatus(422)
+            ->assertJsonPath('error.type', 'validation_error')
+            ->assertJsonValidationErrors('team_id', 'error.details')
+            ->assertJsonMissingPath('data');
     });
 
     it('rejects workspace_id and user_id in the payload', function (): void {

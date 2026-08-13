@@ -2,6 +2,11 @@
 
 declare(strict_types=1);
 
+use App\Actions\v1\Agent\DeleteAgentAction;
+use App\Actions\v1\Agent\GetAgentAction;
+use App\Actions\v1\Agent\IndexAgentAction;
+use App\Actions\v1\Agent\StoreAgentAction;
+use App\Actions\v1\Agent\UpdateAgentAction;
 use App\Actions\v1\Artifact\Download as ArtifactDownload;
 use App\Actions\v1\Chat\GetChatAction;
 use App\Actions\v1\Chat\IndexChatAction;
@@ -10,8 +15,14 @@ use App\Actions\v1\Image\Generate as ImageGenerate;
 use App\Actions\v1\Image\Get as ImageGet;
 use App\Actions\v1\Image\Models as ImageModels;
 use App\Actions\v1\Image\Upload as ImageUpload;
+use App\Actions\v1\Model\IndexModelAction;
 use App\Actions\v1\ProviderWebhook\Handle as ProviderWebhookHandle;
 use App\Actions\v1\System\UpSystemAction;
+use App\Actions\v1\Team\DeleteTeamAction;
+use App\Actions\v1\Team\GetTeamAction;
+use App\Actions\v1\Team\IndexTeamAction;
+use App\Actions\v1\Team\StoreTeamAction;
+use App\Actions\v1\Team\UpdateTeamAction;
 use App\Actions\v1\Tests\Images\GenerateImageAction;
 use App\Actions\v1\Workspace\GetWorkspaceAction;
 use App\Actions\v1\Workspace\IndexWorkspaceAction;
@@ -59,5 +70,31 @@ Route::group(['prefix' => 'v1'], function () {
                 Route::get('/{chat}', GetChatAction::class)->scopeBindings();
             });
         });
+    });
+
+    Route::group(['prefix' => 'agents', 'middleware' => 'auth'], function () {
+        Route::post('/', StoreAgentAction::class);
+        Route::get('/', IndexAgentAction::class);
+
+        Route::group(['prefix' => '{agent}'], function () {
+            Route::get('/', GetAgentAction::class);
+            Route::put('/', UpdateAgentAction::class);
+            Route::delete('/', DeleteAgentAction::class);
+        });
+    });
+
+    Route::group(['prefix' => 'teams', 'middleware' => 'auth'], function () {
+        Route::post('/', StoreTeamAction::class);
+        Route::get('/', IndexTeamAction::class);
+
+        Route::group(['prefix' => '{team}'], function () {
+            Route::get('/', GetTeamAction::class);
+            Route::put('/', UpdateTeamAction::class);
+            Route::delete('/', DeleteTeamAction::class);
+        });
+    });
+
+    Route::group(['prefix' => 'models', 'middleware' => 'auth'], function () {
+        Route::get('/', IndexModelAction::class);
     });
 });

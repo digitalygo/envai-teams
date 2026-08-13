@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Models\Chat;
+use App\Models\Team;
 use App\Models\User;
 use App\Models\Workspace;
 
@@ -28,7 +29,7 @@ describe('Index Chat endpoint', function (): void {
         $user = User::factory()->create();
         $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
         $otherWorkspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $teamId = 'team_01ARZ3NDEKTSV4RRFFQ69G5FAV';
+        $team = Team::factory()->create(['user_id' => $user->getKey()]);
 
         $chatWithoutTeam = Chat::factory()->create([
             'workspace_id' => $workspace->getKey(),
@@ -37,7 +38,7 @@ describe('Index Chat endpoint', function (): void {
         ]);
         $chatWithTeam = Chat::factory()->create([
             'workspace_id' => $workspace->getKey(),
-            'team_id' => $teamId,
+            'team_id' => $team->getKey(),
             'created_at' => '2026-01-02 00:00:00',
         ]);
         $foreignChat = Chat::factory()->create([
@@ -53,7 +54,7 @@ describe('Index Chat endpoint', function (): void {
             ->assertJsonPath('data.0.id', $chatWithoutTeam->getKey())
             ->assertJsonPath('data.0.team_id', null)
             ->assertJsonPath('data.1.id', $chatWithTeam->getKey())
-            ->assertJsonPath('data.1.team_id', $teamId)
+            ->assertJsonPath('data.1.team_id', $team->getKey())
             ->assertJsonPath('data.0.workspace_id', $workspace->getKey())
             ->assertJsonPath('data.1.workspace_id', $workspace->getKey());
 
