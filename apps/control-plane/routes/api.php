@@ -7,6 +7,9 @@ use App\Actions\v1\Agent\GetAgentAction;
 use App\Actions\v1\Agent\IndexAgentAction;
 use App\Actions\v1\Agent\StoreAgentAction;
 use App\Actions\v1\Agent\UpdateAgentAction;
+use App\Actions\v1\ApiKey\DeleteApiKeyAction;
+use App\Actions\v1\ApiKey\IndexApiKeyAction;
+use App\Actions\v1\ApiKey\StoreApiKeyAction;
 use App\Actions\v1\Artifact\Download as ArtifactDownload;
 use App\Actions\v1\Chat\GetChatAction;
 use App\Actions\v1\Chat\IndexChatAction;
@@ -56,7 +59,7 @@ Route::group(['prefix' => 'v1'], function () {
         Route::post('/{provider}', ProviderWebhookHandle::class);
     });
 
-    Route::group(['prefix' => 'workspaces', 'middleware' => 'auth'], function () {
+    Route::group(['prefix' => 'workspaces', 'middleware' => 'auth:web,api-key'], function () {
         Route::post('/', StoreWorkspaceAction::class);
         Route::get('/', IndexWorkspaceAction::class);
 
@@ -72,7 +75,7 @@ Route::group(['prefix' => 'v1'], function () {
         });
     });
 
-    Route::group(['prefix' => 'agents', 'middleware' => 'auth'], function () {
+    Route::group(['prefix' => 'agents', 'middleware' => 'auth:web,api-key'], function () {
         Route::post('/', StoreAgentAction::class);
         Route::get('/', IndexAgentAction::class);
 
@@ -83,7 +86,7 @@ Route::group(['prefix' => 'v1'], function () {
         });
     });
 
-    Route::group(['prefix' => 'teams', 'middleware' => 'auth'], function () {
+    Route::group(['prefix' => 'teams', 'middleware' => 'auth:web,api-key'], function () {
         Route::post('/', StoreTeamAction::class);
         Route::get('/', IndexTeamAction::class);
 
@@ -94,7 +97,16 @@ Route::group(['prefix' => 'v1'], function () {
         });
     });
 
-    Route::group(['prefix' => 'models', 'middleware' => 'auth'], function () {
+    Route::group(['prefix' => 'models', 'middleware' => 'auth:web,api-key'], function () {
         Route::get('/', IndexModelAction::class);
+    });
+
+    Route::group(['prefix' => 'api-keys', 'middleware' => 'auth:web,api-key'], function () {
+        Route::post('/', StoreApiKeyAction::class);
+        Route::get('/', IndexApiKeyAction::class);
+
+        Route::group(['prefix' => '{apiKey}'], function () {
+            Route::delete('/', DeleteApiKeyAction::class);
+        });
     });
 });
