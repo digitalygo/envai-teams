@@ -14,7 +14,10 @@ info:
     and support surface (test generation, generation lifecycle, uploads, image
     model catalog, signed artifact download and provider webhooks), plus the
     LLM model catalog (`GET /api/v1/models` listing LLM models, team aliases
-    and platform defaults per role). Responses follow Laravel JsonResource
+    and platform defaults per role), the api key surface
+    (`POST`/`GET /api/v1/api-keys`, `DELETE /api/v1/api-keys/{key_id}`) and
+    the public JWKS endpoint (`GET /.well-known/jwks.json`) publishing the
+    Ed25519 signing keys. Responses follow Laravel JsonResource
     with a `{data: ...}` wrapper for single resources and collections, except
     the provider webhook endpoint which answers a bare `{status: ok}` and the
     LLM model catalog which answers a top-level `{object, data, defaults}`
@@ -58,6 +61,28 @@ paths:
                       env:
                         type: string
                         example: local
+
+  /.well-known/jwks.json:
+    servers:
+      - url: http://localhost:8111
+        description: Local development server
+    get:
+      operationId: getJwks
+      summary: Publish the public signing keys
+      description: >
+        Public endpoint serving the JSON Web Key Set of the control plane. It
+        publishes every Ed25519 signing key, active and retired, with its
+        `kid` (`sig_<ulid>`), so tokens signed before a rotation keep
+        verifying. No authentication.
+      tags:
+        - System
+      responses:
+        '200':
+          description: JSON Web Key Set
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JwksDocument'
 
   /workspaces:
     post:
@@ -513,6 +538,89 @@ paths:
         '401':
           $ref: '#/components/responses/UnauthenticatedError'
 
+  /api-keys:
+    post:
+      operationId: createApiKey
+      summary: Create an api key
+      description: >
+        Creates a long lived api key for the authenticated user. The plaintext
+        token `envai_sk_<ulid><jwt>` appears only in the 201 response and is
+        never persisted: the control plane stores the sha256 hash of the token,
+        the `jti` (`key_<ulid>`), the signing key `kid` (`sig_<ulid>`),
+        nullable `expires_at` and `revoked_at`, the owner `user_id`, `name`
+        and `scopes`. The jwt is signed with EdDSA and carries no workspace or
+        chat claim.
+      tags:
+        - Api keys
+      security:
+        - session: []
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApiKeyCreate'
+      responses:
+        '201':
+          description: Api key created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyCreated'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+    get:
+      operationId: listApiKeys
+      summary: List api keys
+      description: >
+        Lists the api keys owned by the authenticated user with their
+        metadata. The plaintext token is never included.
+      tags:
+        - Api keys
+      security:
+        - session: []
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Api keys owned by the authenticated user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyCollection'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+
+  /api-keys/{key_id}:
+    delete:
+      operationId: deleteApiKey
+      summary: Revoke an api key
+      description: >
+        Revokes the api key: the control plane sets `revoked_at` and adds the
+        `jti` to the Redis denylist so the key stops working immediately even
+        when the jwt has a far future expiry. The row is never deleted. The
+        request is rejected with 403 when the key belongs to another user and
+        with 404 when the key does not exist.
+      tags:
+        - Api keys
+      parameters:
+        - $ref: '#/components/parameters/KeyId'
+      security:
+        - session: []
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Api key revoked
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+
   /tests/images/generate:
     post:
       operationId: testGenerateImage
@@ -815,6 +923,17 @@ paths:
           $ref: '#/components/responses/ServerError'
 
 components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: session
+      description: Laravel web session cookie used by dashboard callers
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Long lived api key token `envai_sk_<ulid><jwt>` signed with EdDSA
   parameters:
     WorkspaceId:
       name: workspace_id
@@ -852,6 +971,15 @@ components:
         type: string
         pattern: '^[tT][eE][aA][mM]_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
         example: team_01j5abcdefghjkmnpqrstvwxyz
+    KeyId:
+      name: key_id
+      in: path
+      required: true
+      description: Api key id `key_<ulid>`, 30 characters
+      schema:
+        type: string
+        pattern: '^[kK][eE][yY]_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
+        example: key_01j5abcdefghjkmnpqrstvwxyz
     ImageGenerationRecordId:
       name: record
       in: path
@@ -1704,6 +1832,178 @@ components:
           maxLength: 255
           description: Team scoped role label, null when not set
           example: research
+
+    ApiKey:
+      type: object
+      description: >
+        Api key metadata. The plaintext token is never included: it appears
+        only in the 201 creation response.
+      required:
+        - id
+        - name
+        - scopes
+        - expires_at
+        - revoked_at
+        - created_at
+      properties:
+        id:
+          type: string
+          description: Api key id `key_<ulid>`, 30 characters, the jwt `jti`
+          example: key_01j5abcdefghjkmnpqrstvwxyz
+        name:
+          type: string
+          maxLength: 255
+          description: Api key name
+          example: ci-deploy
+        scopes:
+          type: array
+          description: Capability scopes of the key, default `["completions:write"]`
+          items:
+            type: string
+            enum:
+              - completions:write
+          example:
+            - completions:write
+        expires_at:
+          type:
+            - string
+            - 'null'
+          format: date-time
+          description: >
+            Expiration timestamp, null when the key never expires. The jwt
+            omits `exp` in that case and stays valid until revocation.
+          example: '2026-09-09T00:00:00+00:00'
+        revoked_at:
+          type:
+            - string
+            - 'null'
+          format: date-time
+          description: Revocation timestamp, null while the key is active
+        created_at:
+          type: string
+          format: date-time
+          description: Creation timestamp
+
+    ApiKeyCreated:
+      type: object
+      description: Laravel JsonResource wrapper for a created api key
+      required:
+        - data
+      properties:
+        data:
+          description: Api key metadata plus the plaintext token shown once
+          allOf:
+            - $ref: '#/components/schemas/ApiKey'
+            - type: object
+              required:
+                - token
+              properties:
+                token:
+                  type: string
+                  description: >
+                    Plaintext token `envai_sk_<ulid><jwt>`, shown exactly once
+                    at creation and never persisted
+                  example: envai_sk_01j5abcdefghjkmnpqrstvwxyz.eyJhbGciOiJFZERTQSIsImtpZCI6InNpZ18wMWo1YWJjZGVmZ2hqa21ucHFyc3R2d3h5eiJ9.eyJzdWIiOiJ1c3JfMDFqNWFiY2RlZmdoamttbnBxcnN0dnd4eXoiLCJqdGkiOiJrZXlfMDFqNWFiY2RlZmdoamttbnBxcnN0dnd4eXoiLCJzY29wZXMiOlsiY29tcGxldGlvbnM6d3JpdGUiXSwiaWF0IjoxNzg2MzIwMDAwLCJleHAiOjE3ODg5MTIwMDB9.WLT23fZdpGKu9WldiGSAl9fEl_HZiU_HeG_-_8IXe3mPEafsxdVa6ilRefxjdBJ8uH2Clp8HJNZc5UQIveeCDg
+
+    ApiKeyCollection:
+      type: object
+      description: Laravel JsonResource collection wrapper for api keys
+      required:
+        - data
+      properties:
+        data:
+          type: array
+          description: Api key metadata without the token
+          items:
+            $ref: '#/components/schemas/ApiKey'
+
+    ApiKeyCreate:
+      type: object
+      description: >
+        Payload to create an api key. `user_id` is prohibited: the owner is
+        the authenticated user. `scopes` defaults to `["completions:write"]`
+        and `expires_at` defaults to `30d`.
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Api key name
+          example: ci-deploy
+        scopes:
+          type: array
+          description: Capability scopes of the key, default `["completions:write"]`
+          default:
+            - completions:write
+          minItems: 1
+          items:
+            type: string
+            enum:
+              - completions:write
+        expires_at:
+          type: string
+          description: >
+            Expiration window, default `30d`. `never` creates a key without
+            expiry that stays valid until revocation.
+          default: 30d
+          enum:
+            - 30d
+            - 90d
+            - 1y
+            - never
+
+    JwksDocument:
+      type: object
+      description: JSON Web Key Set of the control plane signing keys
+      required:
+        - keys
+      properties:
+        keys:
+          type: array
+          description: Every signing key, active and retired
+          items:
+            $ref: '#/components/schemas/Jwk'
+
+    Jwk:
+      type: object
+      description: >
+        Ed25519 public signing key entry. `kid` is the signing key id
+        `sig_<ulid>`; retired keys stay published so tokens signed before the
+        rotation keep verifying.
+      required:
+        - kty
+        - crv
+        - x
+        - kid
+        - use
+        - alg
+      properties:
+        kty:
+          type: string
+          enum:
+            - OKP
+        crv:
+          type: string
+          enum:
+            - Ed25519
+        x:
+          type: string
+          description: Base64url encoded Ed25519 public key
+          example: dD07wck58mMvxA2ouG0EGZe9DUhqTZmGJVpAJyM8VHE
+        kid:
+          type: string
+          description: Signing key id `sig_<ulid>`, 30 characters
+          example: sig_01j5abcdefghjkmnpqrstvwxyz
+        use:
+          type: string
+          enum:
+            - sig
+        alg:
+          type: string
+          enum:
+            - EdDSA
 
     ModelList:
       type: object

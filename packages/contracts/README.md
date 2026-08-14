@@ -9,7 +9,12 @@
   support operations (`POST /tests/images/generate`,
   `POST /images/generations`, `GET /images/generations/{record}`,
   `POST /images/uploads`, `GET /images/models`, `GET /artifacts/download`,
-  `POST /webhooks/providers/{provider}`). A workspace owns the wiki, skills
+  `POST /webhooks/providers/{provider}`), plus the api key surface
+  (`POST`/`GET /api-keys`, `DELETE /api-keys/{key_id}`) and the public JWKS
+  endpoint (`GET /.well-known/jwks.json`) publishing every Ed25519 signing
+  key, active and retired. The api key creation response shows the plaintext
+  token `envai_sk_<ulid><jwt>` exactly once; api key metadata never contains
+  the token after creation. A workspace owns the wiki, skills
   and `MEMORY.md` state and does not own a team; a chat has id `cht_<ulid>`,
   `workspace_id`, `user_id` (the owner) and a nullable `team_id` selected at
   chat creation. `chats.team_id` is a soft reference without a foreign key

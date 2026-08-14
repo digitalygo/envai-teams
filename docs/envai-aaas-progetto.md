@@ -549,14 +549,14 @@ Lo stream non passa mai da php. Laravel non tiene connessioni SSE o websocket ap
 Le api key che il chiamante usa da altri programmi sono jwt, create dalla dashboard Laravel:
 
 - `POST /api/v1/api-keys` con `name`, capability `scopes`, `expires_at` a scelta (30 giorni, 90 giorni, 1 anno, mai). Se `expires_at` è mai, il jwt non ha `exp` e vale fino a revoca. La chiave non contiene workspace o chat: può essere emessa prima che esistano e può creare/usare quelli futuri del suo proprietario.
-- Laravel genera jwt firmato `RS256` o `EdDSA`:
+- Laravel genera jwt firmato `EdDSA`:
 
   ```
-  header: { "alg": "RS256", "kid": "key_01j..." }
+  header: { "alg": "EdDSA", "kid": "sig_01j..." }
   payload: { "sub": "usr_...", "jti": "key_01j...", "scopes": ["completions:write"], "iat": ..., "exp": ... }
   ```
 
-  Risposta: `envai_sk_01j...<jwt>` mostrato una volta sola. Su Postgres Laravel salva solo `jti`, hash del jwt, `kid`, `exp` e `revoked_at`.
+  Risposta: `envai_sk_01j...<jwt>` mostrato una volta sola. Su Postgres Laravel salva `jti`, hash del jwt, `kid`, `expires_at`, `revoked_at`, owner `user_id`, `name` e `scopes`; il plaintext non viene mai persistito.
 - Laravel espone `GET /.well-known/jwks.json` con chiavi pubbliche e `kid` per rotazione.
 - `DELETE /api/v1/api-keys/{key_id}` revoca la chiave: Laravel imposta `revoked_at` e scrive `jti` nella denylist Redis.
 
@@ -577,7 +577,7 @@ Go valida **localmente** senza http verso Laravel per ogni richiesta:
 
 1. verifica firma via JWKS in cache (refresh ogni 5 minuti, kid per rotazione)
 2. verifica `exp` se presente
-3. verifica revoca: lookup `jti` in Redis denylist (scritta da Laravel alla revoca, cache LRU circa 10 secondi su Go). Così una chiave revocata smette di funzionare subito anche se il jwt è lungo
+3. verifica revoca: lookup `jti` in Redis denylist (scritta da Laravel alla revoca, cache locale dei soli verdetti positivi per circa 10 secondi su Go). Così una chiave revocata smette di funzionare subito anche se il jwt è lungo
 4. verifica il capability scope richiesto
 5. legge Postgres con il ruolo Go: verifica che la api key attiva identificata da `jti` appartenga a `sub`, che il `workspace_id` appartenga a `sub` e che il `chat_id` appartenga al workspace richiesto
 
