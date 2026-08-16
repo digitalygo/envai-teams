@@ -12,6 +12,7 @@ import (
 // Resolution errors surfaced by Store.
 var (
 	ErrChatNotFound         = errors.New("chat not found")
+	ErrTeamNotFound         = errors.New("team not found")
 	ErrModelDefaultsMissing = errors.New("model defaults missing")
 )
 
@@ -47,10 +48,12 @@ const (
 )
 
 // ResolveTeam returns the TeamDefinition bound to the chat. A chat with a
-// NULL or empty team_id, a missing team row, or any error while loading the
-// team, orchestrator or members falls back to BuiltinDefaultTeam (streaming
-// directive: team resolution failure falls back to the platform default
-// team). Only a missing chat row is an error, wrapped as ErrChatNotFound.
+// NULL or empty team_id resolves to the built-in platform default team
+// (BuiltinDefaultTeam). A chat whose team_id references a team that cannot
+// be loaded (missing team row, missing orchestrator, member load failure or
+// a database error) is an error surfaced to the caller, never a silent
+// downgrade to the default team. Only a missing chat row is an error,
+// wrapped as ErrChatNotFound.
 func (s *Store) ResolveTeam(ctx context.Context, userID, workspaceID, chatID string) (TeamDefinition, error) {
 	var teamID sql.NullString
 	err := s.db.QueryRow(ctx, chatQuery, chatID, workspaceID, userID).Scan(&teamID)
@@ -63,28 +66,29 @@ func (s *Store) ResolveTeam(ctx context.Context, userID, workspaceID, chatID str
 	if !teamID.Valid || teamID.String == "" {
 		return BuiltinDefaultTeam(), nil
 	}
-	team, err := s.loadTeam(ctx, userID, teamID.String)
-	if err != nil {
-		return BuiltinDefaultTeam(), nil
-	}
-	return team, nil
+	return s.loadTeam(ctx, userID, teamID.String)
 }
 
 // loadTeam loads the team row, its orchestrator definition and its members.
-// Any failure here is a team resolution failure handled by the caller.
+// Any failure is an error: a missing team row is wrapped as ErrTeamNotFound,
+// and a failure to load the orchestrator or the members is wrapped with
+// context so the caller can surface it to the user.
 func (s *Store) loadTeam(ctx context.Context, userID, teamID string) (TeamDefinition, error) {
 	var id, name, orchestratorID string
 	err := s.db.QueryRow(ctx, teamQuery, teamID, userID).Scan(&id, &name, &orchestratorID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return TeamDefinition{}, fmt.Errorf("%w: team %s", ErrTeamNotFound, teamID)
+	}
 	if err != nil {
 		return TeamDefinition{}, err
 	}
 	orchestrator, err := s.loadAgent(ctx, userID, orchestratorID)
 	if err != nil {
-		return TeamDefinition{}, err
+		return TeamDefinition{}, fmt.Errorf("resolve orchestrator %s for team %s: %w", orchestratorID, teamID, err)
 	}
 	members, err := s.loadMembers(ctx, userID, teamID)
 	if err != nil {
-		return TeamDefinition{}, err
+		return TeamDefinition{}, fmt.Errorf("resolve members for team %s: %w", teamID, err)
 	}
 	return TeamDefinition{ID: id, Name: name, Orchestrator: orchestrator, Members: members}, nil
 }

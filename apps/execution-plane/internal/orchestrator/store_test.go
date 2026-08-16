@@ -192,12 +192,9 @@ func TestResolveTeamMissingTeamRow(t *testing.T) {
 	expectQuery(mock, teamQuery).WithArgs(testTeamID, testUserID).
 		WillReturnError(pgx.ErrNoRows)
 
-	team, err := store.ResolveTeam(context.Background(), testUserID, testWsID, testChatID)
-	if err != nil {
-		t.Fatalf("ResolveTeam() error = %v", err)
-	}
-	if team.ID != DefaultTeamID {
-		t.Errorf("team ID = %q, want %q", team.ID, DefaultTeamID)
+	_, err := store.ResolveTeam(context.Background(), testUserID, testWsID, testChatID)
+	if !errors.Is(err, ErrTeamNotFound) {
+		t.Errorf("ResolveTeam() error = %v, want ErrTeamNotFound", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Errorf("unexpected db queries: %v", err)
@@ -216,12 +213,9 @@ func TestResolveTeamMissingOrchestrator(t *testing.T) {
 	expectQuery(mock, agentQuery).WithArgs("agt_orb", testUserID).
 		WillReturnError(pgx.ErrNoRows)
 
-	team, err := store.ResolveTeam(context.Background(), testUserID, testWsID, testChatID)
-	if err != nil {
-		t.Fatalf("ResolveTeam() error = %v", err)
-	}
-	if team.ID != DefaultTeamID {
-		t.Errorf("team ID = %q, want %q", team.ID, DefaultTeamID)
+	_, err := store.ResolveTeam(context.Background(), testUserID, testWsID, testChatID)
+	if err == nil {
+		t.Fatal("ResolveTeam() error = nil, want an error when the orchestrator cannot be loaded")
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Errorf("unexpected db queries: %v", err)

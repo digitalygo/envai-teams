@@ -7,8 +7,9 @@
 // §6.5). It never migrates: every query is scoped by user, workspace and
 // chat, so no data of another workspace is ever loaded.
 //
-// Team resolution follows chat.team_id with a built-in platform default team
-// fallback (synthetic "envai-team-default", see BuiltinDefaultTeam). The
+// Team resolution follows chat.team_id: a NULL or empty team_id resolves to
+// the built-in platform default team (synthetic "envai-team-default", see
+// BuiltinDefaultTeam), while a team that cannot be loaded is an error. The
 // model resolution cascade is request > config > platform default per role
 // with silent fallback for unavailable models (docs/envai-aaas-progetto.md
 // §6.4).

@@ -49,9 +49,10 @@ Permessi: {{permissions_summary}} — non puoi escalare oltre questi.`
 
 // BuiltinDefaultTeam returns the synthetic platform default team (M3
 // decision: no platform rows in the database, the default is composed in
-// Go and reported as DefaultTeamID). It is used when a chat has no team or
-// the referenced team cannot be resolved. Each call returns a fresh value so
-// callers cannot mutate shared state.
+// Go and reported as DefaultTeamID). It is used only when a chat has no
+// assigned team (NULL or empty team_id); a chat whose team_id references a
+// team that cannot be loaded is an error, not a fallback to this default.
+// Each call returns a fresh value so callers cannot mutate shared state.
 func BuiltinDefaultTeam() TeamDefinition {
 	return TeamDefinition{
 		ID:   DefaultTeamID,
