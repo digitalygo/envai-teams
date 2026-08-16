@@ -185,15 +185,18 @@ services:
         image: envai-gateway-dev:local
         working_dir: /src
         # Match the host developer uid/gid so bind-mounted reports, SQLite files
-        # and source edits never become root-owned. Go's build cache lives in the
-        # container-local /tmp; the read-only module cache is pre-populated by the
-        # Dockerfile dev stage.
+        # and source edits never become root-owned. WWWUSER/WWWGROUP are exported
+        # by the Makefile from `id -u` / `id -g` for make-driven commands; the
+        # 1000 fallback only applies when compose is invoked outside make.
         user: "${WWWUSER:-1000}:${WWWGROUP:-1000}"
         environment:
             HOME: /tmp
-            GOCACHE: /tmp/go-build
+            GOMODCACHE: /gomodcache
+            GOCACHE: /gocache
         volumes:
             - ./apps/execution-plane:/src
+            - gateway-dev-gomod:/gomodcache
+            - gateway-dev-gocache:/gocache
 
     # --- edge (optional, use directly via ports in dev) ---
     # Caddy routes by path so stream never goes through php.
@@ -221,4 +224,8 @@ volumes:
     sail-pgsql:
         driver: local
     sail-redis:
+        driver: local
+    gateway-dev-gomod:
+        driver: local
+    gateway-dev-gocache:
         driver: local

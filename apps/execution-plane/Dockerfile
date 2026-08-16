@@ -11,10 +11,15 @@ RUN CGO_ENABLED=0 go build -o /out/gateway ./cmd/gateway
 # `docker compose run --rm gateway-dev ...` (see Makefile test-go/test-go-live/go).
 FROM golang:1.26.5-alpine3.24 AS dev
 WORKDIR /src
-# Pre-populate the module cache so live test/run commands work offline against the
-# bind-mounted source without re-resolving modules on every invocation.
+# Module cache and build cache live on writable named volumes (see compose
+# gateway-dev) so `go mod tidy` / `go get` can resolve new dependencies at run
+# time. They are populated here (offline-first) and left world-writable because
+# the container runs as the host uid/gid, which is unknown at build time. Go's
+# cache only appends new modules, so a shared writable tree is safe.
+ENV GOMODCACHE=/gomodcache \
+    GOCACHE=/gocache
 COPY go.mod go.sum* ./
-RUN go mod download
+RUN go mod download && mkdir -p /gomodcache /gocache && chmod -R a+rwX /gomodcache /gocache
 # The source tree is provided at container run time (./apps/execution-plane:/src);
 # the default command is just a sanity check that the toolchain is present.
 CMD ["go", "version"]

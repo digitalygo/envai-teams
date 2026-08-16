@@ -12,6 +12,15 @@ EDGE_PORT         ?= 8111
 FORWARD_REVERB_PORT ?= 8082
 FORWARD_DB_PORT   ?= 5432
 
+# Run containers as the host uid/gid so bind-mounted source edits, go.sum writes
+# and lab SQLite/report artifacts are owned by the developer, not root. Matches
+# the Sail convention the control-plane image already expects (its entrypoint
+# usermods the sail user to $WWWUSER). Override with `make WWWUSER=1000 ...` or
+# an exported WWWUSER/WWWGROUP if needed.
+WWWUSER  ?= $(shell id -u)
+WWWGROUP ?= $(shell id -g)
+export WWWUSER WWWGROUP
+
 .PHONY: help up down restart ps logs
 .PHONY: php artisan tinker migrate migrate-fresh fresh test test-laravel test-php test-go test-go-live test-go-live-compile test-all pint install
 .PHONY: go gateway gateway-logs subagent-lab subagent-lab-load
