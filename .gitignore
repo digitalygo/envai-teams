@@ -30,9 +30,6 @@ Thumbs.db
 docker/compose.override.yml
 tmp/
 
-# Go execution plane
-/apps/execution-plane/gateway
-
 # monorepo
 /apps/control-plane/vendor
 /apps/control-plane/node_modules
@@ -42,3 +39,6 @@ tmp/
 /apps/control-plane/storage/*.key
 /apps/control-plane/storage/pail
 /apps/execution-plane/gateway
+
+# subagent-lab-load atomic JSON reports
+/apps/execution-plane/tmp/lab-reports/

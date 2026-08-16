@@ -3,6 +3,7 @@ COMPOSE       := docker compose
 DC            := docker compose exec
 CP            := control-plane
 GW            := gateway
+GWDEV         := gateway-dev
 
 # Defaults if not in .env
 APP_PORT          ?= 80
@@ -11,9 +12,18 @@ EDGE_PORT         ?= 8111
 FORWARD_REVERB_PORT ?= 8082
 FORWARD_DB_PORT   ?= 5432
 
+# Run containers as the host uid/gid so bind-mounted source edits, go.sum writes
+# and lab SQLite/report artifacts are owned by the developer, not root. Matches
+# the Sail convention the control-plane image already expects (its entrypoint
+# usermods the sail user to $WWWUSER). Override with `make WWWUSER=1000 ...` or
+# an exported WWWUSER/WWWGROUP if needed.
+WWWUSER  ?= $(shell id -u)
+WWWGROUP ?= $(shell id -g)
+export WWWUSER WWWGROUP
+
 .PHONY: help up down restart ps logs
-.PHONY: php artisan tinker migrate migrate-fresh fresh test test-laravel test-php test-go test-all pint install
-.PHONY: go gateway gateway-logs
+.PHONY: php artisan tinker migrate migrate-fresh fresh test test-laravel test-php test-go test-go-live test-go-live-compile test-all pint install
+.PHONY: go gateway gateway-logs subagent-lab subagent-lab-load
 .PHONY: build rebuild clean
 
 help: ## Show this help
@@ -89,8 +99,15 @@ test-laravel: ## Run Laravel pest tests only
 test-php: ## Alias for test-laravel
 	@$(MAKE) test-laravel $(if $(ARGS),ARGS="$(ARGS)",)
 
-test-go: ## Run Go tests (execution-plane) — runs inside gateway container
-	$(DC) $(GW) go test ./... $(ARGS)
+test-go: ## Run Go tests (execution-plane) in the dev toolchain container
+	$(COMPOSE) run --rm $(GWDEV) go test ./... $(ARGS)
+
+test-go-live: ## Run the LIVE Go acceptance suite (real OpenRouter; requires OPENROUTER_API_KEY)
+	$(COMPOSE) run --rm -e OPENROUTER_API_KEY -e LAB_LIVE_MAX_REQUESTS -e LAB_LIVE_MAX_COST_USD \
+		$(GWDEV) go test -tags live -count=1 -v -timeout 20m ./internal/lab/ $(ARGS)
+
+test-go-live-compile: ## Compile the live suite only (no execution / no network)
+	$(COMPOSE) run --rm $(GWDEV) go test -tags live -run '^$$' ./internal/lab/... $(ARGS)
 
 test: ## Run all tests (Go + Laravel)
 	@echo "==> Go tests"
@@ -103,14 +120,48 @@ test-all: ## Alias for test (all)
 
 # --- go (execution-plane) ---
 
-go: ## Run go inside gateway — e.g. make go ARGS="version"
-	$(DC) $(GW) go $(ARGS)
+# The production gateway image has no Go toolchain, so all local go commands run in
+# the reusable gateway-dev toolchain container against the bind-mounted source.
+go: ## Run go inside dev toolchain — e.g. make go ARGS="version"
+	$(COMPOSE) run --rm $(GWDEV) go $(ARGS)
 
 gateway: ## Build and restart gateway only
 	$(COMPOSE) up -d --build $(GW)
 
 gateway-logs: ## Tail gateway logs
 	$(COMPOSE) logs -f $(GW)
+
+# --- subagent lab (live OpenRouter spike) ---
+
+# Both lab commands run in the gateway-dev toolchain container. The OpenRouter
+# API key is forwarded ONLY by name (-e OPENROUTER_API_KEY) so its value is never
+# echoed into the compose output or shell history; safe ARGS (flags) and any
+# already-exported LAB_* env are passed through verbatim. No secret value is
+# ever printed.
+
+subagent-lab: ## Run the real subagent lab HTTP server (live OpenRouter; requires OPENROUTER_API_KEY)
+	$(COMPOSE) run --rm -e OPENROUTER_API_KEY -e OPENROUTER_MODEL -e OPENROUTER_BASE_URL \
+		-e LAB_BIND_ADDR -e LAB_TEMPERATURE -e LAB_MAX_OUTPUT_TOKENS -e LAB_DATABASE_PATH \
+		-e LAB_MAX_PROVIDER_CONCURRENCY -e LAB_MAX_BACKGROUND_TASKS -e LAB_MAX_QUEUED_BACKGROUND_TASKS \
+		-e LAB_MAX_PENDING_EVENTS_PER_SESSION -e LAB_MAX_DELEGATIONS_PER_TURN \
+		-e LAB_PARENT_TIMEOUT -e LAB_CHILD_TIMEOUT -e LAB_PROVIDER_TIMEOUT \
+		-e LAB_LIVE_MAX_REQUESTS -e LAB_LIVE_MAX_COST_USD \
+		-e LAB_PROVIDER_ORDER -e LAB_PROVIDER_ALLOW_FALLBACKS \
+		$(GWDEV) go run ./cmd/subagent-lab $(ARGS)
+
+subagent-lab-load: ## Run the subagent lab under concurrent load (live OpenRouter; requires OPENROUTER_API_KEY)
+	# Example: make subagent-lab-load ARGS="-sessions=1,10,25 -background-ratio=0.5 -max-requests=200 -max-cost-usd=0.5"
+	# The OpenRouter key and every LAB_*/OPENROUTER_* knob the load tool honors are
+	# forwarded EXPLICITLY by name (a -e LAB_* glob does not expand in compose), so
+	# no value is ever echoed and no unrelated env is leaked into the container.
+	$(COMPOSE) run --rm -e OPENROUTER_API_KEY -e OPENROUTER_MODEL -e OPENROUTER_BASE_URL \
+		-e LAB_TEMPERATURE -e LAB_MAX_OUTPUT_TOKENS -e LAB_DATABASE_PATH \
+		-e LAB_MAX_PROVIDER_CONCURRENCY -e LAB_MAX_BACKGROUND_TASKS -e LAB_MAX_QUEUED_BACKGROUND_TASKS \
+		-e LAB_MAX_PENDING_EVENTS_PER_SESSION -e LAB_MAX_DELEGATIONS_PER_TURN \
+		-e LAB_PARENT_TIMEOUT -e LAB_CHILD_TIMEOUT -e LAB_PROVIDER_TIMEOUT \
+		-e LAB_LIVE_MAX_REQUESTS -e LAB_LIVE_MAX_COST_USD \
+		-e LAB_PROVIDER_ORDER -e LAB_PROVIDER_ALLOW_FALLBACKS \
+		$(GWDEV) go run ./cmd/subagent-lab-load $(ARGS)
 
 # --- build / clean ---
 

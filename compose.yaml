@@ -171,6 +171,33 @@ services:
             control-plane:
                 condition: service_started
 
+    # --- execution plane: Go dev/test toolchain (NOT started by `up`) ---
+    # The production gateway image intentionally has no Go toolchain. All local Go
+    # dev/test commands (make test-go / test-go-live / go) run through this reusable
+    # dev image with the working tree bind-mounted, so they physically work without
+    # bloating the minimal production image. It is invoked via `docker compose run
+    # --rm gateway-dev ...` and has no depends_on so it never drags up the stack.
+    gateway-dev:
+        build:
+            context: ./apps/execution-plane
+            dockerfile: Dockerfile
+            target: dev
+        image: envai-gateway-dev:local
+        working_dir: /src
+        # Match the host developer uid/gid so bind-mounted reports, SQLite files
+        # and source edits never become root-owned. WWWUSER/WWWGROUP are exported
+        # by the Makefile from `id -u` / `id -g` for make-driven commands; the
+        # 1000 fallback only applies when compose is invoked outside make.
+        user: "${WWWUSER:-1000}:${WWWGROUP:-1000}"
+        environment:
+            HOME: /tmp
+            GOMODCACHE: /gomodcache
+            GOCACHE: /gocache
+        volumes:
+            - ./apps/execution-plane:/src
+            - gateway-dev-gomod:/gomodcache
+            - gateway-dev-gocache:/gocache
+
     # --- edge (optional, use directly via ports in dev) ---
     # Caddy routes by path so stream never goes through php.
     # In local dev you can call control-plane:80 and gateway:8081 directly.
@@ -197,4 +224,8 @@ volumes:
     sail-pgsql:
         driver: local
     sail-redis:
+        driver: local
+    gateway-dev-gomod:
+        driver: local
+    gateway-dev-gocache:
         driver: local
