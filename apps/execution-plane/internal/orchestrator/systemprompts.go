@@ -1,13 +1,5 @@
 package orchestrator
 
-// DefaultTeamID is the synthetic team id reported when the built-in platform
-// default team is used. It matches the catalog alias exposed by the control
-// plane (config/envai.php, default_team_alias).
-const DefaultTeamID = "envai-team-default"
-
-// DefaultTeamName is the display name of the built-in platform default team.
-const DefaultTeamName = "Envai default team"
-
 // orchestratorSystemPrompt is the runtime system prompt of the built-in
 // orchestrator, faithful to docs/envai-aaas-direttive.md §3. The
 // {{member_names}} placeholder is substituted by the runtime loop (phase 2)
@@ -46,44 +38,3 @@ Regole:
 6. Se superi il cap di MEMORY.md (12k) dai priorità ai fatti recenti.
 
 Permessi: {{permissions_summary}} — non puoi escalare oltre questi.`
-
-// BuiltinDefaultTeam returns the synthetic platform default team (M3
-// decision: no platform rows in the database, the default is composed in
-// Go and reported as DefaultTeamID). It is used only when a chat has no
-// assigned team (NULL or empty team_id); a chat whose team_id references a
-// team that cannot be loaded is an error, not a fallback to this default.
-// Each call returns a fresh value so callers cannot mutate shared state.
-func BuiltinDefaultTeam() TeamDefinition {
-	return TeamDefinition{
-		ID:   DefaultTeamID,
-		Name: DefaultTeamName,
-		Orchestrator: AgentDefinition{
-			ID:           "orchestrator",
-			Name:         "orchestrator",
-			Mode:         ModePrimary,
-			SystemPrompt: orchestratorSystemPrompt,
-		},
-		Members: []Member{
-			{
-				Agent: AgentDefinition{
-					ID:           "researcher",
-					Name:         "researcher",
-					Mode:         ModeSubagent,
-					SystemPrompt: subagentSystemPrompt,
-				},
-				Position: 0,
-				Role:     "leaf",
-			},
-			{
-				Agent: AgentDefinition{
-					ID:           "coder",
-					Name:         "coder",
-					Mode:         ModeSubagent,
-					SystemPrompt: subagentSystemPrompt,
-				},
-				Position: 1,
-				Role:     "leaf",
-			},
-		},
-	}
-}

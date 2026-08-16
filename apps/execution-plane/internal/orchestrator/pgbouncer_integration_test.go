@@ -147,36 +147,19 @@ func TestPgbouncerTeamResolution(t *testing.T) {
 	}
 }
 
-// TestPgbouncerNullTeamFallsBack proves that a chat with a NULL team_id
-// resolves to the built-in platform default team: synthetic id, built-in
-// orchestrator and exactly the researcher + coder members.
-func TestPgbouncerNullTeamFallsBack(t *testing.T) {
+// TestPgbouncerNullTeamErrors proves that a chat with a NULL team_id is
+// rejected with ErrTeamRequired: team_id is mandatory at the runtime, since
+// without a team there is no orchestrator or member set to execute the
+// completion.
+func TestPgbouncerNullTeamErrors(t *testing.T) {
 	pool := pgbTestPool(t)
 	fx := pgbFixture(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	store := NewStore(pool)
-	team, err := store.ResolveTeam(ctx, fx.userID, fx.workspaceID, fx.chatNoTeamID)
-	if err != nil {
-		t.Fatalf("ResolveTeam() error = %v", err)
-	}
-	if team.ID != DefaultTeamID {
-		t.Errorf("team.ID = %q, want %q", team.ID, DefaultTeamID)
-	}
-	if team.Orchestrator.Name != "orchestrator" {
-		t.Errorf("team.Orchestrator.Name = %q, want orchestrator", team.Orchestrator.Name)
-	}
-	want := []string{"researcher", "coder"}
-	got := team.MemberNames()
-	if len(got) != len(want) {
-		t.Fatalf("member names = %v, want %v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("member names = %v, want %v", got, want)
-			break
-		}
+	if _, err := store.ResolveTeam(ctx, fx.userID, fx.workspaceID, fx.chatNoTeamID); !errors.Is(err, ErrTeamRequired) {
+		t.Errorf("ResolveTeam() error = %v, want ErrTeamRequired", err)
 	}
 }
 

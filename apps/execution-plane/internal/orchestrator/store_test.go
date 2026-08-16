@@ -168,12 +168,9 @@ func TestResolveTeamNoTeamID(t *testing.T) {
 			expectQuery(mock, chatQuery).WithArgs(testChatID, testWsID, testUserID).
 				WillReturnRows(pgxmock.NewRows(chatCols).AddRow(tt.teamID))
 
-			team, err := store.ResolveTeam(context.Background(), testUserID, testWsID, testChatID)
-			if err != nil {
-				t.Fatalf("ResolveTeam() error = %v", err)
-			}
-			if team.ID != DefaultTeamID {
-				t.Errorf("team ID = %q, want %q", team.ID, DefaultTeamID)
+			_, err := store.ResolveTeam(context.Background(), testUserID, testWsID, testChatID)
+			if !errors.Is(err, ErrTeamRequired) {
+				t.Errorf("ResolveTeam() error = %v, want ErrTeamRequired", err)
 			}
 			if err := mock.ExpectationsWereMet(); err != nil {
 				t.Errorf("unexpected db queries: %v", err)

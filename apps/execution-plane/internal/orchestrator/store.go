@@ -13,6 +13,7 @@ import (
 var (
 	ErrChatNotFound         = errors.New("chat not found")
 	ErrTeamNotFound         = errors.New("team not found")
+	ErrTeamRequired         = errors.New("team required")
 	ErrModelDefaultsMissing = errors.New("model defaults missing")
 )
 
@@ -47,13 +48,13 @@ const (
 	availableQuery = `SELECT 1 FROM models WHERE id=$1 AND (sunset_at IS NULL OR sunset_at > now())`
 )
 
-// ResolveTeam returns the TeamDefinition bound to the chat. A chat with a
-// NULL or empty team_id resolves to the built-in platform default team
-// (BuiltinDefaultTeam). A chat whose team_id references a team that cannot
-// be loaded (missing team row, missing orchestrator, member load failure or
-// a database error) is an error surfaced to the caller, never a silent
-// downgrade to the default team. Only a missing chat row is an error,
-// wrapped as ErrChatNotFound.
+// ResolveTeam returns the TeamDefinition bound to the chat. team_id is
+// required: a chat with a NULL or empty team_id is an error wrapped as
+// ErrTeamRequired, because without a team the runtime does not know which
+// agents should execute the completion. A chat whose team_id references a
+// team that cannot be loaded (missing team row, missing orchestrator, member
+// load failure or a database error) is also an error surfaced to the caller.
+// A missing chat row is wrapped as ErrChatNotFound.
 func (s *Store) ResolveTeam(ctx context.Context, userID, workspaceID, chatID string) (TeamDefinition, error) {
 	var teamID sql.NullString
 	err := s.db.QueryRow(ctx, chatQuery, chatID, workspaceID, userID).Scan(&teamID)
@@ -64,7 +65,7 @@ func (s *Store) ResolveTeam(ctx context.Context, userID, workspaceID, chatID str
 		return TeamDefinition{}, err
 	}
 	if !teamID.Valid || teamID.String == "" {
-		return BuiltinDefaultTeam(), nil
+		return TeamDefinition{}, fmt.Errorf("%w: chat %s has no team assigned", ErrTeamRequired, chatID)
 	}
 	return s.loadTeam(ctx, userID, teamID.String)
 }
