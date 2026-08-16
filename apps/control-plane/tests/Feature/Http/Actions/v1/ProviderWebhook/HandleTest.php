@@ -139,4 +139,79 @@ describe('ProviderWebhook Handle action', function (): void {
         expect($event)->not->toBeNull();
         expect($event->status)->toBe(ProviderEventStatus::Accepted->value);
     });
+
+    it('rejects webhook when secret is configured and signature headers are missing', function (): void {
+        config()->set('services.replicate.webhook_secret', 'whsec_test-secret');
+
+        $response = $this->postJson(
+            '/api/v1/webhooks/providers/replicate?callback_token=tok-signed',
+            ['id' => 'job-signed', 'status' => 'processing'],
+        );
+
+        $response->assertStatus(401)
+            ->assertJson([
+                'error' => [
+                    'type' => 'provider_error',
+                    'message' => 'Missing Replicate webhook signature headers.',
+                ],
+            ]);
+    });
+
+    it('rejects webhooks for providers that do not support them', function (): void {
+        $response = $this->postJson(
+            '/api/v1/webhooks/providers/openai',
+            ['id' => 'job-openai', 'status' => 'processing'],
+        );
+
+        $response->assertStatus(405)
+            ->assertJson([
+                'error' => [
+                    'type' => 'provider_error',
+                    'message' => 'OpenAI provider does not support webhooks.',
+                ],
+            ]);
+    });
+
+    it('rejects webhooks for unknown providers', function (): void {
+        $response = $this->postJson(
+            '/api/v1/webhooks/providers/nonexistent',
+            ['id' => 'job-unknown', 'status' => 'processing'],
+        );
+
+        $response->assertStatus(422)
+            ->assertJson([
+                'error' => [
+                    'type' => 'validation_error',
+                    'details' => [
+                        'model' => ['Unknown or unsupported model.'],
+                    ],
+                ],
+            ]);
+    });
+
+    it('records duplicate webhook as ignored duplicate and still returns ok', function (): void {
+        $setup = makeTestRecordAndAttempt('tok-dup', 'job-dup');
+
+        $this->postJson(
+            '/api/v1/webhooks/providers/replicate?callback_token=tok-dup',
+            ['id' => 'job-dup', 'status' => 'processing'],
+        )->assertStatus(200)
+            ->assertJson(['status' => 'ok']);
+
+        $response = $this->postJson(
+            '/api/v1/webhooks/providers/replicate?callback_token=tok-dup',
+            ['id' => 'job-dup', 'status' => 'processing'],
+        );
+
+        $response->assertStatus(200)
+            ->assertJson(['status' => 'ok']);
+
+        $events = ImageGenerationProviderEvent::query()
+            ->where('request_id', $setup['record']->getKey())
+            ->orderBy('id')
+            ->get();
+
+        expect($events)->toHaveCount(2);
+        expect($events->last()->status)->toBe(ProviderEventStatus::IgnoredDuplicate->value);
+    });
 });

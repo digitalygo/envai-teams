@@ -22,9 +22,9 @@ func TestRouterStatusCodes(t *testing.T) {
 		path   string
 		want   int
 	}{
-		{"canonical chat completions", http.MethodPost, "/api/v1/chat/completions", http.StatusNotImplemented},
-		{"canonical native completions", http.MethodPost, "/api/v1/completions/native", http.StatusNotImplemented},
-		{"canonical native websocket", http.MethodGet, "/api/v1/completions/native/ws", http.StatusNotImplemented},
+		{"canonical chat completions unauthenticated", http.MethodPost, "/api/v1/chat/completions", http.StatusUnauthorized},
+		{"canonical native completions unauthenticated", http.MethodPost, "/api/v1/completions/native", http.StatusUnauthorized},
+		{"canonical native websocket unauthenticated", http.MethodGet, "/api/v1/completions/native/ws", http.StatusUnauthorized},
 		{"legacy chat completions", http.MethodPost, "/v1/chat/completions", http.StatusNotFound},
 		{"legacy native completions", http.MethodPost, "/v1/completions/native", http.StatusNotFound},
 		{"legacy native websocket", http.MethodGet, "/v1/completions/native/ws", http.StatusNotFound},
@@ -48,7 +48,7 @@ func TestRouterStatusCodes(t *testing.T) {
 	}
 }
 
-func TestNotImplementedPayload(t *testing.T) {
+func TestRouterUnauthenticatedBody(t *testing.T) {
 	t.Parallel()
 
 	h, err := NewRouter(context.Background())
@@ -56,7 +56,7 @@ func TestNotImplementedPayload(t *testing.T) {
 		t.Fatalf("NewRouter() error = %v", err)
 	}
 
-	const wantBody = `{"error":{"type":"not_implemented","message":"execution plane not yet implemented"}}`
+	const wantBody = `{"error":{"type":"unauthenticated","message":"missing bearer token"}}` + "\n"
 
 	tests := []struct {
 		name   string
@@ -76,10 +76,28 @@ func TestNotImplementedPayload(t *testing.T) {
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
 
-			if body := strings.TrimSpace(rec.Body.String()); body != wantBody {
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("%s %s status = %d, want %d", tt.method, tt.path, rec.Code, http.StatusUnauthorized)
+			}
+			if body := rec.Body.String(); body != wantBody {
 				t.Errorf("%s %s body = %q, want %q", tt.method, tt.path, body, wantBody)
 			}
 		})
+	}
+}
+
+func TestNotImplementedPayload(t *testing.T) {
+	t.Parallel()
+
+	rec := httptest.NewRecorder()
+	notImplemented(rec, httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions", nil))
+
+	const wantBody = `{"error":{"type":"not_implemented","message":"execution plane not yet implemented"}}`
+	if rec.Code != http.StatusNotImplemented {
+		t.Errorf("status = %d, want %d", rec.Code, http.StatusNotImplemented)
+	}
+	if body := strings.TrimSpace(rec.Body.String()); body != wantBody {
+		t.Errorf("body = %q, want %q", body, wantBody)
 	}
 }
 

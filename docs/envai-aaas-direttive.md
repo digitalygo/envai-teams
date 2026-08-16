@@ -141,7 +141,7 @@ o <task state="running">Background task started</task> e poi <task state="comple
 - subagent depth default 1, configurabile per workspace in `apps/control-plane/config/envai.php` e `apps/execution-plane/internal/subagent/config.go`
 - fake filesystem è api http, non db — gli agenti non fanno mai sql diretta su wiki/skills/memory
 - completions su Postgres solo metadata senza contenuto (vedi infra §6.1), `content_hash` opzionale
-- `GET /api/v1/models` lista sia modelli LLM sia team come modelli per compatibilità OpenAI
+- `GET /api/v1/models` lista sia modelli LLM sia team come voci di catalogo; il team si seleziona alla creazione della chat (`team_id`), non per singola completion
 - test: `apps/control-plane` con phpunit + feature per workspace/chat isolation, `apps/execution-plane` con `go test -race` per goroutine e cancel
 - env: `DATABASE_URL` condiviso, `REDIS_URL` per denylist, `JWKS_URL` per Go, `SPRITES_API_URL` per exec
 

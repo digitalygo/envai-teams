@@ -2,11 +2,15 @@
 
 declare(strict_types=1);
 
+use App\Models\AgentDefinition;
+use App\Models\Chat;
 use App\Models\ImageGenerationDeliveryEvent;
 use App\Models\ImageGenerationProviderEvent;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
+use App\Models\Team;
 use App\Models\User;
+use App\Models\Workspace;
 use Illuminate\Support\Str;
 
 describe('HasPrefixedUlid', function (): void {
@@ -83,6 +87,58 @@ describe('HasPrefixedUlid', function (): void {
         expect($id)->toHaveLength(30);
 
         $ulidPart = substr($id, 4);
+        expect(Str::isUlid($ulidPart))->toBeTrue();
+    });
+
+    it('generates wsp_ prefixed string IDs for Workspace', function (): void {
+        $workspace = Workspace::factory()->create();
+
+        $id = $workspace->getKey();
+
+        expect($id)->toBeString();
+        expect($id)->toStartWith('wsp_');
+        expect($id)->toHaveLength(30);
+
+        $ulidPart = substr($id, 4);
+        expect(Str::isUlid($ulidPart))->toBeTrue();
+    });
+
+    it('generates cht_ prefixed string IDs for Chat', function (): void {
+        $chat = Chat::factory()->create();
+
+        $id = $chat->getKey();
+
+        expect($id)->toBeString();
+        expect($id)->toStartWith('cht_');
+        expect($id)->toHaveLength(30);
+
+        $ulidPart = substr($id, 4);
+        expect(Str::isUlid($ulidPart))->toBeTrue();
+    });
+
+    it('generates agt_ prefixed string IDs for AgentDefinition', function (): void {
+        $agent = AgentDefinition::factory()->create();
+
+        $id = $agent->getKey();
+
+        expect($id)->toBeString();
+        expect($id)->toStartWith('agt_');
+        expect($id)->toHaveLength(30);
+
+        $ulidPart = substr($id, 4);
+        expect(Str::isUlid($ulidPart))->toBeTrue();
+    });
+
+    it('generates team_ prefixed string IDs for Team', function (): void {
+        $team = Team::factory()->create();
+
+        $id = $team->getKey();
+
+        expect($id)->toBeString();
+        expect($id)->toStartWith('team_');
+        expect($id)->toHaveLength(31);
+
+        $ulidPart = substr($id, 5);
         expect(Str::isUlid($ulidPart))->toBeTrue();
     });
 });

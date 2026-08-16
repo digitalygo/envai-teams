@@ -30,7 +30,7 @@ Costruire agenti utili richiede orchestrare tool, memoria, conoscenza e codice i
 Envai AaaS fornisce un runtime dove:
 
 1. il chiamante crea o seleziona un workspace (`workspace_id`) e una chat (`chat_id`)
-2. invoca un team di agenti configurato per quel workspace tramite un endpoint streaming autenticato con jwt
+2. invoca il team collegato alla chat tramite un endpoint streaming autenticato con jwt
 3. il team opera su wiki, skills e memoria del workspace tramite fake filesystem api e, quando serve, scrive ed esegue codice in Sprite effimeri
 4. il chiamante riceve in streaming tutti gli eventi di tutti gli agenti via SSE o websocket
 
@@ -81,7 +81,7 @@ Envai AaaS fornisce un runtime dove:
 - `chat_id` distingue le conversazioni dentro un workspace. Ogni completion e stream appartiene a una chat (`workspace_id` + `chat_id`).
 - **stream paralleli**: più chat, e più completion, possono essere attive contemporaneamente sullo stesso workspace. Il websocket è uno per `chat_id`.
 - Il workspace e la chat possono essere creati esplicitamente via api o implicitamente alla prima chiamata.
-- Il backend mantiene `workspace_id -> team_definition + stato (wiki/skills/memory)` e lo storico `workspace_id / chat_id -> completions`.
+- Il workspace possiede lo stato wiki, skills e `MEMORY.md`, non un team. Il backend mantiene lo storico `workspace_id / chat_id -> completions`.
 
 ### 3.3 Sprite — cosa sono e cosa non sono
 
@@ -189,7 +189,7 @@ Un singolo agente generalista degrada con task complessi. Un team con orchestrat
 ### 5.2 Ruolo dell'orchestratore
 
 - riceve goal sotto forma di messaggi + `workspace_id` + `chat_id` + context dal chiamante
-- carica configurazione agenti del workspace (letta da Go direttamente su Postgres, vedi §6.5)
+- carica la configurazione del team della chat (da `chat.team_id` o default di piattaforma, letta da Go direttamente su Postgres, vedi §6.5)
 - costruisce il piano, assegna task ai membri
 - monitora avanzamento, gestisce fallimenti, decide quando chiudere
 - sintetizza output finale come fosse la risposta del modello principale
@@ -199,7 +199,7 @@ Gli agenti membri non comunicano direttamente con il chiamante, solo con l'orche
 ### 5.3 Ciclo di vita di una sessione streaming
 
 1. chiamante apre uno stream (`POST /api/v1/chat/completions` con `stream: true`, oppure `POST /api/v1/completions/native`, oppure websocket) passando `workspace_id` + `chat_id` e jwt
-2. Go valida il jwt via JWKS (vedi §8), verifica `workspace_id` e `chat_id`, carica configurazioni agenti e stato workspace esposto via fake filesystem api
+2. Go valida il jwt via JWKS (vedi §8), verifica `workspace_id` e `chat_id`, carica la configurazione del team della chat e lo stato workspace esposto via fake filesystem api
 3. bootstrap del team nello stesso container Go (più stream e chat parallele possibili sullo stesso workspace)
 4. orchestratore pianifica ed esegue. Gli agenti leggono wiki, skills e memory via fake filesystem api. Ogni token, tool call e risultato viene emesso come evento sullo stream
 5. quando serve eseguire codice: scrittura su Sprite effimero, esecuzione, raccolta output, evento sullo stream. Nessuna assunzione di persistenza dello Sprite
@@ -220,9 +220,11 @@ Entità:
 - **user** — proprietario delle configurazioni
 - **agent_definition** — template di un agente: `name`, `role`, `system_prompt`, `model`, `tools_enabled`, `can_write_knowledge`, `max_iterations`
 - **team_definition** — collezione di `agent_definitions` + `orchestrator_definition`
-- **workspace** — istanza con `workspace_id`, `owner_user_id`, `team_definition_id`
-- **chat** — istanza con `chat_id`, `workspace_id`, `owner_user_id`
+- **workspace** — istanza con `workspace_id`, `user_id`; possiede lo stato wiki, skills e `MEMORY.md`, non un team
+- **chat** — istanza con `id` `cht_<ulid>`, `workspace_id`, `user_id` e `team_id` nullable
 - **api_key** — jwt a scadenza configurabile, con `jti`, `kid`, `scopes` e `exp`
+
+`chats.team_id` ha ora la foreign key verso `teams` con validazione in creazione chat: il team deve esistere e appartenere al proprietario della chat (422 altrimenti), come implementato dal task Team M3. Quando `team_id` è null, al runtime Go si usa il team default di piattaforma (vedi §6.5). Non esiste override del team per singola completion.
 
 Lo stato wiki, skills e `MEMORY.md` è collegato al workspace, non allo Sprite, ed è esposto solo via fake filesystem api.
 
@@ -248,12 +250,13 @@ GET    /api/v1/teams/{team_id}
 PUT    /api/v1/teams/{team_id}
 
 # gestione workspace e chat (Laravel)
-POST   /api/v1/workspaces                — crea workspace (assegna id, collega team)
+POST   /api/v1/workspaces                — crea workspace (assegna id; nessun team, lo stato wiki/skills/memory è del workspace)
 GET    /api/v1/workspaces
 GET    /api/v1/workspaces/{workspace_id}
-PUT    /api/v1/workspaces/{workspace_id} — cambia team o configurazione
-POST   /api/v1/workspaces/{workspace_id}/chats
+PUT    /api/v1/workspaces/{workspace_id} — aggiorna configurazione (nessun team)
+POST   /api/v1/workspaces/{workspace_id}/chats — crea chat (`cht_<ulid>`, seleziona `team_id`)
 GET    /api/v1/workspaces/{workspace_id}/chats
+GET    /api/v1/workspaces/{workspace_id}/chats/{chat_id}
 
 # modelli (ricicla Envai model list, esteso)
 GET    /api/v1/models                    — lista modelli LLM + team come modelli (vedi §6.4 e §7.1)
@@ -277,6 +280,8 @@ PUT    /api/v1/workspaces/{workspace_id}/skills/{skill}
 ```
 
 L'edge proxy instrada le richieste per path: `/api/v1/api-keys`, `/api/v1/agents`, `/api/v1/teams`, `/api/v1/workspaces`, `/api/v1/models`, `/api/v1/memory`, `/api/v1/wiki`, `/api/v1/skills` verso Laravel, `/api/v1/chat/completions` e `/api/v1/completions/native*` verso Go. I path legacy `/v1` non sono alias supportati e non ricevono redirect.
+
+La chat seleziona il team alla creazione (`team_id` su `POST /api/v1/workspaces/{workspace_id}/chats`); il workspace possiede lo stato, non il team. Nel codice Laravel le route sono registrate nel gruppo `v1` di `routes/api.php` e il prefisso applicativo `/api` le espone come `/api/v1`.
 
 ### 6.3 Configurazione agente — campi
 
@@ -315,7 +320,7 @@ Regola di risoluzione del modello per ogni agente ad ogni completion:
 
 Se un modello richiesto (da config o da chiamata) non è più disponibile, si fa fallback silenzioso al default del ruolo e l'evento `completion.started` riporta il modello effettivamente usato. Il chiamante può scoprire i modelli disponibili e i default correnti via `GET /api/v1/models`.
 
-**Team come modelli in `GET /api/v1/models`**: oltre ai modelli LLM, `GET /api/v1/models` lista anche i team configurati dall'utente come modelli selezionabili (es. `envai-team-default`, `team_01j...`). Questo permette compatibilità OpenAI: il chiamante sceglie un team passando il suo id come `model` in `/api/v1/chat/completions`.
+**Team nel catalogo `GET /api/v1/models`**: oltre ai modelli LLM, `GET /api/v1/models` lista anche i team configurati dall'utente come voci di catalogo (es. `envai-team-default`, `team_01j...`). La selezione del team avviene alla creazione della chat (`POST /api/v1/workspaces/{workspace_id}/chats` con `team_id`); al runtime Go risolve il team da `chat.team_id` con fallback al default di piattaforma quando è null. Non esiste override del team per singola completion.
 
 **Deprecazione modelli**: a differenza di Envai interno, con le api pubbliche non si può deprecare subito un modello. Regola: **1 anno dopo l'uscita (release date) il modello viene deprecato** (annuncio + periodo di sunset), poi rimosso. Durante il periodo di deprecazione resta utilizzabile ma `GET /api/v1/models` lo segnala come `deprecated: true` con `sunset_at`.
 
@@ -326,8 +331,8 @@ Go non chiama Laravel per caricare la configurazione al path caldo. Legge dirett
 Ad ogni richiesta di completamento (qualsiasi dei tre trasporti), Go:
 
 1. valida il jwt via JWKS + Redis denylist (vedi §8), autorizza `workspace_id` + `chat_id` contro gli scopes del jwt
-2. carica `team_definition` collegata al workspace e verifica o inizializza la chat con `SELECT` su `workspaces` e `chats`
-3. per ogni `agent_definition` risolve prompt, modello secondo §6.4 e tool effettivi con `SELECT` su `teams`, `team_agent` e `agent_definitions`
+2. carica la chat e risolve il team con `SELECT` su `chats`: usa il `team_id` persistito sulla chat e, se è null, il team default di piattaforma. Nessun override del team per singola completion
+3. per ogni `agent_definition` risolve prompt, modello secondo §6.4 e tool effettivi con `SELECT` su `teams`, `team_agents` e `agent_definitions`
 4. inizializza il fake filesystem api con wiki, skills e `MEMORY.md` del workspace
 5. inietta la configurazione nel container del team e avvia lo stream di eventi. Più chat e stream in parallelo sono possibili sullo stesso workspace
 
@@ -351,32 +356,31 @@ servito da Envai e non riceve redirect.
 
 ```json
 {
-  "model": "envai-team-default",
+  "model": "anthropic/claude-sonnet-4",
   "messages": [
     { "role": "system", "content": "Sei un assistente..." },
     { "role": "user", "content": "Analizza questo dataset..." }
   ],
   "stream": true,
   "workspace_id": "wsp_01j...",
-  "chat_id": "chat_01j...",
-  "team_id": "team_01j..."
+  "chat_id": "cht_01j..."
 }
 ```
 
-- `workspace_id` (obbligatorio): seleziona lo stato (wiki, skills, memory) e il team se `team_id` non è specificato.
-- `chat_id` (obbligatorio): identifica la chat dentro il workspace. Più chat possono avere stream attivi in parallelo sullo stesso workspace.
-- `team_id` (opzionale): override del team collegato al workspace. Se omesso si usa quello del workspace.
-- `model` può indicare un team (es. `envai-team-default`, `team_01j...`, listato in `GET /api/v1/models`) o il modello dell'orchestratore. I modelli dei subagent restano quelli configurati nelle `agent_definitions` con fallback a default per subagent (vedi §6.4).
+- `workspace_id` (obbligatorio): seleziona lo stato (wiki, skills, memory) del workspace. Il workspace non possiede un team.
+- `chat_id` (obbligatorio): identifica la chat dentro il workspace (`cht_<ulid>`). Più chat possono avere stream attivi in parallelo sullo stesso workspace.
+- Nessun `team_id` nella richiesta: il team è risolto dal runtime da `chat.team_id`, con fallback al default di piattaforma quando è null (vedi §6.5). Non esiste override del team per singola completion.
+- `model` indica il modello LLM dell'orchestratore; i team sono selezionati alla creazione della chat, non per completion (vedi §6.4). I modelli dei subagent restano quelli configurati nelle `agent_definitions` con fallback a default per subagent (vedi §6.4).
 - `stream: true` è la modalità raccomandata e unica che mostra tutti gli eventi. `stream: false` restituisce solo la risposta finale aggregata.
 
 **Risposta streaming (SSE)** — `Content-Type: text/event-stream`:
 
 ```
-data: {"id":"chatcmpl_...","object":"chat.completion.chunk","created":...,"model":"envai-team-default","choices":[{"index":0,"delta":{"role":"assistant","content":"Sto analizzando..."},"finish_reason":null}],"envai":{"agent_id":"agt_orchestrator","agent_name":"orchestrator","agent_role":"orchestrator"}}
-data: {"id":"chatcmpl_...","object":"chat.completion.chunk","created":...,"model":"envai-team-default","choices":[{"index":0,"delta":{"content":" delegando al researcher..."},"finish_reason":null}],"envai":{"agent_id":"agt_orchestrator","agent_role":"orchestrator"}}
-data: {"id":"chatcmpl_...","object":"chat.completion.chunk","created":...,"model":"envai-team-default","choices":[{"index":0,"delta":{"content":"Dati estratti: ..."},"finish_reason":null}],"envai":{"agent_id":"agt_researcher","agent_name":"researcher","agent_role":"leaf"}}
+data: {"id":"chatcmpl_...","object":"chat.completion.chunk","created":...,"model":"anthropic/claude-sonnet-4","choices":[{"index":0,"delta":{"role":"assistant","content":"Sto analizzando..."},"finish_reason":null}],"envai":{"agent_id":"agt_orchestrator","agent_name":"orchestrator","agent_role":"orchestrator"}}
+data: {"id":"chatcmpl_...","object":"chat.completion.chunk","created":...,"model":"anthropic/claude-sonnet-4","choices":[{"index":0,"delta":{"content":" delegando al researcher..."},"finish_reason":null}],"envai":{"agent_id":"agt_orchestrator","agent_role":"orchestrator"}}
+data: {"id":"chatcmpl_...","object":"chat.completion.chunk","created":...,"model":"anthropic/claude-sonnet-4","choices":[{"index":0,"delta":{"content":"Dati estratti: ..."},"finish_reason":null}],"envai":{"agent_id":"agt_researcher","agent_name":"researcher","agent_role":"leaf"}}
 ...
-data: {"id":"chatcmpl_...","object":"chat.completion.chunk","created":...,"model":"envai-team-default","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":...,"completion_tokens":...,"total_tokens":...}}
+data: {"id":"chatcmpl_...","object":"chat.completion.chunk","created":...,"model":"anthropic/claude-sonnet-4","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":...,"completion_tokens":...,"total_tokens":...}}
 data: [DONE]
 ```
 
@@ -395,7 +399,7 @@ Regole:
   "id": "chatcmpl_...",
   "object": "chat.completion",
   "created": 1234567890,
-  "model": "envai-team-default",
+  "model": "anthropic/claude-sonnet-4",
   "choices": [{ "index": 0, "message": { "role": "assistant", "content": "Risultato finale..." }, "finish_reason": "stop" }],
   "usage": { "prompt_tokens": 120, "completion_tokens": 450, "total_tokens": 570 }
 }
@@ -421,7 +425,7 @@ Tutti gli eventi condividono un envelope:
   "type": "agent.delta",
   "timestamp": "2026-08-09T10:00:00.123Z",
   "workspace_id": "wsp_01j...",
-  "chat_id": "chat_01j...",
+  "chat_id": "cht_01j...",
   "completion_id": "cmpl_01j...",
   "agent": { "id": "agt_01j...", "name": "researcher", "role": "leaf" },
   "payload": { "... tipo-specifico ..." }
@@ -432,7 +436,7 @@ Tipi definiti (estendibili):
 
 | type | payload | descrizione |
 |---|---|---|
-| `completion.started` | `{ model, team_id, chat_id }` | esecuzione avviata |
+| `completion.started` | `{ model, team_id, chat_id }` | esecuzione avviata (`team_id` è il team risolto da `chat.team_id` o default di piattaforma) |
 | `orchestrator.plan` | `{ plan_markdown, steps: [{agent, goal}] }` | piano dell'orchestratore |
 | `orchestrator.delegate` | `{ to_agent_id, task, inputs }` | delega a subagent |
 | `agent.started` | `{ goal }` | subagent o orchestratore inizia un task |
@@ -461,8 +465,7 @@ Richiesta:
 ```json
 {
   "workspace_id": "wsp_01j...",
-  "chat_id": "chat_01j...",
-  "team_id": "team_01j...",
+  "chat_id": "cht_01j...",
   "input": {
     "messages": [
       { "role": "user", "content": "Analizza questo dataset..." }
@@ -491,7 +494,7 @@ Autenticazione anche via `Sec-WebSocket-Protocol` o query `?token=` se il client
 **Client -> server (JSON per frame):**
 
 ```json
-{ "type": "start", "workspace_id": "wsp_...", "chat_id": "chat_...", "team_id": "team_...", "input": { "messages": [...] } }
+{ "type": "start", "workspace_id": "wsp_...", "chat_id": "cht_...", "input": { "messages": [...] } }
 { "type": "cancel" }
 { "type": "send_input", "message": { "role": "user", "content": "continua con..." } }
 { "type": "ping" }
@@ -546,14 +549,14 @@ Lo stream non passa mai da php. Laravel non tiene connessioni SSE o websocket ap
 Le api key che il chiamante usa da altri programmi sono jwt, create dalla dashboard Laravel:
 
 - `POST /api/v1/api-keys` con `name`, capability `scopes`, `expires_at` a scelta (30 giorni, 90 giorni, 1 anno, mai). Se `expires_at` è mai, il jwt non ha `exp` e vale fino a revoca. La chiave non contiene workspace o chat: può essere emessa prima che esistano e può creare/usare quelli futuri del suo proprietario.
-- Laravel genera jwt firmato `RS256` o `EdDSA`:
+- Laravel genera jwt firmato `EdDSA`:
 
   ```
-  header: { "alg": "RS256", "kid": "key_01j..." }
+  header: { "alg": "EdDSA", "kid": "sig_01j..." }
   payload: { "sub": "usr_...", "jti": "key_01j...", "scopes": ["completions:write"], "iat": ..., "exp": ... }
   ```
 
-  Risposta: `envai_sk_01j...<jwt>` mostrato una volta sola. Su Postgres Laravel salva solo `jti`, hash del jwt, `kid`, `exp` e `revoked_at`.
+  Risposta: `envai_sk_01j...<jwt>` mostrato una volta sola. Su Postgres Laravel salva `jti`, hash del jwt, `kid`, `expires_at`, `revoked_at`, owner `user_id`, `name` e `scopes`; il plaintext non viene mai persistito.
 - Laravel espone `GET /.well-known/jwks.json` con chiavi pubbliche e `kid` per rotazione.
 - `DELETE /api/v1/api-keys/{key_id}` revoca la chiave: Laravel imposta `revoked_at` e scrive `jti` nella denylist Redis.
 
@@ -574,7 +577,7 @@ Go valida **localmente** senza http verso Laravel per ogni richiesta:
 
 1. verifica firma via JWKS in cache (refresh ogni 5 minuti, kid per rotazione)
 2. verifica `exp` se presente
-3. verifica revoca: lookup `jti` in Redis denylist (scritta da Laravel alla revoca, cache LRU circa 10 secondi su Go). Così una chiave revocata smette di funzionare subito anche se il jwt è lungo
+3. verifica revoca: lookup `jti` in Redis denylist (scritta da Laravel alla revoca, cache locale dei soli verdetti positivi per circa 10 secondi su Go). Così una chiave revocata smette di funzionare subito anche se il jwt è lungo
 4. verifica il capability scope richiesto
 5. legge Postgres con il ruolo Go: verifica che la api key attiva identificata da `jti` appartenga a `sub`, che il `workspace_id` appartenga a `sub` e che il `chat_id` appartenga al workspace richiesto
 
@@ -611,7 +614,7 @@ Da definire:
 
 1. utente crea definizioni agenti via `POST /api/v1/agents` (Laravel)
 2. utente crea team via `POST /api/v1/teams` (Laravel)
-3. utente crea workspace via `POST /api/v1/workspaces` e chat via `POST /api/v1/workspaces/{id}/chats` (Laravel)
+3. utente crea workspace via `POST /api/v1/workspaces` e chat via `POST /api/v1/workspaces/{id}/chats` selezionando il team con `team_id` (Laravel)
 4. utente crea api key via `POST /api/v1/api-keys` con scadenza a scelta (Laravel, riceve jwt)
 5. utente apre stream su Go (`POST /api/v1/chat/completions` con `stream: true` o `POST /api/v1/completions/native` o websocket) con `workspace_id` + `chat_id` e jwt. Go valida via JWKS, carica team, avvia container, multiplexa eventi di orchestratore e subagent via fake filesystem api e Sprite effimeri
 
@@ -625,7 +628,7 @@ Da definire:
 
 1. utente aggiorna `system_prompt` di un agente via `PUT /api/v1/agents/{id}` (Laravel)
 2. esecuzioni successive su Go leggono la nuova definizione da Postgres senza ricreare workspace
-3. opzionale: `PUT /api/v1/workspaces/{id}` per cambiare team intero
+3. opzionale: `PUT /api/v1/workspaces/{id}` per aggiornare la configurazione del workspace (nessun team: il team si seleziona alla creazione della chat)
 
 ---
 
@@ -640,7 +643,7 @@ Laravel (control plane) — owner delle migration
     └── completions (solo metadata, senza contenuto — scritta da Go)
 
 Go gateway (execution plane) — ruolo limitato su Postgres, via PgBouncer
-  ├── read: workspaces, chats, teams, team_agent, agent_definitions, models_defaults
+  ├── read: workspaces, chats, teams, team_agents, agent_definitions, models_defaults
   │         wiki, skills, memory (solo via fake filesystem api, non via query diretta degli agenti)
   └── write: completions metadata + wiki, skills, memory se modificati via fake filesystem api
 
@@ -671,7 +674,7 @@ completions (
   id                    text primary key, -- cmpl_01j...
   workspace_id          text not null,
   chat_id               text not null,
-  team_id               text not null,
+  team_id               text not null, -- team risolto da chat.team_id o default di piattaforma
   user_id               text not null,
   model_orchestrator    text,
   models_subagents      jsonb,
@@ -730,7 +733,8 @@ restituiscono solo metadata (usage, cost, modelli, durata, stato), non il conten
 - **concorrenza** — stream paralleli. Oltre al `workspace_id` ogni esecuzione è legata a un `chat_id`. Più chat e più completion possono procedere in parallelo sullo stesso workspace. Il websocket è uno per `chat_id`.
 - **versionamento wiki e skills** — nessun versionamento. Wiki, skills e `MEMORY.md` vivono su Postgres come stato corrente del workspace, senza cronologia git o snapshot.
 - **pricing** — per completion. Il prezzo è la somma di tutti i costi della completion: token LLM (orchestratore + subagent) + tempo Sprite (CPU, RAM, storage) + tool esterni. Esposto in `completion.done.usage` e `cost_cents` e fatturazione per `completion_id`. Vedi §4.2 per le tariffe Fly.io.
-- **compatibilità OpenAI `GET /api/v1/models`** — sì. `GET /api/v1/models` lista sia i modelli LLM disponibili sia i team come modelli selezionabili (es. `envai-team-default`, `team_01j...`), così il chiamante può scegliere il team passando il suo id come `model` in `/api/v1/chat/completions`.
+- **compatibilità OpenAI `GET /api/v1/models`** — sì. `GET /api/v1/models` lista sia i modelli LLM disponibili sia i team come voci di catalogo (es. `envai-team-default`, `team_01j...`); la selezione del team avviene alla creazione della chat, non per completion.
+- **team e workspace** — il workspace possiede lo stato wiki, skills e `MEMORY.md`, non un team. La chat seleziona il team alla creazione (`team_id` nullable); al runtime Go risolve il team da `chat.team_id` con fallback al default di piattaforma quando è null. Nessun override del team per singola completion.
 - **websocket** — uno per `chat_id`. Un socket è legato a una chat (`workspace_id` + `chat_id`). Più chat parallele = più socket.
 - **costo Fly.io per singola esecuzione** — documentato in §4.2: Fly.io non espone un costo per singola run o Sprite via api billing ufficiale (GraphQL `billables` rimosso, nessuna REST billing supportata, solo dashboard Cost Explorer e preview invoice). Tariffe a consumo note (CPU circa $0.07 per CPU-hour, RAM circa $0.04375 per GB-hour). Envai calcola il costo Sprite come durata × tariffe e lo somma al costo LLM e tool per ottenere il costo per completion.
 - **cap MEMORY.md** — 12k caratteri, priorità ai fatti recenti quando l'agente deve potare. Se un'informazione resta utile ma non entra nel cap, l'agente può riversarla nella wiki se lo ritiene opportuno.

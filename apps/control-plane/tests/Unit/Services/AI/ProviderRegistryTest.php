@@ -14,6 +14,7 @@ use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Exceptions\DuplicateModelCodeException;
 use App\Services\AI\Exceptions\UnknownModelException;
 use App\Services\AI\Helpers\AspectRatioNormalizer;
+use App\Services\AI\Helpers\CanonicalResolutionTier;
 use App\Services\AI\Helpers\ImageFormatConverter;
 use App\Services\AI\Helpers\ImageInputNormalizer;
 use App\Services\AI\Helpers\ResolutionNormalizer;
@@ -171,6 +172,7 @@ final class FakeModelDriver extends AbstractModelDriver
             app(ResolutionNormalizer::class),
             app(ImageInputNormalizer::class),
             app(ImageFormatConverter::class),
+            app(CanonicalResolutionTier::class),
         );
     }
 

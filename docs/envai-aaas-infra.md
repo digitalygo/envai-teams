@@ -29,7 +29,7 @@ edge proxy (Caddy / Traefik / Fly proxy) — TLS + rate limiting + routing per p
 /api/v1/agents                                              /api/v1/completions/native
 /api/v1/teams                                               /api/v1/completions/native/ws  (uno per chat_id)
 /api/v1/workspaces                                          |
-/api/v1/chats                                               |
+/api/v1/workspaces/{id}/chats                                 |
 /api/v1/models  ─────────────────> Laravel                  ────────────────> Go gateway
 /api/v1/memory              (control plane, php 8.3)                      (execution plane, Go)
 /api/v1/wiki/skills                                         |
@@ -86,14 +86,14 @@ Le api key create in dashboard sono jwt, non opaque.
 Laravel genera:
 
 ```
-header:  { "alg": "RS256", "kid": "key_01j..." }
+header:  { "alg": "EdDSA", "kid": "sig_01j..." }
 payload: { "sub": "usr_...", "jti": "key_01j...", "scopes": ["completions:write"], "iat": ..., "exp": ... }
 ```
 
 - se `expires_at` è mai, il jwt non ha `exp` e vale fino a revoca
 - risposta: `envai_sk_01j...<jwt>` mostrato una volta sola
-- su Postgres Laravel salva solo `jti`, hash, `kid`, `exp`, `revoked_at`
-- Laravel espone `GET /.well-known/jwks.json` con chiavi pubbliche per rotazione `kid`
+- su Postgres Laravel salva `jti` (`key_<ulid>`), hash sha256 del token, `kid` (`sig_<ulid>`), `expires_at` nullable, `revoked_at` nullable, owner `user_id`, `name` e `scopes`; il plaintext `envai_sk_<ulid><jwt>` è mostrato una volta sola e mai persistito
+- il materiale delle chiavi di firma sta in `signing_keys` (Ed25519: public key PEM, private key PEM cifrata a riposo, una sola chiave attiva per volta con `kid` `sig_<ulid>`); `GET /.well-known/jwks.json` pubblica ogni chiave, attiva e ritirata, così i token già emessi continuano a verificarsi. La rotazione crea una nuova chiave attiva e ritira la precedente; i token firmati con chiavi ritirate restano validi fino a scadenza
 - `DELETE /api/v1/api-keys/{key_id}` revoca: imposta `revoked_at` e scrive `jti` nella denylist Redis
 
 ### 5.2 Validazione (Go)
@@ -108,11 +108,13 @@ body: { workspace_id, chat_id, model, messages }
 
 Go valida al handshake, senza http verso Laravel e senza validare per ogni chunk:
 
-1. verifica firma via JWKS in cache (refresh ogni 5 minuti, `kid` per rotazione)
+1. verifica firma via JWKS in cache (refresh ogni 5 minuti, con un retry di refresh se il `kid` non è noto)
 2. verifica `exp` se presente
-3. verifica revoca: lookup `jti` in Redis denylist (scritta da Laravel alla revoca, LRU circa 10 secondi su Go)
+3. verifica revoca: lookup `jti` nella denylist Redis, un set scritto da Laravel alla revoca. Go tiene in cache locale solo i verdetti positivi per circa 10 secondi (la revoca è permanente, quindi la cache positiva è sicura); i risultati negativi non vengono mai cachati e Redis viene sempre ricontrollato. Su Redis miss o errore, Go ricade sulla riga della api key su Postgres: `revoked_at IS NULL` richiesto, riga mancante rifiutata
 4. verifica il capability scope richiesto
-5. legge Postgres con il ruolo Go: verifica che la api key attiva identificata da `jti` appartenga a `sub`, che il `workspace_id` richiesto appartenga a `sub` e che il `chat_id` richiesto appartenga a quel workspace
+5. legge Postgres con il ruolo Go: autorizza la api key (`jti` attiva e di proprietà di `sub`), il `workspace_id` richiesto (di proprietà di `sub`) e il `chat_id` richiesto (appartenente al workspace richiesto)
+
+Un comando Laravel schedulato, `api-keys:sync-deny-list`, riconcilia il set Redis con le chiavi revocate su Postgres ogni minuto.
 
 Il controllo su workspace/chat avviene sempre su database, non nei claim: una chiave lunga può essere emessa prima che esistano workspace e può crearne e usarne di nuovi nel tempo. Se valido, Go passa a §6 per caricare la configurazione. Una chiave revocata smette di funzionare subito anche se il jwt è lungo.
 
@@ -130,11 +132,13 @@ Postgres (unico)
 
 Privilegi Go:
 
-- read: `workspaces`, `chats`, `teams`, `team_agent`, `agent_definitions`, `models_defaults`, `api_keys` (solo `jti` e `revoked_at` se non si usa Redis)
+- read: `workspaces`, `chats`, `teams`, `team_agents`, `agent_definitions`, `models_defaults`, `api_keys` (solo `id`, `user_id` e `revoked_at`, per autorizzazione e fallback su Redis miss/errore)
 - read e write via fake filesystem api: `wiki`, `skills`, `memory` (esposte solo come api, non lette dagli agenti via sql)
 - write: `completions` (solo metadata, senza contenuto)
 
 Go si connette via `pgx` attraverso `PgBouncer` in modalità transazionale. Tutte le query sono per `workspace_id` e `chat_id`.
+
+`chats.team_id` ha ora la foreign key verso `teams`, introdotta dal task Team M3: la creazione della chat valida che il team esista e appartenga al proprietario della chat (422 altrimenti). Al runtime Go risolve il team da `chat.team_id`; quando è null usa il team default di piattaforma. Non esiste override del team per singola completion.
 
 ### 6.1 Tabella completions (scritta da Go, letta da Laravel)
 
@@ -145,7 +149,7 @@ completions (
   id                  text primary key, -- cmpl_01j...
   workspace_id        text not null,
   chat_id             text not null,
-  team_id             text not null,
+  team_id             text not null, -- team risolto da chat.team_id o default di piattaforma
   user_id             text not null,
   model_orchestrator  text,
   models_subagents    jsonb,
@@ -194,10 +198,11 @@ Questo mantiene disaccoppiamento tra runtime agenti e storage e permette di camb
 ## 9. Flusso di una completion
 
 ```
-1. client crea workspace, chat e api key su Laravel (jwt con exp a scelta)
+1. client crea workspace e chat su Laravel (la chat seleziona il team via `team_id`) e api key (jwt con exp a scelta)
 2. client apre stream su Go con jwt + workspace_id + chat_id
    Go: valida firma via JWKS, verifica exp, verifica jti su Redis, verifica scopes
 3. Go: SELECT workspaces, chats, teams, agent_definitions su Postgres
+       risolve il team da chat.team_id (fallback al default di piattaforma se null)
        risolve modello per ogni agente (richiesta > config > default per ruolo, fallback se non disponibile)
        inizializza fake filesystem api con wiki, skills, MEMORY.md
 4. Go: avvia orchestratore e subagent nello stesso container, multiplexa eventi su SSE o websocket (uno per chat_id)

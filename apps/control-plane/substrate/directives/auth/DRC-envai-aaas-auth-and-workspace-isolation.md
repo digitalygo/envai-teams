@@ -12,7 +12,7 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 
 ## Actors and roles
 
-- **Control plane**: Laravel in `apps/control-plane` that creates api keys through `POST /api/v1/api-keys`, stores `jti`, `kid`, expiry and revocation state, signs jwt with RS256 or EdDSA, exposes `GET /.well-known/jwks.json` for key rotation, and issues `DELETE /api/v1/api-keys/{key_id}` for revocation. It also creates `workspaces` and `chats` that own wiki, skills and memory.
+- **Control plane**: Laravel in `apps/control-plane` that creates api keys through `POST /api/v1/api-keys`, stores `jti`, `kid`, expiry and revocation state, signs jwt with EdDSA, exposes `GET /.well-known/jwks.json` for key rotation, and issues `DELETE /api/v1/api-keys/{key_id}` for revocation. It also creates `workspaces` that own the wiki, skills and memory state and `chats` with id `cht_<ulid>`, `workspace_id`, `user_id` (the owner) and nullable `team_id` selected at chat creation.
 - **Execution plane**: Go gateway in `apps/execution-plane/internal/gateway` that receives `Authorization: Bearer <jwt>` directly from the client on `POST /api/v1/chat/completions`, `POST /api/v1/completions/native` and `WS /api/v1/completions/native/ws`. It validates the jwt locally without calling Laravel at handshake time.
 - **Api client**: external program that stores one or more long lived api keys created in the dashboard with configurable `expires_at` per key, including 30 days, 90 days, one year or never, and different scopes per key.
 - **Billing layer**: aggregates `usage` and `cost_cents` per completion without ever persisting message content.
@@ -21,19 +21,24 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 
 ### Long lived api key model
 
-- `POST /api/v1/api-keys` on the control plane must accept `name`, capability `scopes` and `expires_at` configurable as 30 days, 90 days, one year or never. The response must be `envai_sk_<ulid><jwt>` shown once. The control plane must store only `jti`, hash, `kid`, `exp` when present and `revoked_at`.
-- Every jwt must carry header `{alg: RS256, kid: key_<ulid>}` and payload `{sub: usr_<ulid>, jti: key_<ulid>, scopes: [completions:write], iat, exp}` where `exp` is omitted when the key has no expiry and validity lasts until revocation. The jwt must **not** contain `workspace_id`, a list of workspaces, `chat_id` or a workspace-access claim: the same key can create workspaces and later use any workspace the token owner is authorized to access. Rotation must be handled through `kid` in both the jwt header and the jwks document.
+- `POST /api/v1/api-keys` on the control plane must accept `name`, capability `scopes` and `expires_at` configurable as 30 days, 90 days, one year or never. The response must be `envai_sk_<ulid><jwt>` shown once. The control plane must store `jti` (id `key_<ulid>`), the sha256 hash of the token, `kid` (`sig_<ulid>`), `expires_at` nullable, `revoked_at` nullable, owner `user_id`, `name` and capability `scopes`; the plaintext token is shown once as `envai_sk_<ulid><jwt>` and never persisted.
+- Every jwt must carry header `{alg: EdDSA, kid: sig_<ulid>}` and payload `{sub: usr_<ulid>, jti: key_<ulid>, scopes: [completions:write], iat, exp}` where `exp` is omitted when the key has no expiry and validity lasts until revocation. The jwt must **not** contain `workspace_id`, a list of workspaces, `chat_id` or a workspace-access claim: the same key can create workspaces and later use any workspace the token owner is authorized to access. Rotation must be handled through `kid` in both the jwt header and the jwks document.
 - The control plane must publish `GET /.well-known/jwks.json` with public keys and `kid` rotation. Dashboard callers must be able to create several keys with different capability scopes and expiries for the same user.
+- Platform signing keys must live in a `signing_keys` table holding the Ed25519 key material: public key PEM and private key PEM encrypted at rest. One key is active at a time and its `kid` has the prefix `sig_<ulid>`. `GET /.well-known/jwks.json` must publish every key, active and retired, with its `kid` so outstanding tokens keep verifying. Rotation creates a new active key and retires the previous one; tokens signed with retired keys remain valid until expiry.
 
 ### Go validation without per chunk calls
 
-- Every streaming request to Go must carry `Authorization: Bearer <jwt>` and `workspace_id` plus `chat_id` in the body or path. Go must validate the token cryptographically without an http call to Laravel for every chunk: verify signature through a cached jwks with refresh every 5 minutes, verify `exp` when present, verify revocation through a Redis denylist of `jti` values written by Laravel on revocation with an LRU of around 10 seconds on the Go side, and verify the requested capability scope.
+- Every streaming request to Go must carry `Authorization: Bearer <jwt>` and `workspace_id` plus `chat_id` in the body or path. Go must validate the token cryptographically without an http call to Laravel for every chunk: verify signature through a cached jwks with refresh every 5 minutes and one refresh retry when the `kid` is unknown, verify `exp` when present, verify revocation through the Redis denylist set of `jti` values written by Laravel on revocation, and verify the requested capability scope.
+- Go must cache locally only positive revocation verdicts for around 10 seconds: revocation is permanent, so a positive cache is safe, while negative results are never cached and always re-check Redis.
+- On a Redis miss or Redis error, Go must fall back to the api key row in Postgres where `revoked_at IS NULL` is required and a missing row is rejected.
+- A scheduled Laravel command `api-keys:sync-deny-list` must reconcile the Redis denylist set from Postgres every minute.
 - After cryptographic validation, Go must authorize the requested resource against Postgres with its limited database role: load the api key by `jti` and ensure it is active and owned by `sub`; load `workspace_id` and ensure it belongs to that same owner; load `chat_id` and ensure it belongs to the requested workspace. This database authorization is required because the jwt intentionally carries no workspace or chat access claims and a key can create new workspaces after it has been issued.
 - A revoked key must stop working immediately even when the jwt has a far future expiry. A key with `exp` omitted must remain valid until explicit revocation. No ticket endpoint is needed. The same api key must be valid for calling both Laravel and Go directly.
 
 ### Workspace and chat isolation
 
 - `workspace_id` must be the isolation key for wiki, skills and `MEMORY.md`. Two workspaces must never share data. `chat_id` must distinguish conversations inside a workspace. Every completion and event must belong to a single `workspace_id` plus `chat_id` pair.
+- The workspace owns wiki, skills and memory state, not a team. The team for an execution is resolved by Go from `chat.team_id` with fallback to the platform default team when `team_id` is null. Completion requests must not accept a per completion team override.
 - Streams must be parallel for `chat_id` values on the same `workspace_id`. The websocket contract is one socket per `chat_id`. Go isolation must cover streaming state, the handshake authorization for the pair, the history isolation per `chat_id`, and the `chat_id -> []child_completion_id` registry used for cancellation propagation.
 - Workspace and chat ownership must never be copied into jwt claims. A long lived key can be issued before any workspace exists and can later create or access additional workspaces owned by `sub`. Go must query Postgres at stream open to reject a `workspace_id` that does not belong to `sub` and a `chat_id` that does not belong to that workspace with a stable permission error.
 
@@ -48,7 +53,7 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 
 ### Single Postgres rule
 
-- Laravel remains the only owner of migrations. Go connects through `pgbouncer:6432` with a limited role that may `SELECT` `workspaces`, `chats`, `teams`, `team_agent` and `agent_definitions` and may `SELECT` plus `INSERT` plus `UPDATE` on `completions` metadata and on wiki, skills and memory through the fake filesystem api. No direct agent sql may be allowed.
+- Laravel remains the only owner of migrations. Go connects through `pgbouncer:6432` with a limited role that may `SELECT` `workspaces`, `chats`, `teams`, `team_agents` and `agent_definitions` and may `SELECT` plus `INSERT` plus `UPDATE` on `completions` metadata and on wiki, skills and memory through the fake filesystem api. No direct agent sql may be allowed.
 
 ## Inputs and outputs
 
@@ -59,14 +64,14 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 | `POST /api/v1/api-keys` with `name`, capability `scopes`, `expires_at` | object | Yes | Dashboard creation payload with configurable expiry including never; it does not include workspace or chat grants |
 | jwt bearer on streaming request | string | Yes | Long lived jwt for Go cryptographic validation on every stream open |
 | `workspace_id` | string | Yes | Isolation key for wiki, skills and memory; Go authorizes ownership from Postgres |
-| `chat_id` | string | Yes | Conversation key inside the workspace; Go authorizes its workspace relationship from Postgres |
+| `chat_id` | string | Yes | Conversation key (`cht_<ulid>`) inside the workspace; Go authorizes its workspace relationship from Postgres |
 
 ### Output from the auth layer
 
 | Output | Type | Nullable | Description |
 | --- | --- | --- | --- |
 | dashboard jwt | string | No | `envai_sk_<ulid><jwt>` shown once at creation |
-| jwks document | object | No | `GET /.well-known/jwks.json` with rotated public keys |
+| jwks document | object | No | `GET /.well-known/jwks.json` with all signing keys, active and retired |
 | authorization verdict for `workspace_id` plus `chat_id` | boolean | No | Local Go decision without Laravel round trip |
 | completions metadata | record | No | Duration, usage and cost_cents aggregated per completion without content |
 
@@ -87,11 +92,12 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 - [ ] The control plane and the Go gateway expose api key and streaming endpoints
       only under the canonical `/api/v1` prefix. Legacy `/v1` paths are rejected
       without redirect, in particular for `POST` and streaming requests.
-- [ ] The control plane stores only `jti`, hash, `kid`, `exp` and `revoked_at` and exposes rotated public keys through `GET /.well-known/jwks.json`.
-- [ ] The Go gateway validates `Authorization: Bearer <jwt>` at the handshake through cached jwks and the Redis `jti` denylist without calling Laravel for every chunk, then authorizes workspace and chat ownership through Postgres.
+- [ ] The control plane stores `jti` (`key_<ulid>`), the sha256 hash of the token, `kid` (`sig_<ulid>`), nullable `expires_at` and `revoked_at`, owner `user_id`, `name` and capability `scopes`; the plaintext `envai_sk_<ulid><jwt>` is shown once and never persisted. `GET /.well-known/jwks.json` exposes every signing key, active and retired, and rotation retires the previous key while tokens signed with it stay valid until expiry.
+- [ ] The Go gateway validates `Authorization: Bearer <jwt>` at the handshake through cached jwks and the Redis `jti` denylist set without calling Laravel for every chunk, caches only positive revocation verdicts locally for around 10 seconds, falls back to the Postgres api key row on Redis miss or error, and the `api-keys:sync-deny-list` command reconciles the denylist from Postgres every minute; api key, workspace and chat ownership are authorized through Postgres.
 - [ ] The jwt contains no workspace or chat access claim, so a key issued before workspace creation can create and access later workspaces owned by its `sub`.
 - [ ] `workspace_id` isolates wiki, skills and memory while `chat_id` isolates conversations, history and the websocket per chat contract.
 - [ ] Parallel streams for several `chat_id` values on the same `workspace_id` are allowed and a revoked key stops working immediately.
+- [ ] The team for an execution is resolved from `chat.team_id` with fallback to the platform default team and no per completion team override is accepted.
 - [ ] `completions` is persisted as metadata only with `usage`, `cost_cents` and optional `content_hash` and pricing is the sum of large language model, Sprite and tool cost per completion.
 - [ ] Large language model resolution follows `subagent.model ?? parent.model ?? default_per_role` with the one year deprecation and silent fallback reported in `completion.started`.
 
@@ -100,6 +106,7 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 - This directive does not define the streaming envelope or the OpenAI compatible server sent events. That is defined in the streaming interface directive.
 - This directive does not define team orchestration internals beyond isolation and auth.
 - This directive does not define billing invoices. It defines the per completion cost aggregation that billing consumes.
+- Fine grained api key capability scopes beyond the fixed `completions:write` scope remain a future auth task. This directive fixes jwt creation, rotation, revocation and the database authorization of workspace and chat ownership, not the scope matrix.
 
 ## Open questions
 

@@ -52,6 +52,7 @@ Envai AaaS must serve configuration and streaming through separate runtimes insi
 ### Postgres ownership and roles
 
 - Laravel must remain the only owner of migrations through `apps/control-plane/database/migrations`. The Go gateway must never run migrations. The Go role must be limited to `SELECT` and `INSERT` plus `UPDATE` on the `completions` metadata table and on wiki, skills and memory through the fake filesystem api. All Go reads for `workspaces`, `chats`, `teams` and `agent_definitions` must be scoped to `workspace_id` and `chat_id` with PgBouncer handling the transaction pool.
+- `chats.team_id` is currently a soft reference without a foreign key: the `teams` table and its constraint arrive with the team task. Go resolves the execution team from `chat.team_id` and falls back to the platform default team when it is null. Completion requests accept no per completion team override.
 
 ### Fake filesystem as api
 

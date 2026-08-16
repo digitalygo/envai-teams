@@ -246,12 +246,12 @@ describe('BytePlus payload mapping for Seedream 5.0 Lite', function (): void {
         expect($payload)->toHaveKey('output_format', 'png');
     });
 
-    it('includes default watermark in payload', function (): void {
+    it('defaults watermark to false in payload', function (): void {
         $request = makeBytePlusRequest();
         $normalized = $this->driver->normalizeRequest($request);
         $payload = $this->driver->buildProviderPayload($normalized);
 
-        expect($payload)->toHaveKey('watermark', true);
+        expect($payload)->toHaveKey('watermark', false);
     });
 
     it('respects explicit watermark=false', function (): void {
@@ -536,24 +536,25 @@ describe('BytePlus model_settings schema', function (): void {
 });
 
 describe('BytePlus normalizeSuccess', function (): void {
-    it('extracts b64_json from raw response', function (): void {
+    it('extracts b64_json from raw response as jpeg by default', function (): void {
         $driver = app(Seedream50Lite::class);
         $record = makeBytePlusRecordWithPayload('byteplus/seedream/seedream-5-0-lite', []);
 
-        $pngBinary = base64_encode('fake-png-binary-data');
+        $jpegBase64 = validJpegBase64();
+        $jpegBinary = base64_decode($jpegBase64, true);
 
         $rawResponse = [
             'data' => [
-                ['b64_json' => $pngBinary],
+                ['b64_json' => $jpegBase64],
             ],
         ];
 
         $response = $driver->normalizeSuccess($rawResponse, $record);
 
         expect($response->images)->toHaveCount(1);
-        expect($response->images[0]->binaryPayload)->toBe('fake-png-binary-data');
-        expect($response->images[0]->mimeType)->toBe('image/png');
-        expect($response->images[0]->format)->toBe('png');
+        expect($response->images[0]->binaryPayload)->toBe($jpegBinary);
+        expect($response->images[0]->mimeType)->toBe('image/jpeg');
+        expect($response->images[0]->format)->toBe('jpeg');
     });
 
     it('rejects url-only output producing no images', function (): void {
