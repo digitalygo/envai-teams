@@ -40,6 +40,14 @@ func NewDB(ctx context.Context, dsn string) (*DB, error) {
 	return &DB{pool: pool}, nil
 }
 
+// NewDBWithPool returns a DB driving the given pool. Callers that already
+// own a pgx pool connected through pgbouncer (for example the orchestrator
+// integration suite) reuse it instead of creating a pool from a DSN via
+// NewDB. The pool is used as given and is never closed by the DB.
+func NewDBWithPool(pool *pgxpool.Pool) *DB {
+	return &DB{pool: pool}
+}
+
 // AuthorizeKey verifies the api key row exists, is not revoked and belongs to
 // subject. Typed errors distinguish not found, revoked and owner mismatch.
 func (d *DB) AuthorizeKey(ctx context.Context, jti, subject string) error {
