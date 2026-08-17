@@ -20,17 +20,17 @@ describe('Chat', function (): void {
         $chat = new Chat([
             'workspace_id' => $workspace->getKey(),
             'user_id' => $user->getKey(),
-            'team_id' => null,
         ]);
 
         expect($chat->workspace_id)->toBeNull();
         expect($chat->user_id)->toBeNull();
     });
 
-    it('defaults team_id to null', function (): void {
+    it('assigns a team by default', function (): void {
         $chat = Chat::factory()->create();
 
-        expect($chat->team_id)->toBeNull();
+        expect($chat->team_id)->not->toBeNull();
+        expect($chat->team_id)->toStartWith('team_');
     });
 
     it('returns the workspace it belongs to', function (): void {

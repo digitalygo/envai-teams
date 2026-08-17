@@ -51,7 +51,7 @@ describe('Index Model endpoint', function (): void {
             ->assertDontSee('openai/gpt-4o');
     });
 
-    it('includes the synthetic default team entry first among team entries', function (): void {
+    it('lists user teams with their ids among the catalog entries', function (): void {
         $user = User::factory()->create();
         $orchestrator = AgentDefinition::factory()->create([
             'user_id' => $user->getKey(),
@@ -65,23 +65,17 @@ describe('Index Model endpoint', function (): void {
 
         $response
             ->assertOk()
-            ->assertJsonPath('data.0.id', 'envai-team-default')
+            ->assertJsonPath('data.0.id', $team->getKey())
             ->assertJsonPath('data.0.object', 'model')
             ->assertJsonPath('data.0.type', 'team')
             ->assertJsonPath('data.0.owned_by', 'envai')
-            ->assertJsonPath('data.0.team_id', null)
+            ->assertJsonPath('data.0.team_id', $team->getKey())
+            ->assertJsonPath('data.0.created', $team->created_at->getTimestamp())
             ->assertJsonPath('data.0.deprecated', false)
-            ->assertJsonPath('data.0.sunset_at', null)
-            ->assertJsonPath('data.1.id', $team->getKey())
-            ->assertJsonPath('data.1.type', 'team')
-            ->assertJsonPath('data.1.owned_by', 'envai')
-            ->assertJsonPath('data.1.team_id', $team->getKey())
-            ->assertJsonPath('data.1.created', $team->created_at->getTimestamp())
-            ->assertJsonPath('data.1.deprecated', false)
-            ->assertJsonPath('data.1.sunset_at', null);
+            ->assertJsonPath('data.0.sunset_at', null);
     });
 
-    it('orders llm entries by id, then the synthetic entry, then teams by created_at and id', function (): void {
+    it('orders llm entries by id, then teams by created_at and id', function (): void {
         $user = User::factory()->create();
         $orchestrator = AgentDefinition::factory()->create([
             'user_id' => $user->getKey(),
@@ -105,9 +99,8 @@ describe('Index Model endpoint', function (): void {
             ->assertOk()
             ->assertJsonPath('data.0.id', 'anthropic/claude-sonnet-4-5')
             ->assertJsonPath('data.1.id', 'openai/gpt-5-mini')
-            ->assertJsonPath('data.2.id', 'envai-team-default')
-            ->assertJsonPath('data.3.id', $first->getKey())
-            ->assertJsonPath('data.4.id', $second->getKey());
+            ->assertJsonPath('data.2.id', $first->getKey())
+            ->assertJsonPath('data.3.id', $second->getKey());
     });
 
     it('exposes the role defaults from models_defaults', function (): void {
@@ -147,8 +140,7 @@ describe('Index Model endpoint', function (): void {
 
         $response
             ->assertOk()
-            ->assertJsonCount(1, 'data')
-            ->assertJsonPath('data.0.id', 'envai-team-default')
+            ->assertJsonCount(0, 'data')
             ->assertDontSee('Secret team');
     });
 

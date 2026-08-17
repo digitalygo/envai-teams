@@ -8,30 +8,19 @@ use App\Models\User;
 use App\Models\Workspace;
 
 describe('Store Chat endpoint', function (): void {
-    it('creates a chat without a team in an owned workspace', function (): void {
+    it('rejects a chat without a team', function (): void {
         $user = User::factory()->create();
         $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
 
         $response = $this->actingAs($user)->postJson("/api/v1/workspaces/{$workspace->getKey()}/chats", []);
 
         $response
-            ->assertCreated()
-            ->assertJsonPath('data.workspace_id', $workspace->getKey())
-            ->assertJsonPath('data.user_id', $user->getKey())
-            ->assertJsonPath('data.team_id', null)
-            ->assertJsonStructure([
-                'data' => [
-                    'id',
-                    'workspace_id',
-                    'user_id',
-                    'team_id',
-                    'created_at',
-                    'updated_at',
-                ],
-            ]);
+            ->assertStatus(422)
+            ->assertJsonPath('error.type', 'validation_error')
+            ->assertJsonValidationErrors('team_id', 'error.details')
+            ->assertJsonMissingPath('data');
 
-        expect($response->json('data.id'))->toStartWith('cht_');
-        expect(Chat::query()->where('workspace_id', $workspace->getKey())->count())->toBe(1);
+        expect(Chat::query()->where('workspace_id', $workspace->getKey())->count())->toBe(0);
     });
 
     it('preserves a canonical 31 character team_id on chat creation', function (): void {

@@ -29,7 +29,7 @@ final class StoreChatRequest extends FormRequest
         $user = $this->user();
 
         return [
-            'team_id' => ['nullable', 'string', 'max:31', Rule::exists('teams', 'id')->where('user_id', $user->getKey())],
+            'team_id' => ['required', 'string', 'max:31', Rule::exists('teams', 'id')->where('user_id', $user->getKey())],
             'workspace_id' => ['prohibited'],
             'user_id' => ['prohibited'],
         ];

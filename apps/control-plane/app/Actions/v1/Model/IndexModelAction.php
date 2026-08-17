@@ -42,16 +42,6 @@ final class IndexModelAction
             ];
         }
 
-        $data[] = [
-            'id' => config('envai.default_team_alias'),
-            'object' => 'model',
-            'type' => 'team',
-            'owned_by' => 'envai',
-            'team_id' => null,
-            'deprecated' => false,
-            'sunset_at' => null,
-        ];
-
         $teams = Team::query()
             ->where('user_id', $user->getKey())
             ->orderBy('created_at')

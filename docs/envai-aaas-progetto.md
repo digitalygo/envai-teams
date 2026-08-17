@@ -221,10 +221,10 @@ Entità:
 - **agent_definition** — template di un agente: `name`, `role`, `system_prompt`, `model`, `tools_enabled`, `can_write_knowledge`, `max_iterations`
 - **team_definition** — collezione di `agent_definitions` + `orchestrator_definition`
 - **workspace** — istanza con `workspace_id`, `user_id`; possiede lo stato wiki, skills e `MEMORY.md`, non un team
-- **chat** — istanza con `id` `cht_<ulid>`, `workspace_id`, `user_id` e `team_id` nullable
+- **chat** — istanza con `id` `cht_<ulid>`, `workspace_id`, `user_id` e `team_id` obbligatorio
 - **api_key** — jwt a scadenza configurabile, con `jti`, `kid`, `scopes` e `exp`
 
-`chats.team_id` ha ora la foreign key verso `teams` con validazione in creazione chat: il team deve esistere e appartenere al proprietario della chat (422 altrimenti), come implementato dal task Team M3. Quando `team_id` è null, al runtime Go si usa il team default di piattaforma (vedi §6.5). Non esiste override del team per singola completion.
+`chats.team_id` ha la foreign key verso `teams` con validazione in creazione chat: il team deve esistere e appartenere al proprietario della chat (422 altrimenti), come implementato dal task Team M3. `team_id` è obbligatorio e non esiste un team default di piattaforma (vedi §6.5). Non esiste override del team per singola completion.
 
 Lo stato wiki, skills e `MEMORY.md` è collegato al workspace, non allo Sprite, ed è esposto solo via fake filesystem api.
 
@@ -320,7 +320,7 @@ Regola di risoluzione del modello per ogni agente ad ogni completion:
 
 Se un modello richiesto (da config o da chiamata) non è più disponibile, si fa fallback silenzioso al default del ruolo e l'evento `completion.started` riporta il modello effettivamente usato. Il chiamante può scoprire i modelli disponibili e i default correnti via `GET /api/v1/models`.
 
-**Team nel catalogo `GET /api/v1/models`**: oltre ai modelli LLM, `GET /api/v1/models` lista anche i team configurati dall'utente come voci di catalogo (es. `envai-team-default`, `team_01j...`). La selezione del team avviene alla creazione della chat (`POST /api/v1/workspaces/{workspace_id}/chats` con `team_id`); al runtime Go risolve il team da `chat.team_id` con fallback al default di piattaforma quando è null. Non esiste override del team per singola completion.
+**Team nel catalogo `GET /api/v1/models`**: oltre ai modelli LLM, `GET /api/v1/models` lista anche i team configurati dall'utente come voci di catalogo (es. `team_01j...`). La selezione del team avviene alla creazione della chat (`POST /api/v1/workspaces/{workspace_id}/chats` con `team_id` obbligatorio); al runtime Go risolve il team da `chat.team_id` e dà errore se assente. Non esiste override del team per singola completion.
 
 **Deprecazione modelli**: a differenza di Envai interno, con le api pubbliche non si può deprecare subito un modello. Regola: **1 anno dopo l'uscita (release date) il modello viene deprecato** (annuncio + periodo di sunset), poi rimosso. Durante il periodo di deprecazione resta utilizzabile ma `GET /api/v1/models` lo segnala come `deprecated: true` con `sunset_at`.
 
@@ -331,7 +331,7 @@ Go non chiama Laravel per caricare la configurazione al path caldo. Legge dirett
 Ad ogni richiesta di completamento (qualsiasi dei tre trasporti), Go:
 
 1. valida il jwt via JWKS + Redis denylist (vedi §8), autorizza `workspace_id` + `chat_id` contro gli scopes del jwt
-2. carica la chat e risolve il team con `SELECT` su `chats`: usa il `team_id` persistito sulla chat e, se è null, il team default di piattaforma. Nessun override del team per singola completion
+2. carica la chat e risolve il team con `SELECT` su `chats`: usa il `team_id` persistito sulla chat, che è obbligatorio. Nessun override del team per singola completion
 3. per ogni `agent_definition` risolve prompt, modello secondo §6.4 e tool effettivi con `SELECT` su `teams`, `team_agents` e `agent_definitions`
 4. inizializza il fake filesystem api con wiki, skills e `MEMORY.md` del workspace
 5. inietta la configurazione nel container del team e avvia lo stream di eventi. Più chat e stream in parallelo sono possibili sullo stesso workspace
@@ -369,7 +369,7 @@ servito da Envai e non riceve redirect.
 
 - `workspace_id` (obbligatorio): seleziona lo stato (wiki, skills, memory) del workspace. Il workspace non possiede un team.
 - `chat_id` (obbligatorio): identifica la chat dentro il workspace (`cht_<ulid>`). Più chat possono avere stream attivi in parallelo sullo stesso workspace.
-- Nessun `team_id` nella richiesta: il team è risolto dal runtime da `chat.team_id`, con fallback al default di piattaforma quando è null (vedi §6.5). Non esiste override del team per singola completion.
+- Nessun `team_id` nella richiesta: il team è risolto dal runtime da `chat.team_id`, che è obbligatorio (vedi §6.5). Non esiste override del team per singola completion.
 - `model` indica il modello LLM dell'orchestratore; i team sono selezionati alla creazione della chat, non per completion (vedi §6.4). I modelli dei subagent restano quelli configurati nelle `agent_definitions` con fallback a default per subagent (vedi §6.4).
 - `stream: true` è la modalità raccomandata e unica che mostra tutti gli eventi. `stream: false` restituisce solo la risposta finale aggregata.
 
@@ -674,7 +674,7 @@ completions (
   id                    text primary key, -- cmpl_01j...
   workspace_id          text not null,
   chat_id               text not null,
-  team_id               text not null, -- team risolto da chat.team_id o default di piattaforma
+  team_id               text not null, -- team risolto da chat.team_id (obbligatorio)
   user_id               text not null,
   model_orchestrator    text,
   models_subagents      jsonb,
@@ -733,8 +733,8 @@ restituiscono solo metadata (usage, cost, modelli, durata, stato), non il conten
 - **concorrenza** — stream paralleli. Oltre al `workspace_id` ogni esecuzione è legata a un `chat_id`. Più chat e più completion possono procedere in parallelo sullo stesso workspace. Il websocket è uno per `chat_id`.
 - **versionamento wiki e skills** — nessun versionamento. Wiki, skills e `MEMORY.md` vivono su Postgres come stato corrente del workspace, senza cronologia git o snapshot.
 - **pricing** — per completion. Il prezzo è la somma di tutti i costi della completion: token LLM (orchestratore + subagent) + tempo Sprite (CPU, RAM, storage) + tool esterni. Esposto in `completion.done.usage` e `cost_cents` e fatturazione per `completion_id`. Vedi §4.2 per le tariffe Fly.io.
-- **compatibilità OpenAI `GET /api/v1/models`** — sì. `GET /api/v1/models` lista sia i modelli LLM disponibili sia i team come voci di catalogo (es. `envai-team-default`, `team_01j...`); la selezione del team avviene alla creazione della chat, non per completion.
-- **team e workspace** — il workspace possiede lo stato wiki, skills e `MEMORY.md`, non un team. La chat seleziona il team alla creazione (`team_id` nullable); al runtime Go risolve il team da `chat.team_id` con fallback al default di piattaforma quando è null. Nessun override del team per singola completion.
+- **compatibilità OpenAI `GET /api/v1/models`** — sì. `GET /api/v1/models` lista sia i modelli LLM disponibili sia i team come voci di catalogo (es. `team_01j...`); la selezione del team avviene alla creazione della chat, non per completion.
+- **team e workspace** — il workspace possiede lo stato wiki, skills e `MEMORY.md`, non un team. La chat seleziona il team alla creazione (`team_id` obbligatorio); al runtime Go risolve il team da `chat.team_id` e dà errore se assente. Nessun override del team per singola completion.
 - **websocket** — uno per `chat_id`. Un socket è legato a una chat (`workspace_id` + `chat_id`). Più chat parallele = più socket.
 - **costo Fly.io per singola esecuzione** — documentato in §4.2: Fly.io non espone un costo per singola run o Sprite via api billing ufficiale (GraphQL `billables` rimosso, nessuna REST billing supportata, solo dashboard Cost Explorer e preview invoice). Tariffe a consumo note (CPU circa $0.07 per CPU-hour, RAM circa $0.04375 per GB-hour). Envai calcola il costo Sprite come durata × tariffe e lo somma al costo LLM e tool per ottenere il costo per completion.
 - **cap MEMORY.md** — 12k caratteri, priorità ai fatti recenti quando l'agente deve potare. Se un'informazione resta utile ma non entra nel cap, l'agente può riversarla nella wiki se lo ritiene opportuno.

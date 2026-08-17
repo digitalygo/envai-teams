@@ -7,7 +7,7 @@ namespace App\Actions\v1\Team;
 use App\Http\Requests\v1\Team\DeleteTeamRequest;
 use App\Models\Team;
 use Illuminate\Http\Response;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use Lorisleiva\Actions\Concerns\AsAction;
 
 final class DeleteTeamAction
@@ -16,10 +16,16 @@ final class DeleteTeamAction
 
     public function handle(Team $team): void
     {
-        DB::transaction(function () use ($team): void {
-            $team->chats()->update(['team_id' => null]);
-            $team->delete();
-        });
+        // team_id is mandatory on chats, so a team that still has chats cannot
+        // be deleted without orphaning them. Reject with a clear validation
+        // error instead of nulling team_id or cascading.
+        if ($team->chats()->exists()) {
+            throw ValidationException::withMessages([
+                'team_id' => ['Cannot delete a team that still has chats. Reassign or delete them first.'],
+            ]);
+        }
+
+        $team->delete();
     }
 
     public function asController(DeleteTeamRequest $request, Team $team): Response

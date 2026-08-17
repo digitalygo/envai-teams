@@ -29,16 +29,17 @@ describe('Index Chat endpoint', function (): void {
         $user = User::factory()->create();
         $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
         $otherWorkspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $team = Team::factory()->create(['user_id' => $user->getKey()]);
+        $firstTeam = Team::factory()->create(['user_id' => $user->getKey()]);
+        $secondTeam = Team::factory()->create(['user_id' => $user->getKey()]);
 
-        $chatWithoutTeam = Chat::factory()->create([
+        $firstChat = Chat::factory()->create([
             'workspace_id' => $workspace->getKey(),
-            'team_id' => null,
+            'team_id' => $firstTeam->getKey(),
             'created_at' => '2026-01-01 00:00:00',
         ]);
-        $chatWithTeam = Chat::factory()->create([
+        $secondChat = Chat::factory()->create([
             'workspace_id' => $workspace->getKey(),
-            'team_id' => $team->getKey(),
+            'team_id' => $secondTeam->getKey(),
             'created_at' => '2026-01-02 00:00:00',
         ]);
         $foreignChat = Chat::factory()->create([
@@ -51,18 +52,18 @@ describe('Index Chat endpoint', function (): void {
         $response
             ->assertOk()
             ->assertJsonCount(2, 'data')
-            ->assertJsonPath('data.0.id', $chatWithoutTeam->getKey())
-            ->assertJsonPath('data.0.team_id', null)
-            ->assertJsonPath('data.1.id', $chatWithTeam->getKey())
-            ->assertJsonPath('data.1.team_id', $team->getKey())
+            ->assertJsonPath('data.0.id', $firstChat->getKey())
+            ->assertJsonPath('data.0.team_id', $firstTeam->getKey())
+            ->assertJsonPath('data.1.id', $secondChat->getKey())
+            ->assertJsonPath('data.1.team_id', $secondTeam->getKey())
             ->assertJsonPath('data.0.workspace_id', $workspace->getKey())
             ->assertJsonPath('data.1.workspace_id', $workspace->getKey());
 
         expect(collect($response->json('data'))->pluck('id'))
             ->toHaveCount(2)
             ->not->toContain($foreignChat->getKey())
-            ->toContain($chatWithoutTeam->getKey())
-            ->toContain($chatWithTeam->getKey());
+            ->toContain($firstChat->getKey())
+            ->toContain($secondChat->getKey());
     });
 
     it('returns chats ordered deterministically by created_at and id', function (): void {
