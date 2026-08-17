@@ -77,25 +77,26 @@ describe('Get Chat endpoint', function (): void {
     it('returns the correct chat detail per chat id inside the same workspace namespace (no completion history in scope)', function (): void {
         $user = User::factory()->create();
         $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $team = Team::factory()->create(['user_id' => $user->getKey()]);
-        $chatWithoutTeam = Chat::factory()->create([
+        $firstTeam = Team::factory()->create(['user_id' => $user->getKey()]);
+        $secondTeam = Team::factory()->create(['user_id' => $user->getKey()]);
+        $firstChat = Chat::factory()->create([
             'workspace_id' => $workspace->getKey(),
-            'team_id' => null,
+            'team_id' => $firstTeam->getKey(),
         ]);
-        $chatWithTeam = Chat::factory()->create([
+        $secondChat = Chat::factory()->create([
             'workspace_id' => $workspace->getKey(),
-            'team_id' => $team->getKey(),
+            'team_id' => $secondTeam->getKey(),
         ]);
 
-        $this->actingAs($user)->getJson("/api/v1/workspaces/{$workspace->getKey()}/chats/{$chatWithoutTeam->getKey()}")
+        $this->actingAs($user)->getJson("/api/v1/workspaces/{$workspace->getKey()}/chats/{$firstChat->getKey()}")
             ->assertOk()
-            ->assertJsonPath('data.id', $chatWithoutTeam->getKey())
-            ->assertJsonPath('data.team_id', null);
+            ->assertJsonPath('data.id', $firstChat->getKey())
+            ->assertJsonPath('data.team_id', $firstTeam->getKey());
 
-        $this->actingAs($user)->getJson("/api/v1/workspaces/{$workspace->getKey()}/chats/{$chatWithTeam->getKey()}")
+        $this->actingAs($user)->getJson("/api/v1/workspaces/{$workspace->getKey()}/chats/{$secondChat->getKey()}")
             ->assertOk()
-            ->assertJsonPath('data.id', $chatWithTeam->getKey())
-            ->assertJsonPath('data.team_id', $team->getKey());
+            ->assertJsonPath('data.id', $secondChat->getKey())
+            ->assertJsonPath('data.team_id', $secondTeam->getKey());
     });
 
     it('returns 404 for a non-existent chat', function (): void {

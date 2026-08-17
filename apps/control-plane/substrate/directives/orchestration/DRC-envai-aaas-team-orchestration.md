@@ -22,7 +22,7 @@ Envai AaaS must execute a team of agents with a single orchestrator that plans, 
 ### Team definition
 
 - The team definition is persisted in Postgres under `apps/control-plane` and owns `{orchestrator, members: [researcher, coder, explore, ...]}`. Every member record must carry `name`, `system_prompt`, `mode`, `permission` and optional `model`. Product code must forbid exposing `MAX_TOKENS` on agent definitions.
-- The catalog `GET /api/v1/models` lists team aliases such as `envai-team-default` or `team_<ulid>`. Team selection happens at chat creation through `team_id` on `POST /api/v1/workspaces/{workspace_id}/chats`; at runtime the gateway resolves the team from `chat.team_id` with fallback to the platform default team when it is null. Completion requests must not accept a per completion team override. The concrete large language model for each agent is resolved at completion time according to the cascade `request > config > default per role` defined in `docs/envai-aaas-progetto.md` section 6.4.
+- The catalog `GET /api/v1/models` lists the user's teams as `team_<ulid>` entries. Team selection happens at chat creation through a mandatory `team_id` on `POST /api/v1/workspaces/{workspace_id}/chats`; at runtime the gateway resolves the team from `chat.team_id` and errors when it is absent. Completion requests must not accept a per completion team override. The concrete large language model for each agent is resolved at completion time according to the cascade `request > config > default per role` defined in `docs/envai-aaas-progetto.md` section 6.4.
 
 ### Single delegation tool
 

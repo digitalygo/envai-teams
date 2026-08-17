@@ -48,6 +48,17 @@ describe('workspaces and chats schema', function (): void {
         ]))->toThrow(QueryException::class);
     });
 
+    it('rejects a chat without a team', function (): void {
+        $owner = User::factory()->create();
+        $workspace = Workspace::factory()->create(['user_id' => $owner->getKey()]);
+
+        expect(fn () => Chat::factory()->create([
+            'workspace_id' => $workspace->getKey(),
+            'user_id' => $owner->getKey(),
+            'team_id' => null,
+        ]))->toThrow(QueryException::class);
+    });
+
     it('cascades chat deletion when the workspace is deleted', function (): void {
         $workspace = Workspace::factory()->create();
         $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey()]);

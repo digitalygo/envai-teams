@@ -40,7 +40,7 @@ describe('Delete Team endpoint', function (): void {
         expect(AgentDefinition::query()->find($member->getKey()))->not->toBeNull();
     });
 
-    it('nulls chat team references before deleting the team', function (): void {
+    it('rejects deletion when the team still has chats', function (): void {
         $user = User::factory()->create();
         $orchestrator = AgentDefinition::factory()->create([
             'user_id' => $user->getKey(),
@@ -59,11 +59,14 @@ describe('Delete Team endpoint', function (): void {
 
         $response = $this->actingAs($user)->deleteJson("/api/v1/teams/{$team->getKey()}");
 
-        $response->assertNoContent();
+        $response
+            ->assertStatus(422)
+            ->assertJsonPath('error.type', 'validation_error')
+            ->assertJsonValidationErrors('team_id', 'error.details');
 
-        expect(Team::query()->find($team->getKey()))->toBeNull();
+        expect(Team::query()->find($team->getKey()))->not->toBeNull();
         expect($chat->fresh())->not->toBeNull();
-        expect($chat->fresh()->team_id)->toBeNull();
+        expect($chat->fresh()->team_id)->toBe($team->getKey());
     });
 
     it('returns 403 for a team owned by another user', function (): void {

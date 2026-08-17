@@ -7,13 +7,13 @@ info:
     no redirect. The document covers the health probe, the workspace and chat
     surface (a workspace owns the wiki, skills and `MEMORY.md` state and does
     not own a team; a chat has id `cht_<ulid>`, `workspace_id`, `user_id` and a
-    nullable `team_id` selected at chat creation, with the execution plane
-    resolving the team from `chat.team_id` with fallback to the platform
-    default team), the agent and team surface (user owned agent definitions
+    mandatory `team_id` selected at chat creation, with the execution plane
+    resolving the team from `chat.team_id` and erroring when it is absent), the
+    agent and team surface (user owned agent definitions
     and teams with one primary orchestrator and ordered members) and the image
     and support surface (test generation, generation lifecycle, uploads, image
     model catalog, signed artifact download and provider webhooks), plus the
-    LLM model catalog (`GET /api/v1/models` listing LLM models, team aliases
+    LLM model catalog (`GET /api/v1/models` listing LLM models, team entries
     and platform defaults per role), the api key surface
     (`POST`/`GET /api/v1/api-keys`, `DELETE /api/v1/api-keys/{key_id}`) and
     the public JWKS endpoint (`GET /.well-known/jwks.json`) publishing the
@@ -189,18 +189,16 @@ paths:
       summary: Create a chat inside a workspace
       description: >
         Creates a chat with id `cht_<ulid>` inside the workspace. The chat
-        selects the team through the nullable `team_id`. The request body is
-        optional: an absent or empty object creates a chat with `team_id` null,
-        which resolves to the platform default team at runtime. `chats.team_id`
-        is a nullable 31-character `team_<ulid>` reference with a foreign key
-        to `teams`; chat creation validates that the team exists and belongs to
-        the chat owner, 422 otherwise.
+        selects the team through a mandatory `team_id`. `chats.team_id` is a
+        required 31-character `team_<ulid>` reference with a foreign key to
+        `teams`; chat creation validates that the team exists and belongs to
+        the chat owner, 422 otherwise. Omitting `team_id` is rejected with 422.
       tags:
         - Chats
       parameters:
         - $ref: '#/components/parameters/WorkspaceId'
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
@@ -497,9 +495,8 @@ paths:
       operationId: deleteTeam
       summary: Delete a team
       description: >
-        Deletes the team. Chats referencing the team keep existing with a null
-        `team_id` reference, which resolves to the platform default team at
-        runtime.
+        Deletes the team. A team that still has chats cannot be deleted: the
+        request is rejected with 422 until its chats are reassigned or removed.
       tags:
         - Teams
       parameters:
@@ -519,13 +516,12 @@ paths:
       operationId: listModels
       summary: List the LLM model catalog
       description: >
-        Returns the LLM model catalog with team aliases and the platform
+        Returns the LLM model catalog with team entries and the platform
         defaults per role. LLM entries report `deprecated` and `sunset_at`;
         removed models never appear, deprecated models appear with
-        `deprecated: true`. Team alias entries include the caller's teams and
-        the synthetic `envai-team-default` entry, which has no `created` key.
-        The response is a top-level `{object, data, defaults}` object without
-        a data wrapper.
+        `deprecated: true`. Team entries are the caller's teams. The response
+        is a top-level `{object, data, defaults}` object without a data
+        wrapper.
       tags:
         - Models
       responses:
@@ -1242,11 +1238,11 @@ components:
     Chat:
       type: object
       description: >
-        A chat inside a workspace with id `cht_<ulid>`. The nullable `team_id`
-        selects the team for the chat. It is a nullable 31-character
-        `team_<ulid>` reference with a foreign key to `teams`, validated at
-        chat creation to exist and belong to the chat owner. The `user_id`
-        property is the owner user.
+        A chat inside a workspace with id `cht_<ulid>`. The `team_id` selects
+        the team for the chat. It is a required 31-character `team_<ulid>`
+        reference with a foreign key to `teams`, validated at chat creation to
+        exist and belong to the chat owner. The `user_id` property is the
+        owner user.
       required:
         - id
         - workspace_id
@@ -1268,16 +1264,13 @@ components:
           description: Owner user id `usr_<ulid>`, 30 characters
           example: usr_01j5abcdefghjkmnpqrstvwxyz
         team_id:
-          type:
-            - string
-            - 'null'
+          type: string
           maxLength: 31
           description: >
             Team id (conventionally `team_<ulid>`), up to 31 characters,
             selected at chat creation. It is a foreign key to `teams`; chat
             creation validates that the team exists and belongs to the chat
-            owner, 422 otherwise. Null means the execution plane resolves the
-            platform default team.
+            owner, 422 otherwise.
           example: team_01j5abcdefghjkmnpqrstvwxyz
         created_at:
           type: string
@@ -1309,22 +1302,20 @@ components:
     ChatCreateRequest:
       type: object
       description: >
-        Optional payload to create a chat inside a workspace. The chat selects
-        the team through the nullable `team_id`. A null or absent `team_id`
-        resolves to the platform default team at runtime. Chat creation
-        validates that the team exists and belongs to the chat owner, 422
-        otherwise.
+        Payload to create a chat inside a workspace. The chat selects the team
+        through a mandatory `team_id`. Chat creation validates that the team
+        exists and belongs to the chat owner, 422 otherwise; omitting `team_id`
+        is also 422.
+      required:
+        - team_id
       properties:
         team_id:
-          type:
-            - string
-            - 'null'
+          type: string
           maxLength: 31
           description: >
-            Team id (conventionally `team_<ulid>`), up to 31 characters, or
-            null to use the platform default team at runtime. It is a foreign
-            key to `teams`; chat creation validates that the team exists and
-            belongs to the chat owner, 422 otherwise.
+            Team id (conventionally `team_<ulid>`), up to 31 characters. It is
+            a foreign key to `teams`; chat creation validates that the team
+            exists and belongs to the chat owner, 422 otherwise.
           example: team_01j5abcdefghjkmnpqrstvwxyz
 
     Agent:
@@ -2084,9 +2075,8 @@ components:
     TeamModelEntry:
       type: object
       description: >
-        Team alias entry of the catalog. `team_id` is the team key, or null
-        for the synthetic `envai-team-default` entry which has no `created`
-        key. `deprecated` is always false and `sunset_at` is always null.
+        Team entry of the catalog. `team_id` is the team key. `deprecated` is
+        always false and `sunset_at` is always null.
       required:
         - id
         - object
@@ -2098,10 +2088,8 @@ components:
       properties:
         id:
           type: string
-          description: >
-            Team key `team_<ulid>` or `envai-team-default` for the synthetic
-            entry
-          example: envai-team-default
+          description: Team key `team_<ulid>`
+          example: team_01j5abcdefghjkmnpqrstvwxyz
         object:
           type: string
           enum:
@@ -2115,16 +2103,12 @@ components:
           enum:
             - envai
         team_id:
-          type:
-            - string
-            - 'null'
-          description: Team id `team_<ulid>`, null for the synthetic default entry
+          type: string
+          description: Team id `team_<ulid>`
           example: team_01j5abcdefghjkmnpqrstvwxyz
         created:
           type: integer
-          description: >
-            Unix timestamp of the team creation; absent for the synthetic
-            `envai-team-default` entry
+          description: Unix timestamp of the team creation
           example: 1759190400
         deprecated:
           type: boolean
