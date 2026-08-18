@@ -154,6 +154,8 @@ services:
             context: ./apps/execution-plane
             dockerfile: Dockerfile
         image: envai-gateway:local
+        extra_hosts:
+            - "host.docker.internal:host-gateway"
         ports:
             - "${GATEWAY_PORT:-8081}:8081"
         environment:
@@ -163,7 +165,10 @@ services:
             REDIS_URL: "redis://redis:6379/0"
             JWKS_URL: "http://control-plane/.well-known/jwks.json"
             SUBAGENT_DEPTH: "${SUBAGENT_DEPTH:-1}"
-            SPRITES_API_URL: "${SPRITES_API_URL:-}"
+            FAKESYSTEM_API_URL: "${FAKESYSTEM_API_URL:-}"
+            SPRITES_TOKEN: "${SPRITES_TOKEN:-}"
+            SPRITES_API_URL: "${SPRITES_API_URL:-https://api.sprites.dev}"
+            SPRITE_ORG: "${SPRITE_ORG:-personal}"
         networks:
             - sail
         depends_on:
@@ -186,6 +191,8 @@ services:
             dockerfile: Dockerfile
             target: dev
         image: envai-gateway-dev:local
+        extra_hosts:
+            - "host.docker.internal:host-gateway"
         working_dir: /src
         # Match the host developer uid/gid so bind-mounted reports, SQLite files
         # and source edits never become root-owned. WWWUSER/WWWGROUP are exported
@@ -196,6 +203,10 @@ services:
             HOME: /tmp
             GOMODCACHE: /gomodcache
             GOCACHE: /gocache
+            FAKESYSTEM_API_URL: "${FAKESYSTEM_API_URL:-}"
+            SPRITES_TOKEN: "${SPRITES_TOKEN:-}"
+            SPRITES_API_URL: "${SPRITES_API_URL:-https://api.sprites.dev}"
+            SPRITE_ORG: "${SPRITE_ORG:-personal}"
         volumes:
             - ./apps/execution-plane:/src
             - gateway-dev-gomod:/gomodcache
