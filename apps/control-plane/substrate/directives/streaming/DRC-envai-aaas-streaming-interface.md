@@ -8,7 +8,7 @@ area: streaming
 
 ## Purpose and context
 
-Envai AaaS exposes team execution as a streaming API defined by the Envai teams protocol. The protocol is a clean room standard, not an adaptation of any provider protocol, and is intended to be published openly. The canonical contract is `docs/envai-teams-protocol.md`. This directive defines how the Go execution plane implements that contract: the run model, the endpoint set, the event envelope, retention, approval, and restore and fork. It replaces the prior OpenAI compatible and native completion contracts, which are removed.
+Envai AaaS exposes team execution as a streaming API defined by the Agent Team Protocol (ATP). The protocol is a clean room standard, not an adaptation of any provider protocol, and is intended to be published openly. The canonical contract is `docs/agent-team-protocol.md`. This directive defines how the Go execution plane implements that contract: the run model, the endpoint set, the event envelope, retention, approval, and restore and fork. It replaces the prior OpenAI compatible and native completion contracts, which are removed.
 
 ## Actors and roles
 
@@ -43,7 +43,7 @@ Envai AaaS exposes team execution as a streaming API defined by the Envai teams 
 
 ### Envelope and event taxonomy
 
-The envelope and every event type follow `docs/envai-teams-protocol.md` sections 4, 7, and 8. The gateway must emit the exact `type` strings and payload fields defined there, carry a monotonic `seq` on every event, and attribute every `agent.*` event with `agent: {instance_id, name, role, parent_id}`. Unknown event types must be forward compatible: additive only within a protocol version.
+The envelope and every event type follow `docs/agent-team-protocol.md` sections 4, 7, and 8. The gateway must emit the exact `type` strings and payload fields defined there, carry a monotonic `seq` on every event, and attribute every `agent.*` event with `agent: {instance_id, name, role, parent_id}`. Unknown event types must be forward compatible: additive only within a protocol version.
 
 ### Tool model
 
@@ -86,7 +86,7 @@ A session lives until the client closes it or X time passes since the last itera
 
 | Output | Nullable | Description |
 | --- | --- | --- |
-| SSE event stream | No | Envelope events per the teams protocol |
+| SSE event stream | No | Envelope events per the Agent Team Protocol |
 | `run_id` on open, restore, and fork | No | The new session identifier |
 | `forked_from` on fork | Yes | Lineage of the branched session |
 | capability list | No | Event families and features emitted |
@@ -107,7 +107,7 @@ A session lives until the client closes it or X time passes since the last itera
 
 - [ ] `POST /v1/runs` opens a session and returns `run_id`; no completion endpoint or synchronous run polling is exposed.
 - [ ] `GET /v1/runs/{run_id}/events` streams envelope events with a monotonic `seq` and supports replay via `?after=<seq>`.
-- [ ] Every event type matches `docs/envai-teams-protocol.md` and carries the exact payload fields, with `agent` attribution on every `agent.*` event.
+- [ ] Every event type matches `docs/agent-team-protocol.md` and carries the exact payload fields, with `agent` attribution on every `agent.*` event.
 - [ ] `POST /v1/runs/{run_id}/input`, `cancel`, and `close` drive the session, turn, and retention state machine.
 - [ ] Client tools suspend only the issuing branch; `tool-output` resumes only that branch.
 - [ ] Only the orchestrator emits `approval.request`; subagents escalate via `agent.escalate`; an expired approval fails closed.

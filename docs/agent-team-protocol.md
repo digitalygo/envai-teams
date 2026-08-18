@@ -1,6 +1,7 @@
-# Envai teams protocol
+# Agent Team Protocol
 
-Version 0.1, working draft. This document defines the Envai team execution
+Version 0.1, working draft. This document defines the Agent Team Protocol
+(ATP),
 protocol: the transport, envelope, endpoint set, event taxonomy, and state
 model for streaming multi agent team runs over HTTP. It is a clean room
 standard, not an adaptation of any existing provider protocol.
