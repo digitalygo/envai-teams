@@ -24,9 +24,9 @@ Dockerfile               # target builder+final (immagine minima, no toolchain G
 
 Il toolchain Go non sta nell'immagine production minimale (`gateway`); tutti i comandi
 Go girano nel container dev **`gateway-dev`** (bind-mount del working tree, uid/gid
-host tramite `WWWUSER`/`WWWGROUP`) via Makefile, oppure direttamente con Go 1.26.5
+host tramite `WWWUSER`/`WWWGROUP`) via Makefile, oppure direttamente con Go 1.26.6
 (il modulo mantiene compatibilità linguistica
-`go 1.23`). Non usare `vendor/bin/sail`.
+`go 1.26`). Non usare `vendor/bin/sail`.
 
 ```bash
 # dalla root del monorepo

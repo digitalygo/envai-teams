@@ -5,7 +5,7 @@
 Monorepo con due piani su un solo Postgres. Lo stream non passa mai da php.
 
 - **Control plane** — `apps/control-plane/` (Laravel 13, php 8.5, action-first con `digitalygo/laravel-action-request`). Owner delle migration, CRUD per agenti, team, workspace, chat, wiki, skills, memory, gestione api key e `GET /api/v1/models`.
-- **Execution plane** — `apps/execution-plane/` (Go 1.23, `chi`, `pgx`, `nhooyr/websocket`, `errgroup`). Riceve lo stream, orchestra il team e parla con fake filesystem e Fly.io Sprites.
+- **Execution plane** — `apps/execution-plane/` (Go 1.26, `chi`, `pgx`, `nhooyr/websocket`, `errgroup`). Riceve lo stream, orchestra il team e parla con fake filesystem e Fly.io Sprites.
 - **Shared** — `packages/contracts/` (OpenAPI + tipi eventi), `infra/edge/Caddyfile` (routing per path), `compose.yaml` + `Makefile` a root, `docs/envai-aaas-*.md`.
 
 ### Com'è composto
