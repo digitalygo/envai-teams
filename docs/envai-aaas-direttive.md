@@ -32,8 +32,8 @@ envai-aaas/
 ├── packages/
 │   ├── fake-filesystem/        # Go — digitalygo/fake-filesystem-for-agents come modulo
 │   └── contracts/              # OpenAPI 3.1 + tipi eventi condivisi (json schema)
-│       ├── openapi.yaml        # /api/v1/api-keys, /api/v1/chat/completions, /api/v1/completions/native*
-│       └── events.json         # tipi §7.2.2 (agent.delta, orchestrator.delegate...)
+│       ├── openapi.yaml        # /api/v1/api-keys, /api/v1/runs, /api/v1/capabilities
+│       └── events.json         # tipi eventi (run.*, agent.*, approval.*)
 ├── infra/
 │   ├── edge/                   # Caddyfile o Traefik config (routing per path)
 │   ├── fly/                    # fly.toml per gateway, Sprite config
@@ -54,7 +54,7 @@ Regole monorepo:
 
 - **un solo Postgres** — migration solo in `apps/control-plane`, Go non migra mai, solo `SELECT/INSERT/UPDATE` con ruolo limitato via PgBouncer
 - **contratti condivisi** — `packages/contracts` è source of truth per api e eventi, sia Laravel che Go lo importano/generano
-- **edge routing per path** — verso Laravel: `/api/v1/api-keys`, `/api/v1/agents`, `/api/v1/teams`, `/api/v1/workspaces`, `/api/v1/models`, `/api/v1/memory`, `/api/v1/wiki`, `/api/v1/skills`, `/.well-known/jwks.json` — verso Go: `/api/v1/chat/completions`, `/api/v1/completions/native*`
+- **edge routing per path** — verso Laravel: `/api/v1/api-keys`, `/api/v1/agents`, `/api/v1/teams`, `/api/v1/workspaces`, `/api/v1/models`, `/api/v1/memory`, `/api/v1/wiki`, `/api/v1/skills`, `/.well-known/jwks.json` — verso Go: `/api/v1/runs*`, `/api/v1/capabilities`
 - **versionamento** — tag unico `vX.Y.Z` per repo, changelog per app
 - **ci** — due pipeline: `control-plane` (phpunit, pint) e `execution-plane` (go test, golangci-lint), deploy separati
 
@@ -78,7 +78,7 @@ Strumenti:
   Una volta delegato non duplicare il lavoro, aspetta il risultato o continua su altro.
 
 Regole:
-1. Prima di delegare spiega in 1-2 righe il piano (sarà emesso come orchestrator.plan).
+1. Prima di delegare spiega in 1-2 righe il piano (sarà emesso come agent.plan).
 2. Il prompt che passi al subagent deve essere autonomo e dettagliato: cosa deve fare e cosa deve ritornarti nell'unico messaggio finale.
 3. Il risultato del subagent non è visibile all'utente. Devi sintetizzarlo tu in risposta finale.
 4. Se chiami più subagent nello stesso turno partiranno in parallelo.
