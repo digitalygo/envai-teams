@@ -10,9 +10,11 @@
 // workspace.
 //
 // Milestone M5 provides the Filesystem interface plus an in-memory adapter
-// (Memory), initially empty. The Postgres-backed http api backing store
-// arrives with milestone M7; until then the in-memory adapter is the only
-// backing store available to the gateway.
+// (Memory). Milestone M7 adds the http api backing store (Remote), which
+// speaks the fake-filesystem-for-agents command protocol and scopes every
+// path under /workspaces/{workspaceID}; the M7 knowledge write policy
+// (KnowledgePolicy, PolicyFS); and the MEMORY.md cap manager
+// (MemoryManager).
 //
 // Monorepo: github.com/digitalygo/envai-api/apps/execution-plane/internal/fakesystem
 package fakesystem
