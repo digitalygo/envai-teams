@@ -15,7 +15,7 @@ Envai AaaS must execute a team of agents with a single orchestrator that plans, 
 - **Orchestrator**: large language model that owns planning and synthesis. It is the only agent that can call `delegate_task`. It sees the full `workspace_id` and `chat_id` context and decides which team members to involve for the current turn.
 - **Subagent**: specialized agent such as `explore`, `general` or `coder` that executes one task and returns a single final message. Subagents are defined with `name`, `system_prompt`, `model` optional, `mode` (`primary` or `subagent`) and `permission` rules. Products of this directive treat `mode: subagent` as invocable only through `delegate_task`, not selectable as the default agent.
 - **Gateway**: Go service in `apps/execution-plane/internal/orchestrator` and `apps/execution-plane/internal/subagent` that intercepts `delegate_task` calls, validates depth and permissions, resolves the model, creates a child completion record, launches the subagent in a goroutine, and routes results back to the orchestrator.
-- **API client**: calls `POST /api/v1/chat/completions` or the native streaming endpoints with `workspace_id` and `chat_id` and receives a multiplexed stream that distinguishes orchestrator and subagent events through the `agent` envelope.
+- **API client**: calls `POST /api/v1/runs` with `workspace_id` and `chat_id` and receives a multiplexed stream that distinguishes orchestrator and subagent events through the `agent` envelope.
 
 ## Implementation requirements
 
@@ -52,15 +52,15 @@ Envai AaaS must execute a team of agents with a single orchestrator that plans, 
 
 ### Model resolution
 
-- The child model must be resolved as `subagent.model ?? parent.model ?? default_per_role` where the defaults are the platform defaults for orchestrator and for subagent leaf from `GET /api/v1/models`. Model deprecation must follow the one year after release rule and the fallback must be silent with the effective model reported in `completion.started`.
+- The child model must be resolved as `subagent.model ?? parent.model ?? default_per_role` where the defaults are the platform defaults for orchestrator and for subagent leaf from `GET /api/v1/models`. Model deprecation must follow the one year after release rule and the fallback must be silent with the effective model reported in `run.started`.
 
 ### Cancellation and resume
 
-- The gateway must register every `chat_id -> []child_completion_id` mapping in memory or Redis when the deployment is multi instance. A client `cancel` on websocket or an abort on server sent events must call `cancel()` on the parent context and propagate `ctx.Done()` to all children. A `task_id` equal to a prior `child_completion_id` must resume the same subagent session with its history and prior tool outputs.
+- The gateway must register every `chat_id -> []child_completion_id` mapping in memory or Redis when the deployment is multi instance. A client `cancel` via `POST /api/v1/runs/{run_id}/cancel` or an abort on the server sent events stream must call `cancel()` on the parent context and propagate `ctx.Done()` to all children. A `task_id` equal to a prior `child_completion_id` must resume the same subagent session with its history and prior tool outputs.
 
 ### Streaming
 
-- `apps/execution-plane` must multiplex orchestrator and subagent events on a single stream per `chat_id` with the envelope `{id, type, timestamp, workspace_id, chat_id, completion_id, parent_completion_id, agent: {id, name, role}, payload}` defined in `docs/envai-aaas-progetto.md` section 7.2.2. Types must include at least `orchestrator.plan`, `orchestrator.delegate`, `agent.delta`, `agent.tool_call`, `agent.tool_result`, `agent.code_execution`, `agent.done`, `orchestrator.done` and `completion.done` with `usage` and `cost_cents` aggregated per completion.
+- `apps/execution-plane` must multiplex orchestrator and subagent events on a single run event stream with the envelope `{v, id, seq, ts, run_id, agent: {instance_id, name, role, parent_id}, type, data}` defined in `docs/agent-team-protocol.md` section 4. Types must include at least `agent.plan`, `agent.delegated`, `agent.text.delta`, `agent.tool.start`, `agent.tool.complete`, `agent.tool.*` with `kind: code`, `agent.tool.*` with `kind: knowledge`, `agent.done` and `run.turn.completed` with `usage` and `cost_cents` aggregated per run.
 
 ## Inputs and outputs
 
@@ -86,7 +86,7 @@ Envai AaaS must execute a team of agents with a single orchestrator that plans, 
 | foreground tool result | string | No | `<task><task_result>...</task_result></task>` returned as `tool_result` |
 | background running acknowledgment | string | No | `<task state="running">Background task started...</task>` |
 | background synthetic message | string | No | `<task state="completed"><summary>...</summary><task_result>...</task_result></task>` injected as `synthetic: true` into the parent queue |
-| multiplexed stream events | stream | No | Orchestrator and subagent events on the same server sent events or websocket connection |
+| multiplexed stream events | stream | No | Orchestrator and subagent events on the same server sent events run stream |
 | completion metadata | record | Yes | `duration_ms`, `usage`, `cost_cents`, `content_hash` optional for billing without content persistence |
 
 ## Edge and failure cases
@@ -107,9 +107,9 @@ Envai AaaS must execute a team of agents with a single orchestrator that plans, 
 - [ ] Background delegation closes the tool immediately with `state=running`, keeps a wait goroutine that injects a synthetic `state=completed` message into the parent queue, and does not require polling.
 - [ ] The same `task_id` resumes the same subagent session with prior history while a new delegation without `task_id` creates a fresh child.
 - [ ] Subagent permissions are derived and restricted so that `explore` remains readonly even when the parent is a primary agent with broader permissions.
-- [ ] Child model resolution follows `subagent.model ?? parent.model ?? default_per_role` with the one year deprecation and silent fallback reported in `completion.started`.
+- [ ] Child model resolution follows `subagent.model ?? parent.model ?? default_per_role` with the one year deprecation and silent fallback reported in `run.started`.
 - [ ] Multiple delegations in the same turn run in parallel through `errgroup` and cancellation on `chat_id` propagates from parent context to all children.
-- [ ] Events for orchestrator and subagents are multiplexed on one stream per `chat_id` with the shared envelope and `completion.done` carries aggregated `usage` and `cost_cents`.
+- [ ] Events for orchestrator and subagents are multiplexed on one run event stream with the shared envelope and `run.turn.completed` carries aggregated `usage` and `cost_cents`.
 - [ ] The gateway resolves the execution team from `chat.team_id` with fallback to the platform default team and no per completion team override is accepted.
 - [ ] Streaming endpoints are served only under the canonical `/api/v1` prefix;
       legacy `/v1` paths are rejected without redirect for `POST` and streaming

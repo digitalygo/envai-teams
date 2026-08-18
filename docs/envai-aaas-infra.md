@@ -9,12 +9,12 @@ Separare control plane ed execution plane così che lo streaming non passi mai d
 
 Requisiti:
 
-- stream paralleli per `chat_id` sullo stesso `workspace_id`
-- websocket uno per `chat_id` con `cancel` e `send_input`
+- run (stream SSE) parallele sullo stesso `workspace_id`
+- endpoint di controllo per run (`input`, `cancel`, `close`, `steer`, `approval`, `tool-output`)
 - fake filesystem come api, non come vista sul db
 - Sprite Fly.io effimeri, vuoti all'avvio, solo per eseguire codice
 - api key jwt a scadenza lunga configurabile in dashboard
-- Go legge configurazione agenti e salva completions metadata senza contenuto direttamente su Postgres
+- Go legge configurazione agenti e salva run metadata senza contenuto direttamente su Postgres
 
 ## 2. Panoramica
 
@@ -25,9 +25,9 @@ edge proxy (Caddy / Traefik / Fly proxy) — TLS + rate limiting + routing per p
    |
    +-------------------------------+-------------------------------+
    |                                                               |
-/api/v1/api-keys                                            /api/v1/chat/completions
-/api/v1/agents                                              /api/v1/completions/native
-/api/v1/teams                                               /api/v1/completions/native/ws  (uno per chat_id)
+/api/v1/api-keys                                            /api/v1/runs
+/api/v1/agents                                              /api/v1/runs/{run_id}/events
+/api/v1/teams                                               /api/v1/runs/{run_id}/input · cancel · close
 /api/v1/workspaces                                          |
 /api/v1/workspaces/{id}/chats                                 |
 /api/v1/models  ─────────────────> Laravel                  ────────────────> Go gateway
@@ -52,8 +52,8 @@ edge proxy (Caddy / Traefik / Fly proxy) — TLS + rate limiting + routing per p
 | componente | runtime | responsabilità |
 |---|---|---|
 | edge proxy | Caddy o Traefik (o Fly proxy se deploy su Fly) | TLS, rate limiting, routing per path, header `X-Request-Id` |
-| Laravel control plane | php 8.3, Laravel con `laravel-action-request`, `xxx_<ulid>` | CRUD `agents`, `teams`, `workspaces`, `chats`, `wiki`, `skills`, `MEMORY.md`, gestione api key, `GET /api/v1/models`, `GET /.well-known/jwks.json`, dashboard, fatturazione per completion |
-| Go gateway | Go, `chi` + `nhooyr.io/websocket`, SSE via `http.Flusher` | validazione jwt, handshake SSE e websocket, orchestrazione team, multiplex eventi orchestratore e subagent, heartbeat, `cancel` e `send_input`, calcolo usage e costo per completion, scrittura completions metadata |
+| Laravel control plane | php 8.3, Laravel con `laravel-action-request`, `xxx_<ulid>` | CRUD `agents`, `teams`, `workspaces`, `chats`, `wiki`, `skills`, `MEMORY.md`, gestione api key, `GET /api/v1/models`, `GET /.well-known/jwks.json`, dashboard, fatturazione per run |
+| Go gateway | Go, `chi` + `nhooyr.io/websocket`, SSE via `http.Flusher` | validazione jwt, handshake SSE (websocket alias), orchestrazione team, multiplex eventi orchestratore e subagent, heartbeat, controllo run (`input`, `cancel`, `close`, `steer`), calcolo usage e costo per run, scrittura run metadata |
 | container team | Go nello stesso container del gateway (o pool di container) | orchestratore + subagent, stesso processo, coordinamento via memoria e fake filesystem api |
 | fake filesystem | Go, `digitalygo/fake-filesystem-for-agents` come api http | espone `wiki`, `skills`, `MEMORY.md` e file virtuali agli agenti. Unico contratto file visto dagli agenti |
 | Sprite Fly.io | microVM Fly.io | code execution effimera. Filesystem reale vuoto, popolato solo con codice da eseguire, poi scartato. Tariffe note: CPU circa $0.07 per CPU-hour, RAM circa $0.04375 per GB-hour (vedi progetto §4.2) |
@@ -66,7 +66,7 @@ edge proxy (Caddy / Traefik / Fly proxy) — TLS + rate limiting + routing per p
 Regola di routing per path:
 
 - verso Laravel: `/api/v1/api-keys`, `/api/v1/agents`, `/api/v1/teams`, `/api/v1/workspaces`, `/api/v1/models`, `/api/v1/memory`, `/api/v1/wiki`, `/api/v1/skills`, `/.well-known/jwks.json`
-- verso Go: `/api/v1/chat/completions`, `/api/v1/completions/native`, `/api/v1/completions/native/ws`
+- verso Go: `/api/v1/runs` e sotto-path (`/api/v1/runs/{run_id}`, `/api/v1/runs/{run_id}/events`, `/api/v1/runs/{run_id}/input`, `/api/v1/runs/{run_id}/cancel`, `/api/v1/runs/{run_id}/close`, `/api/v1/runs/{run_id}/tool-output`, `/api/v1/runs/{run_id}/approval`, `/api/v1/runs/{run_id}/steer`, `/api/v1/runs/restore`, `/api/v1/runs/fork`) e `/api/v1/capabilities`
 
 I path legacy `/v1` non sono alias supportati: nessun redirect, in particolare
 per POST e stream.
@@ -87,7 +87,7 @@ Laravel genera:
 
 ```
 header:  { "alg": "EdDSA", "kid": "sig_01j..." }
-payload: { "sub": "usr_...", "jti": "key_01j...", "scopes": ["completions:write"], "iat": ..., "exp": ... }
+payload: { "sub": "usr_...", "jti": "key_01j...", "scopes": ["runs:write"], "iat": ..., "exp": ... }
 ```
 
 - se `expires_at` è mai, il jwt non ha `exp` e vale fino a revoca
@@ -101,9 +101,9 @@ payload: { "sub": "usr_...", "jti": "key_01j...", "scopes": ["completions:write"
 Il client chiama direttamente Go:
 
 ```
-POST /api/v1/chat/completions
+POST /api/v1/runs
 Authorization: Bearer <jwt>
-body: { workspace_id, chat_id, model, messages }
+body: { workspace_id, chat_id, team_id }
 ```
 
 Go valida al handshake, senza http verso Laravel e senza validare per ogni chunk:
@@ -134,19 +134,19 @@ Privilegi Go:
 
 - read: `workspaces`, `chats`, `teams`, `team_agents`, `agent_definitions`, `models_defaults`, `api_keys` (solo `id`, `user_id` e `revoked_at`, per autorizzazione e fallback su Redis miss/errore)
 - read e write via fake filesystem api: `wiki`, `skills`, `memory` (esposte solo come api, non lette dagli agenti via sql)
-- write: `completions` (solo metadata, senza contenuto)
+- write: `runs` (solo metadata, senza contenuto)
 
 Go si connette via `pgx` attraverso `PgBouncer` in modalità transazionale. Tutte le query sono per `workspace_id` e `chat_id`.
 
-`chats.team_id` ha ora la foreign key verso `teams`, introdotta dal task Team M3: la creazione della chat valida che il team esista e appartenga al proprietario della chat (422 altrimenti). Al runtime Go risolve il team da `chat.team_id`; quando è null usa il team default di piattaforma. Non esiste override del team per singola completion.
+`chats.team_id` ha ora la foreign key verso `teams`, introdotta dal task Team M3: la creazione della chat valida che il team esista e appartenga al proprietario della chat (422 altrimenti). Al runtime Go risolve il team da `chat.team_id`; quando è null usa il team default di piattaforma. Non esiste override del team per singola run.
 
-### 6.1 Tabella completions (scritta da Go, letta da Laravel)
+### 6.1 Tabella runs (scritta da Go, letta da Laravel)
 
 Solo metadata, mai contenuto:
 
 ```sql
-completions (
-  id                  text primary key, -- cmpl_01j...
+runs (
+  id                  text primary key, -- run_01j...
   workspace_id        text not null,
   chat_id             text not null,
   team_id             text not null, -- team risolto da chat.team_id o default di piattaforma
@@ -156,7 +156,7 @@ completions (
   started_at          timestamptz not null,
   finished_at         timestamptz,
   duration_ms         integer,
-  usage               jsonb,  -- { prompt_tokens, completion_tokens, sprite_cpu_ms, sprite_ram_gb_ms }
+  usage               jsonb,  -- { input_tokens, output_tokens, sprite_cpu_ms, sprite_ram_gb_ms }
   cost_cents          integer, -- aggregato LLM + Sprite (durata × tariffe) + tool
   status              text,   -- succeeded, failed, canceled
   finish_reason       text,   -- stop, error, canceled
@@ -165,13 +165,13 @@ completions (
 )
 ```
 
-Il costo per completion è calcolato da Go come durata Sprite per tariffe Fly.io più costo token LLM più costo tool, ed esposto in `completion.done` (`usage` + `cost_cents`). Fly.io non espone un costo per singola run via api ufficiale, quindi il calcolo è a carico di Envai.
+Il costo per run è calcolato da Go come durata Sprite per tariffe Fly.io più costo token LLM più costo tool, ed esposto in `run.turn.completed` (`usage` + `cost_cents`). Fly.io non espone un costo per singola run via api ufficiale, quindi il calcolo è a carico di Envai.
 
 Storico esposto da Laravel:
 
 ```
-GET /api/v1/workspaces/{workspace_id}/chats/{chat_id}/completions
-GET /api/v1/workspaces/{workspace_id}/chats/{chat_id}/completions/{completion_id}
+GET /api/v1/workspaces/{workspace_id}/chats/{chat_id}/runs
+GET /api/v1/workspaces/{workspace_id}/chats/{chat_id}/runs/{run_id}
 ```
 
 restituiscono solo metadata, non il contenuto.
@@ -195,24 +195,24 @@ Questo mantiene disaccoppiamento tra runtime agenti e storage e permette di camb
 - al termine dell'esecuzione lo Sprite può essere distrutto senza perdita di stato, perché lo stato del workspace è su Postgres
 - se l'agente deve persistere un artefatto, lo salva tramite fake filesystem api, non affidandosi allo Sprite
 
-## 9. Flusso di una completion
+## 9. Flusso di una run
 
 ```
 1. client crea workspace e chat su Laravel (la chat seleziona il team via `team_id`) e api key (jwt con exp a scelta)
-2. client apre stream su Go con jwt + workspace_id + chat_id
+2. client apre una run su Go (`POST /api/v1/runs`) con jwt + workspace_id + chat_id + team_id
    Go: valida firma via JWKS, verifica exp, verifica jti su Redis, verifica scopes
 3. Go: SELECT workspaces, chats, teams, agent_definitions su Postgres
        risolve il team da chat.team_id (fallback al default di piattaforma se null)
        risolve modello per ogni agente (richiesta > config > default per ruolo, fallback se non disponibile)
        inizializza fake filesystem api con wiki, skills, MEMORY.md
-4. Go: avvia orchestratore e subagent nello stesso container, multiplexa eventi su SSE o websocket (uno per chat_id)
+4. Go: avvia orchestratore e subagent nello stesso container, multiplexa eventi su SSE (uno per `run_id`)
    agenti -> fake filesystem api e -> Sprite effimeri
-5. Go: a fine completion INSERT su completions (solo metadata, duration, usage, cost_cents)
+5. Go: a fine run INSERT su runs (solo metadata, duration, usage, cost_cents)
        se wiki, skills o MEMORY.md sono stati modificati, UPDATE via fake filesystem api
-6. Laravel: legge completions per storico e fatturazione per completion
+6. Laravel: legge runs per storico e fatturazione per run
 ```
 
-Più chat e stream possono essere attivi in parallelo sullo stesso workspace. Più socket websocket = più `chat_id`.
+Più run (e più stream) possono essere attive in parallelo sullo stesso workspace.
 
 ## 10. Deploy e scalabilità
 
@@ -225,14 +225,14 @@ Più chat e stream possono essere attivi in parallelo sullo stesso workspace. Pi
 ## 11. Osservabilità
 
 - `X-Request-Id` propagato da edge a Laravel e Go.
-- Go emette log strutturati per `completion_id`, `workspace_id`, `chat_id`, `team_id`, durata, usage e costo.
+- Go emette log strutturati per `run_id`, `workspace_id`, `chat_id`, `team_id`, durata, usage e costo.
 - metriche: stream attivi per workspace e chat, durata Sprite, token per agente, errori per tool, revoche jwt.
-- nessuna retention del contenuto delle completions. Solo metadata.
+- nessuna retention del contenuto delle run: le sessioni sono eliminate alla chiusura o per TTL (vedi agent-team-protocol §5). Solo metadata di fatturazione.
 
 ## 12. Sicurezza e isolamento
 
 - tra workspace: isolamento logico per `workspace_id` su Postgres, validato ad ogni handshake
-- tra chat: isolamento per `chat_id`, websocket uno per chat
+- tra chat: isolamento per `run_id`
 - tra team: container diversi
 - dentro il team: stesso container, fiducia reciproca
 - code execution: sandbox Sprite con rete limitata, timeout e limiti risorse
@@ -241,4 +241,4 @@ Più chat e stream possono essere attivi in parallelo sullo stesso workspace. Pi
 
 ---
 
-*infra v1.0 — Go execution plane con fake filesystem come api, edge con routing per path, Postgres condiviso con completions senza contenuto, jwt lunghi validati via JWKS.*
+*infra v1.0 — Go execution plane con fake filesystem come api, edge con routing per path, Postgres condiviso con runs senza contenuto, jwt lunghi validati via JWKS.*

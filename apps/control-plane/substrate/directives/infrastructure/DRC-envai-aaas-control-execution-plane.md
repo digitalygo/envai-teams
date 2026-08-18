@@ -35,7 +35,7 @@ Envai AaaS must serve configuration and streaming through separate runtimes insi
 
 ### Edge path routing
 
-- The Caddyfile contract must route `php` paths `/api/v1/api-keys*`, `/api/v1/agents*`, `/api/v1/teams*`, `/api/v1/workspaces*`, `/api/v1/models*`, `/api/v1/memory*`, `/api/v1/wiki*`, `/api/v1/skills*` and `/.well-known/jwks.json` to `control-plane:80`. It must route `go` paths `/api/v1/chat/completions*` and `/api/v1/completions/native*` including the websocket upgrade on `/api/v1/completions/native/ws` to `gateway:8081`. All other paths fall back to `control-plane:80`. The stream must never flow through php.
+- The Caddyfile contract must route `php` paths `/api/v1/api-keys*`, `/api/v1/agents*`, `/api/v1/teams*`, `/api/v1/workspaces*`, `/api/v1/models*`, `/api/v1/memory*`, `/api/v1/wiki*`, `/api/v1/skills*` and `/.well-known/jwks.json` to `control-plane:80`. It must route `go` paths `/api/v1/runs*`, including `GET /api/v1/runs/{run_id}/events` and the `/input`, `/cancel`, `/close`, `/tool-output`, `/approval`, `/steer`, `/restore` and `/fork` control endpoints plus `GET /api/v1/capabilities`, to `gateway:8081`. All other paths fall back to `control-plane:80`. The stream must never flow through php.
 - The canonical public prefix is `/api/v1` for both planes. Legacy `/v1` paths are
   not supported aliases: the edge must not route them, must not redirect them,
   and must reject them with a standard not found or method not allowed error,
@@ -90,7 +90,7 @@ Envai AaaS must serve configuration and streaming through separate runtimes insi
 
 - **Compose file not at root**: fail the contribution check. A compose file under `apps/control-plane` alone does not satisfy this directive.
 - **Gateway connecting directly to pgsql without pgbouncer**: rejected. Pooling through 6432 is mandatory for the Go plane.
-- **Edge missing the websocket upgrade on native ws**: the native websocket at `/api/v1/completions/native/ws` must use the go target with upgrade headers, otherwise the `one per chat_id` contract breaks.
+- **Edge missing the run events stream**: `GET /api/v1/runs/{run_id}/events` must use the go target with server sent events headers, otherwise the multiplexed event stream breaks.
 - **Running sail instead of make**: discouraged. The repository contract is makefile based. Legacy `apps/control-plane/sail` can remain on disk but must be ignored.
 - **Go running migrations**: rejected. Only the control plane migrations may mutate the Postgres schema.
 
@@ -107,7 +107,7 @@ Envai AaaS must serve configuration and streaming through separate runtimes insi
 
 ## Constraints and non goals
 
-- This directive does not define the streaming event envelope or the OpenAI compatible contract. That is defined in the streaming interface directive.
+- This directive does not define the Agent Team Protocol event envelope or the run endpoint contract. That is defined in `docs/agent-team-protocol.md` and the streaming interface directive.
 - This directive does not define auth or workspace isolation. That is defined in the auth directive.
 - This directive does not define team orchestration. That is defined in the team orchestration directive.
 

@@ -118,7 +118,7 @@ Nessun segreto è memorizzato nel package.
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1/chat/completions` | endpoint |
 | `LAB_DATABASE_PATH` | `tmp/subagent-lab.sqlite` | percorso SQLite locale (git-ignored) |
 | `LAB_TEMPERATURE` | `0` | temperatura (limite [0,2]) |
-| `LAB_MAX_OUTPUT_TOKENS` | `1024` | cap per-completion (`max_tokens`) |
+| `LAB_MAX_OUTPUT_TOKENS` | `1024` | cap per risposta (`max_tokens`) |
 | `LAB_MAX_PROVIDER_CONCURRENCY` | `4` | semaphore provider globale |
 | `LAB_MAX_BACKGROUND_TASKS` | `8` | worker running background |
 | `LAB_MAX_QUEUED_BACKGROUND_TASKS` | `16` | coda FIFO background |
@@ -162,8 +162,9 @@ Schema in [`store/schema.go`](../apps/execution-plane/internal/lab/store/schema.
 `provider_calls`, `resource_samples`. Persiste solo ciò che serve a dimostrare il
 flusso (ID, stati, timestamps, eventi sintetici, tool call/result runtime, usage,
 metriche aggregate, preview sanitizzata). **Mai chiavi né Authorization header.**
-È un artefatto diagnostico locale, separato dalla retention del prodotto
-(`completions` a metadata-only, senza contenuto).
+È un artefatto diagnostico locale, separato dalla retention del prodotto (le
+sessioni sono eliminate alla chiusura o per TTL, nessuno storico del contenuto; vedi
+agent-team-protocol §5).
 
 ## 6. Tool file virtuali e semantica path
 
@@ -200,7 +201,7 @@ agenti configurabili del team).
   momento dell'esecuzione e si marca **estimated**; 3) se nessuna delle due è possibile
   il costo è **unknown**. I tre bucket sono sempre separati nel report.
 - **Provider metadata.** `priceCache` fa single-flight: il prezzo è risolto lazy (mai
-  in `New`), solo quando una completion non riporta costo. La richiesta `/models` è
+  in `New`), solo quando una risposta non riporta costo. La richiesta `/models` è
   una vera provider call contata dallo stesso semaphore/budget/metriche (nota
   `"models metadata"`), quindi non può nascondere richieste né deadlock
   (`MaxProviderConcurrency=1` rilascia lo slot chat prima della metadata).
@@ -696,5 +697,5 @@ La scala **50 orchestratori × 4 subagent foreground** nello stesso processo è 
 **provata** (§13.1): 500/500 call, 200/200 task, picco 525 goroutine, ~35.5 MB RSS,
 nessun leak. Scala superiore (100+, multi-node) resta non provata.
 
-Il gateway production resta uno scheletro (`/health`; i completion sono `501`): il lab
-non ne cambia la semantica.
+Il gateway production resta uno scheletro (`/health`; le run sono `501`): il lab non ne
+cambia la semantica.

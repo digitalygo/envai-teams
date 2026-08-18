@@ -28,13 +28,27 @@
   throttled to 10 requests per minute; `/artifacts/download` requires a valid
   signed URL; `/webhooks/providers/{provider}` is provider-verified through
   the optional signature headers. Generation request ids are `igr_<ulid>`
-  and upload ids are `upl_<ulid>`. The Go gateway registers the streaming
-  paths `/api/v1/chat/completions` and `/api/v1/completions/native*` but the
+  and upload ids are `upl_<ulid>`. The Go gateway registers the Agent Team
+  Protocol run endpoints under `/api/v1/runs*`: `POST /v1/runs`,
+  `GET /v1/runs`, `GET /v1/runs/{run_id}`, `GET /v1/runs/{run_id}/events`,
+  plus the `/input`, `/cancel`, `/close`, `/tool-output`, `/approval`,
+  `/steer`, `/restore` and `/fork` control endpoints and
+  `GET /v1/capabilities`. A run is a conversation, not a completion. The
   handlers are still stubs, so the streaming contract is not yet part of the
   spec.
-- `events.json`: JSON Schema for native event envelope (§7.2.2 in
-  docs/envai-aaas-progetto.md): `completion.started`, `orchestrator.plan`,
-  `agent.delta`, `agent.tool_call`, `completion.done` with
-  `usage`+`cost_cents`.
+- `events.json`: JSON Schema for the Agent Team Protocol event envelope
+  (§4 in docs/agent-team-protocol.md): the envelope
+  `{v, id, seq, ts, run_id, agent, type, data}` and the event families
+  `run.*` (`run.started`, `run.closed`, `run.expired`, `run.failed`,
+  `run.steered`, `run.turn.started`, `run.turn.completed`,
+  `run.turn.cancelled`), `agent.*` (`agent.started`, `agent.plan`,
+  `agent.text.delta`, `agent.text.done`, `agent.reasoning.delta`,
+  `agent.reasoning.done`, `agent.delegated`, `agent.tool.start`,
+  `agent.tool.delta`, `agent.tool.complete`, `agent.tool.request`,
+  `agent.tool.result`, `agent.escalate`, `agent.escalation.result`,
+  `agent.artifact`, `agent.context.compacting`, `agent.context.compacted`,
+  `agent.done`, `agent.failed`), `approval.*` (`approval.request`,
+  `approval.response`, `approval.expire`) and `ping`. The usage object
+  carries `cost_cents` on the terminal events.
 
 Generate clients with `openapi-generator` or `oapi-codegen` in both apps.

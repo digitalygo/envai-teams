@@ -12,14 +12,14 @@ Stack: Go gateway + container team Go + fake filesystem api + Sprite effimeri. N
 ## 2. Concetti
 
 - **team**: definizione salvata su Postgres `{orchestratore, members: [researcher, coder, explore...]}`. Ogni member ha `name`, `system_prompt`, `model` opzionale, `permission` e `mode` (`primary` o `subagent`).
-- **completion**: una esecuzione. Ogni completion ha `id`, `workspace_id`, `chat_id`, `parent_completion_id` (null per orchestratore, valorizzato per subagent). Catena `parentID` per calcolare `depth`.
+- **run**: una esecuzione (conversazione). Ogni run ha `run_id`, `workspace_id`, `chat_id`. La catena di delega si ricostruisce da `agent.parent_id` (null per l'orchestratore, valorizzato per il subagent) e serve a calcolare `depth`.
 - **delegate_task**: unico tool visto dall'orchestratore. Non è un tool esterno, è intercettato dal gateway.
 
 ```
 orchestratore (LLM) --tool_call delegate_task--> gateway Go --goroutine--> subagent (LLM)
 ```
 
-Per il chiamante esterno resta un unico SSE o websocket per `chat_id`, multiplexato con `agent: {id, name, role}` (vedi progetto §7.2.2).
+Per il chiamante esterno resta un unico stream SSE per `run_id`, multiplexato con l'envelope `agent: {instance_id, name, role, parent_id}` (vedi agent-team-protocol §4).
 
 ## 3. Tool delegate_task
 
@@ -62,14 +62,14 @@ Istruzioni nel prompt dell'orchestratore (vedi direttive):
 
 ```
 1. orchestratore LLM emette: delegate_task(subagent_type="explore", prompt="cerca ...")
-2. gateway crea child_completion {id: cmpl_child, parent_completion_id: cmpl_parent, chat_id, workspace_id, agent: explore}
-   calcola depth risalendo parentID, verifica depth < limit (default 1)
+2. gateway crea il child (istanza agente) {instance_id: ag_child, parent_id: ag_parent, chat_id, workspace_id, agent: explore}
+   calcola depth risalendo parent_id, verifica depth < limit (default 1)
    verifica permessi (vedi §6), risolve modello (vedi §8)
 3. gateway lancia subagent in goroutine, registra child per cancel propagation
 4. subagent fa il suo giro completo: LLM + suoi tool (fake filesystem api, Sprite se serve)
 5. gateway resta in wait sul child (channel / errgroup)
 6. quando finisce wrappa:
-   <task id="cmpl_child" state="completed">
+   <task id="ag_child" state="completed">
    <task_result>output finale del subagent</task_result>
    </task>
    e lo ritorna come tool_result all'orchestratore
@@ -87,7 +87,7 @@ Qui il tool **chiude subito**. Il risveglio avviene fuori dal ciclo tool.
 ```
 1. orchestratore: delegate_task(..., background=true)
 2. gateway crea child come sopra, lo lancia in goroutine, ma ritorna SUBITO:
-   <task id="cmpl_child" state="running">
+   <task id="ag_child" state="running">
    Background task started. You will be notified automatically when it finishes.
    Do NOT poll or duplicate work.
    </task>
@@ -98,7 +98,7 @@ Qui il tool **chiude subito**. Il risveglio avviene fuori dal ciclo tool.
      parentQueue <- Message{
        role: "system",
        synthetic: true,
-       text: `<task id="cmpl_child" state="completed">
+       text: `<task id="ag_child" state="completed">
               <summary>Background task completed: ${description}</summary>
               <task_result>${result}</task_result>
               </task>`,
@@ -134,7 +134,7 @@ Così non puoi escalare privilegi delegando.
 
 ## 7. Profondità
 
-Contatore `depth` calcolato risalendo la catena `parent_completion_id`:
+Contatore `depth` calcolato risalendo la catena `parent_id`:
 
 ```
 depth = numero di parent fino alla radice
@@ -177,11 +177,11 @@ Ogni child è una goroutine (2-4KB), non un processo OS. Ne lanci 20-50 in paral
 - tutti i child registrati per quel `chat_id` ricevono `ctx.Done()` e vengono cancellati
 - se un child era in background, viene cancellato e non fa inject
 
-Registrazione: `chat_id -> []child_completion_id` in memoria (o Redis se gateway multi-istanza).
+Registrazione: `chat_id -> []instance_id` in memoria (o Redis se gateway multi-istanza).
 
 ## 11. Resume via task_id
 
-Il `task_id` è il `child_completion_id`.
+Il `task_id` è l'`instance_id` del child.
 
 - senza `task_id`: nuova sessione figlia fresca, contesto vuoto a parte il prompt che passi
 - con `task_id`: riprende la stessa sessione figlia con la sua history e i suoi tool output
@@ -190,11 +190,19 @@ Utile quando l'orchestratore vuole continuare lo stesso subagent con contesto ag
 
 ## 12. Streaming eventi
 
-Un unico stream per `chat_id`, multiplexato. Ogni evento ha `agent: {id, name, role}` e `completion_id` + `parent_completion_id` per correlare.
+Un unico stream per `run_id`, multiplexato. Ogni evento usa l'envelope `{v, id, seq, ts, run_id, agent: {instance_id, name, role, parent_id}, type, data}` definito nell'agent-team-protocol §4.
 
-Tipi già definiti in progetto §7.2.2: `orchestrator.plan`, `orchestrator.delegate`, `agent.delta`, `agent.tool_call`, `agent.tool_result`, `agent.code_execution`, `agent.done`, `completion.done` con `usage` e `cost_cents` aggregati per completion.
+Il protocollo (agent-team-protocol §7) usa un namespace neutro. Gli eventi del team sono:
 
-Il client distingue orchestratore e subagent dal campo `agent`, non da stream separati.
+- `run.started`, `run.turn.started`, `run.turn.completed`, `run.turn.cancelled`, `run.closed`, `run.expired`, `run.failed`, `run.steered`, `ping`
+- `agent.started`, `agent.plan`, `agent.text.delta`, `agent.text.done`, `agent.reasoning.delta`, `agent.reasoning.done`, `agent.delegated`, `agent.done`, `agent.failed`
+- `agent.tool.start`, `agent.tool.delta`, `agent.tool.complete`, `agent.tool.request`, `agent.tool.result` con discriminatore `kind ∈ {server, client, knowledge, code}`
+- `agent.escalate`, `agent.escalation.result`, `approval.request`, `approval.response`, `approval.expire`
+- `agent.artifact`, `agent.context.compacting`, `agent.context.compacted`
+
+`run.turn.completed` e `agent.done` portano `usage` e `cost_cents`. La delega non è un tipo a sé: l'orchestratore emette `agent.delegated` e il child `agent.started`, collegati da `parent_id`.
+
+Il client distingue orchestratore e subagent dal campo `agent` (per `role`), non da stream separati.
 
 ## 13. Fake filesystem e Sprite
 
@@ -209,7 +217,7 @@ gateway (Go, per chat_id)
   ├── parentLoop (orchestratore)
   │     ├── riceve messages + jwt validato via JWKS
   │     ├── chiama LLM orchestratore con tool delegate_task
-  │     ├── intercetta tool_call, crea childCompletion, valida depth/permessi/modello
+  │     ├── intercetta tool_call, crea l'istanza child, valida depth/permessi/modello
   │     ├── foreground: wait su childDone
   │     └── background: ritorna running + goroutine wait -> parentQueue synthetic
   ├── childLoops (goroutine, una per delegate_task)

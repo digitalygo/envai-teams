@@ -13,7 +13,7 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 ## Actors and roles
 
 - **Control plane**: Laravel in `apps/control-plane` that creates api keys through `POST /api/v1/api-keys`, stores `jti`, `kid`, expiry and revocation state, signs jwt with EdDSA, exposes `GET /.well-known/jwks.json` for key rotation, and issues `DELETE /api/v1/api-keys/{key_id}` for revocation. It also creates `workspaces` that own the wiki, skills and memory state and `chats` with id `cht_<ulid>`, `workspace_id`, `user_id` (the owner) and nullable `team_id` selected at chat creation.
-- **Execution plane**: Go gateway in `apps/execution-plane/internal/gateway` that receives `Authorization: Bearer <jwt>` directly from the client on `POST /api/v1/chat/completions`, `POST /api/v1/completions/native` and `WS /api/v1/completions/native/ws`. It validates the jwt locally without calling Laravel at handshake time.
+- **Execution plane**: Go gateway in `apps/execution-plane/internal/gateway` that receives `Authorization: Bearer <jwt>` directly from the client on the Agent Team Protocol run endpoints under `/api/v1/runs*`. It validates the jwt locally without calling Laravel at handshake time.
 - **Api client**: external program that stores one or more long lived api keys created in the dashboard with configurable `expires_at` per key, including 30 days, 90 days, one year or never, and different scopes per key.
 - **Billing layer**: aggregates `usage` and `cost_cents` per completion without ever persisting message content.
 
@@ -39,7 +39,7 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 
 - `workspace_id` must be the isolation key for wiki, skills and `MEMORY.md`. Two workspaces must never share data. `chat_id` must distinguish conversations inside a workspace. Every completion and event must belong to a single `workspace_id` plus `chat_id` pair.
 - The workspace owns wiki, skills and memory state, not a team. The team for an execution is resolved by Go from `chat.team_id` with fallback to the platform default team when `team_id` is null. Completion requests must not accept a per completion team override.
-- Streams must be parallel for `chat_id` values on the same `workspace_id`. The websocket contract is one socket per `chat_id`. Go isolation must cover streaming state, the handshake authorization for the pair, the history isolation per `chat_id`, and the `chat_id -> []child_completion_id` registry used for cancellation propagation.
+- Streams must be parallel for `chat_id` values on the same `workspace_id`. The event stream is one server sent events connection per run. Go isolation must cover streaming state, the handshake authorization for the pair, the history isolation per `chat_id`, and the `chat_id -> []child_completion_id` registry used for cancellation propagation.
 - Workspace and chat ownership must never be copied into jwt claims. A long lived key can be issued before any workspace exists and can later create or access additional workspaces owned by `sub`. Go must query Postgres at stream open to reject a `workspace_id` that does not belong to `sub` and a `chat_id` that does not belong to that workspace with a stable permission error.
 
 ### Completions without content persistence
@@ -48,8 +48,8 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 
 ### Pricing and model defaults
 
-- Pricing must be per completion as the sum of large language model tokens for orchestrator plus subagents, Sprite time on `cpu × rates` and `ram × rates` plus storage, and external tool cost, all aggregated in `completion.done` as `usage` and `cost_cents`. Fly.io does not expose a per run cost through an official billing api so the gateway must compute Sprite cost as `duration × rates`. The current published rates are around cpu 0.07 per cpu hour and ram 0.04375 per gb hour and must be described in the provider documentation.
-- Every agent must resolve its large language model as `subagent.model ?? parent.model ?? default_per_role` where the two platform defaults for orchestrator and for subagent leaf come from `GET /api/v1/models`. Deprecation must be one year after release and unavailable models must fall back silently to the defaults while `completion.started` reports the effective model.
+- Pricing must be per completion as the sum of large language model tokens for orchestrator plus subagents, Sprite time on `cpu × rates` and `ram × rates` plus storage, and external tool cost, all aggregated in `run.turn.completed` as `usage` and `cost_cents`. Fly.io does not expose a per run cost through an official billing api so the gateway must compute Sprite cost as `duration × rates`. The current published rates are around cpu 0.07 per cpu hour and ram 0.04375 per gb hour and must be described in the provider documentation.
+- Every agent must resolve its large language model as `subagent.model ?? parent.model ?? default_per_role` where the two platform defaults for orchestrator and for subagent leaf come from `GET /api/v1/models`. Deprecation must be one year after release and unavailable models must fall back silently to the defaults while `run.started` reports the effective model.
 
 ### Single Postgres rule
 
@@ -95,15 +95,15 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 - [ ] The control plane stores `jti` (`key_<ulid>`), the sha256 hash of the token, `kid` (`sig_<ulid>`), nullable `expires_at` and `revoked_at`, owner `user_id`, `name` and capability `scopes`; the plaintext `envai_sk_<ulid><jwt>` is shown once and never persisted. `GET /.well-known/jwks.json` exposes every signing key, active and retired, and rotation retires the previous key while tokens signed with it stay valid until expiry.
 - [ ] The Go gateway validates `Authorization: Bearer <jwt>` at the handshake through cached jwks and the Redis `jti` denylist set without calling Laravel for every chunk, caches only positive revocation verdicts locally for around 10 seconds, falls back to the Postgres api key row on Redis miss or error, and the `api-keys:sync-deny-list` command reconciles the denylist from Postgres every minute; api key, workspace and chat ownership are authorized through Postgres.
 - [ ] The jwt contains no workspace or chat access claim, so a key issued before workspace creation can create and access later workspaces owned by its `sub`.
-- [ ] `workspace_id` isolates wiki, skills and memory while `chat_id` isolates conversations, history and the websocket per chat contract.
+- [ ] `workspace_id` isolates wiki, skills and memory while `chat_id` isolates conversations, history and the event stream per run contract.
 - [ ] Parallel streams for several `chat_id` values on the same `workspace_id` are allowed and a revoked key stops working immediately.
 - [ ] The team for an execution is resolved from `chat.team_id` with fallback to the platform default team and no per completion team override is accepted.
 - [ ] `completions` is persisted as metadata only with `usage`, `cost_cents` and optional `content_hash` and pricing is the sum of large language model, Sprite and tool cost per completion.
-- [ ] Large language model resolution follows `subagent.model ?? parent.model ?? default_per_role` with the one year deprecation and silent fallback reported in `completion.started`.
+- [ ] Large language model resolution follows `subagent.model ?? parent.model ?? default_per_role` with the one year deprecation and silent fallback reported in `run.started`.
 
 ## Constraints and non goals
 
-- This directive does not define the streaming envelope or the OpenAI compatible server sent events. That is defined in the streaming interface directive.
+- This directive does not define the Agent Team Protocol streaming envelope. That is defined in `docs/agent-team-protocol.md` and the streaming interface directive.
 - This directive does not define team orchestration internals beyond isolation and auth.
 - This directive does not define billing invoices. It defines the per completion cost aggregation that billing consumes.
 - Fine grained api key capability scopes beyond the fixed `completions:write` scope remain a future auth task. This directive fixes jwt creation, rotation, revocation and the database authorization of workspace and chat ownership, not the scope matrix.
