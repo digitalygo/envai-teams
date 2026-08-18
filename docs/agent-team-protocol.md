@@ -210,7 +210,7 @@ can adapt without hardcoding a version.
 - `agent.text.done` — `{ text }`
 - `agent.reasoning.delta` — `{ delta }`
 - `agent.reasoning.done` — `{ text }`
-- `agent.delegated` — `{ child_instance_id, child_name, mode, task }`
+- `agent.delegated` — `{ child_instance_id, child_name, mode, title, task }`
 - `agent.tool.start` — `{ call_id, tool_name, kind, args }`
 - `agent.tool.delta` — `{ call_id, delta }`
 - `agent.tool.complete` — `{ call_id, result, is_error, usage }`
@@ -298,8 +298,9 @@ Delegation is not a distinct event type. The orchestrator spawning a member is
 `agent.delegated` on the parent side and `agent.started` on the child side,
 linked by `parent_id`.
 
-- `agent.delegated` — `{ child_instance_id, child_name, mode, task }`. `mode`
-  is `foreground` or `background`.
+- `agent.delegated` — `{ child_instance_id, child_name, mode, title, task }`.
+  `mode` is `foreground` or `background`; `title` is the short task title and
+  `task` is the full prompt sent to the child.
 - `agent.started` — the child begins streaming its own full lifecycle.
 
 The child streams with the same `agent.*` events as the orchestrator. Foreground
@@ -441,7 +442,7 @@ run.turn.completed { usage: {...} }
 ### Delegation
 
 ```
-agent.delegated { child_name: "researcher", mode: "foreground" }
+agent.delegated { child_name: "researcher", mode: "foreground", title: "Raccogli traffico", task: "Raccogli i dati di traffico degli ultimi 7 giorni" }
 agent.started { name: "researcher", role: "member", parent_id: "..." }
 agent.reasoning.delta { delta: "..." }
 agent.tool.start { tool_name: "read_wiki", kind: "knowledge" }
