@@ -14,6 +14,8 @@ use App\Actions\v1\Artifact\Download as ArtifactDownload;
 use App\Actions\v1\Chat\GetChatAction;
 use App\Actions\v1\Chat\IndexChatAction;
 use App\Actions\v1\Chat\StoreChatAction;
+use App\Actions\v1\Completion\GetCompletionAction;
+use App\Actions\v1\Completion\IndexCompletionAction;
 use App\Actions\v1\Image\Generate as ImageGenerate;
 use App\Actions\v1\Image\Get as ImageGet;
 use App\Actions\v1\Image\Models as ImageModels;
@@ -71,6 +73,8 @@ Route::group(['prefix' => 'v1'], function () {
                 Route::post('/', StoreChatAction::class);
                 Route::get('/', IndexChatAction::class);
                 Route::get('/{chat}', GetChatAction::class)->scopeBindings();
+                Route::get('/{chat}/completions', IndexCompletionAction::class)->scopeBindings();
+                Route::get('/{chat}/completions/{completion}', GetCompletionAction::class)->scopeBindings();
             });
         });
     });
