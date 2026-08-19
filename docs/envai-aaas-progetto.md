@@ -467,7 +467,7 @@ Ogni evento `done` e terminale porta un oggetto `usage`:
 {
   "input_tokens": 1234,
   "output_tokens": 567,
-  "cost_cents": 42,
+  "cost_usd": 0.42,
   "duration_ms": 8123,
   "sprite_ms": 1500
 }

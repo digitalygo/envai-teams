@@ -60,7 +60,7 @@ Envai AaaS must execute a team of agents with a single orchestrator that plans, 
 
 ### Streaming
 
-- `apps/execution-plane` must multiplex orchestrator and subagent events on a single run event stream with the envelope `{v, id, seq, ts, run_id, agent: {instance_id, name, role, parent_id}, type, data}` defined in `docs/agent-team-protocol.md` section 4. Types must include at least `agent.plan`, `agent.delegated`, `agent.text.delta`, `agent.tool.start`, `agent.tool.complete`, `agent.tool.*` with `kind: code`, `agent.tool.*` with `kind: knowledge`, `agent.done` and `run.turn.completed` with `usage` and `cost_cents` aggregated per run.
+- `apps/execution-plane` must multiplex orchestrator and subagent events on a single run event stream with the envelope `{v, id, seq, ts, run_id, agent: {instance_id, name, role, parent_id}, type, data}` defined in `docs/agent-team-protocol.md` section 4. Types must include at least `agent.plan`, `agent.delegated`, `agent.text.delta`, `agent.tool.start`, `agent.tool.complete`, `agent.tool.*` with `kind: code`, `agent.tool.*` with `kind: knowledge`, `agent.done` and `run.turn.completed` with `usage` and `cost_usd` aggregated per run.
 
 ## Inputs and outputs
 
@@ -87,7 +87,7 @@ Envai AaaS must execute a team of agents with a single orchestrator that plans, 
 | background running acknowledgment | string | No | `<task state="running">Background task started...</task>` |
 | background synthetic message | string | No | `<task state="completed"><summary>...</summary><task_result>...</task_result></task>` injected as `synthetic: true` into the parent queue |
 | multiplexed stream events | stream | No | Orchestrator and subagent events on the same server sent events run stream |
-| completion metadata | record | Yes | `duration_ms`, `usage`, `cost_cents`, `content_hash` optional for billing without content persistence |
+| completion metadata | record | Yes | `duration_ms`, `usage`, `cost_usd`, `content_hash` optional for billing without content persistence |
 
 ## Edge and failure cases
 
@@ -109,7 +109,7 @@ Envai AaaS must execute a team of agents with a single orchestrator that plans, 
 - [ ] Subagent permissions are derived and restricted so that `explore` remains readonly even when the parent is a primary agent with broader permissions.
 - [ ] Child model resolution follows `subagent.model ?? parent.model ?? default_per_role` with the one year deprecation and silent fallback reported in `run.started`.
 - [ ] Multiple delegations in the same turn run in parallel through `errgroup` and cancellation on `chat_id` propagates from parent context to all children.
-- [ ] Events for orchestrator and subagents are multiplexed on one run event stream with the shared envelope and `run.turn.completed` carries aggregated `usage` and `cost_cents`.
+- [ ] Events for orchestrator and subagents are multiplexed on one run event stream with the shared envelope and `run.turn.completed` carries aggregated `usage` and `cost_usd`.
 - [ ] The gateway resolves the execution team from `chat.team_id` with fallback to the platform default team and no per completion team override is accepted.
 - [ ] Streaming endpoints are served only under the canonical `/api/v1` prefix;
       legacy `/v1` paths are rejected without redirect for `POST` and streaming

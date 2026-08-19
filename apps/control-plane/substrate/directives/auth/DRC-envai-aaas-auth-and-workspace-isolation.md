@@ -15,7 +15,7 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 - **Control plane**: Laravel in `apps/control-plane` that creates api keys through `POST /api/v1/api-keys`, stores `jti`, `kid`, expiry and revocation state, signs jwt with EdDSA, exposes `GET /.well-known/jwks.json` for key rotation, and issues `DELETE /api/v1/api-keys/{key_id}` for revocation. It also creates `workspaces` that own the wiki, skills and memory state and `chats` with id `cht_<ulid>`, `workspace_id`, `user_id` (the owner) and nullable `team_id` selected at chat creation.
 - **Execution plane**: Go gateway in `apps/execution-plane/internal/gateway` that receives `Authorization: Bearer <jwt>` directly from the client on the Agent Team Protocol run endpoints under `/api/v1/runs*`. It validates the jwt locally without calling Laravel at handshake time.
 - **Api client**: external program that stores one or more long lived api keys created in the dashboard with configurable `expires_at` per key, including 30 days, 90 days, one year or never, and different scopes per key.
-- **Billing layer**: aggregates `usage` and `cost_cents` per completion without ever persisting message content.
+- **Billing layer**: aggregates `usage` and `cost_usd` per completion without ever persisting message content.
 
 ## Implementation requirements
 
@@ -44,11 +44,11 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 
 ### Completions without content persistence
 
-- The Go gateway must write `completions` as metadata only with fields `id`, `workspace_id`, `chat_id`, `team_id`, `user_id`, `model_orchestrator`, `models_subagents`, `started_at`, `finished_at`, `duration_ms`, `usage` as `{prompt_tokens, completion_tokens, sprite_cpu_ms, sprite_ram_gb_ms}`, `cost_cents` as the sum of large language model tokens plus Sprite duration times published rates plus tool cost, `status`, `finish_reason` and optional `content_hash`. No field may store `messages`, `delta` or tool output. The history endpoints `GET /api/v1/workspaces/{workspace_id}/chats/{chat_id}/completions` and `GET /api/v1/workspaces/{workspace_id}/chats/{chat_id}/completions/{completion_id}` must return only metadata.
+- The Go gateway must write `completions` as metadata only with fields `id`, `workspace_id`, `chat_id`, `team_id`, `user_id`, `model_orchestrator`, `models_subagents`, `started_at`, `finished_at`, `duration_ms`, `usage` as `{prompt_tokens, completion_tokens, sprite_cpu_ms, sprite_ram_gb_ms}`, `cost_usd` as the OpenRouter usage.cost plus Sprite duration times published rates plus tool cost, `status`, `finish_reason` and optional `content_hash`. No field may store `messages`, `delta` or tool output. The history endpoints `GET /api/v1/workspaces/{workspace_id}/chats/{chat_id}/completions` and `GET /api/v1/workspaces/{workspace_id}/chats/{chat_id}/completions/{completion_id}` must return only metadata.
 
 ### Pricing and model defaults
 
-- Pricing must be per completion as the sum of large language model tokens for orchestrator plus subagents, Sprite time on `cpu × rates` and `ram × rates` plus storage, and external tool cost, all aggregated in `run.turn.completed` as `usage` and `cost_cents`. Fly.io does not expose a per run cost through an official billing api so the gateway must compute Sprite cost as `duration × rates`. The current published rates are around cpu 0.07 per cpu hour and ram 0.04375 per gb hour and must be described in the provider documentation.
+- Pricing must be per completion as the sum of the OpenRouter `usage.cost` reported by each large language model call (orchestrator plus subagents), Sprite time on `cpu × rates` and `ram × rates` plus storage, and external tool cost, all aggregated in `run.turn.completed` as `usage` and `cost_usd`. Fly.io does not expose a per run cost through an official billing api so the gateway must compute Sprite cost as `duration × rates`. The current published rates are around cpu 0.07 per cpu hour and ram 0.04375 per gb hour and must be described in the provider documentation.
 - Every agent must resolve its large language model as `subagent.model ?? parent.model ?? default_per_role` where the two platform defaults for orchestrator and for subagent leaf come from `GET /api/v1/models`. Deprecation must be one year after release and unavailable models must fall back silently to the defaults while `run.started` reports the effective model.
 
 ### Single Postgres rule
@@ -73,7 +73,7 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 | dashboard jwt | string | No | `envai_sk_<ulid><jwt>` shown once at creation |
 | jwks document | object | No | `GET /.well-known/jwks.json` with all signing keys, active and retired |
 | authorization verdict for `workspace_id` plus `chat_id` | boolean | No | Local Go decision without Laravel round trip |
-| completions metadata | record | No | Duration, usage and cost_cents aggregated per completion without content |
+| completions metadata | record | No | Duration, usage and cost_usd aggregated per completion without content |
 
 ## Edge and failure cases
 
@@ -98,7 +98,7 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 - [ ] `workspace_id` isolates wiki, skills and memory while `chat_id` isolates conversations, history and the event stream per run contract.
 - [ ] Parallel streams for several `chat_id` values on the same `workspace_id` are allowed and a revoked key stops working immediately.
 - [ ] The team for an execution is resolved from `chat.team_id` with fallback to the platform default team and no per completion team override is accepted.
-- [ ] `completions` is persisted as metadata only with `usage`, `cost_cents` and optional `content_hash` and pricing is the sum of large language model, Sprite and tool cost per completion.
+- [ ] `completions` is persisted as metadata only with `usage`, `cost_usd` and optional `content_hash` and pricing is the sum of the OpenRouter usage.cost, Sprite and tool cost per completion.
 - [ ] Large language model resolution follows `subagent.model ?? parent.model ?? default_per_role` with the one year deprecation and silent fallback reported in `run.started`.
 
 ## Constraints and non goals

@@ -19,7 +19,7 @@ defines the shared `Envelope`, `Agent`, `Usage` and `ToolKind` shapes plus one
 named schema per event type (`run.*`, `agent.*`, `approval.*`, `ping`) and a
 forward compatible `Event` union: an unknown or future `type` still validates,
 so clients ignore what they do not know (additive-only extension within `v`).
-The `Usage` object carries `input_tokens`, `output_tokens`, `cost_cents`,
+The `Usage` object carries `input_tokens`, `output_tokens`, `cost_usd`,
 `duration_ms` and `sprite_ms` on the terminal events.
 
 ## openapi.yaml

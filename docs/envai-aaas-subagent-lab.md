@@ -686,7 +686,7 @@ Non implementato né dimostrato dal lab (non va rivendicato):
 - JWT/JWKS e auth (`api key` JWT),
 - stream SSE / WebSocket;
 - Fly.io Sprites e fake filesystem api HTTP;
-- billing definitivo (`cost_cents` aggregato LLM + Sprite + tool) e riconciliazione
+- billing definitivo (`cost_usd` da OpenRouter `usage.cost` + Sprite + tool) e riconciliazione
   fattura esterna;
 - scalata di rate dell'provider oltre il singolo processo;
 - la **run mista** a 10 sessioni sotto il cap di 40 call fallisce (7/10, §14.9);
