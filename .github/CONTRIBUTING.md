@@ -68,14 +68,14 @@ docker-compose exec app php artisan migrate
 
 ## No-Comments Policy
 
-This project maintains a strict no-comments policy for PHP source code, inspired by the same rule in the Node project.
+This project maintains a strict no-comments policy for all source code (PHP and Go), inspired by the same rule in the Node project.
 
 ### What This Means
 
 - No commented-out code; remove it instead of keeping it “just in case”.
 - No dead code; delete unused classes, methods, imports, and variables.
 - No temporary debug code such as `dd()`, `dump()`, `var_dump()`, or logging added only for debugging.
-- No inline comments explaining what code does and no PHPDoc for trivial methods where type hints are enough.
+- No inline comments explaining what code does, and no PHPDoc or Go doc comments for trivial methods and functions where type hints and naming are enough.
 - No placeholder comments like “TODO”, “FIXME”, or “HACK” in source files.
 
 ### Why
@@ -87,7 +87,7 @@ This project maintains a strict no-comments policy for PHP source code, inspired
 ### Allowed Exceptions
 
 - Configuration files such as `.env.example` or `config/*.php` where short comments help clarify usage.
-- PHPDoc for complex interfaces, public APIs, or where needed for static analysis.
+- Doc comments (PHPDoc or Go doc comments) for complex interfaces, public APIs, or where needed for static analysis.
 - Database seeders where brief explanations clarify generated test data.
 - Markdown documentation in `docs/` or similar directories.
 
