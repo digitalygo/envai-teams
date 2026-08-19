@@ -157,7 +157,7 @@ runs (
   finished_at         timestamptz,
   duration_ms         integer,
   usage               jsonb,  -- { input_tokens, output_tokens, sprite_cpu_ms, sprite_ram_gb_ms }
-  cost_cents          integer, -- aggregato LLM + Sprite (durata × tariffe) + tool
+  cost_usd            numeric(16,8), -- costo LLM da OpenRouter usage.cost + Sprite (durata × tariffe) + tool
   status              text,   -- succeeded, failed, canceled
   finish_reason       text,   -- stop, error, canceled
   content_hash        text    -- sha256 opzionale per audit senza salvare testo
@@ -165,7 +165,7 @@ runs (
 )
 ```
 
-Il costo per run è calcolato da Go come durata Sprite per tariffe Fly.io più costo token LLM più costo tool, ed esposto in `run.turn.completed` (`usage` + `cost_cents`). Fly.io non espone un costo per singola run via api ufficiale, quindi il calcolo è a carico di Envai.
+Il costo per run è la somma del costo LLM riportato da OpenRouter (`usage.cost`, per ogni chiamata) più la durata Sprite per tariffe Fly.io più il costo tool, ed esposto in `run.turn.completed` (`usage` + `cost_usd`). Fly.io non espone un costo per singola run via api ufficiale, quindi il costo Sprite è calcolato da Envai; quello LLM è preso da OpenRouter.
 
 Storico esposto da Laravel:
 
@@ -207,7 +207,7 @@ Questo mantiene disaccoppiamento tra runtime agenti e storage e permette di camb
        inizializza fake filesystem api con wiki, skills, MEMORY.md
 4. Go: avvia orchestratore e subagent nello stesso container, multiplexa eventi su SSE (uno per `run_id`)
    agenti -> fake filesystem api e -> Sprite effimeri
-5. Go: a fine run INSERT su runs (solo metadata, duration, usage, cost_cents)
+5. Go: a fine run INSERT su runs (solo metadata, duration, usage, cost_usd)
        se wiki, skills o MEMORY.md sono stati modificati, UPDATE via fake filesystem api
 6. Laravel: legge runs per storico e fatturazione per run
 ```

@@ -200,7 +200,7 @@ Il protocollo (agent-team-protocol §7) usa un namespace neutro. Gli eventi del 
 - `agent.escalate`, `agent.escalation.result`, `approval.request`, `approval.response`, `approval.expire`
 - `agent.artifact`, `agent.context.compacting`, `agent.context.compacted`
 
-`run.turn.completed` e `agent.done` portano `usage` e `cost_cents`. La delega non è un tipo a sé: l'orchestratore emette `agent.delegated` e il child `agent.started`, collegati da `parent_id`.
+`run.turn.completed` e `agent.done` portano `usage` e `cost_usd`. La delega non è un tipo a sé: l'orchestratore emette `agent.delegated` e il child `agent.started`, collegati da `parent_id`.
 
 Il client distingue orchestratore e subagent dal campo `agent` (per `role`), non da stream separati.
 
