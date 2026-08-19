@@ -27,7 +27,6 @@ type Memory struct {
 	workspaceID string
 }
 
-// NewMemory returns an empty in-memory filesystem bound to workspaceID.
 func NewMemory(workspaceID string) *Memory {
 	return &Memory{
 		files:       make(map[string][]byte),
@@ -36,8 +35,6 @@ func NewMemory(workspaceID string) *Memory {
 	}
 }
 
-// WorkspaceID returns the workspace the adapter is bound to. The gateway
-// creates one adapter per workspace stream initialization.
 func (m *Memory) WorkspaceID() string {
 	return m.workspaceID
 }
@@ -197,8 +194,6 @@ func (m *Memory) Preseed(files map[string][]byte) error {
 	return nil
 }
 
-// touch records t as the modification time of p and of every ancestor
-// directory of p.
 func (m *Memory) touch(p string, t time.Time) {
 	m.modTimes[p] = t
 	for d := path.Dir(p); d != "/"; d = path.Dir(d) {
@@ -206,11 +201,6 @@ func (m *Memory) touch(p string, t time.Time) {
 	}
 }
 
-// normalizePath validates and canonicalizes a path. Valid paths are
-// non-empty and absolute, and contain no ".." segments; the result is
-// cleaned via path.Clean, so repeated slashes and trailing slashes are
-// removed. The root "/" is valid and refers to the always-existing root
-// directory.
 func normalizePath(p string) (string, error) {
 	if p == "" {
 		return "", ErrInvalidPath
@@ -226,9 +216,6 @@ func normalizePath(p string) (string, error) {
 	return path.Clean(p), nil
 }
 
-// isDirEntry reports whether p exists as a directory: it is either the root
-// or the parent of at least one stored file. A stored file at p always
-// wins: a path that is a file is never a directory.
 func isDirEntry(files map[string][]byte, p string) bool {
 	if _, ok := files[p]; ok {
 		return false
@@ -245,8 +232,6 @@ func isDirEntry(files map[string][]byte, p string) bool {
 	return false
 }
 
-// hasFileAncestor reports whether an ancestor of p exists as a file, which
-// would make p unreachable as a directory child.
 func hasFileAncestor(files map[string][]byte, p string) bool {
 	for d := path.Dir(p); d != "/"; d = path.Dir(d) {
 		if _, ok := files[d]; ok {
@@ -256,8 +241,6 @@ func hasFileAncestor(files map[string][]byte, p string) bool {
 	return false
 }
 
-// cloneBytes returns a copy of b so stored state never aliases caller data
-// and returned data never aliases stored state.
 func cloneBytes(b []byte) []byte {
 	c := make([]byte, len(b))
 	copy(c, b)

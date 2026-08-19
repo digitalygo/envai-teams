@@ -29,13 +29,9 @@ type jwkDocument struct {
 }
 
 // JWKSClient fetches and caches the control plane signing keys.
-//
-// The mutex only guards in-memory state; network fetches happen outside the
-// lock. Concurrent unknown-kid lookups share a single in-flight refresh, and
-// a refresh cooldown prevents amplification: after any refresh attempt, an
-// unknown kid is rejected without a fetch until the cooldown elapses. The
-// leader's shared fetches run on a context detached from caller cancellation,
-// so a disconnecting caller cannot abort or poison the shared refresh.
+// Concurrent unknown-kid lookups share one in-flight refresh, a refresh
+// cooldown prevents amplification, and fetches use caller-detached contexts
+// so a disconnecting caller cannot poison the shared refresh or cooldown.
 type JWKSClient struct {
 	url        string
 	httpClient *http.Client
@@ -51,15 +47,12 @@ type JWKSClient struct {
 	refreshWait chan struct{}
 }
 
-// NewJWKSClient builds a client for the given JWKS URL with the given cache
-// TTL and the default refresh cooldown. A nil httpClient uses
-// http.DefaultClient.
 func NewJWKSClient(url string, ttl time.Duration, httpClient *http.Client) *JWKSClient {
 	return NewJWKSClientWithCooldown(url, ttl, DefaultJWKSRefreshCooldown, httpClient)
 }
 
 // NewJWKSClientWithCooldown builds a client with an explicit refresh
-// cooldown. A cooldown of zero disables the cooldown gate.
+// cooldown, settable to zero to disable the cooldown gate.
 func NewJWKSClientWithCooldown(url string, ttl, cooldown time.Duration, httpClient *http.Client) *JWKSClient {
 	if httpClient == nil {
 		httpClient = http.DefaultClient
@@ -67,18 +60,10 @@ func NewJWKSClientWithCooldown(url string, ttl, cooldown time.Duration, httpClie
 	return &JWKSClient{url: url, ttl: ttl, cooldown: cooldown, httpClient: httpClient}
 }
 
-// Key returns the Ed25519 public key for kid.
-//
-// A fresh cached document that already contains kid returns immediately with
-// zero fetches. A fresh document missing kid triggers exactly one refresh
-// fetch, after which the lookup is retried once. An absent or stale document
-// is fetched first; if the kid is still missing, one retry fetch is issued
-// before ErrUnknownKey is returned.
-//
-// Concurrent calls share a single in-flight refresh (dedup), and after a
-// refresh attempt, subsequent unknown-kid calls within the cooldown are
-// rejected without any fetch. A kid present in the cached document still
-// resolves without fetching while the cooldown is active.
+// Key returns the Ed25519 public key for kid. Fresh documents resolve without
+// a fetch; a missing kid triggers exactly one refresh (two if the document was
+// absent or stale) before ErrUnknownKey. Unknown kids within the cooldown are
+// rejected without fetching.
 func (c *JWKSClient) Key(ctx context.Context, kid string) (ed25519.PublicKey, error) {
 	c.mu.Lock()
 
@@ -113,9 +98,6 @@ func (c *JWKSClient) Key(ctx context.Context, kid string) (ed25519.PublicKey, er
 	c.refreshWait = wait
 	c.mu.Unlock()
 
-	// The leader fetches with a service-owned context detached from caller
-	// cancellation: a disconnecting caller must not abort the shared refresh
-	// and poison the cooldown state. The http.Client timeout still bounds it.
 	fetchCtx := context.WithoutCancel(ctx)
 
 	doc, err := c.fetch(fetchCtx)
@@ -129,12 +111,10 @@ func (c *JWKSClient) Key(ctx context.Context, kid string) (ed25519.PublicKey, er
 		return k, nil
 	}
 	if freshBefore {
-		// A fresh document was refreshed once: the retry is done, reject.
 		c.finishRefresh(wait)
 		return nil, ErrUnknownKey
 	}
 
-	// Initial document was absent or stale: one retry before rejecting.
 	doc, err = c.fetch(fetchCtx)
 	c.recordRefresh(doc, err, time.Now())
 	if err != nil {
@@ -149,10 +129,6 @@ func (c *JWKSClient) Key(ctx context.Context, kid string) (ed25519.PublicKey, er
 	return nil, ErrUnknownKey
 }
 
-// resolveCachedLocked returns the cached key for kid without any network
-// access. A fresh document always resolves; a stale document resolves while
-// the refresh cooldown is active so that a valid kid keeps working without
-// amplification.
 func (c *JWKSClient) resolveCachedLocked(kid string) (ed25519.PublicKey, bool) {
 	if c.doc == nil {
 		return nil, false
@@ -168,8 +144,6 @@ func (c *JWKSClient) resolveCachedLocked(kid string) (ed25519.PublicKey, bool) {
 	return nil, false
 }
 
-// resolveAfterRefresh is used by callers that waited on an in-flight refresh.
-// It never fetches: the shared refresh already populated the final state.
 func (c *JWKSClient) resolveAfterRefresh(ctx context.Context, kid string) (ed25519.PublicKey, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -193,9 +167,6 @@ func (c *JWKSClient) recordRefresh(doc *jwkDocument, err error, at time.Time) {
 	}
 	c.lastRefresh = at
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		// A cancellation or deadline is recorded as an attempt but never as
-		// a poison error: the cooldown replays ErrUnknownKey, not this
-		// error. Fail-closed semantics are unchanged.
 		c.lastErr = nil
 		return
 	}

@@ -2,10 +2,9 @@ package subagent
 
 import "fmt"
 
-// CheckDepth fails when depth has reached limit (DRC orchestration §7).
-// The returned error has the exact message
-// "Subagent depth limit reached (N). Increase subagent_depth to allow nested
-// subagents." where N is the limit.
+// CheckDepth fails when depth has reached the limit (DRC orchestration §7);
+// the error message is exactly "Subagent depth limit reached (N). Increase
+// subagent_depth to allow nested subagents."
 func CheckDepth(depth, limit int) error {
 	if depth >= limit {
 		return fmt.Errorf("Subagent depth limit reached (%d). Increase subagent_depth to allow nested subagents.", limit)

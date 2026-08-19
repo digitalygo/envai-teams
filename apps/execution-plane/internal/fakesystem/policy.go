@@ -43,8 +43,6 @@ type KnowledgePolicy struct {
 	ReservedWikiPrefixes []string
 }
 
-// defaultReservedWikiPrefixes are the wiki areas managed exclusively by
-// the wiki_updater.
 var defaultReservedWikiPrefixes = []string{WikiDir + "/index", WikiDir + "/log"}
 
 // AuthorizeWrite reports whether actor may write path. It returns nil when
@@ -104,18 +102,15 @@ type PolicyFS struct {
 
 var _ Filesystem = (*PolicyFS)(nil)
 
-// NewPolicyFS returns a write-guarded view of fs for actor.
 func NewPolicyFS(fs Filesystem, actor Actor) *PolicyFS {
 	return &PolicyFS{fs: fs, actor: actor, policy: &KnowledgePolicy{}}
 }
 
-// Read passes through to the underlying filesystem.
 func (w *PolicyFS) Read(ctx context.Context, p string) ([]byte, error) {
 	return w.fs.Read(ctx, p)
 }
 
-// Write authorizes the write against the knowledge policy before reaching
-// the underlying filesystem.
+// Write authorizes the write before reaching the underlying filesystem.
 func (w *PolicyFS) Write(ctx context.Context, p string, data []byte) error {
 	if err := w.policy.AuthorizeWrite(w.actor, p); err != nil {
 		return err
@@ -123,12 +118,10 @@ func (w *PolicyFS) Write(ctx context.Context, p string, data []byte) error {
 	return w.fs.Write(ctx, p, data)
 }
 
-// List passes through to the underlying filesystem.
 func (w *PolicyFS) List(ctx context.Context, dir string) ([]Entry, error) {
 	return w.fs.List(ctx, dir)
 }
 
-// Stat passes through to the underlying filesystem.
 func (w *PolicyFS) Stat(ctx context.Context, p string) (FileInfo, error) {
 	return w.fs.Stat(ctx, p)
 }

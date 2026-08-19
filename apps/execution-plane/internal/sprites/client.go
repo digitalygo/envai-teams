@@ -32,20 +32,13 @@ var (
 // zero or negative. Callers may override with an explicit per-call timeout.
 const DefaultExecTimeout = 60 * time.Second
 
-// maxErrorSnippet bounds how much untrusted server/exec text is echoed into
-// error messages before truncation and control-character sanitization.
 const maxErrorSnippet = 512
 
-// languageSpec binds one allowlisted language to the file it materializes
-// and the command that runs it.
 type languageSpec struct {
 	file string
 	run  string
 }
 
-// languageAllowlist is the set of accepted languages. Anything not listed
-// here yields ErrUnsupportedLanguage. To add a runtime, extend the map in
-// the same form (file path under the sprite root plus its run command).
 var languageAllowlist = map[string]languageSpec{
 	"python":     {file: "/root/main.py", run: "python3 /root/main.py"},
 	"javascript": {file: "/root/main.js", run: "node /root/main.js"},
@@ -106,35 +99,16 @@ type ExecResult struct {
 // returning, so no state persists between executions: two consecutive Exec
 // calls never share a Sprite. Client is safe for concurrent use.
 type Client struct {
-	// backend performs the Sprite lifecycle operations. It is the official
-	// sprites-go SDK in production (sdkBackend) and a stub in unit tests,
-	// which is why the protocol is hidden behind this small internal
-	// interface instead of being hand-implemented.
 	backend spriteBackend
 }
 
-// spriteBackend is the narrow, package-internal seam around the Sprite
-// lifecycle operations needed by Exec. The production implementation wraps
-// the official sprites-go SDK; tests substitute a stub so the wrapper's
-// orchestration logic is exercised without any network.
-//
-// exec returns the captured stdout/stderr and the process exit code. A
-// non-zero exit code is reported on the result, not as an error, so err is
-// non-nil only for real failures (timeout, transport, server error).
 type spriteBackend interface {
-	// create allocates a Sprite with the given name.
 	create(ctx context.Context, name string) error
-	// writeFile materializes content at path inside the Sprite.
 	writeFile(ctx context.Context, name, path, content string) error
-	// exec runs command on the Sprite, capturing stdout and stderr.
 	exec(ctx context.Context, name, command string) (stdout, stderr string, exitCode int, err error)
-	// destroy deletes the Sprite.
 	destroy(ctx context.Context, name string) error
 }
 
-// sdkBackend adapts the official sprites-go SDK to spriteBackend. It is the
-// only component in this package that touches the SDK; the WebSocket exec
-// protocol is implemented and maintained upstream, not here.
 type sdkBackend struct {
 	client *sprites.Client
 }
@@ -158,8 +132,6 @@ func (b *sdkBackend) exec(ctx context.Context, name, command string) (string, st
 	runErr := cmd.Run()
 	code := cmd.ExitCode()
 
-	// A non-zero exit is a normal completion, not a Go error: surface it on
-	// the result's ExitCode and clear the error.
 	var ee *sprites.ExitError
 	if errors.As(runErr, &ee) {
 		code = ee.Code
@@ -173,9 +145,6 @@ func (b *sdkBackend) destroy(ctx context.Context, name string) error {
 	return b.client.DeleteSprite(ctx, name)
 }
 
-// New builds a Client from cfg. It constructs an official sprites-go SDK
-// client configured with cfg.APIURL and an http.Client whose overall
-// per-request timeout is cfg.HTTPTimeout.
 func New(cfg Config) *Client {
 	timeout := cfg.HTTPTimeout
 	if timeout <= 0 {
@@ -212,8 +181,6 @@ func (c *Client) Exec(ctx context.Context, req ExecRequest) (res ExecResult, err
 
 	start := time.Now()
 
-	// Registered first so that on unwind the metrics run before the
-	// best-effort destroy: Duration therefore excludes the destroy call.
 	defer func() {
 		destroyCtx, destroyCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer destroyCancel()
@@ -222,7 +189,7 @@ func (c *Client) Exec(ctx context.Context, req ExecRequest) (res ExecResult, err
 	defer func() {
 		res.Duration = time.Since(start)
 		res.CPUMs = res.Duration.Milliseconds()
-		res.RAMGBMs = res.Duration.Milliseconds() * 512 / 1024 // 0.5 GB x ms
+		res.RAMGBMs = res.Duration.Milliseconds() * 512 / 1024
 	}()
 
 	if err := c.backend.create(runCtx, name); err != nil {
@@ -242,15 +209,10 @@ func (c *Client) Exec(ctx context.Context, req ExecRequest) (res ExecResult, err
 	return res, nil
 }
 
-// normalizeLanguage lowercases and trims the requested language before it
-// is looked up in the allowlist.
 func normalizeLanguage(lang string) string {
 	return strings.ToLower(strings.TrimSpace(lang))
 }
 
-// newSpriteName generates a per-execution unique sprite name
-// (envai-<24 hex chars> == 96 random bits), guaranteeing that no two Exec
-// calls share a Sprite.
 func (c *Client) newSpriteName() (string, error) {
 	var raw [12]byte
 	if _, err := rand.Read(raw[:]); err != nil {
@@ -259,8 +221,6 @@ func (c *Client) newSpriteName() (string, error) {
 	return "envai-" + hex.EncodeToString(raw[:]), nil
 }
 
-// mapTimeout maps a failure to ErrTimeout when the execution context hit
-// its deadline; other errors are returned unchanged.
 func (c *Client) mapTimeout(ctx context.Context, err error) error {
 	if errors.Is(err, context.DeadlineExceeded) || ctx.Err() == context.DeadlineExceeded {
 		return fmt.Errorf("%w: %v", ErrTimeout, err)
@@ -268,9 +228,6 @@ func (c *Client) mapTimeout(ctx context.Context, err error) error {
 	return err
 }
 
-// sanitize scrubs control characters and truncates text intended for error
-// messages, keeping untrusted output and server responses from polluting
-// logs. The source code itself is never embedded in an error.
 func sanitize(s string) string {
 	var b strings.Builder
 	for _, r := range s {

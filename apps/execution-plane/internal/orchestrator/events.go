@@ -6,8 +6,6 @@ import (
 	"time"
 )
 
-// Event type constants of the native stream envelope
-// (docs/envai-aaas-progetto.md §7.2.2).
 const (
 	EventCompletionStarted    = "completion.started"
 	EventOrchestratorPlan     = "orchestrator.plan"
@@ -22,16 +20,12 @@ const (
 	EventCompletionError      = "completion.error"
 )
 
-// AgentRef identifies the agent that produced an event.
 type AgentRef struct {
 	ID   string
 	Name string
 	Role string
 }
 
-// Usage aggregates the resource usage of a completion: LLM tokens, the LLM
-// cost in USD reported by the provider (OpenRouter usage.cost) and Sprite
-// runtime (CPU milliseconds, RAM GB-ms).
 type Usage struct {
 	PromptTokens     int
 	CompletionTokens int
@@ -60,10 +54,8 @@ type EventSink interface {
 	Emit(context.Context, Event) error
 }
 
-// EventSinkFunc adapts a function to EventSink.
 type EventSinkFunc func(context.Context, Event) error
 
-// Emit implements EventSink.
 func (f EventSinkFunc) Emit(ctx context.Context, e Event) error {
 	return f(ctx, e)
 }
@@ -84,14 +76,11 @@ func NewEvent(t, workspaceID, chatID, completionID, parentID string, agent *Agen
 	}
 }
 
-// EventBuffer is an in-memory EventSink for tests and phase-3 assertions.
 type EventBuffer struct {
 	mu     sync.Mutex
 	events []Event
 }
 
-// Emit appends e to the buffer. It implements EventSink and is safe for
-// concurrent use.
 func (b *EventBuffer) Emit(_ context.Context, e Event) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -116,8 +105,6 @@ func (b *EventBuffer) Events() []Event {
 	return out
 }
 
-// copyEventPayload deep-copies a JSON-shaped payload so buffer reads never
-// alias the stored map.
 func copyEventPayload(p map[string]any) map[string]any {
 	if p == nil {
 		return nil
@@ -129,8 +116,6 @@ func copyEventPayload(p map[string]any) map[string]any {
 	return out
 }
 
-// copyEventValue deep-copies nested maps and slices, leaving other values
-// untouched.
 func copyEventValue(v any) any {
 	switch t := v.(type) {
 	case map[string]any:

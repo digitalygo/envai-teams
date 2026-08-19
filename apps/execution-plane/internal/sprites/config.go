@@ -55,8 +55,6 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
-// envDuration parses a duration env value; unparseable, zero and negative
-// values fall back to the default.
 func envDuration(key string, fallback time.Duration) time.Duration {
 	if v := os.Getenv(key); v != "" {
 		if d, err := time.ParseDuration(v); err == nil && d > 0 {

@@ -6,31 +6,23 @@ import (
 	"fmt"
 )
 
-// Message is one chat message sent to the provider. Role is an
-// OpenAI-compatible role ("system", "user", "assistant", "tool").
 type Message struct {
 	Role    string
 	Content string
 }
 
-// ToolCall is an assistant tool invocation parsed from a provider response.
-// Arguments is the raw JSON object string of the call.
 type ToolCall struct {
 	ID        string
 	Name      string
 	Arguments string
 }
 
-// AssistantMessage is the assistant message of a provider response choice. It
-// carries optional tool calls alongside text content.
 type AssistantMessage struct {
 	Role      string
 	Content   string
 	ToolCalls []ToolCall
 }
 
-// Tool is an OpenAI-function tool offered to the provider. Parameters is a
-// JSON-schema object (see DelegateTaskTool).
 type Tool struct {
 	Name        string
 	Description string
@@ -49,7 +41,7 @@ type ProviderResponse struct {
 	CostUSD float64
 }
 
-// Provider is the LLM contract consumed by the runtime loop (phase 2b).
+// Provider is the LLM contract consumed by the runtime loop.
 type Provider interface {
 	// Chat performs one non-streaming chat completion, honoring ctx for
 	// cancellation and timeout.
@@ -67,13 +59,10 @@ type ProviderError struct {
 	Body       string
 }
 
-// Error implements error.
 func (e *ProviderError) Error() string {
 	return fmt.Sprintf("provider: status %d: %s", e.StatusCode, boundedErrorText(e.Body))
 }
 
-// ParseToolArguments parses a tool call's JSON arguments object into a map.
-// Malformed input yields a nil map and an error.
 func ParseToolArguments(raw string) (map[string]any, error) {
 	var out map[string]any
 	if err := json.Unmarshal([]byte(raw), &out); err != nil {

@@ -101,8 +101,6 @@ func (d *DB) AuthorizeChat(ctx context.Context, chatID, workspaceID string) erro
 	return nil
 }
 
-// revoked reports whether the api key row for jti is revoked. A missing row
-// counts as revoked (fail closed).
 func (d *DB) revoked(ctx context.Context, jti string) (bool, error) {
 	var revoked bool
 	err := d.pool.QueryRow(ctx,

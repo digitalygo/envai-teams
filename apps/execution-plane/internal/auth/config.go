@@ -69,9 +69,6 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
-// envDuration parses a duration env value. An explicit zero is preserved as
-// a disabling value (e.g. JWKS_REFRESH_COOLDOWN=0 disables the cooldown
-// gate); negative or unparseable values fall back to the default.
 func envDuration(key string, fallback time.Duration) time.Duration {
 	if v := os.Getenv(key); v != "" {
 		if d, err := time.ParseDuration(v); err == nil && d >= 0 {

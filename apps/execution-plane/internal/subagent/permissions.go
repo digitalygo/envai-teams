@@ -9,12 +9,9 @@ import (
 // only when present with value true; absent keys are denied.
 type PermissionSet map[string]bool
 
-// DeriveSubagentPermission returns the permission set of a subagent by
-// intersecting the parent and child rules (DRC orchestration §6). A tool is
-// allowed only if allowed in both sets. Mandatory denies: todowrite and task
-// are denied unless the child set contains them, and every primaryTools
-// entry is always denied. The DRC's deriveSubagentPermission is exported as
-// DeriveSubagentPermission; inputs are never mutated.
+// Intersect parent and child rules (DRC §6): a tool is allowed only when
+// allowed in both sets. Mandatory denies: todowrite and task unless present
+// in child; primaryTools are always denied. Inputs are never mutated.
 func DeriveSubagentPermission(parent, child PermissionSet, primaryTools ...string) PermissionSet {
 	derived := make(PermissionSet)
 	for tool := range child {
@@ -46,7 +43,6 @@ func ExplorePermissionSet() PermissionSet {
 	}
 }
 
-// Allowed reports whether tool is present and enabled in p.
 func (p PermissionSet) Allowed(tool string) bool {
 	return p[tool]
 }

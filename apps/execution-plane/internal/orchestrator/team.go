@@ -2,23 +2,19 @@ package orchestrator
 
 import "encoding/json"
 
-// Agent modes supported by agent_definitions.mode.
 const (
 	ModePrimary  = "primary"
 	ModeSubagent = "subagent"
 )
 
 // ToolSpec is one entry of the tools_enabled or external_tools_enabled
-// jsonb columns of an agent definition. Name is the tool key; Extras keeps
-// the remaining raw fields of the object so unknown properties survive the
-// round trip. A missing or non-string name yields an empty Name.
+// jsonb columns; Extras keeps the raw fields so unknown properties survive
+// the round trip, and a missing name yields an empty Name.
 type ToolSpec struct {
 	Name   string         `json:"name"`
 	Extras map[string]any `json:"-"`
 }
 
-// UnmarshalJSON decodes the raw object and keeps every field, including
-// unknown ones, in Extras.
 func (t *ToolSpec) UnmarshalJSON(data []byte) error {
 	var raw map[string]any
 	if err := json.Unmarshal(data, &raw); err != nil {
@@ -32,37 +28,33 @@ func (t *ToolSpec) UnmarshalJSON(data []byte) error {
 }
 
 // PermissionSet is the parsed jsonb permissions object of an agent
-// definition. It maps permission names to booleans; values that are not
-// JSON booleans are coerced with their truthiness.
+// definition; non-boolean values are coerced with their truthiness.
 type PermissionSet map[string]bool
 
-// AgentDefinition is a runtime agent loaded from agent_definitions (or the
-// built-in platform default). JSON columns are already parsed: malformed
-// jsonb is treated as empty rather than failing resolution.
+// AgentDefinition is a runtime agent loaded from agent_definitions;
+// malformed jsonb is treated as empty rather than failing resolution.
 type AgentDefinition struct {
-	ID                   string
-	Name                 string
-	Description          string
-	SystemPrompt         string
-	Model                string // may be empty, resolved by cascade
-	Mode                 string // ModePrimary or ModeSubagent
+	ID           string
+	Name         string
+	Description  string
+	SystemPrompt string
+	// Model may be empty and is then resolved by the cascade.
+	Model                string
+	Mode                 string
 	ToolsEnabled         []ToolSpec
 	ExternalToolsEnabled []ToolSpec
 	Permissions          PermissionSet
 	CanWriteKnowledge    bool
 	CanWriteSkills       bool
-	Config               map[string]any // may be empty
+	Config               map[string]any
 }
 
-// Member is one agent of the team, positioned by team_agents.position.
 type Member struct {
 	Agent    AgentDefinition
 	Position int
-	Role     string // may be empty
+	Role     string
 }
 
-// TeamDefinition is the resolved runtime team: the orchestrator agent and
-// its members in position order.
 type TeamDefinition struct {
 	ID           string
 	Name         string
@@ -70,8 +62,6 @@ type TeamDefinition struct {
 	Members      []Member
 }
 
-// MemberByType returns the member whose agent name matches name. The bool
-// is false when no member matches.
 func (t TeamDefinition) MemberByType(name string) (Member, bool) {
 	for _, m := range t.Members {
 		if m.Agent.Name == name {
@@ -81,7 +71,6 @@ func (t TeamDefinition) MemberByType(name string) (Member, bool) {
 	return Member{}, false
 }
 
-// MemberNames returns the names of all members, in position order.
 func (t TeamDefinition) MemberNames() []string {
 	names := make([]string, 0, len(t.Members))
 	for _, m := range t.Members {
@@ -103,8 +92,6 @@ func (t TeamDefinition) Subagents() []Member {
 	return subs
 }
 
-// parseTools decodes a tools jsonb column. Malformed columns yield nil;
-// malformed elements are skipped while the rest is kept.
 func parseTools(raw []byte) []ToolSpec {
 	if len(raw) == 0 {
 		return nil
@@ -124,8 +111,6 @@ func parseTools(raw []byte) []ToolSpec {
 	return tools
 }
 
-// parsePermissions decodes the permissions jsonb column. Malformed columns
-// yield nil; non-boolean values are coerced with their truthiness.
 func parsePermissions(raw []byte) PermissionSet {
 	if len(raw) == 0 {
 		return nil
@@ -141,8 +126,6 @@ func parsePermissions(raw []byte) PermissionSet {
 	return perms
 }
 
-// parseConfig decodes the config jsonb column. Malformed columns or non
-// object payloads yield nil.
 func parseConfig(raw []byte) map[string]any {
 	if len(raw) == 0 {
 		return nil
@@ -154,9 +137,6 @@ func parseConfig(raw []byte) map[string]any {
 	return cfg
 }
 
-// boolValue coerces a decoded JSON value to bool: booleans pass through,
-// strings and numbers are truthy when non-empty/non-zero, null and anything
-// else are false.
 func boolValue(v any) bool {
 	switch t := v.(type) {
 	case bool:

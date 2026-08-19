@@ -7,11 +7,8 @@ import (
 )
 
 // RecordFromCompletion maps a terminal orchestrator Completion to the
-// metadata-only completions.Record persisted by the writer. The user is not
-// carried by Completion, so it is passed separately. DurationMs is derived
-// from StartedAt/FinishedAt; finished_at, duration_ms and finish_reason stay
-// NULL on the running record (FinishedAt zero). ContentHash is not computed
-// in M8 and stays nil.
+// metadata-only completions.Record persisted by the writer. The user is
+// passed separately; DurationMs derives from StartedAt/FinishedAt.
 func RecordFromCompletion(c Completion, userID string) completions.Record {
 	var finishedAt *time.Time
 	var durationMs *int64

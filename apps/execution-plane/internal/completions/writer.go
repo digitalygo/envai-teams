@@ -28,15 +28,10 @@ type PGWriter struct {
 	db DBTX
 }
 
-// NewPGWriter returns a PGWriter using db.
 func NewPGWriter(db DBTX) *PGWriter {
 	return &PGWriter{db: db}
 }
 
-// upsertCompletion is the idempotent metadata-only upsert: the same record
-// can be written as running first and terminal later without duplication.
-// finished_at, duration_ms and content_hash are NULL when the record is not
-// terminal yet.
 const upsertCompletion = `INSERT INTO completions (
 	id, workspace_id, chat_id, team_id, user_id, model_orchestrator,
 	models_subagents, started_at, finished_at, duration_ms, usage,
@@ -60,8 +55,6 @@ ON CONFLICT (id) DO UPDATE SET
 	finish_reason = EXCLUDED.finish_reason,
 	content_hash = EXCLUDED.content_hash`
 
-// usagePayload is the JSON shape of the usage jsonb column. Integers stay
-// integers: encoding/json marshals int and int64 without a decimal point.
 type usagePayload struct {
 	PromptTokens     int   `json:"prompt_tokens"`
 	CompletionTokens int   `json:"completion_tokens"`
@@ -69,9 +62,6 @@ type usagePayload struct {
 	SpriteRAMGBMs    int64 `json:"sprite_ram_gb_ms"`
 }
 
-// Write persists r with the idempotent upsert. models_subagents is serialized
-// as a JSON array of strings and usage as the JSON object above; a nil
-// models_subagents slice becomes [] (the column default), never null.
 func (w *PGWriter) Write(ctx context.Context, r Record) error {
 	models := r.ModelsSubagents
 	if models == nil {
@@ -103,9 +93,6 @@ func (w *PGWriter) Write(ctx context.Context, r Record) error {
 	return nil
 }
 
-// nullableString maps an empty string to NULL (the column is nullable); any
-// other value is passed through. time.Time and pointer args are passed
-// through directly: pgx encodes a nil pointer as NULL.
 func nullableString(s string) any {
 	if s == "" {
 		return nil

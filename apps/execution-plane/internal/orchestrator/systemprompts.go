@@ -1,9 +1,5 @@
 package orchestrator
 
-// orchestratorSystemPrompt is the runtime system prompt of the built-in
-// orchestrator, faithful to docs/envai-aaas-direttive.md §3. The
-// {{member_names}} placeholder is substituted by the runtime loop (phase 2)
-// with the names of the invocable members.
 const orchestratorSystemPrompt = `Sei l'orchestratore di un team. Il tuo compito è pianificare, delegare e sintetizzare.
 
 Strumenti:
@@ -23,10 +19,6 @@ Regole:
 
 Puoi delegare solo a: {{member_names}}.`
 
-// subagentSystemPrompt is the base runtime system prompt of the built-in
-// subagents, faithful to docs/envai-aaas-direttive.md §4. The {{name}},
-// {{role}} and {{permissions_summary}} placeholders are substituted by the
-// runtime loop (phase 2).
 const subagentSystemPrompt = `Sei un subagent {{name}} ({{role}}). Ricevi un task dall'orchestratore e rispondi con un unico messaggio finale.
 
 Regole:

@@ -14,8 +14,6 @@ import (
 	"time"
 )
 
-// Commands exposed by the fake-filesystem-for-agents command endpoint
-// (POST {base}/v1/filesystem/commands/{command}).
 const (
 	commandLS              = "ls"
 	commandReadFile        = "read_file"
@@ -24,9 +22,6 @@ const (
 	commandGetFileMetadata = "get_file_metadata"
 )
 
-// envelope is the command response format of the fake filesystem service.
-// Command-level errors arrive as HTTP 200 with an error text inside
-// Response; HTTP 400/500 are transport or infrastructure failures only.
 type envelope struct {
 	Response  string `json:"response"`
 	Truncated bool   `json:"truncated"`
@@ -47,8 +42,6 @@ type Remote struct {
 
 var _ Filesystem = (*Remote)(nil)
 
-// NewRemote returns a Remote bound to workspaceID and cfg. The HTTP
-// timeout comes from cfg.HTTPTimeout; zero disables it.
 func NewRemote(workspaceID string, cfg Config) *Remote {
 	return &Remote{
 		baseURL:     strings.TrimRight(cfg.APIURL, "/"),
@@ -57,7 +50,6 @@ func NewRemote(workspaceID string, cfg Config) *Remote {
 	}
 }
 
-// WorkspaceID returns the workspace the adapter is bound to.
 func (r *Remote) WorkspaceID() string {
 	return r.workspaceID
 }
@@ -147,9 +139,6 @@ func (r *Remote) Stat(ctx context.Context, p string) (FileInfo, error) {
 	return FileInfo{Path: np, Size: meta.Size, ModifiedAt: meta.ModifiedAt, IsDir: meta.IsDir}, nil
 }
 
-// mapPath validates a canonical path and prefixes it with the workspace
-// scope. The returned normalized path matches what Memory reports; the VFS
-// path is what the service sees.
 func (r *Remote) mapPath(p string) (np, vfsPath string, err error) {
 	np, err = normalizePath(p)
 	if err != nil {
@@ -159,19 +148,9 @@ func (r *Remote) mapPath(p string) (np, vfsPath string, err error) {
 	if ws == "" || strings.ContainsAny(ws, "/\\") || ws == "." || ws == ".." {
 		return "", "", fmt.Errorf("%w: workspace id %q is not a valid path segment", ErrInvalidPath, ws)
 	}
-	// path.Join also handles the canonical root "/" without a trailing
-	// slash: /workspaces/{ws}/ + "/" would be ambiguous to the service.
 	return np, path.Join("/workspaces/"+ws, np), nil
 }
 
-// mkdirAll creates vfsDir and its missing ancestors with mkdir
-// (parents:true), as write_file does not create parent directories. It is
-// called with a vfsDir that is always under /workspaces/{workspaceID}
-// when mapPath prefixes a canonical root, so creating the workspace root
-// (and, via parents:true, its /workspaces ancestor) is never a
-// cross-workspace leak. The call is idempotent and silently succeeds when
-// the directory already exists. Only the VFS root "/" is skipped, as it
-// always exists.
 func (r *Remote) mkdirAll(ctx context.Context, vfsDir string) error {
 	if vfsDir == "/" {
 		return nil
@@ -183,7 +162,6 @@ func (r *Remote) mkdirAll(ctx context.Context, vfsDir string) error {
 	return checkVFSResponse(commandMkdir, env.Response)
 }
 
-// vfsMetadata is the parsed get_file_metadata response.
 type vfsMetadata struct {
 	Size       int64
 	IsDir      bool
@@ -201,10 +179,6 @@ func (r *Remote) getMetadata(ctx context.Context, vfsPath string) (vfsMetadata, 
 	return parseMetadata(commandGetFileMetadata, env.Response)
 }
 
-// doCommand posts body to the command endpoint and decodes the envelope.
-// It fails with a descriptive error when the base URL is not configured,
-// when the call itself fails, or when the service returns a non-200 status
-// (transport or infrastructure, never a filesystem semantic).
 func (r *Remote) doCommand(ctx context.Context, command string, body any) (envelope, error) {
 	var env envelope
 	if r.baseURL == "" {
@@ -241,8 +215,6 @@ func (r *Remote) doCommand(ctx context.Context, command string, body any) (envel
 	return env, nil
 }
 
-// readLimited reads at most limit bytes from br, used to capture a snippet
-// of a non-200 response body for error reporting.
 func readLimited(br *bufio.Reader, limit int) string {
 	var sb strings.Builder
 	buf := make([]byte, 1024)
@@ -263,13 +235,6 @@ func readLimited(br *bufio.Reader, limit int) string {
 	return sb.String()
 }
 
-// checkVFSResponse classifies a command response that may carry a VFS
-// error. Command-level errors come back as HTTP 200 with an error text in
-// the documented formats (for example "read_file: /x: No such file or
-// directory", "write_file: '/x': Is a directory"). Known patterns map to
-// the package sentinels; other texts in the "<command>:" error format yield
-// a descriptive error that keeps the VFS text. It returns nil when the
-// text is not an error.
 func checkVFSResponse(command, text string) error {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
@@ -290,21 +255,12 @@ func checkVFSResponse(command, text string) error {
 	}
 }
 
-// Metadata field regexes for the get_file_metadata response block. The
-// real VFS emits a line-broken block in which Size and Type can share a
-// single physical line separated by whitespace (for example
-// "  Size: 12\t Type: file"), so each field is extracted from the whole
-// block by regex instead of splitting on lines.
 var (
 	metadataSizeRe = regexp.MustCompile(`(?i)\bSize:\s*(\d+)`)
 	metadataTypeRe = regexp.MustCompile(`(?i)\bType:\s*(file|directory)\b`)
 	metadataModRe  = regexp.MustCompile(`(?i)\bModified:\s*([^\n]+)`)
 )
 
-// parseMetadata parses the get_file_metadata response block. It requires
-// Size (an integer) and Type (exactly file or directory), and fails when
-// either is missing or invalid. Modified is parsed with parseModified and
-// defaults to the zero time when absent or unparseable.
 func parseMetadata(command, text string) (vfsMetadata, error) {
 	var meta vfsMetadata
 
@@ -330,7 +286,6 @@ func parseMetadata(command, text string) (vfsMetadata, error) {
 	return meta, nil
 }
 
-// modifiedFormats are the layouts accepted for a Modified metadata value.
 var modifiedFormats = []string{
 	time.RFC3339Nano,
 	time.RFC3339,
@@ -339,9 +294,6 @@ var modifiedFormats = []string{
 	"2006-01-02",
 }
 
-// parseModified parses a Modified metadata value, trying common layouts
-// and unix seconds. Unparseable values yield the zero time rather than an
-// error: the contract does not pin a format.
 func parseModified(s string) time.Time {
 	for _, f := range modifiedFormats {
 		if t, err := time.Parse(f, s); err == nil {
@@ -354,8 +306,6 @@ func parseModified(s string) time.Time {
 	return time.Time{}
 }
 
-// splitLines splits a listing response into entry names, dropping empty
-// lines and the "." and ".." pseudo entries.
 func splitLines(text string) []string {
 	var out []string
 	for _, line := range strings.Split(text, "\n") {
@@ -367,7 +317,6 @@ func splitLines(text string) []string {
 	return out
 }
 
-// Request payloads of the fake filesystem commands.
 type vfsReadRequest struct {
 	Path string `json:"path"`
 }

@@ -9,7 +9,6 @@ import (
 // DefaultSubagentDepth allows orchestrator -> subagent only.
 const DefaultSubagentDepth = 1
 
-// Config holds the subagent runtime settings.
 type Config struct {
 	// SubagentDepth is the maximum subagent nesting depth (DRC
 	// orchestration §7). A value of 1 allows orchestrator -> subagent but
@@ -35,8 +34,6 @@ func (c Config) Validate() error {
 	return nil
 }
 
-// envInt parses a positive int env value; unparseable, zero or negative
-// values fall back to the default.
 func envInt(key string, fallback int) int {
 	if v := os.Getenv(key); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
