@@ -10,12 +10,11 @@
 // INSERT ... ON CONFLICT (id) DO UPDATE, so the same record can be written
 // again (e.g. a terminal update after a running insert) without duplication.
 //
-// Pricing is pure and deterministic, without network: LLM rates are static
-// per model (USD per 1M tokens, OpenRouter convention) with a zero-rate
-// fallback for unknown models, and Sprite runtime is billed from the
-// measured CPU/RAM usage at the public Fly.io rates (docs/envai-aaas-progetto.md
-// §4.2). Cost is exposed in euro cents on the completion.done event and in
-// the persisted record.
+// Pricing is pure and deterministic, without network: the LLM cost is the
+// provider-reported usage.cost from OpenRouter (USD), and Sprite runtime is
+// billed from the measured CPU/RAM usage at the public Fly.io rates
+// (docs/envai-aaas-progetto.md §4.2). Cost is exposed in USD on the
+// completion.done event and in the persisted record.
 //
 // The gateway does not cable the run/SSE routes yet (transport lands in a
 // separate task), so the writer is installed on the Runtime by the embedding

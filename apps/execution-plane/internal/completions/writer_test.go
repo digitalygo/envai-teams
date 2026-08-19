@@ -3,6 +3,7 @@ package completions
 import (
 	"context"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -49,10 +50,14 @@ func TestWriteUpsert(t *testing.T) {
 			SpriteCPUMs:      1500,
 			SpriteRAMGBMs:    12,
 		},
-		CostCents:    3,
+		CostUSD:      0.000023,
 		Status:       StatusSucceeded,
 		FinishReason: FinishStop,
 		ContentHash:  &hash,
+	}
+
+	if !strings.Contains(upsertCompletion, "cost_usd") || strings.Contains(upsertCompletion, "cost_cents") {
+		t.Error("upsert SQL must reference the cost_usd column, not cost_cents")
 	}
 
 	mock.ExpectExec(regexp.QuoteMeta(upsertCompletion)).
@@ -61,7 +66,7 @@ func TestWriteUpsert(t *testing.T) {
 			r.ModelOrchestrator, []byte(`["openai/gpt-5-mini","openai/gpt-4o"]`), r.StartedAt,
 			&finished, &duration,
 			[]byte(`{"prompt_tokens":1200,"completion_tokens":340,"sprite_cpu_ms":1500,"sprite_ram_gb_ms":12}`),
-			int64(3), r.Status, r.FinishReason, &hash,
+			0.000023, r.Status, r.FinishReason, &hash,
 		).
 		WillReturnResult(pgconn.NewCommandTag("INSERT 0 1"))
 
@@ -101,7 +106,7 @@ func TestWriteRunningRecord(t *testing.T) {
 			nil, []byte(`[]`), r.StartedAt,
 			(*time.Time)(nil), (*int64)(nil),
 			[]byte(`{"prompt_tokens":10,"completion_tokens":0,"sprite_cpu_ms":0,"sprite_ram_gb_ms":0}`),
-			int64(0), r.Status, nil, (*string)(nil),
+			0.0, r.Status, nil, (*string)(nil),
 		).
 		WillReturnResult(pgconn.NewCommandTag("INSERT 0 1"))
 
@@ -125,7 +130,7 @@ func TestWriteDBError(t *testing.T) {
 			"cmpl_x", "w", "c", "t", "u", nil, []byte(`[]`), time.Time{},
 			(*time.Time)(nil), (*int64)(nil),
 			[]byte(`{"prompt_tokens":0,"completion_tokens":0,"sprite_cpu_ms":0,"sprite_ram_gb_ms":0}`),
-			int64(0), StatusRunning, nil, (*string)(nil),
+			0.0, StatusRunning, nil, (*string)(nil),
 		).
 		WillReturnError(context.DeadlineExceeded)
 

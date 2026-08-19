@@ -44,6 +44,9 @@ type ProviderResponse struct {
 	PromptTokens     int
 	CompletionTokens int
 	Model            string
+	// CostUSD is the cost in USD reported by OpenRouter usage.cost; 0 when
+	// absent.
+	CostUSD float64
 }
 
 // Provider is the LLM contract consumed by the runtime loop (phase 2b).

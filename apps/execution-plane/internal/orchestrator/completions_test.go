@@ -54,7 +54,7 @@ func TestRecordFromCompletion(t *testing.T) {
 		SubagentModels: []string{"openai/gpt-4o", "openai/gpt-4o"},
 		Status:         StatusSucceeded,
 		FinishReason:   FinishStop,
-		CostCents:      42,
+		CostUSD:        42,
 		StartedAt:      started,
 		FinishedAt:     finished,
 		Usage:          Usage{PromptTokens: 100, CompletionTokens: 50, SpriteCPUMs: 7, SpriteRAMGBMs: 8},
@@ -83,8 +83,8 @@ func TestRecordFromCompletion(t *testing.T) {
 	if rec.Usage.PromptTokens != 100 || rec.Usage.CompletionTokens != 50 || rec.Usage.SpriteCPUMs != 7 || rec.Usage.SpriteRAMGBMs != 8 {
 		t.Errorf("Usage = %+v", rec.Usage)
 	}
-	if rec.CostCents != 42 || rec.Status != StatusSucceeded || rec.FinishReason != FinishStop {
-		t.Errorf("cost/status = %d %q %q", rec.CostCents, rec.Status, rec.FinishReason)
+	if rec.CostUSD != 42 || rec.Status != StatusSucceeded || rec.FinishReason != FinishStop {
+		t.Errorf("cost/status = %v %q %q", rec.CostUSD, rec.Status, rec.FinishReason)
 	}
 	if rec.ContentHash != nil {
 		t.Errorf("ContentHash = %v, want nil in M8", *rec.ContentHash)
@@ -152,17 +152,70 @@ func TestRunAggregatesSubagentModels(t *testing.T) {
 	}
 }
 
+// TestRunAggregatesLLMCosts verifies that the completion cost is the sum of
+// the provider-reported usage.cost values of the whole run: the orchestrator
+// parent (X) plus every delegated subagent (Y). No Sprite runtime is
+// involved, so the totals stay exactly X+Y, unrounded.
+func TestRunAggregatesLLMCosts(t *testing.T) {
+	t.Parallel()
+
+	const parentCost = 0.000023
+	const childCost = 0.000011
+	want := parentCost + childCost
+
+	team := testTeam(nil)
+	team.Orchestrator.Model = "anthropic/claude-sonnet-4-5"
+	researcher := member("researcher", nil)
+	researcher.Agent.Model = "openai/gpt-5-mini"
+	team.Members = append(team.Members, researcher)
+	resolver := &fakeResolver{team: team}
+	provider := newFakeProvider(
+		[]providerHandler{
+			respondUsageCost("", 10, 20, parentCost,
+				delegateCall("call_1", "Cerca", "Cerca X", "researcher", "", false)),
+			respondUsageCost("Sintesi", 50, 60, 0),
+		},
+		[]providerHandler{
+			respondUsageCost("R1", 30, 40, childCost),
+		},
+	)
+	rt := newTestRuntime(resolver, provider)
+	w := &fakeWriter{}
+	rt.SetWriter(w)
+	buf := &EventBuffer{}
+
+	completion, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if completion.CostUSD != want {
+		t.Errorf("completion.CostUSD = %v, want %v (parent+child usage.cost)", completion.CostUSD, want)
+	}
+
+	rec := w.Last()
+	if rec == nil {
+		t.Fatal("no record written")
+	}
+	if rec.CostUSD != want {
+		t.Errorf("record CostUSD = %v, want %v", rec.CostUSD, want)
+	}
+
+	done := firstPayload(buf.Events(), EventCompletionDone)
+	if done["cost_usd"] != want {
+		t.Errorf("completion.done cost_usd = %v, want %v", done["cost_usd"], want)
+	}
+}
+
 // TestRunWritesCompletionRecord verifies the runtime writer integration: with
-// a writer installed, finish() persists a terminal record for the run with a
-// priced cost. The orchestrator model is in the rate table, so the cost is
-// non-zero.
+// a writer installed, finish() persists a terminal record for the run with
+// the provider-reported cost (OpenRouter usage.cost).
 func TestRunWritesCompletionRecord(t *testing.T) {
 	t.Parallel()
 
 	team := testTeam(nil)
 	team.Orchestrator.Model = "openai/gpt-5-mini"
 	resolver := &fakeResolver{team: team}
-	provider := newFakeProvider([]providerHandler{respondUsage("Hello, world!", 1_000_000, 0)}, nil)
+	provider := newFakeProvider([]providerHandler{respondUsageCost("Hello, world!", 1_000_000, 0, 0.000023)}, nil)
 	rt := newTestRuntime(resolver, provider)
 	w := &fakeWriter{}
 	rt.SetWriter(w)
@@ -189,9 +242,9 @@ func TestRunWritesCompletionRecord(t *testing.T) {
 	if rec.Status != StatusSucceeded || rec.FinishReason != FinishStop {
 		t.Errorf("status/finish = %q/%q, want succeeded/stop", rec.Status, rec.FinishReason)
 	}
-	// 1M prompt tokens at the gpt-5-mini rate (0.25 USD per 1M) = 25 cents.
-	if rec.CostCents != 25 {
-		t.Errorf("CostCents = %d, want 25", rec.CostCents)
+	// No sprites: the cost is the provider-reported usage.cost, unrounded.
+	if rec.CostUSD != 0.000023 {
+		t.Errorf("CostUSD = %v, want 0.000023", rec.CostUSD)
 	}
 	if rec.FinishedAt == nil || rec.DurationMs == nil || *rec.DurationMs < 0 {
 		t.Errorf("terminal record finished_at/duration_ms = %v/%v", rec.FinishedAt, rec.DurationMs)
@@ -203,10 +256,10 @@ func TestRunWritesCompletionRecord(t *testing.T) {
 		t.Errorf("ContentHash = %v, want nil in M8", *rec.ContentHash)
 	}
 
-	// The terminal event carries the same priced cost.
+	// The terminal event carries the same cost.
 	done := firstPayload(buf.Events(), EventCompletionDone)
-	if done["cost_cents"] != int64(25) {
-		t.Errorf("completion.done cost_cents = %v, want 25", done["cost_cents"])
+	if done["cost_usd"] != float64(0.000023) {
+		t.Errorf("completion.done cost_usd = %v, want 0.000023", done["cost_usd"])
 	}
 }
 

@@ -118,20 +118,21 @@ func waitForCalls(t *testing.T, p *fakeProvider, n int) {
 	t.Fatalf("provider call count = %d, want >= %d", p.CallCount(), n)
 }
 
-// respond returns a handler yielding a final assistant message with fixed
-// usage (10 prompt / 20 completion tokens).
 func respond(content string, toolCalls ...ToolCall) providerHandler {
 	return respondUsage(content, 10, 20, toolCalls...)
 }
 
-// respondUsage returns a handler yielding a final assistant message with the
-// given token usage.
 func respondUsage(content string, promptTokens, completionTokens int, toolCalls ...ToolCall) providerHandler {
+	return respondUsageCost(content, promptTokens, completionTokens, 0, toolCalls...)
+}
+
+func respondUsageCost(content string, promptTokens, completionTokens int, costUSD float64, toolCalls ...ToolCall) providerHandler {
 	return func(ctx context.Context, call providerCall) (ProviderResponse, error) {
 		return ProviderResponse{
 			Message:          AssistantMessage{Role: "assistant", Content: content, ToolCalls: toolCalls},
 			PromptTokens:     promptTokens,
 			CompletionTokens: completionTokens,
+			CostUSD:          costUSD,
 			Model:            call.model,
 		}, nil
 	}

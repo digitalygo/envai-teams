@@ -1435,7 +1435,7 @@ components:
         - models_subagents
         - started_at
         - usage
-        - cost_cents
+        - cost_usd
         - status
         - created_at
         - updated_at
@@ -1497,9 +1497,10 @@ components:
               type: integer
             sprite_ram_gb_ms:
               type: integer
-        cost_cents:
-          type: integer
-          description: Aggregated run cost in euro cents (LLM plus Fly.io Sprites)
+        cost_usd:
+          type: number
+          format: double
+          description: Aggregated run cost in USD (LLM plus Fly.io Sprites), sub-cent precision
         status:
           type: string
           enum: [running, succeeded, failed, canceled]

@@ -29,7 +29,7 @@ describe('Get Completion endpoint', function (): void {
                 'sprite_cpu_ms' => 1000,
                 'sprite_ram_gb_ms' => 10,
             ],
-            'cost_cents' => 42,
+            'cost_usd' => 0.000023,
             'content_hash' => 'abc123',
         ]);
 
@@ -49,7 +49,7 @@ describe('Get Completion endpoint', function (): void {
             ->assertJsonPath('data.usage.completion_tokens', 80)
             ->assertJsonPath('data.usage.sprite_cpu_ms', 1000)
             ->assertJsonPath('data.usage.sprite_ram_gb_ms', 10)
-            ->assertJsonPath('data.cost_cents', 42)
+            ->assertJsonPath('data.cost_usd', 0.000023)
             ->assertJsonPath('data.status', 'running')
             ->assertJsonPath('data.finish_reason', null)
             ->assertJsonPath('data.content_hash', 'abc123');

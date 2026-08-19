@@ -50,26 +50,20 @@ func (st *runState) emit(t, completionID, parentID string, agent *AgentRef, payl
 	return nil
 }
 
-// addUsage accumulates provider token usage into the parent completion. It is
-// called by the parent loop and by child goroutines (via aggregateChild), so
-// it is mutex-guarded.
-func (st *runState) addUsage(promptTokens, completionTokens int) {
+func (st *runState) addUsage(promptTokens, completionTokens int, costUSD float64) {
 	st.usageMu.Lock()
 	defer st.usageMu.Unlock()
 	st.parent.Usage.PromptTokens += promptTokens
 	st.parent.Usage.CompletionTokens += completionTokens
+	st.parent.Usage.CostUSD += costUSD
 }
 
-// aggregateChild folds a finished child's completion into the parent: the
-// child usage is added to the parent aggregate and the child's effective
-// model is recorded (deduplicated) for the completions.models_subagents
-// column. Both happen under the same usageMu lock because child goroutines
-// call it concurrently.
 func (st *runState) aggregateChild(c *Completion) {
 	st.usageMu.Lock()
 	defer st.usageMu.Unlock()
 	st.parent.Usage.PromptTokens += c.Usage.PromptTokens
 	st.parent.Usage.CompletionTokens += c.Usage.CompletionTokens
+	st.parent.Usage.CostUSD += c.Usage.CostUSD
 	if c.Model == "" {
 		return
 	}
@@ -104,7 +98,7 @@ func (rt *Runtime) runParentTurn(st *runState) error {
 			}
 			return err
 		}
-		st.addUsage(res.PromptTokens, res.CompletionTokens)
+		st.addUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
 
 		if len(res.Message.ToolCalls) > 0 {
 			st.history = append(st.history, Message{Role: "assistant", Content: ""})

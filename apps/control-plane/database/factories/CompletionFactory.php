@@ -42,7 +42,7 @@ class CompletionFactory extends Factory
                 'sprite_cpu_ms' => fake()->numberBetween(0, 60000),
                 'sprite_ram_gb_ms' => fake()->numberBetween(0, 1000),
             ],
-            'cost_cents' => fake()->numberBetween(0, 1000),
+            'cost_usd' => fake()->randomFloat(8, 0, 1),
             'status' => 'succeeded',
             'finish_reason' => 'stop',
             'content_hash' => null,

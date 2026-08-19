@@ -34,7 +34,7 @@ class Completion extends Model
         'finished_at',
         'duration_ms',
         'usage',
-        'cost_cents',
+        'cost_usd',
         'status',
         'finish_reason',
         'content_hash',
@@ -50,6 +50,7 @@ class Completion extends Model
             'usage' => 'array',
             'started_at' => 'datetime',
             'finished_at' => 'datetime',
+            'cost_usd' => 'decimal:8',
         ];
     }
 

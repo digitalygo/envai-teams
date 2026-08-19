@@ -22,7 +22,7 @@ return new class extends Migration
             $table->timestamp('finished_at')->nullable();
             $table->integer('duration_ms')->nullable();
             $table->jsonb('usage')->default('{}');
-            $table->integer('cost_cents')->default(0);
+            $table->decimal('cost_usd', 16, 8)->default(0);
             $table->string('status');
             $table->string('finish_reason')->nullable();
             $table->string('content_hash')->nullable();

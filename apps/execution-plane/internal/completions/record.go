@@ -20,14 +20,15 @@ const (
 )
 
 // Usage aggregates the resource usage of one completion: LLM tokens (all
-// models of the run summed together) and Sprite runtime (CPU milliseconds,
-// RAM GB-ms). The runtime does not split tokens per model, so the LLM side is
-// priced with the orchestrator model rate on the aggregate (see Pricing.Cost).
+// models of the run summed together), the LLM cost in USD reported by the
+// provider (OpenRouter usage.cost) and Sprite runtime (CPU milliseconds, RAM
+// GB-ms).
 type Usage struct {
 	PromptTokens     int
 	CompletionTokens int
 	SpriteCPUMs      int64
 	SpriteRAMGBMs    int64
+	CostUSD          float64
 }
 
 // Record is one metadata-only completion row, mirroring the completions
@@ -44,8 +45,10 @@ type Record struct {
 	FinishedAt        *time.Time
 	DurationMs        *int64
 	Usage             Usage
-	CostCents         int64
-	Status            string
-	FinishReason      string
-	ContentHash       *string
+	// CostUSD is the total completion cost in USD: LLM cost from OpenRouter
+	// usage.cost plus Sprite runtime priced at the Fly.io rates.
+	CostUSD      float64
+	Status       string
+	FinishReason string
+	ContentHash  *string
 }

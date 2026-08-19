@@ -64,6 +64,7 @@ func (rt *Runtime) runChild(ctx context.Context, team TeamDefinition, member Mem
 		}
 		c.Usage.PromptTokens += res.PromptTokens
 		c.Usage.CompletionTokens += res.CompletionTokens
+		c.Usage.CostUSD += res.CostUSD
 		history = append(history, Message{Role: "assistant", Content: res.Message.Content})
 
 		// An update that arrives during the provider call must be consumed

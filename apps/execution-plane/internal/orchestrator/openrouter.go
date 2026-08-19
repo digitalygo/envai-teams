@@ -200,8 +200,9 @@ type wireChoice struct {
 }
 
 type wireUsage struct {
-	PromptTokens     *int `json:"prompt_tokens"`
-	CompletionTokens *int `json:"completion_tokens"`
+	PromptTokens     *int     `json:"prompt_tokens"`
+	CompletionTokens *int     `json:"completion_tokens"`
+	Cost             *float64 `json:"cost"`
 }
 
 type wireChatResponse struct {
@@ -238,6 +239,9 @@ func parseWireChatResponse(body []byte) (ProviderResponse, error) {
 	}
 	if w.Usage.CompletionTokens != nil {
 		out.CompletionTokens = *w.Usage.CompletionTokens
+	}
+	if w.Usage.Cost != nil {
+		out.CostUSD = *w.Usage.Cost
 	}
 	return out, nil
 }

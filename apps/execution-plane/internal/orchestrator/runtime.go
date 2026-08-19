@@ -119,10 +119,10 @@ type Completion struct {
 	Status         string // StatusRunning, StatusSucceeded, StatusFailed, StatusCanceled
 	FinishReason   string // FinishStop, FinishError, FinishCanceled
 	Usage          Usage
-	// CostCents is the completion cost in euro cents, computed in finish()
-	// via completions pricing from the aggregated usage (LLM tokens at the
-	// orchestrator model rate + Sprite runtime at the Fly.io rates).
-	CostCents  int64
+	// CostUSD is the total completion cost in USD, computed in finish() from
+	// the aggregated usage: LLM cost from OpenRouter usage.cost plus Sprite
+	// runtime at the Fly.io rates.
+	CostUSD    float64
 	StartedAt  time.Time
 	FinishedAt time.Time
 }
@@ -397,15 +397,13 @@ func (rt *Runtime) finish(st *runState, runErr error) (Completion, error) {
 	st.usageMu.Lock()
 	out := *p
 	st.usageMu.Unlock()
-	// M8 pricing: the aggregated usage is priced at the orchestrator model
-	// rate (the runtime does not split tokens per model); the subagent
-	// models feed only the persisted models_subagents column.
-	out.CostCents = completions.DefaultPricing().Cost(completions.Usage{
+	out.CostUSD = completions.DefaultPricing().Cost(completions.Usage{
 		PromptTokens:     out.Usage.PromptTokens,
 		CompletionTokens: out.Usage.CompletionTokens,
 		SpriteCPUMs:      out.Usage.SpriteCPUMs,
 		SpriteRAMGBMs:    out.Usage.SpriteRAMGBMs,
-	}, out.Model, out.SubagentModels)
+		CostUSD:          out.Usage.CostUSD,
+	})
 	finishReason := out.FinishReason
 	_ = st.emit(EventCompletionDone, p.ID, "", nil, donePayload(&out, finishReason, out.Usage))
 	rt.writeCompletion(st, &out)
@@ -432,8 +430,6 @@ func (rt *Runtime) writeCompletion(st *runState, c *Completion) {
 }
 
 // donePayload builds the completion.done payload: aggregated usage, cost and
-// finish reason. Cost comes from the priced copy of the parent, not the
-// zero-cost running record.
 func donePayload(p *Completion, finish string, usage Usage) map[string]any {
 	return map[string]any{
 		"usage": map[string]any{
@@ -442,7 +438,7 @@ func donePayload(p *Completion, finish string, usage Usage) map[string]any {
 			"sprite_cpu_ms":     usage.SpriteCPUMs,
 			"sprite_ram_gb_ms":  usage.SpriteRAMGBMs,
 		},
-		"cost_cents":    p.CostCents,
+		"cost_usd":      p.CostUSD,
 		"finish_reason": finish,
 	}
 }

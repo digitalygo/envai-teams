@@ -29,13 +29,15 @@ type AgentRef struct {
 	Role string
 }
 
-// Usage aggregates the resource usage of a completion: LLM tokens and Sprite
+// Usage aggregates the resource usage of a completion: LLM tokens, the LLM
+// cost in USD reported by the provider (OpenRouter usage.cost) and Sprite
 // runtime (CPU milliseconds, RAM GB-ms).
 type Usage struct {
 	PromptTokens     int
 	CompletionTokens int
 	SpriteCPUMs      int64
 	SpriteRAMGBMs    int64
+	CostUSD          float64
 }
 
 // Event is one native stream envelope. Payload holds the type-specific

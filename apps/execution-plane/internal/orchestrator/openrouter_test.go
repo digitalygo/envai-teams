@@ -68,6 +68,9 @@ func TestOpenRouterChatRequestShape(t *testing.T) {
 	if resp.PromptTokens != 10 || resp.CompletionTokens != 5 {
 		t.Errorf("usage = %d/%d, want 10/5", resp.PromptTokens, resp.CompletionTokens)
 	}
+	if resp.CostUSD != 0 {
+		t.Errorf("CostUSD = %v, want 0 when usage.cost is absent", resp.CostUSD)
+	}
 	if resp.Model != "m-test" {
 		t.Errorf("Model = %q, want m-test", resp.Model)
 	}
@@ -123,6 +126,25 @@ func TestOpenRouterChatToolCalls(t *testing.T) {
 	}
 	if resp.Model != "m" {
 		t.Errorf("Model = %q, want m", resp.Model)
+	}
+}
+
+func TestOpenRouterChatParsesUsageCost(t *testing.T) {
+	t.Parallel()
+	const cost = 0.000023
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"gen_3","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"ciao"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"cost":0.000023}}`))
+	}))
+	defer server.Close()
+
+	client := NewOpenRouterClient("sk", server.URL)
+	resp, err := client.Chat(context.Background(), "m", []Message{{Role: "user", Content: "go"}}, nil)
+	if err != nil {
+		t.Fatalf("Chat returned error: %v", err)
+	}
+	if resp.CostUSD != cost {
+		t.Errorf("CostUSD = %v, want %v from usage.cost", resp.CostUSD, cost)
 	}
 }
 

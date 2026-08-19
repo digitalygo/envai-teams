@@ -26,7 +26,7 @@ final class CompletionResource extends JsonResource
             'finished_at' => $this->finished_at,
             'duration_ms' => $this->duration_ms,
             'usage' => $this->usage,
-            'cost_cents' => $this->cost_cents,
+            'cost_usd' => (float) $this->cost_usd,
             'status' => $this->status,
             'finish_reason' => $this->finish_reason,
             'content_hash' => $this->content_hash,

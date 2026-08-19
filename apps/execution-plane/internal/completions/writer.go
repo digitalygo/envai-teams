@@ -40,7 +40,7 @@ func NewPGWriter(db DBTX) *PGWriter {
 const upsertCompletion = `INSERT INTO completions (
 	id, workspace_id, chat_id, team_id, user_id, model_orchestrator,
 	models_subagents, started_at, finished_at, duration_ms, usage,
-	cost_cents, status, finish_reason, content_hash
+	cost_usd, status, finish_reason, content_hash
 ) VALUES (
 	$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
 )
@@ -55,7 +55,7 @@ ON CONFLICT (id) DO UPDATE SET
 	finished_at = EXCLUDED.finished_at,
 	duration_ms = EXCLUDED.duration_ms,
 	usage = EXCLUDED.usage,
-	cost_cents = EXCLUDED.cost_cents,
+	cost_usd = EXCLUDED.cost_usd,
 	status = EXCLUDED.status,
 	finish_reason = EXCLUDED.finish_reason,
 	content_hash = EXCLUDED.content_hash`
@@ -94,7 +94,7 @@ func (w *PGWriter) Write(ctx context.Context, r Record) error {
 	_, err = w.db.Exec(ctx, upsertCompletion,
 		r.ID, r.WorkspaceID, r.ChatID, r.TeamID, r.UserID,
 		nullableString(r.ModelOrchestrator), modelsJSON, r.StartedAt,
-		r.FinishedAt, r.DurationMs, usageJSON, r.CostCents, r.Status,
+		r.FinishedAt, r.DurationMs, usageJSON, r.CostUSD, r.Status,
 		nullableString(r.FinishReason), r.ContentHash,
 	)
 	if err != nil {
