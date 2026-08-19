@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/digitalygo/envai-api/apps/execution-plane/internal/completions"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/subagent"
 )
@@ -111,11 +112,16 @@ type Completion struct {
 	AgentName          string
 	AgentRole          string
 	Model              string
-	Status             string // StatusRunning, StatusSucceeded, StatusFailed, StatusCanceled
-	FinishReason       string // FinishStop, FinishError, FinishCanceled
-	Usage              Usage
-	// CostCents is the completion cost in euro cents. M5: always 0; pricing
-	// (LLM tokens + Sprite runtime + tools) lands in a later billing task.
+	// SubagentModels collects the effective model of every finished subagent
+	// of the run (foreground and background), deduplicated, for the
+	// completions.models_subagents column.
+	SubagentModels []string
+	Status         string // StatusRunning, StatusSucceeded, StatusFailed, StatusCanceled
+	FinishReason   string // FinishStop, FinishError, FinishCanceled
+	Usage          Usage
+	// CostCents is the completion cost in euro cents, computed in finish()
+	// via completions pricing from the aggregated usage (LLM tokens at the
+	// orchestrator model rate + Sprite runtime at the Fly.io rates).
 	CostCents  int64
 	StartedAt  time.Time
 	FinishedAt time.Time
@@ -148,6 +154,9 @@ type Runtime struct {
 	active   map[string]*activeRun // chatID -> live run (one live run per chat for M5)
 	children map[string]*childRun  // childID -> live child (ids are globally unique)
 	nextID   uint64
+	// writer is the optional completions writer installed via SetWriter;
+	// finish() persists the terminal record best-effort when non-nil.
+	writer completions.Writer
 }
 
 // activeRun is one registered live run: its identity token and cancel func.
@@ -192,6 +201,17 @@ func (rt *Runtime) Filesystem() fakesystem.Filesystem {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	return rt.fs
+}
+
+// SetWriter installs the optional completions writer used by finish() to
+// persist the terminal record best-effort (errors are ignored so a
+// persistence failure never fails the run stream). Passing nil disables
+// persistence. The gateway installs it when the run routes exist; the M8
+// gateway stays a stub and never wires it.
+func (rt *Runtime) SetWriter(w completions.Writer) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.writer = w
 }
 
 // Run executes one completion for req, streaming native events into sink. It
@@ -377,16 +397,43 @@ func (rt *Runtime) finish(st *runState, runErr error) (Completion, error) {
 	st.usageMu.Lock()
 	out := *p
 	st.usageMu.Unlock()
+	// M8 pricing: the aggregated usage is priced at the orchestrator model
+	// rate (the runtime does not split tokens per model); the subagent
+	// models feed only the persisted models_subagents column.
+	out.CostCents = completions.DefaultPricing().Cost(completions.Usage{
+		PromptTokens:     out.Usage.PromptTokens,
+		CompletionTokens: out.Usage.CompletionTokens,
+		SpriteCPUMs:      out.Usage.SpriteCPUMs,
+		SpriteRAMGBMs:    out.Usage.SpriteRAMGBMs,
+	}, out.Model, out.SubagentModels)
 	finishReason := out.FinishReason
-	_ = st.emit(EventCompletionDone, p.ID, "", nil, donePayload(p, finishReason, out.Usage))
+	_ = st.emit(EventCompletionDone, p.ID, "", nil, donePayload(&out, finishReason, out.Usage))
+	rt.writeCompletion(st, &out)
 	if runErr != nil && !errors.Is(runErr, context.Canceled) {
 		return out, runErr
 	}
 	return out, nil
 }
 
+// writeCompletion persists the terminal completion record best-effort: it
+// installs a 5s timeout on the run context and IGNORES the error, so a
+// persistence failure (db down, timeout) never fails the run stream. It is a
+// no-op when no writer was installed via SetWriter.
+func (rt *Runtime) writeCompletion(st *runState, c *Completion) {
+	rt.mu.Lock()
+	w := rt.writer
+	rt.mu.Unlock()
+	if w == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(st.ctx, 5*time.Second)
+	defer cancel()
+	_ = w.Write(ctx, RecordFromCompletion(*c, st.req.UserID))
+}
+
 // donePayload builds the completion.done payload: aggregated usage, cost and
-// finish reason. Sprite usage and cost stay zero in M5.
+// finish reason. Cost comes from the priced copy of the parent, not the
+// zero-cost running record.
 func donePayload(p *Completion, finish string, usage Usage) map[string]any {
 	return map[string]any{
 		"usage": map[string]any{

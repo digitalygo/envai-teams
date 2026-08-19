@@ -1,0 +1,268 @@
+package orchestrator
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/digitalygo/envai-api/apps/execution-plane/internal/completions"
+)
+
+// fakeWriter captures the last written record for assertions. It implements
+// completions.Writer.
+type fakeWriter struct {
+	mu     sync.Mutex
+	record *completions.Record
+}
+
+// Write implements completions.Writer.
+func (f *fakeWriter) Write(_ context.Context, r completions.Record) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record = &r
+	return nil
+}
+
+// Last returns the last written record (nil when none).
+func (f *fakeWriter) Last() *completions.Record {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.record == nil {
+		return nil
+	}
+	r := *f.record
+	return &r
+}
+
+// TestRecordFromCompletion maps a terminal completion to the metadata-only
+// record: ids, effective model, deduplicated subagent models, derived
+// duration and the usage copy.
+func TestRecordFromCompletion(t *testing.T) {
+	t.Parallel()
+
+	started := time.Date(2026, 8, 19, 8, 0, 0, 0, time.UTC)
+	finished := started.Add(2500 * time.Millisecond)
+	c := Completion{
+		ID:             "cmpl_x",
+		WorkspaceID:    "wsp_1",
+		ChatID:         "cht_1",
+		TeamID:         "team_1",
+		AgentID:        "agt_1",
+		Model:          "openai/gpt-5-mini",
+		SubagentModels: []string{"openai/gpt-4o", "openai/gpt-4o"},
+		Status:         StatusSucceeded,
+		FinishReason:   FinishStop,
+		CostCents:      42,
+		StartedAt:      started,
+		FinishedAt:     finished,
+		Usage:          Usage{PromptTokens: 100, CompletionTokens: 50, SpriteCPUMs: 7, SpriteRAMGBMs: 8},
+	}
+
+	rec := RecordFromCompletion(c, "usr_1")
+
+	if rec.ID != "cmpl_x" || rec.WorkspaceID != "wsp_1" || rec.ChatID != "cht_1" || rec.TeamID != "team_1" || rec.UserID != "usr_1" {
+		t.Errorf("record ids = %+v", rec)
+	}
+	if rec.ModelOrchestrator != "openai/gpt-5-mini" {
+		t.Errorf("ModelOrchestrator = %q, want openai/gpt-5-mini", rec.ModelOrchestrator)
+	}
+	if len(rec.ModelsSubagents) != 2 || rec.ModelsSubagents[0] != "openai/gpt-4o" {
+		t.Errorf("ModelsSubagents = %v, want [openai/gpt-4o openai/gpt-4o] copied", rec.ModelsSubagents)
+	}
+	if rec.StartedAt != started {
+		t.Errorf("StartedAt = %v, want %v", rec.StartedAt, started)
+	}
+	if rec.FinishedAt == nil || !rec.FinishedAt.Equal(finished) {
+		t.Errorf("FinishedAt = %v, want %v", rec.FinishedAt, finished)
+	}
+	if rec.DurationMs == nil || *rec.DurationMs != 2500 {
+		t.Errorf("DurationMs = %v, want 2500", rec.DurationMs)
+	}
+	if rec.Usage.PromptTokens != 100 || rec.Usage.CompletionTokens != 50 || rec.Usage.SpriteCPUMs != 7 || rec.Usage.SpriteRAMGBMs != 8 {
+		t.Errorf("Usage = %+v", rec.Usage)
+	}
+	if rec.CostCents != 42 || rec.Status != StatusSucceeded || rec.FinishReason != FinishStop {
+		t.Errorf("cost/status = %d %q %q", rec.CostCents, rec.Status, rec.FinishReason)
+	}
+	if rec.ContentHash != nil {
+		t.Errorf("ContentHash = %v, want nil in M8", *rec.ContentHash)
+	}
+}
+
+// TestRecordFromCompletionRunning maps a running completion (zero
+// FinishedAt): finished_at and duration_ms stay nil, the model list is not
+// copied from the parent (subagents finish later than the parent record).
+func TestRecordFromCompletionRunning(t *testing.T) {
+	t.Parallel()
+
+	started := time.Date(2026, 8, 19, 8, 0, 0, 0, time.UTC)
+	c := Completion{
+		ID:          "cmpl_y",
+		WorkspaceID: "wsp_1",
+		ChatID:      "cht_1",
+		TeamID:      "team_1",
+		Status:      StatusRunning,
+		StartedAt:   started,
+	}
+
+	rec := RecordFromCompletion(c, "usr_1")
+
+	if rec.FinishedAt != nil || rec.DurationMs != nil {
+		t.Errorf("running record finished_at/duration_ms = %v/%v, want nil", rec.FinishedAt, rec.DurationMs)
+	}
+	if rec.Status != StatusRunning {
+		t.Errorf("Status = %q, want running", rec.Status)
+	}
+}
+
+// TestRunAggregatesSubagentModels verifies that aggregateChild folds the
+// child model into Completion.SubagentModels, deduplicated across children
+// of the same model.
+func TestRunAggregatesSubagentModels(t *testing.T) {
+	t.Parallel()
+
+	team := testTeam(nil)
+	researcher := member("researcher", nil)
+	researcher.Agent.Model = "sub-model"
+	team.Members = append(team.Members, researcher)
+	resolver := &fakeResolver{team: team, defaults: map[string]string{RoleOrchestrator: "orch-model"}}
+	provider := newFakeProvider(
+		[]providerHandler{
+			respondUsage("", 10, 20,
+				delegateCall("call_1", "Cerca", "Cerca X", "researcher", "", false),
+				delegateCall("call_2", "Cerca", "Cerca Y", "researcher", "", false)),
+			respondUsage("Sintesi", 50, 60),
+		},
+		[]providerHandler{
+			respondUsage("R1", 30, 40),
+			respondUsage("R2", 30, 40),
+		},
+	)
+	rt := newTestRuntime(resolver, provider)
+	buf := &EventBuffer{}
+
+	completion, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if len(completion.SubagentModels) != 1 || completion.SubagentModels[0] != "sub-model" {
+		t.Errorf("SubagentModels = %v, want [sub-model] deduplicated", completion.SubagentModels)
+	}
+}
+
+// TestRunWritesCompletionRecord verifies the runtime writer integration: with
+// a writer installed, finish() persists a terminal record for the run with a
+// priced cost. The orchestrator model is in the rate table, so the cost is
+// non-zero.
+func TestRunWritesCompletionRecord(t *testing.T) {
+	t.Parallel()
+
+	team := testTeam(nil)
+	team.Orchestrator.Model = "openai/gpt-5-mini"
+	resolver := &fakeResolver{team: team}
+	provider := newFakeProvider([]providerHandler{respondUsage("Hello, world!", 1_000_000, 0)}, nil)
+	rt := newTestRuntime(resolver, provider)
+	w := &fakeWriter{}
+	rt.SetWriter(w)
+	buf := &EventBuffer{}
+
+	completion, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	rec := w.Last()
+	if rec == nil {
+		t.Fatal("no record written")
+	}
+	if rec.ID != completion.ID {
+		t.Errorf("record id = %q, want %q", rec.ID, completion.ID)
+	}
+	if rec.WorkspaceID != "wsp_1" || rec.ChatID != "cht_1" || rec.TeamID != team.ID || rec.UserID != "user_1" {
+		t.Errorf("record scope = %+v, want wsp_1/cht_1/%s/user_1", rec, team.ID)
+	}
+	if rec.ModelOrchestrator != "openai/gpt-5-mini" {
+		t.Errorf("ModelOrchestrator = %q, want openai/gpt-5-mini", rec.ModelOrchestrator)
+	}
+	if rec.Status != StatusSucceeded || rec.FinishReason != FinishStop {
+		t.Errorf("status/finish = %q/%q, want succeeded/stop", rec.Status, rec.FinishReason)
+	}
+	// 1M prompt tokens at the gpt-5-mini rate (0.25 USD per 1M) = 25 cents.
+	if rec.CostCents != 25 {
+		t.Errorf("CostCents = %d, want 25", rec.CostCents)
+	}
+	if rec.FinishedAt == nil || rec.DurationMs == nil || *rec.DurationMs < 0 {
+		t.Errorf("terminal record finished_at/duration_ms = %v/%v", rec.FinishedAt, rec.DurationMs)
+	}
+	if rec.Usage.PromptTokens != 1_000_000 {
+		t.Errorf("Usage = %+v, want 1M prompt", rec.Usage)
+	}
+	if rec.ContentHash != nil {
+		t.Errorf("ContentHash = %v, want nil in M8", *rec.ContentHash)
+	}
+
+	// The terminal event carries the same priced cost.
+	done := firstPayload(buf.Events(), EventCompletionDone)
+	if done["cost_cents"] != int64(25) {
+		t.Errorf("completion.done cost_cents = %v, want 25", done["cost_cents"])
+	}
+}
+
+// TestRunWritesFailedRecord verifies that a failed run persists a failed
+// terminal record, and that a nil writer is a no-op (existing tests cover the
+// no-writer path; here we install one and let the provider fail).
+func TestRunWritesFailedRecord(t *testing.T) {
+	t.Parallel()
+
+	resolver := &fakeResolver{team: testTeam(nil)}
+	provider := newFakeProvider([]providerHandler{respondErr(errors.New("provider boom"))}, nil)
+	rt := newTestRuntime(resolver, provider)
+	w := &fakeWriter{}
+	rt.SetWriter(w)
+	buf := &EventBuffer{}
+
+	if _, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Ciao")), buf); err == nil {
+		t.Fatal("Run() error = nil, want provider error")
+	}
+
+	rec := w.Last()
+	if rec == nil {
+		t.Fatal("no record written")
+	}
+	if rec.Status != StatusFailed || rec.FinishReason != FinishError {
+		t.Errorf("status/finish = %q/%q, want failed/error", rec.Status, rec.FinishReason)
+	}
+	if rec.FinishedAt == nil {
+		t.Error("failed record has no finished_at")
+	}
+}
+
+// TestRunWriterFailureIgnored verifies the best-effort contract: a writer
+// error never fails the run.
+func TestRunWriterFailureIgnored(t *testing.T) {
+	t.Parallel()
+
+	resolver := &fakeResolver{team: testTeam(nil)}
+	provider := newFakeProvider([]providerHandler{respond("Hello")}, nil)
+	rt := newTestRuntime(resolver, provider)
+	rt.SetWriter(errWriter{err: errors.New("db down")})
+	buf := &EventBuffer{}
+
+	completion, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
+	if err != nil {
+		t.Fatalf("Run() error = %v, want success despite writer error", err)
+	}
+	if completion.Status != StatusSucceeded {
+		t.Errorf("Status = %q, want succeeded", completion.Status)
+	}
+}
+
+// errWriter fails every Write call.
+type errWriter struct{ err error }
+
+// Write implements completions.Writer.
+func (w errWriter) Write(context.Context, completions.Record) error {
+	return w.err
+}

@@ -60,9 +60,25 @@ func (st *runState) addUsage(promptTokens, completionTokens int) {
 	st.parent.Usage.CompletionTokens += completionTokens
 }
 
-// aggregateChild folds a finished child's usage into the parent completion.
+// aggregateChild folds a finished child's completion into the parent: the
+// child usage is added to the parent aggregate and the child's effective
+// model is recorded (deduplicated) for the completions.models_subagents
+// column. Both happen under the same usageMu lock because child goroutines
+// call it concurrently.
 func (st *runState) aggregateChild(c *Completion) {
-	st.addUsage(c.Usage.PromptTokens, c.Usage.CompletionTokens)
+	st.usageMu.Lock()
+	defer st.usageMu.Unlock()
+	st.parent.Usage.PromptTokens += c.Usage.PromptTokens
+	st.parent.Usage.CompletionTokens += c.Usage.CompletionTokens
+	if c.Model == "" {
+		return
+	}
+	for _, m := range st.parent.SubagentModels {
+		if m == c.Model {
+			return
+		}
+	}
+	st.parent.SubagentModels = append(st.parent.SubagentModels, c.Model)
 }
 
 // runParentTurn drives the orchestrator's serial LLM + tool loop for ONE turn

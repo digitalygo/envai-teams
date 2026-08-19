@@ -48,7 +48,7 @@ func TestRunHappyPath(t *testing.T) {
 		t.Errorf("completion.Usage = %+v, want 10/20", completion.Usage)
 	}
 	if completion.CostCents != 0 {
-		t.Errorf("completion.CostCents = %d, want 0 in M5", completion.CostCents)
+		t.Errorf("completion.CostCents = %d, want 0 for an unknown model", completion.CostCents)
 	}
 	if completion.FinishedAt.Before(completion.StartedAt) {
 		t.Error("FinishedAt before StartedAt")
@@ -105,7 +105,7 @@ func TestRunHappyPath(t *testing.T) {
 		t.Errorf("completion.done sprite usage = %v, want 0 in M5", usage)
 	}
 	if donePayload["cost_cents"] != int64(0) {
-		t.Errorf("completion.done cost_cents = %v, want 0 in M5", donePayload["cost_cents"])
+		t.Errorf("completion.done cost_cents = %v, want 0 for an unknown model", donePayload["cost_cents"])
 	}
 	if donePayload["finish_reason"] != FinishStop {
 		t.Errorf("completion.done finish_reason = %v, want stop", donePayload["finish_reason"])
