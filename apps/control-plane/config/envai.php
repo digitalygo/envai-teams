@@ -10,4 +10,9 @@ return [
             'key' => env('DENY_LIST_KEY', 'envai-auth:denied-jti'),
         ],
     ],
+
+    'fake_filesystem' => [
+        'api_url' => env('FAKESYSTEM_API_URL'),
+        'http_timeout' => (int) env('FAKESYSTEM_HTTP_TIMEOUT', 30),
+    ],
 ];
