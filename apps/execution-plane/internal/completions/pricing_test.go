@@ -19,6 +19,8 @@ func TestCostLLMPassthrough(t *testing.T) {
 		{"llm cost passthrough", Usage{CostUSD: 0.000023}, 0.000023},
 		{"llm cost added to sprite", Usage{CostUSD: 0.000023, SpriteCPUMs: 3_600_000}, 0.000023 + 0.07},
 		{"llm cost added to ram", Usage{CostUSD: 0.000023, SpriteRAMGBMs: 3_600_000}, 0.000023 + 0.04375},
+		{"flat tool call cost", Usage{ToolCalls: 3}, 0.003},
+		{"tool call added to llm", Usage{CostUSD: 0.000023, ToolCalls: 2}, 0.000023 + 0.002},
 	}
 
 	for _, tt := range tests {
@@ -38,6 +40,15 @@ func TestCostNoRoundToCents(t *testing.T) {
 	got := p.Cost(Usage{CostUSD: 0.000023})
 	if got != 0.000023 {
 		t.Errorf("Cost() = %.10f, want exactly 0.000023 (no rounding to cents)", got)
+	}
+}
+
+func TestCostToolCall(t *testing.T) {
+	t.Parallel()
+
+	p := DefaultPricing()
+	if got := p.Cost(Usage{ToolCalls: 100}); math.Abs(got-0.1) > 1e-9 {
+		t.Errorf("Cost(100 tool calls) = %.10f, want 0.1", got)
 	}
 }
 
@@ -87,6 +98,7 @@ func TestCostNonFiniteAndNegativeForcesZero(t *testing.T) {
 func TestDefaultPricingEnvOverrides(t *testing.T) {
 	t.Setenv("SPRITE_CPU_USD_PER_HOUR", "0.14")
 	t.Setenv("SPRITE_RAM_USD_PER_GB_HOUR", "0.08")
+	t.Setenv("TOOL_CALL_USD", "0.01")
 
 	p := DefaultPricing()
 	if p.SpriteCPUUSDPerHour != 0.14 {
@@ -95,14 +107,21 @@ func TestDefaultPricingEnvOverrides(t *testing.T) {
 	if p.SpriteRAMUSDPerGBHour != 0.08 {
 		t.Errorf("SpriteRAMUSDPerGBHour = %v, want 0.08", p.SpriteRAMUSDPerGBHour)
 	}
+	if p.ToolCallUSD != 0.01 {
+		t.Errorf("ToolCallUSD = %v, want 0.01", p.ToolCallUSD)
+	}
 	if got := p.Cost(Usage{SpriteCPUMs: 3_600_000}); math.Abs(got-0.14) > 1e-9 {
 		t.Errorf("Cost(one cpu hour) = %v, want 0.14", got)
+	}
+	if got := p.Cost(Usage{ToolCalls: 5}); math.Abs(got-0.05) > 1e-9 {
+		t.Errorf("Cost(5 tool calls) = %v, want 0.05", got)
 	}
 }
 
 func TestDefaultPricingEnvDefaults(t *testing.T) {
 	t.Setenv("SPRITE_CPU_USD_PER_HOUR", "")
 	t.Setenv("SPRITE_RAM_USD_PER_GB_HOUR", "not-a-number")
+	t.Setenv("TOOL_CALL_USD", "")
 
 	p := DefaultPricing()
 	if p.SpriteCPUUSDPerHour != 0.07 {
@@ -110,5 +129,8 @@ func TestDefaultPricingEnvDefaults(t *testing.T) {
 	}
 	if p.SpriteRAMUSDPerGBHour != 0.04375 {
 		t.Errorf("SpriteRAMUSDPerGBHour = %v, want 0.04375", p.SpriteRAMUSDPerGBHour)
+	}
+	if p.ToolCallUSD != 0.001 {
+		t.Errorf("ToolCallUSD = %v, want default 0.001", p.ToolCallUSD)
 	}
 }

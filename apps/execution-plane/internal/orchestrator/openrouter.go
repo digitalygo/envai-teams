@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -45,7 +47,7 @@ func NewOpenRouterClient(apiKey, baseURL string) *OpenRouterClient {
 // context yields ErrProviderContextCancelled; a non-2xx response yields
 // *ProviderError with a bounded, key-redacted body.
 func (c *OpenRouterClient) Chat(ctx context.Context, model string, messages []Message, tools []Tool) (ProviderResponse, error) {
-	reqBody, err := json.Marshal(buildWireChatRequest(model, messages, tools))
+	reqBody, err := json.Marshal(buildWireChatRequest(model, messages, tools, false))
 	if err != nil {
 		return ProviderResponse{}, fmt.Errorf("provider: build chat request: %w", err)
 	}
@@ -77,6 +79,129 @@ func (c *OpenRouterClient) Chat(ctx context.Context, model string, messages []Me
 		return ProviderResponse{}, errors.New("provider: response body exceeds 4 MiB cap")
 	}
 	return parseWireChatResponse(respBody)
+}
+
+// ChatStream implements StreamingProvider: one streaming chat completion over
+// SSE. Each text fragment is delivered to onDelta as it arrives; streaming
+// tool call fragments are merged by index into the returned response. A
+// cancelled context yields ErrProviderContextCancelled; a non-2xx response
+// yields *ProviderError.
+func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, messages []Message, tools []Tool, onDelta func(delta string) error) (ProviderResponse, error) {
+	reqBody, err := json.Marshal(buildWireChatRequest(model, messages, tools, true))
+	if err != nil {
+		return ProviderResponse{}, fmt.Errorf("provider: build chat request: %w", err)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/chat/completions", bytes.NewReader(reqBody))
+	if err != nil {
+		return ProviderResponse{}, fmt.Errorf("provider: build request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+
+	httpResp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return ProviderResponse{}, fmt.Errorf("%w: %v", ErrProviderContextCancelled, err)
+		}
+		return ProviderResponse{}, fmt.Errorf("provider: request: %w", err)
+	}
+	defer httpResp.Body.Close()
+
+	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
+		return ProviderResponse{}, c.statusError(httpResp.StatusCode, httpResp.Body)
+	}
+
+	var out ProviderResponse
+	out.Model = model
+	var content string
+	toolCalls := make(map[int]*ToolCall)
+	var usage wireUsage
+	scanner := bufio.NewScanner(httpResp.Body)
+	scanner.Buffer(make([]byte, 0, 64<<10), maxSuccessBodyBytes)
+	for scanner.Scan() {
+		if err := ctx.Err(); err != nil {
+			if errors.Is(err, context.Canceled) {
+				return ProviderResponse{}, fmt.Errorf("%w: %v", ErrProviderContextCancelled, err)
+			}
+			return ProviderResponse{}, fmt.Errorf("provider: stream: %w", err)
+		}
+		line := scanner.Text()
+		if line == "" || strings.HasPrefix(line, ":") {
+			continue
+		}
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		payload := strings.TrimPrefix(line, "data: ")
+		if payload == "[DONE]" {
+			break
+		}
+		var chunk wireStreamChunk
+		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+			return ProviderResponse{}, fmt.Errorf("provider: parse stream chunk: %w", err)
+		}
+		if len(chunk.Choices) > 0 {
+			delta := chunk.Choices[0].Delta
+			if delta.Content != nil && *delta.Content != "" {
+				content += *delta.Content
+				if onDelta != nil {
+					if err := onDelta(*delta.Content); err != nil {
+						return ProviderResponse{}, fmt.Errorf("provider: stream delta: %w", err)
+					}
+				}
+			}
+			for _, tc := range delta.ToolCalls {
+				t := toolCalls[tc.Index]
+				if t == nil {
+					t = &ToolCall{}
+					toolCalls[tc.Index] = t
+				}
+				if tc.ID != "" {
+					t.ID = tc.ID
+				}
+				if tc.Function.Name != "" {
+					t.Name = tc.Function.Name
+				}
+				t.Arguments += tc.Function.Arguments
+			}
+		}
+		if chunk.Usage.PromptTokens != nil || chunk.Usage.CompletionTokens != nil || chunk.Usage.Cost != nil {
+			usage = chunk.Usage
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return ProviderResponse{}, fmt.Errorf("%w: %v", ErrProviderContextCancelled, err)
+		}
+		if ctx.Err() != nil {
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return ProviderResponse{}, fmt.Errorf("%w: %v", ErrProviderContextCancelled, ctx.Err())
+			}
+			return ProviderResponse{}, fmt.Errorf("provider: stream: %w", ctx.Err())
+		}
+		return ProviderResponse{}, fmt.Errorf("provider: read stream: %w", err)
+	}
+
+	out.Message.Content = content
+	out.Message.Role = "assistant"
+	idx := make([]int, 0, len(toolCalls))
+	for i := range toolCalls {
+		idx = append(idx, i)
+	}
+	sort.Ints(idx)
+	for _, i := range idx {
+		out.Message.ToolCalls = append(out.Message.ToolCalls, *toolCalls[i])
+	}
+	if usage.PromptTokens != nil {
+		out.PromptTokens = *usage.PromptTokens
+	}
+	if usage.CompletionTokens != nil {
+		out.CompletionTokens = *usage.CompletionTokens
+	}
+	if usage.Cost != nil {
+		out.CostUSD = *usage.Cost
+	}
+	return out, nil
 }
 
 func (c *OpenRouterClient) statusError(code int, r io.Reader) *ProviderError {
@@ -128,13 +253,18 @@ type wireToolDef struct {
 }
 
 type wireChatRequest struct {
-	Model    string            `json:"model"`
-	Messages []wireChatMessage `json:"messages"`
-	Tools    []wireToolDef     `json:"tools,omitempty"`
+	Model         string            `json:"model"`
+	Messages      []wireChatMessage `json:"messages"`
+	Tools         []wireToolDef     `json:"tools,omitempty"`
+	Stream        bool              `json:"stream,omitempty"`
+	StreamOptions map[string]any    `json:"stream_options,omitempty"`
 }
 
-func buildWireChatRequest(model string, messages []Message, tools []Tool) wireChatRequest {
-	w := wireChatRequest{Model: model}
+func buildWireChatRequest(model string, messages []Message, tools []Tool, stream bool) wireChatRequest {
+	w := wireChatRequest{Model: model, Stream: stream}
+	if stream {
+		w.StreamOptions = map[string]any{"include_usage": true}
+	}
 	for _, m := range messages {
 		w.Messages = append(w.Messages, wireChatMessage{Role: m.Role, Content: m.Content})
 	}
@@ -160,6 +290,33 @@ type wireToolCall struct {
 		Name      string `json:"name"`
 		Arguments string `json:"arguments"`
 	} `json:"function"`
+}
+
+// wireStreamToolCall is one streaming tool_call delta: fragments arrive in
+// separate chunks and are merged by Index.
+type wireStreamToolCall struct {
+	Index    int    `json:"index"`
+	ID       string `json:"id"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
+}
+
+// wireStreamDelta is the delta carried by one streaming chunk. Content is
+// nil/empty on tool call fragments and on the final usage-only chunk.
+type wireStreamDelta struct {
+	Content   *string              `json:"content"`
+	ToolCalls []wireStreamToolCall `json:"tool_calls"`
+}
+
+// wireStreamChunk is one SSE data payload of a streaming response. The final
+// include_usage chunk has empty choices and populated Usage.
+type wireStreamChunk struct {
+	Choices []struct {
+		Delta wireStreamDelta `json:"delta"`
+	} `json:"choices"`
+	Usage wireUsage `json:"usage"`
 }
 
 type wireResponseMessage struct {

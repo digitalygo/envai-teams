@@ -81,3 +81,27 @@ func TestSubagentsEmpty(t *testing.T) {
 		t.Errorf("MemberNames() = %v, want empty", names)
 	}
 }
+
+func TestCapabilityHint(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		m    Member
+		want string
+	}{
+		{"execute", Member{Agent: AgentDefinition{Permissions: PermissionSet{"execute": true}}}, "esecuzione codice"},
+		{"knowledge", Member{Agent: AgentDefinition{CanWriteKnowledge: true}}, "modifica wiki"},
+		{"skills", Member{Agent: AgentDefinition{CanWriteSkills: true}}, "crea skills"},
+		{"combined", Member{Agent: AgentDefinition{Permissions: PermissionSet{"execute": true}, CanWriteKnowledge: true, CanWriteSkills: true}}, "esecuzione codice, modifica wiki, crea skills"},
+		{"role fallback", Member{Role: "leaf"}, "leaf"},
+		{"generic fallback", Member{}, "generico"},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.m.CapabilityHint(); got != tt.want {
+				t.Errorf("CapabilityHint() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

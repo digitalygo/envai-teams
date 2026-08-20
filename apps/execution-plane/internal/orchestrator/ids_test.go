@@ -24,15 +24,32 @@ func TestNewEventIDShape(t *testing.T) {
 	}
 }
 
+func TestNewInstanceIDShape(t *testing.T) {
+	t.Parallel()
+	id := NewInstanceID()
+	if !strings.HasPrefix(id, "ag_") {
+		t.Fatalf("NewInstanceID() = %q, want ag_ prefix", id)
+	}
+}
+
+func TestNewTurnIDShape(t *testing.T) {
+	t.Parallel()
+	id := NewTurnID()
+	if !strings.HasPrefix(id, "turn_") {
+		t.Fatalf("NewTurnID() = %q, want turn_ prefix", id)
+	}
+}
+
 func TestNewIDsUnique(t *testing.T) {
 	t.Parallel()
-	seen := make(map[string]bool, 2000)
+	seen := make(map[string]bool, 3000)
 	for i := 0; i < 1000; i++ {
 		seen[NewCompletionID()] = true
 		seen[NewEventID()] = true
+		seen[NewInstanceID()] = true
 	}
-	if len(seen) != 2000 {
-		t.Errorf("generated %d unique ids, want 2000", len(seen))
+	if len(seen) != 3000 {
+		t.Errorf("generated %d unique ids, want 3000", len(seen))
 	}
 }
 

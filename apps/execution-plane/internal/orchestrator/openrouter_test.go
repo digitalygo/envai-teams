@@ -61,6 +61,12 @@ func TestOpenRouterChatRequestShape(t *testing.T) {
 	if _, ok := gotBody["tool_choice"]; ok {
 		t.Errorf("tool_choice field must be omitted, got %v", gotBody["tool_choice"])
 	}
+	if _, ok := gotBody["stream"]; ok {
+		t.Errorf("stream field must be omitted for non-streaming Chat, got %v", gotBody["stream"])
+	}
+	if _, ok := gotBody["stream_options"]; ok {
+		t.Errorf("stream_options field must be omitted for non-streaming Chat, got %v", gotBody["stream_options"])
+	}
 
 	if resp.Message.Role != "assistant" || resp.Message.Content != "ciao" {
 		t.Errorf("Message = %+v, want assistant/ciao", resp.Message)

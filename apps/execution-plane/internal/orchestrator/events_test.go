@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"sync"
 	"testing"
@@ -10,42 +11,75 @@ import (
 
 func TestNewEvent(t *testing.T) {
 	t.Parallel()
-	agent := &AgentRef{ID: "agt_1", Name: "researcher", Role: "leaf"}
-	payload := map[string]any{"text": "ciao"}
+	agent := &AgentRef{InstanceID: "ag_1", Name: "researcher", Role: "leaf", ParentID: "ag_0"}
+	payload := map[string]any{"delta": "ciao"}
 	before := time.Now().UTC()
-	e := NewEvent(EventAgentDelta, "wsp_1", "cht_1", "cmpl_1", "cmpl_0", agent, payload)
+	e := NewEvent(EventAgentTextDelta, agent, payload)
 	after := time.Now().UTC()
 
 	if !strings.HasPrefix(e.ID, "evt_") || len(e.ID) <= len("evt_") {
 		t.Errorf("NewEvent ID = %q, want evt_ prefixed id", e.ID)
 	}
-	if e.Type != EventAgentDelta {
-		t.Errorf("Type = %q, want %q", e.Type, EventAgentDelta)
+	if e.Type != EventAgentTextDelta {
+		t.Errorf("Type = %q, want %q", e.Type, EventAgentTextDelta)
+	}
+	if e.V != 1 {
+		t.Errorf("V = %d, want 1", e.V)
 	}
 	if e.Timestamp.IsZero() || e.Timestamp.Before(before) || e.Timestamp.After(after) {
 		t.Errorf("Timestamp = %v, want within [%v, %v]", e.Timestamp, before, after)
 	}
-	if e.WorkspaceID != "wsp_1" || e.ChatID != "cht_1" || e.CompletionID != "cmpl_1" || e.ParentCompletionID != "cmpl_0" {
-		t.Errorf("envelope ids = %+v, want wsp_1/cht_1/cmpl_1/cmpl_0", e)
+	if e.Seq != 0 || e.RunID != "" {
+		t.Errorf("Seq/RunID = %d/%q, want zero values (filled by the session layer)", e.Seq, e.RunID)
 	}
 	if e.Agent != agent {
 		t.Errorf("Agent = %+v, want %+v", e.Agent, agent)
 	}
-	if e.Payload["text"] != "ciao" {
-		t.Errorf("Payload = %v, want text=ciao", e.Payload)
+	if e.Payload["delta"] != "ciao" {
+		t.Errorf("Payload = %v, want delta=ciao", e.Payload)
+	}
+}
+
+// TestAgentRefMarshalJSON verifies the ATP envelope agent field: parent_id is
+// JSON null for the root orchestrator (empty ParentID) and the id string for
+// children.
+func TestAgentRefMarshalJSON(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		ref  *AgentRef
+		want string
+	}{
+		{"root", &AgentRef{InstanceID: "ag_1", Name: "orchestrator", Role: "orchestrator"},
+			`{"instance_id":"ag_1","name":"orchestrator","role":"orchestrator","parent_id":null}`},
+		{"child", &AgentRef{InstanceID: "ag_2", Name: "researcher", Role: "leaf", ParentID: "ag_1"},
+			`{"instance_id":"ag_2","name":"researcher","role":"leaf","parent_id":"ag_1"}`},
+		{"nil", nil, `null`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := json.Marshal(tt.ref)
+			if err != nil {
+				t.Fatalf("MarshalJSON error = %v", err)
+			}
+			if string(got) != tt.want {
+				t.Errorf("MarshalJSON(%v) = %s, want %s", tt.ref, got, tt.want)
+			}
+		})
 	}
 }
 
 func TestEventBufferEmitAndDeepCopy(t *testing.T) {
 	t.Parallel()
 	buf := &EventBuffer{}
-	agent := &AgentRef{ID: "agt_1", Name: "n", Role: "r"}
+	agent := &AgentRef{InstanceID: "ag_1", Name: "n", Role: "r"}
 	payload := map[string]any{
-		"text":   "ciao",
+		"delta":  "ciao",
 		"nested": map[string]any{"k": "v"},
 		"list":   []any{"a", "b"},
 	}
-	err := buf.Emit(context.Background(), Event{ID: "evt_1", Type: EventAgentDelta, Agent: agent, Payload: payload})
+	err := buf.Emit(context.Background(), Event{ID: "evt_1", Type: EventAgentTextDelta, Agent: agent, Payload: payload})
 	if err != nil {
 		t.Fatalf("Emit returned error: %v", err)
 	}
@@ -58,7 +92,7 @@ func TestEventBufferEmitAndDeepCopy(t *testing.T) {
 	// Mutate everything reachable from the returned copy.
 	got[0].ID = "evt_mut"
 	got[0].Agent.Name = "mutato"
-	got[0].Payload["text"] = "mutato"
+	got[0].Payload["delta"] = "mutato"
 	got[0].Payload["nested"].(map[string]any)["k"] = "mutato"
 	got[0].Payload["list"].([]any)[0] = "mutato"
 
@@ -72,8 +106,8 @@ func TestEventBufferEmitAndDeepCopy(t *testing.T) {
 	if again[0].Agent.Name != "n" {
 		t.Errorf("Agent aliased: got %q, want n", again[0].Agent.Name)
 	}
-	if again[0].Payload["text"] != "ciao" {
-		t.Errorf("Payload aliased: text = %v, want ciao", again[0].Payload["text"])
+	if again[0].Payload["delta"] != "ciao" {
+		t.Errorf("Payload aliased: delta = %v, want ciao", again[0].Payload["delta"])
 	}
 	if again[0].Payload["nested"].(map[string]any)["k"] != "v" {
 		t.Errorf("nested payload aliased: k = %v, want v", again[0].Payload["nested"].(map[string]any)["k"])
@@ -104,15 +138,15 @@ func TestEventSinkFunc(t *testing.T) {
 		got = e
 		return nil
 	})
-	e := Event{ID: "evt_1", Type: EventAgentDelta}
+	e := Event{ID: "evt_1", Type: EventAgentTextDelta}
 	if err := sink.Emit(context.Background(), e); err != nil {
 		t.Fatalf("Emit returned error: %v", err)
 	}
 	if !called {
 		t.Error("EventSinkFunc was not called")
 	}
-	if got.ID != "evt_1" || got.Type != EventAgentDelta {
-		t.Errorf("EventSinkFunc received %+v, want evt_1/agent.delta", got)
+	if got.ID != "evt_1" || got.Type != EventAgentTextDelta {
+		t.Errorf("EventSinkFunc received %+v, want evt_1/agent.text.delta", got)
 	}
 }
 
@@ -124,7 +158,7 @@ func TestEventBufferConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := buf.Emit(context.Background(), Event{ID: NewEventID(), Type: EventAgentDelta}); err != nil {
+			if err := buf.Emit(context.Background(), Event{ID: NewEventID(), Type: EventAgentTextDelta}); err != nil {
 				t.Errorf("Emit returned error: %v", err)
 			}
 		}()

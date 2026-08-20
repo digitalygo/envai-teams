@@ -42,29 +42,34 @@ func TestBackgroundDelegate(t *testing.T) {
 	}
 
 	events := buf.Events()
-	delegates := eventsOfType(events, EventOrchestratorDelegate)
+	delegates := eventsOfType(events, EventAgentDelegated)
 	if len(delegates) != 1 {
-		t.Fatalf("orchestrator.delegate count = %d, want 1", len(delegates))
+		t.Fatalf("agent.delegated count = %d, want 1", len(delegates))
 	}
-	inputs := delegates[0].Payload["inputs"].(map[string]any)
-	if inputs["background"] != true {
-		t.Errorf("delegate inputs.background = %v, want true", inputs["background"])
+	if delegates[0].Payload["mode"] != "background" {
+		t.Errorf("agent.delegated mode = %v, want background", delegates[0].Payload["mode"])
 	}
-	childID := delegates[0].Payload["task"].(string)
-	if !ValidCompletionID(childID) {
-		t.Fatalf("delegate task = %q, want cmpl_ id", childID)
+	if delegates[0].Payload["child_instance_id"] == "" {
+		t.Error("agent.delegated child_instance_id is empty")
 	}
-	started := eventsOfType(events, EventAgentStarted)
-	if len(started) != 1 {
-		t.Fatalf("agent.started count = %d, want 1", len(started))
-	}
-	if started[0].Payload["background"] != true {
-		t.Errorf("agent.started background = %v, want true", started[0].Payload["background"])
-	}
-
 	parentCalls := provider.ParentCalls()
 	if len(parentCalls) != 3 {
 		t.Fatalf("parent call count = %d, want 3", len(parentCalls))
+	}
+	childID := taskIDFromMessages(parentCalls[1].messages, runningTaskIDRe)
+	if !ValidCompletionID(childID) {
+		t.Fatalf("running task id = %q, want cmpl_ id", childID)
+	}
+	started := eventsOfType(events, EventAgentStarted)
+	if len(started) != 2 {
+		t.Fatalf("agent.started count = %d, want 2 (orchestrator + child)", len(started))
+	}
+	childStarted := started[1]
+	if childStarted.Payload["name"] != "researcher" || childStarted.Payload["role"] != "leaf" {
+		t.Errorf("child agent.started = %v, want name/role researcher/leaf", childStarted.Payload)
+	}
+	if childStarted.Payload["parent_id"] != completion.InstanceID {
+		t.Errorf("child agent.started parent_id = %v, want %q", childStarted.Payload["parent_id"], completion.InstanceID)
 	}
 
 	// Immediate ack of the background delegate.
@@ -94,14 +99,14 @@ func TestBackgroundDelegate(t *testing.T) {
 		t.Errorf("synthetic injection missing in next parent call;\nusers:\n%+v\nwant one user message:\n%s", users, wantInjected)
 	}
 
-	// orchestrator.done is emitted exactly once, at the end (never for the
+	// agent.text.done is emitted exactly once, at the end (never for the
 	// intermediate turn that still had a background child pending).
-	dones := eventsOfType(events, EventOrchestratorDone)
+	dones := eventsOfType(events, EventAgentTextDone)
 	if len(dones) != 1 {
-		t.Fatalf("orchestrator.done count = %d, want 1", len(dones))
+		t.Fatalf("agent.text.done count = %d, want 1", len(dones))
 	}
-	if dones[0].Payload["final_message"] != "Sintesi finale del task in background." {
-		t.Errorf("orchestrator.done final_message = %v", dones[0].Payload["final_message"])
+	if dones[0].Payload["text"] != "Sintesi finale del task in background." {
+		t.Errorf("agent.text.done text = %v", dones[0].Payload["text"])
 	}
 
 	// completion.done aggregates child usage: 10+30+50+70 prompt, 20+40+60+80
@@ -112,10 +117,10 @@ func TestBackgroundDelegate(t *testing.T) {
 	if completion.Usage.CompletionTokens != 200 {
 		t.Errorf("aggregated completion tokens = %d, want 200", completion.Usage.CompletionTokens)
 	}
-	donePayload := firstPayload(events, EventCompletionDone)
+	donePayload := firstPayload(events, EventRunTurnCompleted)
 	usage := donePayload["usage"].(map[string]any)
-	if usage["prompt_tokens"] != 160 || usage["completion_tokens"] != 200 {
-		t.Errorf("completion.done usage = %v, want 160/200", usage)
+	if usage["input_tokens"] != 160 || usage["output_tokens"] != 200 {
+		t.Errorf("run.turn.completed usage = %v, want 160/200", usage)
 	}
 }
 
@@ -150,10 +155,13 @@ func TestRunBackgroundFailed(t *testing.T) {
 		t.Fatalf("completion.Status = %q, want succeeded", completion.Status)
 	}
 
-	childID := firstPayload(buf.Events(), EventOrchestratorDelegate)["task"].(string)
 	parentCalls := provider.ParentCalls()
 	if len(parentCalls) != 3 {
 		t.Fatalf("parent call count = %d, want 3", len(parentCalls))
+	}
+	childID := taskIDFromMessages(parentCalls[1].messages, runningTaskIDRe)
+	if !ValidCompletionID(childID) {
+		t.Fatalf("running task id = %q, want cmpl_ id", childID)
 	}
 	wantInjected := BackgroundFailed(childID, "boom") + "\n\n" + BackgroundProcessDirective
 	users := userMessages(parentCalls[2])
@@ -171,6 +179,9 @@ func TestRunBackgroundFailed(t *testing.T) {
 	dones := eventsOfType(buf.Events(), EventAgentDone)
 	if len(dones) != 1 || dones[0].Payload["summary"] != "boom" {
 		t.Errorf("agent.done = %+v, want summary boom", dones)
+	}
+	if dones[0].Payload["status"] != "failed" {
+		t.Errorf("agent.done status = %v, want failed", dones[0].Payload["status"])
 	}
 }
 
@@ -211,10 +222,13 @@ func TestRunBackgroundCancelled(t *testing.T) {
 		t.Fatalf("completion.Status = %q, want succeeded", completion.Status)
 	}
 
-	childID := firstPayload(buf.Events(), EventOrchestratorDelegate)["task"].(string)
 	parentCalls := provider.ParentCalls()
 	if len(parentCalls) != 3 {
 		t.Fatalf("parent call count = %d, want 3", len(parentCalls))
+	}
+	childID := taskIDFromMessages(parentCalls[1].messages, runningTaskIDRe)
+	if !ValidCompletionID(childID) {
+		t.Fatalf("running task id = %q, want cmpl_ id", childID)
 	}
 	wantInjected := BackgroundCancelled(childID) + "\n\n" + BackgroundProcessDirective
 	found := false

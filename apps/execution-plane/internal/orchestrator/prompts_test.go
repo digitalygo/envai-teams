@@ -7,7 +7,7 @@ import (
 
 func TestDelegateTaskTool(t *testing.T) {
 	t.Parallel()
-	tool := DelegateTaskTool([]string{"explore", "coder"})
+	tool := DelegateTaskTool([]string{"explore", "coder"}, "explore (ricerca), coder (esecuzione codice)")
 
 	if tool.Name != "delegate_task" {
 		t.Errorf("Name = %q, want delegate_task", tool.Name)
@@ -15,8 +15,11 @@ func TestDelegateTaskTool(t *testing.T) {
 	if !strings.Contains(tool.Description, "subagent_type: uno tra explore, coder") {
 		t.Errorf("Description = %q, want replaced available_types", tool.Description)
 	}
-	if strings.Contains(tool.Description, "{{available_types}}") {
-		t.Errorf("Description leaves the placeholder behind: %q", tool.Description)
+	if !strings.Contains(tool.Description, "Subagent disponibili: explore (ricerca), coder (esecuzione codice)") {
+		t.Errorf("Description = %q, want replaced member_descriptions", tool.Description)
+	}
+	if strings.Contains(tool.Description, "{{") {
+		t.Errorf("Description leaves a placeholder behind: %q", tool.Description)
 	}
 	if tool.Description == "" {
 		t.Error("Description is empty")
@@ -66,7 +69,7 @@ func TestDelegateTaskTool(t *testing.T) {
 
 func TestDelegateTaskToolSingleType(t *testing.T) {
 	t.Parallel()
-	tool := DelegateTaskTool([]string{"coder"})
+	tool := DelegateTaskTool([]string{"coder"}, "coder (esecuzione codice)")
 	if !strings.Contains(tool.Description, "subagent_type: uno tra coder") {
 		t.Errorf("Description = %q, want single type joined", tool.Description)
 	}
@@ -106,8 +109,12 @@ func TestSubagentPromptSubstitution(t *testing.T) {
 	t.Parallel()
 	def := AgentDefinition{Name: "researcher", SystemPrompt: "{{name}}/{{role}}/{{permissions_summary}}"}
 	got := SubagentPrompt(def, "leaf", "lettura wiki")
-	if got != "researcher/leaf/lettura wiki" {
-		t.Errorf("SubagentPrompt = %q, want researcher/leaf/lettura wiki", got)
+	if !strings.HasPrefix(got, "researcher/leaf/lettura wiki") {
+		t.Errorf("SubagentPrompt = %q, want researcher/leaf/lettura wiki prefix", got)
+	}
+	// The hardcoded skills block is appended after the base prompt.
+	if !strings.Contains(got, "## Skills disponibili (da codice)") {
+		t.Errorf("SubagentPrompt = %q, want the hardcoded skills block", got)
 	}
 }
 
@@ -115,8 +122,8 @@ func TestSubagentPromptDefaults(t *testing.T) {
 	t.Parallel()
 	def := AgentDefinition{Name: "coder", SystemPrompt: "{{name}}|{{role}}|{{permissions_summary}}"}
 	got := SubagentPrompt(def, "", "")
-	if got != "coder|leaf|nessuno" {
-		t.Errorf("SubagentPrompt = %q, want coder|leaf|nessuno", got)
+	if !strings.HasPrefix(got, "coder|leaf|nessuno") {
+		t.Errorf("SubagentPrompt = %q, want coder|leaf|nessuno prefix", got)
 	}
 }
 

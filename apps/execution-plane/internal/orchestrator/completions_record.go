@@ -34,6 +34,7 @@ func RecordFromCompletion(c Completion, userID string) completions.Record {
 		Usage: completions.Usage{
 			PromptTokens:     c.Usage.PromptTokens,
 			CompletionTokens: c.Usage.CompletionTokens,
+			ToolCalls:        c.Usage.ToolCalls,
 			SpriteCPUMs:      c.Usage.SpriteCPUMs,
 			SpriteRAMGBMs:    c.Usage.SpriteRAMGBMs,
 		},

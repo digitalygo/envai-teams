@@ -115,9 +115,10 @@ func TestTaskNotActive(t *testing.T) {
 		if tools[1].Content != want {
 			t.Errorf("terminal task_id result = %q, want %q", tools[1].Content, want)
 		}
-		// Exactly one child ran: the update never spawned a second one.
-		if started := eventsOfType(buf.Events(), EventAgentStarted); len(started) != 1 {
-			t.Errorf("agent.started count = %d, want 1", len(started))
+		// Exactly one child ran: the update never spawned a second one (the
+		// orchestrator emits its own agent.started too).
+		if started := eventsOfType(buf.Events(), EventAgentStarted); len(started) != 2 {
+			t.Errorf("agent.started count = %d, want 2 (orchestrator + child)", len(started))
 		}
 	})
 }

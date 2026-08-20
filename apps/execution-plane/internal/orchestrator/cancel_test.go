@@ -10,7 +10,7 @@ import (
 // TestRunCancelForeground cancels the run while a foreground child is blocked
 // on a provider call: the child context is cancelled (the provider sees
 // ctx.Done), Run returns a Completion with StatusCanceled and NO error, and
-// the stream closes with completion.done finish_reason "canceled".
+// the stream closes with run.turn.cancelled reason "user_cancelled".
 func TestRunCancelForeground(t *testing.T) {
 	t.Parallel()
 
@@ -79,14 +79,14 @@ func TestRunCancelForeground(t *testing.T) {
 
 	events := buf.Events()
 	last := events[len(events)-1]
-	if last.Type != EventCompletionDone {
-		t.Fatalf("last event = %q, want completion.done", last.Type)
+	if last.Type != EventRunTurnCancelled {
+		t.Fatalf("last event = %q, want run.turn.cancelled", last.Type)
 	}
-	if last.Payload["finish_reason"] != FinishCanceled {
-		t.Errorf("completion.done finish_reason = %v, want canceled", last.Payload["finish_reason"])
+	if last.Payload["reason"] != "user_cancelled" {
+		t.Errorf("run.turn.cancelled reason = %v, want user_cancelled", last.Payload["reason"])
 	}
-	if got := len(eventsOfType(events, EventOrchestratorDone)); got != 0 {
-		t.Errorf("orchestrator.done emitted on a cancelled run: %d", got)
+	if got := len(eventsOfType(events, EventAgentTextDone)); got != 0 {
+		t.Errorf("agent.text.done emitted on a cancelled run: %d", got)
 	}
 }
 
@@ -165,30 +165,30 @@ func TestRunCancelBackground(t *testing.T) {
 		t.Errorf("parent call count = %d, want 2 (no synthetic re-run after cancel)", got)
 	}
 
-	// The terminal event closes the stream: completion.done is the LAST
+	// The terminal event closes the stream: run.turn.cancelled is the LAST
 	// event and no agent.done lands after it (finish waits for the child
 	// goroutines before emitting the terminal event).
 	events := buf.Events()
 	lastDone, lastAgentDone := -1, -1
 	for i, e := range events {
 		switch e.Type {
-		case EventCompletionDone:
+		case EventRunTurnCancelled:
 			lastDone = i
 		case EventAgentDone:
 			lastAgentDone = i
 		}
 	}
 	if lastDone < 0 {
-		t.Fatalf("no completion.done event in %d buffered events", len(events))
+		t.Fatalf("no run.turn.cancelled event in %d buffered events", len(events))
 	}
 	if lastDone != len(events)-1 {
-		t.Errorf("completion.done at index %d, want %d (must be the last event)", lastDone, len(events)-1)
+		t.Errorf("run.turn.cancelled at index %d, want %d (must be the last event)", lastDone, len(events)-1)
 	}
 	if lastAgentDone >= lastDone {
-		t.Errorf("agent.done at index %d lands at/after completion.done at index %d", lastAgentDone, lastDone)
+		t.Errorf("agent.done at index %d lands at/after run.turn.cancelled at index %d", lastAgentDone, lastDone)
 	}
 	last := events[lastDone]
-	if last.Payload["finish_reason"] != FinishCanceled {
-		t.Errorf("completion.done finish_reason = %v, want canceled", last.Payload["finish_reason"])
+	if last.Payload["reason"] != "user_cancelled" {
+		t.Errorf("run.turn.cancelled reason = %v, want user_cancelled", last.Payload["reason"])
 	}
 }

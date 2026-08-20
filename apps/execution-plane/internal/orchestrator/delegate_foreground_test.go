@@ -39,26 +39,27 @@ func TestDelegateForeground(t *testing.T) {
 	}
 
 	events := buf.Events()
-	delegates := eventsOfType(events, EventOrchestratorDelegate)
+	delegates := eventsOfType(events, EventAgentDelegated)
 	if len(delegates) != 1 {
-		t.Fatalf("orchestrator.delegate count = %d, want 1", len(delegates))
+		t.Fatalf("agent.delegated count = %d, want 1", len(delegates))
 	}
-	childID, _ := delegates[0].Payload["task"].(string)
-	if !ValidCompletionID(childID) {
-		t.Fatalf("delegate task = %q, want cmpl_ id", childID)
+	if delegates[0].Payload["child_name"] != "researcher" {
+		t.Errorf("agent.delegated child_name = %v, want researcher", delegates[0].Payload["child_name"])
 	}
-	if delegates[0].Payload["to_agent_id"] != "agt_researcher" {
-		t.Errorf("delegate to_agent_id = %v, want agt_researcher", delegates[0].Payload["to_agent_id"])
+	if delegates[0].Payload["mode"] != "foreground" {
+		t.Errorf("agent.delegated mode = %v, want foreground", delegates[0].Payload["mode"])
 	}
-	inputs, ok := delegates[0].Payload["inputs"].(map[string]any)
-	if !ok {
-		t.Fatalf("delegate inputs = %v, want object", delegates[0].Payload["inputs"])
+	if delegates[0].Payload["title"] != "Cerca" {
+		t.Errorf("agent.delegated title = %v, want Cerca", delegates[0].Payload["title"])
 	}
-	if inputs["description"] != "Cerca" {
-		t.Errorf("delegate inputs.description = %v, want Cerca", inputs["description"])
+	if delegates[0].Payload["task"] != "Cerca X" {
+		t.Errorf("agent.delegated task = %v, want Cerca X", delegates[0].Payload["task"])
 	}
-	if inputs["background"] != false {
-		t.Errorf("delegate inputs.background = %v, want false", inputs["background"])
+	if delegates[0].Payload["child_instance_id"] == "" {
+		t.Error("agent.delegated child_instance_id is empty")
+	}
+	if delegates[0].Agent == nil || delegates[0].Agent.InstanceID != completion.InstanceID {
+		t.Errorf("agent.delegated agent = %+v, want the orchestrator instance %q", delegates[0].Agent, completion.InstanceID)
 	}
 
 	// The child ran with the substituted subagent prompt: name, role and the
@@ -87,6 +88,10 @@ func TestDelegateForeground(t *testing.T) {
 	if len(gotTools) != 1 {
 		t.Fatalf("parent tool messages = %+v, want 1", gotTools)
 	}
+	childID := taskIDFromMessages(parentCalls[1].messages, completedTaskIDRe)
+	if !ValidCompletionID(childID) {
+		t.Fatalf("completed task id = %q, want cmpl_ id", childID)
+	}
 	want := "<task id=\"" + childID + "\" state=\"completed\">\n" +
 		"<task_result>Risultato ricerca</task_result>\n" +
 		"</task>"
@@ -94,65 +99,77 @@ func TestDelegateForeground(t *testing.T) {
 		t.Errorf("foreground tool result mismatch:\ngot:\n%s\nwant:\n%s", gotTools[0].Content, want)
 	}
 
-	// Child events: delegate, started, delta, done, all with the child id.
+	// Child events: delegate, started, text delta, done, all carrying the
+	// child agent instance under the orchestrator instance.
 	started := eventsOfType(events, EventAgentStarted)
-	if len(started) != 1 {
-		t.Fatalf("agent.started count = %d, want 1", len(started))
+	if len(started) != 2 {
+		t.Fatalf("agent.started count = %d, want 2 (orchestrator + child)", len(started))
 	}
-	if started[0].CompletionID != childID {
-		t.Errorf("agent.started completion_id = %q, want %q", started[0].CompletionID, childID)
+	childStarted := started[1]
+	if childStarted.Agent == nil || childStarted.Agent.InstanceID == "" {
+		t.Errorf("child agent.started agent = %+v, want a child instance id", childStarted.Agent)
 	}
-	if started[0].ParentCompletionID != completion.ID {
-		t.Errorf("agent.started parent_completion_id = %q, want %q", started[0].ParentCompletionID, completion.ID)
+	if childStarted.Agent.ParentID != completion.InstanceID {
+		t.Errorf("child agent.started parent instance = %q, want %q", childStarted.Agent.ParentID, completion.InstanceID)
 	}
-	if started[0].Payload["goal"] != "Cerca" {
-		t.Errorf("agent.started goal = %v, want Cerca", started[0].Payload["goal"])
+	if childStarted.Agent.Name != "researcher" || childStarted.Agent.Role != "leaf" {
+		t.Errorf("child agent.started agent = %+v, want researcher/leaf", childStarted.Agent)
 	}
-	if started[0].Agent == nil || started[0].Agent.Name != "researcher" || started[0].Agent.Role != "leaf" {
-		t.Errorf("agent.started agent = %+v, want researcher/leaf", started[0].Agent)
+	if childStarted.Payload["name"] != "researcher" || childStarted.Payload["role"] != "leaf" {
+		t.Errorf("child agent.started payload = %v, want name/role researcher/leaf", childStarted.Payload)
+	}
+	if childStarted.Payload["model"] != "orch-model" {
+		t.Errorf("child agent.started model = %v, want orch-model (parent effective)", childStarted.Payload["model"])
+	}
+	if childStarted.Payload["parent_id"] != completion.InstanceID {
+		t.Errorf("child agent.started parent_id = %v, want %q", childStarted.Payload["parent_id"], completion.InstanceID)
 	}
 
-	deltas := eventsOfType(events, EventAgentDelta)
+	deltas := eventsOfType(events, EventAgentTextDelta)
 	if len(deltas) != 2 {
-		t.Fatalf("agent.delta count = %d, want 2 (child + parent)", len(deltas))
+		t.Fatalf("agent.text.delta count = %d, want 2 (child + parent)", len(deltas))
 	}
 	childDelta := deltas[0]
-	if childDelta.CompletionID != childID {
-		t.Errorf("child agent.delta completion_id = %q, want %q", childDelta.CompletionID, childID)
+	if childDelta.Agent == nil || childDelta.Agent.InstanceID == "" {
+		t.Errorf("child agent.text.delta agent = %+v, want the child instance", childDelta.Agent)
 	}
-	if childDelta.Payload["text"] != "Risultato ricerca" {
-		t.Errorf("child agent.delta text = %v, want Risultato ricerca", childDelta.Payload["text"])
+	if childDelta.Payload["delta"] != "Risultato ricerca" {
+		t.Errorf("child agent.text.delta delta = %v, want Risultato ricerca", childDelta.Payload["delta"])
 	}
 
 	done := eventsOfType(events, EventAgentDone)
 	if len(done) != 1 {
 		t.Fatalf("agent.done count = %d, want 1", len(done))
 	}
-	if done[0].CompletionID != childID {
-		t.Errorf("agent.done completion_id = %q, want %q", done[0].CompletionID, childID)
+	if done[0].Payload["status"] != "completed" {
+		t.Errorf("agent.done status = %v, want completed", done[0].Payload["status"])
 	}
 	if done[0].Payload["summary"] != "Risultato ricerca" {
 		t.Errorf("agent.done summary = %v, want Risultato ricerca", done[0].Payload["summary"])
 	}
+	if done[0].Agent == nil || done[0].Agent.InstanceID == "" || done[0].Agent.ParentID != completion.InstanceID {
+		t.Errorf("agent.done agent = %+v, want the child instance under %q", done[0].Agent, completion.InstanceID)
+	}
 
+	// The orchestrator agent.started carries the resolved orchestrator model.
+	startedPayload := firstPayload(events, EventAgentStarted)
+	if startedPayload["model"] != "orch-model" {
+		t.Errorf("orchestrator agent.started model = %v, want orch-model", startedPayload["model"])
+	}
 	// Completion linked to the parent and usage aggregated (10+30+50 prompt,
 	// 20+40+60 completion).
-	startedPayload := firstPayload(events, EventCompletionStarted)
-	if startedPayload["model"] != "orch-model" {
-		t.Errorf("completion.started model = %v, want orch-model", startedPayload["model"])
-	}
 	if completion.Usage.PromptTokens != 90 {
 		t.Errorf("aggregated prompt tokens = %d, want 90", completion.Usage.PromptTokens)
 	}
 	if completion.Usage.CompletionTokens != 120 {
 		t.Errorf("aggregated completion tokens = %d, want 120", completion.Usage.CompletionTokens)
 	}
-	donePayload := firstPayload(events, EventCompletionDone)
+	donePayload := firstPayload(events, EventRunTurnCompleted)
 	usage, ok := donePayload["usage"].(map[string]any)
 	if !ok {
-		t.Fatalf("completion.done usage = %v, want object", donePayload["usage"])
+		t.Fatalf("run.turn.completed usage = %v, want object", donePayload["usage"])
 	}
-	if usage["prompt_tokens"] != 90 || usage["completion_tokens"] != 120 {
-		t.Errorf("completion.done usage = %v, want 90/120", usage)
+	if usage["input_tokens"] != 90 || usage["output_tokens"] != 120 {
+		t.Errorf("run.turn.completed usage = %v, want 90/120", usage)
 	}
 }

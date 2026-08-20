@@ -2,50 +2,104 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"time"
 )
 
 const (
-	EventCompletionStarted    = "completion.started"
-	EventOrchestratorPlan     = "orchestrator.plan"
-	EventOrchestratorDelegate = "orchestrator.delegate"
-	EventAgentStarted         = "agent.started"
-	EventAgentDelta           = "agent.delta"
-	EventAgentToolCall        = "agent.tool_call"
-	EventAgentToolResult      = "agent.tool_result"
-	EventAgentDone            = "agent.done"
-	EventOrchestratorDone     = "orchestrator.done"
-	EventCompletionDone       = "completion.done"
-	EventCompletionError      = "completion.error"
+	EventRunStarted             = "run.started"
+	EventRunClosed              = "run.closed"
+	EventRunExpired             = "run.expired"
+	EventRunFailed              = "run.failed"
+	EventRunSteered             = "run.steered"
+	EventRunTurnStarted         = "run.turn.started"
+	EventRunTurnCompleted       = "run.turn.completed"
+	EventRunTurnCancelled       = "run.turn.cancelled"
+	EventAgentStarted           = "agent.started"
+	EventAgentPlan              = "agent.plan"
+	EventAgentTextDelta         = "agent.text.delta"
+	EventAgentTextDone          = "agent.text.done"
+	EventAgentReasoningDelta    = "agent.reasoning.delta"
+	EventAgentReasoningDone     = "agent.reasoning.done"
+	EventAgentDelegated         = "agent.delegated"
+	EventAgentToolStart         = "agent.tool.start"
+	EventAgentToolDelta         = "agent.tool.delta"
+	EventAgentToolComplete      = "agent.tool.complete"
+	EventAgentToolRequest       = "agent.tool.request"
+	EventAgentToolResult        = "agent.tool.result"
+	EventAgentEscalate          = "agent.escalate"
+	EventAgentEscalationResult  = "agent.escalation.result"
+	EventAgentArtifact          = "agent.artifact"
+	EventAgentContextCompacting = "agent.context.compacting"
+	EventAgentContextCompacted  = "agent.context.compacted"
+	EventAgentDone              = "agent.done"
+	EventAgentFailed            = "agent.failed"
+	EventApprovalRequest        = "approval.request"
+	EventApprovalResponse       = "approval.response"
+	EventApprovalExpire         = "approval.expire"
+	EventPing                   = "ping"
 )
 
+// AgentRef identifies one agent instance of a run: the per-run instance id,
+// the agent definition name, the runtime role and the parent instance id
+// (empty for the root orchestrator).
 type AgentRef struct {
-	ID   string
-	Name string
-	Role string
+	InstanceID string `json:"instance_id"`
+	Name       string `json:"name"`
+	Role       string `json:"role"`
+	ParentID   string `json:"parent_id"`
+}
+
+// MarshalJSON serializes AgentRef rendering parent_id as JSON null when empty
+// (the root orchestrator has no parent) instead of an empty string.
+func (a *AgentRef) MarshalJSON() ([]byte, error) {
+	if a == nil {
+		return []byte("null"), nil
+	}
+	return json.Marshal(struct {
+		InstanceID string `json:"instance_id"`
+		Name       string `json:"name"`
+		Role       string `json:"role"`
+		ParentID   any    `json:"parent_id"`
+	}{
+		InstanceID: a.InstanceID,
+		Name:       a.Name,
+		Role:       a.Role,
+		ParentID:   agentParentID(a.ParentID),
+	})
+}
+
+// agentParentID returns the JSON value for the parent_id field: null when the
+// agent is the root of the run, the id string otherwise.
+func agentParentID(id string) any {
+	if id == "" {
+		return nil
+	}
+	return id
 }
 
 type Usage struct {
 	PromptTokens     int
 	CompletionTokens int
+	ToolCalls        int
 	SpriteCPUMs      int64
 	SpriteRAMGBMs    int64
 	CostUSD          float64
 }
 
-// Event is one native stream envelope. Payload holds the type-specific
+// Event is one ATP stream envelope. V is the envelope version, Seq and RunID
+// are filled by the gateway session layer. Payload holds the type-specific
 // fields (docs/envai-aaas-progetto.md §7.2.2).
 type Event struct {
-	ID                 string
-	Type               string
-	Timestamp          time.Time
-	WorkspaceID        string
-	ChatID             string
-	CompletionID       string
-	ParentCompletionID string
-	Agent              *AgentRef
-	Payload            map[string]any
+	V         int            `json:"v"`
+	ID        string         `json:"id"`
+	Seq       int64          `json:"seq"`
+	Timestamp time.Time      `json:"ts"`
+	RunID     string         `json:"run_id"`
+	Agent     *AgentRef      `json:"agent"`
+	Type      string         `json:"type"`
+	Payload   map[string]any `json:"data"`
 }
 
 // EventSink receives native stream events. Implementations must be safe for
@@ -60,19 +114,17 @@ func (f EventSinkFunc) Emit(ctx context.Context, e Event) error {
 	return f(ctx, e)
 }
 
-// NewEvent builds a native envelope filling ID and Timestamp. The payload map
-// is stored as given; callers must not mutate it after emission.
-func NewEvent(t, workspaceID, chatID, completionID, parentID string, agent *AgentRef, payload map[string]any) Event {
+// NewEvent builds an ATP envelope filling V, ID and Timestamp. Seq and RunID
+// are left at their zero values: the gateway session layer fills them. The
+// payload map is stored as given; callers must not mutate it after emission.
+func NewEvent(t string, agent *AgentRef, payload map[string]any) Event {
 	return Event{
-		ID:                 NewEventID(),
-		Type:               t,
-		Timestamp:          time.Now().UTC(),
-		WorkspaceID:        workspaceID,
-		ChatID:             chatID,
-		CompletionID:       completionID,
-		ParentCompletionID: parentID,
-		Agent:              agent,
-		Payload:            payload,
+		V:         1,
+		ID:        NewEventID(),
+		Timestamp: time.Now().UTC(),
+		Agent:     agent,
+		Type:      t,
+		Payload:   payload,
 	}
 }
 

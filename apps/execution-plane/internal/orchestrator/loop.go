@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/fakesystem"
@@ -15,21 +16,23 @@ type runState struct {
 	team TeamDefinition
 	sink EventSink
 
-	parent  *Completion
-	history []Message
-	model   string
-	perms   PermissionSet
-	fs      fakesystem.Filesystem
-	depth   int
-	turns   int
+	parent           *Completion
+	history          []Message
+	model            string
+	perms            PermissionSet
+	fs               fakesystem.Filesystem
+	depth            int
+	turns            int
+	turnID           string
+	parentInstanceID string
 
 	usageMu sync.Mutex
 	bg      *bgScheduler
 	inject  chan string
 }
 
-func (st *runState) emit(t, completionID, parentID string, agent *AgentRef, payload map[string]any) error {
-	e := NewEvent(t, st.req.WorkspaceID, st.req.ChatID, completionID, parentID, agent, payload)
+func (st *runState) emit(t string, agent *AgentRef, payload map[string]any) error {
+	e := NewEvent(t, agent, payload)
 	if err := st.sink.Emit(st.ctx, e); err != nil {
 		return fmt.Errorf("orchestrator: emit %s: %w", t, err)
 	}
@@ -49,6 +52,9 @@ func (st *runState) aggregateChild(c *Completion) {
 	defer st.usageMu.Unlock()
 	st.parent.Usage.PromptTokens += c.Usage.PromptTokens
 	st.parent.Usage.CompletionTokens += c.Usage.CompletionTokens
+	st.parent.Usage.SpriteCPUMs += c.Usage.SpriteCPUMs
+	st.parent.Usage.SpriteRAMGBMs += c.Usage.SpriteRAMGBMs
+	st.parent.Usage.ToolCalls += c.Usage.ToolCalls
 	st.parent.Usage.CostUSD += c.Usage.CostUSD
 	if c.Model == "" {
 		return
@@ -62,6 +68,8 @@ func (st *runState) aggregateChild(c *Completion) {
 }
 
 func (rt *Runtime) runParentTurn(st *runState) error {
+	var delegateFPs []string
+	var delegateWarnings int
 	for {
 		if err := st.ctx.Err(); err != nil {
 			return errRunCancelled
@@ -71,8 +79,21 @@ func (rt *Runtime) runParentTurn(st *runState) error {
 		}
 		st.turns++
 
-		delegateTool := DelegateTaskTool(invocableNames(st.team))
-		res, err := rt.provider.Chat(st.ctx, st.model, rt.buildParentMessages(st), []Tool{delegateTool})
+		delegateTool := DelegateTaskTool(invocableNames(st.team), strings.Join(invocableDescriptions(st.team), ", "))
+		msgs := rt.buildParentMessages(st)
+		tools := []Tool{delegateTool}
+
+		var res ProviderResponse
+		var err error
+		var streamed string
+		if sp, ok := rt.provider.(StreamingProvider); ok {
+			res, err = sp.ChatStream(st.ctx, st.model, msgs, tools, func(delta string) error {
+				streamed += delta
+				return st.emit(EventAgentTextDelta, orchestratorRef(st.team, st.parentInstanceID), map[string]any{"delta": delta})
+			})
+		} else {
+			res, err = rt.provider.Chat(st.ctx, st.model, msgs, tools)
+		}
 		if err != nil {
 			if st.ctx.Err() != nil {
 				return errRunCancelled
@@ -82,6 +103,27 @@ func (rt *Runtime) runParentTurn(st *runState) error {
 		st.addUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
 
 		if len(res.Message.ToolCalls) > 0 {
+			looped := false
+			for _, tc := range res.Message.ToolCalls {
+				if tc.Name != "delegate_task" {
+					continue
+				}
+				fp := toolFingerprint(tc.Name, tc.Arguments)
+				delegateFPs = append(delegateFPs, fp)
+				if hasRepeatedPattern(delegateFPs, 3) {
+					delegateWarnings++
+					if delegateWarnings >= loopEscalateAfter {
+						return fmt.Errorf("%w: delegate_task", errToolLoop)
+					}
+					st.history = append(st.history, Message{Role: "user", Content: loopWarningMessage})
+					delegateFPs = nil
+					looped = true
+					break
+				}
+			}
+			if looped {
+				continue
+			}
 			st.history = append(st.history, Message{Role: "assistant", Content: ""})
 			results, err := rt.executeParentTools(st, res.Message.ToolCalls)
 			if err != nil {
@@ -94,15 +136,20 @@ func (rt *Runtime) runParentTurn(st *runState) error {
 		}
 
 		content := res.Message.Content
+		if streamed != "" {
+			content = streamed
+		}
 		st.history = append(st.history, Message{Role: "assistant", Content: content})
 		if content == "" {
 			continue
 		}
-		if err := st.emit(EventAgentDelta, st.parent.ID, "", orchestratorRef(st.team), map[string]any{"text": content}); err != nil {
-			return err
+		if streamed == "" {
+			if err := st.emit(EventAgentTextDelta, orchestratorRef(st.team, st.parentInstanceID), map[string]any{"delta": content}); err != nil {
+				return err
+			}
 		}
 		if st.bg.expected() == 0 {
-			if err := st.emit(EventOrchestratorDone, st.parent.ID, "", orchestratorRef(st.team), map[string]any{"final_message": content}); err != nil {
+			if err := st.emit(EventAgentTextDone, orchestratorRef(st.team, st.parentInstanceID), map[string]any{"text": content}); err != nil {
 				return err
 			}
 		}
@@ -114,7 +161,7 @@ func (rt *Runtime) buildParentMessages(st *runState) []Message {
 	out := make([]Message, 0, len(st.history)+1)
 	out = append(out, Message{
 		Role:    "system",
-		Content: OrchestratorPrompt(st.team.Orchestrator, invocableNames(st.team)),
+		Content: OrchestratorPrompt(st.team.Orchestrator, invocableDescriptions(st.team)),
 	})
 	out = append(out, boundHistory(st.history)...)
 	return out
@@ -127,6 +174,15 @@ func invocableNames(team TeamDefinition) []string {
 		names = append(names, m.Agent.Name)
 	}
 	return names
+}
+
+func invocableDescriptions(team TeamDefinition) []string {
+	subs := team.Subagents()
+	out := make([]string, 0, len(subs))
+	for _, m := range subs {
+		out = append(out, m.Agent.Name+" ("+m.CapabilityHint()+")")
+	}
+	return out
 }
 
 func boundHistory(h []Message) []Message {

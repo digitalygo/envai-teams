@@ -289,25 +289,25 @@ func TestPgbouncerRuntimeForegroundWithRealTeam(t *testing.T) {
 	}
 
 	events := buf.Events()
-	started := firstPayload(events, EventCompletionStarted)
-	if started == nil {
-		t.Fatal("completion.started missing")
+	started := eventsOfType(events, EventAgentStarted)
+	if len(started) != 2 {
+		t.Fatal("agent.started missing: want the orchestrator + the child")
 	}
-	if started["team_id"] != fx.teamID {
-		t.Errorf("completion.started team_id = %v, want %q", started["team_id"], fx.teamID)
-	}
-	model, _ := started["model"].(string)
+	model, _ := started[0].Payload["model"].(string)
 	if model == "" {
-		t.Error("completion.started model is empty")
+		t.Error("orchestrator agent.started model is empty")
 	}
-	if got := len(eventsOfType(events, EventOrchestratorDelegate)); got != 1 {
-		t.Errorf("orchestrator.delegate count = %d, want 1", got)
+	if started[0].Payload["role"] != "orchestrator" {
+		t.Errorf("orchestrator agent.started role = %v, want orchestrator", started[0].Payload["role"])
+	}
+	if got := len(eventsOfType(events, EventAgentDelegated)); got != 1 {
+		t.Errorf("agent.delegated count = %d, want 1", got)
 	}
 	if got := len(eventsOfType(events, EventAgentDone)); got != 1 {
 		t.Errorf("agent.done count = %d, want 1", got)
 	}
-	if last := events[len(events)-1]; last.Type != EventCompletionDone {
-		t.Errorf("final event = %q, want completion.done", last.Type)
+	if last := events[len(events)-1]; last.Type != EventRunTurnCompleted {
+		t.Errorf("final event = %q, want run.turn.completed", last.Type)
 	}
 }
 
@@ -358,7 +358,10 @@ func TestPgbouncerRuntimeBackgroundWithRealTeam(t *testing.T) {
 
 	// One of the parent requests carries the synthetic background wrapper
 	// content AND the fixed processing directive.
-	childID := firstPayload(buf.Events(), EventOrchestratorDelegate)["task"].(string)
+	childID := taskIDFromMessages(parentCalls[1].messages, runningTaskIDRe)
+	if !ValidCompletionID(childID) {
+		t.Fatalf("running task id = %q, want cmpl_ id", childID)
+	}
 	wantWrapper := BackgroundCompleted(childID, "BG", "risultato bg")
 	found := false
 	for _, u := range userMessages(parentCalls[2]) {
@@ -376,15 +379,15 @@ func TestPgbouncerRuntimeBackgroundWithRealTeam(t *testing.T) {
 		t.Errorf("aggregated tokens = %d, want %d", completion.Usage.PromptTokens+completion.Usage.CompletionTokens, want)
 	}
 	events := buf.Events()
-	if last := events[len(events)-1]; last.Type != EventCompletionDone {
-		t.Errorf("final event = %q, want completion.done", last.Type)
+	if last := events[len(events)-1]; last.Type != EventRunTurnCompleted {
+		t.Errorf("final event = %q, want run.turn.completed", last.Type)
 	}
-	donePayload := firstPayload(events, EventCompletionDone)
+	donePayload := firstPayload(events, EventRunTurnCompleted)
 	usage, ok := donePayload["usage"].(map[string]any)
 	if !ok {
-		t.Fatal("completion.done usage missing")
+		t.Fatal("run.turn.completed usage missing")
 	}
-	if usage["prompt_tokens"] != 32 || usage["completion_tokens"] != 54 {
-		t.Errorf("completion.done usage = %v, want 32/54", usage)
+	if usage["input_tokens"] != 32 || usage["output_tokens"] != 54 {
+		t.Errorf("run.turn.completed usage = %v, want 32/54", usage)
 	}
 }

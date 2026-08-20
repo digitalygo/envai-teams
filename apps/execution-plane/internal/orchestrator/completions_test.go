@@ -3,11 +3,13 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"math"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/completions"
+	"github.com/digitalygo/envai-api/apps/execution-plane/internal/sprites"
 )
 
 // fakeWriter captures the last written record for assertions. It implements
@@ -57,7 +59,7 @@ func TestRecordFromCompletion(t *testing.T) {
 		CostUSD:        42,
 		StartedAt:      started,
 		FinishedAt:     finished,
-		Usage:          Usage{PromptTokens: 100, CompletionTokens: 50, SpriteCPUMs: 7, SpriteRAMGBMs: 8},
+		Usage:          Usage{PromptTokens: 100, CompletionTokens: 50, ToolCalls: 4, SpriteCPUMs: 7, SpriteRAMGBMs: 8},
 	}
 
 	rec := RecordFromCompletion(c, "usr_1")
@@ -80,7 +82,7 @@ func TestRecordFromCompletion(t *testing.T) {
 	if rec.DurationMs == nil || *rec.DurationMs != 2500 {
 		t.Errorf("DurationMs = %v, want 2500", rec.DurationMs)
 	}
-	if rec.Usage.PromptTokens != 100 || rec.Usage.CompletionTokens != 50 || rec.Usage.SpriteCPUMs != 7 || rec.Usage.SpriteRAMGBMs != 8 {
+	if rec.Usage.PromptTokens != 100 || rec.Usage.CompletionTokens != 50 || rec.Usage.ToolCalls != 4 || rec.Usage.SpriteCPUMs != 7 || rec.Usage.SpriteRAMGBMs != 8 {
 		t.Errorf("Usage = %+v", rec.Usage)
 	}
 	if rec.CostUSD != 42 || rec.Status != StatusSucceeded || rec.FinishReason != FinishStop {
@@ -200,9 +202,91 @@ func TestRunAggregatesLLMCosts(t *testing.T) {
 		t.Errorf("record CostUSD = %v, want %v", rec.CostUSD, want)
 	}
 
-	done := firstPayload(buf.Events(), EventCompletionDone)
-	if done["cost_usd"] != want {
-		t.Errorf("completion.done cost_usd = %v, want %v", done["cost_usd"], want)
+	done := firstPayload(buf.Events(), EventRunTurnCompleted)
+	if done["cost"] != want {
+		t.Errorf("run.turn.completed cost = %v, want %v", done["cost"], want)
+	}
+}
+
+// TestRunAggregatesToolUsage verifies that a child execute tool call is
+// counted and its Sprite metrics (CPU ms, RAM GB-ms) are aggregated into the
+// parent usage, surfaced on the agent.tool.complete payload and the terminal
+// usage map, and priced into the completion cost as the flat per-tool-call
+// charge plus the Sprite runtime.
+func TestRunAggregatesToolUsage(t *testing.T) {
+	t.Parallel()
+
+	const cpuMs = int64(1500)
+	const ramGBMs = int64(768)
+
+	team := testTeam(nil, member("researcher", PermissionSet{"execute": true}))
+	resolver := &fakeResolver{team: team, defaults: map[string]string{
+		RoleOrchestrator: "orch-model",
+		RoleSubagent:     "sub-model",
+	}}
+	provider := newFakeProvider(
+		[]providerHandler{
+			respondUsage("", 10, 20, delegateCall("call_1", "Esegui", "Esegui X", "researcher", "", false)),
+			respondUsage("Sintesi", 50, 60),
+		},
+		[]providerHandler{
+			respondUsage("", 30, 40, ToolCall{ID: "exec_1", Name: "execute", Arguments: `{"code":"print(1)","language":"python"}`}),
+			respondUsage("Risultato codice", 5, 7),
+		},
+	)
+	rt := newTestRuntime(resolver, provider)
+	rt.SetCodeExecutor(&fakeCodeExecutor{res: sprites.ExecResult{CPUMs: cpuMs, RAMGBMs: ramGBMs}})
+	buf := &EventBuffer{}
+
+	completion, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if completion.Usage.ToolCalls != 1 {
+		t.Errorf("aggregated tool calls = %d, want 1", completion.Usage.ToolCalls)
+	}
+	if completion.Usage.SpriteCPUMs != cpuMs {
+		t.Errorf("aggregated sprite cpu ms = %d, want %d", completion.Usage.SpriteCPUMs, cpuMs)
+	}
+	if completion.Usage.SpriteRAMGBMs != ramGBMs {
+		t.Errorf("aggregated sprite ram gb-ms = %d, want %d", completion.Usage.SpriteRAMGBMs, ramGBMs)
+	}
+
+	// The agent.tool.complete event carries the raw Sprite usage payload.
+	completes := eventsOfType(buf.Events(), EventAgentToolComplete)
+	if len(completes) != 1 {
+		t.Fatalf("agent.tool.complete count = %d, want 1", len(completes))
+	}
+	u, ok := completes[0].Payload["usage"].(map[string]any)
+	if !ok {
+		t.Fatalf("agent.tool.complete usage = %v, want object", completes[0].Payload["usage"])
+	}
+	if u["sprite_ms"] != cpuMs || u["sprite_ram_gb_ms"] != ramGBMs {
+		t.Errorf("agent.tool.complete usage = %v, want sprite_ms %d sprite_ram_gb_ms %d", u, cpuMs, ramGBMs)
+	}
+
+	// The terminal usage map includes the aggregated Sprite metrics and the
+	// tool call count.
+	done := firstPayload(buf.Events(), EventRunTurnCompleted)
+	usage, ok := done["usage"].(map[string]any)
+	if !ok {
+		t.Fatalf("run.turn.completed usage = %v, want object", done["usage"])
+	}
+	if usage["sprite_ms"] != cpuMs {
+		t.Errorf("run.turn.completed sprite_ms = %v, want %d", usage["sprite_ms"], cpuMs)
+	}
+	if usage["sprite_ram_gb_ms"] != ramGBMs {
+		t.Errorf("run.turn.completed sprite_ram_gb_ms = %v, want %d", usage["sprite_ram_gb_ms"], ramGBMs)
+	}
+	if usage["tool_calls"] != 1 {
+		t.Errorf("run.turn.completed tool_calls = %v, want 1", usage["tool_calls"])
+	}
+
+	// The completion cost prices the flat per-tool-call charge plus the
+	// Sprite CPU/RAM runtime at the default Fly.io rates.
+	wantCost := 0.001 + float64(cpuMs)*(0.07/3_600_000) + float64(ramGBMs)*(0.04375/3_600_000)
+	if math.Abs(completion.CostUSD-wantCost) > 1e-9 {
+		t.Errorf("completion.CostUSD = %v, want %v (tool call + sprite)", completion.CostUSD, wantCost)
 	}
 }
 
@@ -257,9 +341,9 @@ func TestRunWritesCompletionRecord(t *testing.T) {
 	}
 
 	// The terminal event carries the same cost.
-	done := firstPayload(buf.Events(), EventCompletionDone)
-	if done["cost_usd"] != float64(0.000023) {
-		t.Errorf("completion.done cost_usd = %v, want 0.000023", done["cost_usd"])
+	done := firstPayload(buf.Events(), EventRunTurnCompleted)
+	if done["cost"] != float64(0.000023) {
+		t.Errorf("run.turn.completed cost = %v, want 0.000023", done["cost"])
 	}
 }
 

@@ -76,6 +76,19 @@ func (m *Middleware) Wrap(next http.Handler) http.Handler {
 	})
 }
 
+// WrapAuthenticate validates the bearer JWT and injects Identity, without
+// workspace/chat target authorization. Run endpoints scope authorization to
+// the run_id, so they authenticate here and authorize against the session.
+func (m *Middleware) WrapAuthenticate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, ok := m.authenticateToken(w, r)
+		if !ok {
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(WithIdentity(r.Context(), id)))
+	})
+}
+
 type bearerState int
 
 const (
@@ -95,7 +108,45 @@ func extractBearer(r *http.Request) (string, bearerState) {
 	return strings.TrimPrefix(h, "Bearer "), bearerOK
 }
 
+// authenticate authorizes the request against its workspace/chat targets:
+// JWT validation first (authenticateToken), then the target extraction and
+// the workspace/chat authorization.
 func (m *Middleware) authenticate(w http.ResponseWriter, r *http.Request) (Identity, bool) {
+	id, ok := m.authenticateToken(w, r)
+	if !ok {
+		return Identity{}, false
+	}
+
+	workspaceID, chatID, ok := m.targets(w, r)
+	if !ok {
+		return Identity{}, false
+	}
+
+	if err := m.db.AuthorizeWorkspace(r.Context(), workspaceID, id.UserID); err != nil {
+		if errors.Is(err, ErrWorkspaceDenied) {
+			writeError(w, http.StatusForbidden, "access_denied", msgWorkspaceDenied)
+		} else {
+			writeError(w, http.StatusServiceUnavailable, "unavailable", msgAuthzUnavailable)
+		}
+		return Identity{}, false
+	}
+
+	if err := m.db.AuthorizeChat(r.Context(), chatID, workspaceID); err != nil {
+		if errors.Is(err, ErrChatDenied) {
+			writeError(w, http.StatusForbidden, "access_denied", msgChatDenied)
+		} else {
+			writeError(w, http.StatusServiceUnavailable, "unavailable", msgAuthzUnavailable)
+		}
+		return Identity{}, false
+	}
+
+	return id, true
+}
+
+// authenticateToken validates the bearer JWT against the JWKS, the Redis
+// revocation denylist and the api_keys table, returning the Identity of the
+// caller on success. It writes the error response itself on failure.
+func (m *Middleware) authenticateToken(w http.ResponseWriter, r *http.Request) (Identity, bool) {
 	raw, state := extractBearer(r)
 	switch state {
 	case bearerMissing:
@@ -160,29 +211,6 @@ func (m *Middleware) authenticate(w http.ResponseWriter, r *http.Request) (Ident
 		case errors.Is(err, ErrKeyNotFound), errors.Is(err, ErrKeyUserMismatch):
 			writeError(w, http.StatusUnauthorized, "unauthenticated", msgInvalidToken)
 		default:
-			writeError(w, http.StatusServiceUnavailable, "unavailable", msgAuthzUnavailable)
-		}
-		return Identity{}, false
-	}
-
-	workspaceID, chatID, ok := m.targets(w, r)
-	if !ok {
-		return Identity{}, false
-	}
-
-	if err := m.db.AuthorizeWorkspace(r.Context(), workspaceID, tok.Claims.Subject); err != nil {
-		if errors.Is(err, ErrWorkspaceDenied) {
-			writeError(w, http.StatusForbidden, "access_denied", msgWorkspaceDenied)
-		} else {
-			writeError(w, http.StatusServiceUnavailable, "unavailable", msgAuthzUnavailable)
-		}
-		return Identity{}, false
-	}
-
-	if err := m.db.AuthorizeChat(r.Context(), chatID, workspaceID); err != nil {
-		if errors.Is(err, ErrChatDenied) {
-			writeError(w, http.StatusForbidden, "access_denied", msgChatDenied)
-		} else {
 			writeError(w, http.StatusServiceUnavailable, "unavailable", msgAuthzUnavailable)
 		}
 		return Identity{}, false

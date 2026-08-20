@@ -22,15 +22,22 @@ func TestRouterStatusCodes(t *testing.T) {
 		path   string
 		want   int
 	}{
-		{"canonical chat completions unauthenticated", http.MethodPost, "/api/v1/chat/completions", http.StatusUnauthorized},
-		{"canonical native completions unauthenticated", http.MethodPost, "/api/v1/completions/native", http.StatusUnauthorized},
-		{"canonical native websocket unauthenticated", http.MethodGet, "/api/v1/completions/native/ws", http.StatusUnauthorized},
-		{"legacy chat completions", http.MethodPost, "/v1/chat/completions", http.StatusNotFound},
-		{"legacy native completions", http.MethodPost, "/v1/completions/native", http.StatusNotFound},
-		{"legacy native websocket", http.MethodGet, "/v1/completions/native/ws", http.StatusNotFound},
-		{"GET canonical chat completions", http.MethodGet, "/api/v1/chat/completions", http.StatusMethodNotAllowed},
-		{"GET canonical native completions", http.MethodGet, "/api/v1/completions/native", http.StatusMethodNotAllowed},
+		{"open run unauthenticated", http.MethodPost, "/api/v1/runs", http.StatusUnauthorized},
+		{"list runs unauthenticated", http.MethodGet, "/api/v1/runs", http.StatusUnauthorized},
+		{"get run unauthenticated", http.MethodGet, "/api/v1/runs/run_x", http.StatusUnauthorized},
+		{"run events unauthenticated", http.MethodGet, "/api/v1/runs/run_x/events", http.StatusUnauthorized},
+		{"run input unauthenticated", http.MethodPost, "/api/v1/runs/run_x/input", http.StatusUnauthorized},
+		{"run cancel unauthenticated", http.MethodPost, "/api/v1/runs/run_x/cancel", http.StatusUnauthorized},
+		{"run close unauthenticated", http.MethodPost, "/api/v1/runs/run_x/close", http.StatusUnauthorized},
+		{"run tool-output unauthenticated", http.MethodPost, "/api/v1/runs/run_x/tool-output", http.StatusUnauthorized},
+		{"run approval unauthenticated", http.MethodPost, "/api/v1/runs/run_x/approval", http.StatusUnauthorized},
+		{"run steer unauthenticated", http.MethodPost, "/api/v1/runs/run_x/steer", http.StatusUnauthorized},
+		{"capabilities unauthenticated", http.MethodGet, "/api/v1/capabilities", http.StatusUnauthorized},
 		{"health", http.MethodGet, "/health", http.StatusOK},
+		{"legacy runs", http.MethodPost, "/v1/runs", http.StatusNotFound},
+		{"legacy chat completions", http.MethodPost, "/v1/chat/completions", http.StatusNotFound},
+		{"removed canonical chat completions", http.MethodPost, "/api/v1/chat/completions", http.StatusNotFound},
+		{"removed canonical native completions", http.MethodPost, "/api/v1/completions/native", http.StatusNotFound},
 	}
 
 	for _, tt := range tests {
@@ -56,16 +63,24 @@ func TestRouterUnauthenticatedBody(t *testing.T) {
 		t.Fatalf("NewRouter() error = %v", err)
 	}
 
-	const wantBody = `{"error":{"type":"unauthenticated","message":"missing bearer token"}}` + "\n"
+	const wantBody = `{"error":{"type":"unauthenticated","message":"missing bearer token"}}`
 
 	tests := []struct {
 		name   string
 		method string
 		path   string
 	}{
-		{"chat completions", http.MethodPost, "/api/v1/chat/completions"},
-		{"native completions", http.MethodPost, "/api/v1/completions/native"},
-		{"native websocket", http.MethodGet, "/api/v1/completions/native/ws"},
+		{"open run", http.MethodPost, "/api/v1/runs"},
+		{"list runs", http.MethodGet, "/api/v1/runs"},
+		{"get run", http.MethodGet, "/api/v1/runs/run_x"},
+		{"run events", http.MethodGet, "/api/v1/runs/run_x/events"},
+		{"run input", http.MethodPost, "/api/v1/runs/run_x/input"},
+		{"run cancel", http.MethodPost, "/api/v1/runs/run_x/cancel"},
+		{"run close", http.MethodPost, "/api/v1/runs/run_x/close"},
+		{"run tool-output", http.MethodPost, "/api/v1/runs/run_x/tool-output"},
+		{"run approval", http.MethodPost, "/api/v1/runs/run_x/approval"},
+		{"run steer", http.MethodPost, "/api/v1/runs/run_x/steer"},
+		{"capabilities", http.MethodGet, "/api/v1/capabilities"},
 	}
 
 	for _, tt := range tests {
@@ -79,25 +94,10 @@ func TestRouterUnauthenticatedBody(t *testing.T) {
 			if rec.Code != http.StatusUnauthorized {
 				t.Fatalf("%s %s status = %d, want %d", tt.method, tt.path, rec.Code, http.StatusUnauthorized)
 			}
-			if body := rec.Body.String(); body != wantBody {
+			if body := strings.TrimSpace(rec.Body.String()); body != wantBody {
 				t.Errorf("%s %s body = %q, want %q", tt.method, tt.path, body, wantBody)
 			}
 		})
-	}
-}
-
-func TestNotImplementedPayload(t *testing.T) {
-	t.Parallel()
-
-	rec := httptest.NewRecorder()
-	notImplemented(rec, httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions", nil))
-
-	const wantBody = `{"error":{"type":"not_implemented","message":"execution plane not yet implemented"}}`
-	if rec.Code != http.StatusNotImplemented {
-		t.Errorf("status = %d, want %d", rec.Code, http.StatusNotImplemented)
-	}
-	if body := strings.TrimSpace(rec.Body.String()); body != wantBody {
-		t.Errorf("body = %q, want %q", body, wantBody)
 	}
 }
 
