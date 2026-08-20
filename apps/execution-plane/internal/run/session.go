@@ -329,6 +329,20 @@ func (s *Session) touchLocked() {
 	}
 }
 
+// heartbeatPing returns a wire-only ping envelope with the run id filled and
+// re-arms the session TTL, without assigning a seq, buffering the event, or
+// fanning it out to subscribers. Session.Stream writes the returned event
+// directly to the requesting connection so pings never enter the replay
+// buffer nor evict buffered events.
+func (s *Session) heartbeatPing() orchestrator.Event {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.touchLocked()
+	e := orchestrator.NewEvent(orchestrator.EventPing, nil, map[string]any{})
+	e.RunID = s.runID
+	return e
+}
+
 // expire is the TTL timer callback: it transitions the session to expired,
 // emits run.expired, closes subscribers and deregisters the session.
 func (s *Session) expire() {

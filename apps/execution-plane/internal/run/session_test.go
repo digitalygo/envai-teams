@@ -416,3 +416,41 @@ func (r *streamRecorder) Snapshot() string {
 	defer r.mu.Unlock()
 	return r.body.String()
 }
+
+func TestPingIsWireOnly(t *testing.T) {
+	mgr, _ := newTestManager(t, newOKProvider(), Config{TTL: time.Minute, HeartbeatInterval: 10 * time.Millisecond})
+	sess := openTestRun(t, mgr)
+
+	rec := newStreamRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/runs/"+sess.RunID()+"/events?after=0", nil)
+	req = req.WithContext(rec.ctx)
+
+	doneCh := make(chan struct{})
+	go func() {
+		sess.Stream(rec, req, 0)
+		close(doneCh)
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(rec.Snapshot(), `"type":"ping"`) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	rec.cancel()
+	select {
+	case <-doneCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stream did not return after request cancellation")
+	}
+
+	if !strings.Contains(rec.Snapshot(), `"type":"ping"`) {
+		t.Fatal("Stream missing ping heartbeat on the wire")
+	}
+	for _, e := range sess.Replay(0) {
+		if e.Type == orchestrator.EventPing {
+			t.Fatalf("Replay(0) contains a ping event (seq %d); pings must be wire-only", e.Seq)
+		}
+	}
+}

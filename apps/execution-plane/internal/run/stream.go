@@ -54,10 +54,11 @@ func (s *Session) Stream(w http.ResponseWriter, r *http.Request, after int64) {
 			}
 			writeEvent(e)
 		case <-ticker.C:
-			// Heartbeat: append assigns a real seq so replay keeps
-			// working; the fan-out delivers it to this subscriber and
-			// the loop writes it above.
-			s.appendEvent(orchestrator.NewEvent(orchestrator.EventPing, nil, map[string]any{}))
+			// Heartbeat: wire-only keepalive that re-arms the session
+			// TTL without entering the replay buffer or the subscriber
+			// fan-out, so pings are never replayed nor evict buffered
+			// events.
+			writeEvent(s.heartbeatPing())
 		case <-r.Context().Done():
 			return
 		}
