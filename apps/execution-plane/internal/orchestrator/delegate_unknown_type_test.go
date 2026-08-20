@@ -34,13 +34,14 @@ func TestDelegateUnknownType(t *testing.T) {
 		t.Fatalf("completion.Status = %q, want succeeded", completion.Status)
 	}
 
-	// No child was created: no child provider call and no child events.
+	// No child was created: no child provider call and no child events (only
+	// the orchestrator's own agent.started).
 	if got := len(provider.ChildCalls()); got != 0 {
 		t.Errorf("child call count = %d, want 0", got)
 	}
 	events := buf.Events()
-	if got := len(eventsOfType(events, EventAgentStarted)); got != 0 {
-		t.Errorf("agent.started count = %d, want 0", got)
+	if got := len(eventsOfType(events, EventAgentStarted)); got != 1 {
+		t.Errorf("agent.started count = %d, want 1 (only the orchestrator)", got)
 	}
 
 	parentCalls := provider.ParentCalls()
@@ -59,11 +60,11 @@ func TestDelegateUnknownType(t *testing.T) {
 	}
 
 	// The parent continued and finalized normally.
-	if got := len(eventsOfType(events, EventOrchestratorDone)); got != 1 {
-		t.Errorf("orchestrator.done count = %d, want 1", got)
+	if got := len(eventsOfType(events, EventAgentTextDone)); got != 1 {
+		t.Errorf("agent.text.done count = %d, want 1", got)
 	}
-	if last := events[len(events)-1]; last.Type != EventCompletionDone {
-		t.Errorf("last event = %q, want completion.done", last.Type)
+	if last := events[len(events)-1]; last.Type != EventRunTurnCompleted {
+		t.Errorf("last event = %q, want run.turn.completed", last.Type)
 	}
 }
 

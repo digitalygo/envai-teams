@@ -156,7 +156,12 @@ func (s *bgScheduler) execute(child *childRun) {
 	default:
 		summary = sanitizeError(runErr)
 	}
-	_ = st.emit(EventAgentDone, child.id, st.parent.ID, child.agent, map[string]any{"summary": summary})
+	_ = st.emit(EventAgentDone, child.agent, map[string]any{
+		"status":      statusFor(runErr),
+		"summary":     summary,
+		"usage":       usageMapForChild(child),
+		"duration_ms": durationMsForChild(child),
+	})
 
 	if st.ctx.Err() == nil {
 		select {

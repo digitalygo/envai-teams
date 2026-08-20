@@ -8,7 +8,8 @@ import (
 
 // TestPromptInjection covers the orchestrator system prompt assembly: the
 // first provider call's system message is OrchestratorPrompt with ALL member
-// names (only the invocable subagent members, never primary members).
+// names (only the invocable subagent members, never primary members), each
+// annotated with its capability hint.
 func TestPromptInjection(t *testing.T) {
 	t.Parallel()
 
@@ -22,12 +23,12 @@ func TestPromptInjection(t *testing.T) {
 		},
 		Members: []Member{
 			{
-				Agent:    AgentDefinition{ID: "agt_researcher", Name: "researcher", Mode: ModeSubagent},
+				Agent:    AgentDefinition{ID: "agt_researcher", Name: "researcher", Mode: ModeSubagent, Permissions: PermissionSet{"execute": true}},
 				Position: 0,
 				Role:     "leaf",
 			},
 			{
-				Agent:    AgentDefinition{ID: "agt_coder", Name: "coder", Mode: ModeSubagent},
+				Agent:    AgentDefinition{ID: "agt_coder", Name: "coder", Mode: ModeSubagent, CanWriteSkills: true},
 				Position: 1,
 				Role:     "leaf",
 			},
@@ -56,12 +57,12 @@ func TestPromptInjection(t *testing.T) {
 		t.Fatalf("parent call count = %d, want 1", len(calls))
 	}
 	system := firstSystem(calls[0])
-	want := OrchestratorPrompt(team.Orchestrator, []string{"researcher", "coder"})
+	want := OrchestratorPrompt(team.Orchestrator, invocableDescriptions(team))
 	if system != want {
 		t.Errorf("system prompt mismatch:\ngot:\n%s\nwant:\n%s", system, want)
 	}
-	if !strings.Contains(system, "researcher, coder") {
-		t.Errorf("system prompt missing member names: %q", system)
+	if !strings.Contains(system, "researcher (esecuzione codice), coder (crea skills)") {
+		t.Errorf("system prompt missing member capability hints: %q", system)
 	}
 	if strings.Contains(system, "boss") {
 		t.Errorf("system prompt leaks the primary member name: %q", system)
@@ -72,5 +73,8 @@ func TestPromptInjection(t *testing.T) {
 	}
 	if !strings.Contains(calls[0].tools[0].Description, "researcher, coder") {
 		t.Errorf("delegate_task description missing types: %q", calls[0].tools[0].Description)
+	}
+	if !strings.Contains(calls[0].tools[0].Description, "Subagent disponibili: researcher (esecuzione codice), coder (crea skills)") {
+		t.Errorf("delegate_task description missing capability hints: %q", calls[0].tools[0].Description)
 	}
 }

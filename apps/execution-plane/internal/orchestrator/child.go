@@ -21,10 +21,15 @@ func (rt *Runtime) runChild(ctx context.Context, team TeamDefinition, member Mem
 	}
 
 	iter := 0
+	var toolFPs []string
+	var loopWarnings int
+	tools := buildSubagentTools(child.st.fs, rt.CodeExecutor(), derived, member.Agent)
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", errChildCancelled
 		}
+		history = dedupToolHistory(history, maxDedupToolResults)
+		history = purgeOldToolErrors(history, minErrorPurgeFollow)
 		if ups := child.drainUpdates(); len(ups) > 0 {
 			history = appendContextUpdateMessages(history, ups)
 		}
@@ -34,7 +39,17 @@ func (rt *Runtime) runChild(ctx context.Context, team TeamDefinition, member Mem
 		}
 		iter++
 
-		res, err := rt.provider.Chat(ctx, c.Model, history, nil)
+		var res ProviderResponse
+		var err error
+		var streamed string
+		if sp, ok := rt.provider.(StreamingProvider); ok {
+			res, err = sp.ChatStream(ctx, c.Model, history, tools, func(delta string) error {
+				streamed += delta
+				return child.st.emit(EventAgentTextDelta, child.agent, map[string]any{"delta": delta})
+			})
+		} else {
+			res, err = rt.provider.Chat(ctx, c.Model, history, tools)
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return "", errChildCancelled
@@ -44,7 +59,11 @@ func (rt *Runtime) runChild(ctx context.Context, team TeamDefinition, member Mem
 		c.Usage.PromptTokens += res.PromptTokens
 		c.Usage.CompletionTokens += res.CompletionTokens
 		c.Usage.CostUSD += res.CostUSD
-		history = append(history, Message{Role: "assistant", Content: res.Message.Content})
+		content := res.Message.Content
+		if streamed != "" {
+			content = streamed
+		}
+		history = append(history, Message{Role: "assistant", Content: content})
 
 		if ups := child.drainUpdates(); len(ups) > 0 {
 			history = appendContextUpdateMessages(history, ups)
@@ -52,17 +71,60 @@ func (rt *Runtime) runChild(ctx context.Context, team TeamDefinition, member Mem
 		}
 
 		if len(res.Message.ToolCalls) > 0 {
-			for range res.Message.ToolCalls {
-				history = append(history, Message{Role: "tool", Content: StructuredToolError("no_tools", "no tools available")})
+			for _, tc := range res.Message.ToolCalls {
+				fp := toolFingerprint(tc.Name, tc.Arguments)
+				toolFPs = append(toolFPs, fp)
+				if hasRepeatedPattern(toolFPs, 3) {
+					loopWarnings++
+					if loopWarnings >= loopEscalateAfter {
+						return "", fmt.Errorf("%w: %s", errToolLoop, tc.Name)
+					}
+					history = append(history, Message{Role: "user", Content: loopWarningMessage})
+					toolFPs = nil
+					break
+				}
+				callID := NewCallID()
+				if err := child.st.emit(EventAgentToolStart, child.agent, map[string]any{
+					"call_id":   callID,
+					"tool_name": tc.Name,
+					"kind":      kindForTool(tc.Name),
+					"args":      parsedArgsOrEmpty(tc.Arguments),
+				}); err != nil {
+					return "", err
+				}
+				content, _, isError, usage := rt.executeSubagentTool(ctx, child.st.fs, rt.CodeExecutor(), tc)
+				c.Usage.ToolCalls++
+				if usage != nil {
+					if v, ok := usage["sprite_ms"].(int64); ok {
+						c.Usage.SpriteCPUMs += v
+					}
+					if v, ok := usage["sprite_ram_gb_ms"].(int64); ok {
+						c.Usage.SpriteRAMGBMs += v
+					}
+				}
+				history = append(history, Message{Role: "tool", Content: content})
+				payload := map[string]any{
+					"call_id":  callID,
+					"result":   content,
+					"is_error": isError,
+				}
+				if usage != nil {
+					payload["usage"] = usage
+				}
+				if err := child.st.emit(EventAgentToolComplete, child.agent, payload); err != nil {
+					return "", err
+				}
 			}
 			continue
 		}
 
-		if res.Message.Content != "" {
-			if err := child.st.emit(EventAgentDelta, c.ID, child.st.parent.ID, child.agent, map[string]any{"text": res.Message.Content}); err != nil {
-				return "", err
+		if content != "" {
+			if streamed == "" {
+				if err := child.st.emit(EventAgentTextDelta, child.agent, map[string]any{"delta": content}); err != nil {
+					return "", err
+				}
 			}
-			return res.Message.Content, nil
+			return content, nil
 		}
 	}
 }

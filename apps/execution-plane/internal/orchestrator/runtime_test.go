@@ -3,15 +3,17 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/subagent"
 )
 
 // TestRunHappyPath covers the no-delegation run: the events sequence starts
-// with completion.started (model + team_id), streams agent.delta, closes with
-// orchestrator.done and completion.done last, and the returned completion
-// carries team id, effective model and the aggregated usage.
+// with run.turn.started and the orchestrator agent.started, streams
+// agent.text.delta, closes with agent.text.done and run.turn.completed last,
+// and the returned completion carries team id, effective model, the generated
+// instance id and the aggregated usage.
 func TestRunHappyPath(t *testing.T) {
 	t.Parallel()
 
@@ -31,6 +33,9 @@ func TestRunHappyPath(t *testing.T) {
 	}
 	if !ValidCompletionID(completion.ID) {
 		t.Errorf("completion.ID = %q, want cmpl_ shape", completion.ID)
+	}
+	if completion.InstanceID == "" || !strings.HasPrefix(completion.InstanceID, "ag_") {
+		t.Errorf("completion.InstanceID = %q, want generated ag_ id", completion.InstanceID)
 	}
 	if completion.TeamID != team.ID {
 		t.Errorf("completion.TeamID = %q, want %q", completion.TeamID, team.ID)
@@ -58,57 +63,83 @@ func TestRunHappyPath(t *testing.T) {
 	if len(events) == 0 {
 		t.Fatal("no events emitted")
 	}
-	if events[0].Type != EventCompletionStarted {
-		t.Errorf("first event = %q, want completion.started", events[0].Type)
+	if events[0].Type != EventRunTurnStarted {
+		t.Errorf("first event = %q, want run.turn.started", events[0].Type)
 	}
 	last := events[len(events)-1]
-	if last.Type != EventCompletionDone {
-		t.Errorf("last event = %q, want completion.done", last.Type)
+	if last.Type != EventRunTurnCompleted {
+		t.Errorf("last event = %q, want run.turn.completed", last.Type)
 	}
 
-	started := firstPayload(events, EventCompletionStarted)
-	if started["model"] != "orch-model" {
-		t.Errorf("completion.started model = %v, want orch-model", started["model"])
+	turnStarted := firstPayload(events, EventRunTurnStarted)
+	if turnStarted["turn_id"] == "" {
+		t.Errorf("run.turn.started turn_id = %v, want a turn id", turnStarted["turn_id"])
 	}
-	if started["team_id"] != team.ID {
-		t.Errorf("completion.started team_id = %v, want %q", started["team_id"], team.ID)
-	}
-	if started["chat_id"] != "cht_1" {
-		t.Errorf("completion.started chat_id = %v, want cht_1", started["chat_id"])
+	if turnStarted["input"] != "Ciao" {
+		t.Errorf("run.turn.started input = %v, want Ciao", turnStarted["input"])
 	}
 
-	delta := eventsOfType(events, EventAgentDelta)
+	started := eventsOfType(events, EventAgentStarted)
+	if len(started) != 1 {
+		t.Fatalf("agent.started count = %d, want 1 (the orchestrator)", len(started))
+	}
+	if started[0].Payload["name"] != "orchestrator" || started[0].Payload["role"] != "orchestrator" {
+		t.Errorf("orchestrator agent.started = %v, want name/role orchestrator", started[0].Payload)
+	}
+	if started[0].Payload["model"] != "orch-model" {
+		t.Errorf("orchestrator agent.started model = %v, want orch-model", started[0].Payload["model"])
+	}
+	if started[0].Payload["parent_id"] != nil {
+		t.Errorf("orchestrator agent.started parent_id = %v, want nil", started[0].Payload["parent_id"])
+	}
+	if started[0].Agent == nil || started[0].Agent.InstanceID != completion.InstanceID {
+		t.Errorf("orchestrator agent.started agent = %+v, want instance %q", started[0].Agent, completion.InstanceID)
+	}
+
+	delta := eventsOfType(events, EventAgentTextDelta)
 	if len(delta) != 1 {
-		t.Fatalf("agent.delta count = %d, want 1", len(delta))
+		t.Fatalf("agent.text.delta count = %d, want 1", len(delta))
 	}
-	if delta[0].Payload["text"] != "Hello, world!" {
-		t.Errorf("agent.delta text = %v, want Hello, world!", delta[0].Payload["text"])
+	if delta[0].Payload["delta"] != "Hello, world!" {
+		t.Errorf("agent.text.delta delta = %v, want Hello, world!", delta[0].Payload["delta"])
 	}
 
-	done := eventsOfType(events, EventOrchestratorDone)
+	done := eventsOfType(events, EventAgentTextDone)
 	if len(done) != 1 {
-		t.Fatalf("orchestrator.done count = %d, want 1", len(done))
+		t.Fatalf("agent.text.done count = %d, want 1", len(done))
 	}
-	if done[0].Payload["final_message"] != "Hello, world!" {
-		t.Errorf("orchestrator.done final_message = %v, want Hello, world!", done[0].Payload["final_message"])
+	if done[0].Payload["text"] != "Hello, world!" {
+		t.Errorf("agent.text.done text = %v, want Hello, world!", done[0].Payload["text"])
 	}
 
-	donePayload := firstPayload(events, EventCompletionDone)
+	donePayload := firstPayload(events, EventRunTurnCompleted)
 	usage, ok := donePayload["usage"].(map[string]any)
 	if !ok {
-		t.Fatalf("completion.done usage = %v, want object", donePayload["usage"])
+		t.Fatalf("run.turn.completed usage = %v, want object", donePayload["usage"])
 	}
-	if usage["prompt_tokens"] != 10 || usage["completion_tokens"] != 20 {
-		t.Errorf("completion.done usage = %v, want 10/20", usage)
+	if usage["input_tokens"] != 10 || usage["output_tokens"] != 20 {
+		t.Errorf("run.turn.completed usage = %v, want 10/20", usage)
 	}
-	if usage["sprite_cpu_ms"] != int64(0) || usage["sprite_ram_gb_ms"] != int64(0) {
-		t.Errorf("completion.done sprite usage = %v, want 0 in M5", usage)
+	if usage["sprite_ms"] != int64(0) {
+		t.Errorf("run.turn.completed sprite usage = %v, want 0 in M5", usage["sprite_ms"])
 	}
-	if donePayload["cost_usd"] != float64(0) {
-		t.Errorf("completion.done cost_usd = %v, want 0 for a provider without cost", donePayload["cost_usd"])
+	if usage["sprite_ram_gb_ms"] != int64(0) {
+		t.Errorf("run.turn.completed sprite ram usage = %v, want 0 in M5", usage["sprite_ram_gb_ms"])
+	}
+	if usage["tool_calls"] != 0 {
+		t.Errorf("run.turn.completed tool_calls = %v, want 0 in M5", usage["tool_calls"])
+	}
+	if usage["cost_usd"] != float64(0) {
+		t.Errorf("run.turn.completed usage.cost_usd = %v, want 0 for a provider without cost", usage["cost_usd"])
+	}
+	if donePayload["cost"] != float64(0) {
+		t.Errorf("run.turn.completed cost = %v, want 0 for a provider without cost", donePayload["cost"])
 	}
 	if donePayload["finish_reason"] != FinishStop {
-		t.Errorf("completion.done finish_reason = %v, want stop", donePayload["finish_reason"])
+		t.Errorf("run.turn.completed finish_reason = %v, want stop", donePayload["finish_reason"])
+	}
+	if donePayload["turn_id"] != turnStarted["turn_id"] {
+		t.Errorf("run.turn.completed turn_id = %v, want %v", donePayload["turn_id"], turnStarted["turn_id"])
 	}
 
 	calls := provider.ParentCalls()
@@ -118,7 +149,7 @@ func TestRunHappyPath(t *testing.T) {
 	if calls[0].model != "orch-model" {
 		t.Errorf("parent model = %q, want orch-model", calls[0].model)
 	}
-	if firstSystem(calls[0]) != OrchestratorPrompt(team.Orchestrator, invocableNames(team)) {
+	if firstSystem(calls[0]) != OrchestratorPrompt(team.Orchestrator, invocableDescriptions(team)) {
 		t.Errorf("parent system prompt mismatch:\n%s", firstSystem(calls[0]))
 	}
 	if len(calls[0].tools) != 1 || calls[0].tools[0].Name != "delegate_task" {
@@ -172,7 +203,7 @@ func TestRunInvalidInput(t *testing.T) {
 }
 
 // TestRunTeamResolutionFailure verifies the team_resolution_failed path: the
-// error event is emitted and the resolver error is returned.
+// run.failed event is emitted and the resolver error is returned.
 func TestRunTeamResolutionFailure(t *testing.T) {
 	t.Parallel()
 
@@ -186,14 +217,14 @@ func TestRunTeamResolutionFailure(t *testing.T) {
 		t.Fatalf("Run() error = %v, want %v", err, boom)
 	}
 	events := buf.Events()
-	if len(events) != 1 || events[0].Type != EventCompletionError {
-		t.Fatalf("events = %+v, want a single completion.error", events)
+	if len(events) != 1 || events[0].Type != EventRunFailed {
+		t.Fatalf("events = %+v, want a single run.failed", events)
 	}
 	payload := events[0].Payload
 	if payload["code"] != "team_resolution_failed" {
-		t.Errorf("completion.error code = %v, want team_resolution_failed", payload["code"])
+		t.Errorf("run.failed code = %v, want team_resolution_failed", payload["code"])
 	}
 	if payload["message"] != "db down" {
-		t.Errorf("completion.error message = %v, want db down", payload["message"])
+		t.Errorf("run.failed message = %v, want db down", payload["message"])
 	}
 }

@@ -68,21 +68,19 @@ func TestForegroundPerTurnCap(t *testing.T) {
 	if got := len(provider.ChildCalls()); got != maxForegroundDelegationsPerTurn {
 		t.Fatalf("child call count = %d, want %d", got, maxForegroundDelegationsPerTurn)
 	}
-	if got := len(eventsOfType(buf.Events(), EventOrchestratorDelegate)); got != maxForegroundDelegationsPerTurn {
-		t.Errorf("orchestrator.delegate count = %d, want %d", got, maxForegroundDelegationsPerTurn)
+	if got := len(eventsOfType(buf.Events(), EventAgentDelegated)); got != maxForegroundDelegationsPerTurn {
+		t.Errorf("agent.delegated count = %d, want %d", got, maxForegroundDelegationsPerTurn)
 	}
 	if got := rt.ChildCount(); got != 0 {
 		t.Errorf("ChildCount() = %d after Run, want 0", got)
 	}
 
 	// Map each accepted delegate event to its task id via the description,
-	// then check the 20 tool results in ORIGINAL call order.
+	// then check the 20 tool results in ORIGINAL call order. The delegate
+	// events carry only the child instance id; the completion ids live in the
+	// tool wrappers, which preserve original call order.
 	events := buf.Events()
 	idByDescription := map[string]string{}
-	for _, e := range eventsOfType(events, EventOrchestratorDelegate) {
-		inputs := e.Payload["inputs"].(map[string]any)
-		idByDescription[inputs["description"].(string)] = e.Payload["task"].(string)
-	}
 	parentCalls := provider.ParentCalls()
 	if len(parentCalls) != 2 {
 		t.Fatalf("parent call count = %d, want 2 (the parent continues after the rejected calls)", len(parentCalls))
@@ -90,6 +88,9 @@ func TestForegroundPerTurnCap(t *testing.T) {
 	tools := toolMessages(parentCalls[1])
 	if len(tools) != 20 {
 		t.Fatalf("parent tool messages = %d, want 20 (16 executed + 4 rejected)", len(tools))
+	}
+	for i := 0; i < maxForegroundDelegationsPerTurn; i++ {
+		idByDescription[fmt.Sprintf("Task %d", i)] = taskIDFromMessages([]Message{tools[i]}, completedTaskIDRe)
 	}
 	for i := 0; i < 20; i++ {
 		if i < maxForegroundDelegationsPerTurn {
@@ -112,11 +113,11 @@ func TestForegroundPerTurnCap(t *testing.T) {
 	}
 
 	// The parent still continued and closed with success.
-	if last := events[len(events)-1]; last.Type != EventCompletionDone {
-		t.Errorf("last event = %q, want completion.done", last.Type)
+	if last := events[len(events)-1]; last.Type != EventRunTurnCompleted {
+		t.Errorf("last event = %q, want run.turn.completed", last.Type)
 	}
-	if eventsOfType(events, EventOrchestratorDone) == nil {
-		t.Error("orchestrator.done not emitted")
+	if eventsOfType(events, EventAgentTextDone) == nil {
+		t.Error("agent.text.done not emitted")
 	}
 }
 

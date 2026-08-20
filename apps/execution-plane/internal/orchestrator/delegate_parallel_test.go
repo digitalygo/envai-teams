@@ -63,18 +63,26 @@ func TestDelegateParallel(t *testing.T) {
 		t.Fatalf("child call count = %d, want 2", got)
 	}
 
-	// Map each delegate event to its task id via the description, then check
-	// the tool results in ORIGINAL call order.
+	// Check the delegate events carry title, mode and child instance, then
+	// extract the completion ids from the tool wrappers in ORIGINAL call
+	// order (the task ids live only in the tool messages now).
 	events := buf.Events()
-	idByDescription := map[string]string{}
-	for _, e := range eventsOfType(events, EventOrchestratorDelegate) {
-		inputs := e.Payload["inputs"].(map[string]any)
-		idByDescription[inputs["description"].(string)] = e.Payload["task"].(string)
+	delegates := eventsOfType(events, EventAgentDelegated)
+	if len(delegates) != 2 {
+		t.Fatalf("agent.delegated count = %d, want 2", len(delegates))
 	}
-	idA := idByDescription["Task A"]
-	idB := idByDescription["Task B"]
-	if idA == "" || idB == "" {
-		t.Fatalf("delegate events missing task ids: %v", idByDescription)
+	titles := map[string]bool{}
+	for _, e := range delegates {
+		titles[e.Payload["title"].(string)] = true
+		if e.Payload["mode"] != "foreground" {
+			t.Errorf("agent.delegated mode = %v, want foreground", e.Payload["mode"])
+		}
+		if e.Payload["child_instance_id"] == "" {
+			t.Error("agent.delegated child_instance_id is empty")
+		}
+	}
+	if !titles["Task A"] || !titles["Task B"] {
+		t.Errorf("agent.delegated titles = %v, want Task A and Task B", titles)
 	}
 
 	parentCalls := provider.ParentCalls()
@@ -84,6 +92,11 @@ func TestDelegateParallel(t *testing.T) {
 	tools := toolMessages(parentCalls[1])
 	if len(tools) != 2 {
 		t.Fatalf("parent tool messages = %+v, want 2", tools)
+	}
+	idA := taskIDFromMessages([]Message{tools[0]}, completedTaskIDRe)
+	idB := taskIDFromMessages([]Message{tools[1]}, failedTaskIDRe)
+	if idA == "" || idB == "" {
+		t.Fatalf("tool wrappers missing completion ids: A=%q B=%q", idA, idB)
 	}
 	wantFirst := "<task id=\"" + idA + "\" state=\"completed\">\n" +
 		"<task_result>Alpha output</task_result>\n" +
@@ -99,10 +112,10 @@ func TestDelegateParallel(t *testing.T) {
 	}
 
 	// The parent still finalized (all-settled) and closed with success.
-	if last := events[len(events)-1]; last.Type != EventCompletionDone {
-		t.Errorf("last event = %q, want completion.done", last.Type)
+	if last := events[len(events)-1]; last.Type != EventRunTurnCompleted {
+		t.Errorf("last event = %q, want run.turn.completed", last.Type)
 	}
-	if eventsOfType(events, EventOrchestratorDone) == nil {
-		t.Error("orchestrator.done not emitted")
+	if eventsOfType(events, EventAgentTextDone) == nil {
+		t.Error("agent.text.done not emitted")
 	}
 }

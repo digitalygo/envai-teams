@@ -39,6 +39,7 @@ func parseDelegateArgs(raw string) (delegateArgs, error) {
 type toolResult struct {
 	content string
 	isError bool
+	fatal   bool
 }
 
 func delegationDepthGuard(depth, limit int) error {
@@ -47,9 +48,9 @@ func delegationDepthGuard(depth, limit int) error {
 
 func depthFailureResult(err error, background bool) toolResult {
 	if background {
-		return toolResult{StructuredToolError("depth_limit", err.Error()), true}
+		return toolResult{content: StructuredToolError("depth_limit", err.Error()), isError: true}
 	}
-	return toolResult{ForegroundErrorToolResult("", "failed", err.Error()), true}
+	return toolResult{content: ForegroundErrorToolResult("", "failed", err.Error()), isError: true}
 }
 
 func ForegroundLimitError() string {
@@ -68,15 +69,15 @@ func (rt *Runtime) executeParentTools(st *runState, calls []ToolCall) ([]toolRes
 		case "delegate_task":
 			a, err := parseDelegateArgs(tc.Arguments)
 			if err != nil {
-				results[i] = toolResult{StructuredToolError("invalid_args", ErrInvalidArgsMessage), true}
+				results[i] = toolResult{content: StructuredToolError("invalid_args", ErrInvalidArgsMessage), isError: true}
 				continue
 			}
 			if a.TaskID != "" {
 				if ok, text := st.updateActiveTask(a.TaskID, a.Prompt); ok {
-					results[i] = toolResult{text, false}
+					results[i] = toolResult{content: text, isError: false}
 					continue
 				}
-				results[i] = toolResult{TaskNotActiveError(), true}
+				results[i] = toolResult{content: TaskNotActiveError(), isError: true}
 				continue
 			}
 			if err := delegationDepthGuard(st.depth, rt.cfg.SubagentDepth); err != nil {
@@ -88,14 +89,14 @@ func (rt *Runtime) executeParentTools(st *runState, calls []ToolCall) ([]toolRes
 				continue
 			}
 			if accepted >= maxForegroundDelegationsPerTurn {
-				results[i] = toolResult{ForegroundLimitError(), true}
+				results[i] = toolResult{content: ForegroundLimitError(), isError: true}
 				continue
 			}
 			accepted++
 			fg = append(fg, i)
 			fgArgs[i] = a
 		default:
-			results[i] = toolResult{StructuredToolError("unknown_tool", "unknown tool: "+tc.Name), true}
+			results[i] = toolResult{content: StructuredToolError("unknown_tool", "unknown tool: "+tc.Name), isError: true}
 		}
 	}
 
@@ -111,6 +112,11 @@ func (rt *Runtime) executeParentTools(st *runState, calls []ToolCall) ([]toolRes
 		}
 		_ = g.Wait()
 	}
+	for _, r := range results {
+		if r.fatal {
+			return results, errToolLoop
+		}
+	}
 	return results, nil
 }
 
@@ -120,17 +126,17 @@ func (rt *Runtime) runForegroundDelegate(ctx context.Context, st *runState, a de
 		case gate <- struct{}{}:
 			defer func() { <-gate }()
 		case <-ctx.Done():
-			return toolResult{ForegroundLimitError(), true}
+			return toolResult{content: ForegroundLimitError(), isError: true}
 		}
 	}
 	member, ok := st.subagentByType(a.SubagentType)
 	if !ok {
-		return toolResult{ForegroundErrorToolResult("", "failed", UnknownAgentError(a.SubagentType)), true}
+		return toolResult{content: ForegroundErrorToolResult("", "failed", UnknownAgentError(a.SubagentType)), isError: true}
 	}
 	derived := st.derivePermissions(member)
 	childModel, err := rt.resolver.ResolveMemberModel(ctx, member.Agent, st.model)
 	if err != nil {
-		return toolResult{ForegroundErrorToolResult("", "failed", sanitizeError(err)), true}
+		return toolResult{content: ForegroundErrorToolResult("", "failed", sanitizeError(err)), isError: true}
 	}
 	child := rt.newChildRun(st, member, derived, a, childModel)
 	childCtx, cancel := context.WithCancel(st.ctx)
@@ -139,15 +145,22 @@ func (rt *Runtime) runForegroundDelegate(ctx context.Context, st *runState, a de
 	defer rt.unregisterChild(child.id)
 	defer cancel()
 
-	if err := st.emit(EventOrchestratorDelegate, st.parent.ID, "", orchestratorRef(st.team), map[string]any{
-		"to_agent_id": member.Agent.ID,
-		"task":        child.id,
-		"inputs":      map[string]any{"description": a.Description, "background": false},
+	if err := st.emit(EventAgentDelegated, orchestratorRef(st.team, st.parentInstanceID), map[string]any{
+		"child_instance_id": childInstanceID(child),
+		"child_name":        member.Agent.Name,
+		"mode":              "foreground",
+		"title":             a.Description,
+		"task":              a.Prompt,
 	}); err != nil {
-		return toolResult{ForegroundErrorToolResult("", "failed", sanitizeError(err)), true}
+		return toolResult{content: ForegroundErrorToolResult("", "failed", sanitizeError(err)), isError: true}
 	}
-	if err := st.emit(EventAgentStarted, child.id, st.parent.ID, child.agent, map[string]any{"goal": a.Description}); err != nil {
-		return toolResult{ForegroundErrorToolResult("", "failed", sanitizeError(err)), true}
+	if err := st.emit(EventAgentStarted, child.agent, map[string]any{
+		"name":      child.agent.Name,
+		"role":      child.agent.Role,
+		"model":     child.completion.Model,
+		"parent_id": st.parentInstanceID,
+	}); err != nil {
+		return toolResult{content: ForegroundErrorToolResult("", "failed", sanitizeError(err)), isError: true}
 	}
 
 	out, err := rt.runChild(childCtx, st.team, member, derived, a.Prompt, st.model, child.completion)
@@ -155,57 +168,84 @@ func (rt *Runtime) runForegroundDelegate(ctx context.Context, st *runState, a de
 	st.aggregateChild(child.completion)
 	switch {
 	case err == nil:
-		_ = st.emit(EventAgentDone, child.id, st.parent.ID, child.agent, map[string]any{"summary": out})
-		return toolResult{ForegroundToolResult(child.id, "completed", out), false}
+		_ = st.emit(EventAgentDone, child.agent, map[string]any{
+			"status":      "completed",
+			"summary":     out,
+			"usage":       usageMapForChild(child),
+			"duration_ms": durationMsForChild(child),
+		})
+		return toolResult{content: ForegroundToolResult(child.id, "completed", out), isError: false}
 	case errors.Is(err, errChildCancelled):
-		_ = st.emit(EventAgentDone, child.id, st.parent.ID, child.agent, map[string]any{"summary": "task cancelled"})
-		return toolResult{ForegroundErrorToolResult(child.id, "failed", "task cancelled"), true}
+		_ = st.emit(EventAgentDone, child.agent, map[string]any{
+			"status":      "cancelled",
+			"summary":     "task cancelled",
+			"usage":       usageMapForChild(child),
+			"duration_ms": durationMsForChild(child),
+		})
+		return toolResult{content: ForegroundErrorToolResult(child.id, "failed", "task cancelled"), isError: true}
+	case errors.Is(err, errToolLoop):
+		_ = st.emit(EventAgentDone, child.agent, map[string]any{
+			"status":      "failed",
+			"summary":     sanitizeError(err),
+			"usage":       usageMapForChild(child),
+			"duration_ms": durationMsForChild(child),
+		})
+		return toolResult{content: ForegroundErrorToolResult(child.id, "failed", sanitizeError(err)), isError: true, fatal: true}
 	default:
-		_ = st.emit(EventAgentDone, child.id, st.parent.ID, child.agent, map[string]any{"summary": sanitizeError(err)})
-		return toolResult{ForegroundErrorToolResult(child.id, "failed", sanitizeError(err)), true}
+		_ = st.emit(EventAgentDone, child.agent, map[string]any{
+			"status":      "failed",
+			"summary":     sanitizeError(err),
+			"usage":       usageMapForChild(child),
+			"duration_ms": durationMsForChild(child),
+		})
+		return toolResult{content: ForegroundErrorToolResult(child.id, "failed", sanitizeError(err)), isError: true}
 	}
 }
 
 func (rt *Runtime) runBackgroundDelegate(st *runState, a delegateArgs) toolResult {
 	member, ok := st.subagentByType(a.SubagentType)
 	if !ok {
-		return toolResult{StructuredToolError("unknown_agent", "unknown agent type: "+a.SubagentType), true}
+		return toolResult{content: StructuredToolError("unknown_agent", "unknown agent type: "+a.SubagentType), isError: true}
 	}
 	derived := st.derivePermissions(member)
 	childModel, err := rt.resolver.ResolveMemberModel(st.ctx, member.Agent, st.model)
 	if err != nil {
-		return toolResult{StructuredToolError("model_resolution_failed", sanitizeError(err)), true}
+		return toolResult{content: StructuredToolError("model_resolution_failed", sanitizeError(err)), isError: true}
 	}
 	child := rt.newChildRun(st, member, derived, a, childModel)
 	childCtx, cancel := context.WithCancel(st.ctx)
 	child.ctx, child.cancel = childCtx, cancel
 	rt.registerChild(child)
 
-	if err := st.emit(EventOrchestratorDelegate, st.parent.ID, "", orchestratorRef(st.team), map[string]any{
-		"to_agent_id": member.Agent.ID,
-		"task":        child.id,
-		"inputs":      map[string]any{"description": a.Description, "background": true},
+	if err := st.emit(EventAgentDelegated, orchestratorRef(st.team, st.parentInstanceID), map[string]any{
+		"child_instance_id": childInstanceID(child),
+		"child_name":        member.Agent.Name,
+		"mode":              "background",
+		"title":             a.Description,
+		"task":              a.Prompt,
 	}); err != nil {
 		cancel()
 		rt.unregisterChild(child.id)
-		return toolResult{StructuredToolError("task_rejected", sanitizeError(err)), true}
+		return toolResult{content: StructuredToolError("task_rejected", sanitizeError(err)), isError: true}
 	}
-	if err := st.emit(EventAgentStarted, child.id, st.parent.ID, child.agent, map[string]any{
-		"goal":       a.Description,
-		"background": true,
+	if err := st.emit(EventAgentStarted, child.agent, map[string]any{
+		"name":      child.agent.Name,
+		"role":      child.agent.Role,
+		"model":     child.completion.Model,
+		"parent_id": st.parentInstanceID,
 	}); err != nil {
 		cancel()
 		rt.unregisterChild(child.id)
-		return toolResult{StructuredToolError("task_rejected", sanitizeError(err)), true}
+		return toolResult{content: StructuredToolError("task_rejected", sanitizeError(err)), isError: true}
 	}
 
 	switch st.bg.submit(child) {
 	case bgRunning, bgQueued:
-		return toolResult{BackgroundRunningToolResult(child.id), false}
+		return toolResult{content: BackgroundRunningToolResult(child.id), isError: false}
 	default:
 		cancel()
 		rt.unregisterChild(child.id)
-		return toolResult{BackgroundCapacityError(), true}
+		return toolResult{content: BackgroundCapacityError(), isError: true}
 	}
 }
 
@@ -254,6 +294,7 @@ func (rt *Runtime) newChildRun(st *runState, member Member, derived subagent.Per
 	}
 	c := &Completion{
 		ID:                 NewCompletionID(),
+		InstanceID:         NewInstanceID(),
 		WorkspaceID:        st.req.WorkspaceID,
 		ChatID:             st.req.ChatID,
 		TeamID:             st.team.ID,
@@ -269,12 +310,40 @@ func (rt *Runtime) newChildRun(st *runState, member Member, derived subagent.Per
 		id:          c.ID,
 		description: a.Description,
 		role:        role,
-		agent:       &AgentRef{ID: member.Agent.ID, Name: member.Agent.Name, Role: role},
+		agent:       &AgentRef{InstanceID: c.InstanceID, Name: member.Agent.Name, Role: role, ParentID: st.parentInstanceID},
 		completion:  c,
 		member:      member,
 		derived:     derived,
 		prompt:      a.Prompt,
 		st:          st,
+	}
+}
+
+// childInstanceID returns the ATP instance id of a child agent.
+func childInstanceID(child *childRun) string {
+	return child.completion.InstanceID
+}
+
+// usageMapForChild builds the ATP usage object of a child completion.
+func usageMapForChild(child *childRun) map[string]any {
+	return usageMap(child.completion, child.completion.Usage)
+}
+
+// durationMsForChild returns the wall-clock duration of a child completion in
+// milliseconds (0 when the child never finished).
+func durationMsForChild(child *childRun) int64 {
+	return durationMs(child.completion.StartedAt, child.completion.FinishedAt)
+}
+
+// statusFor maps a child run error to the ATP agent.done status.
+func statusFor(err error) string {
+	switch {
+	case err == nil:
+		return "completed"
+	case errors.Is(err, errChildCancelled):
+		return "cancelled"
+	default:
+		return "failed"
 	}
 }
 

@@ -105,13 +105,20 @@ func TestBackgroundContextUpdate(t *testing.T) {
 	}
 
 	events := buf.Events()
-	delegates := eventsOfType(events, EventOrchestratorDelegate)
+	delegates := eventsOfType(events, EventAgentDelegated)
 	if len(delegates) != 1 {
-		t.Fatalf("orchestrator.delegate count = %d, want exactly 1 (no second child)", len(delegates))
+		t.Fatalf("agent.delegated count = %d, want exactly 1 (no second child)", len(delegates))
 	}
-	childID := delegates[0].Payload["task"].(string)
-	if started := eventsOfType(events, EventAgentStarted); len(started) != 1 {
-		t.Fatalf("agent.started count = %d, want exactly 1", len(started))
+	parentCalls := provider.ParentCalls()
+	if len(parentCalls) != 4 {
+		t.Fatalf("parent call count = %d, want 4", len(parentCalls))
+	}
+	childID := taskIDFromMessages(parentCalls[2].messages, runningTaskIDRe)
+	if !ValidCompletionID(childID) {
+		t.Fatalf("running task id = %q, want cmpl_ id", childID)
+	}
+	if started := eventsOfType(events, EventAgentStarted); len(started) != 2 {
+		t.Fatalf("agent.started count = %d, want exactly 2 (orchestrator + child)", len(started))
 	}
 	if doneEvents := eventsOfType(events, EventAgentDone); len(doneEvents) != 1 {
 		t.Fatalf("agent.done count = %d, want exactly 1", len(doneEvents))
@@ -119,10 +126,6 @@ func TestBackgroundContextUpdate(t *testing.T) {
 
 	// The update acknowledgment is the exact "Background task updated" text
 	// as the second parent tool message.
-	parentCalls := provider.ParentCalls()
-	if len(parentCalls) != 4 {
-		t.Fatalf("parent call count = %d, want 4", len(parentCalls))
-	}
 	tools := toolMessages(parentCalls[2])
 	if len(tools) != 2 {
 		t.Fatalf("parent tool messages = %+v, want [running ack, updated ack]", tools)

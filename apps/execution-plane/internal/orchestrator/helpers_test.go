@@ -26,9 +26,10 @@ type providerCall struct {
 type providerHandler func(ctx context.Context, call providerCall) (ProviderResponse, error)
 
 // fakeProvider is a scripted Provider for runtime tests: no network, no
-// Postgres. Parent calls (offered the delegate tool) and child calls (no
-// tools) have SEPARATE FIFO handler queues, so a background child goroutine
-// never races the parent's continued turn for a scripted response.
+// Postgres. Parent calls (offered the delegate tool) and child calls
+// (knowledge/code tools or none) have SEPARATE FIFO handler queues, so a
+// background child goroutine never races the parent's continued turn for a
+// scripted response.
 type fakeProvider struct {
 	mu             sync.Mutex
 	calls          []providerCall
@@ -53,7 +54,7 @@ func (f *fakeProvider) Chat(ctx context.Context, model string, messages []Messag
 	}
 	f.calls = append(f.calls, call)
 	queue := &f.parentHandlers
-	if len(tools) == 0 {
+	if !isParentTools(tools) {
 		queue = &f.childHandlers
 	}
 	var h providerHandler
@@ -66,6 +67,18 @@ func (f *fakeProvider) Chat(ctx context.Context, model string, messages []Messag
 		return ProviderResponse{}, errors.New("fake provider: no scripted response")
 	}
 	return h(ctx, call)
+}
+
+// isParentTools reports whether the offered tools belong to the
+// orchestrator, which always receives the delegate_task tool; subagents
+// receive knowledge/code tools or none.
+func isParentTools(tools []Tool) bool {
+	for _, t := range tools {
+		if t.Name == "delegate_task" {
+			return true
+		}
+	}
+	return false
 }
 
 // Calls returns a copy of all recorded calls.
@@ -87,18 +100,19 @@ func (f *fakeProvider) CallCount() int {
 func (f *fakeProvider) ParentCalls() []providerCall {
 	out := make([]providerCall, 0)
 	for _, c := range f.Calls() {
-		if len(c.tools) > 0 {
+		if isParentTools(c.tools) {
 			out = append(out, c)
 		}
 	}
 	return out
 }
 
-// ChildCalls returns the recorded child calls (no tools offered), in order.
+// ChildCalls returns the recorded child calls (no delegate tool offered), in
+// order.
 func (f *fakeProvider) ChildCalls() []providerCall {
 	out := make([]providerCall, 0)
 	for _, c := range f.Calls() {
-		if len(c.tools) == 0 {
+		if !isParentTools(c.tools) {
 			out = append(out, c)
 		}
 	}
@@ -187,6 +201,10 @@ var runningTaskIDRe = regexp.MustCompile(`<task id="(cmpl_[A-Za-z0-9_\-]{1,64})"
 // completedTaskID extracts the child completion id from the first completed
 // foreground wrapper of a parent history.
 var completedTaskIDRe = regexp.MustCompile(`<task id="(cmpl_[A-Za-z0-9_\-]{1,64})" state="completed">`)
+
+// failedTaskID extracts the child completion id from the first failed
+// foreground wrapper of a parent history.
+var failedTaskIDRe = regexp.MustCompile(`<task id="(cmpl_[A-Za-z0-9_\-]{1,64})" state="failed">`)
 
 // taskIDFromMessages finds the first child id in the tool messages of a
 // parent history matching re.

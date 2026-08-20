@@ -27,6 +27,9 @@ type Tool struct {
 	Name        string
 	Description string
 	Parameters  map[string]any
+	// Kind discriminates the ATP tool family (server, client, knowledge,
+	// code). It is a runtime-only field and is never serialized.
+	Kind string `json:"-"`
 }
 
 // ProviderResponse is the parsed non-streaming chat completion result. Model
@@ -46,6 +49,20 @@ type Provider interface {
 	// Chat performs one non-streaming chat completion, honoring ctx for
 	// cancellation and timeout.
 	Chat(ctx context.Context, model string, messages []Message, tools []Tool) (ProviderResponse, error)
+}
+
+// StreamingProvider is implemented by providers that can deliver incremental
+// text deltas. The runtime prefers it over Provider.Chat when present: each
+// delta becomes an agent.text.delta event and the final accumulated text a
+// agent.text.done event.
+type StreamingProvider interface {
+	Provider
+	// ChatStream performs one chat completion and calls onDelta with each
+	// incremental text fragment as it arrives. onDelta returning a non-nil
+	// error aborts the stream and is returned (wrapped). The returned
+	// ProviderResponse carries the full accumulated content, the terminal
+	// tool calls and the usage.
+	ChatStream(ctx context.Context, model string, messages []Message, tools []Tool, onDelta func(delta string) error) (ProviderResponse, error)
 }
 
 // ErrProviderContextCancelled is returned when a chat completion is cancelled

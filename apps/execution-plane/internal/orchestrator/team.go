@@ -1,6 +1,9 @@
 package orchestrator
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 const (
 	ModePrimary  = "primary"
@@ -53,6 +56,28 @@ type Member struct {
 	Agent    AgentDefinition
 	Position int
 	Role     string
+}
+
+// CapabilityHint returns a short human-readable description of what the
+// member can do, derived from permissions and write flags.
+func (m Member) CapabilityHint() string {
+	var hints []string
+	if m.Agent.Permissions["execute"] {
+		hints = append(hints, "esecuzione codice")
+	}
+	if m.Agent.CanWriteKnowledge {
+		hints = append(hints, "modifica wiki")
+	}
+	if m.Agent.CanWriteSkills {
+		hints = append(hints, "crea skills")
+	}
+	if len(hints) == 0 {
+		if m.Role != "" {
+			return m.Role
+		}
+		return "generico"
+	}
+	return strings.Join(hints, ", ")
 }
 
 type TeamDefinition struct {
