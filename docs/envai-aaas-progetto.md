@@ -655,6 +655,8 @@ Il server non conserva il contenuto della conversazione né uno storico per chat
 - policy granulari per tool e scrittura
 - estensioni del protocollo ATP segnalate via `GET /v1/capabilities`
 
+**Nota stato implementazione (gap da chiudere)** — nel gateway Go attuale `POST /api/v1/runs/{run_id}/approval` e `POST /api/v1/runs/{run_id}/tool-output` sono registrati e auth-protetti ma stub: rispondono `409 conflict: "not implemented"`. Non esiste emissione di `approval.request`, né mapping escalation→approval, né store di approval pendenti o scadenza `approval.expire`. Sono però annunciati in `GET /api/v1/capabilities` (feature `approval` e `client_tools`) e documentati nell'OpenAPI come operativi (202 accepted). Da chiudere: implementare il flusso oppure rimuovere `approval` e `client_tools` dall'annuncio finché non sono implementati.
+
 ---
 
 ## 13. Decisioni
