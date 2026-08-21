@@ -30,6 +30,14 @@ func writeAccepted(w http.ResponseWriter) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"status": "accepted"})
 }
 
+// msgOr returns msg when ok, otherwise fallback.
+func msgOr(msg string, ok bool, fallback string) string {
+	if ok {
+		return msg
+	}
+	return fallback
+}
+
 // sessionByRunID loads the session from the run_id path parameter and
 // verifies the caller owns it; on any failure it writes a 404 and reports
 // not-ok.
@@ -102,6 +110,95 @@ func (a *api) openRun(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(map[string]any{"run_id": sess.RunID()})
+}
+
+// restoreRun starts a session from a client-held orchestrator context,
+// resuming the chat/team history without re-running the source. The auth
+// middleware has already read and restored the body.
+func (a *api) restoreRun(w http.ResponseWriter, r *http.Request) {
+	id, ok := auth.IdentityFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthenticated", "missing bearer token")
+		return
+	}
+
+	var req struct {
+		WorkspaceID         string                        `json:"workspace_id"`
+		ChatID              string                        `json:"chat_id"`
+		TeamID              string                        `json:"team_id"`
+		OrchestratorContext []run.OrchestratorContextItem `json:"orchestrator_context"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
+		return
+	}
+	if req.TeamID == "" {
+		writeError(w, http.StatusUnprocessableEntity, "validation_error", "team_id is required")
+		return
+	}
+
+	sess, err := a.mgr.Restore(r.Context(), id.UserID, req.WorkspaceID, req.ChatID, req.TeamID, req.OrchestratorContext)
+	if err != nil {
+		switch {
+		case errors.Is(err, run.ErrInvalidContext):
+			msg, ok := run.ValidationMessage(err)
+			writeError(w, http.StatusUnprocessableEntity, "validation_error", msgOr(msg, ok, "invalid orchestrator context"))
+		case errors.Is(err, run.ErrTeamMismatch):
+			writeError(w, http.StatusUnprocessableEntity, "validation_error", "team_id does not match the chat team")
+		default:
+			writeError(w, http.StatusNotFound, "not_found", "run not found")
+		}
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(map[string]any{"run_id": sess.RunID()})
+}
+
+// forkRun branches a new session from a live run (run_id source) or from
+// client-held orchestrator context (context source). The auth middleware has
+// already read and restored the body.
+func (a *api) forkRun(w http.ResponseWriter, r *http.Request) {
+	id, ok := auth.IdentityFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthenticated", "missing bearer token")
+		return
+	}
+
+	var req struct {
+		WorkspaceID string         `json:"workspace_id"`
+		ChatID      string         `json:"chat_id"`
+		Source      run.ForkSource `json:"source"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
+		return
+	}
+
+	res, err := a.mgr.Fork(r.Context(), id.UserID, req.WorkspaceID, req.ChatID, req.Source)
+	if err != nil {
+		switch {
+		case errors.Is(err, run.ErrInvalidForkSource):
+			msg, ok := run.ValidationMessage(err)
+			writeError(w, http.StatusUnprocessableEntity, "validation_error", msgOr(msg, ok, "invalid fork source"))
+		case errors.Is(err, run.ErrForkSourceUnavailable):
+			writeError(w, http.StatusConflict, "conflict", "fork source run is not live")
+		case errors.Is(err, run.ErrEventNotFound):
+			writeError(w, http.StatusNotFound, "not_found", "event not found in fork source run")
+		case errors.Is(err, run.ErrRunNotFound):
+			writeError(w, http.StatusNotFound, "not_found", "run not found")
+		case errors.Is(err, run.ErrTeamMismatch):
+			writeError(w, http.StatusUnprocessableEntity, "validation_error", "team_id does not match the chat team")
+		default:
+			writeError(w, http.StatusNotFound, "not_found", "run not found")
+		}
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(map[string]any{"run_id": res.Session.RunID(), "forked_from": res.ForkedFrom})
 }
 
 // listRuns lists the live run sessions of the workspace/chat query targets.
@@ -288,6 +385,6 @@ func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
 			"approval.expire",
 		},
 		"tool_kinds": []string{"server", "client", "knowledge", "code"},
-		"features":   []string{"replay", "client_tools", "approval", "steer", "ping", "background_delegation"},
+		"features":   []string{"replay", "client_tools", "approval", "steer", "ping", "background_delegation", "restore", "fork"},
 	})
 }

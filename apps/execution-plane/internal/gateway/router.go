@@ -67,6 +67,8 @@ func NewRouter(ctx context.Context) (http.Handler, error) {
 
 	r.Post("/api/v1/runs", authMW.Wrap(http.HandlerFunc(api.openRun)).ServeHTTP)
 	r.Get("/api/v1/runs", authMW.Wrap(http.HandlerFunc(api.listRuns)).ServeHTTP)
+	r.Post("/api/v1/runs/restore", authMW.Wrap(http.HandlerFunc(api.restoreRun)).ServeHTTP)
+	r.Post("/api/v1/runs/fork", authMW.Wrap(http.HandlerFunc(api.forkRun)).ServeHTTP)
 	r.Get("/api/v1/runs/{run_id}", authMW.WrapAuthenticate(http.HandlerFunc(api.getRun)).ServeHTTP)
 	r.Get("/api/v1/runs/{run_id}/events", authMW.WrapAuthenticate(http.HandlerFunc(api.eventsRun)).ServeHTTP)
 	r.Post("/api/v1/runs/{run_id}/input", authMW.WrapAuthenticate(http.HandlerFunc(api.inputRun)).ServeHTTP)

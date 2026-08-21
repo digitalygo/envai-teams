@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,7 +27,79 @@ var (
 	ErrTeamMismatch = errors.New("run: team mismatch")
 	// ErrInvalidMessage reports an empty or blank user message.
 	ErrInvalidMessage = errors.New("run: invalid message")
+	// ErrInvalidContext reports a malformed orchestrator_context passed to
+	// Restore (or the context source shape of Fork).
+	ErrInvalidContext = errors.New("run: invalid orchestrator context")
+	// ErrInvalidForkSource reports a Fork with an unknown or underspecified
+	// source shape, or an invalid context source.
+	ErrInvalidForkSource = errors.New("run: invalid fork source")
+	// ErrForkSourceUnavailable reports a run-id fork whose source session is
+	// absent or already terminal (closed or expired).
+	ErrForkSourceUnavailable = errors.New("run: fork source unavailable")
+	// ErrEventNotFound reports a run-id fork whose event_id is absent from the
+	// source session's retained event buffer.
+	ErrEventNotFound = errors.New("run: event not found")
 )
+
+// OrchestratorContextItem is one orchestrator_context entry of a restore or
+// context fork request: the first element is kind "compacted" (the compacted
+// context), later elements are kind "assistant" (orchestrator assistant
+// messages). TurnID is client metadata; it is validated for presence but never
+// carried into the seeded history.
+type OrchestratorContextItem struct {
+	Kind    string `json:"kind"`
+	TurnID  string `json:"turn_id"`
+	Content string `json:"content"`
+}
+
+// ForkSource is the source of a fork request. Type "run_id" snapshots a live
+// run (EventID optional); Type "context" reconstructs from
+// OrchestratorContext. Exactly one of RunID or OrchestratorContext is
+// populated for the corresponding type.
+type ForkSource struct {
+	Type                string                    `json:"type"`
+	RunID               string                    `json:"run_id"`
+	EventID             string                    `json:"event_id"`
+	OrchestratorContext []OrchestratorContextItem `json:"orchestrator_context"`
+}
+
+// ForkResult carries the branched session plus its lineage. ForkedFrom is nil
+// for a context fork (divergent, run.started emits forked_from: null) and
+// points at the source run id for a run-id fork.
+type ForkResult struct {
+	Session    *Session
+	ForkedFrom *string
+}
+
+// validationError is the typed error returned for a malformed restore context
+// or fork source. It wraps the matching sentinel (so errors.Is matches the run
+// package contract from the gateway) and carries the fixed HTTP-facing message
+// the handlers return verbatim.
+type validationError struct {
+	message  string
+	sentinel error
+}
+
+func (e *validationError) Error() string { return e.message }
+
+func (e *validationError) Unwrap() error { return e.sentinel }
+
+// ValidationMessage returns the fixed message carried by a validation
+// failure, unwrapping through any %w wrapping so handlers can return it
+// without re-spelling the copy. When the error is not a validation failure it
+// reports not-ok.
+func ValidationMessage(err error) (string, bool) {
+	for {
+		if ve, ok := err.(*validationError); ok {
+			return ve.message, true
+		}
+		next := errors.Unwrap(err)
+		if next == nil || next == err {
+			return "", false
+		}
+		err = next
+	}
+}
 
 // Config tunes the run session manager. The zero value is normalized by
 // NewManager to DefaultConfig.
@@ -96,6 +169,95 @@ func NewManager(rt *orchestrator.Runtime, resolver orchestrator.TeamResolver, cf
 // resolves the orchestrator model and starts a run session emitting
 // run.started as the first buffered event.
 func (m *Manager) Open(ctx context.Context, userID, workspaceID, chatID, teamID string) (*Session, error) {
+	return m.openSession(ctx, userID, workspaceID, chatID, teamID, true, nil, false, nil)
+}
+
+// Restore reconstructs a run session from client-held orchestrator context.
+// It validates the destination chat team against teamID (like Open) and seeds
+// the mapped context as the initial history; subagents are not restored.
+func (m *Manager) Restore(ctx context.Context, userID, workspaceID, chatID, teamID string, items []OrchestratorContextItem) (*Session, error) {
+	msgs, err := mapOrchestratorContext(items)
+	if err != nil {
+		return nil, err
+	}
+	return m.openSession(ctx, userID, workspaceID, chatID, teamID, true, msgs, false, nil)
+}
+
+// Fork branches a session from a live run (source.Type "run_id", with
+// optional EventID) or from client-held context (source.Type "context"). A
+// run-id fork requires a live source and snapshots its history; a context fork
+// behaves like Restore but marks the new run divergent (forked_from null).
+func (m *Manager) Fork(ctx context.Context, userID, workspaceID, chatID string, source ForkSource) (ForkResult, error) {
+	switch source.Type {
+	case "run_id":
+		return m.forkFromRun(ctx, userID, workspaceID, chatID, source)
+	case "context":
+		msgs, err := mapOrchestratorContext(source.OrchestratorContext)
+		if err != nil {
+			return ForkResult{}, m.validation(ErrInvalidForkSource, "invalid fork source")
+		}
+		sess, err := m.openSession(ctx, userID, workspaceID, chatID, "", false, msgs, true, nil)
+		if err != nil {
+			return ForkResult{}, err
+		}
+		return ForkResult{Session: sess, ForkedFrom: nil}, nil
+	default:
+		return ForkResult{}, m.validation(ErrInvalidForkSource, "invalid fork source")
+	}
+}
+
+// forkFromRun branches from a live source session. With no event_id it
+// snapshots up to the last completed turn; with event_id it snapshots the
+// history prefix current at that event.
+func (m *Manager) forkFromRun(ctx context.Context, userID, workspaceID, chatID string, source ForkSource) (ForkResult, error) {
+	if source.RunID == "" {
+		return ForkResult{}, m.validation(ErrInvalidForkSource, "invalid fork source")
+	}
+	src, ok := m.Get(source.RunID)
+	if !ok {
+		return ForkResult{}, fmt.Errorf("%w: run %s", ErrForkSourceUnavailable, source.RunID)
+	}
+
+	src.mu.Lock()
+
+	if src.state == stateClosed || src.state == stateExpired {
+		src.mu.Unlock()
+		return ForkResult{}, fmt.Errorf("%w: run %s is terminal", ErrForkSourceUnavailable, source.RunID)
+	}
+	if src.userID != userID {
+		src.mu.Unlock()
+		return ForkResult{}, fmt.Errorf("%w: source run %s", ErrRunNotFound, source.RunID)
+	}
+
+	var history []orchestrator.Message
+	if source.EventID == "" {
+		history = src.snapshotLastCompletedLocked()
+	} else {
+		seq := src.findEventSeqLocked(source.EventID)
+		if seq < 0 {
+			src.mu.Unlock()
+			return ForkResult{}, m.validation(ErrEventNotFound, "event not found")
+		}
+		history = src.historyPrefixForEventLocked(seq)
+	}
+	sourceTeamID := src.TeamID()
+	src.mu.Unlock()
+
+	newSess, err := m.openSession(ctx, userID, workspaceID, chatID, sourceTeamID, true, history, true, &source.RunID)
+	if err != nil {
+		return ForkResult{}, err
+	}
+	return ForkResult{Session: newSess, ForkedFrom: &source.RunID}, nil
+}
+
+// openSession is the shared session constructor behind Open, Restore and Fork.
+// It resolves the destination chat team (enforcing teamID equality when
+// enforceTeam), resolves the orchestrator model afresh for the destination
+// chat, generates a fresh run_id and orchestrator instance id, seeds
+// initialHistory, registers the session and emits run.started. No source
+// events, subscribers, instance ids, turn/cancel state or filesystem adapter
+// are ever copied.
+func (m *Manager) openSession(ctx context.Context, userID, workspaceID, chatID, teamID string, enforceTeam bool, initialHistory []orchestrator.Message, includeForkedFrom bool, forkedFrom *string) (*Session, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -103,7 +265,7 @@ func (m *Manager) Open(ctx context.Context, userID, workspaceID, chatID, teamID 
 	if err != nil {
 		return nil, fmt.Errorf("run: resolve team: %w", err)
 	}
-	if team.ID != teamID {
+	if enforceTeam && team.ID != teamID {
 		return nil, fmt.Errorf("%w: chat bound to %s, requested %s", ErrTeamMismatch, team.ID, teamID)
 	}
 	model, err := m.resolver.ResolveOrchestratorModel(ctx, "", team.Orchestrator)
@@ -113,18 +275,61 @@ func (m *Manager) Open(ctx context.Context, userID, workspaceID, chatID, teamID 
 
 	runID := newRunID()
 	instanceID := orchestrator.NewInstanceID()
-	s := newSession(m, m.cfg, runID, userID, workspaceID, chatID, team.ID, model, instanceID, m.newWorkspaceFS(workspaceID))
+	s := newSession(m, m.cfg, runID, userID, workspaceID, chatID, team.ID, model, instanceID, m.newWorkspaceFS(workspaceID), initialHistory)
 
 	m.mu.Lock()
 	m.sessions[runID] = s
 	m.mu.Unlock()
 
-	s.appendEvent(orchestrator.NewEvent(orchestrator.EventRunStarted, nil, map[string]any{
+	payload := map[string]any{
 		"workspace_id": workspaceID,
 		"team_id":      team.ID,
 		"model":        model,
-	}))
+	}
+	if includeForkedFrom {
+		if forkedFrom != nil {
+			payload["forked_from"] = *forkedFrom
+		} else {
+			payload["forked_from"] = nil
+		}
+	}
+	s.appendEvent(orchestrator.NewEvent(orchestrator.EventRunStarted, nil, payload))
 	return s, nil
+}
+
+// validation wraps sentinel in a typed validationError carrying the fixed
+// HTTP-facing message that the gateway returns verbatim for this failure.
+func (m *Manager) validation(sentinel error, message string) error {
+	return &validationError{message: message, sentinel: sentinel}
+}
+
+// mapOrchestratorContext validates and converts client-held orchestrator
+// context into the initial history messages of a restored or forked session.
+// The first element must be kind "compacted" with non-blank content and maps
+// to a system message; every later element must be kind "assistant" with
+// non-blank turn_id and content and maps to an assistant message. turn_id is
+// client metadata and is not carried into the resulting message. No user
+// message is synthesized. Any deviation returns ErrInvalidContext.
+func mapOrchestratorContext(items []OrchestratorContextItem) ([]orchestrator.Message, error) {
+	invalid := func() ([]orchestrator.Message, error) {
+		return nil, &validationError{message: "invalid orchestrator context", sentinel: ErrInvalidContext}
+	}
+	if len(items) == 0 {
+		return invalid()
+	}
+	first := items[0]
+	if first.Kind != "compacted" || strings.TrimSpace(first.Content) == "" {
+		return invalid()
+	}
+	msgs := make([]orchestrator.Message, 0, len(items))
+	msgs = append(msgs, orchestrator.Message{Role: "system", Content: first.Content})
+	for _, it := range items[1:] {
+		if it.Kind != "assistant" || strings.TrimSpace(it.TurnID) == "" || strings.TrimSpace(it.Content) == "" {
+			return invalid()
+		}
+		msgs = append(msgs, orchestrator.Message{Role: "assistant", Content: it.Content})
+	}
+	return msgs, nil
 }
 
 // newWorkspaceFS returns the workspace-scoped fake filesystem adapter of one

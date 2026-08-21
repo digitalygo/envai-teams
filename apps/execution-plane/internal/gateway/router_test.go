@@ -32,6 +32,8 @@ func TestRouterStatusCodes(t *testing.T) {
 		{"run tool-output unauthenticated", http.MethodPost, "/api/v1/runs/run_x/tool-output", http.StatusUnauthorized},
 		{"run approval unauthenticated", http.MethodPost, "/api/v1/runs/run_x/approval", http.StatusUnauthorized},
 		{"run steer unauthenticated", http.MethodPost, "/api/v1/runs/run_x/steer", http.StatusUnauthorized},
+		{"restore unauthenticated", http.MethodPost, "/api/v1/runs/restore", http.StatusUnauthorized},
+		{"fork unauthenticated", http.MethodPost, "/api/v1/runs/fork", http.StatusUnauthorized},
 		{"capabilities unauthenticated", http.MethodGet, "/api/v1/capabilities", http.StatusUnauthorized},
 		{"health", http.MethodGet, "/health", http.StatusOK},
 		{"legacy runs", http.MethodPost, "/v1/runs", http.StatusNotFound},
@@ -80,6 +82,8 @@ func TestRouterUnauthenticatedBody(t *testing.T) {
 		{"run tool-output", http.MethodPost, "/api/v1/runs/run_x/tool-output"},
 		{"run approval", http.MethodPost, "/api/v1/runs/run_x/approval"},
 		{"run steer", http.MethodPost, "/api/v1/runs/run_x/steer"},
+		{"restore", http.MethodPost, "/api/v1/runs/restore"},
+		{"fork", http.MethodPost, "/api/v1/runs/fork"},
 		{"capabilities", http.MethodGet, "/api/v1/capabilities"},
 	}
 

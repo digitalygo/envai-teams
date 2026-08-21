@@ -37,7 +37,16 @@ type Status struct {
 	UpdatedAt     time.Time `json:"updated_at"`
 }
 
-// Session is one Agent Team Protocol run: the replayable event buffer, the
+// historyCheckpoint records the session history length at one event seq
+// boundary. Fork snapshots use it to reconstruct the history prefix that was
+// current at a given event: the latest checkpoint with seq <= target seq
+// fixes the cutoff into the history slice.
+type historyCheckpoint struct {
+	seq        int64
+	historyLen int
+}
+
+// Session is a single Agent Team Protocol run: the replayable event buffer, the
 // subscriber fan-out, the SSE stream, the turn lifecycle and the TTL expiry.
 // All methods are safe for concurrent use.
 type Session struct {
@@ -68,33 +77,50 @@ type Session struct {
 	createdAt      time.Time
 	updatedAt      time.Time
 
-	// ctx is cancelled when the session closes or expires, killing any
-	// in-flight turn; turn contexts derive from it.
+	// historyCheckpoints records the history length at agent turn event
+	// boundaries; lastCompletedHistoryLen is the history cutoff up to the
+	// last completed turn. Together they let fork snapshot the history as it
+	// stood at a selected event without copying live events or subscriber
+	// state.
+	historyCheckpoints      []historyCheckpoint
+	lastCompletedHistoryLen int
+
+	// ctx is cancelled when the session terminates, killing any in-flight
+	// turn; turn contexts derive from it.
 	ctx        context.Context
 	cancelBase context.CancelFunc
 }
 
 // newSession builds a live session in stateActive with the TTL timer armed.
-func newSession(m *Manager, cfg Config, runID, userID, workspaceID, chatID, teamID, model, instanceID string, fs fakesystem.Filesystem) *Session {
+// initialHistory seeds the session history (empty for a plain open, the
+// mapped orchestrator context for restore and context fork, the source run
+// snapshot for a run-id fork); lastCompletedHistoryLen and the initial
+// checkpoint track it so fork can snapshot up to a completed turn even before
+// any turn has run.
+func newSession(m *Manager, cfg Config, runID, userID, workspaceID, chatID, teamID, model, instanceID string, fs fakesystem.Filesystem, initialHistory []orchestrator.Message) *Session {
 	now := time.Now().UTC()
+	history := append([]orchestrator.Message(nil), initialHistory...)
 	s := &Session{
-		manager:      m,
-		cfg:          cfg,
-		runID:        runID,
-		userID:       userID,
-		workspaceID:  workspaceID,
-		chatID:       chatID,
-		teamID:       teamID,
-		model:        model,
-		instanceID:   instanceID,
-		fs:           fs,
-		state:        stateActive,
-		nextSeq:      1,
-		events:       make([]orchestrator.Event, 0, 64),
-		subscribers:  make(map[chan orchestrator.Event]struct{}),
-		lastActivity: now,
-		createdAt:    now,
-		updatedAt:    now,
+		manager:                 m,
+		cfg:                     cfg,
+		runID:                   runID,
+		userID:                  userID,
+		workspaceID:             workspaceID,
+		chatID:                  chatID,
+		teamID:                  teamID,
+		model:                   model,
+		instanceID:              instanceID,
+		fs:                      fs,
+		state:                   stateActive,
+		nextSeq:                 1,
+		events:                  make([]orchestrator.Event, 0, 64),
+		subscribers:             make(map[chan orchestrator.Event]struct{}),
+		history:                 history,
+		lastCompletedHistoryLen: len(history),
+		historyCheckpoints:      []historyCheckpoint{{seq: 0, historyLen: len(history)}},
+		lastActivity:            now,
+		createdAt:               now,
+		updatedAt:               now,
 	}
 	s.ctx, s.cancelBase = context.WithCancel(context.Background())
 	s.timer = time.AfterFunc(cfg.TTL, s.expire)
@@ -218,7 +244,16 @@ func (s *Session) Input(ctx context.Context, message string) error {
 	go func() {
 		var finalText string
 		sink := orchestrator.EventSinkFunc(func(_ context.Context, e orchestrator.Event) error {
-			s.appendEvent(e)
+			switch e.Type {
+			case orchestrator.EventRunTurnStarted:
+				s.appendTurnStarted(e)
+			case orchestrator.EventRunTurnCompleted:
+				s.appendTerminalTurn(e, finalText, true)
+			case orchestrator.EventRunTurnCancelled:
+				s.appendTerminalTurn(e, finalText, false)
+			default:
+				s.appendEvent(e)
+			}
 			if e.Type == orchestrator.EventAgentTextDone && e.Agent != nil && e.Agent.InstanceID == s.instanceID {
 				if text, _ := e.Payload["text"].(string); text != "" {
 					finalText = text
@@ -229,9 +264,6 @@ func (s *Session) Input(ctx context.Context, message string) error {
 		_, _ = s.manager.rt.Run(turnCtx, req, sink)
 
 		s.mu.Lock()
-		if finalText != "" {
-			s.history = append(s.history, orchestrator.Message{Role: "assistant", Content: finalText})
-		}
 		s.turnInProgress = false
 		s.currentTurnID = ""
 		s.turnCancel = nil
@@ -242,6 +274,80 @@ func (s *Session) Input(ctx context.Context, message string) error {
 	}()
 
 	return nil
+}
+
+// appendTurnStarted buffers a run.turn.started event and records a history
+// checkpoint at its seq. The user message was already appended to the
+// history by Input before the turn goroutine starts, so the checkpoint marks
+// the history prefix the turn opened from (for fork-at-event snapshots).
+func (s *Session) appendTurnStarted(e orchestrator.Event) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seq := s.appendEventLocked(e)
+	s.historyCheckpoints = append(s.historyCheckpoints, historyCheckpoint{seq: seq, historyLen: len(s.history)})
+}
+
+// appendTerminalTurn commits the final orchestrator text to the history,
+// appends the terminal event and records a checkpoint, all atomically under
+// s.mu, so a fork snapshot at the terminal seq sees the committed assistant
+// message. Only a completed turn advances lastCompletedHistoryLen; a canceled
+// turn does not, so the completed cutoff never includes a doomed tail.
+func (s *Session) appendTerminalTurn(e orchestrator.Event, finalText string, completed bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if finalText != "" {
+		s.history = append(s.history, orchestrator.Message{Role: "assistant", Content: finalText})
+	}
+	seq := s.appendEventLocked(e)
+	s.historyCheckpoints = append(s.historyCheckpoints, historyCheckpoint{seq: seq, historyLen: len(s.history)})
+	if completed {
+		s.lastCompletedHistoryLen = len(s.history)
+	}
+}
+
+// historyPrefixForEvent returns the session history up to the latest
+// checkpoint with checkpoint.seq <= seq: the conversation prefix as it stood
+// at that event boundary. Used by fork to branch from a selected event_id.
+func (s *Session) historyPrefixForEvent(seq int64) []orchestrator.Message {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.historyPrefixForEventLocked(seq)
+}
+
+// historyPrefixForEventLocked is historyPrefixForEvent with s.mu already
+// held by the caller.
+func (s *Session) historyPrefixForEventLocked(seq int64) []orchestrator.Message {
+	cutoff := 0
+	for _, cp := range s.historyCheckpoints {
+		if cp.seq <= seq {
+			cutoff = cp.historyLen
+		}
+	}
+	if cutoff > len(s.history) {
+		cutoff = len(s.history)
+	}
+	return append([]orchestrator.Message(nil), s.history[:cutoff]...)
+}
+
+// snapshotLastCompletedLocked returns the history prefix up to the last
+// completed turn, excluding any in-progress trailing user turn. Callers hold
+// s.mu.
+func (s *Session) snapshotLastCompletedLocked() []orchestrator.Message {
+	cutoff := s.lastCompletedHistoryLen
+	return append([]orchestrator.Message(nil), s.history[:cutoff]...)
+}
+
+// findEventSeqLocked returns the seq of the retained buffered event carrying
+// id, or -1 when the id is absent. Only retained events (within the bootstrap
+// MaxBufferedEvents window) are visible; evicted ids report not-found. Callers
+// hold s.mu.
+func (s *Session) findEventSeqLocked(id string) int64 {
+	for _, e := range s.events {
+		if e.ID == id {
+			return e.Seq
+		}
+	}
+	return -1
 }
 
 // Cancel cancels the in-flight turn. The orchestrator emits run.turn.cancelled
@@ -299,7 +405,7 @@ func (s *Session) appendEvent(e orchestrator.Event) {
 	s.appendEventLocked(e)
 }
 
-func (s *Session) appendEventLocked(e orchestrator.Event) {
+func (s *Session) appendEventLocked(e orchestrator.Event) int64 {
 	e.V = 1
 	e.Seq = s.nextSeq
 	s.nextSeq++
@@ -316,6 +422,7 @@ func (s *Session) appendEventLocked(e orchestrator.Event) {
 		}
 	}
 	s.touchLocked()
+	return e.Seq
 }
 
 // touchLocked refreshes the activity timestamps and re-arms the TTL timer on
