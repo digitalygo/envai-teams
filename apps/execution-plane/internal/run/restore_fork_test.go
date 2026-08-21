@@ -320,3 +320,13 @@ func TestForkRejectsForeignOwnedSource(t *testing.T) {
 		t.Errorf("Fork() error = %v, want ErrRunNotFound", err)
 	}
 }
+
+func TestForkRejectsCrossWorkspaceSource(t *testing.T) {
+	t.Parallel()
+	mgr, _ := newTestManager(t, newRecProvider(), DefaultConfig())
+	src := openTestRun(t, mgr)
+	_, err := mgr.Fork(context.Background(), testUserID, "wsp_other", testChatID, ForkSource{Type: "run_id", RunID: src.RunID()})
+	if !errors.Is(err, ErrWorkspaceMismatch) {
+		t.Errorf("Fork() error = %v, want ErrWorkspaceMismatch", err)
+	}
+}

@@ -39,6 +39,9 @@ var (
 	// ErrEventNotFound reports a run-id fork whose event_id is absent from the
 	// source session's retained event buffer.
 	ErrEventNotFound = errors.New("run: event not found")
+	// ErrWorkspaceMismatch reports a run-id fork whose source session belongs
+	// to a different workspace than the requested destination.
+	ErrWorkspaceMismatch = errors.New("run: workspace mismatch")
 )
 
 // OrchestratorContextItem is one orchestrator_context entry of a restore or
@@ -227,6 +230,10 @@ func (m *Manager) forkFromRun(ctx context.Context, userID, workspaceID, chatID s
 	if src.userID != userID {
 		src.mu.Unlock()
 		return ForkResult{}, fmt.Errorf("%w: source run %s", ErrRunNotFound, source.RunID)
+	}
+	if src.workspaceID != workspaceID {
+		src.mu.Unlock()
+		return ForkResult{}, fmt.Errorf("%w: source run %s belongs to workspace %s", ErrWorkspaceMismatch, source.RunID, src.workspaceID)
 	}
 
 	var history []orchestrator.Message

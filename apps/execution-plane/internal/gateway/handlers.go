@@ -186,6 +186,8 @@ func (a *api) forkRun(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "conflict", "fork source run is not live")
 		case errors.Is(err, run.ErrEventNotFound):
 			writeError(w, http.StatusNotFound, "not_found", "event not found in fork source run")
+		case errors.Is(err, run.ErrWorkspaceMismatch):
+			writeError(w, http.StatusUnprocessableEntity, "validation_error", "fork source workspace does not match destination workspace")
 		case errors.Is(err, run.ErrRunNotFound):
 			writeError(w, http.StatusNotFound, "not_found", "run not found")
 		case errors.Is(err, run.ErrTeamMismatch):
