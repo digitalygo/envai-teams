@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"path"
 	"strings"
 	"time"
@@ -56,15 +57,40 @@ func kindForTool(name string) string {
 	return ToolKindServer
 }
 
+// toolError is a structured tool failure carrying the ATP error code used in
+// the agent.tool.complete payload.
+type toolError struct {
+	code    string
+	message string
+}
+
+func (e *toolError) Error() string { return e.message }
+
+// toolErr wraps message with the ATP error code of the tool failure.
+func toolErr(code, message string) error {
+	return &toolError{code: code, message: message}
+}
+
+// toolErrCode returns the ATP error code carried by err, or fallback when err
+// is not a structured tool error.
+func toolErrCode(err error, fallback string) string {
+	var te *toolError
+	if errors.As(err, &te) {
+		return te.code
+	}
+	return fallback
+}
+
 // buildSubagentTools returns the tools offered to a subagent in stable
 // order: read, list, stat, write and execute (generic workspace tools),
-// then the dedicated wiki and skills tools. Every tool is included only when
-// derived grants its permission; wiki_write and skill_write additionally
+// then the dedicated wiki and skills tools, then the server tools (Exa
+// search/fetch, calculator, unit converter). Every tool is included only
+// when derived grants its permission; wiki_write and skill_write additionally
 // require def.CanWriteKnowledge and def.CanWriteSkills. fs and ce may be
 // nil, in which case the corresponding tools still execute and report "not
 // configured" at call time.
 func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subagent.PermissionSet, def AgentDefinition) []Tool {
-	tools := make([]Tool, 0, 11)
+	tools := make([]Tool, 0, 15)
 	if derived.Allowed("read") {
 		tools = append(tools, Tool{
 			Kind:        ToolKindKnowledge,
@@ -216,6 +242,38 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 					"content": map[string]any{"type": "string", "description": "Contenuto markdown della skill"},
 				},
 			},
+		})
+	}
+	if derived.Allowed("websearch") {
+		tools = append(tools, Tool{
+			Kind:        ToolKindServer,
+			Name:        "exa_search",
+			Description: "Cerca informazioni attuali o esterne sul web tramite l'API di ricerca Exa (a pagamento). Supporta filtri per categoria, data di pubblicazione e domini, highlights per risultato, testo completo e riassunti. Default: 10 risultati e highlights per rilevanza. L'output è troncato quando supera i 40.000 byte. Richiede una API key Exa configurata.",
+			Parameters:  exaSearchToolParams,
+		})
+	}
+	if derived.Allowed("webfetch") {
+		tools = append(tools, Tool{
+			Kind:        ToolKindServer,
+			Name:        "exa_contents",
+			Description: "Recupera il testo e gli highlights di 1-10 URL HTTPS tramite l'API Contents di Exa (a pagamento). L'output è troncato quando supera i 40.000 byte. Richiede una API key Exa configurata.",
+			Parameters:  exaContentsToolParams,
+		})
+	}
+	if derived.Allowed("calculator") {
+		tools = append(tools, Tool{
+			Kind:        ToolKindServer,
+			Name:        "calculator",
+			Description: "Valuta espressioni matematiche in modo affidabile: aritmetica (+ - * / % ^), parentesi, segni unari, costanti pi ed e, e funzioni abs, sqrt, cbrt, exp, ln, log10, log, sin, cos, tan, asin, acos, atan, floor, ceil, round, min, max, pow. I risultati usano la precisione IEEE 754 a doppia precisione e possono presentare arrotondamenti in virgola mobile: non usarlo per calcoli finanziari esatti.",
+			Parameters:  calculatorToolParams,
+		})
+	}
+	if derived.Allowed("unit_converter") {
+		tools = append(tools, Tool{
+			Kind:        ToolKindServer,
+			Name:        "convert_units",
+			Description: "Converte un valore tra unità di misura: dimensione dati, lunghezza, massa, temperatura, volume, area, tempo, velocità, velocità di trasferimento dati, energia, potenza, pressione e angolo.",
+			Parameters:  convertUnitsToolParams,
 		})
 	}
 	return tools
@@ -410,6 +468,30 @@ func (rt *Runtime) executeSubagentTool(ctx context.Context, fs fakesystem.Filesy
 			"exit_code": result.ExitCode,
 		})
 		return string(out), ToolKindCode, false, map[string]any{"sprite_ms": result.CPUMs, "sprite_ram_gb_ms": result.RAMGBMs}
+	case "exa_search":
+		content, err := executeExaSearch(ctx, args)
+		if err != nil {
+			return StructuredToolError(toolErrCode(err, "exa_error"), err.Error()), kind, true, nil
+		}
+		return content, kind, false, nil
+	case "exa_contents":
+		content, err := executeExaContents(ctx, args)
+		if err != nil {
+			return StructuredToolError(toolErrCode(err, "exa_error"), err.Error()), kind, true, nil
+		}
+		return content, kind, false, nil
+	case "calculator":
+		content, err := executeCalculator(args)
+		if err != nil {
+			return StructuredToolError(toolErrCode(err, "calculator_error"), err.Error()), kind, true, nil
+		}
+		return content, kind, false, nil
+	case "convert_units":
+		content, err := executeConvertUnits(args)
+		if err != nil {
+			return StructuredToolError(toolErrCode(err, "conversion_error"), err.Error()), kind, true, nil
+		}
+		return content, kind, false, nil
 	default:
 		return StructuredToolError("unknown_tool", "unknown tool: "+tc.Name), ToolKindServer, true, nil
 	}
@@ -441,6 +523,79 @@ func stringArg(args map[string]any, key string) (string, bool) {
 	}
 	s, ok := v.(string)
 	return s, ok
+}
+
+// stringSliceArg extracts a string-array argument by key; ok is false when
+// the key is absent, holds a non-array, or any element is not a string.
+func stringSliceArg(args map[string]any, key string) ([]string, bool) {
+	v, ok := args[key]
+	if !ok {
+		return nil, false
+	}
+	raw, ok := v.([]any)
+	if !ok {
+		return nil, false
+	}
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		s, ok := item.(string)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, s)
+	}
+	return out, true
+}
+
+// boolArg extracts a boolean argument by key, returning def when the key is
+// absent or holds a non-boolean value.
+func boolArg(args map[string]any, key string, def bool) bool {
+	v, ok := args[key]
+	if !ok {
+		return def
+	}
+	b, ok := v.(bool)
+	if !ok {
+		return def
+	}
+	return b
+}
+
+// numberArg extracts a numeric argument by key, accepting JSON numbers
+// (float64) and integer literals; ok is false for non-numeric values.
+func numberArg(args map[string]any, key string) (float64, bool) {
+	v, ok := args[key]
+	if !ok {
+		return 0, false
+	}
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case json.Number:
+		f, err := n.Float64()
+		return f, err == nil
+	}
+	return 0, false
+}
+
+// intArg extracts an integer argument by key; ok is false when the key is
+// absent or holds a non-integral number.
+func intArg(args map[string]any, key string) (int, bool) {
+	f, ok := numberArg(args, key)
+	if !ok || f != math.Trunc(f) {
+		return 0, false
+	}
+	return int(f), true
+}
+
+// hasKey reports whether args contains the key.
+func hasKey(args map[string]any, key string) bool {
+	_, ok := args[key]
+	return ok
 }
 
 // execTimeout converts the optional "timeout" seconds argument to a

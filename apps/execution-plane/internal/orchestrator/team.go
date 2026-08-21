@@ -71,6 +71,15 @@ func (m Member) CapabilityHint() string {
 	if m.Agent.CanWriteSkills {
 		hints = append(hints, "crea skills")
 	}
+	if m.Agent.Permissions["websearch"] || m.Agent.Permissions["webfetch"] {
+		hints = append(hints, "ricerca web")
+	}
+	if m.Agent.Permissions["calculator"] {
+		hints = append(hints, "calcolo")
+	}
+	if m.Agent.Permissions["unit_converter"] {
+		hints = append(hints, "conversione unità")
+	}
 	if len(hints) == 0 {
 		if m.Role != "" {
 			return m.Role

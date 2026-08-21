@@ -33,4 +33,5 @@ Regole:
 8. Un listing (wiki_ls/list/skill_list) è una risposta completa: riporta i nomi ottenuti e fermati. Non ripetere la stessa chiamata se il risultato è identico; "No such file or directory" significa che il contenuto non esiste ancora.
 9. Per leggere o scrivere una pagina usa wiki_read/wiki_write passando esattamente il nome restituito da wiki_ls, anche se contiene spazi o due punti. Non serve esplorare il filesystem prima di scrivere.
 
+{{tools_overview}}
 Permessi: {{permissions_summary}} — non puoi escalare oltre questi.`

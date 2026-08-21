@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/orchestrator/skills"
+	"github.com/digitalygo/envai-api/apps/execution-plane/internal/subagent"
 )
 
 const delegateTaskToolDescription = `Delega un task a un subagent specializzato.
@@ -62,8 +63,11 @@ func OrchestratorPrompt(def AgentDefinition, memberNames []string) string {
 
 // SubagentPrompt assembles the subagent system prompt for def: a non-empty
 // SystemPrompt is used as-is, otherwise the built-in template; {{name}},
-// {{role}} and {{permissions_summary}} placeholders are substituted.
-func SubagentPrompt(def AgentDefinition, role, permissionsSummary string) string {
+// {{role}}, {{permissions_summary}} and {{tools_overview}} placeholders are
+// substituted. toolsOverview is the "## Strumenti" section built from the
+// derived permissions (see buildToolOverview); when empty the placeholder
+// collapses to a single blank line and no section is rendered.
+func SubagentPrompt(def AgentDefinition, role, permissionsSummary, toolsOverview string) string {
 	tmpl := def.SystemPrompt
 	if tmpl == "" {
 		tmpl = subagentSystemPrompt
@@ -78,8 +82,45 @@ func SubagentPrompt(def AgentDefinition, role, permissionsSummary string) string
 		"{{name}}":                def.Name,
 		"{{role}}":                role,
 		"{{permissions_summary}}": permissionsSummary,
+		"{{tools_overview}}":      toolsOverview,
 	})
+	if toolsOverview == "" {
+		// The placeholder sits on its own line above the Permessi line;
+		// with nothing to render, collapse the leftover blank line so no
+		// empty section remains.
+		base = strings.ReplaceAll(base, "\n\n\n", "\n\n")
+	}
 	return base + "\n\n" + skills.Prompt(def.CanWriteKnowledge, def.CanWriteSkills)
+}
+
+// toolOverviewBullets maps the permission key of each gated server tool to
+// its "Strumenti" bullet: the tool signature followed by when-to-use
+// guidance. Keep the keys in sync with the gating in buildSubagentTools.
+var toolOverviewBullets = []struct {
+	key    string
+	bullet string
+}{
+	{"websearch", "- exa_search(query, ...): cerca sul web informazioni attuali o esterne tramite l'API Exa. Usalo solo quando ti servono dati che non hai già (fatti recenti, documentazione esterna). Le chiamate sono a pagamento: evita ricerche duplicate e di ripetere la stessa query."},
+	{"webfetch", "- exa_contents(urls, ...): recupera il testo completo di pagine note (1-10 URL HTTPS) tramite l'API Exa. Usalo quando serve il contenuto integrale di una pagina già individuata (ad esempio col risultato di exa_search)."},
+	{"calculator", "- calculator(expression): valuta un'espressione matematica in modo esatto: aritmetica (+ - * / % ^), parentesi, segni unari, costanti pi ed e, e le funzioni abs, sqrt, cbrt, exp, ln, log10, log, sin, cos, tan, asin, acos, atan, floor, ceil, round, min, max, pow. Usalo per qualsiasi calcolo numerico invece di stimare il risultato a mente."},
+	{"unit_converter", "- convert_units(value, from, to): converte un valore tra unità di misura (dimensione dati, lunghezza, massa, temperatura, volume, area, tempo, velocità, velocità dati, energia, potenza, pressione, angolo). Usalo per conversioni precise; controlla prima che `from` e `to` appartengano alla stessa categoria."},
+}
+
+// buildToolOverview renders the "## Strumenti" section listing only the
+// gated server tools (exa_search, exa_contents, calculator, convert_units)
+// whose permission key is allowed in derived, in stable order. When none of
+// the four keys is allowed it returns "" so the section is omitted entirely.
+func buildToolOverview(derived subagent.PermissionSet) string {
+	bullets := make([]string, 0, len(toolOverviewBullets))
+	for _, entry := range toolOverviewBullets {
+		if derived.Allowed(entry.key) {
+			bullets = append(bullets, entry.bullet)
+		}
+	}
+	if len(bullets) == 0 {
+		return ""
+	}
+	return "## Strumenti\n\n" + strings.Join(bullets, "\n") + "\n"
 }
 
 func replacePlaceholders(s string, m map[string]string) string {

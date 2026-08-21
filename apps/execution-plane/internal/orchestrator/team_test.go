@@ -93,7 +93,13 @@ func TestCapabilityHint(t *testing.T) {
 		{"execute", Member{Agent: AgentDefinition{Permissions: PermissionSet{"execute": true}}}, "esecuzione codice"},
 		{"knowledge", Member{Agent: AgentDefinition{CanWriteKnowledge: true}}, "modifica wiki"},
 		{"skills", Member{Agent: AgentDefinition{CanWriteSkills: true}}, "crea skills"},
+		{"websearch", Member{Agent: AgentDefinition{Permissions: PermissionSet{"websearch": true}}}, "ricerca web"},
+		{"webfetch", Member{Agent: AgentDefinition{Permissions: PermissionSet{"webfetch": true}}}, "ricerca web"},
+		{"calculator", Member{Agent: AgentDefinition{Permissions: PermissionSet{"calculator": true}}}, "calcolo"},
+		{"unit converter", Member{Agent: AgentDefinition{Permissions: PermissionSet{"unit_converter": true}}}, "conversione unità"},
+		{"web tools together", Member{Agent: AgentDefinition{Permissions: PermissionSet{"websearch": true, "webfetch": true}}}, "ricerca web"},
 		{"combined", Member{Agent: AgentDefinition{Permissions: PermissionSet{"execute": true}, CanWriteKnowledge: true, CanWriteSkills: true}}, "esecuzione codice, modifica wiki, crea skills"},
+		{"combined with new tools", Member{Agent: AgentDefinition{Permissions: PermissionSet{"execute": true, "websearch": true, "webfetch": true, "calculator": true, "unit_converter": true}, CanWriteKnowledge: true, CanWriteSkills: true}}, "esecuzione codice, modifica wiki, crea skills, ricerca web, calcolo, conversione unità"},
 		{"role fallback", Member{Role: "leaf"}, "leaf"},
 		{"generic fallback", Member{}, "generico"},
 	}
