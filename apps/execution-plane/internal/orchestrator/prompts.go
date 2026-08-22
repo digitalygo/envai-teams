@@ -7,23 +7,23 @@ import (
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/subagent"
 )
 
-const delegateTaskToolDescription = `Delega un task a un subagent specializzato.
+const delegateTaskToolDescription = `Delegate a task to a specialized subagent.
 
-Parametri:
-- description: titolo breve del task (3-5 parole)
-- prompt: il task per il subagent. Deve essere autonomo e delimitato. Scrivilo con questo schema:
+Parameters:
+- description: short task title (3-5 words)
+- prompt: the task for the subagent. It must be self-contained and delimited. Write it with this schema:
 
-OBIETTIVO: l'operazione specifica da eseguire (una sola, concreta).
-CONTESTO: le informazioni già note che servono al subagent.
-OUTPUT: il formato esatto del messaggio finale che deve ritornarti.
-VINCOLI: cosa NON deve fare.
+GOAL: the specific operation to perform (a single, concrete one).
+CONTEXT: the information already known that the subagent needs.
+OUTPUT: the exact format of the final message it must return to you.
+CONSTRAINTS: what it must NOT do.
 
-- subagent_type: uno tra {{available_types}}
-- Subagent disponibili: {{member_descriptions}}
-- task_id: per riprendere lo stesso subagent (mantiene la sua history)
-- background: true = esegue in background, riceverai notifica a fine esecuzione
+- subagent_type: one of {{available_types}}
+- Available subagents: {{member_descriptions}}
+- task_id: to resume the same subagent (preserves its history)
+- background: true = run in background, you will be notified on completion
 
-Quando il subagent termina ricevi <task><task_result>...</task_result></task> (foreground) oppure <task state="running">Background task started</task> e poi <task state="completed">...</task> (background).`
+When the subagent finishes you receive <task><task_result>...</task_result></task> (foreground), or <task state="running">Background task started</task> and then <task state="completed">...</task> (background).`
 
 // DelegateTaskTool builds the delegate_task tool offered to the orchestrator;
 // availableTypes names the invocable subagent types (plain names, matching
@@ -38,9 +38,9 @@ func DelegateTaskTool(availableTypes []string, memberDescriptions string) Tool {
 			"type":     "object",
 			"required": []string{"description", "prompt", "subagent_type"},
 			"properties": map[string]any{
-				"description":   map[string]any{"type": "string", "description": "Titolo breve 3-5 parole"},
-				"prompt":        map[string]any{"type": "string", "description": "Task autonomo e delimitato per il subagent, con OBIETTIVO/CONTESTO/OUTPUT/VINCOLI."},
-				"subagent_type": map[string]any{"type": "string", "description": "Uno tra " + types},
+				"description":   map[string]any{"type": "string", "description": "Short title, 3-5 words"},
+				"prompt":        map[string]any{"type": "string", "description": "Self-contained, delimited task for the subagent, using GOAL/CONTEXT/OUTPUT/CONSTRAINTS."},
+				"subagent_type": map[string]any{"type": "string", "description": "One of " + types},
 				"task_id":       map[string]any{"type": "string", "description": "Optional existing running task to receive additional context."},
 				"background":    map[string]any{"type": "boolean", "default": false},
 			},
@@ -64,10 +64,12 @@ func OrchestratorPrompt(def AgentDefinition, memberNames []string) string {
 // SubagentPrompt assembles the subagent system prompt for def: a non-empty
 // SystemPrompt is used as-is, otherwise the built-in template; {{name}},
 // {{role}}, {{permissions_summary}} and {{tools_overview}} placeholders are
-// substituted. toolsOverview is the "## Strumenti" section built from the
-// derived permissions (see buildToolOverview); when empty the placeholder
-// collapses to a single blank line and no section is rendered.
-func SubagentPrompt(def AgentDefinition, role, permissionsSummary, toolsOverview string) string {
+// substituted. The derived permission set drives the permissions summary,
+// the "## Strumenti" overview (see buildToolOverview) and the gated skill
+// blocks (see the skills package). toolsOverview is the "## Strumenti"
+// section built from derived; when empty the placeholder collapses to a
+// single blank line and no section is rendered.
+func SubagentPrompt(def AgentDefinition, role string, derived subagent.PermissionSet) string {
 	tmpl := def.SystemPrompt
 	if tmpl == "" {
 		tmpl = subagentSystemPrompt
@@ -75,9 +77,11 @@ func SubagentPrompt(def AgentDefinition, role, permissionsSummary, toolsOverview
 	if role == "" {
 		role = "leaf"
 	}
+	permissionsSummary := derived.Summary()
 	if permissionsSummary == "" {
-		permissionsSummary = "nessuno"
+		permissionsSummary = "none"
 	}
+	toolsOverview := buildToolOverview(derived)
 	base := replacePlaceholders(tmpl, map[string]string{
 		"{{name}}":                def.Name,
 		"{{role}}":                role,
@@ -90,7 +94,7 @@ func SubagentPrompt(def AgentDefinition, role, permissionsSummary, toolsOverview
 		// empty section remains.
 		base = strings.ReplaceAll(base, "\n\n\n", "\n\n")
 	}
-	return base + "\n\n" + skills.Prompt(def.CanWriteKnowledge, def.CanWriteSkills)
+	return base + "\n\n" + skills.Prompt(derived, def.CanWriteKnowledge, def.CanWriteSkills)
 }
 
 // toolOverviewBullets maps the permission key of each gated server tool to
@@ -100,10 +104,10 @@ var toolOverviewBullets = []struct {
 	key    string
 	bullet string
 }{
-	{"websearch", "- exa_search(query, ...): cerca sul web informazioni attuali o esterne tramite l'API Exa. Usalo solo quando ti servono dati che non hai già (fatti recenti, documentazione esterna). Le chiamate sono a pagamento: evita ricerche duplicate e di ripetere la stessa query."},
-	{"webfetch", "- exa_contents(urls, ...): recupera il testo completo di pagine note (1-10 URL HTTPS) tramite l'API Exa. Usalo quando serve il contenuto integrale di una pagina già individuata (ad esempio col risultato di exa_search)."},
-	{"calculator", "- calculator(expression): valuta un'espressione matematica in modo esatto: aritmetica (+ - * / % ^), parentesi, segni unari, costanti pi ed e, e le funzioni abs, sqrt, cbrt, exp, ln, log10, log, sin, cos, tan, asin, acos, atan, floor, ceil, round, min, max, pow. Usalo per qualsiasi calcolo numerico invece di stimare il risultato a mente."},
-	{"unit_converter", "- convert_units(value, from, to): converte un valore tra unità di misura (dimensione dati, lunghezza, massa, temperatura, volume, area, tempo, velocità, velocità dati, energia, potenza, pressione, angolo). Usalo per conversioni precise; controlla prima che `from` e `to` appartengano alla stessa categoria."},
+	{"websearch", "- exa_search(query, ...): search the web for current or external information via the Exa API. Use it only when you need data you don't already have (recent facts, external documentation). Calls are paid: avoid duplicate searches and repeating the same query."},
+	{"webfetch", "- exa_contents(urls, ...): fetch the full text of known pages (1-10 HTTPS URLs) via the Exa API. Use it when you need the complete content of a page you already identified (for example from an exa_search result)."},
+	{"calculator", "- calculator(expression): evaluate a math expression exactly: arithmetic (+ - * / % ^), parentheses, unary signs, the constants pi and e, and the functions abs, sqrt, cbrt, exp, ln, log10, log, sin, cos, tan, asin, acos, atan, floor, ceil, round, min, max, pow. Use it for any numeric computation instead of estimating the result in your head."},
+	{"unit_converter", "- convert_units(value, from, to): convert a value between units of measure (data size, length, mass, temperature, volume, area, time, speed, data rate, energy, power, pressure, angle). Use it for precise conversions; check first that `from` and `to` belong to the same category."},
 }
 
 // buildToolOverview renders the "## Strumenti" section listing only the
@@ -120,7 +124,7 @@ func buildToolOverview(derived subagent.PermissionSet) string {
 	if len(bullets) == 0 {
 		return ""
 	}
-	return "## Strumenti\n\n" + strings.Join(bullets, "\n") + "\n"
+	return "## Tools\n\n" + strings.Join(bullets, "\n") + "\n"
 }
 
 func replacePlaceholders(s string, m map[string]string) string {

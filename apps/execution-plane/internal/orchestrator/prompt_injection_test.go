@@ -61,7 +61,7 @@ func TestPromptInjection(t *testing.T) {
 	if system != want {
 		t.Errorf("system prompt mismatch:\ngot:\n%s\nwant:\n%s", system, want)
 	}
-	if !strings.Contains(system, "researcher (esecuzione codice), coder (crea skills)") {
+	if !strings.Contains(system, "researcher (code execution), coder (skill authoring)") {
 		t.Errorf("system prompt missing member capability hints: %q", system)
 	}
 	if strings.Contains(system, "boss") {
@@ -74,7 +74,7 @@ func TestPromptInjection(t *testing.T) {
 	if !strings.Contains(calls[0].tools[0].Description, "researcher, coder") {
 		t.Errorf("delegate_task description missing types: %q", calls[0].tools[0].Description)
 	}
-	if !strings.Contains(calls[0].tools[0].Description, "Subagent disponibili: researcher (esecuzione codice), coder (crea skills)") {
+	if !strings.Contains(calls[0].tools[0].Description, "Available subagents: researcher (code execution), coder (skill authoring)") {
 		t.Errorf("delegate_task description missing capability hints: %q", calls[0].tools[0].Description)
 	}
 }

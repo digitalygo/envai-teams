@@ -1,18 +1,27 @@
-# Skills da codice
+# In-code skills
 
-Questa cartella contiene le skill a livello di prompt, hardcoded e iniettate "da codice" nel system prompt dei subagent runtime. Non sono skill del workspace: vivono nel binario, non nel fake filesystem.
+This folder holds the prompt-level skills, hardcoded and injected "from code" into the runtime subagent system prompt. They are not workspace skills: they live in the binary, not in the fake filesystem.
 
-## Skill
+## Skills (one per tool group)
 
-- `read_wiki.md` — come leggere la wiki; iniettata sempre.
-- `write_wiki.md` — come modificare la wiki; iniettata solo quando `CanWriteKnowledge` è true.
-- `create_skills.md` — come creare skills; iniettata solo quando `CanWriteSkills` è true.
+- `filesystem.md` — how to use read/list/stat/write on the workspace filesystem; always injected.
+- `read_wiki.md` — how to read the wiki (orientation, pages, cross-references); always injected.
+- `read_skills.md` — how to find and use skills; always injected.
+- `memory.md` — how to read and keep `MEMORY.md` current (what to store, 12k cap, pruning); always injected.
+- `execute.md` — how to run code on a Sprite; injected only when the subagent has the `execute` permission.
+- `server_tools.md` — exa_search/exa_contents, calculator, convert_units; injected when any of `websearch`, `webfetch`, `calculator`, `unit_converter` is granted.
+- `write_wiki.md` — how to modify the wiki; injected only when `CanWriteKnowledge` is true.
+- `create_skills.md` — how to create skills; injected only when `CanWriteSkills` is true.
 
-`skills.go` assembla i blocchi con `skills.Prompt` e `internal/orchestrator/prompts.go` li aggiunge in coda a `SubagentPrompt`.
+`skills.go` assembles the blocks with `skills.Prompt(derived, canWriteKnowledge, canWriteSkills)` using the derived permission set, and `internal/orchestrator/prompts.go` appends them to `SubagentPrompt`.
 
-## Tool referenziati
+## Referenced tools
 
-- `wiki_read`, `wiki_ls`, `wiki_write` — kind knowledge, definiti in `internal/orchestrator/tools.go`.
-- `skill_read`, `skill_list`, `skill_write` — kind knowledge, definiti in `internal/orchestrator/tools.go`.
+- `read`, `list`, `stat`, `write` — kind knowledge, workspace filesystem (`/`, `/MEMORY.md`).
+- `execute` — kind code, ephemeral Sprite sandbox.
+- `wiki_read`, `wiki_ls`, `wiki_write` — kind knowledge, `/wiki` path.
+- `skill_read`, `skill_list`, `skill_write` — kind knowledge, `/skills` path.
+- `exa_search`, `exa_contents` — kind server, web search/read via the Exa API.
+- `calculator`, `convert_units` — kind server, exact math and conversions.
 
-I tool dedicati wiki/skills operano sui path canonici `/wiki` e `/skills` del fake filesystem.
+The dedicated wiki/skills tools operate on the canonical `/wiki` and `/skills` paths of the fake filesystem.

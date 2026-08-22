@@ -95,12 +95,12 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 		tools = append(tools, Tool{
 			Kind:        ToolKindKnowledge,
 			Name:        "read",
-			Description: "Legge un file del filesystem del workspace.",
+			Description: "Reads a file from the workspace filesystem.",
 			Parameters: map[string]any{
 				"type":     "object",
 				"required": []string{"path"},
 				"properties": map[string]any{
-					"path": map[string]any{"type": "string", "description": "Percorso assoluto del file da leggere"},
+					"path": map[string]any{"type": "string", "description": "Absolute path of the file to read"},
 				},
 			},
 		})
@@ -109,12 +109,12 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 		tools = append(tools, Tool{
 			Kind:        ToolKindKnowledge,
 			Name:        "list",
-			Description: "Elenca i file di una directory del filesystem del workspace.",
+			Description: "Lists the files in a directory of the workspace filesystem.",
 			Parameters: map[string]any{
 				"type":     "object",
 				"required": []string{"path"},
 				"properties": map[string]any{
-					"path": map[string]any{"type": "string", "description": "Percorso assoluto della directory da elencare"},
+					"path": map[string]any{"type": "string", "description": "Absolute path of the directory to list"},
 				},
 			},
 		})
@@ -123,12 +123,12 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 		tools = append(tools, Tool{
 			Kind:        ToolKindKnowledge,
 			Name:        "stat",
-			Description: "Mostra informazioni su un file o una directory del filesystem del workspace.",
+			Description: "Shows information about a file or directory of the workspace filesystem.",
 			Parameters: map[string]any{
 				"type":     "object",
 				"required": []string{"path"},
 				"properties": map[string]any{
-					"path": map[string]any{"type": "string", "description": "Percorso assoluto del file o della directory"},
+					"path": map[string]any{"type": "string", "description": "Absolute path of the file or directory"},
 				},
 			},
 		})
@@ -137,13 +137,13 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 		tools = append(tools, Tool{
 			Kind:        ToolKindKnowledge,
 			Name:        "write",
-			Description: "Scrive un file del filesystem del workspace.",
+			Description: "Writes a file to the workspace filesystem.",
 			Parameters: map[string]any{
 				"type":     "object",
 				"required": []string{"path", "content"},
 				"properties": map[string]any{
-					"path":    map[string]any{"type": "string", "description": "Percorso assoluto del file da scrivere"},
-					"content": map[string]any{"type": "string", "description": "Contenuto del file"},
+					"path":    map[string]any{"type": "string", "description": "Absolute path of the file to write"},
+					"content": map[string]any{"type": "string", "description": "File content"},
 				},
 			},
 		})
@@ -152,14 +152,14 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 		tools = append(tools, Tool{
 			Kind:        ToolKindCode,
 			Name:        "execute",
-			Description: "Esegue codice in un sandbox Sprite effimero e isolato. Il filesystem di Sprite NON è il filesystem del workspace: per leggere o scrivere wiki, skills o MEMORY.md usa i tool wiki_*/skill_*/list/read, non execute.",
+			Description: "Runs code in an ephemeral, isolated Sprite sandbox. The Sprite filesystem is NOT the workspace filesystem: to read or write the wiki, skills or MEMORY.md use the wiki_*/skill_*/list/read tools, not execute.",
 			Parameters: map[string]any{
 				"type":     "object",
 				"required": []string{"code", "language"},
 				"properties": map[string]any{
-					"code":     map[string]any{"type": "string", "description": "Codice sorgente da eseguire"},
-					"language": map[string]any{"type": "string", "description": "Runtime: python, javascript, bash o go"},
-					"timeout":  map[string]any{"type": "integer", "description": "Timeout opzionale in secondi"},
+					"code":     map[string]any{"type": "string", "description": "Source code to run"},
+					"language": map[string]any{"type": "string", "description": "Runtime: python, javascript, bash or go"},
+					"timeout":  map[string]any{"type": "integer", "description": "Optional timeout in seconds"},
 				},
 			},
 		})
@@ -168,12 +168,12 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 		tools = append(tools, Tool{
 			Kind:        ToolKindKnowledge,
 			Name:        "wiki_read",
-			Description: "Legge il contenuto della pagina /wiki/{page}. Usa come page il nome esatto restituito da wiki_ls.",
+			Description: "Reads the content of the page /wiki/{page}. Use as page the exact name returned by wiki_ls.",
 			Parameters: map[string]any{
 				"type":     "object",
 				"required": []string{"page"},
 				"properties": map[string]any{
-					"page": map[string]any{"type": "string", "description": "Nome della pagina wiki da leggere"},
+					"page": map[string]any{"type": "string", "description": "Name of the wiki page to read"},
 				},
 			},
 		})
@@ -182,7 +182,7 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 		tools = append(tools, Tool{
 			Kind:        ToolKindKnowledge,
 			Name:        "wiki_ls",
-			Description: "Elenca i NOMI delle pagine della wiki in /wiki, uno per riga (come ls). Ogni nome è l'identificativo della pagina da usare con wiki_read/wiki_write e può contenere spazi o due punti. Se la directory non esiste restituisce 'No such file or directory' (nessuna pagina ancora).",
+			Description: "Lists the NAMES of the wiki pages in /wiki, one per line (like ls). Each name is the page identifier to use with wiki_read/wiki_write and may contain spaces or colons. If the directory does not exist it returns 'No such file or directory' (no pages yet).",
 			Parameters: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
@@ -193,13 +193,13 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 		tools = append(tools, Tool{
 			Kind:        ToolKindKnowledge,
 			Name:        "wiki_write",
-			Description: "Crea o sovrascrive una pagina della wiki in /wiki. Non serve esplorare prima: passa direttamente page e content.",
+			Description: "Creates or overwrites a wiki page in /wiki. No need to explore first: pass page and content directly.",
 			Parameters: map[string]any{
 				"type":     "object",
 				"required": []string{"page", "content"},
 				"properties": map[string]any{
-					"page":    map[string]any{"type": "string", "description": "Nome della pagina wiki da scrivere"},
-					"content": map[string]any{"type": "string", "description": "Contenuto markdown della pagina"},
+					"page":    map[string]any{"type": "string", "description": "Name of the wiki page to write"},
+					"content": map[string]any{"type": "string", "description": "Markdown content of the page"},
 				},
 			},
 		})
@@ -208,12 +208,12 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 		tools = append(tools, Tool{
 			Kind:        ToolKindKnowledge,
 			Name:        "skill_read",
-			Description: "Legge una skill (/skills/{name}).",
+			Description: "Reads a skill (/skills/{name}).",
 			Parameters: map[string]any{
 				"type":     "object",
 				"required": []string{"name"},
 				"properties": map[string]any{
-					"name": map[string]any{"type": "string", "description": "Nome della skill da leggere"},
+					"name": map[string]any{"type": "string", "description": "Name of the skill to read"},
 				},
 			},
 		})
@@ -222,7 +222,7 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 		tools = append(tools, Tool{
 			Kind:        ToolKindKnowledge,
 			Name:        "skill_list",
-			Description: "Elenca le skills disponibili (/skills).",
+			Description: "Lists the available skills (/skills).",
 			Parameters: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
@@ -233,13 +233,13 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 		tools = append(tools, Tool{
 			Kind:        ToolKindKnowledge,
 			Name:        "skill_write",
-			Description: "Crea o aggiorna una skill (/skills/{name}).",
+			Description: "Creates or updates a skill (/skills/{name}).",
 			Parameters: map[string]any{
 				"type":     "object",
 				"required": []string{"name", "content"},
 				"properties": map[string]any{
-					"name":    map[string]any{"type": "string", "description": "Nome della skill da creare o aggiornare"},
-					"content": map[string]any{"type": "string", "description": "Contenuto markdown della skill"},
+					"name":    map[string]any{"type": "string", "description": "Name of the skill to create or update"},
+					"content": map[string]any{"type": "string", "description": "Markdown content of the skill"},
 				},
 			},
 		})
@@ -248,7 +248,7 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 		tools = append(tools, Tool{
 			Kind:        ToolKindServer,
 			Name:        "exa_search",
-			Description: "Cerca informazioni attuali o esterne sul web tramite l'API di ricerca Exa (a pagamento). Supporta filtri per categoria, data di pubblicazione e domini, highlights per risultato, testo completo e riassunti. Default: 10 risultati e highlights per rilevanza. L'output è troncato quando supera i 40.000 byte. Richiede una API key Exa configurata.",
+			Description: "Searches for current or external information on the web via the Exa search API (paid). Supports filters by category, publication date and domains, per-result highlights, full text and summaries. Default: 10 results with relevance highlights. Output is truncated when it exceeds 40,000 bytes. Requires a configured Exa API key.",
 			Parameters:  exaSearchToolParams,
 		})
 	}
@@ -256,7 +256,7 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 		tools = append(tools, Tool{
 			Kind:        ToolKindServer,
 			Name:        "exa_contents",
-			Description: "Recupera il testo e gli highlights di 1-10 URL HTTPS tramite l'API Contents di Exa (a pagamento). L'output è troncato quando supera i 40.000 byte. Richiede una API key Exa configurata.",
+			Description: "Fetches the text and highlights of 1-10 HTTPS URLs via the Exa Contents API (paid). Output is truncated when it exceeds 40,000 bytes. Requires a configured Exa API key.",
 			Parameters:  exaContentsToolParams,
 		})
 	}
@@ -264,7 +264,7 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 		tools = append(tools, Tool{
 			Kind:        ToolKindServer,
 			Name:        "calculator",
-			Description: "Valuta espressioni matematiche in modo affidabile: aritmetica (+ - * / % ^), parentesi, segni unari, costanti pi ed e, e funzioni abs, sqrt, cbrt, exp, ln, log10, log, sin, cos, tan, asin, acos, atan, floor, ceil, round, min, max, pow. I risultati usano la precisione IEEE 754 a doppia precisione e possono presentare arrotondamenti in virgola mobile: non usarlo per calcoli finanziari esatti.",
+			Description: "Reliably evaluates math expressions: arithmetic (+ - * / % ^), parentheses, unary signs, the constants pi and e, and the functions abs, sqrt, cbrt, exp, ln, log10, log, sin, cos, tan, asin, acos, atan, floor, ceil, round, min, max, pow. Results use IEEE 754 double precision and may show floating-point rounding: do not use it for exact financial calculations.",
 			Parameters:  calculatorToolParams,
 		})
 	}
@@ -272,7 +272,7 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 		tools = append(tools, Tool{
 			Kind:        ToolKindServer,
 			Name:        "convert_units",
-			Description: "Converte un valore tra unità di misura: dimensione dati, lunghezza, massa, temperatura, volume, area, tempo, velocità, velocità di trasferimento dati, energia, potenza, pressione e angolo.",
+			Description: "Converts a value between units of measure: data size, length, mass, temperature, volume, area, time, speed, data-transfer rate, energy, power, pressure and angle.",
 			Parameters:  convertUnitsToolParams,
 		})
 	}
@@ -615,7 +615,7 @@ func listEntries(entries []fakesystem.Entry) string {
 	if s := joinEntries(entries); s != "" {
 		return s
 	}
-	return "nessun elemento trovato"
+	return "no entries found"
 }
 
 // joinEntries renders a directory listing as newline-joined names with a

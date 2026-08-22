@@ -82,7 +82,7 @@ const loopEscalateAfter = 2
 
 // loopWarningMessage is injected into the agent history on the first loop
 // detection, giving the model a chance to self-correct before force-stop.
-const loopWarningMessage = "Sembri in un loop: stai ripetendo le stesse operazioni senza concludere. Smetti di ripetere le chiamate tool, riassumi ciò che hai già raccolto e produci il messaggio finale."
+const loopWarningMessage = "You appear to be in a loop: you are repeating the same operations without concluding. Stop repeating tool calls, summarize what you have already gathered, and produce the final message."
 
 // toolFingerprint returns a stable key for a tool call from its name and raw
 // arguments JSON. Arguments are canonicalized so key order does not matter;

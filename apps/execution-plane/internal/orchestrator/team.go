@@ -63,28 +63,28 @@ type Member struct {
 func (m Member) CapabilityHint() string {
 	var hints []string
 	if m.Agent.Permissions["execute"] {
-		hints = append(hints, "esecuzione codice")
+		hints = append(hints, "code execution")
 	}
 	if m.Agent.CanWriteKnowledge {
-		hints = append(hints, "modifica wiki")
+		hints = append(hints, "wiki editing")
 	}
 	if m.Agent.CanWriteSkills {
-		hints = append(hints, "crea skills")
+		hints = append(hints, "skill authoring")
 	}
 	if m.Agent.Permissions["websearch"] || m.Agent.Permissions["webfetch"] {
-		hints = append(hints, "ricerca web")
+		hints = append(hints, "web search")
 	}
 	if m.Agent.Permissions["calculator"] {
-		hints = append(hints, "calcolo")
+		hints = append(hints, "calculation")
 	}
 	if m.Agent.Permissions["unit_converter"] {
-		hints = append(hints, "conversione unità")
+		hints = append(hints, "unit conversion")
 	}
 	if len(hints) == 0 {
 		if m.Role != "" {
 			return m.Role
 		}
-		return "generico"
+		return "generic"
 	}
 	return strings.Join(hints, ", ")
 }

@@ -6,65 +6,90 @@ import (
 )
 
 // TestPromptGating covers the conditional assembly of the hardcoded skill
-// blocks: the read-wiki skill is always present, write_wiki follows
-// canWriteKnowledge and create_skills follows canWriteSkills.
+// blocks: the baseline skills (filesystem, read_wiki, read_skills) are
+// always present, execute follows the "execute" permission, server_tools
+// follows any server-tool permission, write_wiki follows canWriteKnowledge
+// and create_skills follows canWriteSkills.
 func TestPromptGating(t *testing.T) {
 	t.Parallel()
+	base := func() map[string]bool {
+		return map[string]bool{}
+	}
 	cases := []struct {
 		name              string
+		derived           map[string]bool
 		canWriteKnowledge bool
 		canWriteSkills    bool
-		wantReadWiki      bool
+		wantExecute       bool
+		wantServer        bool
 		wantWriteWiki     bool
 		wantCreateSkills  bool
 	}{
-		{"baseline", false, false, true, false, false},
-		{"knowledge only", true, false, true, true, false},
-		{"skills only", false, true, true, false, true},
-		{"all", true, true, true, true, true},
+		{"baseline", base(), false, false, false, false, false, false},
+		{"execute", withKey(base(), "execute"), false, false, true, false, false, false},
+		{"server websearch", withKey(base(), "websearch"), false, false, false, true, false, false},
+		{"server calculator", withKey(base(), "calculator"), false, false, false, true, false, false},
+		{"server unit", withKey(base(), "unit_converter"), false, false, false, true, false, false},
+		{"knowledge only", base(), true, false, false, false, true, false},
+		{"skills only", base(), false, true, false, false, false, true},
+		{"all", map[string]bool{"execute": true, "webfetch": true}, true, true, true, true, true, true},
 	}
 	for _, tt := range cases {
 		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := Prompt(tt.canWriteKnowledge, tt.canWriteSkills)
-			if strings.Contains(got, "Come leggere la wiki") != tt.wantReadWiki {
-				t.Errorf("Prompt(%v,%v) read-wiki presence = %v, want %v", tt.canWriteKnowledge, tt.canWriteSkills, strings.Contains(got, "Come leggere la wiki"), tt.wantReadWiki)
-			}
-			if strings.Contains(got, "Come modificare la wiki") != tt.wantWriteWiki {
-				t.Errorf("Prompt(%v,%v) write-wiki presence = %v, want %v", tt.canWriteKnowledge, tt.canWriteSkills, strings.Contains(got, "Come modificare la wiki"), tt.wantWriteWiki)
-			}
-			if strings.Contains(got, "Come creare skills") != tt.wantCreateSkills {
-				t.Errorf("Prompt(%v,%v) create-skills presence = %v, want %v", tt.canWriteKnowledge, tt.canWriteSkills, strings.Contains(got, "Come creare skills"), tt.wantCreateSkills)
-			}
+			got := Prompt(tt.derived, tt.canWriteKnowledge, tt.canWriteSkills)
+			assertContains(t, got, "How to use the workspace filesystem", true)
+			assertContains(t, got, "How to read the wiki", true)
+			assertContains(t, got, "How to find and use skills", true)
+			assertContains(t, got, "How to use MEMORY.md", true)
+			assertContains(t, got, "How to run code on a Sprite", tt.wantExecute)
+			assertContains(t, got, "Server tools (web, math, conversions)", tt.wantServer)
+			assertContains(t, got, "How to write to the wiki", tt.wantWriteWiki)
+			assertContains(t, got, "How to create skills", tt.wantCreateSkills)
 		})
+	}
+}
+
+func withKey(m map[string]bool, k string) map[string]bool {
+	out := map[string]bool{}
+	for kk, vv := range m {
+		out[kk] = vv
+	}
+	out[k] = true
+	return out
+}
+
+func assertContains(t *testing.T, got, sub string, want bool) {
+	t.Helper()
+	if strings.Contains(got, sub) != want {
+		t.Errorf("Prompt() presence of %q = %v, want %v", sub, strings.Contains(got, sub), want)
 	}
 }
 
 func TestPromptShape(t *testing.T) {
 	t.Parallel()
-	got := Prompt(true, true)
-	if !strings.HasPrefix(got, "## Skills disponibili (da codice)") {
+	got := Prompt(map[string]bool{"execute": true, "websearch": true}, true, true)
+	if !strings.HasPrefix(got, "## Available skills (in code)") {
 		t.Errorf("Prompt = %q, want the section marker first", got)
 	}
 	// The read-wiki skill references the dedicated tools.
 	for _, want := range []string{"wiki_ls", "wiki_read", "skill_write", "/wiki", "/skills"} {
 		if !strings.Contains(got, want) {
-			t.Errorf("Prompt(true,true) missing %q", want)
+			t.Errorf("Prompt(...) missing %q", want)
 		}
 	}
 	// Blocks are separated by blank lines.
 	if !strings.Contains(got, "\n\n") {
-		t.Errorf("Prompt(true,true) = %q, want blank line between blocks", got)
+		t.Errorf("Prompt(...) = %q, want blank line between blocks", got)
 	}
 }
 
-// TestList covers the stable, readonly listing of the in-code skills: the
-// three hardcoded skills in order with non-empty content.
+// TestList covers the stable, readonly listing of the in-code skills.
 func TestList(t *testing.T) {
 	t.Parallel()
 	got := List()
-	wantNames := []string{"read_wiki", "write_wiki", "create_skills"}
+	wantNames := []string{"filesystem", "read_wiki", "read_skills", "memory", "execute", "server_tools", "write_wiki", "create_skills"}
 	if len(got) != len(wantNames) {
 		t.Fatalf("List() length = %d, want %d", len(got), len(wantNames))
 	}
@@ -92,7 +117,7 @@ func TestRead(t *testing.T) {
 	if s.Name != "read_wiki" || !s.ReadOnly {
 		t.Errorf("Read(read_wiki) = %+v, want readonly read_wiki", s)
 	}
-	if !strings.Contains(s.Content, "Come leggere la wiki") {
+	if !strings.Contains(s.Content, "How to read the wiki") {
 		t.Errorf("Read(read_wiki) content = %q, want the wiki reading rules", s.Content)
 	}
 	if _, ok := Read("missing"); ok {

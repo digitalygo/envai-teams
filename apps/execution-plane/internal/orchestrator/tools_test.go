@@ -362,7 +362,7 @@ func TestExecuteSubagentToolWikiSkills(t *testing.T) {
 
 	// skill_list enumerates the readonly in-code skills first, then the
 	// workspace skills.
-	const hardcodedSkillLines = "read_wiki (readonly)\nwrite_wiki (readonly)\ncreate_skills (readonly)"
+	const hardcodedSkillLines = "filesystem (readonly)\nread_wiki (readonly)\nread_skills (readonly)\nmemory (readonly)\nexecute (readonly)\nserver_tools (readonly)\nwrite_wiki (readonly)\ncreate_skills (readonly)"
 	content, _, isError, _ = rt.executeSubagentTool(ctx, fs, nil, ToolCall{
 		Name: "skill_list", Arguments: `{}`,
 	})
@@ -414,7 +414,7 @@ func TestExecuteSubagentToolHardcodedSkills(t *testing.T) {
 	empty := fakesystem.NewMemory("wsp_2")
 	rt := &Runtime{}
 
-	names := []string{"read_wiki", "write_wiki", "create_skills"}
+	names := []string{"filesystem", "read_wiki", "read_skills", "memory", "execute", "server_tools", "write_wiki", "create_skills"}
 	for _, name := range names {
 		name := name
 		t.Run("read_"+name, func(t *testing.T) {

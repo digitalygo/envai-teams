@@ -9,15 +9,15 @@ import (
 
 func TestDelegateTaskTool(t *testing.T) {
 	t.Parallel()
-	tool := DelegateTaskTool([]string{"explore", "coder"}, "explore (ricerca), coder (esecuzione codice)")
+	tool := DelegateTaskTool([]string{"explore", "coder"}, "explore (search), coder (code execution)")
 
 	if tool.Name != "delegate_task" {
 		t.Errorf("Name = %q, want delegate_task", tool.Name)
 	}
-	if !strings.Contains(tool.Description, "subagent_type: uno tra explore, coder") {
+	if !strings.Contains(tool.Description, "subagent_type: one of explore, coder") {
 		t.Errorf("Description = %q, want replaced available_types", tool.Description)
 	}
-	if !strings.Contains(tool.Description, "Subagent disponibili: explore (ricerca), coder (esecuzione codice)") {
+	if !strings.Contains(tool.Description, "Available subagents: explore (search), coder (code execution)") {
 		t.Errorf("Description = %q, want replaced member_descriptions", tool.Description)
 	}
 	if strings.Contains(tool.Description, "{{") {
@@ -50,15 +50,15 @@ func TestDelegateTaskTool(t *testing.T) {
 		t.Fatalf("parameters properties = %v (%T), want map", params["properties"], params["properties"])
 	}
 	desc := props["description"].(map[string]any)
-	if desc["type"] != "string" || desc["description"] != "Titolo breve 3-5 parole" {
-		t.Errorf("description property = %v, want string with 'Titolo breve 3-5 parole'", desc)
+	if desc["type"] != "string" || desc["description"] != "Short title, 3-5 words" {
+		t.Errorf("description property = %v, want string with 'Short title, 3-5 words'", desc)
 	}
 	if prompt := props["prompt"].(map[string]any); prompt["type"] != "string" {
 		t.Errorf("prompt property = %v, want string", prompt)
 	}
 	sa := props["subagent_type"].(map[string]any)
-	if sa["type"] != "string" || sa["description"] != "Uno tra explore, coder" {
-		t.Errorf("subagent_type property = %v, want string with 'Uno tra explore, coder'", sa)
+	if sa["type"] != "string" || sa["description"] != "One of explore, coder" {
+		t.Errorf("subagent_type property = %v, want string with 'One of explore, coder'", sa)
 	}
 	if taskID := props["task_id"].(map[string]any); taskID["type"] != "string" {
 		t.Errorf("task_id property = %v, want string", taskID)
@@ -71,8 +71,8 @@ func TestDelegateTaskTool(t *testing.T) {
 
 func TestDelegateTaskToolSingleType(t *testing.T) {
 	t.Parallel()
-	tool := DelegateTaskTool([]string{"coder"}, "coder (esecuzione codice)")
-	if !strings.Contains(tool.Description, "subagent_type: uno tra coder") {
+	tool := DelegateTaskTool([]string{"coder"}, "coder (code execution)")
+	if !strings.Contains(tool.Description, "subagent_type: one of coder") {
 		t.Errorf("Description = %q, want single type joined", tool.Description)
 	}
 }
@@ -91,7 +91,7 @@ func TestOrchestratorPromptFallback(t *testing.T) {
 	t.Parallel()
 	def := AgentDefinition{Name: "orchestrator"} // empty SystemPrompt -> built-in
 	got := OrchestratorPrompt(def, []string{"alpha", "beta"})
-	if !strings.Contains(got, "Puoi delegare solo a: alpha, beta.") {
+	if !strings.Contains(got, "You may delegate only to: alpha, beta.") {
 		t.Errorf("OrchestratorPrompt = %q, want substituted member names in built-in template", got)
 	}
 	if strings.Contains(got, "{{") {
@@ -110,12 +110,13 @@ func TestOrchestratorPromptEmptyMembers(t *testing.T) {
 func TestSubagentPromptSubstitution(t *testing.T) {
 	t.Parallel()
 	def := AgentDefinition{Name: "researcher", SystemPrompt: "{{name}}/{{role}}/{{permissions_summary}}"}
-	got := SubagentPrompt(def, "leaf", "lettura wiki", "")
-	if !strings.HasPrefix(got, "researcher/leaf/lettura wiki") {
-		t.Errorf("SubagentPrompt = %q, want researcher/leaf/lettura wiki prefix", got)
+	derived := subagent.PermissionSet{"read": true, "list": true}
+	got := SubagentPrompt(def, "leaf", derived)
+	if !strings.HasPrefix(got, "researcher/leaf/list, read") {
+		t.Errorf("SubagentPrompt = %q, want researcher/leaf/list, read prefix", got)
 	}
 	// The hardcoded skills block is appended after the base prompt.
-	if !strings.Contains(got, "## Skills disponibili (da codice)") {
+	if !strings.Contains(got, "## Available skills (in code)") {
 		t.Errorf("SubagentPrompt = %q, want the hardcoded skills block", got)
 	}
 }
@@ -123,17 +124,17 @@ func TestSubagentPromptSubstitution(t *testing.T) {
 func TestSubagentPromptDefaults(t *testing.T) {
 	t.Parallel()
 	def := AgentDefinition{Name: "coder", SystemPrompt: "{{name}}|{{role}}|{{permissions_summary}}"}
-	got := SubagentPrompt(def, "", "", "")
-	if !strings.HasPrefix(got, "coder|leaf|nessuno") {
-		t.Errorf("SubagentPrompt = %q, want coder|leaf|nessuno prefix", got)
+	got := SubagentPrompt(def, "", nil)
+	if !strings.HasPrefix(got, "coder|leaf|none") {
+		t.Errorf("SubagentPrompt = %q, want coder|leaf|none prefix", got)
 	}
 }
 
 func TestSubagentPromptFallback(t *testing.T) {
 	t.Parallel()
 	def := AgentDefinition{Name: "coder"} // empty SystemPrompt -> built-in
-	got := SubagentPrompt(def, "leaf", "nessuno", "")
-	if !strings.Contains(got, "Sei un subagent coder (leaf).") {
+	got := SubagentPrompt(def, "leaf", subagent.PermissionSet{"read": true})
+	if !strings.Contains(got, "You are subagent coder (leaf).") {
 		t.Errorf("SubagentPrompt = %q, want built-in template with substituted name/role", got)
 	}
 	if strings.Contains(got, "{{") {
@@ -153,36 +154,36 @@ func TestBuildToolOverview(t *testing.T) {
 		{
 			name:    "all tools",
 			derived: subagent.PermissionSet{"websearch": true, "webfetch": true, "calculator": true, "unit_converter": true},
-			want:    []string{"## Strumenti", "- exa_search(query, ...):", "- exa_contents(urls, ...):", "- calculator(expression):", "- convert_units(value, from, to):"},
+			want:    []string{"## Tools", "- exa_search(query, ...):", "- exa_contents(urls, ...):", "- calculator(expression):", "- convert_units(value, from, to):"},
 		},
 		{
 			name:    "websearch only",
 			derived: subagent.PermissionSet{"websearch": true},
-			want:    []string{"## Strumenti", "- exa_search(query, ...):"},
+			want:    []string{"## Tools", "- exa_search(query, ...):"},
 			absent:  []string{"- exa_contents(", "- calculator(expression):", "- convert_units("},
 		},
 		{
 			name:    "webfetch only",
 			derived: subagent.PermissionSet{"webfetch": true},
-			want:    []string{"## Strumenti", "- exa_contents(urls, ...):"},
+			want:    []string{"## Tools", "- exa_contents(urls, ...):"},
 			absent:  []string{"- exa_search(", "- calculator(expression):", "- convert_units("},
 		},
 		{
 			name:    "calculator only",
 			derived: subagent.PermissionSet{"calculator": true},
-			want:    []string{"## Strumenti", "- calculator(expression):"},
+			want:    []string{"## Tools", "- calculator(expression):"},
 			absent:  []string{"- exa_search(", "- exa_contents(", "- convert_units("},
 		},
 		{
 			name:    "unit_converter only",
 			derived: subagent.PermissionSet{"unit_converter": true},
-			want:    []string{"## Strumenti", "- convert_units(value, from, to):"},
+			want:    []string{"## Tools", "- convert_units(value, from, to):"},
 			absent:  []string{"- exa_search(", "- exa_contents(", "- calculator(expression):"},
 		},
 		{
 			name:    "denied keys ignored",
 			derived: subagent.PermissionSet{"websearch": false, "calculator": true, "read": true},
-			want:    []string{"## Strumenti", "- calculator(expression):"},
+			want:    []string{"## Tools", "- calculator(expression):"},
 			absent:  []string{"- exa_search(", "- exa_contents(", "- convert_units("},
 		},
 		{
@@ -217,45 +218,53 @@ func TestBuildToolOverview(t *testing.T) {
 func TestSubagentPromptToolsOverview(t *testing.T) {
 	t.Parallel()
 	// Empty SystemPrompt -> built-in template, which must render the
-	// Strumenti section when the derived permissions allow gated tools.
+	// Tools section when the derived permissions allow gated tools.
 	def := AgentDefinition{Name: "researcher"}
 	derived := subagent.PermissionSet{"websearch": true, "calculator": true}
-	got := SubagentPrompt(def, "leaf", derived.Summary(), buildToolOverview(derived))
+	got := SubagentPrompt(def, "leaf", derived)
 
-	if !strings.Contains(got, "## Strumenti") {
-		t.Errorf("SubagentPrompt = %q, want Strumenti section in built-in prompt", got)
+	if !strings.Contains(got, "## Tools") {
+		t.Errorf("SubagentPrompt = %q, want Tools section in built-in prompt", got)
 	}
 	if !strings.Contains(got, "- exa_search(query, ...):") || !strings.Contains(got, "- calculator(expression):") {
 		t.Errorf("SubagentPrompt = %q, want bullets for allowed tools only", got)
 	}
-	if strings.Contains(got, "exa_contents") || strings.Contains(got, "convert_units") {
-		t.Errorf("SubagentPrompt = %q, want no bullets for denied tools", got)
+	// The per-tool Tools bullets must not include denied tools. Scope to
+	// the bullet section: the server-tools skill block (injected whenever any
+	// server tool is granted) legitimately references all four tools, so the
+	// whole-prompt absence check would be wrong.
+	bullets := got[strings.Index(got, "## Tools"):]
+	if i := strings.Index(bullets, "## Available skills"); i >= 0 {
+		bullets = bullets[:i]
+	}
+	if strings.Contains(bullets, "- exa_contents(") || strings.Contains(bullets, "- convert_units(") {
+		t.Errorf("SubagentPrompt bullets = %q, want no bullets for denied tools", bullets)
 	}
 	if strings.Contains(got, "{{") {
 		t.Errorf("SubagentPrompt leaves placeholders behind: %q", got)
 	}
-	// The section must sit just before the Permessi line.
-	if strings.Index(got, "## Strumenti") > strings.Index(got, "Permessi:") {
-		t.Errorf("SubagentPrompt = %q, want Strumenti before Permessi", got)
+	// The section must sit just before the Permissions line.
+	if strings.Index(got, "## Tools") > strings.Index(got, "Permissions:") {
+		t.Errorf("SubagentPrompt = %q, want Tools before Permissions", got)
 	}
-	if !strings.Contains(got, "Permessi: calculator, websearch — non puoi escalare oltre questi.") {
-		t.Errorf("SubagentPrompt = %q, want Permessi line intact", got)
+	if !strings.Contains(got, "Permissions: calculator, websearch — you cannot escalate beyond these.") {
+		t.Errorf("SubagentPrompt = %q, want Permissions line intact", got)
 	}
 }
 
 func TestSubagentPromptEmptyToolsOverview(t *testing.T) {
 	t.Parallel()
 	def := AgentDefinition{Name: "coder"} // empty SystemPrompt -> built-in
-	got := SubagentPrompt(def, "leaf", "read", "")
+	got := SubagentPrompt(def, "leaf", subagent.PermissionSet{"read": true})
 
 	if strings.Contains(got, "{{") {
 		t.Errorf("SubagentPrompt leaves placeholders behind: %q", got)
 	}
-	if strings.Contains(got, "## Strumenti") {
-		t.Errorf("SubagentPrompt renders an empty Strumenti section: %q", got)
+	if strings.Contains(got, "## Tools") {
+		t.Errorf("SubagentPrompt renders an empty Tools section: %q", got)
 	}
-	if !strings.Contains(got, "Permessi: read — non puoi escalare oltre questi.") {
-		t.Errorf("SubagentPrompt = %q, want Permessi line intact and directly after rules", got)
+	if !strings.Contains(got, "Permissions: read — you cannot escalate beyond these.") {
+		t.Errorf("SubagentPrompt = %q, want Permissions line intact and directly after rules", got)
 	}
 }
 

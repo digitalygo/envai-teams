@@ -16,7 +16,7 @@ func (rt *Runtime) runChild(ctx context.Context, team TeamDefinition, member Mem
 		c.Model = parentModel
 	}
 	history := []Message{
-		{Role: "system", Content: SubagentPrompt(member.Agent, member.Role, derived.Summary(), buildToolOverview(derived))},
+		{Role: "system", Content: SubagentPrompt(member.Agent, member.Role, derived)},
 		{Role: "user", Content: prompt},
 	}
 

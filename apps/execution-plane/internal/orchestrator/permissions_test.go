@@ -120,7 +120,7 @@ func TestPermissionsDerivation(t *testing.T) {
 // permissionsSummary extracts the {{permissions_summary}} substitution from a
 // subagent system prompt.
 func permissionsSummary(system string) string {
-	const prefix = "Permessi: "
+	const prefix = "Permissions: "
 	i := strings.Index(system, prefix)
 	if i < 0 {
 		return ""

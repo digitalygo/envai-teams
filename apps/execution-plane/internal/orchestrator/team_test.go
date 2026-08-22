@@ -90,18 +90,18 @@ func TestCapabilityHint(t *testing.T) {
 		m    Member
 		want string
 	}{
-		{"execute", Member{Agent: AgentDefinition{Permissions: PermissionSet{"execute": true}}}, "esecuzione codice"},
-		{"knowledge", Member{Agent: AgentDefinition{CanWriteKnowledge: true}}, "modifica wiki"},
-		{"skills", Member{Agent: AgentDefinition{CanWriteSkills: true}}, "crea skills"},
-		{"websearch", Member{Agent: AgentDefinition{Permissions: PermissionSet{"websearch": true}}}, "ricerca web"},
-		{"webfetch", Member{Agent: AgentDefinition{Permissions: PermissionSet{"webfetch": true}}}, "ricerca web"},
-		{"calculator", Member{Agent: AgentDefinition{Permissions: PermissionSet{"calculator": true}}}, "calcolo"},
-		{"unit converter", Member{Agent: AgentDefinition{Permissions: PermissionSet{"unit_converter": true}}}, "conversione unità"},
-		{"web tools together", Member{Agent: AgentDefinition{Permissions: PermissionSet{"websearch": true, "webfetch": true}}}, "ricerca web"},
-		{"combined", Member{Agent: AgentDefinition{Permissions: PermissionSet{"execute": true}, CanWriteKnowledge: true, CanWriteSkills: true}}, "esecuzione codice, modifica wiki, crea skills"},
-		{"combined with new tools", Member{Agent: AgentDefinition{Permissions: PermissionSet{"execute": true, "websearch": true, "webfetch": true, "calculator": true, "unit_converter": true}, CanWriteKnowledge: true, CanWriteSkills: true}}, "esecuzione codice, modifica wiki, crea skills, ricerca web, calcolo, conversione unità"},
+		{"execute", Member{Agent: AgentDefinition{Permissions: PermissionSet{"execute": true}}}, "code execution"},
+		{"knowledge", Member{Agent: AgentDefinition{CanWriteKnowledge: true}}, "wiki editing"},
+		{"skills", Member{Agent: AgentDefinition{CanWriteSkills: true}}, "skill authoring"},
+		{"websearch", Member{Agent: AgentDefinition{Permissions: PermissionSet{"websearch": true}}}, "web search"},
+		{"webfetch", Member{Agent: AgentDefinition{Permissions: PermissionSet{"webfetch": true}}}, "web search"},
+		{"calculator", Member{Agent: AgentDefinition{Permissions: PermissionSet{"calculator": true}}}, "calculation"},
+		{"unit converter", Member{Agent: AgentDefinition{Permissions: PermissionSet{"unit_converter": true}}}, "unit conversion"},
+		{"web tools together", Member{Agent: AgentDefinition{Permissions: PermissionSet{"websearch": true, "webfetch": true}}}, "web search"},
+		{"combined", Member{Agent: AgentDefinition{Permissions: PermissionSet{"execute": true}, CanWriteKnowledge: true, CanWriteSkills: true}}, "code execution, wiki editing, skill authoring"},
+		{"combined with new tools", Member{Agent: AgentDefinition{Permissions: PermissionSet{"execute": true, "websearch": true, "webfetch": true, "calculator": true, "unit_converter": true}, CanWriteKnowledge: true, CanWriteSkills: true}}, "code execution, wiki editing, skill authoring, web search, calculation, unit conversion"},
 		{"role fallback", Member{Role: "leaf"}, "leaf"},
-		{"generic fallback", Member{}, "generico"},
+		{"generic fallback", Member{}, "generic"},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {

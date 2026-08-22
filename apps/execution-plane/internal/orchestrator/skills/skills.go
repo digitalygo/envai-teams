@@ -9,21 +9,50 @@ import (
 	"strings"
 )
 
+//go:embed filesystem.md
+var filesystem string
+
+//go:embed execute.md
+var execute string
+
 //go:embed read_wiki.md
 var readWiki string
 
 //go:embed write_wiki.md
 var writeWiki string
 
+//go:embed read_skills.md
+var readSkills string
+
+//go:embed memory.md
+var memory string
+
 //go:embed create_skills.md
 var createSkills string
 
+//go:embed server_tools.md
+var serverTools string
+
 // Prompt assembles the hardcoded skill blocks for the subagent system
-// prompt. The read-wiki skill is always included; write_wiki is included
-// only when canWriteKnowledge is true; create_skills only when
-// canWriteSkills is true.
-func Prompt(canWriteKnowledge, canWriteSkills bool) string {
-	blocks := []string{strings.TrimSpace(readWiki)}
+// prompt. Baseline skills (filesystem, wiki read, skills read, memory) are
+// always included; the execute skill follows the "execute" permission;
+// write_wiki follows canWriteKnowledge; create_skills follows canWriteSkills;
+// the server-tools skill follows any server-tool permission (websearch,
+// webfetch, calculator, unit_converter). derived is the derived permission
+// set of the subagent (map key -> allowed).
+func Prompt(derived map[string]bool, canWriteKnowledge, canWriteSkills bool) string {
+	blocks := []string{
+		strings.TrimSpace(filesystem),
+		strings.TrimSpace(readWiki),
+		strings.TrimSpace(readSkills),
+		strings.TrimSpace(memory),
+	}
+	if derived["execute"] {
+		blocks = append(blocks, strings.TrimSpace(execute))
+	}
+	if hasServerTool(derived) {
+		blocks = append(blocks, strings.TrimSpace(serverTools))
+	}
 	if canWriteKnowledge {
 		blocks = append(blocks, strings.TrimSpace(writeWiki))
 	}
@@ -31,9 +60,15 @@ func Prompt(canWriteKnowledge, canWriteSkills bool) string {
 		blocks = append(blocks, strings.TrimSpace(createSkills))
 	}
 	var sb strings.Builder
-	sb.WriteString("## Skills disponibili (da codice)\n\n")
+	sb.WriteString("## Available skills (in code)\n\n")
 	sb.WriteString(strings.Join(blocks, "\n\n"))
 	return sb.String()
+}
+
+// hasServerTool reports whether any server tool permission is granted.
+func hasServerTool(derived map[string]bool) bool {
+	return derived["websearch"] || derived["webfetch"] ||
+		derived["calculator"] || derived["unit_converter"]
 }
 
 // Skill is a first-class readonly skill defined in code. Hardcoded skills
@@ -44,12 +79,16 @@ type Skill struct {
 	ReadOnly bool
 }
 
-// List returns the hardcoded skills in a stable order (read_wiki, write_wiki,
-// create_skills). They are readonly and live in code, not in the fake
-// filesystem.
+// List returns the hardcoded skills in a stable order. They are readonly
+// and live in code, not in the fake filesystem.
 func List() []Skill {
 	return []Skill{
+		{Name: "filesystem", Content: filesystem, ReadOnly: true},
 		{Name: "read_wiki", Content: readWiki, ReadOnly: true},
+		{Name: "read_skills", Content: readSkills, ReadOnly: true},
+		{Name: "memory", Content: memory, ReadOnly: true},
+		{Name: "execute", Content: execute, ReadOnly: true},
+		{Name: "server_tools", Content: serverTools, ReadOnly: true},
 		{Name: "write_wiki", Content: writeWiki, ReadOnly: true},
 		{Name: "create_skills", Content: createSkills, ReadOnly: true},
 	}
