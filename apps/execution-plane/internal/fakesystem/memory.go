@@ -39,6 +39,12 @@ func (m *Memory) WorkspaceID() string {
 	return m.workspaceID
 }
 
+// EnsureWorkspace is a no-op: the in-memory adapter has no external store
+// to provision, directories are implicit and the root "/" always exists.
+func (m *Memory) EnsureWorkspace(ctx context.Context) error {
+	return nil
+}
+
 // Read returns a copy of the content of the file at p, never aliasing
 // internal state. It returns ErrNotFound when the path is missing and
 // ErrNotADirectory when the path is a directory.

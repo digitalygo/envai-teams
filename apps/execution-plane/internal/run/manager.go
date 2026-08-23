@@ -282,7 +282,18 @@ func (m *Manager) openSession(ctx context.Context, userID, workspaceID, chatID, 
 
 	runID := newRunID()
 	instanceID := orchestrator.NewInstanceID()
-	s := newSession(m, m.cfg, runID, userID, workspaceID, chatID, team.ID, model, instanceID, m.newWorkspaceFS(workspaceID), initialHistory)
+	fs := m.newWorkspaceFS(workspaceID)
+	// Provision the canonical workspace layout (root, /wiki, /skills) on
+	// the fake filesystem adapter. The vfs api never creates workspace
+	// roots implicitly, so without this a fresh workspace fails list /,
+	// wiki_ls, skill_list and read /MEMORY.md with ENOENT. Best effort
+	// only: the vfs may be down at open time and every Write lazily
+	// mkdir -p's its parents, so a provisioning error never fails
+	// session open.
+	if err := fs.EnsureWorkspace(ctx); err != nil {
+		_ = err
+	}
+	s := newSession(m, m.cfg, runID, userID, workspaceID, chatID, team.ID, model, instanceID, fs, initialHistory)
 
 	m.mu.Lock()
 	m.sessions[runID] = s

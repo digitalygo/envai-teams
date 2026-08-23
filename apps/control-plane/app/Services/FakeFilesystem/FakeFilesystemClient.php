@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\FakeFilesystem;
 
 use Illuminate\Support\Facades\Http;
+use RuntimeException;
 
 final class FakeFilesystemClient
 {
@@ -54,5 +55,14 @@ final class FakeFilesystemClient
             ->post("/v1/filesystem/commands/{$command}", $payload);
 
         $response->throw();
+
+        $body = $response->json();
+        $error = is_array($body) && isset($body['response']) && is_string($body['response'])
+            ? trim($body['response'])
+            : '';
+
+        if ($error !== '') {
+            throw new RuntimeException(sprintf('Fake filesystem command "%s" failed: %s', $command, $error));
+        }
     }
 }

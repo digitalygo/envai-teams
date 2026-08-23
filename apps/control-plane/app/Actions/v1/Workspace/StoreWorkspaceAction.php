@@ -41,7 +41,6 @@ final class StoreWorkspaceAction
         try {
             $client->mkdir($workspace->getKey(), 'wiki');
             $client->mkdir($workspace->getKey(), 'skills');
-            $client->writeFile($workspace->getKey(), 'MEMORY.md', '');
         } catch (Throwable $e) {
             Log::warning('Failed to scaffold fake filesystem for workspace.', [
                 'workspace_id' => $workspace->getKey(),

@@ -125,3 +125,10 @@ func (w *PolicyFS) List(ctx context.Context, dir string) ([]Entry, error) {
 func (w *PolicyFS) Stat(ctx context.Context, p string) (FileInfo, error) {
 	return w.fs.Stat(ctx, p)
 }
+
+// EnsureWorkspace forwards provisioning to the wrapped filesystem. The
+// policy only governs writes to knowledge paths, so workspace bootstrap is
+// always allowed.
+func (w *PolicyFS) EnsureWorkspace(ctx context.Context) error {
+	return w.fs.EnsureWorkspace(ctx)
+}

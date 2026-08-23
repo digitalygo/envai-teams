@@ -530,6 +530,67 @@ func TestRemoteWriteBootstrapsWorkspaceRoot(t *testing.T) {
 	}
 }
 
+// TestRemoteEnsureWorkspace proves EnsureWorkspace provisions the
+// workspace root and the canonical state directories (/wiki, /skills) on
+// the vfs, which never creates them implicitly. After provisioning the
+// root lists both directories immediately (the ENOENT regression this
+// method fixes), and a second call is a no-op (mkdir parents:true is
+// idempotent).
+func TestRemoteEnsureWorkspace(t *testing.T) {
+	mock := newVFSMock()
+	r := newTestRemote(t, "ws-1", mock)
+
+	if err := r.EnsureWorkspace(testCtx); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{
+		"/workspaces/ws-1",
+		"/workspaces/ws-1/wiki",
+		"/workspaces/ws-1/skills",
+	} {
+		if !mock.isDir(dir) {
+			t.Errorf("EnsureWorkspace did not create %s", dir)
+		}
+	}
+
+	// Every canonical path resolves right away: this is the fix for
+	// list /, wiki_ls, skill_list and read /MEMORY.md failing with
+	// ENOENT on a fresh workspace.
+	entries, err := r.List(testCtx, "/")
+	if err != nil {
+		t.Fatalf("List root after EnsureWorkspace: %v", err)
+	}
+	want := []Entry{
+		{Name: "skills", IsDir: true},
+		{Name: "wiki", IsDir: true},
+	}
+	if !reflect.DeepEqual(entries, want) {
+		t.Fatalf("List root = %+v, want %+v", entries, want)
+	}
+	if _, err := r.List(testCtx, WikiDir); err != nil {
+		t.Fatalf("List wiki after EnsureWorkspace: %v", err)
+	}
+	if _, err := r.List(testCtx, SkillsDir); err != nil {
+		t.Fatalf("List skills after EnsureWorkspace: %v", err)
+	}
+
+	// Idempotent: re-provisioning succeeds and issues only mkdir calls
+	// that the vfs answers with ok.
+	callsBefore := mock.snapshotCalls()
+	if err := r.EnsureWorkspace(testCtx); err != nil {
+		t.Fatalf("second EnsureWorkspace: %v", err)
+	}
+	delta := mock.snapshotCalls()[len(callsBefore):]
+	if len(delta) != 3 {
+		t.Fatalf("second EnsureWorkspace issued %d calls, want 3 mkdirs: %+v", len(delta), delta)
+	}
+	for _, c := range delta {
+		if c.command != commandMkdir || !boolField(c.body, "parents") {
+			t.Errorf("unexpected provisioning call: %+v", c)
+		}
+	}
+}
+
 func TestRemoteInvalidPaths(t *testing.T) {
 	mock := newVFSMock()
 	r := newTestRemote(t, "ws-1", mock)
@@ -564,6 +625,9 @@ func TestRemoteInvalidWorkspaceID(t *testing.T) {
 		r := newTestRemote(t, ws, mock)
 		if _, err := r.Read(testCtx, WikiDir+"/a.md"); !errors.Is(err, ErrInvalidPath) {
 			t.Errorf("workspace %q: got %v, want ErrInvalidPath", ws, err)
+		}
+		if err := r.EnsureWorkspace(testCtx); !errors.Is(err, ErrInvalidPath) {
+			t.Errorf("workspace %q EnsureWorkspace: got %v, want ErrInvalidPath", ws, err)
 		}
 	}
 	if n := len(mock.snapshotCalls()); n != 0 {

@@ -4,15 +4,15 @@ declare(strict_types=1);
 
 use App\Models\User;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 
 describe('Store Workspace scaffolds the fake filesystem', function (): void {
-    it('mkdirs wiki and skills and writes MEMORY.md when the fake filesystem is configured', function (): void {
+    it('mkdirs wiki and skills when the fake filesystem is configured', function (): void {
         config()->set('envai.fake_filesystem.api_url', 'http://fake-filesystem.test');
 
         try {
             Http::fake([
-                '*/v1/filesystem/commands/mkdir' => Http::response(['response' => 'ok', 'truncated' => false]),
-                '*/v1/filesystem/commands/write_file' => Http::response(['response' => 'ok', 'truncated' => false]),
+                '*/v1/filesystem/commands/mkdir' => Http::response(['response' => '', 'truncated' => false]),
             ]);
 
             $user = User::factory()->create();
@@ -28,6 +28,7 @@ describe('Store Workspace scaffolds the fake filesystem', function (): void {
                 ->map(fn (array $pair) => $pair[0]->data())
                 ->all();
 
+            expect($bodies)->toHaveCount(2);
             expect($bodies)->toContain([
                 'path' => "/workspaces/{$workspaceId}/wiki",
                 'parents' => true,
@@ -36,11 +37,39 @@ describe('Store Workspace scaffolds the fake filesystem', function (): void {
                 'path' => "/workspaces/{$workspaceId}/skills",
                 'parents' => true,
             ]);
-            expect($bodies)->toContain([
-                'path' => "/workspaces/{$workspaceId}/MEMORY.md",
-                'content_text' => '',
-                'overwrite' => true,
+
+            $paths = collect($bodies)->pluck('path')->flatten()->all();
+            expect($paths)->not->toContain("/workspaces/{$workspaceId}/MEMORY.md");
+        } finally {
+            config()->set('envai.fake_filesystem.api_url', '');
+        }
+    });
+
+    it('logs a warning when the fake filesystem returns a vfs error body', function (): void {
+        config()->set('envai.fake_filesystem.api_url', 'http://fake-filesystem.test');
+
+        try {
+            Log::spy();
+
+            Http::fake([
+                '*/v1/filesystem/commands/mkdir' => Http::response(['response' => 'mkdir: disk full', 'truncated' => false]),
             ]);
+
+            $user = User::factory()->create();
+
+            $response = $this->actingAs($user)->postJson('/api/v1/workspaces', [
+                'name' => 'Product analytics',
+            ]);
+
+            $response->assertCreated();
+            $workspaceId = $response->json('data.id');
+
+            Log::shouldHaveReceived('warning')
+                ->once()
+                ->with('Failed to scaffold fake filesystem for workspace.', [
+                    'workspace_id' => $workspaceId,
+                    'error' => 'Fake filesystem command "mkdir" failed: mkdir: disk full',
+                ]);
         } finally {
             config()->set('envai.fake_filesystem.api_url', '');
         }

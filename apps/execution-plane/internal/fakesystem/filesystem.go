@@ -75,4 +75,11 @@ type Filesystem interface {
 
 	// Stat returns information about the file or directory at path.
 	Stat(ctx context.Context, path string) (FileInfo, error)
+
+	// EnsureWorkspace provisions the canonical workspace layout on the
+	// backing store: the workspace root plus WikiDir and SkillsDir. It is
+	// idempotent and must return nil when the layout already exists.
+	// In-memory adapters have no external state to provision and may
+	// return nil unconditionally.
+	EnsureWorkspace(ctx context.Context) error
 }

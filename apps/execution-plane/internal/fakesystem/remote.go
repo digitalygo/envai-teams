@@ -54,6 +54,26 @@ func (r *Remote) WorkspaceID() string {
 	return r.workspaceID
 }
 
+// EnsureWorkspace provisions the canonical workspace layout on the vfs
+// api: the workspace root (the mapped "/") plus WikiDir and SkillsDir.
+// The real fake-filesystem api never creates /workspaces/{id} implicitly,
+// so without this a fresh workspace fails list /, wiki_ls, skill_list and
+// read /MEMORY.md with "No such file or directory". Every directory is
+// created with mkdir (parents:true), which is idempotent: a layout that
+// already exists yields no error and no state change.
+func (r *Remote) EnsureWorkspace(ctx context.Context) error {
+	_, vfsRoot, err := r.mapPath("/")
+	if err != nil {
+		return err
+	}
+	for _, dir := range []string{vfsRoot, path.Join(vfsRoot, WikiDir), path.Join(vfsRoot, SkillsDir)} {
+		if err := r.mkdirAll(ctx, dir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Read returns the content of the file at p via the read_file command.
 // The service returns the first 1000 lines of a file; that truncation is
 // a property of the backing store and is reported as-is. It maps the
