@@ -14,7 +14,8 @@ final class DevApiKey extends Command
 {
     protected $signature = 'dev:api-key
                             {--expires-in=30d : Key expiry: 30d, 90d, 1y or never}
-                            {--name=dev test key : Api key name}';
+                            {--name=dev test key : Api key name}
+                            {--email= : Issue the key for an existing user with this email}';
 
     protected $description = 'Create a local test user and api key. Local and testing environments only.';
 
@@ -32,10 +33,23 @@ final class DevApiKey extends Command
             return self::FAILURE;
         }
 
-        $user = User::factory()->create([
-            'name' => 'Dev test user',
-            'email' => 'dev+'.(string) Str::ulid().'@example.com',
-        ]);
+        $email = $this->option('email');
+
+        if ($email !== null) {
+            $user = User::query()->whereRaw('lower(email) = lower(?)', [$email])->first();
+
+            if ($user === null) {
+                $this->error('No user found with email '.$email.'.');
+
+                return self::FAILURE;
+            }
+        } else {
+            $user = User::factory()->create([
+                'name' => 'Dev test user',
+                'email' => 'dev+'.(string) Str::ulid().'@example.com',
+            ]);
+        }
+
         [$apiKey, $token] = $this->apiKeys->create(
             $user,
             (string) $this->option('name'),
@@ -43,14 +57,20 @@ final class DevApiKey extends Command
             (string) $this->option('expires-in'),
         );
 
-        $this->table(['field', 'value'], [
+        $rows = [
             ['user id', $user->getKey()],
             ['email', $user->email],
-            ['password', 'password'],
-            ['api key id', $apiKey->id],
-            ['key name', $apiKey->name],
-            ['expires_at', $apiKey->expires_at?->toIso8601String() ?? 'never'],
-        ]);
+        ];
+
+        if ($email === null) {
+            $rows[] = ['password', 'password'];
+        }
+
+        $rows[] = ['api key id', $apiKey->id];
+        $rows[] = ['key name', $apiKey->name];
+        $rows[] = ['expires_at', $apiKey->expires_at?->toIso8601String() ?? 'never'];
+
+        $this->table(['field', 'value'], $rows);
 
         $this->info('curl -H "Authorization: Bearer '.$token.'" http://localhost:8081/health');
 

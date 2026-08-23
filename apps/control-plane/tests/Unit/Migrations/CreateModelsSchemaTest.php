@@ -11,18 +11,19 @@ describe('models catalog schema', function (): void {
         $ids = DB::table('models')->orderBy('id')->pluck('id')->all();
 
         expect($ids)->toBe([
-            'anthropic/claude-sonnet-4',
-            'anthropic/claude-sonnet-4-5',
-            'openai/gpt-4o',
-            'openai/gpt-5-mini',
+            'deepseek/deepseek-v4-flash-vision-exp',
+            'deepseek/deepseek-v4-pro-0813',
+            'meta/muse-spark-1.2-contributor',
+            'moonshotai/kimi-k3',
+            'stealth/ox-alpha',
         ]);
     });
 
     it('seeds role defaults pointing at available models', function (): void {
         expect(DB::table('models_defaults')->where('role', 'orchestrator')->value('model_id'))
-            ->toBe('anthropic/claude-sonnet-4-5');
+            ->toBe('deepseek/deepseek-v4-pro-0813');
         expect(DB::table('models_defaults')->where('role', 'subagent')->value('model_id'))
-            ->toBe('openai/gpt-5-mini');
+            ->toBe('deepseek/deepseek-v4-pro-0813');
     });
 
     it('rejects a default referencing a missing model', function (): void {
@@ -40,13 +41,13 @@ describe('models catalog schema', function (): void {
     });
 
     it('restricts deletion of a model referenced by a default', function (): void {
-        expect(fn () => LlmModel::query()->where('id', 'anthropic/claude-sonnet-4-5')->delete())
+        expect(fn () => LlmModel::query()->where('id', 'deepseek/deepseek-v4-pro-0813')->delete())
             ->toThrow(QueryException::class);
     });
 
     it('allows deletion of a model not referenced by a default', function (): void {
-        LlmModel::query()->where('id', 'openai/gpt-4o')->delete();
+        LlmModel::query()->where('id', 'stealth/ox-alpha')->delete();
 
-        expect(DB::table('models')->where('id', 'openai/gpt-4o')->exists())->toBeFalse();
+        expect(DB::table('models')->where('id', 'stealth/ox-alpha')->exists())->toBeFalse();
     });
 });

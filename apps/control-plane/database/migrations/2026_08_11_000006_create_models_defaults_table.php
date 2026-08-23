@@ -25,13 +25,13 @@ return new class extends Migration
         DB::table('models_defaults')->insert([
             [
                 'role' => 'orchestrator',
-                'model_id' => 'anthropic/claude-sonnet-4-5',
+                'model_id' => 'deepseek/deepseek-v4-pro-0813',
                 'created_at' => now(),
                 'updated_at' => now(),
             ],
             [
                 'role' => 'subagent',
-                'model_id' => 'openai/gpt-5-mini',
+                'model_id' => 'deepseek/deepseek-v4-pro-0813',
                 'created_at' => now(),
                 'updated_at' => now(),
             ],

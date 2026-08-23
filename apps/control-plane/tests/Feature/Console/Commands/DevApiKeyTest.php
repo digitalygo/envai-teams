@@ -116,4 +116,43 @@ describe('DevApiKey command', function (): void {
         expect($secondUser->email)->not->toBe($firstUser->email);
         expect($secondKey->getKey())->not->toBe($firstKey->getKey());
     });
+
+    it('issues a key for an existing user by email without creating a new user', function (): void {
+        $existing = User::factory()->create([
+            'name' => 'Existing user',
+            'email' => 'existing@example.com',
+        ]);
+        $usersBefore = User::query()->count();
+
+        $exitCode = Artisan::call('dev:api-key', [
+            '--email' => 'existing@example.com',
+            '--name' => 'existing key',
+        ]);
+
+        expect($exitCode)->toBe(0);
+        expect(User::query()->count())->toBe($usersBefore);
+        expect(ApiKey::query()->count())->toBe(1);
+
+        $apiKey = ApiKey::query()->firstOrFail();
+        expect($apiKey->user_id)->toBe($existing->getKey());
+        expect($apiKey->name)->toBe('existing key');
+
+        $output = Artisan::output();
+        expect($output)->toContain($existing->getKey());
+        expect($output)->toContain($existing->email);
+        expect($output)->not->toContain('password');
+        expect($output)->toContain($apiKey->id);
+        expect($output)->toContain('curl -H "Authorization: Bearer ');
+    });
+
+    it('fails with a clear error when the email does not match any user', function (): void {
+        $usersBefore = User::query()->count();
+
+        $this->artisan('dev:api-key', ['--email' => 'missing@example.com'])
+            ->expectsOutput('No user found with email missing@example.com.')
+            ->assertExitCode(1);
+
+        expect(User::query()->count())->toBe($usersBefore);
+        expect(ApiKey::query()->count())->toBe(0);
+    });
 });
