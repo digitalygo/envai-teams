@@ -11,8 +11,9 @@
 // again (e.g. a terminal update after a running insert) without duplication.
 //
 // Pricing is pure and deterministic, without network: the LLM cost is the
-// provider-reported usage.cost from OpenRouter (USD), and Sprite runtime is
-// billed from the measured CPU/RAM usage at the public Fly.io rates
+// provider-reported usage.cost from OpenRouter (USD), and the Sprite term is
+// billed on the powered-on wall time of the session sandboxes (create ->
+// Close), converted at the public Fly.io hourly rates
 // (docs/envai-aaas-progetto.md §4.2). Cost is exposed in USD on the
 // completion.done event and in the persisted record.
 //

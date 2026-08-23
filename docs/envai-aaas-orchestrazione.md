@@ -7,7 +7,7 @@
 
 Definire come l'orchestratore chiama i subagent in Envai AaaS senza sottoprocessi OS, con supporto foreground (bloccante) e background (asincrono con re-iniezione sintetica), stream paralleli per `chat_id`, permessi ristretti e cancellazione propagata.
 
-Stack: Go gateway + container team Go + fake filesystem api + Sprite effimeri. Niente php nello streaming.
+Stack: Go gateway + container team Go + fake filesystem api + Sprite per sessione di subagent. Niente php nello streaming.
 
 ## 2. Concetti
 
@@ -207,8 +207,8 @@ Il client distingue orchestratore e subagent dal campo `agent` (per `role`), non
 ## 13. Fake filesystem e Sprite
 
 - subagent legge e scrive wiki, skills e MEMORY.md solo via fake filesystem api (http interna), mai via sql diretta
-- se deve eseguire codice, il gateway materializza i file nello Sprite effimero, esegue, raccoglie stdout/stderr e li re-inietta come tool result
-- due `exec` consecutive possono finire su Sprite diversi, nessun file persiste tra exec
+- se deve eseguire codice, il gateway materializza i file nello Sprite della sessione del subagent, esegue, raccoglie stdout/stderr e li re-inietta come tool result
+- lo Sprite è creato alla prima `exec` della sessione e riusato per tutte le `exec` successive: i file scritti in una `exec` restano visibili nelle successive. La persistenza non vale tra subagent diversi né oltre la sessione: per gli artefatti durevoli il subagent usa il fake filesystem api
 
 ## 14. Sequenza Go (senza sottoprocessi)
 

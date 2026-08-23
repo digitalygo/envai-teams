@@ -48,7 +48,8 @@ var languageAllowlist = map[string]languageSpec{
 	"go":         {file: "/root/main.go", run: "go run /root/main.go"},
 }
 
-// ExecRequest describes one code execution on a fresh ephemeral Sprite.
+// ExecRequest describes one code execution on a Sprite (a fresh ephemeral
+// Sprite per call via Client.Exec, or the session Sprite via Session.Exec).
 type ExecRequest struct {
 	// Code is the source code to materialize and execute.
 	Code string
@@ -95,9 +96,10 @@ type ExecResult struct {
 }
 
 // Client is the Fly.io Sprites client used for ephemeral code execution.
-// It creates one ephemeral Sprite per Exec and destroys it before
-// returning, so no state persists between executions: two consecutive Exec
-// calls never share a Sprite. Client is safe for concurrent use.
+// Exec creates one ephemeral Sprite per call and destroys it before
+// returning, so two consecutive Exec calls never share a Sprite;
+// StartSession instead opens a session-scoped Sprite reused across Exec
+// calls for one subagent session. Client is safe for concurrent use.
 type Client struct {
 	backend spriteBackend
 }

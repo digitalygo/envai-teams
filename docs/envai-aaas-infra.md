@@ -12,7 +12,7 @@ Requisiti:
 - run (stream SSE) parallele sullo stesso `workspace_id`
 - endpoint di controllo per run (`input`, `cancel`, `close`, `steer`, `approval`, `tool-output`)
 - fake filesystem come api, non come vista sul db
-- Sprite Fly.io effimeri, vuoti all'avvio, solo per eseguire codice
+- Sprite Fly.io uno per sessione di subagent, vuoti all'avvio della sessione, solo per eseguire codice
 - api key jwt a scadenza lunga configurabile in dashboard
 - Go legge configurazione agenti e salva run metadata senza contenuto direttamente su Postgres
 
@@ -36,7 +36,7 @@ edge proxy (Caddy / Traefik / Fly proxy) — TLS + rate limiting + routing per p
 /.well-known/jwks.json                                       +--> container team Go (orchestratore + subagent)
                                                              |         |
                                                              |         +--> fake filesystem Go — api http interna (non db)
-                                                             |         +--> Fly.io Sprites — microVM effimera
+                                                             |         +--> Fly.io Sprites — microVM per sessione di subagent
                                                              |
                                                              +--> Postgres (unico db, due ruoli) via PgBouncer
                                                              +--> Redis (JWKS cache + jti denylist)
@@ -45,7 +45,7 @@ edge proxy (Caddy / Traefik / Fly proxy) — TLS + rate limiting + routing per p
 - **Laravel** non tiene mai connessioni SSE o websocket aperte.
 - **Go** non chiama Laravel al path caldo. Valida jwt via JWKS e legge o scrive su Postgres con ruolo limitato.
 - **Fake filesystem** è api http interna al container team, non una tabella letta dagli agenti.
-- **Sprite** è solo esecuzione, senza file utente precaricati, distrutto a fine exec.
+- **Sprite** è solo esecuzione, senza file utente precaricati, distrutto a fine sessione del subagent.
 
 ## 3. Componenti
 
@@ -56,7 +56,7 @@ edge proxy (Caddy / Traefik / Fly proxy) — TLS + rate limiting + routing per p
 | Go gateway | Go, `chi` + `nhooyr.io/websocket`, SSE via `http.Flusher` | validazione jwt, handshake SSE (websocket alias), orchestrazione team, multiplex eventi orchestratore e subagent, heartbeat, controllo run (`input`, `cancel`, `close`, `steer`), calcolo usage e costo per run, scrittura run metadata |
 | container team | Go nello stesso container del gateway (o pool di container) | orchestratore + subagent, stesso processo, coordinamento via memoria e fake filesystem api |
 | fake filesystem | Go, `digitalygo/fake-filesystem-for-agents` come api http | espone `wiki`, `skills`, `MEMORY.md` e file virtuali agli agenti. Unico contratto file visto dagli agenti |
-| Sprite Fly.io | microVM Fly.io | code execution effimera. Filesystem reale vuoto, popolato solo con codice da eseguire, poi scartato. Tariffe note: CPU circa $0.07 per CPU-hour, RAM circa $0.04375 per GB-hour (vedi progetto §4.2) |
+| Sprite Fly.io | microVM Fly.io | code execution, uno per sessione di subagent. Filesystem reale vuoto all'avvio della sessione, popolato con codice da eseguire, scartato a fine sessione. Tariffe note: CPU circa $0.07 per CPU-hour, RAM circa $0.04375 per GB-hour, sovrascrivibili via env `SPRITE_CPU_USD_PER_HOUR` e `SPRITE_RAM_USD_PER_GB_HOUR` (vedi progetto §4.2) |
 | Postgres | unico db, gestito da Laravel | stato durevole workspace. Vedi §6 |
 | Redis | singolo o cluster | JWKS cache per Go e denylist `jti` per revoca api key |
 | PgBouncer | davanti a Postgres | pool per Go (transazionale) |
@@ -157,7 +157,7 @@ runs (
   finished_at         timestamptz,
   duration_ms         integer,
   usage               jsonb,  -- { input_tokens, output_tokens, sprite_cpu_ms, sprite_ram_gb_ms }
-  cost_usd            numeric(16,8), -- costo LLM da OpenRouter usage.cost + Sprite (durata × tariffe) + tool
+  cost_usd            numeric(16,8), -- costo LLM da OpenRouter usage.cost + Sprite (tempo di accensione × tariffe) + tool
   status              text,   -- succeeded, failed, canceled
   finish_reason       text,   -- stop, error, canceled
   content_hash        text    -- sha256 opzionale per audit senza salvare testo
@@ -165,7 +165,7 @@ runs (
 )
 ```
 
-Il costo per run è la somma del costo LLM riportato da OpenRouter (`usage.cost`, per ogni chiamata) più la durata Sprite per tariffe Fly.io più il costo tool, ed esposto in `run.turn.completed` (`usage` + `cost_usd`). Fly.io non espone un costo per singola run via api ufficiale, quindi il costo Sprite è calcolato da Envai; quello LLM è preso da OpenRouter.
+Il costo per run è la somma del costo LLM riportato da OpenRouter (`usage.cost`, per ogni chiamata) più lo Sprite (tempo di accensione per tariffe, aggregato in `sprite_cpu_ms` e `sprite_ram_gb_ms`) più il costo tool, ed esposto in `run.turn.completed` (`usage` + `cost_usd`). Fly.io non espone un costo per singola run via api ufficiale, quindi il costo Sprite è calcolato da Envai; quello LLM è preso da OpenRouter.
 
 Storico esposto da Laravel:
 
@@ -189,11 +189,11 @@ Questo mantiene disaccoppiamento tra runtime agenti e storage e permette di camb
 
 ## 8. Sprite Fly.io
 
-- creati on demand da Go, solo quando serve `exec(code, language, timeout)`
-- filesystem reale ma vuoto all'avvio, senza file utente precaricati
-- non è garantito che due `exec` consecutive avvengano sullo stesso Sprite
-- al termine dell'esecuzione lo Sprite può essere distrutto senza perdita di stato, perché lo stato del workspace è su Postgres
-- se l'agente deve persistere un artefatto, lo salva tramite fake filesystem api, non affidandosi allo Sprite
+- creati on demand da Go alla prima `exec` della sessione di un subagent, riusati per le chiamate successive della stessa sessione
+- filesystem reale ma vuoto all'avvio della sessione, senza file utente precaricati; i file scritti in una `exec` restano visibili nelle `exec` successive della stessa sessione
+- lo Sprite non è condiviso tra subagent diversi, né con l'orchestratore, e non sopravvive a resume via `task_id` o a una nuova run
+- al termine della sessione del subagent lo Sprite viene distrutto senza perdita di stato, perché lo stato del workspace è su Postgres
+- se l'agente deve persistere un artefatto durevole, lo salva tramite fake filesystem api, non affidandosi allo Sprite
 
 ## 9. Flusso di una run
 
@@ -206,7 +206,7 @@ Questo mantiene disaccoppiamento tra runtime agenti e storage e permette di camb
        risolve modello per ogni agente (richiesta > config > default per ruolo, fallback se non disponibile)
        inizializza fake filesystem api con wiki, skills, MEMORY.md
 4. Go: avvia orchestratore e subagent nello stesso container, multiplexa eventi su SSE (uno per `run_id`)
-   agenti -> fake filesystem api e -> Sprite effimeri
+   agenti -> fake filesystem api e -> Sprite per sessione di subagent
 5. Go: a fine run INSERT su runs (solo metadata, duration, usage, cost_usd)
        se wiki, skills o MEMORY.md sono stati modificati, UPDATE via fake filesystem api
 6. Laravel: legge runs per storico e fatturazione per run

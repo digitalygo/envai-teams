@@ -171,6 +171,7 @@ services:
             SPRITE_ORG: "${SPRITE_ORG:-personal}"
             OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
             OPENROUTER_BASE_URL: "${OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}"
+            EXA_API_KEY: "${EXA_API_KEY:-}"
         networks:
             - sail
         depends_on:

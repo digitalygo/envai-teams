@@ -25,11 +25,35 @@ const (
 	ToolKindCode      = "code"
 )
 
-// CodeExecutor runs ephemeral sandbox code for the execute tool. The
-// production implementation is *sprites.Client; tests substitute fakes. The
-// context propagates cancellation and the per-call timeout.
+// CodeExecutor runs sandbox code for the execute tool. The production
+// implementation is *sprites.Client, whose one-shot Exec allocates an
+// ephemeral Sprite per call; session-scoped execution goes through a
+// CodeSession opened by a SessionCodeExecutor. Tests substitute fakes.
+// The context propagates cancellation and the per-call timeout.
 type CodeExecutor interface {
 	Exec(ctx context.Context, req sprites.ExecRequest) (sprites.ExecResult, error)
+}
+
+// CodeSession is a CodeExecutor whose Sprite sandbox persists for the
+// whole lifetime of one subagent session: every Exec call reuses the same
+// Sprite, so files written in one call are visible in the next, and Close
+// destroys the sandbox when the session ends. The production implementation
+// is *sprites.Session.
+//
+// PoweredMS reports the billed powered-on milliseconds of the session
+// sandbox (wall time from create to Close); it is 0 before the first Exec.
+type CodeSession interface {
+	CodeExecutor
+	PoweredMS() int64
+	Close(ctx context.Context) error
+}
+
+// SessionCodeExecutor is implemented by executors able to open a
+// session-scoped sandbox for one child loop (the production implementation
+// is *sprites.Client). StartSession performs no network calls: the Sprite
+// is created lazily on the first Exec.
+type SessionCodeExecutor interface {
+	StartSession(ctx context.Context) (CodeSession, error)
 }
 
 // toolKindRegistry maps the subagent tool names to their ATP kind. Unknown
@@ -152,7 +176,7 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 		tools = append(tools, Tool{
 			Kind:        ToolKindCode,
 			Name:        "execute",
-			Description: "Runs code in an ephemeral, isolated Sprite sandbox. The Sprite filesystem is NOT the workspace filesystem: to read or write the wiki, skills or MEMORY.md use the wiki_*/skill_*/list/read tools, not execute.",
+			Description: "Runs code in an isolated Sprite sandbox that persists for this whole session: files written in one execute call (e.g. under /tmp) are visible in later execute calls of the same session, and the sandbox is destroyed when the task ends. The Sprite filesystem is NOT the workspace filesystem: to read or write the wiki, skills or MEMORY.md use the wiki_*/skill_*/list/read tools, not execute.",
 			Parameters: map[string]any{
 				"type":     "object",
 				"required": []string{"code", "language"},

@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/subagent"
 )
@@ -15,6 +16,37 @@ func (rt *Runtime) runChild(ctx context.Context, team TeamDefinition, member Mem
 	if c.Model == "" {
 		c.Model = parentModel
 	}
+	// The code executor is resolved once per child and used for both tool
+	// building and tool execution, so every execute call of this session
+	// shares the same Sprite sandbox.
+	ce := rt.CodeExecutor()
+	sessionActive := false
+	if sc, ok := ce.(SessionCodeExecutor); ok {
+		if sess, err := sc.StartSession(ctx); err == nil {
+			ce = sess
+			sessionActive = true
+			// Close runs on a fresh background context with its own timeout:
+			// the child context may already be cancelled, but the sandbox
+			// must still be destroyed. Billing counts the session sandbox's
+			// powered-on wall time (create -> Close), so the powered-on ms
+			// are accumulated right after Close completes, exactly once.
+			var billed bool
+			defer func() {
+				closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = sess.Close(closeCtx)
+				if !billed {
+					billed = true
+					powered := sess.PoweredMS()
+					c.Usage.SpriteCPUMs += powered
+					c.Usage.SpriteRAMGBMs += powered * 512 / 1024
+				}
+			}()
+		}
+		// A StartSession error falls back to the shared executor: the child
+		// keeps working with one-shot ephemeral Sprites, so a session-open
+		// failure never blocks the task.
+	}
 	history := []Message{
 		{Role: "system", Content: SubagentPrompt(member.Agent, member.Role, derived)},
 		{Role: "user", Content: prompt},
@@ -23,7 +55,7 @@ func (rt *Runtime) runChild(ctx context.Context, team TeamDefinition, member Mem
 	iter := 0
 	var toolFPs []string
 	var loopWarnings int
-	tools := buildSubagentTools(child.st.fs, rt.CodeExecutor(), derived, member.Agent)
+	tools := buildSubagentTools(child.st.fs, ce, derived, member.Agent)
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", errChildCancelled
@@ -92,9 +124,14 @@ func (rt *Runtime) runChild(ctx context.Context, team TeamDefinition, member Mem
 				}); err != nil {
 					return "", err
 				}
-				content, _, isError, usage := rt.executeSubagentTool(ctx, child.st.fs, rt.CodeExecutor(), tc)
+				content, _, isError, usage := rt.executeSubagentTool(ctx, child.st.fs, ce, tc)
 				c.Usage.ToolCalls++
-				if usage != nil {
+				if usage != nil && !sessionActive {
+					// The per-exec sprite_ms/sprite_ram_gb_ms are informational
+					// per-call data and stay in the agent.tool.complete payload;
+					// in session mode billing instead counts the sandbox's
+					// powered-on wall time, accumulated once at Close above.
+					// The ephemeral fallback path keeps this per-exec summing.
 					if v, ok := usage["sprite_ms"].(int64); ok {
 						c.Usage.SpriteCPUMs += v
 					}

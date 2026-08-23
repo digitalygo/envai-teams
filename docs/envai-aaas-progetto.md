@@ -12,8 +12,8 @@ Principi chiave:
 - **chat come unità di concorrenza**: dentro un workspace ogni esecuzione è legata a un `chat_id`. Più chat e più stream possono procedere in parallelo sullo stesso workspace.
 - **team, non singolo agente**: ogni richiesta attiva un team con un orchestratore a capo.
 - **runtime condiviso per il team**: tutti gli agenti del team girano nello stesso container Go.
-- **code execution isolata ed effimera**: tramite Fly.io Sprites, non legata al ciclo di vita del team.
-- **filesystem virtuale come api**: gli agenti non vedono un filesystem reale né un db. Usano `fake-filesystem-for-agents` (Go) esposto come api http interna. Il filesystem reale esiste solo dentro gli Sprite ed è effimero, vuoto all'avvio.
+- **code execution isolata e scoped alla sessione**: tramite Fly.io Sprites, uno per sessione di subagent, non legata al ciclo di vita del team.
+- **filesystem virtuale come api**: gli agenti non vedono un filesystem reale né un db. Usano `fake-filesystem-for-agents` (Go) esposto come api http interna. Il filesystem reale esiste solo dentro gli Sprite, è vuoto all'avvio della sessione di un subagent e vive per tutta la durata di quella sessione.
 - **agenti configurabili dall'utente**: prompt di sistema e configurazioni per agente, gestiti via api, salvati sul backend e richiamati ad ogni esecuzione.
 - **esecuzioni come run, solo streaming**: l'esecuzione è una `run`, una sessione long-lived che accetta più input, non una singola completion. Non esiste endpoint completion né polling sincrono: la liveness è lo stream di eventi. Un solo contratto streaming, l'Agent Team Protocol (ATP), via SSE con replay (`?after=<seq>`); nessuna compatibilità OpenAI né trasporto nativo separato. Tutti gli eventi di orchestratore e subagent sono multiplexati sullo stesso stream.
 - **control plane ed execution plane separati**: Laravel gestisce controllo, configurazione e fatturazione. Go gestisce esecuzione e streaming senza far passare i byte da php.
@@ -31,7 +31,7 @@ Envai AaaS fornisce un runtime dove:
 
 1. il chiamante crea o seleziona un workspace (`workspace_id`) e una chat (`chat_id`)
 2. apre una run collegata alla chat tramite un endpoint streaming autenticato con jwt
-3. il team opera su wiki, skills e memoria del workspace tramite fake filesystem api e, quando serve, scrive ed esegue codice in Sprite effimeri
+3. il team opera su wiki, skills e memoria del workspace tramite fake filesystem api e, quando serve, scrive ed esegue codice in Sprite dedicati alla sessione del subagent
 4. il chiamante riceve in streaming tutti gli eventi di tutti gli agenti via SSE (ATP), con replay dalla sequenza che desidera
 
 ### 2.3 Non obiettivi (v0.1)
@@ -59,7 +59,7 @@ Envai AaaS fornisce un runtime dove:
                                                           +--> orchestratore + subagent
                                                           |         |
                                                           |         +--> fake filesystem Go (api http interna, non db)
-                                                          |         +--> Fly.io Sprites (effimero, solo exec)
+                                                          |         +--> Fly.io Sprites (per sessione subagent, solo exec)
                                                           |
                                                           +--> Postgres condiviso (unico db, due ruoli)
                                                           +--> Redis (JWKS cache + jti denylist)
@@ -68,7 +68,7 @@ Envai AaaS fornisce un runtime dove:
 - **Laravel (control plane)**: CRUD `agents` / `teams` / `workspaces` / `chats` / `memory` / `wiki` / `skills`, gestione api key, `GET /api/v1/models` (LLM + team come modelli), dashboard, fatturazione, JWKS. Non tocca mai i byte dello stream.
 - **Go gateway (execution plane)**: espone le api del protocollo ATP: `POST /v1/runs` apre una run, `GET /v1/runs/{run_id}/events` è lo stream SSE con replay (`?after=<seq>`), più le operazioni di controllo `input`, `cancel`, `close`, `tool-output`, `approval` e `steer`. Multiplexa orchestratore e subagent, emette heartbeat `ping`, riporta usage in ogni evento terminale, applica la retention (sessione cancellata alla chiusura o dopo TTL senza iterazioni). Non conserva il contenuto della conversazione.
 - **fake filesystem Go**: servizio http interno al container team, consumato dagli agenti come api. Non è una vista sul db.
-- **Sprite Fly.io**: solo code execution, vuoti all'avvio, effimeri.
+- **Sprite Fly.io**: solo code execution, uno per sessione di subagent, vuoto all'avvio della sessione, distrutto a fine sessione.
 
 ### 3.1 Container del team
 
@@ -85,9 +85,9 @@ Envai AaaS fornisce un runtime dove:
 
 ### 3.3 Sprite — cosa sono e cosa non sono
 
-- Gli Sprite sono **ambienti effimeri per code execution**, non lo storage del workspace.
-- **Non è garantito che lo Sprite sia lo stesso per tutto il team né che sopravviva a fine sessione**: può essere creato per una singola esecuzione, riutilizzato se disponibile, e distrutto alla fine. Il team non deve assumere persistenza dello Sprite.
-- Il filesystem reale esiste **solo dentro lo Sprite**, è **vuoto all'avvio** (non vengono caricati file dell'utente) e serve solo a scrivere ed eseguire codice durante il task.
+- Gli Sprite sono **ambienti per code execution scoped alla sessione del subagent**, non lo storage del workspace.
+- **Uno Sprite per sessione di subagent**: creato alla prima chiamata `exec` della sessione, riusato per tutte le chiamate successive della stessa sessione, distrutto quando il subagent termina (completamento, errore o cancellazione). Non è condiviso tra subagent diversi né con l'orchestratore, e non sopravvive a resume via `task_id` né a una nuova run.
+- Il filesystem reale esiste **solo dentro lo Sprite**, è **vuoto all'avvio della sessione** (non vengono caricati file dell'utente) e serve solo a scrivere ed eseguire codice durante il task. I file scritti in una chiamata `exec` restano visibili alle chiamate successive della stessa sessione.
 - Wiki, skills e `MEMORY.md` **non vivono sullo Sprite**: vivono sul backend e sono accessibili agli agenti tramite l'api del fake filesystem.
 
 ---
@@ -116,36 +116,37 @@ Tutti gli agenti del team:
 
 ### 4.2 Code execution — Fly.io Sprites
 
-Ruolo: sandbox effimera per eseguire codice prodotto dagli agenti.
+Ruolo: sandbox per eseguire codice prodotto dagli agenti, una per sessione di subagent.
 
 Caratteristiche:
 
-- ambiente isolato (microVM), creato on demand, **effimero**
-- filesystem reale ma **vuoto e temporaneo**: non contiene file dell'utente all'avvio, viene popolato solo con il codice che l'agente decide di scrivere ed eseguire
-- al termine dell'esecuzione lo Sprite può essere distrutto senza perdita di stato del workspace, perché lo stato rilevante è sul backend
-- il backend Go si occupa di creare, eventualmente riusare se disponibile, e distruggere lo Sprite
+- ambiente isolato (microVM), creato on demand alla prima `exec` della sessione, **vivo per tutta la sessione del subagent**
+- filesystem reale ma **vuoto all'avvio della sessione**: non contiene file dell'utente, viene popolato solo con il codice che l'agente decide di scrivere ed eseguire
+- i file scritti in una chiamata `exec` restano visibili alle chiamate successive della stessa sessione
+- al termine della sessione del subagent lo Sprite viene distrutto senza perdita di stato del workspace, perché lo stato rilevante è sul backend
+- il backend Go crea lo Sprite alla prima `exec` della sessione, lo riusa per le chiamate successive della stessa sessione e lo distrugge al termine
 
 Flusso:
 
 1. agente richiede `exec(code, language, timeout)` e, se necessario, scrive file nello Sprite
-2. Go alloca (o riusa) uno Sprite ed esegue il codice
+2. Go crea lo Sprite alla prima `exec` della sessione e lo riusa per le chiamate successive della stessa sessione
 3. lo Sprite restituisce stdout, stderr, exit code ed eventuali file prodotti
-4. l'agente usa l'output per il passo successivo. Se serve persistere un artefatto, lo salva tramite api del backend, non affidandosi allo Sprite
+4. l'agente usa l'output per il passo successivo. I file scritti in una `exec` restano disponibili nelle `exec` successive della stessa sessione; per un artefatto durevole oltre la sessione lo salva tramite api del backend, non affidandosi allo Sprite
 
-> Nota: non assumere che due `exec` consecutive avvengano sullo stesso Sprite né che file scritti in uno Sprite siano visibili nel successivo.
+> Nota: la persistenza dello Sprite vale solo dentro la sessione di un subagent. Lo Sprite non è condiviso tra subagent diversi, con l'orchestratore o con le run successive: per gli artefatti durevoli usa sempre il fake filesystem api.
 
 **Costi Fly.io — documentazione:**
 
-- Modello a consumo reale quando lo Sprite è attivo (sleep quando inattivo, nessun costo). Fatturazione al secondo per CPU e RAM, più storage hot e cold. Tariffe pubbliche (giugno 2026, verificate su sprites.dev e community): CPU circa $0.07 per CPU-hour, RAM circa $0.04375 per GB-hour, hot storage circa $0.000683 per GB-hour, cold circa $0.000027 per GB-hour. Piani a livelli ($20–$2000 al mese) regolano il numero massimo di Sprite attivi in parallelo e includono un credito di consumo. Oltre il credito si paga a consumo standard.
+- Modello a consumo sul tempo di accensione: lo Sprite è acceso dalla prima `exec` della sessione fino alla sua distruzione a fine sessione, e si paga tutto il tempo di accensione. Tempo CPU fatturato (ms) = millisecondi di accensione al default 1 vCPU; RAM GB-ms fatturata = millisecondi di accensione × 512/1024 (default 0.5 GB). L'idle tra una `exec` e l'altra dentro la stessa sessione è fatturato, perché la sandbox resta accesa; una sessione di subagent che non esegue mai codice non crea alcuno Sprite e non addebita nulla. Tariffe pubbliche (giugno 2026, verificate su sprites.dev e community), sovrascrivibili via env `SPRITE_CPU_USD_PER_HOUR` e `SPRITE_RAM_USD_PER_GB_HOUR`: CPU circa $0.07 per CPU-hour, RAM circa $0.04375 per GB-hour, hot storage circa $0.000683 per GB-hour, cold circa $0.000027 per GB-hour. Piani a livelli ($20–$2000 al mese) regolano il numero massimo di Sprite attivi in parallelo e includono un credito di consumo. Oltre il credito si paga a consumo standard.
 - **Nessun costo per singola esecuzione esposto da Fly.io**: non esiste un endpoint billing ufficiale che restituisca `cost` per singolo Sprite o run. La dashboard espone Cost Explorer e preview invoice (`/dashboard/{org}/billing/invoices/upcoming`), ma la community segnala che non c'è api REST billing supportata. Il campo GraphQL `organization.billables` è stato rimosso. Le uniche alternative esistenti sono scraping dashboard o api GraphQL non ufficiale, entrambe sconsigliate.
-- **Implicazione per Envai**: il costo del turno va **calcolato da Envai** come `durata Sprite × tariffe` (CPU, RAM, storage effettivi) + costo token LLM + costo tool esterni, aggregato in `usage` su `run.turn.completed`. Non si può delegare a Fly.io un `cost` per run affidabile.
+- **Implicazione per Envai**: il costo del turno va **calcolato da Envai** come tempo di accensione dello Sprite × tariffe (CPU e RAM, con i default 1 vCPU e 0.5 GB) + costo token LLM + costo tool esterni, aggregato in `usage` su `run.turn.completed` come `sprite_cpu_ms` e `sprite_ram_gb_ms`. Il `sprite_ms` dei singoli eventi `agent.tool.complete` riporta la sola durata della singola `exec`, valore solo informativo: i valori aggregati su run/completion sono quelli autorevoli per la fatturazione. Non si può delegare a Fly.io un `cost` per run affidabile.
 
 ### 4.3 Filesystem — `fake-filesystem-for-agents` come api
 
 - Libreria: `digitalygo/fake-filesystem-for-agents`, implementata in Go ed esposta come **api http interna** al container team.
 - Gli agenti **non hanno accesso a un filesystem reale e non leggono direttamente un db**. Tutte le operazioni su file (crea, leggi, scrivi, lista directory) passano dall'api del fake filesystem.
 - L'api del fake filesystem è l'unica interfaccia file vista dagli agenti. Internamente può persistere su Postgres o storage del backend, ma per gli agenti è solo un'api. Questo mantiene disaccoppiamento tra runtime agenti e storage.
-- Quando l'agente deve davvero eseguire codice, il contenuto rilevante viene materializzato nello Sprite effimero, eseguito e poi scartato.
+- Quando l'agente deve davvero eseguire codice, il contenuto rilevante viene materializzato nello Sprite della sessione, eseguito e poi scartato a fine sessione.
 - Vantaggi: determinismo, facilità di mock e test, nessun rischio di leak tra workspace, nessun file utente esposto di default.
 
 ### 4.4 Wiki LLM (wikillm)
@@ -202,7 +203,7 @@ Gli agenti membri non comunicano direttamente con il chiamante, solo con l'orche
 2. Go valida il jwt via JWKS (vedi §8), verifica `workspace_id` e `chat_id`, risolve il team, carica la configurazione e lo stato workspace esposto via fake filesystem api, ed emette `run.started` sullo stream
 3. il chiamante invia un messaggio utente con `POST /v1/runs/{run_id}/input`: il server emette `run.turn.started` e parte il turno. Una run è una conversazione long-lived che accetta più input, non una richiesta singola
 4. orchestratore pianifica ed esegue. Gli agenti leggono wiki, skills e memory via fake filesystem api. Ogni token, tool call e risultato viene emesso come evento sullo stream (bootstrap del team nello stesso container Go, più run e chat parallele possibili sullo stesso workspace)
-5. quando serve eseguire codice: scrittura su Sprite effimero, esecuzione, raccolta output, evento `agent.tool.*` sullo stream. Nessuna assunzione di persistenza dello Sprite
+5. quando serve eseguire codice: scrittura sullo Sprite della sessione del subagent, esecuzione, raccolta output, evento `agent.tool.*` sullo stream. La persistenza dello Sprite vale solo dentro la sessione del subagent
 6. al termine del turno l'orchestratore emette `run.turn.completed` con usage e costo aggregati. La run resta `idle` e accetta nuovi input finché il client non la chiude (`POST /v1/runs/{run_id}/close`, evento `run.closed`) o non scade per TTL (`run.expired`): a quel punto la sessione viene cancellata. Se agenti curatori hanno aggiornato wiki, skills o memory, Go persiste le modifiche tramite fake filesystem api
 
 Non esiste polling sincrono sullo stato della run. Lo stato si osserva solo dallo stream: la liveness è lo stream di eventi, con replay `?after=<seq>` in caso di riconnessione.
@@ -430,7 +431,7 @@ kind ∈ { server, client, knowledge, code }
 - `server`: eseguito dalla piattaforma
 - `client`: eseguito dal client, che restituisce il risultato
 - `knowledge`: lettura e scrittura di wiki, skills e memory
-- `code`: esecuzione sandbox effimera (Sprite), con i propri campi di risultato
+- `code`: esecuzione sandbox scoped alla sessione del subagent (Sprite), con i propri campi di risultato
 
 I tool `server`, `knowledge` e `code` usano `agent.tool.start`, opzionale `agent.tool.delta`, e `agent.tool.complete`. I tool `client` usano `agent.tool.request` (mette in pausa l'agente e interroga il client) e `agent.tool.result` (riprende con l'output del client).
 
@@ -473,7 +474,7 @@ Ogni evento `done` e terminale porta un oggetto `usage`:
 }
 ```
 
-`agent.done`, `agent.tool.complete`, `run.turn.completed` e `run.turn.cancelled` lo portano. `run.turn.completed` e `run.turn.cancelled` portano il totale del turno (token LLM + tempo Sprite + tool, vedi §4.2 e §11).
+`agent.done`, `agent.tool.complete`, `run.turn.completed` e `run.turn.cancelled` lo portano. Sui singoli eventi (es. `agent.tool.complete`) `sprite_ms` riporta la sola durata della singola `exec`, valore solo informativo. `run.turn.completed` e `run.turn.cancelled` portano il totale del turno (token LLM + tempo di accensione dello Sprite + tool, vedi §4.2 e §11) con i valori autorevoli per la fatturazione: `sprite_cpu_ms` e `sprite_ram_gb_ms`.
 
 ### 7.8 Retention, restore e fork
 
@@ -557,7 +558,7 @@ I claim non contengono workspace/chat: una chiave lunga può essere creata prima
 | tra chat | isolamento per `chat_id` dentro il workspace. Stream paralleli per chat diverse |
 | tra team | container diversi per team diversi |
 | dentro il team | stesso container Go: fiducia reciproca, coordinamento via memoria condivisa e fake filesystem api |
-| code execution | sandbox Sprite effimera (rete limitata, timeout, limiti risorse), nessun file utente precaricato |
+| code execution | sandbox Sprite per sessione di subagent (rete limitata, timeout, limiti risorse), nessun file utente precaricato |
 | scrittura conoscenza | skills: solo agenti `can_write_knowledge`. Wiki: solo agente wiki-updater asincrono (orchestratore solo riassunti, mai index o log). Memory: cap 12k con potatura a carico dell'agente |
 | auth | jwt a scadenza configurabile firmato da Laravel, validato da Go via JWKS + Redis denylist per revoca immediata. Edge con rate limiting |
 | streaming | autenticazione bearer su http (SSE), autorizzazione per `workspace_id` + `chat_id`, limite durata e byte per stream |
@@ -565,7 +566,7 @@ I claim non contengono workspace/chat: una chiave lunga può essere creata prima
 Da definire:
 
 - quota risorse per Sprite (CPU, RAM, disco, timeout) — tariffe note, vedi §4.2
-- policy di creazione, riuso e distruzione Sprite
+- policy di pooling, timeout e limiti risorse Sprite
 - backup wiki, skills e memory su backend (nessun versionamento, solo stato corrente)
 - audit log di chi ha scritto cosa su wiki, skills e memory
 - limiti per stream (durata massima, eventi massimi, token massimi per run)
@@ -580,7 +581,7 @@ Da definire:
 2. utente crea team via `POST /api/v1/teams` (Laravel)
 3. utente crea workspace via `POST /api/v1/workspaces` e chat via `POST /api/v1/workspaces/{id}/chats` selezionando il team con `team_id` (Laravel)
 4. utente crea api key via `POST /api/v1/api-keys` con scadenza a scelta (Laravel, riceve jwt)
-5. utente apre una run su Go (`POST /v1/runs` con `workspace_id` + `chat_id` + `team_id`) e apre lo stream (`GET /v1/runs/{run_id}/events`) con jwt. Go valida via JWKS, carica team, avvia container, e multiplexa eventi di orchestratore e subagent (via fake filesystem api e Sprite effimeri) sullo stream SSE
+5. utente apre una run su Go (`POST /v1/runs` con `workspace_id` + `chat_id` + `team_id`) e apre lo stream (`GET /v1/runs/{run_id}/events`) con jwt. Go valida via JWKS, carica team, avvia container, e multiplexa eventi di orchestratore e subagent (via fake filesystem api e Sprite per sessione di subagent) sullo stream SSE
 
 ### 10.2 Esecuzioni successive (anche parallele)
 
@@ -620,8 +621,8 @@ container team Go (runtime)
         └── espone wiki, skills, MEMORY.md e file virtuali agli agenti
 
 Fly.io Sprites (solo code execution)
-  └── filesystem reale effimero, vuoto all'avvio
-        └── file scritti solo per eseguire codice, poi scartati
+  └── uno per sessione di subagent, filesystem reale vuoto all'avvio della sessione
+        └── file scritti per eseguire codice, visibili tra le exec della sessione, scartati a fine sessione
 ```
 
 Principi:
@@ -641,7 +642,7 @@ Il server non conserva il contenuto della conversazione né uno storico per chat
 - Laravel: CRUD agent, team, workspace, chat, api-keys con jwt a scadenza configurabile, `GET /api/v1/models` con LLM + team, JWKS
 - Go gateway: protocollo ATP (`POST /v1/runs`, `GET /v1/runs/{run_id}/events` SSE con replay, `input`, `cancel`, `close`, `tool-output`, `approval`, `steer`, `restore`, `fork`, `GET /v1/capabilities`)
 - Postgres condiviso (Laravel owner, Go ruolo limitato), Redis per denylist e JWKS cache
-- fake filesystem Go come api http, Sprite effimeri per code execution
+- fake filesystem Go come api http, Sprite per sessione di subagent per code execution
 - retention senza storico: run cancellate alla chiusura o dopo TTL, usage e costo emessi negli eventi terminali
 
 **fase 2: robustezza**
@@ -665,11 +666,11 @@ Il server non conserva il contenuto della conversazione né uno storico per chat
 
 - **concorrenza** — run parallele. Oltre al `workspace_id` ogni run è legata a un `chat_id`. Più chat e più run possono procedere in parallelo sullo stesso workspace, ognuna con il proprio stream SSE.
 - **versionamento wiki e skills** — nessun versionamento. Wiki, skills e `MEMORY.md` vivono su Postgres come stato corrente del workspace, senza cronologia git o snapshot.
-- **pricing** — per turno. Il costo è la somma dei costi del turno: token LLM (orchestratore + subagent) + tempo Sprite (CPU, RAM, storage) + tool esterni. Esposto in `usage` e `cost` su `run.turn.completed` (e nei parziali `agent.done` e `agent.tool.complete`). Vedi §4.2 per le tariffe Fly.io.
+- **pricing** — per turno. Il costo è la somma dei costi del turno: token LLM (orchestratore + subagent) + tempo di accensione dello Sprite (CPU e RAM, default 1 vCPU e 0.5 GB) + tool esterni. Esposto in `usage` e `cost` su `run.turn.completed` (e nei parziali `agent.done` e `agent.tool.complete`). Vedi §4.2 per le tariffe Fly.io.
 - **`GET /api/v1/models`** — catalogo modelli (control plane). `GET /api/v1/models` lista sia i modelli LLM disponibili sia i team come voci di catalogo (es. `team_01j...`); la selezione del team avviene alla creazione della chat, non per run.
 - **team e workspace** — il workspace possiede lo stato wiki, skills e `MEMORY.md`, non un team. La chat seleziona il team alla creazione (`team_id` obbligatorio); al runtime Go risolve il team da `chat.team_id` e dà errore se assente. Nessun override del team per singola run.
 - **retention** — nessuno storico sul server. Una run vive finché il client non la chiude o passa un TTL dall'ultima iterazione, poi viene cancellata. La persistenza della conversazione è responsabilità del client (restore e fork).
-- **costo Fly.io per singola esecuzione** — documentato in §4.2: Fly.io non espone un costo per singola run o Sprite via api billing ufficiale (GraphQL `billables` rimosso, nessuna REST billing supportata, solo dashboard Cost Explorer e preview invoice). Tariffe a consumo note (CPU circa $0.07 per CPU-hour, RAM circa $0.04375 per GB-hour). Envai calcola il costo Sprite come durata × tariffe e lo somma al costo LLM e tool per ottenere il costo del turno.
+- **costo Fly.io per singola esecuzione** — documentato in §4.2: Fly.io non espone un costo per singola run o Sprite via api billing ufficiale (GraphQL `billables` rimosso, nessuna REST billing supportata, solo dashboard Cost Explorer e preview invoice). Tariffe a consumo note (CPU circa $0.07 per CPU-hour, RAM circa $0.04375 per GB-hour, sovrascrivibili via env). Envai calcola il costo Sprite come tempo di accensione × tariffe (`sprite_cpu_ms` e `sprite_ram_gb_ms`, default 1 vCPU e 0.5 GB) e lo somma al costo LLM e tool per ottenere il costo del turno.
 - **cap MEMORY.md** — 12k caratteri, priorità ai fatti recenti quando l'agente deve potare. Se un'informazione resta utile ma non entra nel cap, l'agente può riversarla nella wiki se lo ritiene opportuno.
 - **modello LLM per agente** — risolto in §6.4: due default di piattaforma (uno per orchestratore, uno per subagent) via `GET /api/v1/models`. Risoluzione a cascata richiesta > config > default, con fallback se il modello non è più disponibile. Deprecazione a 1 anno dalla release, non immediata come in Envai interno.
 - **limite agenti per team** — nessun max fisso. L'orchestratore usa solo gli agenti che gli servono per il task, quindi un limite rigido non ha senso. Se serve contenere costi o latenza si agisce su policy (timeout, budget token, concorrenza) non su cap numerico.
@@ -688,7 +689,7 @@ Nessuna decisione aperta residua su questi punti. Restano da definire solo quote
 
 - **workspace**: contesto isolato identificato da `workspace_id`, con wiki, skills e memory proprie
 - **chat_id**: identificativo della chat dentro un workspace (`workspace_id` + `chat_id`). Più chat e run possono procedere in parallelo sullo stesso workspace
-- **Sprite**: microVM Fly.io effimera per code execution, con filesystem reale vuoto e temporaneo
+- **Sprite**: microVM Fly.io per code execution, una per sessione di subagent, con filesystem reale vuoto all'avvio della sessione e distrutto a fine sessione
 - **fake-filesystem-for-agents**: filesystem virtuale in Go esposto come api http interna al container team, usato dagli agenti al posto del filesystem reale e del db
 - **orchestratore**: agente capo-team che pianifica e coordina
 - **subagent**: agente membro del team, delegato dall'orchestratore
