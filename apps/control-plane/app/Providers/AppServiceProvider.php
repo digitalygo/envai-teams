@@ -15,6 +15,8 @@ use App\Policies\AgentPolicy;
 use App\Policies\ApiKeyPolicy;
 use App\Policies\LlmModelPolicy;
 use App\Policies\TeamPolicy;
+use App\Services\Pdf\Contracts\PdfConverter;
+use App\Services\Pdf\PandocPdfConverter;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -26,7 +28,10 @@ final class AppServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
-        //
+        $this->app->singleton(
+            PdfConverter::class,
+            fn (): PdfConverter => new PandocPdfConverter,
+        );
     }
 
     public function boot(): void

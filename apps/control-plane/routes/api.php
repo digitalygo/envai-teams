@@ -33,6 +33,12 @@ use App\Actions\v1\Workspace\GetWorkspaceAction;
 use App\Actions\v1\Workspace\IndexWorkspaceAction;
 use App\Actions\v1\Workspace\StoreWorkspaceAction;
 use App\Actions\v1\Workspace\UpdateWorkspaceAction;
+use App\Actions\v1\WorkspaceFile\ConvertToPdfWorkspaceFileAction;
+use App\Actions\v1\WorkspaceFile\CreateWorkspaceFileAction;
+use App\Actions\v1\WorkspaceFile\DeleteWorkspaceFileAction;
+use App\Actions\v1\WorkspaceFile\DownloadWorkspaceFileAction;
+use App\Actions\v1\WorkspaceFile\IndexWorkspaceFileAction;
+use App\Actions\v1\WorkspaceFile\UpdateWorkspaceFileAction;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', function () {
@@ -68,6 +74,15 @@ Route::group(['prefix' => 'v1'], function () {
         Route::group(['prefix' => '{workspace}'], function () {
             Route::get('/', GetWorkspaceAction::class);
             Route::put('/', UpdateWorkspaceAction::class);
+
+            Route::group(['prefix' => 'files'], function () {
+                Route::get('/', IndexWorkspaceFileAction::class);
+                Route::get('/download', DownloadWorkspaceFileAction::class);
+                Route::post('/convert-to-pdf', ConvertToPdfWorkspaceFileAction::class)->middleware('throttle:10,1');
+                Route::post('/', CreateWorkspaceFileAction::class);
+                Route::put('/', UpdateWorkspaceFileAction::class);
+                Route::delete('/', DeleteWorkspaceFileAction::class);
+            });
 
             Route::group(['prefix' => 'chats'], function () {
                 Route::post('/', StoreChatAction::class);
