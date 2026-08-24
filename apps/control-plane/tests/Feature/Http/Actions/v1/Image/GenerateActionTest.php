@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
+use App\Models\User;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Helpers\DnsPinner;
 use GuzzleHttp\Psr7\Response;
@@ -22,6 +23,8 @@ function validPngBinary(): string
 beforeEach(function (): void {
     Http::fake();
     Storage::fake('local');
+    $this->user = User::factory()->create();
+    $this->actingAs($this->user);
 });
 
 describe('Image Generate endpoint', function (): void {
@@ -330,6 +333,7 @@ describe('Image Generate endpoint', function (): void {
     it('accepts a request with upload_id input images', function (): void {
         Storage::disk('local')->put('uploads/test.png', validPngBinary());
         $upload = ImageUploadRecord::query()->create([
+            'user_id' => $this->user->getKey(),
             'disk' => 'local',
             'file_path' => 'uploads/test.png',
             'mime_type' => 'image/png',
@@ -407,6 +411,7 @@ describe('Image Generate endpoint', function (): void {
     it('returns 422 when upload_id record is expired', function (): void {
         Storage::disk('local')->put('uploads/expired.png', validPngBinary());
         $upload = ImageUploadRecord::query()->create([
+            'user_id' => $this->user->getKey(),
             'disk' => 'local',
             'file_path' => 'uploads/expired.png',
             'mime_type' => 'image/png',
@@ -432,7 +437,7 @@ describe('Image Generate endpoint', function (): void {
             ->assertJsonPath('error.type', 'validation_error');
 
         $details = $response->json('error.details');
-        expect($details['input_images.0.payload'])->toBe(['Upload record has expired.']);
+        expect($details['input_images.0.payload'])->toBe(['Upload record not found.']);
     });
 
     it('returns 422 when upload_id payload format is not a valid ULID', function (): void {
@@ -458,6 +463,7 @@ describe('Image Generate endpoint', function (): void {
 
     it('returns 422 when upload_id record file is missing from disk', function (): void {
         $upload = ImageUploadRecord::query()->create([
+            'user_id' => $this->user->getKey(),
             'disk' => 'local',
             'file_path' => 'uploads/nonexistent.png',
             'mime_type' => 'image/png',
@@ -491,6 +497,7 @@ describe('Image Generate endpoint', function (): void {
         for ($i = 0; $i < 6; $i++) {
             Storage::disk('local')->put("uploads/big_{$i}.png", str_repeat('x', 1024));
             $upload = ImageUploadRecord::query()->create([
+                'user_id' => $this->user->getKey(),
                 'disk' => 'local',
                 'file_path' => "uploads/big_{$i}.png",
                 'mime_type' => 'image/png',
@@ -528,6 +535,7 @@ describe('Image Generate endpoint', function (): void {
         $uploads = [];
         foreach (['a', 'b'] as $letter) {
             $uploads[] = ImageUploadRecord::query()->create([
+                'user_id' => $this->user->getKey(),
                 'disk' => 'local',
                 'file_path' => "uploads/small_{$letter}.png",
                 'mime_type' => 'image/png',
@@ -562,6 +570,7 @@ describe('Image Generate endpoint', function (): void {
     it('returns 422 when repeated upload_id exceeds aggregate budget', function (): void {
         Storage::disk('local')->put('uploads/near_limit.png', str_repeat('x', 40 * 1024 * 1024));
         $upload = ImageUploadRecord::query()->create([
+            'user_id' => $this->user->getKey(),
             'disk' => 'local',
             'file_path' => 'uploads/near_limit.png',
             'mime_type' => 'image/png',
@@ -809,6 +818,7 @@ describe('Image Generate endpoint', function (): void {
             $gifBinary = base64_decode($unsupportedBase64, true);
 
             $upload = ImageUploadRecord::create([
+                'user_id' => $this->user->getKey(),
                 'disk' => 'local',
                 'file_path' => 'test-gif.gif',
                 'original_filename' => 'test.gif',
@@ -1111,6 +1121,7 @@ describe('Image Generate endpoint', function (): void {
         it('accepts input_image with upload_id within aggregate budget', function (): void {
             Storage::disk('local')->put('uploads/test.png', validPngBinary());
             $upload = ImageUploadRecord::query()->create([
+                'user_id' => $this->user->getKey(),
                 'disk' => 'local',
                 'file_path' => 'uploads/test.png',
                 'mime_type' => 'image/png',
@@ -1162,6 +1173,7 @@ describe('Image Generate endpoint', function (): void {
         it('returns 422 when singular upload_id record is expired', function (): void {
             Storage::disk('local')->put('uploads/expired.png', validPngBinary());
             $upload = ImageUploadRecord::query()->create([
+                'user_id' => $this->user->getKey(),
                 'disk' => 'local',
                 'file_path' => 'uploads/expired.png',
                 'mime_type' => 'image/png',
@@ -1185,12 +1197,13 @@ describe('Image Generate endpoint', function (): void {
                 ->assertJsonPath('error.type', 'validation_error');
 
             $details = $response->json('error.details');
-            expect($details['input_image.payload'])->toBe(['Upload record has expired.']);
+            expect($details['input_image.payload'])->toBe(['Upload record not found.']);
         });
 
         it('includes singular upload_id in aggregate budget calculation', function (): void {
             Storage::disk('local')->put('uploads/near_limit.png', str_repeat('x', 40 * 1024 * 1024));
             $upload = ImageUploadRecord::query()->create([
+                'user_id' => $this->user->getKey(),
                 'disk' => 'local',
                 'file_path' => 'uploads/near_limit.png',
                 'mime_type' => 'image/png',
@@ -1201,6 +1214,7 @@ describe('Image Generate endpoint', function (): void {
 
             Storage::disk('local')->put('uploads/small.png', validPngBinary());
             $upload2 = ImageUploadRecord::query()->create([
+                'user_id' => $this->user->getKey(),
                 'disk' => 'local',
                 'file_path' => 'uploads/small.png',
                 'mime_type' => 'image/png',

@@ -213,7 +213,7 @@ describe('Generate Image Validation Errors', function (): void {
             ->assertJsonPath('error.details.files.0', 'The files field must not have more than 4 items.');
     });
 
-    it('returns 403 when accessed in production environment', function (): void {
+    it('returns 404 when accessed in production environment', function (): void {
         app()['env'] = 'production';
 
         $file = UploadedFile::fake()->image('test.jpg', 100, 100);
@@ -225,7 +225,7 @@ describe('Generate Image Validation Errors', function (): void {
         ]);
 
         $response
-            ->assertStatus(403)
-            ->assertJsonPath('error.type', 'access_denied');
+            ->assertNotFound()
+            ->assertJsonPath('error.type', 'not_found');
     });
 });

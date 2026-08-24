@@ -3,12 +3,14 @@
 declare(strict_types=1);
 
 use App\Models\ImageGenerationRequestRecord;
+use App\Models\User;
 use App\Services\AI\Enums\GenerationStatus;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 
 beforeEach(function (): void {
     config()->set('services.fal.api_key', 'test-fal-key');
+    $this->actingAs(User::factory()->create());
 });
 
 describe('Fal Image Generate endpoint', function (): void {

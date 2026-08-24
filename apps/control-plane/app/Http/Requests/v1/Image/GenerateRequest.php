@@ -251,21 +251,12 @@ final class GenerateRequest extends FormRequest
                     continue;
                 }
 
-                $upload = ImageUploadRecord::query()->find($payload);
+                $upload = $this->findOwnedUpload($payload);
 
-                if ($upload === null) {
+                if ($upload === null || $upload->isExpired()) {
                     $validator->errors()->add(
                         "{$errorPrefix}.{$i}.payload",
                         'Upload record not found.',
-                    );
-
-                    continue;
-                }
-
-                if ($upload->isExpired()) {
-                    $validator->errors()->add(
-                        "{$errorPrefix}.{$i}.payload",
-                        'Upload record has expired.',
                     );
 
                     continue;
@@ -363,21 +354,12 @@ final class GenerateRequest extends FormRequest
                 return;
             }
 
-            $upload = ImageUploadRecord::query()->find($payload);
+            $upload = $this->findOwnedUpload($payload);
 
-            if ($upload === null) {
+            if ($upload === null || $upload->isExpired()) {
                 $validator->errors()->add(
                     "{$fieldName}.payload",
                     'Upload record not found.',
-                );
-
-                return;
-            }
-
-            if ($upload->isExpired()) {
-                $validator->errors()->add(
-                    "{$fieldName}.payload",
-                    'Upload record has expired.',
                 );
 
                 return;
@@ -410,6 +392,19 @@ final class GenerateRequest extends FormRequest
                 );
             }
         }
+    }
+
+    private function findOwnedUpload(string $uploadId): ?ImageUploadRecord
+    {
+        $user = $this->user();
+        if ($user === null) {
+            return null;
+        }
+
+        return ImageUploadRecord::query()
+            ->where('id', $uploadId)
+            ->where('user_id', $user->getAuthIdentifier())
+            ->first();
     }
 
     /**

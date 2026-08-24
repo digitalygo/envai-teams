@@ -10,6 +10,7 @@ use App\Jobs\AI\SubmitSynchronousImageGeneration;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
+use App\Models\User;
 use App\Services\AI\Data\Internal\LifecycleUpdateData;
 use App\Services\AI\Data\Requests\ImageDimensionsData;
 use App\Services\AI\Data\Requests\ImageGenerationRequestData;
@@ -51,7 +52,7 @@ final class Generate
     /**
      * @param  array<string, mixed>  $requestPayload
      */
-    public function handle(ImageGenerationRequestData $data, array $requestPayload): ImageGenerationRequestRecord
+    public function handle(ImageGenerationRequestData $data, array $requestPayload, ?User $user = null): ImageGenerationRequestRecord
     {
         $routingDecision = $this->imageRouter->route($data->model, $data->providers, $data);
 
@@ -72,6 +73,9 @@ final class Generate
         $record->routing_score = $routingDecision->score;
         $record->routing_snapshot = $routingDecision->snapshot;
         $record->effective_payload = $normalized->toArray();
+        if ($user !== null) {
+            $record->user_id = $user->getAuthIdentifier();
+        }
         $record->save();
 
         $attempt = new ImageGenerationAttemptRecord;
@@ -213,9 +217,15 @@ final class Generate
 
         $uploadIds = $this->collectUploadIds($validated);
 
+        $user = $request->user();
+
         if ($uploadIds !== []) {
             $uploadLookup = ImageUploadRecord::query()
                 ->whereIn('id', $uploadIds)
+                ->when($user !== null, fn ($query) => $query->where('user_id', $user->getAuthIdentifier()))
+                ->where(function ($query): void {
+                    $query->whereNull('expires_at')->orWhere('expires_at', '>', now());
+                })
                 ->get()
                 ->keyBy(fn (ImageUploadRecord $r): string => (string) $r->getKey())
                 ->all();
@@ -284,7 +294,7 @@ final class Generate
             providers: $providers,
         );
 
-        $record = $this->handle($dto, $validated);
+        $record = $this->handle($dto, $validated, $user);
 
         return new ImageGenerationAcceptedResource($record);
     }

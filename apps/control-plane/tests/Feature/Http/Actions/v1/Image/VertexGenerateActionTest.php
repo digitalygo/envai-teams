@@ -6,6 +6,7 @@ use App\Jobs\AI\SubmitSynchronousImageGeneration;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
+use App\Models\User;
 use App\Services\AI\Enums\GenerationStatus;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
@@ -20,6 +21,8 @@ beforeEach(function (): void {
     Storage::fake('public');
     Storage::fake('local');
     Config::set('services.vertex.api_key', 'test-vertex-key');
+    $this->user = User::factory()->create();
+    $this->actingAs($this->user);
 });
 
 describe('Vertex generate endpoint', function (): void {
@@ -220,6 +223,7 @@ describe('Vertex generate endpoint', function (): void {
         Storage::disk('local')->put('uploads/vertex-test.png', $fakeImageBytes);
 
         $upload = ImageUploadRecord::query()->create([
+            'user_id' => $this->user->getKey(),
             'disk' => 'local',
             'file_path' => 'uploads/vertex-test.png',
             'mime_type' => 'image/png',
@@ -278,6 +282,7 @@ describe('Vertex generate endpoint', function (): void {
         Storage::disk('local')->put('uploads/vertex-job-upload.png', $fakeImageBytes);
 
         $upload = ImageUploadRecord::query()->create([
+            'user_id' => $this->user->getKey(),
             'disk' => 'local',
             'file_path' => 'uploads/vertex-job-upload.png',
             'mime_type' => 'image/png',

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
+use App\Models\User;
 use App\Services\AI\Data\Internal\LifecycleUpdateData;
 use App\Services\AI\Data\Responses\GeneratedImageData;
 use App\Services\AI\Data\Responses\ImageGenerationResponseData;
@@ -16,6 +17,8 @@ use Illuminate\Support\Facades\Storage;
 
 beforeEach(function (): void {
     Http::fake();
+    $this->user = User::factory()->create();
+    $this->actingAs($this->user);
 });
 
 describe('Image Status endpoint', function (): void {
@@ -26,6 +29,7 @@ describe('Image Status endpoint', function (): void {
         $record->callback_token = 'test-token';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Accepted;
+        $record->user_id = $this->user->getKey();
         $record->save();
 
         $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
@@ -87,6 +91,7 @@ describe('Image Status endpoint', function (): void {
                 'public_url' => '/storage/generated/01ARZ3NDEK/01ARZ3NDEK_0.jpeg',
             ],
         ];
+        $record->user_id = $this->user->getKey();
         $record->save();
 
         $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
@@ -117,6 +122,7 @@ describe('Image Status endpoint', function (): void {
                 'error_hash' => hash('sha256', 'NSFW content detected'),
             ],
         ];
+        $record->user_id = $this->user->getKey();
         $record->save();
 
         $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
@@ -142,6 +148,7 @@ describe('Image Status endpoint', function (): void {
         $record->model_driver = 'App\\Services\\AI\\Providers\\Replicate\\Images\\NanoBanana2';
         $record->status = GenerationStatus::Processing;
         $record->submitted_at = now();
+        $record->user_id = $this->user->getKey();
         $record->save();
 
         $transitionService = app(StateTransitionService::class);
@@ -205,6 +212,7 @@ describe('Image Status endpoint', function (): void {
             'prompt' => 'Test',
             'images' => [],
         ];
+        $record->user_id = $this->user->getKey();
         $record->save();
 
         $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
@@ -230,6 +238,7 @@ describe('Image Status endpoint', function (): void {
             'prompt' => 'Test',
             'images' => [],
         ];
+        $record->user_id = $this->user->getKey();
         $record->save();
 
         $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
@@ -237,6 +246,57 @@ describe('Image Status endpoint', function (): void {
         $response
             ->assertStatus(200)
             ->assertJsonMissingPath('data.price');
+    });
+
+    it('includes usage, cost_usd and duration_ms when set on a terminal record', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->callback_token = 'test-token';
+        $record->provider = 'replicate';
+        $record->status = GenerationStatus::Succeeded;
+        $record->submitted_at = now();
+        $record->completed_at = now();
+        $record->usage = [
+            'schema_version' => 1,
+            'attempts_total' => 1,
+            'attempts_priced' => 1,
+        ];
+        $record->cost_usd = 0.067;
+        $record->duration_ms = 4200;
+        $record->user_id = $this->user->getKey();
+        $record->save();
+
+        $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
+
+        $response
+            ->assertStatus(200)
+            ->assertJsonPath('data.usage.schema_version', 1)
+            ->assertJsonPath('data.usage.attempts_total', 1)
+            ->assertJsonPath('data.usage.attempts_priced', 1)
+            ->assertJsonPath('data.cost_usd', 0.067)
+            ->assertJsonPath('data.duration_ms', 4200);
+    });
+
+    it('omits usage, cost_usd and duration_ms when not set', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->callback_token = 'test-token';
+        $record->provider = 'replicate';
+        $record->status = GenerationStatus::Succeeded;
+        $record->submitted_at = now();
+        $record->completed_at = now();
+        $record->user_id = $this->user->getKey();
+        $record->save();
+
+        $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
+
+        $response
+            ->assertStatus(200)
+            ->assertJsonMissingPath('data.usage')
+            ->assertJsonMissingPath('data.cost_usd')
+            ->assertJsonMissingPath('data.duration_ms');
     });
 
     it('shows routed false with initial_provider when only one provider used across attempts', function (): void {
@@ -248,6 +308,7 @@ describe('Image Status endpoint', function (): void {
         $record->status = GenerationStatus::Failed;
         $record->submitted_at = now();
         $record->completed_at = now();
+        $record->user_id = $this->user->getKey();
         $record->save();
 
         $attempt1 = new ImageGenerationAttemptRecord;
@@ -297,6 +358,7 @@ describe('Image Status endpoint', function (): void {
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Processing;
         $record->submitted_at = now();
+        $record->user_id = $this->user->getKey();
         $record->save();
 
         $attempt1 = new ImageGenerationAttemptRecord;
