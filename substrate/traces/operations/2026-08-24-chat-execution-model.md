@@ -85,3 +85,27 @@ Security review dedicata (statica): **BLOCKED** con un finding Medium. La rimozi
 ## Conclusione
 
 Implementazione completa e verificata (build, test, grep). Il gate di sicurezza resta BLOCKED per il finding Medium documentato sopra, intrinseco al vincolo "mai scadere un chat" e non risolvibile senza una decisione architetturale separata sullo stato durevole.
+
+## Update 2026-08-24: persistenza duratura, restore e compaction
+
+### Summary of new work
+
+La direttiva e stata corretta e l'implementazione riallineata: trace metadata only di ogni evento (`chat_events`), contesto conversazionale persistito con contenuto e idratato al load (`chat_contexts`), restore client-driven con `orchestrator_context` nel body, compaction token based all'80% della context window con emissione `agent.context.compacting/compacted`, eviction idle a 24h solo dalla RAM. Il prune durevole e di proprieta Laravel (job dedicati su cron giornaliero, retention 30 giorni eventi / 14 contesto). AGENTS.md ora vieta DDL fuori dalle migration Laravel.
+
+### Technical reasoning specific to the update
+
+Il modello precedente teneva history ed eventi solo in RAM: su sistema distribuito restart e rolling deploy perdevano la conversazione. La correzione fa del Postgres la source of truth in due livelli separati (audit senza contenuto, contesto con contenuto compattato), mantenendo `completions` metadata only. La compaction esistente era solo troncamento silenzioso: ora scatta sulla soglia di token totali del prompt (`CHAT_CONTEXT_WINDOW_TOKENS`, default 128k; soglia 0.8) e il compact sostituisce il contesto persistito invece di accumulare storico.
+
+### Impact assessment
+
+- Nuove tabelle `chat_events` / `chat_contexts` (migration Laravel, FK cascade su chats); Go scrive via pgbouncer senza DDL.
+- Nuovo endpoint `POST /api/v1/chats/{chat_id}/restore`; capability `restore` riaggiunta ai contratti.
+- Config Go: `CHAT_CONTEXT_WINDOW_TOKENS`, `CHAT_COMPACTION_THRESHOLD`, `CHAT_IDLE_EVICT`, `CHAT_TRACE_*`. Config Laravel: `envai.chats.event_retention_days` (30), `envai.chats.context_retention_days` (14).
+- Il finding security Medium della review precedente (memoria non limitata) e mitigato dall'eviction 24h e dal contesto compattato; resta il prune Laravel come garanzia di retention sui dati durevoli.
+
+### Validation steps
+
+- `make test-go -count=1`: 22/22 package ok (nuovi: `internal/trace`, `internal/chatcontext`).
+- `make pint`: PASS; test Pest nuovi 17 passed (schema, prune job, config); suite completa Laravel 1654 passed.
+- Grep accettazione `run_id|/api/v1/runs`: nessun match; contratti JSON/YAML validi.
+- Diff ispezionato: nessun file fuori ambito; unica modifica substrate e la direttiva commissionata.
