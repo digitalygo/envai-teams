@@ -6,12 +6,13 @@ namespace App\Models;
 
 use App\Models\Concerns\HasPrefixedUlid;
 use App\Services\AI\Enums\GenerationStatus;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 final class ImageGenerationRequestRecord extends Model
 {
-    use HasPrefixedUlid;
+    use HasFactory, HasPrefixedUlid;
 
     public static function prefix(): string
     {
@@ -21,6 +22,7 @@ final class ImageGenerationRequestRecord extends Model
     protected $table = 'image_generation_requests';
 
     protected $fillable = [
+        'user_id',
         'status',
         'provider',
         'model',
@@ -50,6 +52,9 @@ final class ImageGenerationRequestRecord extends Model
         'price_currency',
         'price_source',
         'price_breakdown',
+        'usage',
+        'cost_usd',
+        'duration_ms',
     ];
 
     /**
@@ -73,6 +78,9 @@ final class ImageGenerationRequestRecord extends Model
             'last_polled_at' => 'datetime',
             'next_poll_at' => 'datetime',
             'price_breakdown' => 'array',
+            'usage' => 'array',
+            'cost_usd' => 'decimal:8',
+            'duration_ms' => 'integer',
             'routing_score' => 'float',
         ];
     }

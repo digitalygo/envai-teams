@@ -5,11 +5,12 @@ declare(strict_types=1);
 namespace App\Models;
 
 use App\Models\Concerns\HasPrefixedUlid;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 
 final class ImageUploadRecord extends Model
 {
-    use HasPrefixedUlid;
+    use HasFactory, HasPrefixedUlid;
 
     public static function prefix(): string
     {
@@ -19,6 +20,7 @@ final class ImageUploadRecord extends Model
     protected $table = 'image_uploads';
 
     protected $fillable = [
+        'user_id',
         'disk',
         'file_path',
         'mime_type',
