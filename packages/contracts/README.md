@@ -32,7 +32,9 @@ list and status, the SSE events stream with `?after=<seq>` replay, the
 endpoints, the `/restore` and `/fork` endpoints and `GET /api/v1/capabilities`.
 The control plane (Laravel) exposes workspaces, chats, completion metadata,
 agent definitions, teams, the LLM model catalog, api keys, image operations,
-signed artifacts, provider webhooks and the public JWKS endpoint. Every
+signed artifacts, provider webhooks, the workspace files api (read, write,
+download and pdf conversion of the workspace fake filesystem: wiki, skills and
+`MEMORY.md` are plain files under it) and the public JWKS endpoint. Every
 endpoint carries request and response schemas; the events stream references
 `events.json` through external `$ref` for the envelope and per-type payloads.
 Auth is the long lived api key jwt (`envai_sk_<ulid><jwt>`) sent as a bearer

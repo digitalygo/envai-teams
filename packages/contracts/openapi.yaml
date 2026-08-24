@@ -16,8 +16,9 @@ info:
     wrapper for single resources and collections, except the provider webhook which answers a
     bare `{status: ok}` and the model catalogs which answer a top-level `{object, data,
     defaults}` object. Since 1.1.0 the image operations are reserved to authenticated api
-    keys.
-  version: 1.1.0
+    keys. Since 1.2.0 the workspace files api exposes the workspace fake filesystem
+    (wiki, skills and `MEMORY.md` are plain files under it) through the control plane.
+  version: 1.2.0
 
 servers:
   - url: http://localhost:8081/api/v1
@@ -772,6 +773,296 @@ paths:
           $ref: '#/components/responses/AccessDeniedError'
         '404':
           $ref: '#/components/responses/NotFoundError'
+
+  /workspaces/{workspace_id}/files:
+    get:
+      operationId: indexWorkspaceFiles
+      summary: Read a workspace file or directory
+      description: >
+        Reads a single workspace file or directory through the fake filesystem
+        api. Files answer the descriptor plus `content`, directories answer
+        the descriptor plus alphabetically sorted `entries` (at most 500). The
+        root `/` is allowed only here and lists the top level entries
+        (`MEMORY.md`, `wiki`, `skills`). A missing file answers 404 with type
+        `file_not_found`; a missing workspace answers 404 with type
+        `not_found`.
+      tags:
+        - Workspace files
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/FilePathQuery'
+      security:
+        - session: []
+        - bearerAuth: []
+      responses:
+        '200':
+          description: File or directory read
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceFileResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/FileNotFoundError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/FileServiceUnavailableError'
+
+    post:
+      operationId: createWorkspaceFile
+      summary: Create a workspace file
+      description: >
+        Creates a file at the given absolute workspace-relative path, creating
+        missing parent directories. The response is the 201 descriptor without
+        `content`. An existing file or directory at the path answers 409 with
+        type `file_conflict`. Content must be non empty, valid UTF-8, at most
+        1048576 bytes and at most 1000 lines; `/MEMORY.md` is additionally
+        capped at 12000 characters. The root `/` and the protected `/wiki` and
+        `/skills` paths are accepted as existing directories only, so create
+        answers 409 for them. A missing workspace answers 404 with type
+        `not_found`.
+      tags:
+        - Workspace files
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkspaceFileRequest'
+      security:
+        - session: []
+        - bearerAuth: []
+      responses:
+        '201':
+          description: File created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceFileResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/FileNotFoundError'
+        '409':
+          $ref: '#/components/responses/FileConflictError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/FileServiceUnavailableError'
+
+    put:
+      operationId: updateWorkspaceFile
+      summary: Update a workspace file
+      description: >
+        Overwrites the content of an existing file. The response is the 200
+        descriptor without `content`. A missing file answers 404 with type
+        `file_not_found`; targeting a directory answers 409 with type
+        `file_conflict`. Content validation matches create: non empty, valid
+        UTF-8, at most 1048576 bytes and 1000 lines, and 12000 characters for
+        `/MEMORY.md`. A missing workspace answers 404 with type `not_found`.
+      tags:
+        - Workspace files
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkspaceFileRequest'
+      security:
+        - session: []
+        - bearerAuth: []
+      responses:
+        '200':
+          description: File updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceFileResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/FileNotFoundError'
+        '409':
+          $ref: '#/components/responses/FileConflictError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/FileServiceUnavailableError'
+
+    delete:
+      operationId: deleteWorkspaceFile
+      summary: Delete a workspace file or directory
+      description: >
+        Deletes a file or directory. `recursive=true` deletes a non empty
+        directory, the default is false. The filesystem root and the protected
+        `/wiki` and `/skills` directories cannot be deleted and answer 409
+        with type `file_conflict`. A missing path answers 404 with type
+        `file_not_found`. A missing workspace answers 404 with type
+        `not_found`.
+      tags:
+        - Workspace files
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/FilePathQuery'
+        - $ref: '#/components/parameters/FileRecursiveQuery'
+      security:
+        - session: []
+        - bearerAuth: []
+      responses:
+        '204':
+          description: File or directory deleted
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/FileNotFoundError'
+        '409':
+          $ref: '#/components/responses/FileConflictError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/FileServiceUnavailableError'
+
+  /workspaces/{workspace_id}/files/download:
+    get:
+      operationId: downloadWorkspaceFile
+      summary: Download a workspace file
+      description: >
+        Downloads the raw bytes of a file as an attachment. The content type
+        comes from the extension map (markdown, text, pdf, json, csv, html,
+        xml, yaml, image and archive types) with `application/octet-stream`
+        as fallback; `text/*` types get `charset=utf-8` appended by the
+        framework. Targeting a directory answers 409 with type
+        `file_conflict`; a file too large to read answers 422 with type
+        `file_too_large`; a malformed service response answers 422 with type
+        `file_service_error`. Errors answer the standard JSON envelope.
+      tags:
+        - Workspace files
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/FilePathQuery'
+      security:
+        - session: []
+        - bearerAuth: []
+      responses:
+        '200':
+          description: File content
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+            text/markdown:
+              schema:
+                type: string
+                format: binary
+            text/plain:
+              schema:
+                type: string
+                format: binary
+          headers:
+            Content-Disposition:
+              description: Always `attachment` with the sanitized file name
+              schema:
+                type: string
+                example: 'attachment; filename="guide.md"'
+            Content-Length:
+              description: File size in bytes
+              schema:
+                type: integer
+                example: 2048
+            X-Content-Type-Options:
+              description: Always `nosniff`
+              schema:
+                type: string
+                example: nosniff
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/FileNotFoundError'
+        '409':
+          $ref: '#/components/responses/FileConflictError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/FileServiceUnavailableError'
+
+  /workspaces/{workspace_id}/files/convert-to-pdf:
+    post:
+      operationId: convertWorkspaceFileToPdf
+      summary: Convert a markdown or text file to PDF
+      description: >
+        Converts a `.md`, `.markdown` or `.txt` file to PDF through pandoc and
+        returns the document as an attachment. Other extensions are rejected
+        with 422 before conversion. A missing file answers 404 with type
+        `file_not_found`; a directory answers 409 with type `file_conflict`.
+        When the conversion tool is unavailable or fails the request answers
+        503 with type `pdf_conversion_unavailable`. A missing workspace
+        answers 404 with type `not_found`.
+      tags:
+        - Workspace files
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConvertToPdfRequest'
+      security:
+        - session: []
+        - bearerAuth: []
+      responses:
+        '200':
+          description: PDF document
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+          headers:
+            Content-Disposition:
+              description: Always `attachment` with the base name and `.pdf` extension
+              schema:
+                type: string
+                example: 'attachment; filename="guide.pdf"'
+            Content-Length:
+              description: PDF size in bytes
+              schema:
+                type: integer
+                example: 4096
+            X-Content-Type-Options:
+              description: Always `nosniff`
+              schema:
+                type: string
+                example: nosniff
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/FileNotFoundError'
+        '409':
+          $ref: '#/components/responses/FileConflictError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/PdfConversionUnavailableError'
 
   /agents:
     post:
@@ -1731,6 +2022,26 @@ components:
       schema:
         type: string
         example: 6f8d2c4a9b1e5f7a3c8d0e2b4a6c8e0f
+    FilePathQuery:
+      name: path
+      in: query
+      required: true
+      description: >
+        Absolute workspace-relative path. The root `/` is allowed for the
+        directory listing only. Must start with a slash and must not contain
+        `..`, backslashes, control characters, duplicate or trailing slashes.
+      schema:
+        type: string
+        maxLength: 1024
+        example: /wiki/guide.md
+    FileRecursiveQuery:
+      name: recursive
+      in: query
+      required: false
+      description: Whether to delete a directory recursively, default false
+      schema:
+        type: boolean
+        default: false
 
   schemas:
     Error:
@@ -1757,6 +2068,13 @@ components:
                 - access_denied
                 - provider_error
                 - server_error
+                - file_not_found
+                - file_conflict
+                - invalid_path
+                - file_too_large
+                - file_service_error
+                - file_service_unavailable
+                - pdf_conversion_unavailable
             message:
               type: string
               description: Human-readable error message
@@ -4206,6 +4524,161 @@ components:
           enum:
             - ok
 
+    WorkspaceFile:
+      type: object
+      description: >
+        Workspace file or directory representation returned inside the
+        `{data: ...}` wrapper. The first six fields form the descriptor;
+        `content` is added for files and `entries` for directories by the
+        resource. Create and update responses return the descriptor only.
+      required:
+        - path
+        - name
+        - type
+        - size
+        - modified_at
+        - mime_type
+      properties:
+        path:
+          type: string
+          description: Workspace-relative path without the leading slash, for example `wiki/guide.md` or `wiki`
+          example: wiki/guide.md
+        name:
+          type: string
+          description: Base name of the file or directory
+          example: guide.md
+        type:
+          type: string
+          description: Entry kind
+          enum:
+            - file
+            - directory
+        size:
+          type: integer
+          format: int64
+          description: Size in bytes as reported by the file service
+          example: 2048
+        modified_at:
+          type:
+            - string
+            - 'null'
+          format: date-time
+          description: Last modification timestamp, null when not reported
+          example: '2026-08-17T14:01:00+00:00'
+        mime_type:
+          type:
+            - string
+            - 'null'
+          description: Mime type of a file, always null for directories
+          example: text/markdown
+        content:
+          type:
+            - string
+            - 'null'
+          description: File content, present only when the target is a file
+          example: '# Guide'
+        entries:
+          type:
+            - array
+            - 'null'
+          description: Child descriptors, present only when the target is a directory
+          items:
+            $ref: '#/components/schemas/WorkspaceFileEntry'
+
+    WorkspaceFileEntry:
+      type: object
+      description: Descriptor of a single child of a directory listing
+      required:
+        - path
+        - name
+        - type
+        - size
+        - modified_at
+        - mime_type
+      properties:
+        path:
+          type: string
+          description: Workspace-relative path without the leading slash, for example `wiki/alpha.md` or `wiki/sub`
+          example: wiki/alpha.md
+        name:
+          type: string
+          description: Base name of the entry
+          example: alpha.md
+        type:
+          type: string
+          description: Entry kind
+          enum:
+            - file
+            - directory
+        size:
+          type: integer
+          format: int64
+          description: Size in bytes as reported by the file service
+        modified_at:
+          type:
+            - string
+            - 'null'
+          format: date-time
+          description: Last modification timestamp, null when not reported
+        mime_type:
+          type:
+            - string
+            - 'null'
+          description: Mime type of a file, always null for directories
+          example: text/markdown
+
+    WorkspaceFileResource:
+      type: object
+      description: Laravel JsonResource wrapper for a workspace file or directory
+      required:
+        - data
+      properties:
+        data:
+          $ref: '#/components/schemas/WorkspaceFile'
+
+    WorkspaceFileRequest:
+      type: object
+      description: >
+        Shared payload of create and update. `path` is an absolute
+        workspace-relative path, `content` is the file body. Content must be
+        non empty, valid UTF-8, at most 1048576 bytes and at most 1000 lines;
+        writing `/MEMORY.md` additionally caps the content at 12000
+        characters.
+      required:
+        - path
+        - content
+      properties:
+        path:
+          type: string
+          description: >
+            Absolute workspace-relative path, for example `/wiki/guide.md` or
+            `/MEMORY.md`. Must start with a slash and must not contain `..`,
+            backslashes, control characters, duplicate or trailing slashes.
+          minLength: 1
+          maxLength: 1024
+          example: /wiki/guide.md
+        content:
+          type: string
+          description: File content, non empty, at most 1048576 bytes and 1000 lines
+          minLength: 1
+          example: '# Guide'
+
+    ConvertToPdfRequest:
+      type: object
+      description: >
+        Payload of `POST /files/convert-to-pdf`. The `path` must reference a
+        markdown or text file: the extension must be `.md`, `.markdown` or
+        `.txt`, otherwise the request is rejected with 422.
+      required:
+        - path
+      properties:
+        path:
+          type: string
+          description: Absolute workspace-relative path of a `.md`, `.markdown` or `.txt` file
+          minLength: 1
+          maxLength: 1024
+          example: /wiki/guide.md
+
     ThrottleError:
       type: object
       description: Default Laravel throttle response body
@@ -4301,6 +4774,54 @@ components:
             error:
               type: access_denied
               message: You do not have permission to access this resource.
+
+    FileNotFoundError:
+      description: The requested file or directory was not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              type: file_not_found
+              message: The requested file or directory was not found.
+              details: null
+
+    FileConflictError:
+      description: The operation conflicts with the current state of the file or directory
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              type: file_conflict
+              message: The operation conflicts with the current state of the file or directory.
+              details: null
+
+    FileServiceUnavailableError:
+      description: The file service is temporarily unavailable
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              type: file_service_unavailable
+              message: The file service is temporarily unavailable.
+              details: null
+
+    PdfConversionUnavailableError:
+      description: PDF conversion is temporarily unavailable
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              type: pdf_conversion_unavailable
+              message: PDF conversion is temporarily unavailable.
+              details: null
 
     ProviderAuthError:
       description: Provider webhook authentication failed
