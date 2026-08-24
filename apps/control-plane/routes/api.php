@@ -43,13 +43,13 @@ Route::group(['prefix' => 'v1'], function () {
     Route::get('/up', UpSystemAction::class);
 
     Route::group(['prefix' => 'tests'], function () {
-        Route::post('/images/generate', GenerateImageAction::class)->middleware('throttle:10,1');
+        Route::post('/images/generate', GenerateImageAction::class)->middleware(['throttle:10,1', 'env.local_testing']);
     });
 
-    Route::group(['prefix' => 'images', 'middleware' => 'env.local_testing'], function () {
-        Route::post('/generations', ImageGenerate::class);
+    Route::group(['prefix' => 'images', 'middleware' => 'auth:web,api-key'], function () {
+        Route::post('/generations', ImageGenerate::class)->middleware('throttle:30,1');
         Route::get('/generations/{record}', ImageGet::class);
-        Route::post('/uploads', ImageUpload::class);
+        Route::post('/uploads', ImageUpload::class)->middleware('throttle:20,1');
         Route::get('/models', ImageModels::class);
     });
 

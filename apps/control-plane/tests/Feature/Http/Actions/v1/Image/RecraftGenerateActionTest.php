@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Models\ImageGenerationRequestRecord;
+use App\Models\User;
 use App\Services\AI\Enums\GenerationStatus;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
@@ -10,6 +11,7 @@ use Illuminate\Support\Facades\Http;
 beforeEach(function (): void {
     config()->set('services.recraft.api_key', 'test-recraft-key');
     config()->set('services.recraft.base_url', 'https://external.api.recraft.ai');
+    $this->actingAs(User::factory()->create());
 });
 
 function fakePngBinary(): string

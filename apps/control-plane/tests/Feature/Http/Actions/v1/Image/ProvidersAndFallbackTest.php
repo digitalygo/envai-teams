@@ -6,6 +6,7 @@ use App\Events\AI\ImageGenerationFinalized;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationProviderEvent;
 use App\Models\ImageGenerationRequestRecord;
+use App\Models\User;
 use App\Services\AI\Data\Internal\LifecycleUpdateData;
 use App\Services\AI\Data\Requests\ImageDimensionsData;
 use App\Services\AI\Data\Requests\ImageGenerationRequestData;
@@ -31,6 +32,7 @@ use Illuminate\Validation\ValidationException;
 
 beforeEach(function (): void {
     Http::fake();
+    $this->actingAs(User::factory()->create());
 });
 
 describe('providers validation', function (): void {

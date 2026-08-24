@@ -13,6 +13,7 @@ use Illuminate\Routing\Exceptions\InvalidSignatureException;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
+use Symfony\Component\HttpKernel\Exception\TooManyRequestsHttpException;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -128,6 +129,19 @@ return Application::configure(basePath: dirname(__DIR__))
                         'details' => $safeMeta !== [] ? $safeMeta : null,
                     ],
                 ], $hasIntentionalStatusCode ? $e->statusCode : 422);
+            }
+
+            return null;
+        });
+
+        $exceptions->render(function (TooManyRequestsHttpException $e, Request $request): ?JsonResponse {
+            if ($request->is('api/*')) {
+                return response()->json([
+                    'error' => [
+                        'type' => 'too_many_requests',
+                        'message' => 'Too Many Attempts.',
+                    ],
+                ], 429, $e->getHeaders());
             }
 
             return null;

@@ -47,6 +47,18 @@ final class ImageGenerationStatusResource extends JsonResource
             ];
         }
 
+        if ($this->resource->usage !== null) {
+            $data['usage'] = $this->resource->usage;
+        }
+
+        if ($this->resource->cost_usd !== null) {
+            $data['cost_usd'] = (float) round((float) $this->resource->cost_usd, 8);
+        }
+
+        if ($this->resource->duration_ms !== null) {
+            $data['duration_ms'] = $this->resource->duration_ms;
+        }
+
         return $data;
     }
 }

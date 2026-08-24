@@ -12,7 +12,7 @@ Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');
 
-// Schedule::command(PruneExpiredArtifacts::class)->hourly();
+Schedule::command(PruneExpiredArtifacts::class)->hourly();
 Schedule::command(DispatchImageGenerationPolling::class)->everyMinute();
 Schedule::command(RefreshImageRoutingSnapshots::class)->everyMinute()->withoutOverlapping();
 Schedule::command(SyncApiKeyDenyList::class)->everyMinute()->withoutOverlapping();

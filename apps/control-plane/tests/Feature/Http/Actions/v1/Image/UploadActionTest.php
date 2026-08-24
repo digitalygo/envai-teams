@@ -3,11 +3,17 @@
 declare(strict_types=1);
 
 use App\Models\ImageUploadRecord;
+use App\Models\User;
+use Illuminate\Contracts\Cache\Lock;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
 
 beforeEach(function (): void {
     Storage::fake('local');
+    $this->user = User::factory()->create();
+    $this->actingAs($this->user);
 });
 
 describe('Image Upload endpoint', function (): void {
@@ -89,5 +95,120 @@ describe('Image Upload endpoint', function (): void {
         expect($record->expires_at->timestamp)
             ->toBeGreaterThanOrEqual(now()->addDay()->subMinute()->timestamp)
             ->toBeLessThanOrEqual(now()->addDay()->addMinute()->timestamp);
+    });
+});
+
+describe('Image Upload storage quota', function (): void {
+    it('rejects an upload that exceeds the per-user storage quota', function (): void {
+        config(['envai.images.upload_quota_bytes' => 1000]);
+
+        ImageUploadRecord::factory()->count(2)->create([
+            'user_id' => $this->user->getKey(),
+            'size' => 600,
+        ]);
+
+        $response = $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('quota.png', 100, 100),
+        ]);
+
+        $response
+            ->assertStatus(422)
+            ->assertJsonPath('error.type', 'validation_error')
+            ->assertJsonPath('error.details.file.0', 'The upload storage quota has been exceeded.');
+
+        expect(ImageUploadRecord::query()->count())->toBe(2);
+    });
+
+    it('does not count expired uploads toward the storage quota', function (): void {
+        config(['envai.images.upload_quota_bytes' => 1000]);
+
+        ImageUploadRecord::factory()->count(2)->create([
+            'user_id' => $this->user->getKey(),
+            'size' => 600,
+            'expires_at' => now()->subHour(),
+        ]);
+
+        $response = $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('fresh.png', 100, 100),
+        ]);
+
+        $response->assertStatus(201);
+    });
+
+    it('does not count other users uploads toward the quota', function (): void {
+        config(['envai.images.upload_quota_bytes' => 10 * 1024 * 1024]);
+
+        $other = User::factory()->create();
+        ImageUploadRecord::factory()->count(2)->create([
+            'user_id' => $other->getKey(),
+            'size' => 6 * 1024 * 1024,
+        ]);
+
+        $response = $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('mine.png', 100, 100),
+        ]);
+
+        $response->assertStatus(201);
+    });
+
+    it('returns 422 when the quota lock cannot be acquired', function (): void {
+        $store = app('cache.store');
+
+        $lock = Mockery::mock(Lock::class);
+        $lock->shouldReceive('block')->andThrow(LockTimeoutException::class);
+        $lock->shouldReceive('release')->andReturnNull();
+
+        Cache::shouldReceive('lock')->once()->andReturn($lock);
+        Cache::shouldReceive('driver')->andReturn($store);
+
+        $response = $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('locked.png', 100, 100),
+        ]);
+
+        $response
+            ->assertStatus(422)
+            ->assertJsonPath('error.type', 'validation_error')
+            ->assertJsonPath('error.details.file.0', 'Upload temporarily unavailable, retry.');
+    });
+
+    it('counts a freshly created record toward the quota on the next upload', function (): void {
+        config(['envai.images.upload_quota_bytes' => 2000]);
+
+        $first = $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('first.png', 100, 100)->size(1),
+        ]);
+
+        $first->assertStatus(201);
+
+        $second = $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('second.png', 100, 100)->size(1),
+        ]);
+
+        $second
+            ->assertStatus(422)
+            ->assertJsonPath('error.type', 'validation_error')
+            ->assertJsonPath('error.details.file.0', 'The upload storage quota has been exceeded.');
+
+        expect(ImageUploadRecord::query()->count())->toBe(1);
+    });
+});
+
+describe('Image Upload rate limiting', function (): void {
+    it('returns 429 after the upload endpoint rate limit is exhausted', function (): void {
+        for ($i = 0; $i < 20; $i++) {
+            $response = $this->postJson('/api/v1/images/uploads', [
+                'file' => UploadedFile::fake()->image("rate_{$i}.png", 10, 10),
+            ]);
+        }
+
+        $response->assertStatus(201);
+
+        $limited = $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('rate_limited.png', 10, 10),
+        ]);
+
+        $limited
+            ->assertStatus(429)
+            ->assertJsonPath('error.type', 'too_many_requests');
     });
 });

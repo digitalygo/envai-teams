@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 use App\Models\ImageGenerationProviderEvent;
 use App\Models\ImageGenerationRequestRecord;
+use App\Models\User;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 
 beforeEach(function (): void {
     config()->set('services.byteplus.api_key', 'test-byteplus-key');
     config()->set('services.byteplus.base_url', 'https://ark.ap-southeast.bytepluses.com/api/v3');
+    $this->actingAs(User::factory()->create());
 });
 
 function fakeBytePlusB64Success(int $imageCount = 1, string $format = 'png'): void

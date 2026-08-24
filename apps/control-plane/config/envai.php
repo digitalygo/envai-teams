@@ -15,4 +15,8 @@ return [
         'api_url' => env('FAKESYSTEM_API_URL'),
         'http_timeout' => (int) env('FAKESYSTEM_HTTP_TIMEOUT', 30),
     ],
+
+    'images' => [
+        'upload_quota_bytes' => 200 * 1024 * 1024,
+    ],
 ];

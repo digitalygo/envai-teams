@@ -2,10 +2,15 @@
 
 declare(strict_types=1);
 
+use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 
 uses(RefreshDatabase::class);
+
+beforeEach(function (): void {
+    $this->actingAs(User::factory()->create());
+});
 
 describe('Image Models endpoint', function (): void {
     it('returns 200 with data array on GET /api/v1/images/models', function (): void {

@@ -159,6 +159,37 @@ final class ResultFinalizer
                 $payload['price_breakdown'] = $attempt->price_breakdown;
             }
 
+            $pricedAttempts = ImageGenerationAttemptRecord::query()
+                ->where('request_id', (string) $record->getKey())
+                ->whereNotNull('price_amount_micros')
+                ->get(['price_amount_micros', 'price_currency']);
+
+            $attemptsTotal = ImageGenerationAttemptRecord::query()
+                ->where('request_id', (string) $record->getKey())
+                ->count();
+
+            $totalMicros = 0;
+            foreach ($pricedAttempts as $pricedAttempt) {
+                $totalMicros += (int) $pricedAttempt->price_amount_micros;
+            }
+
+            $payload['usage'] = [
+                'schema_version' => 1,
+                'attempts_total' => $attemptsTotal,
+                'attempts_priced' => $pricedAttempts->count(),
+            ];
+
+            $allPricedInUsd = $pricedAttempts->isNotEmpty()
+                && $pricedAttempts->every(fn (ImageGenerationAttemptRecord $pricedAttempt): bool => $pricedAttempt->price_currency === 'USD');
+
+            if ($allPricedInUsd) {
+                $payload['cost_usd'] = round($totalMicros / 1_000_000, 8);
+            }
+
+            if ($record->submitted_at !== null) {
+                $payload['duration_ms'] = (int) $record->submitted_at->diffInMilliseconds(now());
+            }
+
             $rowsUpdated = ImageGenerationRequestRecord::query()
                 ->whereKey($record->getKey())
                 ->where('current_attempt_id', $attemptId)
