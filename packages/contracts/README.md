@@ -33,7 +33,8 @@ the canonical `/api/v1` prefix (legacy `/v1` paths are not aliases). The
 execution plane (Go gateway) exposes the chat based Agent Team Protocol
 surface: sending a message to a chat, the SSE events stream with `?after=<seq>`
 replay, the `/cancel`, `/steer`, `/tool-output` and `/approval` control
-endpoints, the `/fork` endpoint and `GET /api/v1/capabilities`. The chat is
+endpoints, the `/fork` and `/restore` endpoints and `GET /api/v1/capabilities`.
+The chat is
 the only execution entity: one chat holds one history and hosts many turns,
 with no parallel run or session lifecycle. The control plane (Laravel)
 exposes workspaces, chats, completion metadata, agent definitions, teams, the

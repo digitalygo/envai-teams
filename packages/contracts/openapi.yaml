@@ -5,7 +5,8 @@ info:
     Contract for the Envai AaaS HTTP surface covering both the execution plane and the control
     plane. The execution plane serves the Agent Team Protocol (ATP) through the Go gateway: the
     caller sends messages to a chat, steers or cancels the active turn through small control
-    endpoints, and reads every agent's activity from one multiplexed SSE stream which is the
+    endpoints, restores a chat from client held context, and reads every agent's activity from
+    one multiplexed SSE stream which is the
     single source of truth. The chat is the only execution entity: one chat holds one history
     and hosts many turns, and no parallel run or session lifecycle exists beside it. All
     endpoints live under the canonical `/api/v1` prefix; legacy `/v1` paths are not aliases and
@@ -321,6 +322,65 @@ paths:
                   type: validation_error
                   code: invalid_fork_destination
                   message: The destination chat is not valid for forking.
+                  details: null
+
+  /chats/{chat_id}/restore:
+    post:
+      operationId: restoreChat
+      summary: Restore a chat from client held context
+      description: >
+        Rebuilds the orchestrator from the `orchestrator_context` supplied in
+        the body: the compacted context first, followed by orchestrator
+        assistant messages. Restore is the client driven rehydration path; the
+        gateway also hydrates chats automatically from its own persisted
+        context when a chat is reloaded. The request is rejected with 409 when
+        a turn is in progress for the chat and with 404 when the chat does not
+        exist. Restore overwrites the persisted context of the chat and does
+        not open a turn, so `turn_id` answers null.
+      tags:
+        - Chat execution
+      parameters:
+        - $ref: '#/components/parameters/ChatId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestoreChatRequest'
+      responses:
+        '200':
+          description: Chat restored from the supplied context
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestoreChatAccepted'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '409':
+          description: A turn is already in progress for this chat
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  type: conflict
+                  code: turn_in_progress
+                  message: A turn is already in progress for this chat.
+                  details: null
+        '422':
+          description: Invalid orchestrator context
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  type: validation_error
+                  code: invalid_orchestrator_context
+                  message: The orchestrator context is not valid.
                   details: null
 
   /capabilities:
@@ -1811,6 +1871,89 @@ components:
           pattern: '^cht_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
           example: cht_01j5abcdefghjkmnpqrstuvwxyz
 
+    OrchestratorContextItem:
+      type: object
+      description: >
+        One element of the `orchestrator_context` supplied on restore. The
+        first element must have `kind` `compacted`, the compacted context
+        summary; subsequent elements are `assistant` orchestrator messages
+        emitted after the compact point.
+      required:
+        - kind
+        - content
+      properties:
+        kind:
+          type: string
+          enum:
+            - compacted
+            - assistant
+          description: >
+            `compacted` is the compacted context summary and must be the
+            first element of the context; `assistant` is an orchestrator
+            assistant message following the compact.
+          example: compacted
+        turn_id:
+          type:
+            - string
+            - 'null'
+          description: >
+            Turn id `cmpl_<ulid>` the assistant message belongs to, null when
+            not applicable.
+          pattern: '^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
+          example: cmpl_01j5abcdefghjkmnpqrstuvwxyz
+        content:
+          type: string
+          description: Compacted context summary or assistant message content
+          example: "Ecco l'analisi del traffico: 12k visitatori, +8% rispetto alla scorsa settimana."
+
+    RestoreChatRequest:
+      type: object
+      description: >
+        Payload to restore a chat from client held context. The
+        `orchestrator_context` lists the compacted context first, followed by
+        orchestrator assistant messages, and replaces the persisted context of
+        the chat.
+      required:
+        - orchestrator_context
+      properties:
+        orchestrator_context:
+          type: array
+          description: >
+            The orchestrator context, the compacted context first followed by
+            orchestrator assistant messages. The first element must have
+            `kind` `compacted`.
+          items:
+            $ref: '#/components/schemas/OrchestratorContextItem'
+          minItems: 1
+          example:
+            - kind: compacted
+              content: Compattazione del contesto fino al turno cmpl_01j5abcdefghjkmnpqrstuvwxyz.
+            - kind: assistant
+              turn_id: cmpl_01j5abcdefghjkmnpqrstuvwxyz
+              content: "Ecco l'analisi del traffico: 12k visitatori, +8% rispetto alla scorsa settimana."
+
+    RestoreChatAccepted:
+      type: object
+      description: >
+        Acknowledgment for a restore request. The chat was rehydrated from the
+        supplied orchestrator context; `turn_id` is always null because
+        restore does not open a turn.
+      required:
+        - status
+        - turn_id
+      properties:
+        status:
+          type: string
+          enum:
+            - restored
+          example: restored
+        turn_id:
+          type:
+            - string
+            - 'null'
+          description: Always null, restore does not open a turn
+          example: null
+
     Capabilities:
       type: object
       description: >
@@ -1881,6 +2024,7 @@ components:
             enum:
               - replay
               - fork
+              - restore
               - steer
               - ping
               - background_delegation

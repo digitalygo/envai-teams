@@ -168,6 +168,24 @@ curl -X POST http://localhost:8081/api/v1/chats/cht_01j5abcdefghjkmnpqrstvwxyz/f
 }
 ```
 
+### Restore
+
+Rebuild the orchestrator from client held context: the compacted context
+first, followed by orchestrator assistant messages. Restore overwrites the
+persisted context of the chat and does not open a turn, so `turn_id` answers
+null.
+
+```bash
+curl -X POST http://localhost:8081/api/v1/chats/cht_01j5abcdefghjkmnpqrstvwxyz/restore \
+  -H "Authorization: Bearer <jwt>" \
+  -H "Content-Type: application/json" \
+  -d '{"orchestrator_context":[{"kind":"compacted","content":"Compattazione del contesto fino al turno cmpl_01j5abcdefghjkmnpqrstuvwxyz."},{"kind":"assistant","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyz","content":"Ecco l''analisi del traffico: 12k visitatori, +8% rispetto alla scorsa settimana."}]}'
+```
+
+```json
+{ "status": "restored", "turn_id": null }
+```
+
 ### Capabilities
 
 ```bash
@@ -203,7 +221,7 @@ curl http://localhost:8081/api/v1/capabilities \
     "approval.expire"
   ],
   "tool_kinds": ["server", "knowledge", "code"],
-  "features": ["replay", "fork", "steer", "ping", "background_delegation"]
+  "features": ["replay", "fork", "restore", "steer", "ping", "background_delegation"]
 }
 ```
 
