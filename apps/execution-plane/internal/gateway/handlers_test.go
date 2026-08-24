@@ -84,13 +84,10 @@ func TestCapabilitiesContract(t *testing.T) {
 	for _, f := range body.Features {
 		got[f] = true
 	}
-	for _, want := range []string{"replay", "fork", "steer", "ping", "background_delegation"} {
+	for _, want := range []string{"replay", "fork", "steer", "restore", "ping", "background_delegation"} {
 		if !got[want] {
 			t.Errorf("features missing %q", want)
 		}
-	}
-	if got["restore"] {
-		t.Error("features still advertise restore")
 	}
 	if got["approval"] {
 		t.Error("features still advertise approval (stub only)")

@@ -26,6 +26,17 @@ type turnState struct {
 	turnID           string
 	parentInstanceID string
 
+	// lastPromptTokens is the provider-reported prompt tokens of the last
+	// parent completion; lastHistoryLen is len(history) at that completion.
+	// Together they seed the compaction token estimate at turn boundaries.
+	lastPromptTokens int
+	lastHistoryLen   int
+	// lastCompactTokens is the estimated tokens at the last compaction
+	// attempt: the trigger skips while the estimate does not grow, so a
+	// failed compaction is retried at the next boundary only once new
+	// messages arrive.
+	lastCompactTokens int
+
 	usageMu sync.Mutex
 	bg      *bgScheduler
 	inject  chan string
@@ -79,6 +90,16 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		}
 		st.turns++
 
+		// Token-based compaction trigger, evaluated at every turn boundary
+		// before the parent messages are built. On trigger the runtime emits
+		// agent.context.compacting, produces the compact and rewrites the
+		// working history as [system(compact)] + messages from the last user
+		// message onward; the chat layer mirrors the rewrite and the
+		// persisted context when it intercepts agent.context.compacted.
+		if err := rt.maybeCompact(st); err != nil {
+			return err
+		}
+
 		delegateTool := DelegateTaskTool(invocableNames(st.team), strings.Join(invocableDescriptions(st.team), ", "))
 		msgs := rt.buildParentMessages(st)
 		tools := []Tool{delegateTool}
@@ -101,6 +122,8 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			return err
 		}
 		st.addUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
+		st.lastPromptTokens = res.PromptTokens
+		st.lastHistoryLen = len(st.history)
 
 		if len(res.Message.ToolCalls) > 0 {
 			looped := false

@@ -41,6 +41,8 @@ func main() {
 		if err := srv.Shutdown(shutdownCtx); err != nil {
 			log.Printf("graceful shutdown: %v", err)
 		}
+		// Flush the pending event trace records and stop the trace flusher.
+		mgr.Close()
 	}()
 
 	log.Printf("envai gateway listening on %s", addr)

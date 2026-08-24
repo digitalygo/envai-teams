@@ -29,6 +29,7 @@ func TestRouterStatusCodes(t *testing.T) {
 		{"tool-output unauthenticated", http.MethodPost, "/api/v1/chats/cht_x/tool-output", http.StatusUnauthorized},
 		{"approval unauthenticated", http.MethodPost, "/api/v1/chats/cht_x/approval", http.StatusUnauthorized},
 		{"fork unauthenticated", http.MethodPost, "/api/v1/chats/cht_x/fork", http.StatusUnauthorized},
+		{"restore unauthenticated", http.MethodPost, "/api/v1/chats/cht_x/restore", http.StatusUnauthorized},
 		{"capabilities unauthenticated", http.MethodGet, "/api/v1/capabilities", http.StatusUnauthorized},
 		{"health", http.MethodGet, "/health", http.StatusOK},
 		{"legacy chat completions", http.MethodPost, "/v1/chat/completions", http.StatusNotFound},
@@ -73,6 +74,7 @@ func TestRouterUnauthenticatedBody(t *testing.T) {
 		{"tool-output", http.MethodPost, "/api/v1/chats/cht_x/tool-output"},
 		{"approval", http.MethodPost, "/api/v1/chats/cht_x/approval"},
 		{"fork", http.MethodPost, "/api/v1/chats/cht_x/fork"},
+		{"restore", http.MethodPost, "/api/v1/chats/cht_x/restore"},
 		{"capabilities", http.MethodGet, "/api/v1/capabilities"},
 	}
 

@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -14,7 +15,13 @@ import (
 // api carries the chat manager and the auth database into the HTTP handlers.
 type api struct {
 	mgr    *chat.Manager
-	authDB *auth.DB
+	authDB chatTargetResolver
+}
+
+// chatTargetResolver resolves the workspace/team target of one chat for the
+// calling subject. *auth.DB implements it; handlers tests stub it.
+type chatTargetResolver interface {
+	ResolveChatTarget(ctx context.Context, chatID, subject string) (auth.ChatTarget, error)
 }
 
 // writeError writes the JSON error contract body.
@@ -245,6 +252,49 @@ func (a *api) forkChat(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// restoreChat rebuilds the orchestrator from the client-held context: the
+// body's orchestrator_context, the compacted context first followed by
+// orchestrator assistant messages, replaces the chat history and the
+// persisted context row. A malformed context answers 422 validation_error
+// invalid orchestrator context; an active turn answers 409 turn_in_progress.
+func (a *api) restoreChat(w http.ResponseWriter, r *http.Request) {
+	c, ok := a.chatByRequest(w, r)
+	if !ok {
+		return
+	}
+
+	var req struct {
+		OrchestratorContext []struct {
+			Kind    string `json:"kind"`
+			TurnID  string `json:"turn_id"`
+			Content string `json:"content"`
+		} `json:"orchestrator_context"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
+		return
+	}
+
+	entries := make([]chat.RestoreEntry, 0, len(req.OrchestratorContext))
+	for _, e := range req.OrchestratorContext {
+		entries = append(entries, chat.RestoreEntry{Kind: e.Kind, TurnID: e.TurnID, Content: e.Content})
+	}
+
+	if err := c.Restore(entries); err != nil {
+		switch {
+		case errors.Is(err, chat.ErrTurnInProgress):
+			writeErrorCode(w, http.StatusConflict, "conflict", "turn_in_progress", "turn already in progress")
+		case errors.Is(err, chat.ErrInvalidRestoreContext):
+			writeError(w, http.StatusUnprocessableEntity, "validation_error", "invalid orchestrator context")
+		default:
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal error")
+		}
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"status": "restored", "turn_id": nil})
+}
+
 // capabilities advertises the Agent Team Protocol surface served by this
 // gateway.
 func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
@@ -276,6 +326,6 @@ func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
 			"approval.expire",
 		},
 		"tool_kinds": []string{"server", "client", "knowledge", "code"},
-		"features":   []string{"replay", "fork", "steer", "ping", "background_delegation"},
+		"features":   []string{"replay", "fork", "steer", "restore", "ping", "background_delegation"},
 	})
 }

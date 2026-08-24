@@ -77,6 +77,16 @@ type CompletionRequest struct {
 	InstanceID     string
 	Filesystem     fakesystem.Filesystem
 	Messages       []Message
+	// PromptTokensHint is the provider-reported prompt tokens of the last
+	// parent completion of the previous turn (0 for a fresh chat): the
+	// baseline of the compaction token estimate before this turn calls the
+	// provider. It approximates the previous prompt size with the turn's
+	// aggregated prompt tokens.
+	PromptTokensHint int
+	// HintHistoryLen is the number of history messages covered by
+	// PromptTokensHint (the history length at the previous terminal): the
+	// estimate counts only the messages appended after them.
+	HintHistoryLen int
 }
 
 // Completion is one execution record: the orchestrator completion with
@@ -123,6 +133,7 @@ type Runtime struct {
 	provider     Provider
 	cfg          subagent.Config
 	primaryTools []string
+	compaction   CompactionConfig
 
 	mu       sync.Mutex
 	fs       fakesystem.Filesystem
@@ -146,6 +157,7 @@ func NewRuntime(resolver TeamResolver, provider Provider, cfg subagent.Config, p
 		provider:     provider,
 		cfg:          cfg,
 		primaryTools: append([]string(nil), primaryTools...),
+		compaction:   CompactionConfigFromEnv(),
 		active:       make(map[string]*activeTurn),
 		children:     make(map[string]*childTask),
 	}
@@ -303,6 +315,11 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 	st.parent.Model = model
 	st.perms = team.Orchestrator.Permissions
 	st.history = append([]Message(nil), st.req.Messages...)
+	// The compaction estimate starts from the previous turn's provider-
+	// reported prompt tokens; the first provider call of this turn replaces
+	// both fields with exact values.
+	st.lastPromptTokens = st.req.PromptTokensHint
+	st.lastHistoryLen = st.req.HintHistoryLen
 	st.bg = newBGScheduler(st, maxRunningBackground, maxQueuedBackground)
 
 	// The chat layer emits the first turn.started; the orchestrator opens

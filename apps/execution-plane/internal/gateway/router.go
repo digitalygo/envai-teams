@@ -8,10 +8,12 @@ import (
 
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/chat"
+	"github.com/digitalygo/envai-api/apps/execution-plane/internal/chatcontext"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/completions"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/orchestrator"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/sprites"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/subagent"
+	"github.com/digitalygo/envai-api/apps/execution-plane/internal/trace"
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -60,7 +62,16 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	// Completion metadata persists for every turn: one record per turn
 	// (orchestrator + subagents), written best-effort by the runtime.
 	rt.SetWriter(completions.NewPGWriter(pool))
-	mgr := chat.NewManager(rt, store, chat.DefaultConfig())
+	mgrCfg := chat.DefaultConfig()
+	// Event trace: every buffered event, sanitized, metadata only, written
+	// best-effort by an async writer with a bounded queue and a background
+	// flusher, so a slow database never blocks the stream. Conversation
+	// context: chat_contexts persisted incrementally and used to hydrate
+	// chats on reload. Both use the existing pool through pgbouncer with the
+	// limited Go role and never run DDL.
+	mgrCfg.Trace = trace.NewAsyncWriter(trace.NewPGWriter(pool), trace.AsyncConfigFromEnv())
+	mgrCfg.ContextStore = chatcontext.NewStore(pool)
+	mgr := chat.NewManager(rt, store, mgrCfg)
 
 	api := &api{mgr: mgr, authDB: db}
 
@@ -83,6 +94,7 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	r.Post("/api/v1/chats/{chat_id}/tool-output", authMW.Wrap(bodyLimit(http.HandlerFunc(api.toolOutputChat))).ServeHTTP)
 	r.Post("/api/v1/chats/{chat_id}/approval", authMW.Wrap(bodyLimit(http.HandlerFunc(api.approvalChat))).ServeHTTP)
 	r.Post("/api/v1/chats/{chat_id}/fork", authMW.Wrap(bodyLimit(http.HandlerFunc(api.forkChat))).ServeHTTP)
+	r.Post("/api/v1/chats/{chat_id}/restore", authMW.Wrap(bodyLimit(http.HandlerFunc(api.restoreChat))).ServeHTTP)
 	r.Get("/api/v1/capabilities", authMW.Wrap(http.HandlerFunc(api.capabilities)).ServeHTTP)
 
 	return r, mgr, nil

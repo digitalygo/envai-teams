@@ -2,14 +2,16 @@
 // plane: one Chat per chat_id with a replayable event buffer, subscriber
 // fan-out, SSE streaming and the turn lifecycle. The chat is the only
 // execution entity: it owns the conversation history and hosts many turns;
-// there is no separate run or session lifecycle. It imports orchestrator and
-// fakesystem only.
+// there is no separate run or session lifecycle. It imports orchestrator,
+// fakesystem and trace.
 package chat
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"os"
 	"sync"
 	"time"
 
@@ -50,7 +52,21 @@ type Config struct {
 	// per-workspace adapter of every chat; defaults to
 	// fakesystem.ConfigFromEnv.
 	FSCfg fakesystem.Config
+	// Trace persists the sanitized event trace best-effort; nil disables
+	// tracing.
+	Trace EventTracer
+	// ContextStore persists and hydrates the orchestrator conversation
+	// context; nil disables context persistence and hydration.
+	ContextStore ContextStore
+	// IdleEvictAfter evicts chats with no buffered non-ping activity for
+	// this long; <= 0 disables eviction. Default 24h (CHAT_IDLE_EVICT).
+	IdleEvictAfter time.Duration
 }
+
+// DefaultIdleEvictAfter is the idle eviction window: a chat whose last
+// buffered non-ping event is older than this is dropped from the manager map
+// (its persisted rows remain, the next access hydrates it again).
+const DefaultIdleEvictAfter = 24 * time.Hour
 
 // DefaultConfig returns the production chat defaults.
 func DefaultConfig() Config {
@@ -58,7 +74,18 @@ func DefaultConfig() Config {
 		MaxBufferedEvents: 10000,
 		HeartbeatInterval: 15 * time.Second,
 		FSCfg:             fakesystem.ConfigFromEnv(),
+		IdleEvictAfter:    envIdleEvict(),
 	}
+}
+
+// envIdleEvict reads CHAT_IDLE_EVICT as a Go duration, defaulting to 24h.
+func envIdleEvict() time.Duration {
+	if v := os.Getenv("CHAT_IDLE_EVICT"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			return d
+		}
+	}
+	return DefaultIdleEvictAfter
 }
 
 func normalizeConfig(cfg Config) Config {
@@ -68,17 +95,23 @@ func normalizeConfig(cfg Config) Config {
 	if cfg.HeartbeatInterval <= 0 {
 		cfg.HeartbeatInterval = 15 * time.Second
 	}
+	if cfg.IdleEvictAfter <= 0 {
+		cfg.IdleEvictAfter = 0 // explicitly disabled
+	}
 	return cfg
 }
 
 // Manager owns the live chats of one gateway process. It is thread-safe;
-// chats are created on first use (GetOrCreate) and never deleted: the chat
-// event stream and its history are the conversation state, so a chat stays
-// resolvable for replay as long as the process lives. There is no TTL.
+// chats are created on first use (GetOrCreate), hydrated from the persisted
+// conversation context when one exists, and evicted after an idle window
+// (see Config.IdleEvictAfter): eviction frees memory only, the persisted
+// event trace and context rows remain and the next access hydrates the chat
+// again.
 type Manager struct {
 	rt       *orchestrator.Runtime
 	resolver orchestrator.TeamResolver
 	cfg      Config
+	trace    EventTracer
 
 	mu     sync.Mutex
 	chats  map[string]*Chat
@@ -88,12 +121,23 @@ type Manager struct {
 // NewManager returns a Manager driving rt on teams resolved by resolver,
 // under cfg (normalized to DefaultConfig where zero).
 func NewManager(rt *orchestrator.Runtime, resolver orchestrator.TeamResolver, cfg Config) *Manager {
+	cfg = normalizeConfig(cfg)
 	return &Manager{
 		rt:       rt,
 		resolver: resolver,
-		cfg:      normalizeConfig(cfg),
+		cfg:      cfg,
+		trace:    cfg.Trace,
 		chats:    make(map[string]*Chat),
 		flight:   make(map[string]*sync.Mutex),
+	}
+}
+
+// Close stops the manager's background resources: the event trace writer is
+// flushed and closed. Idle chats are left in the map (the process is
+// shutting down).
+func (m *Manager) Close() {
+	if m.trace != nil {
+		m.trace.Close()
 	}
 }
 
@@ -156,7 +200,31 @@ func (m *Manager) GetOrCreate(ctx context.Context, userID, workspaceID, chatID s
 	if err := fs.EnsureWorkspace(ctx); err != nil {
 		_ = err
 	}
-	c := newChat(m, m.cfg, userID, workspaceID, chatID, team.ID, model, fs)
+
+	// Hydrate the orchestrator from the persisted conversation context: a
+	// chat_contexts row becomes the initial history of the new in-memory
+	// Chat, so the next turn sends the persisted context to the model. A
+	// missing row is a fresh chat; a load or decode failure degrades to a
+	// fresh chat (logged) and never fails creation.
+	var initialHistory []orchestrator.Message
+	var compactAtSeq int64
+	if m.cfg.ContextStore != nil {
+		row, err := m.cfg.ContextStore.Load(ctx, chatID)
+		if err != nil {
+			log.Printf("chat: hydrate %s: %v", chatID, err)
+		} else if row.Found {
+			msgs, derr := decodeContext(row.Context)
+			if derr != nil {
+				log.Printf("chat: hydrate %s: decode context: %v", chatID, derr)
+			} else {
+				initialHistory = msgs
+			}
+			if row.CompactAtSeq != nil {
+				compactAtSeq = *row.CompactAtSeq
+			}
+		}
+	}
+	c := newChat(m, m.cfg, userID, workspaceID, chatID, team.ID, model, fs, initialHistory, compactAtSeq)
 
 	m.mu.Lock()
 	if existing, ok := m.chats[chatID]; ok {
@@ -226,7 +294,15 @@ func (m *Manager) Fork(ctx context.Context, userID, workspaceID, sourceChatID, d
 	}
 
 	dst.history = cloneMessages(src.history)
+	dst.compactAtSeq = src.compactAtSeq
 	dst.forkInitialized = true
+	dst.lastActivity = time.Now()
+	// The destination inherits the source conversation: persist its context
+	// row best-effort (the snapshot is immutable; the async write never
+	// blocks and never takes the chat lock) so a later hydration of the
+	// destination replays the copied history even if the gateway state is
+	// cleared.
+	dst.persistContext(dst.snapshotContextLocked())
 	return nil
 }
 
@@ -261,4 +337,40 @@ func (m *Manager) InterruptActiveTurns() {
 	for _, c := range chats {
 		c.interruptActiveTurn()
 	}
+}
+
+// evictIdle runs when a chat's idle timer expires: the chat is removed from
+// the manager map and its subscriber channels are closed, freeing memory
+// only (the persisted event trace and context rows remain). Eviction is
+// postponed while a turn is active or when a buffered non-ping event
+// arrived since the timer was armed: the timer is re-armed and the window
+// restarts. Ping heartbeats never touch lastActivity, so they never postpone
+// eviction. Lock order manager.mu -> chat.mu; no code path takes the locks
+// in the opposite order.
+func (m *Manager) evictIdle(c *Chat) {
+	m.mu.Lock()
+	if m.chats[c.chatID] != c {
+		// Already evicted or replaced by a fresh hydrated chat.
+		m.mu.Unlock()
+		return
+	}
+	c.mu.Lock()
+	if c.turnInProgress || time.Since(c.lastActivity) < m.cfg.IdleEvictAfter {
+		// Busy or active since the timer armed: postpone and re-arm.
+		if c.idleTimer != nil {
+			c.idleTimer.Reset(m.cfg.IdleEvictAfter)
+		}
+		c.mu.Unlock()
+		m.mu.Unlock()
+		return
+	}
+	delete(m.chats, c.chatID)
+	subs := c.subscribers
+	c.subscribers = make(map[chan orchestrator.Event]struct{})
+	c.mu.Unlock()
+	m.mu.Unlock()
+	for ch := range subs {
+		close(ch)
+	}
+	log.Printf("chat: evicted idle chat %s", c.chatID)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/orchestrator"
@@ -54,25 +55,57 @@ type Chat struct {
 	chatSpriteRAMGBMs int64
 	chatCostUSD       float64
 	forkInitialized   bool
+
+	// compactAtSeq is the seq of the last compaction event (0 = none): the
+	// value persisted into chat_contexts.compact_at_seq.
+	compactAtSeq int64
+	// lastTurnPromptTokens is the provider-reported prompt tokens of the
+	// last completed turn (usage.input_tokens of its terminal event), the
+	// compaction estimate baseline for the next turn; lastTurnHistoryLen is
+	// the history length it covers.
+	lastTurnPromptTokens int
+	lastTurnHistoryLen   int
+
+	// Context persistence: snapshots are ordered by snapSeq so the newest
+	// write always lands last, and serialized per chat by ctxWriteMu.
+	snapSeq            int64
+	lastContextWritten int64
+	ctxWriteMu         sync.Mutex
+
+	// Idle eviction: lastActivity is touched by every buffered non-ping
+	// event and by mutations (turn start, restore, fork); the timer fires
+	// after the manager's idle window and evicts the chat unless a turn is
+	// active or activity resumed.
+	lastActivity time.Time
+	idleTimer    *time.Timer
 }
 
 // newChat builds a live chat: no events are buffered until the first turn
 // starts, so the first event of a new chat is the first turn.started.
-func newChat(m *Manager, cfg Config, userID, workspaceID, chatID, teamID, model string, fs fakesystem.Filesystem) *Chat {
-	return &Chat{
-		manager:     m,
-		cfg:         cfg,
-		chatID:      chatID,
-		userID:      userID,
-		workspaceID: workspaceID,
-		teamID:      teamID,
-		model:       model,
-		instanceID:  orchestrator.NewInstanceID(),
-		fs:          fs,
-		nextSeq:     1,
-		events:      make([]orchestrator.Event, 0, 64),
-		subscribers: make(map[chan orchestrator.Event]struct{}),
+// initialHistory is the hydrated conversation context (empty for a fresh
+// chat) and compactAtSeq its compaction marker.
+func newChat(m *Manager, cfg Config, userID, workspaceID, chatID, teamID, model string, fs fakesystem.Filesystem, initialHistory []orchestrator.Message, compactAtSeq int64) *Chat {
+	c := &Chat{
+		manager:      m,
+		cfg:          cfg,
+		chatID:       chatID,
+		userID:       userID,
+		workspaceID:  workspaceID,
+		teamID:       teamID,
+		model:        model,
+		instanceID:   orchestrator.NewInstanceID(),
+		fs:           fs,
+		nextSeq:      1,
+		events:       make([]orchestrator.Event, 0, 64),
+		subscribers:  make(map[chan orchestrator.Event]struct{}),
+		history:      initialHistory,
+		compactAtSeq: compactAtSeq,
+		lastActivity: time.Now(),
 	}
+	if m.cfg.IdleEvictAfter > 0 {
+		c.idleTimer = time.AfterFunc(m.cfg.IdleEvictAfter, func() { m.evictIdle(c) })
+	}
+	return c
 }
 
 // ChatID returns the chat id.
@@ -131,20 +164,27 @@ func (c *Chat) StartTurn(ctx context.Context, message string) error {
 	c.currentTurnID = orchestrator.NewCompletionID()
 	turnID := c.currentTurnID
 	c.history = append(c.history, orchestrator.Message{Role: "user", Content: message})
+	c.lastActivity = time.Now()
 	turnCtx, turnCancel := context.WithCancel(context.Background())
 	c.turnCancel = turnCancel
 	req := orchestrator.CompletionRequest{
-		UserID:         c.userID,
-		WorkspaceID:    c.workspaceID,
-		ChatID:         c.chatID,
-		TeamID:         c.teamID,
-		CompletionID:   turnID,
-		InstanceID:     c.instanceID,
-		RequestedModel: c.model,
-		Filesystem:     c.fs,
-		Messages:       append([]orchestrator.Message(nil), c.history...),
+		UserID:           c.userID,
+		WorkspaceID:      c.workspaceID,
+		ChatID:           c.chatID,
+		TeamID:           c.teamID,
+		CompletionID:     turnID,
+		InstanceID:       c.instanceID,
+		RequestedModel:   c.model,
+		Filesystem:       c.fs,
+		Messages:         append([]orchestrator.Message(nil), c.history...),
+		PromptTokensHint: c.lastTurnPromptTokens,
+		HintHistoryLen:   c.lastTurnHistoryLen,
 	}
+	snap := c.snapshotContextLocked()
 	c.mu.Unlock()
+	// The user message grew the history: persist the conversation context
+	// best-effort (never blocking the stream) and reset the idle window.
+	c.persistContext(snap)
 
 	go func() {
 		var finalText string
@@ -156,6 +196,12 @@ func (c *Chat) StartTurn(ctx context.Context, message string) error {
 				// A cancelled or failed turn never commits text to the
 				// history; only a completed turn does.
 				c.appendTerminalEvent(e)
+			case orchestrator.EventAgentContextCompacted:
+				// The runtime rewrote its working history to
+				// [system(compact)] + post-compact messages; mirror the rewrite
+				// in the chat history, record the compaction seq and replace
+				// the persisted context.
+				c.applyCompacted(e)
 			default:
 				c.appendEvent(e)
 			}
@@ -193,8 +239,8 @@ func (c *Chat) StartTurn(ctx context.Context, message string) error {
 // right after the terminal never races the goroutine cleanup.
 func (c *Chat) appendTerminalTurn(e orchestrator.Event, finalText string, completed bool) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if !c.terminalForLocked(e) {
+		c.mu.Unlock()
 		return
 	}
 	c.terminalDone = true
@@ -205,6 +251,18 @@ func (c *Chat) appendTerminalTurn(e orchestrator.Event, finalText string, comple
 	c.appendEventLocked(e)
 	c.turnInProgress = false
 	c.turnCancel = nil
+	c.lastActivity = time.Now()
+	// The completed turn's prompt tokens seed the compaction estimate of the
+	// next turn (approximation: the turn's aggregated prompt tokens).
+	if usage, ok := e.Payload["usage"].(map[string]any); ok {
+		c.lastTurnPromptTokens = usageInt(usage, "input_tokens")
+		c.lastTurnHistoryLen = len(c.history)
+	}
+	// The terminal commit grew the history: persist the conversation
+	// context best-effort.
+	snap := c.snapshotContextLocked()
+	c.mu.Unlock()
+	c.persistContext(snap)
 }
 
 // appendTerminalEvent buffers a terminal event without committing history:
@@ -220,6 +278,7 @@ func (c *Chat) appendTerminalEvent(e orchestrator.Event) {
 	c.appendEventLocked(e)
 	c.turnInProgress = false
 	c.turnCancel = nil
+	c.lastActivity = time.Now()
 }
 
 // terminalForLocked reports whether e may be buffered as the terminal event
@@ -262,6 +321,7 @@ func (c *Chat) interruptActiveTurn() {
 	c.appendEventLocked(e)
 	c.turnInProgress = false
 	c.turnCancel = nil
+	c.lastActivity = time.Now()
 	c.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -363,6 +423,7 @@ func (c *Chat) SteerTurn(text, targetAgentID string) error {
 	}
 	e := orchestrator.NewEvent(orchestrator.EventTurnSteered, nil, payload)
 	c.appendEventLocked(e)
+	c.lastActivity = time.Now()
 	c.mu.Unlock()
 	return nil
 }
@@ -431,7 +492,56 @@ func (c *Chat) appendEventLocked(e orchestrator.Event) int64 {
 		default:
 		}
 	}
+	// Every buffered event is activity: reset the idle eviction window. The
+	// wire-only ping never reaches this path, so heartbeats never postpone
+	// eviction.
+	c.lastActivity = time.Now()
+	// Trace every buffered event, metadata only, best-effort: the async
+	// writer drops and counts on overflow or failure, never blocking the
+	// stream.
+	if tr := c.manager.trace; tr != nil {
+		tr.Trace(c.traceRecord(e))
+	}
 	return e.Seq
+}
+
+// applyCompacted mirrors the runtime compaction in the chat: the event is
+// buffered (and traced), the history becomes [system(compact)] plus the
+// messages from the last user message onward, the compaction seq is recorded
+// and the persisted context row is replaced. The compact text was already
+// validated non-blank by the runtime; a blank payload is defensive no-op.
+func (c *Chat) applyCompacted(e orchestrator.Event) {
+	compact, _ := e.Payload["new_context"].(string)
+	c.mu.Lock()
+	seq := c.appendEventLocked(e)
+	if strings.TrimSpace(compact) == "" {
+		c.mu.Unlock()
+		return
+	}
+	idx := lastUserMessageIndexLocked(c.history)
+	newHistory := []orchestrator.Message{{Role: "system", Content: compact, Compact: true}}
+	if idx > 0 && idx < len(c.history) {
+		newHistory = append(newHistory, c.history[idx:]...)
+	}
+	if idx > 0 {
+		c.history = newHistory
+	}
+	c.compactAtSeq = seq
+	c.lastActivity = time.Now()
+	snap := c.snapshotContextLocked()
+	c.mu.Unlock()
+	c.persistContext(snap)
+}
+
+// lastUserMessageIndexLocked returns the index of the last role=user message
+// of the history, or -1. Callers hold c.mu.
+func lastUserMessageIndexLocked(h []orchestrator.Message) int {
+	for i := len(h) - 1; i >= 0; i-- {
+		if h[i].Role == "user" {
+			return i
+		}
+	}
+	return -1
 }
 
 // heartbeatPing returns a wire-only ping envelope with the chat id filled and

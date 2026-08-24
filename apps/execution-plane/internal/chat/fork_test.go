@@ -54,13 +54,43 @@ func (p *recProvider) Messages(call int) []orchestrator.Message {
 	return p.messages[call]
 }
 
-// turnOn runs one completed turn on c with the given message.
+// turnOn runs one completed turn on c with the given message, waiting for
+// the terminal event of THIS turn: the previous turns' terminal events may
+// already be buffered, so the wait starts from the sequence reached before
+// the turn was started.
 func turnOn(t *testing.T, c *Chat, message string) {
 	t.Helper()
+	after := lastBufferedSeq(c)
 	if err := c.StartTurn(context.Background(), message); err != nil {
 		t.Fatalf("StartTurn(%q) error = %v", message, err)
 	}
-	waitForEventType(t, c, orchestrator.EventTurnCompleted)
+	waitForTerminalAfter(t, c, after)
+}
+
+// lastBufferedSeq returns the seq of the last buffered event, or 0.
+func lastBufferedSeq(c *Chat) int64 {
+	evs := c.Replay(0)
+	if len(evs) == 0 {
+		return 0
+	}
+	return evs[len(evs)-1].Seq
+}
+
+// waitForTerminalAfter polls until a terminal event with Seq greater than
+// after is buffered, in emission order.
+func waitForTerminalAfter(t *testing.T, c *Chat, after int64) orchestrator.Event {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, e := range c.Replay(after) {
+			if e.Type == orchestrator.EventTurnCompleted || e.Type == orchestrator.EventTurnCancelled || e.Type == orchestrator.EventTurnFailed {
+				return e
+			}
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatalf("terminal event after seq %d never appeared in the chat buffer", after)
+	return orchestrator.Event{}
 }
 
 // TestForkCopiesHistory verifies a fork into a fresh chat copies ONLY the
