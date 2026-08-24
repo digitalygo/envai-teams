@@ -15,8 +15,9 @@ info:
     provider webhooks. Control plane responses use the Laravel JsonResource `{data: ...}`
     wrapper for single resources and collections, except the provider webhook which answers a
     bare `{status: ok}` and the model catalogs which answer a top-level `{object, data,
-    defaults}` object.
-  version: 1.0.0
+    defaults}` object. Since 1.1.0 the image operations are reserved to authenticated api
+    keys.
+  version: 1.1.0
 
 servers:
   - url: http://localhost:8081/api/v1
@@ -1168,7 +1169,7 @@ paths:
         validation. Accepts a multipart upload of up to 4 images and echoes the
         received prompt, model code and file metadata. No authentication. The
         request is rate limited to 10 requests per minute. The request is
-        rejected with 403 when the application environment is not `local` or
+        rejected with 404 when the application environment is not `local` or
         `testing`, and with 422 when the payload or the `model_code` is
         invalid or unsupported.
       tags:
@@ -1187,8 +1188,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TestImageGenerateResource'
-        '403':
-          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
         '422':
           $ref: '#/components/responses/ValidationError'
         '429':
@@ -1201,10 +1202,11 @@ paths:
       description: >
         Accepts a canonical JSON image generation request and returns 202 with
         the accepted generation record. The request is processed
-        asynchronously: the caller tracks progress through `status_url`. No
-        authentication. The route is mounted with the `env.local_testing`
-        middleware, so it answers 404 outside the `local` and `testing`
-        environments. Validation follows the Laravel `GenerateRequest`:
+        asynchronously: the caller tracks progress through `status_url`.
+        Requires an authenticated api key or web session: a missing or invalid
+        token is rejected with 401, and the route is throttled to 30 requests
+        per minute per user (429 when exceeded). Validation follows the
+        Laravel `GenerateRequest`:
         required `model`, `prompt` and `webhook_url` (public HTTPS only, no
         private or reserved addresses), optional input images (`input_images`
         list up to 10 items, or singular `input_image`), `mask_image` and
@@ -1214,9 +1216,12 @@ paths:
         validation happens server side: unknown or unsupported models,
         unsupported quality, resolution or aspect ratio combinations and
         unsafe input image URLs are rejected with 422 before provider
-        dispatch. Upload records referenced with `upload_id` are subject to an
-        aggregate budget of 50 MiB: the `size` of every referenced upload
-        record is summed across all collected inputs (`input_images`,
+        dispatch. Upload records referenced with `upload_id` must belong to
+        the authenticated user and be unexpired: absent, foreign, legacy (no
+        owner) or expired records all answer the same 422 `Upload record not
+        found.` without leaking existence. Referenced uploads are also subject
+        to an aggregate budget of 50 MiB: the `size` of every referenced
+        upload record is summed across all collected inputs (`input_images`,
         `input_image`, `mask_image` and `objects_image`) and every occurrence
         counts, so repeating the same `upload_id` in multiple inputs is
         counted multiple times. Exceeding the budget rejects the request with
@@ -1229,7 +1234,9 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/ImageGenerationRequest'
-      security: []
+      security:
+        - session: []
+        - bearerAuth: []
       responses:
         '202':
           description: Generation accepted
@@ -1237,10 +1244,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ImageGenerationAcceptedResource'
-        '404':
-          $ref: '#/components/responses/NotFoundError'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
         '422':
           $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequestsError'
         '500':
           $ref: '#/components/responses/ServerError'
 
@@ -1251,17 +1260,21 @@ paths:
       description: >
         Returns the current lifecycle status of an asynchronous image
         generation. The `record` path segment is the generation request id
-        `igr_<ulid>`. Timestamps `submitted_at`, `completed_at` and `expires_at`
-        are null until the corresponding lifecycle phase happens; `result`,
-        `error`, `files` and `price` appear only when available. The route is
-        mounted with the `env.local_testing` middleware, so it answers 404
-        outside the `local` and `testing` environments and for unknown ids. No
-        authentication.
+        `igr_<ulid>`. Requires an authenticated api key or web session: a
+        missing or invalid token is rejected with 401. Access is scoped to the
+        authenticated user: a record owned by another user, a legacy record
+        without an owner or an unknown id all answer the same 404. Timestamps
+        `submitted_at`, `completed_at` and `expires_at` are null until the
+        corresponding lifecycle phase happens; `result`, `error`, `files`,
+        `price`, `usage`, `cost_usd` and `duration_ms` appear only when
+        available.
       tags:
         - Images
       parameters:
         - $ref: '#/components/parameters/ImageGenerationRecordId'
-      security: []
+      security:
+        - session: []
+        - bearerAuth: []
       responses:
         '200':
           description: Generation status
@@ -1269,6 +1282,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ImageGenerationStatusResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
         '404':
           $ref: '#/components/responses/NotFoundError'
         '500':
@@ -1280,11 +1295,17 @@ paths:
       summary: Upload an input image
       description: >
         Uploads a single image for later use in a generation request through
-        `upload_id`. The route is mounted with the `env.local_testing`
-        middleware, so it answers 404 outside the `local` and `testing`
-        environments. The file must be an image of type png, jpeg, webp or gif
-        and at most 10240 kilobytes. The uploaded record is retained for 24
-        hours and returns id `upl_<ulid>`. No authentication.
+        `upload_id`. Requires an authenticated api key or web session: a
+        missing or invalid token is rejected with 401, and the route is
+        throttled to 20 requests per minute per user (429 when exceeded). The
+        file must be an image of type png, jpeg, webp or gif and at most 10240
+        kilobytes. The uploaded record is retained for 24 hours and returns id
+        `upl_<ulid>`. A per user disk quota applies: the summed `size` of the
+        user's unexpired uploads cannot exceed the configurable
+        `envai.images.upload_quota_bytes` cap (default 200 MiB), and crossing
+        it answers 422 `The upload storage quota has been exceeded.`. When the
+        quota lock is not available the request answers 422 `Upload
+        temporarily unavailable, retry.`.
       tags:
         - Images
       requestBody:
@@ -1293,7 +1314,9 @@ paths:
           multipart/form-data:
             schema:
               $ref: '#/components/schemas/ImageUploadRequest'
-      security: []
+      security:
+        - session: []
+        - bearerAuth: []
       responses:
         '201':
           description: Image uploaded
@@ -1301,10 +1324,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ImageUploadResource'
-        '404':
-          $ref: '#/components/responses/NotFoundError'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
         '422':
           $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequestsError'
         '500':
           $ref: '#/components/responses/ServerError'
 
@@ -1318,12 +1343,14 @@ paths:
         provider weighted average price and the model settings. Price classes
         are informational: `average_price` is a provider weighted average, not
         a guaranteed quote, and a setting applies to the providers listed in
-        its `providers` array, not as a universal constraint. The route is
-        mounted with the `env.local_testing` middleware, so it answers 404
-        outside the `local` and `testing` environments. No authentication.
+        its `providers` array, not as a universal constraint. Requires an
+        authenticated api key or web session: a missing or invalid token is
+        rejected with 401. The catalog is not filtered by user.
       tags:
         - Images
-      security: []
+      security:
+        - session: []
+        - bearerAuth: []
       responses:
         '200':
           description: Model catalog
@@ -1331,8 +1358,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ModelCatalogResource'
-        '404':
-          $ref: '#/components/responses/NotFoundError'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
         '500':
           $ref: '#/components/responses/ServerError'
 
@@ -3887,6 +3914,22 @@ components:
                   can be absent.
         price:
           $ref: '#/components/schemas/ImagePrice'
+        usage:
+          $ref: '#/components/schemas/ImageUsage'
+        cost_usd:
+          type: number
+          format: double
+          description: >
+            Total cost in USD across all attempts, present only when every
+            priced attempt is quoted in USD. Absent with mixed currencies or
+            when no attempt has a price.
+          example: 0.067
+        duration_ms:
+          type: integer
+          description: >
+            Elapsed milliseconds from `submitted_at` to `completed_at`,
+            present only when the generation reached a terminal state.
+          example: 1542
 
     ImageGenerationStatusResource:
       type: object
@@ -3921,6 +3964,25 @@ components:
           type: string
           description: Price source
           example: calculated
+
+    ImageUsage:
+      type: object
+      description: Usage counters persisted at finalization
+      required:
+        - schema_version
+        - attempts_total
+        - attempts_priced
+      properties:
+        schema_version:
+          type: integer
+          description: Usage payload schema version
+          example: 1
+        attempts_total:
+          type: integer
+          description: Total attempts recorded for the generation request
+        attempts_priced:
+          type: integer
+          description: Attempts with a price set
 
     ImageUploadRecord:
       type: object
