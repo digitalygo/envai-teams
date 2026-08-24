@@ -58,7 +58,7 @@ func ForegroundLimitError() string {
 		fmt.Sprintf("foreground delegation limit reached (%d) per turn", maxForegroundDelegationsPerTurn))
 }
 
-func (rt *Runtime) executeParentTools(st *runState, calls []ToolCall) ([]toolResult, error) {
+func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolResult, error) {
 	results := make([]toolResult, len(calls))
 	var fg []int
 	fgArgs := make([]delegateArgs, len(calls))
@@ -85,7 +85,7 @@ func (rt *Runtime) executeParentTools(st *runState, calls []ToolCall) ([]toolRes
 				continue
 			}
 			if a.Background {
-				results[i] = rt.runBackgroundDelegate(st, a)
+				results[i] = rt.startBackgroundDelegate(st, a)
 				continue
 			}
 			if accepted >= maxForegroundDelegationsPerTurn {
@@ -106,7 +106,7 @@ func (rt *Runtime) executeParentTools(st *runState, calls []ToolCall) ([]toolRes
 			i := i
 			a := fgArgs[i]
 			g.Go(func() error {
-				results[i] = rt.runForegroundDelegate(gctx, st, a)
+				results[i] = rt.executeForegroundDelegate(gctx, st, a)
 				return nil
 			})
 		}
@@ -120,7 +120,7 @@ func (rt *Runtime) executeParentTools(st *runState, calls []ToolCall) ([]toolRes
 	return results, nil
 }
 
-func (rt *Runtime) runForegroundDelegate(ctx context.Context, st *runState, a delegateArgs) toolResult {
+func (rt *Runtime) executeForegroundDelegate(ctx context.Context, st *turnState, a delegateArgs) toolResult {
 	if gate := rt.foregroundGate(st); gate != nil {
 		select {
 		case gate <- struct{}{}:
@@ -138,7 +138,7 @@ func (rt *Runtime) runForegroundDelegate(ctx context.Context, st *runState, a de
 	if err != nil {
 		return toolResult{content: ForegroundErrorToolResult("", "failed", sanitizeError(err)), isError: true}
 	}
-	child := rt.newChildRun(st, member, derived, a, childModel)
+	child := rt.newChildTask(st, member, derived, a, childModel)
 	childCtx, cancel := context.WithCancel(st.ctx)
 	child.ctx, child.cancel = childCtx, cancel
 	rt.registerChild(child)
@@ -163,11 +163,11 @@ func (rt *Runtime) runForegroundDelegate(ctx context.Context, st *runState, a de
 		return toolResult{content: ForegroundErrorToolResult("", "failed", sanitizeError(err)), isError: true}
 	}
 
-	out, err := rt.runChild(childCtx, st.team, member, derived, a.Prompt, st.model, child.completion)
-	st.completeChild(child, out, err)
+	out, taskErr := rt.executeChild(childCtx, st.team, member, derived, a.Prompt, st.model, child.completion)
+	st.completeChild(child, out, taskErr)
 	st.aggregateChild(child.completion)
 	switch {
-	case err == nil:
+	case taskErr == nil:
 		_ = st.emit(EventAgentDone, child.agent, map[string]any{
 			"status":      "completed",
 			"summary":     out,
@@ -175,7 +175,7 @@ func (rt *Runtime) runForegroundDelegate(ctx context.Context, st *runState, a de
 			"duration_ms": durationMsForChild(child),
 		})
 		return toolResult{content: ForegroundToolResult(child.id, "completed", out), isError: false}
-	case errors.Is(err, errChildCancelled):
+	case errors.Is(taskErr, errChildCancelled):
 		_ = st.emit(EventAgentDone, child.agent, map[string]any{
 			"status":      "cancelled",
 			"summary":     "task cancelled",
@@ -183,26 +183,26 @@ func (rt *Runtime) runForegroundDelegate(ctx context.Context, st *runState, a de
 			"duration_ms": durationMsForChild(child),
 		})
 		return toolResult{content: ForegroundErrorToolResult(child.id, "failed", "task cancelled"), isError: true}
-	case errors.Is(err, errToolLoop):
+	case errors.Is(taskErr, errToolLoop):
 		_ = st.emit(EventAgentDone, child.agent, map[string]any{
 			"status":      "failed",
-			"summary":     sanitizeError(err),
+			"summary":     sanitizeError(taskErr),
 			"usage":       usageMapForChild(child),
 			"duration_ms": durationMsForChild(child),
 		})
-		return toolResult{content: ForegroundErrorToolResult(child.id, "failed", sanitizeError(err)), isError: true, fatal: true}
+		return toolResult{content: ForegroundErrorToolResult(child.id, "failed", sanitizeError(taskErr)), isError: true, fatal: true}
 	default:
 		_ = st.emit(EventAgentDone, child.agent, map[string]any{
 			"status":      "failed",
-			"summary":     sanitizeError(err),
+			"summary":     sanitizeError(taskErr),
 			"usage":       usageMapForChild(child),
 			"duration_ms": durationMsForChild(child),
 		})
-		return toolResult{content: ForegroundErrorToolResult(child.id, "failed", sanitizeError(err)), isError: true}
+		return toolResult{content: ForegroundErrorToolResult(child.id, "failed", sanitizeError(taskErr)), isError: true}
 	}
 }
 
-func (rt *Runtime) runBackgroundDelegate(st *runState, a delegateArgs) toolResult {
+func (rt *Runtime) startBackgroundDelegate(st *turnState, a delegateArgs) toolResult {
 	member, ok := st.subagentByType(a.SubagentType)
 	if !ok {
 		return toolResult{content: StructuredToolError("unknown_agent", "unknown agent type: "+a.SubagentType), isError: true}
@@ -212,7 +212,7 @@ func (rt *Runtime) runBackgroundDelegate(st *runState, a delegateArgs) toolResul
 	if err != nil {
 		return toolResult{content: StructuredToolError("model_resolution_failed", sanitizeError(err)), isError: true}
 	}
-	child := rt.newChildRun(st, member, derived, a, childModel)
+	child := rt.newChildTask(st, member, derived, a, childModel)
 	childCtx, cancel := context.WithCancel(st.ctx)
 	child.ctx, child.cancel = childCtx, cancel
 	rt.registerChild(child)
@@ -249,7 +249,7 @@ func (rt *Runtime) runBackgroundDelegate(st *runState, a delegateArgs) toolResul
 	}
 }
 
-type childRun struct {
+type childTask struct {
 	id          string
 	description string
 	role        string
@@ -258,7 +258,7 @@ type childRun struct {
 	member      Member
 	derived     subagent.PermissionSet
 	prompt      string
-	st          *runState
+	st          *turnState
 	ctx         context.Context
 	cancel      context.CancelFunc
 
@@ -266,7 +266,7 @@ type childRun struct {
 	updates []string
 }
 
-func (c *childRun) deliverUpdate(text string) error {
+func (c *childTask) deliverUpdate(text string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if len(c.updates) >= maxChildUpdateBuffer {
@@ -276,7 +276,7 @@ func (c *childRun) deliverUpdate(text string) error {
 	return nil
 }
 
-func (c *childRun) drainUpdates() []string {
+func (c *childTask) drainUpdates() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if len(c.updates) == 0 {
@@ -287,7 +287,7 @@ func (c *childRun) drainUpdates() []string {
 	return out
 }
 
-func (rt *Runtime) newChildRun(st *runState, member Member, derived subagent.PermissionSet, a delegateArgs, model string) *childRun {
+func (rt *Runtime) newChildTask(st *turnState, member Member, derived subagent.PermissionSet, a delegateArgs, model string) *childTask {
 	role := member.Role
 	if role == "" {
 		role = "leaf"
@@ -306,7 +306,7 @@ func (rt *Runtime) newChildRun(st *runState, member Member, derived subagent.Per
 		Status:             StatusRunning,
 		StartedAt:          time.Now().UTC(),
 	}
-	return &childRun{
+	return &childTask{
 		id:          c.ID,
 		description: a.Description,
 		role:        role,
@@ -320,22 +320,22 @@ func (rt *Runtime) newChildRun(st *runState, member Member, derived subagent.Per
 }
 
 // childInstanceID returns the ATP instance id of a child agent.
-func childInstanceID(child *childRun) string {
+func childInstanceID(child *childTask) string {
 	return child.completion.InstanceID
 }
 
 // usageMapForChild builds the ATP usage object of a child completion.
-func usageMapForChild(child *childRun) map[string]any {
+func usageMapForChild(child *childTask) map[string]any {
 	return usageMap(child.completion, child.completion.Usage)
 }
 
 // durationMsForChild returns the wall-clock duration of a child completion in
 // milliseconds (0 when the child never finished).
-func durationMsForChild(child *childRun) int64 {
+func durationMsForChild(child *childTask) int64 {
 	return durationMs(child.completion.StartedAt, child.completion.FinishedAt)
 }
 
-// statusFor maps a child run error to the ATP agent.done status.
+// statusFor maps a child task error to the ATP agent.done status.
 func statusFor(err error) string {
 	switch {
 	case err == nil:
@@ -347,7 +347,7 @@ func statusFor(err error) string {
 	}
 }
 
-func (rt *Runtime) registerChild(child *childRun) {
+func (rt *Runtime) registerChild(child *childTask) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	rt.children[child.id] = child
@@ -359,14 +359,14 @@ func (rt *Runtime) unregisterChild(id string) {
 	delete(rt.children, id)
 }
 
-func (rt *Runtime) lookupChild(id string) (*childRun, bool) {
+func (rt *Runtime) lookupChild(id string) (*childTask, bool) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	c, ok := rt.children[id]
 	return c, ok
 }
 
-func (rt *Runtime) foregroundGate(st *runState) chan struct{} {
+func (rt *Runtime) foregroundGate(st *turnState) chan struct{} {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	if ar, ok := rt.active[st.req.ChatID]; ok {
@@ -375,7 +375,7 @@ func (rt *Runtime) foregroundGate(st *runState) chan struct{} {
 	return nil
 }
 
-func (st *runState) subagentByType(name string) (Member, bool) {
+func (st *turnState) subagentByType(name string) (Member, bool) {
 	for _, m := range st.team.Subagents() {
 		if m.Agent.Name == name {
 			return m, true
@@ -384,7 +384,7 @@ func (st *runState) subagentByType(name string) (Member, bool) {
 	return Member{}, false
 }
 
-func (st *runState) derivePermissions(member Member) subagent.PermissionSet {
+func (st *turnState) derivePermissions(member Member) subagent.PermissionSet {
 	child := subagent.PermissionSet(member.Agent.Permissions)
 	if len(child) == 0 {
 		child = subagent.ExplorePermissionSet()
@@ -392,7 +392,7 @@ func (st *runState) derivePermissions(member Member) subagent.PermissionSet {
 	return subagent.DeriveSubagentPermission(subagent.PermissionSet(st.perms), child, st.rt.primaryTools...)
 }
 
-func (st *runState) updateActiveTask(taskID, prompt string) (bool, string) {
+func (st *turnState) updateActiveTask(taskID, prompt string) (bool, string) {
 	if !ValidCompletionID(taskID) {
 		return false, ""
 	}
@@ -409,7 +409,7 @@ func (st *runState) updateActiveTask(taskID, prompt string) (bool, string) {
 	return true, BackgroundTaskUpdated()
 }
 
-func (st *runState) completeChild(child *childRun, out string, err error) {
+func (st *turnState) completeChild(child *childTask, out string, err error) {
 	c := child.completion
 	c.FinishedAt = time.Now().UTC()
 	switch {

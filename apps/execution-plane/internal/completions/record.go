@@ -20,7 +20,7 @@ const (
 )
 
 // Usage aggregates the resource usage of one completion: LLM tokens (all
-// models of the run summed together), the LLM cost in USD reported by the
+// models of the turn summed together), the LLM cost in USD reported by the
 // provider (OpenRouter usage.cost), Sprite runtime (CPU milliseconds, RAM
 // GB-ms) and the number of tool invocations.
 type Usage struct {

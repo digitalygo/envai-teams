@@ -50,24 +50,29 @@ const (
 )
 
 var (
-	errRunCancelled     = fmt.Errorf("orchestrator: run cancelled: %w", context.Canceled)
+	errTurnCancelled    = fmt.Errorf("orchestrator: turn cancelled: %w", context.Canceled)
 	errChildCancelled   = fmt.Errorf("orchestrator: child cancelled: %w", context.Canceled)
 	errMaxIterations    = errors.New("orchestrator: max parent iterations reached")
 	errUpdateBufferFull = errors.New("orchestrator: child context update buffer full")
 	errToolLoop         = errors.New("orchestrator: tool loop detected")
 )
 
-// CompletionRequest is one production run of the orchestration runtime: the
-// completion stream for one chat. RequestedModel is the orchestrator model
-// override ("" = none); Messages are the request messages in order.
-// InstanceID is the optional orchestrator instance id of the run; when empty
-// the runtime generates one. Filesystem is the per-run workspace-scoped fake
-// filesystem adapter; when nil the runtime falls back to the adapter
-// installed with SetFilesystem.
+// CompletionRequest is one production turn of the orchestration runtime: the
+// completion stream for one chat. CompletionID is the orchestrator completion
+// id (cmpl_<ulid>) the caller generated; it becomes the parent Completion.ID
+// and the turn_id of every turn event. TeamID is the expected team id bound
+// to the chat; when non-empty the resolved team must match it. RequestedModel
+// is the orchestrator model override ("" = none); Messages are the request
+// messages in order. InstanceID is the optional orchestrator instance id of
+// the turn; when empty the runtime generates one. Filesystem is the
+// workspace-scoped fake filesystem adapter of the chat; when nil the runtime
+// falls back to the adapter installed with SetFilesystem.
 type CompletionRequest struct {
 	UserID         string
 	WorkspaceID    string
 	ChatID         string
+	TeamID         string
+	CompletionID   string
 	RequestedModel string
 	InstanceID     string
 	Filesystem     fakesystem.Filesystem
@@ -75,7 +80,7 @@ type CompletionRequest struct {
 }
 
 // Completion is one execution record: the orchestrator completion with
-// aggregated usage of the whole run (orchestrator + all children).
+// aggregated usage of the whole turn (orchestrator + all children).
 type Completion struct {
 	ID                 string
 	InstanceID         string
@@ -88,14 +93,14 @@ type Completion struct {
 	AgentRole          string
 	Model              string
 	// SubagentModels collects the effective model of every finished subagent
-	// of the run (foreground and background), deduplicated, for the
+	// of the turn (foreground and background), deduplicated, for the
 	// completions.models_subagents column.
 	SubagentModels []string
 	Status         string
 	FinishReason   string
 	Usage          Usage
-	// CostUSD is the total completion cost in USD, computed in finish() from
-	// the aggregated LLM and Sprite usage.
+	// CostUSD is the total turn cost in USD, computed in finish() from the
+	// aggregated LLM and Sprite usage.
 	CostUSD    float64
 	StartedAt  time.Time
 	FinishedAt time.Time
@@ -109,9 +114,10 @@ type TeamResolver interface {
 	ResolveMemberModel(ctx context.Context, member AgentDefinition, parentEffective string) (string, error)
 }
 
-// Runtime is the production orchestration runtime: it resolves the team bound to the chat,
-// runs the orchestrator loop with foreground/background delegations in goroutines and closes
-// the stream with a terminal event. Safe for concurrent Run on different chats.
+// Runtime is the production orchestration runtime: it resolves the team bound
+// to the chat, runs the orchestrator loop with foreground/background
+// delegations in goroutines and closes the stream with exactly one terminal
+// event. Safe for concurrent ExecuteTurn on different chats.
 type Runtime struct {
 	resolver     TeamResolver
 	provider     Provider
@@ -121,14 +127,12 @@ type Runtime struct {
 	mu       sync.Mutex
 	fs       fakesystem.Filesystem
 	codeExec CodeExecutor
-	active   map[string]*activeRun
-	children map[string]*childRun
-	nextID   uint64
+	active   map[string]*activeTurn
+	children map[string]*childTask
 	writer   completions.Writer
 }
 
-type activeRun struct {
-	id     uint64
+type activeTurn struct {
 	cancel context.CancelFunc
 	fg     chan struct{}
 }
@@ -142,8 +146,8 @@ func NewRuntime(resolver TeamResolver, provider Provider, cfg subagent.Config, p
 		provider:     provider,
 		cfg:          cfg,
 		primaryTools: append([]string(nil), primaryTools...),
-		active:       make(map[string]*activeRun),
-		children:     make(map[string]*childRun),
+		active:       make(map[string]*activeTurn),
+		children:     make(map[string]*childTask),
 	}
 }
 
@@ -185,34 +189,36 @@ func (rt *Runtime) SetWriter(w completions.Writer) {
 	rt.writer = w
 }
 
-// Run executes one completion for req, streaming native events into sink, and returns the
-// parent Completion with aggregated usage. Cancellation is not a failure: a cancelled run
-// returns StatusCanceled with a nil error; invalid input errors before any event is emitted.
-func (rt *Runtime) Run(ctx context.Context, req CompletionRequest, sink EventSink) (Completion, error) {
-	if err := rt.validateRun(req, sink); err != nil {
+// ExecuteTurn executes one completion turn for req, streaming native events
+// into sink, and returns the parent Completion with aggregated usage.
+// Cancellation is not a failure: a cancelled turn returns StatusCanceled with
+// a nil error; invalid input errors before any event is emitted. The parent
+// Completion (and the turn_id of every terminal event) is req.CompletionID
+// when set, otherwise a fresh cmpl_ id generated by the runtime.
+func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink EventSink) (Completion, error) {
+	if err := rt.validateTurn(req, sink); err != nil {
 		return Completion{}, err
 	}
-	runCtx, cancel := context.WithCancel(ctx)
-	ar := &activeRun{
-		id:     rt.allocateRunID(),
+	turnCtx, cancel := context.WithCancel(ctx)
+	at := &activeTurn{
 		cancel: cancel,
 		fg:     make(chan struct{}, maxForegroundConcurrency),
 	}
 	rt.mu.Lock()
-	rt.active[req.ChatID] = ar
+	rt.active[req.ChatID] = at
 	rt.mu.Unlock()
 	defer func() {
 		cancel()
 		rt.mu.Lock()
-		if cur, ok := rt.active[req.ChatID]; ok && cur.id == ar.id {
+		if cur, ok := rt.active[req.ChatID]; ok && cur == at {
 			delete(rt.active, req.ChatID)
 		}
 		rt.mu.Unlock()
 	}()
 
-	st := &runState{
+	st := &turnState{
 		rt:     rt,
-		ctx:    runCtx,
+		ctx:    turnCtx,
 		req:    req,
 		sink:   sink,
 		inject: make(chan string, maxRunningBackground+maxQueuedBackground),
@@ -222,10 +228,10 @@ func (rt *Runtime) Run(ctx context.Context, req CompletionRequest, sink EventSin
 	} else {
 		st.fs = rt.Filesystem()
 	}
-	return rt.run(st)
+	return rt.executeTurn(st)
 }
 
-func (rt *Runtime) validateRun(req CompletionRequest, sink EventSink) error {
+func (rt *Runtime) validateTurn(req CompletionRequest, sink EventSink) error {
 	switch {
 	case req.UserID == "":
 		return errors.New("orchestrator: user_id is required")
@@ -239,59 +245,69 @@ func (rt *Runtime) validateRun(req CompletionRequest, sink EventSink) error {
 	return rt.cfg.Validate()
 }
 
-func (rt *Runtime) allocateRunID() uint64 {
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	rt.nextID++
-	return rt.nextID
-}
-
-func (rt *Runtime) run(st *runState) (Completion, error) {
-	team, err := rt.resolver.ResolveTeam(st.ctx, st.req.UserID, st.req.WorkspaceID, st.req.ChatID)
-	if err != nil {
-		_ = st.emit(EventRunFailed, nil, map[string]any{
-			"code":    "team_resolution_failed",
-			"message": err.Error(),
-		})
-		return Completion{}, err
-	}
-	st.team = team
-
-	model, err := rt.resolver.ResolveOrchestratorModel(st.ctx, st.req.RequestedModel, team.Orchestrator)
-	if err != nil {
-		_ = st.emit(EventRunFailed, nil, map[string]any{
-			"code":    "model_resolution_failed",
-			"message": err.Error(),
-		})
-		return Completion{}, err
-	}
-	st.model = model
-	st.perms = team.Orchestrator.Permissions
-	st.history = append([]Message(nil), st.req.Messages...)
-	st.bg = newBGScheduler(st, maxRunningBackground, maxQueuedBackground)
-
+func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
+	// The parent Completion is initialized before team/model resolution so
+	// the turn_id (req.CompletionID) exists even when resolution fails and
+	// finish() must emit a terminal turn.failed.
 	st.parent = &Completion{
-		ID:          NewCompletionID(),
+		ID:          st.req.CompletionID,
 		InstanceID:  st.req.InstanceID,
 		WorkspaceID: st.req.WorkspaceID,
 		ChatID:      st.req.ChatID,
-		TeamID:      team.ID,
-		AgentID:     team.Orchestrator.ID,
-		AgentName:   team.Orchestrator.Name,
-		AgentRole:   team.Orchestrator.Mode,
-		Model:       model,
+		TeamID:      st.req.TeamID,
 		Status:      StatusRunning,
 		StartedAt:   time.Now().UTC(),
+	}
+	if st.parent.ID == "" {
+		st.parent.ID = NewCompletionID()
 	}
 	if st.parent.InstanceID == "" {
 		st.parent.InstanceID = NewInstanceID()
 	}
 	st.parentInstanceID = st.parent.InstanceID
-	st.turnID = NewTurnID()
+	st.turnID = st.parent.ID
 
-	// The session layer emits run.started; the orchestrator opens the stream
-	// with the first turn and its own agent.started envelope.
-	if err := st.emit(EventRunTurnStarted, nil, map[string]any{
+	team, err := rt.resolver.ResolveTeam(st.ctx, st.req.UserID, st.req.WorkspaceID, st.req.ChatID)
+	if err != nil {
+		st.parent.Status = StatusFailed
+		st.parent.FinishReason = FinishError
+		_ = st.emit(EventTurnFailed, nil, map[string]any{
+			"turn_id": st.turnID,
+			"code":    "team_resolution_failed",
+			"message": sanitizeError(err),
+			"usage":   usageMap(st.parent, st.parent.Usage),
+			"cost":    st.parent.CostUSD,
+		})
+		return Completion{}, err
+	}
+	st.team = team
+	st.parent.TeamID = team.ID
+	st.parent.AgentID = team.Orchestrator.ID
+	st.parent.AgentName = team.Orchestrator.Name
+	st.parent.AgentRole = team.Orchestrator.Mode
+
+	model, err := rt.resolver.ResolveOrchestratorModel(st.ctx, st.req.RequestedModel, team.Orchestrator)
+	if err != nil {
+		st.parent.Status = StatusFailed
+		st.parent.FinishReason = FinishError
+		_ = st.emit(EventTurnFailed, nil, map[string]any{
+			"turn_id": st.turnID,
+			"code":    "model_resolution_failed",
+			"message": sanitizeError(err),
+			"usage":   usageMap(st.parent, st.parent.Usage),
+			"cost":    st.parent.CostUSD,
+		})
+		return Completion{}, err
+	}
+	st.model = model
+	st.parent.Model = model
+	st.perms = team.Orchestrator.Permissions
+	st.history = append([]Message(nil), st.req.Messages...)
+	st.bg = newBGScheduler(st, maxRunningBackground, maxQueuedBackground)
+
+	// The chat layer emits the first turn.started; the orchestrator opens
+	// the stream with its own agent.started envelope.
+	if err := st.emit(EventTurnStarted, nil, map[string]any{
 		"turn_id": st.turnID,
 		"input":   lastUserMessage(st),
 	}); err != nil {
@@ -307,7 +323,7 @@ func (rt *Runtime) run(st *runState) (Completion, error) {
 	}
 
 	for {
-		if err := rt.runParentTurn(st); err != nil {
+		if err := rt.executeParentLoop(st); err != nil {
 			return rt.finish(st, err)
 		}
 		if st.bg.expected() == 0 {
@@ -315,7 +331,7 @@ func (rt *Runtime) run(st *runState) (Completion, error) {
 		}
 		select {
 		case <-st.ctx.Done():
-			return rt.finish(st, errRunCancelled)
+			return rt.finish(st, errTurnCancelled)
 		case w := <-st.inject:
 			st.bg.consume()
 			st.history = append(st.history, Message{
@@ -327,10 +343,14 @@ func (rt *Runtime) run(st *runState) (Completion, error) {
 	return rt.finish(st, nil)
 }
 
-func (rt *Runtime) finish(st *runState, runErr error) (Completion, error) {
+// finish terminates the turn with EXACTLY ONE terminal event: turn.completed
+// on success, turn.cancelled on user cancellation, turn.failed on any other
+// error (with the failure code and the partial usage/cost). No other event
+// type closes a turn. The completion record is written best-effort.
+func (rt *Runtime) finish(st *turnState, turnErr error) (Completion, error) {
 	p := st.parent
 	if p == nil {
-		return Completion{}, runErr
+		return Completion{}, turnErr
 	}
 	if st.bg != nil {
 		st.bg.drainQueue()
@@ -338,27 +358,17 @@ func (rt *Runtime) finish(st *runState, runErr error) (Completion, error) {
 	}
 	p.FinishedAt = time.Now().UTC()
 	switch {
-	case runErr == nil:
+	case turnErr == nil:
 		p.Status = StatusSucceeded
 		p.FinishReason = FinishStop
-	case errors.Is(runErr, context.Canceled):
+	case errors.Is(turnErr, context.Canceled):
 		p.Status = StatusCanceled
 		p.FinishReason = FinishCanceled
 	default:
 		p.Status = StatusFailed
 		p.FinishReason = FinishError
-		code := "provider_error"
-		switch {
-		case errors.Is(runErr, errMaxIterations):
-			code = "max_iterations"
-		case errors.Is(runErr, errToolLoop):
-			code = "tool_loop"
-		}
-		_ = st.emit(EventRunFailed, nil, map[string]any{
-			"code":    code,
-			"message": sanitizeError(runErr),
-		})
 	}
+
 	st.usageMu.Lock()
 	out := *p
 	st.usageMu.Unlock()
@@ -371,23 +381,40 @@ func (rt *Runtime) finish(st *runState, runErr error) (Completion, error) {
 		CostUSD:          out.Usage.CostUSD,
 	})
 	finishReason := out.FinishReason
-	if out.Status == StatusCanceled {
-		_ = st.emit(EventRunTurnCancelled, nil, map[string]any{
+	switch {
+	case out.Status == StatusCanceled:
+		_ = st.emit(EventTurnCancelled, nil, map[string]any{
 			"turn_id": st.turnID,
 			"reason":  "user_cancelled",
 			"usage":   usageMap(&out, out.Usage),
+			"cost":    out.CostUSD,
 		})
-	} else {
-		_ = st.emit(EventRunTurnCompleted, nil, turnCompletedPayload(st, &out, finishReason, out.Usage))
+	case out.Status == StatusFailed:
+		code := "provider_error"
+		switch {
+		case errors.Is(turnErr, errMaxIterations):
+			code = "max_iterations"
+		case errors.Is(turnErr, errToolLoop):
+			code = "tool_loop"
+		}
+		_ = st.emit(EventTurnFailed, nil, map[string]any{
+			"turn_id": st.turnID,
+			"code":    code,
+			"message": sanitizeError(turnErr),
+			"usage":   usageMap(&out, out.Usage),
+			"cost":    out.CostUSD,
+		})
+	default:
+		_ = st.emit(EventTurnCompleted, nil, turnCompletedPayload(st, &out, finishReason, out.Usage))
 	}
 	rt.writeCompletion(st, &out)
-	if runErr != nil && !errors.Is(runErr, context.Canceled) {
-		return out, runErr
+	if turnErr != nil && !errors.Is(turnErr, context.Canceled) {
+		return out, turnErr
 	}
 	return out, nil
 }
 
-func (rt *Runtime) writeCompletion(st *runState, c *Completion) {
+func (rt *Runtime) writeCompletion(st *turnState, c *Completion) {
 	rt.mu.Lock()
 	w := rt.writer
 	rt.mu.Unlock()
@@ -399,10 +426,10 @@ func (rt *Runtime) writeCompletion(st *runState, c *Completion) {
 	_ = w.Write(ctx, RecordFromCompletion(*c, st.req.UserID))
 }
 
-// turnCompletedPayload builds the run.turn.completed data payload for the
+// turnCompletedPayload builds the turn.completed data payload for the
 // terminal parent turn: the turn id, the aggregated usage and cost, and the
 // finish reason.
-func turnCompletedPayload(st *runState, p *Completion, finish string, usage Usage) map[string]any {
+func turnCompletedPayload(st *turnState, p *Completion, finish string, usage Usage) map[string]any {
 	return map[string]any{
 		"turn_id":       st.turnID,
 		"usage":         usageMap(p, usage),
@@ -438,24 +465,13 @@ func durationMs(started, finished time.Time) int64 {
 
 // lastUserMessage returns the content of the last role=user message of the
 // request, or "" when none exists.
-func lastUserMessage(st *runState) string {
+func lastUserMessage(st *turnState) string {
 	for i := len(st.req.Messages) - 1; i >= 0; i-- {
 		if st.req.Messages[i].Role == "user" {
 			return st.req.Messages[i].Content
 		}
 	}
 	return ""
-}
-
-func (rt *Runtime) CancelChat(_ context.Context, chatID string) bool {
-	rt.mu.Lock()
-	ar, ok := rt.active[chatID]
-	rt.mu.Unlock()
-	if !ok {
-		return false
-	}
-	ar.cancel()
-	return true
 }
 
 func orchestratorRef(team TeamDefinition, instanceID string) *AgentRef {

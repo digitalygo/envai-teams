@@ -32,8 +32,8 @@ func TestTaskNotActive(t *testing.T) {
 		rt := newTestRuntime(resolver, provider)
 		buf := &EventBuffer{}
 
-		if _, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Vai")), buf); err != nil {
-			t.Fatalf("Run() error = %v", err)
+		if _, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Vai")), buf); err != nil {
+			t.Fatalf("ExecuteTurn() error = %v", err)
 		}
 		assertToolResult(t, provider, want)
 		if got := len(provider.ChildCalls()); got != 0 {
@@ -58,8 +58,8 @@ func TestTaskNotActive(t *testing.T) {
 		rt := newTestRuntime(resolver, provider)
 		buf := &EventBuffer{}
 
-		if _, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Vai")), buf); err != nil {
-			t.Fatalf("Run() error = %v", err)
+		if _, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Vai")), buf); err != nil {
+			t.Fatalf("ExecuteTurn() error = %v", err)
 		}
 		assertToolResult(t, provider, want)
 		if got := len(provider.ChildCalls()); got != 0 {
@@ -101,8 +101,8 @@ func TestTaskNotActive(t *testing.T) {
 		rt := newTestRuntime(resolver, provider)
 		buf := &EventBuffer{}
 
-		if _, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Vai")), buf); err != nil {
-			t.Fatalf("Run() error = %v", err)
+		if _, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Vai")), buf); err != nil {
+			t.Fatalf("ExecuteTurn() error = %v", err)
 		}
 		parentCalls := provider.ParentCalls()
 		if len(parentCalls) != 3 {

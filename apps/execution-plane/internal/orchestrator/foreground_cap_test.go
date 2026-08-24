@@ -55,9 +55,9 @@ func TestForegroundPerTurnCap(t *testing.T) {
 	rt := newTestRuntime(resolver, provider)
 	buf := &EventBuffer{}
 
-	completion, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Vai")), buf)
+	completion, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Vai")), buf)
 	if err != nil {
-		t.Fatalf("Run() error = %v", err)
+		t.Fatalf("ExecuteTurn() error = %v", err)
 	}
 	if completion.Status != StatusSucceeded {
 		t.Fatalf("completion.Status = %q, want succeeded", completion.Status)
@@ -72,7 +72,7 @@ func TestForegroundPerTurnCap(t *testing.T) {
 		t.Errorf("agent.delegated count = %d, want %d", got, maxForegroundDelegationsPerTurn)
 	}
 	if got := rt.ChildCount(); got != 0 {
-		t.Errorf("ChildCount() = %d after Run, want 0", got)
+		t.Errorf("ChildCount() = %d after ExecuteTurn, want 0", got)
 	}
 
 	// Map each accepted delegate event to its task id via the description,
@@ -113,8 +113,8 @@ func TestForegroundPerTurnCap(t *testing.T) {
 	}
 
 	// The parent still continued and closed with success.
-	if last := events[len(events)-1]; last.Type != EventRunTurnCompleted {
-		t.Errorf("last event = %q, want run.turn.completed", last.Type)
+	if last := events[len(events)-1]; last.Type != EventTurnCompleted {
+		t.Errorf("last event = %q, want turn.completed", last.Type)
 	}
 	if eventsOfType(events, EventAgentTextDone) == nil {
 		t.Error("agent.text.done not emitted")
@@ -125,7 +125,7 @@ func TestForegroundPerTurnCap(t *testing.T) {
 // delegates whose child provider calls block on a shared channel: at most
 // maxForegroundConcurrency child provider calls are EVER concurrently in
 // flight (counted with an atomic in the child handler), and after release all
-// 48 children complete and the run finalizes.
+// 48 children complete and the turn finalizes.
 func TestForegroundConcurrencyCap(t *testing.T) {
 	t.Parallel()
 
@@ -184,7 +184,7 @@ func TestForegroundConcurrencyCap(t *testing.T) {
 	}
 	done := make(chan runResult, 1)
 	go func() {
-		c, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Vai")), &EventBuffer{})
+		c, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Vai")), &EventBuffer{})
 		done <- runResult{c, err}
 	}()
 
@@ -210,7 +210,7 @@ func TestForegroundConcurrencyCap(t *testing.T) {
 	select {
 	case res := <-done:
 		if res.err != nil {
-			t.Fatalf("Run() error = %v", res.err)
+			t.Fatalf("ExecuteTurn() error = %v", res.err)
 		}
 		if res.completion.Status != StatusSucceeded {
 			t.Errorf("completion.Status = %q, want succeeded", res.completion.Status)
@@ -228,6 +228,6 @@ func TestForegroundConcurrencyCap(t *testing.T) {
 		t.Errorf("peak concurrent child provider calls = %d, want <= %d", got, maxForegroundConcurrency)
 	}
 	if got := rt.ChildCount(); got != 0 {
-		t.Errorf("ChildCount() = %d after Run, want 0", got)
+		t.Errorf("ChildCount() = %d after ExecuteTurn, want 0", got)
 	}
 }

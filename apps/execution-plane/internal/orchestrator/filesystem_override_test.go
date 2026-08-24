@@ -9,7 +9,7 @@ import (
 )
 
 // TestCompletionRequestFilesystemOverride verifies that a per-run
-// CompletionRequest.Filesystem adapter is the one used by the run's subagent
+// CompletionRequest.Filesystem adapter is the one used by the turn's subagent
 // knowledge tools, and that a nil Filesystem falls back to the adapter
 // installed on the runtime with SetFilesystem. Both cases drive a full run
 // where the child reads /MEMORY.md through the read tool; the tool result
@@ -63,9 +63,9 @@ func TestCompletionRequestFilesystemOverride(t *testing.T) {
 			}
 			buf := &EventBuffer{}
 
-			completion, err := rt.Run(context.Background(), req, buf)
+			completion, err := rt.ExecuteTurn(context.Background(), req, buf)
 			if err != nil {
-				t.Fatalf("Run() error = %v", err)
+				t.Fatalf("ExecuteTurn() error = %v", err)
 			}
 			if completion.Status != StatusSucceeded {
 				t.Fatalf("completion.Status = %q, want succeeded", completion.Status)

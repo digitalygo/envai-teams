@@ -23,7 +23,7 @@ import (
 func workspaceID() string { return "wsp_" + testULID }
 func chatID() string      { return "cht_" + testULID }
 
-const requestBody = `{"workspace_id":"wsp_01ARZ3NDEKTSV4RRFFQ69G5FAV","chat_id":"cht_01ARZ3NDEKTSV4RRFFQ69G5FAV","model":"gpt-5"}`
+const requestBody = `{"message":"ciao"}`
 
 type fixture struct {
 	t        *testing.T
@@ -37,10 +37,6 @@ type fixture struct {
 }
 
 func newFixture(t *testing.T, jwksHandler http.HandlerFunc) *fixture {
-	return newFixtureWithLimit(t, jwksHandler, DefaultCompletionBodyLimit)
-}
-
-func newFixtureWithLimit(t *testing.T, jwksHandler http.HandlerFunc, bodyLimit int64) *fixture {
 	t.Helper()
 
 	f := &fixture{t: t, priv: newTestKey(t), kid: testSigningKeyID()}
@@ -64,7 +60,7 @@ func newFixtureWithLimit(t *testing.T, jwksHandler http.HandlerFunc, bodyLimit i
 	jwksClient := NewJWKSClient(f.jwks.URL, time.Hour, f.jwks.Client())
 	rdb := redis.NewClient(&redis.Options{Addr: f.redis.Addr()})
 	revoker := NewRevocationChecker(rdb, "envai-auth:denied-jti", time.Hour, DefaultDenyCacheMaxEntries, &DB{pool: db})
-	mw := New(jwksClient, revoker, &DB{pool: db}, bodyLimit)
+	mw := New(jwksClient, revoker, &DB{pool: db})
 	f.handler = mw.Wrap(http.HandlerFunc(echoIdentity))
 	return f
 }
@@ -92,7 +88,7 @@ func (f *fixture) serve(method, target, token, body string) *httptest.ResponseRe
 }
 
 func (f *fixture) post(token, body string) *httptest.ResponseRecorder {
-	return f.serve(http.MethodPost, "/api/v1/chat/completions", token, body)
+	return f.serve(http.MethodPost, "/api/v1/chats/cht_x/messages", token, body)
 }
 
 // serveRaw sets the Authorization header exactly as given, for malformed
@@ -112,11 +108,6 @@ func (f *fixture) serveRaw(method, target, authHeader, body string) *httptest.Re
 	return rec
 }
 
-func (f *fixture) ws(token string, ws, chat string) *httptest.ResponseRecorder {
-	target := "/api/v1/completions/native/ws?workspace_id=" + ws + "&chat_id=" + chat
-	return f.serve(http.MethodGet, target, token, "")
-}
-
 func (f *fixture) token() string {
 	return mintToken(f.t, f.priv, f.kid, testClaims{})
 }
@@ -131,16 +122,6 @@ func (f *fixture) expectActiveKey() {
 		WillReturnRows(pgxmock.NewRows([]string{"revoked"}).AddRow(false))
 	expectQuery(f.db, keyQuery).WithArgs(testKeyID()).
 		WillReturnRows(pgxmock.NewRows([]string{"user_id", "revoked"}).AddRow(testUserID(), false))
-}
-
-func (f *fixture) expectWorkspace() {
-	expectQuery(f.db, wsQuery).WithArgs(workspaceID(), testUserID()).
-		WillReturnRows(pgxmock.NewRows([]string{"1"}).AddRow(1))
-}
-
-func (f *fixture) expectChat() {
-	expectQuery(f.db, chatQuery).WithArgs(chatID(), workspaceID()).
-		WillReturnRows(pgxmock.NewRows([]string{"1"}).AddRow(1))
 }
 
 func (f *fixture) expectMet() {
@@ -169,13 +150,14 @@ func assertError(t *testing.T, rec *httptest.ResponseRecorder, status int, typ, 
 	}
 }
 
+// TestMiddlewareValidTokenAccepted verifies the middleware authenticates the
+// bearer token, injects the identity and leaves the body untouched: it never
+// reads or restores bodies (chat resolution lives in the gateway handlers).
 func TestMiddlewareValidTokenAccepted(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t, nil)
 	f.expectActiveKey()
-	f.expectWorkspace()
-	f.expectChat()
 
 	rec := f.post(f.token(), requestBody)
 
@@ -189,15 +171,15 @@ func TestMiddlewareValidTokenAccepted(t *testing.T) {
 	f.expectMet()
 }
 
-func TestMiddlewareValidTokenWebSocketQuery(t *testing.T) {
+// TestMiddlewareValidTokenAnyPath verifies the middleware is path-agnostic:
+// it never extracts workspace/chat targets from the path, query or body.
+func TestMiddlewareValidTokenAnyPath(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t, nil)
 	f.expectActiveKey()
-	f.expectWorkspace()
-	f.expectChat()
 
-	rec := f.ws(f.token(), workspaceID(), chatID())
+	rec := f.serve(http.MethodGet, "/api/v1/chats/cht_whatever/events", f.token(), "")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d (body %s)", rec.Code, http.StatusOK, rec.Body.String())
@@ -246,8 +228,6 @@ func TestMiddlewareUnknownKidRefreshSucceeds(t *testing.T) {
 		_, _ = w.Write([]byte(doc))
 	})
 	f.expectActiveKey()
-	f.expectWorkspace()
-	f.expectChat()
 
 	rec := f.post(mintToken(t, priv, kid, testClaims{}), requestBody)
 
@@ -294,8 +274,6 @@ func TestMiddlewareTokenWithoutExpAccepted(t *testing.T) {
 
 	f := newFixture(t, nil)
 	f.expectActiveKey()
-	f.expectWorkspace()
-	f.expectChat()
 
 	rec := f.post(f.token(), requestBody)
 
@@ -327,35 +305,6 @@ func TestMiddlewareRevokedViaDBFallback(t *testing.T) {
 	rec := f.post(f.token(), requestBody)
 
 	assertError(t, rec, http.StatusUnauthorized, "unauthenticated", msgTokenRevoked)
-	f.expectMet()
-}
-
-func TestMiddlewareWorkspaceOwnedByAnotherUser(t *testing.T) {
-	t.Parallel()
-
-	f := newFixture(t, nil)
-	f.expectActiveKey()
-	expectQuery(f.db, wsQuery).WithArgs(workspaceID(), testUserID()).
-		WillReturnError(pgx.ErrNoRows)
-
-	rec := f.post(f.token(), requestBody)
-
-	assertError(t, rec, http.StatusForbidden, "access_denied", msgWorkspaceDenied)
-	f.expectMet()
-}
-
-func TestMiddlewareChatNotInRequestedWorkspace(t *testing.T) {
-	t.Parallel()
-
-	f := newFixture(t, nil)
-	f.expectActiveKey()
-	f.expectWorkspace()
-	expectQuery(f.db, chatQuery).WithArgs(chatID(), workspaceID()).
-		WillReturnError(pgx.ErrNoRows)
-
-	rec := f.post(f.token(), requestBody)
-
-	assertError(t, rec, http.StatusForbidden, "access_denied", msgChatDenied)
 	f.expectMet()
 }
 
@@ -422,52 +371,12 @@ func TestMiddlewareMalformedBearer(t *testing.T) {
 			t.Parallel()
 
 			f := newFixture(t, nil)
-			rec := f.serveRaw(http.MethodPost, "/api/v1/chat/completions", tt.authHeader, requestBody)
+			rec := f.serveRaw(http.MethodPost, "/api/v1/chats/cht_x/messages", tt.authHeader, requestBody)
 
 			assertError(t, rec, http.StatusUnauthorized, "unauthenticated", tt.message)
 			f.expectMet()
 		})
 	}
-}
-
-func TestMiddlewareMissingTargets(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name    string
-		body    string
-		message string
-	}{
-		{"empty body", `{}`, msgTargetsRequired},
-		{"missing chat_id", `{"workspace_id":"wsp_01ARZ3NDEKTSV4RRFFQ69G5FAV"}`, msgTargetsRequired},
-		{"invalid json", `{"workspace_id":`, msgInvalidRequest},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			f := newFixture(t, nil)
-			f.expectActiveKey()
-
-			rec := f.post(f.token(), tt.body)
-
-			assertError(t, rec, http.StatusBadRequest, "invalid_request", tt.message)
-			f.expectMet()
-		})
-	}
-}
-
-func TestMiddlewareMissingWebSocketQueryParams(t *testing.T) {
-	t.Parallel()
-
-	f := newFixture(t, nil)
-	f.expectActiveKey()
-
-	rec := f.serve(http.MethodGet, "/api/v1/completions/native/ws?workspace_id="+workspaceID(), f.token(), "")
-
-	assertError(t, rec, http.StatusBadRequest, "invalid_request", msgTargetsRequired)
-	f.expectMet()
 }
 
 func TestMiddlewareJWKSUnavailable(t *testing.T) {
@@ -497,97 +406,32 @@ func TestMiddlewareAuthzUnavailableOnRevocation(t *testing.T) {
 	f.expectMet()
 }
 
-func TestMiddlewareAuthzUnavailableOnWorkspaceOrChat(t *testing.T) {
+func TestMiddlewareAuthzUnavailableOnKeyCheck(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name  string
-		setup func(f *fixture)
-	}{
-		{
-			name: "workspace transport error",
-			setup: func(f *fixture) {
-				expectQuery(f.db, wsQuery).WithArgs(workspaceID(), testUserID()).
-					WillReturnError(errors.New("connection refused"))
-			},
-		},
-		{
-			name: "chat transport error",
-			setup: func(f *fixture) {
-				f.expectWorkspace()
-				expectQuery(f.db, chatQuery).WithArgs(chatID(), workspaceID()).
-					WillReturnError(errors.New("connection refused"))
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			f := newFixture(t, nil)
-			f.expectActiveKey()
-			tt.setup(f)
-
-			rec := f.post(f.token(), requestBody)
-
-			assertError(t, rec, http.StatusServiceUnavailable, "unavailable", msgAuthzUnavailable)
-			f.expectMet()
-		})
-	}
-}
-
-func TestMiddlewareBodyTooLarge(t *testing.T) {
-	t.Parallel()
-
-	f := newFixtureWithLimit(t, nil, 16)
-	f.expectActiveKey()
+	f := newFixture(t, nil)
+	expectQuery(f.db, revokeQuery).WithArgs(testKeyID()).
+		WillReturnRows(pgxmock.NewRows([]string{"revoked"}).AddRow(false))
+	expectQuery(f.db, keyQuery).WithArgs(testKeyID()).
+		WillReturnError(errors.New("connection refused"))
 
 	rec := f.post(f.token(), requestBody)
 
-	assertError(t, rec, http.StatusRequestEntityTooLarge, "invalid_request", msgBodyTooLarge)
+	assertError(t, rec, http.StatusServiceUnavailable, "unavailable", msgAuthzUnavailable)
 	f.expectMet()
 }
 
-func TestMiddlewareBodyLimitConfigurable(t *testing.T) {
+func TestMiddlewareWrapAuthenticateIsAuthOnly(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name     string
-		limit    int64
-		wantCode int
-		wantTyp  string
-		wantMsg  string
-	}{
-		{"limit above body passes through", 1024, http.StatusOK, "", ""},
-		{"limit below body rejected", 16, http.StatusRequestEntityTooLarge, "invalid_request", msgBodyTooLarge},
+	f := newFixture(t, nil)
+	f.expectActiveKey()
+
+	// WrapAuthenticate behaves exactly like Wrap: authenticate + identity,
+	// no target extraction.
+	rec := f.serve(http.MethodGet, "/api/v1/chats/cht_y/events", f.token(), "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d (body %s)", rec.Code, http.StatusOK, rec.Body.String())
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			f := newFixtureWithLimit(t, nil, tt.limit)
-			f.expectActiveKey()
-			if tt.wantCode == http.StatusOK {
-				f.expectWorkspace()
-				f.expectChat()
-			}
-
-			rec := f.post(f.token(), requestBody)
-
-			if tt.wantCode == http.StatusOK {
-				if rec.Code != http.StatusOK {
-					t.Fatalf("status = %d, want %d (body %s)", rec.Code, http.StatusOK, rec.Body.String())
-				}
-				want := testUserID() + "|" + testKeyID() + "|" + requestBody
-				if got := rec.Body.String(); got != want {
-					t.Errorf("body = %q, want %q (restored body)", got, want)
-				}
-			} else {
-				assertError(t, rec, tt.wantCode, tt.wantTyp, tt.wantMsg)
-			}
-			f.expectMet()
-		})
-	}
+	f.expectMet()
 }

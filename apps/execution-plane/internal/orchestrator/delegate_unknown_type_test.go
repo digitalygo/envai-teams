@@ -26,9 +26,9 @@ func TestDelegateUnknownType(t *testing.T) {
 	rt := newTestRuntime(resolver, provider)
 	buf := &EventBuffer{}
 
-	completion, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Vai")), buf)
+	completion, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Vai")), buf)
 	if err != nil {
-		t.Fatalf("Run() error = %v", err)
+		t.Fatalf("ExecuteTurn() error = %v", err)
 	}
 	if completion.Status != StatusSucceeded {
 		t.Fatalf("completion.Status = %q, want succeeded", completion.Status)
@@ -63,8 +63,8 @@ func TestDelegateUnknownType(t *testing.T) {
 	if got := len(eventsOfType(events, EventAgentTextDone)); got != 1 {
 		t.Errorf("agent.text.done count = %d, want 1", got)
 	}
-	if last := events[len(events)-1]; last.Type != EventRunTurnCompleted {
-		t.Errorf("last event = %q, want run.turn.completed", last.Type)
+	if last := events[len(events)-1]; last.Type != EventTurnCompleted {
+		t.Errorf("last event = %q, want turn.completed", last.Type)
 	}
 }
 
@@ -88,8 +88,8 @@ func TestDelegateUnknownTypeBackground(t *testing.T) {
 	rt := newTestRuntime(resolver, provider)
 	buf := &EventBuffer{}
 
-	if _, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Vai")), buf); err != nil {
-		t.Fatalf("Run() error = %v", err)
+	if _, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Vai")), buf); err != nil {
+		t.Fatalf("ExecuteTurn() error = %v", err)
 	}
 	if got := len(provider.ChildCalls()); got != 0 {
 		t.Errorf("child call count = %d, want 0", got)

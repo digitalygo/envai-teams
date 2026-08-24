@@ -26,8 +26,8 @@ func TestModelCascade(t *testing.T) {
 
 		req := testRequest("cht_1", testUser("Vai"))
 		req.RequestedModel = "req-model"
-		if _, err := rt.Run(context.Background(), req, &EventBuffer{}); err != nil {
-			t.Fatalf("Run() error = %v", err)
+		if _, err := rt.ExecuteTurn(context.Background(), req, &EventBuffer{}); err != nil {
+			t.Fatalf("ExecuteTurn() error = %v", err)
 		}
 		parentCalls := provider.ParentCalls()
 		if len(parentCalls) != 1 || parentCalls[0].model != "req-model" {
@@ -53,8 +53,8 @@ func TestModelCascade(t *testing.T) {
 		)
 		rt := newTestRuntime(resolver, provider)
 
-		if _, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Vai")), &EventBuffer{}); err != nil {
-			t.Fatalf("Run() error = %v", err)
+		if _, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Vai")), &EventBuffer{}); err != nil {
+			t.Fatalf("ExecuteTurn() error = %v", err)
 		}
 		childCalls := provider.ChildCalls()
 		if len(childCalls) != 1 || childCalls[0].model != "member-model" {
@@ -80,8 +80,8 @@ func TestModelCascade(t *testing.T) {
 
 		req := testRequest("cht_1", testUser("Vai"))
 		req.RequestedModel = "req-model"
-		if _, err := rt.Run(context.Background(), req, &EventBuffer{}); err != nil {
-			t.Fatalf("Run() error = %v", err)
+		if _, err := rt.ExecuteTurn(context.Background(), req, &EventBuffer{}); err != nil {
+			t.Fatalf("ExecuteTurn() error = %v", err)
 		}
 		parentCalls := provider.ParentCalls()
 		if len(parentCalls) != 2 || parentCalls[0].model != "req-model" {

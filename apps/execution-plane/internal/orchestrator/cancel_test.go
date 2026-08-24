@@ -7,11 +7,11 @@ import (
 	"time"
 )
 
-// TestRunCancelForeground cancels the run while a foreground child is blocked
+// TestRunCancelForeground cancels the turn while a foreground child is blocked
 // on a provider call: the child context is cancelled (the provider sees
-// ctx.Done), Run returns a Completion with StatusCanceled and NO error, and
-// the stream closes with run.turn.cancelled reason "user_cancelled".
-func TestRunCancelForeground(t *testing.T) {
+// ctx.Done), ExecuteTurn returns a Completion with StatusCanceled and NO error, and
+// the stream closes with turn.cancelled reason "user_cancelled".
+func TestExecuteTurnCancelForeground(t *testing.T) {
 	t.Parallel()
 
 	team := testTeam(nil, member("researcher", nil))
@@ -43,21 +43,21 @@ func TestRunCancelForeground(t *testing.T) {
 		completion Completion
 		err        error
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	done := make(chan runResult, 1)
 	go func() {
-		c, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Vai")), buf)
+		c, err := rt.ExecuteTurn(ctx, testRequest("cht_1", testUser("Vai")), buf)
 		done <- runResult{c, err}
 	}()
 
 	waitForCalls(t, provider, 2) // parent tool turn + child blocked call
-	if !rt.CancelChat(context.Background(), "cht_1") {
-		t.Fatal("CancelChat() = false, want true for a live run")
-	}
+	cancel()
 
 	select {
 	case res := <-done:
 		if res.err != nil {
-			t.Fatalf("Run() error = %v, want nil (cancellation is not a failure)", res.err)
+			t.Fatalf("ExecuteTurn() error = %v, want nil (cancellation is not a failure)", res.err)
 		}
 		if res.completion.Status != StatusCanceled {
 			t.Errorf("completion.Status = %q, want canceled", res.completion.Status)
@@ -69,31 +69,31 @@ func TestRunCancelForeground(t *testing.T) {
 		t.Fatal("Run() did not return after cancellation")
 	}
 
-	// The child must observe ctx.Done before Run returns; the bound only
+	// The child must observe ctx.Done before ExecuteTurn returns; the bound only
 	// guards against a regression.
 	select {
 	case <-childSawCancel:
 	case <-time.After(10 * time.Second):
-		t.Fatal("child provider did not observe ctx.Done before Run returned")
+		t.Fatal("child provider did not observe ctx.Done before ExecuteTurn returned")
 	}
 
 	events := buf.Events()
 	last := events[len(events)-1]
-	if last.Type != EventRunTurnCancelled {
-		t.Fatalf("last event = %q, want run.turn.cancelled", last.Type)
+	if last.Type != EventTurnCancelled {
+		t.Fatalf("last event = %q, want turn.cancelled", last.Type)
 	}
 	if last.Payload["reason"] != "user_cancelled" {
-		t.Errorf("run.turn.cancelled reason = %v, want user_cancelled", last.Payload["reason"])
+		t.Errorf("turn.cancelled reason = %v, want user_cancelled", last.Payload["reason"])
 	}
 	if got := len(eventsOfType(events, EventAgentTextDone)); got != 0 {
-		t.Errorf("agent.text.done emitted on a cancelled run: %d", got)
+		t.Errorf("agent.text.done emitted on a cancelled turn: %d", got)
 	}
 }
 
-// TestRunCancelBackground cancels the run while a background child is blocked:
+// TestRunCancelBackground cancels the turn while a background child is blocked:
 // no synthetic notification is injected after cancellation (the parent call
-// count stays unchanged) and Run returns a canceled completion.
-func TestRunCancelBackground(t *testing.T) {
+// count stays unchanged) and ExecuteTurn returns a canceled completion.
+func TestExecuteTurnCancelBackground(t *testing.T) {
 	t.Parallel()
 
 	team := testTeam(nil, member("researcher", nil))
@@ -126,23 +126,25 @@ func TestRunCancelBackground(t *testing.T) {
 		completion Completion
 		err        error
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	done := make(chan runResult, 1)
 	go func() {
-		c, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Vai")), buf)
+		c, err := rt.ExecuteTurn(ctx, testRequest("cht_1", testUser("Vai")), buf)
 		done <- runResult{c, err}
 	}()
 
-	// Two parent calls: tool turn and end-of-turn final; the parent now waits
-	// for the background outcome.
-	waitForCalls(t, provider, 2)
-	if !rt.CancelChat(context.Background(), "cht_1") {
-		t.Fatal("CancelChat() = false, want true for a live run")
-	}
+	// Two parent calls plus the background child call: the tool turn, the
+	// child's first provider call (which blocks in childHandler) and the
+	// parent's end-of-turn final. Waiting for all three guarantees the child
+	// is already blocked before the cancellation lands.
+	waitForCalls(t, provider, 3)
+	cancel()
 
 	select {
 	case res := <-done:
 		if res.err != nil {
-			t.Fatalf("Run() error = %v, want nil", res.err)
+			t.Fatalf("ExecuteTurn() error = %v, want nil", res.err)
 		}
 		if res.completion.Status != StatusCanceled {
 			t.Errorf("completion.Status = %q, want canceled", res.completion.Status)
@@ -151,13 +153,13 @@ func TestRunCancelBackground(t *testing.T) {
 		t.Fatal("Run() did not return after cancellation")
 	}
 
-	// The child must observe ctx.Done before Run returns (finish waits for
+	// The child must observe ctx.Done before ExecuteTurn returns (finish waits for
 	// the background child goroutines); the bound only guards against a
 	// regression.
 	select {
 	case <-childSawCancel:
 	case <-time.After(10 * time.Second):
-		t.Fatal("background child provider did not observe ctx.Done before Run returned")
+		t.Fatal("background child provider did not observe ctx.Done before ExecuteTurn returned")
 	}
 
 	// No synthetic inject after cancellation: the parent never re-ran.
@@ -165,30 +167,30 @@ func TestRunCancelBackground(t *testing.T) {
 		t.Errorf("parent call count = %d, want 2 (no synthetic re-run after cancel)", got)
 	}
 
-	// The terminal event closes the stream: run.turn.cancelled is the LAST
+	// The terminal event closes the stream: turn.cancelled is the LAST
 	// event and no agent.done lands after it (finish waits for the child
 	// goroutines before emitting the terminal event).
 	events := buf.Events()
 	lastDone, lastAgentDone := -1, -1
 	for i, e := range events {
 		switch e.Type {
-		case EventRunTurnCancelled:
+		case EventTurnCancelled:
 			lastDone = i
 		case EventAgentDone:
 			lastAgentDone = i
 		}
 	}
 	if lastDone < 0 {
-		t.Fatalf("no run.turn.cancelled event in %d buffered events", len(events))
+		t.Fatalf("no turn.cancelled event in %d buffered events", len(events))
 	}
 	if lastDone != len(events)-1 {
-		t.Errorf("run.turn.cancelled at index %d, want %d (must be the last event)", lastDone, len(events)-1)
+		t.Errorf("turn.cancelled at index %d, want %d (must be the last event)", lastDone, len(events)-1)
 	}
 	if lastAgentDone >= lastDone {
-		t.Errorf("agent.done at index %d lands at/after run.turn.cancelled at index %d", lastAgentDone, lastDone)
+		t.Errorf("agent.done at index %d lands at/after turn.cancelled at index %d", lastAgentDone, lastDone)
 	}
 	last := events[lastDone]
 	if last.Payload["reason"] != "user_cancelled" {
-		t.Errorf("run.turn.cancelled reason = %v, want user_cancelled", last.Payload["reason"])
+		t.Errorf("turn.cancelled reason = %v, want user_cancelled", last.Payload["reason"])
 	}
 }

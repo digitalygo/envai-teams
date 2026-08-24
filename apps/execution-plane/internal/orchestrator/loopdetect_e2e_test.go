@@ -44,12 +44,12 @@ func TestChildToolLoopDetected(t *testing.T) {
 	rt.SetFilesystem(mem)
 	buf := &EventBuffer{}
 
-	_, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Vai")), buf)
+	_, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Vai")), buf)
 	if err == nil {
-		t.Fatal("Run() error = nil, want a wrapped tool loop error")
+		t.Fatal("ExecuteTurn() error = nil, want a wrapped tool loop error")
 	}
 	if !errors.Is(err, errToolLoop) {
-		t.Fatalf("Run() error = %v, want errToolLoop wrapped in %q", err, errToolLoop)
+		t.Fatalf("ExecuteTurn() error = %v, want errToolLoop wrapped in %q", err, errToolLoop)
 	}
 	if got := len(provider.ChildCalls()); got >= maxChildIterations {
 		t.Errorf("child calls = %d, want far fewer than maxChildIterations %d", got, maxChildIterations)
@@ -86,12 +86,12 @@ func TestParentDelegateLoopDetected(t *testing.T) {
 	rt := newTestRuntime(resolver, provider)
 	buf := &EventBuffer{}
 
-	completion, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
+	completion, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
 	if err == nil {
-		t.Fatal("Run() error = nil, want a wrapped tool loop error")
+		t.Fatal("ExecuteTurn() error = nil, want a wrapped tool loop error")
 	}
 	if !errors.Is(err, errToolLoop) {
-		t.Fatalf("Run() error = %v, want errToolLoop wrapped in %q", err, errToolLoop)
+		t.Fatalf("ExecuteTurn() error = %v, want errToolLoop wrapped in %q", err, errToolLoop)
 	}
 	if completion.Status != StatusFailed {
 		t.Errorf("completion.Status = %q, want %q", completion.Status, StatusFailed)

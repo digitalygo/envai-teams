@@ -7,8 +7,9 @@ import (
 )
 
 // RecordFromCompletion maps a terminal orchestrator Completion to the
-// metadata-only completions.Record persisted by the writer. The user is
-// passed separately; DurationMs derives from StartedAt/FinishedAt.
+// metadata-only completions.Record persisted by the writer: one record per
+// turn (orchestrator + subagents), carrying the per-turn usage totals. The
+// user is passed separately; DurationMs derives from StartedAt/FinishedAt.
 func RecordFromCompletion(c Completion, userID string) completions.Record {
 	var finishedAt *time.Time
 	var durationMs *int64

@@ -19,7 +19,7 @@ func (rt *Runtime) ChildCount() int {
 }
 
 // TestBackgroundDrainQueuedOnCancel admits 9 background delegates in one turn
-// (8 fill the running slots, the 9th stays QUEUED), then cancels the run: Run
+// (8 fill the turnning slots, the 9th stays QUEUED), then cancels the turn: Run
 // returns canceled, the queued child is unregistered and its context
 // cancelled, no synthetic outcome is injected for it and it never made a
 // provider call.
@@ -66,9 +66,11 @@ func TestBackgroundDrainQueuedOnCancel(t *testing.T) {
 		completion Completion
 		err        error
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	done := make(chan runResult, 1)
 	go func() {
-		c, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Vai")), &EventBuffer{})
+		c, err := rt.ExecuteTurn(ctx, testRequest("cht_1", testUser("Vai")), &EventBuffer{})
 		done <- runResult{c, err}
 	}()
 
@@ -102,14 +104,12 @@ func TestBackgroundDrainQueuedOnCancel(t *testing.T) {
 		t.Fatalf("ChildCount() before cancel = %d, want 9", got)
 	}
 
-	if !rt.CancelChat(context.Background(), "cht_1") {
-		t.Fatal("CancelChat() = false, want true for a live run")
-	}
+	cancel()
 
 	select {
 	case res := <-done:
 		if res.err != nil {
-			t.Fatalf("Run() error = %v, want nil (cancellation is not a failure)", res.err)
+			t.Fatalf("ExecuteTurn() error = %v, want nil (cancellation is not a failure)", res.err)
 		}
 		if res.completion.Status != StatusCanceled {
 			t.Errorf("completion.Status = %q, want canceled", res.completion.Status)
@@ -120,13 +120,13 @@ func TestBackgroundDrainQueuedOnCancel(t *testing.T) {
 
 	// The queued child is unregistered and its cancel was invoked.
 	if _, ok := rt.lookupChild(queuedID); ok {
-		t.Errorf("queued child %s still registered after Run returned", queuedID)
+		t.Errorf("queued child %s still registered after ExecuteTurn returned", queuedID)
 	}
 	if queuedChild.ctx.Err() == nil {
-		t.Error("queued child context is not cancelled after Run returned")
+		t.Error("queued child context is not cancelled after ExecuteTurn returned")
 	}
 	if got := rt.ChildCount(); got != 0 {
-		t.Errorf("ChildCount() = %d after Run, want 0 (no leaked children)", got)
+		t.Errorf("ChildCount() = %d after ExecuteTurn, want 0 (no leaked children)", got)
 	}
 
 	// No provider call ever happened for the queued child, and no synthetic
@@ -189,20 +189,20 @@ func TestBackgroundDrainRepeatedCycles(t *testing.T) {
 			completion Completion
 			err        error
 		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 		done := make(chan runResult, 1)
 		go func() {
-			c, err := rt.Run(context.Background(), testRequest(chatID, testUser("Vai")), &EventBuffer{})
+			c, err := rt.ExecuteTurn(ctx, testRequest(chatID, testUser("Vai")), &EventBuffer{})
 			done <- runResult{c, err}
 		}()
 
 		waitForCalls(t, provider, (2+maxRunningBackground)*cycle)
-		if !rt.CancelChat(context.Background(), chatID) {
-			t.Fatalf("cycle %d: CancelChat() = false, want true for a live run", cycle)
-		}
+		cancel()
 		select {
 		case res := <-done:
 			if res.err != nil {
-				t.Fatalf("cycle %d: Run() error = %v, want nil", cycle, res.err)
+				t.Fatalf("cycle %d: ExecuteTurn() error = %v, want nil", cycle, res.err)
 			}
 			if res.completion.Status != StatusCanceled {
 				t.Errorf("cycle %d: completion.Status = %q, want canceled", cycle, res.completion.Status)
@@ -212,7 +212,7 @@ func TestBackgroundDrainRepeatedCycles(t *testing.T) {
 		}
 
 		if got := rt.ChildCount(); got != 0 {
-			t.Fatalf("cycle %d: ChildCount() = %d after Run, want 0 (registry leaked)", cycle, got)
+			t.Fatalf("cycle %d: ChildCount() = %d after ExecuteTurn, want 0 (registry leaked)", cycle, got)
 		}
 	}
 }

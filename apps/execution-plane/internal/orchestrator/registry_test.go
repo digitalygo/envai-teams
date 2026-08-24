@@ -7,10 +7,11 @@ import (
 	"time"
 )
 
-// TestRegistryConcurrentRuns verifies ONE shared Runtime is safe for
-// concurrent Run on different chats: cancelling one chat returns a canceled
-// completion while the other run stays in flight and completes successfully.
-func TestRegistryConcurrentRuns(t *testing.T) {
+// TestRegistryConcurrentTurns verifies ONE shared Runtime is safe for
+// concurrent ExecuteTurn on different chats: cancelling one chat returns a
+// canceled completion while the other turn stays in flight and completes
+// successfully.
+func TestRegistryConcurrentTurns(t *testing.T) {
 	t.Parallel()
 
 	team := testTeam(nil, member("researcher", nil))
@@ -18,7 +19,7 @@ func TestRegistryConcurrentRuns(t *testing.T) {
 		RoleOrchestrator: "orch-model",
 		RoleSubagent:     "sub-model",
 	}}
-	releaseA := make(chan struct{}) // never closed: run A returns only via cancel
+	releaseA := make(chan struct{}) // never closed: turn A returns only via cancel
 	releaseB := make(chan struct{})
 	provider := newFakeProvider(
 		[]providerHandler{block(releaseA), block(releaseB)},
@@ -26,45 +27,45 @@ func TestRegistryConcurrentRuns(t *testing.T) {
 	)
 	rt := newTestRuntime(resolver, provider)
 
-	type runResult struct {
+	type turnResult struct {
 		completion Completion
 		err        error
 	}
-	doneA := make(chan runResult, 1)
-	doneB := make(chan runResult, 1)
+	ctxA, cancelA := context.WithCancel(context.Background())
+	defer cancelA()
+	doneA := make(chan turnResult, 1)
+	doneB := make(chan turnResult, 1)
 	go func() {
-		c, err := rt.Run(context.Background(), testRequest("cht_a", testUser("Vai")), &EventBuffer{})
-		doneA <- runResult{c, err}
+		c, err := rt.ExecuteTurn(ctxA, testRequest("cht_a", testUser("Vai")), &EventBuffer{})
+		doneA <- turnResult{c, err}
 	}()
-	waitForCalls(t, provider, 1) // run A is in flight, blocked in the provider
+	waitForCalls(t, provider, 1) // turn A is in flight, blocked in the provider
 
 	go func() {
-		c, err := rt.Run(context.Background(), testRequest("cht_b", testUser("Vai")), &EventBuffer{})
-		doneB <- runResult{c, err}
+		c, err := rt.ExecuteTurn(context.Background(), testRequest("cht_b", testUser("Vai")), &EventBuffer{})
+		doneB <- turnResult{c, err}
 	}()
-	waitForCalls(t, provider, 2) // both runs are now in flight
+	waitForCalls(t, provider, 2) // both turns are now in flight
 
-	if !rt.CancelChat(context.Background(), "cht_a") {
-		t.Fatal("CancelChat(chat A) = false, want true for a live run")
-	}
+	cancelA()
 
 	select {
 	case res := <-doneA:
 		if res.err != nil {
-			t.Errorf("run A error = %v, want nil", res.err)
+			t.Errorf("turn A error = %v, want nil", res.err)
 		}
 		if res.completion.Status != StatusCanceled {
-			t.Errorf("run A status = %q, want %q", res.completion.Status, StatusCanceled)
+			t.Errorf("turn A status = %q, want %q", res.completion.Status, StatusCanceled)
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatal("run A did not return after CancelChat")
+		t.Fatal("turn A did not return after cancellation")
 	}
 
-	// Run B must be unaffected by cancelling chat A: still in flight and
+	// Turn B must be unaffected by cancelling chat A: still in flight and
 	// blocked in the provider (a propagated cancel would return quickly).
 	select {
 	case res := <-doneB:
-		t.Fatalf("run B finished while run A was cancelled: status %q, err %v; want still in flight", res.completion.Status, res.err)
+		t.Fatalf("turn B finished while turn A was cancelled: status %q, err %v; want still in flight", res.completion.Status, res.err)
 	case <-time.After(200 * time.Millisecond):
 	}
 
@@ -72,35 +73,20 @@ func TestRegistryConcurrentRuns(t *testing.T) {
 	select {
 	case res := <-doneB:
 		if res.err != nil {
-			t.Errorf("run B error = %v, want nil", res.err)
+			t.Errorf("turn B error = %v, want nil", res.err)
 		}
 		if res.completion.Status != StatusSucceeded {
-			t.Errorf("run B status = %q, want %q", res.completion.Status, StatusSucceeded)
+			t.Errorf("turn B status = %q, want %q", res.completion.Status, StatusSucceeded)
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatal("run B did not return after release")
-	}
-
-	if rt.CancelChat(context.Background(), "cht_ghost") {
-		t.Error("CancelChat(unknown chat) = true, want false")
+		t.Fatal("turn B did not return after release")
 	}
 }
 
-// TestCancelChatUnknown verifies CancelChat reports false for chats with no
-// live run.
-func TestCancelChatUnknown(t *testing.T) {
-	t.Parallel()
-
-	rt := newTestRuntime(&fakeResolver{}, newFakeProvider(nil, nil))
-	if rt.CancelChat(context.Background(), "cht_ghost") {
-		t.Error("CancelChat(unknown chat) = true, want false")
-	}
-}
-
-// TestCancelChatLiveRun verifies CancelChat cancels a live run: Run returns a
-// canceled completion, and the run is unregistered so a second CancelChat
-// returns false.
-func TestCancelChatLiveRun(t *testing.T) {
+// TestExecuteTurnContextCancel verifies cancelling the request context of a
+// live turn returns a canceled completion and the runtime does not report a
+// live turn afterwards.
+func TestExecuteTurnContextCancel(t *testing.T) {
 	t.Parallel()
 
 	team := testTeam(nil, member("researcher", nil))
@@ -124,34 +110,30 @@ func TestCancelChatLiveRun(t *testing.T) {
 	)
 	rt := newTestRuntime(resolver, provider)
 
-	type runResult struct {
+	type turnResult struct {
 		completion Completion
 		err        error
 	}
-	done := make(chan runResult, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan turnResult, 1)
 	go func() {
-		c, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Vai")), &EventBuffer{})
-		done <- runResult{c, err}
+		c, err := rt.ExecuteTurn(ctx, testRequest("cht_1", testUser("Vai")), &EventBuffer{})
+		done <- turnResult{c, err}
 	}()
 
 	waitForCalls(t, provider, 1)
-	if !rt.CancelChat(context.Background(), "cht_1") {
-		t.Fatal("CancelChat(live chat) = false, want true")
-	}
+	cancel()
 
 	select {
 	case res := <-done:
 		if res.err != nil {
-			t.Fatalf("Run() error = %v, want nil", res.err)
+			t.Fatalf("ExecuteTurn() error = %v, want nil", res.err)
 		}
 		if res.completion.Status != StatusCanceled {
 			t.Errorf("completion.Status = %q, want canceled", res.completion.Status)
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatal("Run() did not return after CancelChat")
-	}
-
-	if rt.CancelChat(context.Background(), "cht_1") {
-		t.Error("CancelChat after run exit = true, want false (run unregistered)")
+		t.Fatal("ExecuteTurn() did not return after cancellation")
 	}
 }

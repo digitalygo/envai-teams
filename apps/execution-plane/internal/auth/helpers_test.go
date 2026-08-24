@@ -17,10 +17,9 @@ const testULID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 
 // SQL statements as executed by the database layer, shared by mocks.
 const (
-	revokeQuery = `SELECT revoked_at IS NOT NULL FROM api_keys WHERE id = $1`
-	keyQuery    = `SELECT user_id, revoked_at IS NOT NULL FROM api_keys WHERE id = $1`
-	wsQuery     = `SELECT 1 FROM workspaces WHERE id = $1 AND user_id = $2`
-	chatQuery   = `SELECT 1 FROM chats WHERE id = $1 AND workspace_id = $2`
+	revokeQuery     = `SELECT revoked_at IS NOT NULL FROM api_keys WHERE id = $1`
+	keyQuery        = `SELECT user_id, revoked_at IS NOT NULL FROM api_keys WHERE id = $1`
+	chatTargetQuery = `SELECT c.workspace_id, c.team_id FROM chats c JOIN workspaces w ON w.id = c.workspace_id AND w.user_id = c.user_id WHERE c.id = $1 AND c.user_id = $2 AND w.user_id = $2`
 )
 
 func testUserID() string       { return "usr_" + testULID }

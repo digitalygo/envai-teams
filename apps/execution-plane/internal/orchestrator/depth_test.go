@@ -70,9 +70,9 @@ func TestDepthLimitAllowsOrchestratorDelegation(t *testing.T) {
 	rt := newTestRuntime(resolver, provider)
 	buf := &EventBuffer{}
 
-	completion, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Vai")), buf)
+	completion, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Vai")), buf)
 	if err != nil {
-		t.Fatalf("Run() error = %v", err)
+		t.Fatalf("ExecuteTurn() error = %v", err)
 	}
 	if completion.Status != StatusSucceeded {
 		t.Fatalf("completion.Status = %q, want succeeded", completion.Status)

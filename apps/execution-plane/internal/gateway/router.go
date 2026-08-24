@@ -7,56 +7,62 @@ import (
 	"os"
 
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/auth"
+	"github.com/digitalygo/envai-api/apps/execution-plane/internal/chat"
+	"github.com/digitalygo/envai-api/apps/execution-plane/internal/completions"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/orchestrator"
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/run"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/sprites"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/subagent"
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// NewRouter builds the chi router for the execution plane.
-// The Agent Team Protocol run surface (/api/v1/runs*, /api/v1/capabilities)
+// NewRouter builds the chi router for the execution plane and returns it with
+// the chat manager that drives it (the manager is exposed so the embedding
+// process can mark active turns interrupted on graceful shutdown).
+// The Agent Team Protocol chat surface (/api/v1/chats/*, /api/v1/capabilities)
 // is served over SSE plus control endpoints, protected by JWT auth; /health
 // stays public. Dependencies (Redis, Postgres, JWKS) are lazy, so the
 // gateway starts even when they are temporarily unreachable.
-func NewRouter(ctx context.Context) (http.Handler, error) {
+func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	cfg := auth.ConfigFromEnv()
 
 	db, err := auth.NewDB(ctx, cfg.DatabaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("auth db: %w", err)
+		return nil, nil, fmt.Errorf("auth db: %w", err)
 	}
 
 	rdb, err := auth.NewRedisClient(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("auth redis: %w", err)
+		return nil, nil, fmt.Errorf("auth redis: %w", err)
 	}
 	revoker := auth.NewRevocationChecker(rdb, cfg.DenyListKey, cfg.DenyListCacheTTL, cfg.DenyCacheMaxEntries, db)
 
 	jwks := auth.NewJWKSClientWithCooldown(cfg.JWKSURL, cfg.JWKSRefresh, cfg.JWKSRefreshCooldown, &http.Client{Timeout: cfg.HTTPTimeout})
 
-	authMW := auth.New(jwks, revoker, db, cfg.CompletionBodyLimit)
+	authMW := auth.New(jwks, revoker, db)
 
 	subCfg := subagent.ConfigFromEnv()
 	provider := orchestrator.NewOpenRouterClient(os.Getenv("OPENROUTER_API_KEY"), os.Getenv("OPENROUTER_BASE_URL"))
 	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("orchestrator db: %w", err)
+		return nil, nil, fmt.Errorf("orchestrator db: %w", err)
 	}
 	store := orchestrator.NewStore(pool)
 	rt := orchestrator.NewRuntime(store, provider, subCfg)
 
-	// The per-workspace fake filesystem adapter is created by the run
-	// manager at session open (see run.Manager.newWorkspaceFS), so the
-	// runtime here only wires the ephemeral code executor: the execute
-	// tool of every subagent resolves against the sandbox, while the
-	// knowledge tools (read/list/stat/write) resolve against the
-	// workspace-scoped adapter carried by each CompletionRequest.
+	// The per-workspace fake filesystem adapter is created by the chat
+	// manager at chat creation (see chat.Manager.newWorkspaceFS), so the
+	// runtime here only wires the ephemeral code executor: the execute tool
+	// of every subagent resolves against the sandbox, while the knowledge
+	// tools (read/list/stat/write) resolve against the workspace-scoped
+	// adapter carried by each CompletionRequest.
 	rt.SetCodeExecutor(sprites.New(sprites.ConfigFromEnv()))
-	mgr := run.NewManager(rt, store, run.DefaultConfig())
+	// Completion metadata persists for every turn: one record per turn
+	// (orchestrator + subagents), written best-effort by the runtime.
+	rt.SetWriter(completions.NewPGWriter(pool))
+	mgr := chat.NewManager(rt, store, chat.DefaultConfig())
 
-	api := &api{mgr: mgr}
+	api := &api{mgr: mgr, authDB: db}
 
 	r := chi.NewRouter()
 
@@ -65,19 +71,33 @@ func NewRouter(ctx context.Context) (http.Handler, error) {
 		_, _ = w.Write([]byte(`{"status":"up"}`))
 	})
 
-	r.Post("/api/v1/runs", authMW.Wrap(http.HandlerFunc(api.openRun)).ServeHTTP)
-	r.Get("/api/v1/runs", authMW.Wrap(http.HandlerFunc(api.listRuns)).ServeHTTP)
-	r.Post("/api/v1/runs/restore", authMW.Wrap(http.HandlerFunc(api.restoreRun)).ServeHTTP)
-	r.Post("/api/v1/runs/fork", authMW.Wrap(http.HandlerFunc(api.forkRun)).ServeHTTP)
-	r.Get("/api/v1/runs/{run_id}", authMW.WrapAuthenticate(http.HandlerFunc(api.getRun)).ServeHTTP)
-	r.Get("/api/v1/runs/{run_id}/events", authMW.WrapAuthenticate(http.HandlerFunc(api.eventsRun)).ServeHTTP)
-	r.Post("/api/v1/runs/{run_id}/input", authMW.WrapAuthenticate(http.HandlerFunc(api.inputRun)).ServeHTTP)
-	r.Post("/api/v1/runs/{run_id}/cancel", authMW.WrapAuthenticate(http.HandlerFunc(api.cancelRun)).ServeHTTP)
-	r.Post("/api/v1/runs/{run_id}/close", authMW.WrapAuthenticate(http.HandlerFunc(api.closeRun)).ServeHTTP)
-	r.Post("/api/v1/runs/{run_id}/tool-output", authMW.WrapAuthenticate(http.HandlerFunc(api.toolOutputRun)).ServeHTTP)
-	r.Post("/api/v1/runs/{run_id}/approval", authMW.WrapAuthenticate(http.HandlerFunc(api.approvalRun)).ServeHTTP)
-	r.Post("/api/v1/runs/{run_id}/steer", authMW.WrapAuthenticate(http.HandlerFunc(api.steerRun)).ServeHTTP)
-	r.Get("/api/v1/capabilities", authMW.WrapAuthenticate(http.HandlerFunc(api.capabilities)).ServeHTTP)
+	// JSON POST bodies are bounded by the gateway itself (the auth
+	// middleware no longer reads bodies); the SSE and cancel routes carry no
+	// body.
+	bodyLimit := withBodyLimit(cfg.CompletionBodyLimit)
 
-	return r, nil
+	r.Post("/api/v1/chats/{chat_id}/messages", authMW.Wrap(bodyLimit(http.HandlerFunc(api.messagesChat))).ServeHTTP)
+	r.Get("/api/v1/chats/{chat_id}/events", authMW.Wrap(http.HandlerFunc(api.eventsChat)).ServeHTTP)
+	r.Post("/api/v1/chats/{chat_id}/cancel", authMW.Wrap(http.HandlerFunc(api.cancelChat)).ServeHTTP)
+	r.Post("/api/v1/chats/{chat_id}/steer", authMW.Wrap(bodyLimit(http.HandlerFunc(api.steerChat))).ServeHTTP)
+	r.Post("/api/v1/chats/{chat_id}/tool-output", authMW.Wrap(bodyLimit(http.HandlerFunc(api.toolOutputChat))).ServeHTTP)
+	r.Post("/api/v1/chats/{chat_id}/approval", authMW.Wrap(bodyLimit(http.HandlerFunc(api.approvalChat))).ServeHTTP)
+	r.Post("/api/v1/chats/{chat_id}/fork", authMW.Wrap(bodyLimit(http.HandlerFunc(api.forkChat))).ServeHTTP)
+	r.Get("/api/v1/capabilities", authMW.Wrap(http.HandlerFunc(api.capabilities)).ServeHTTP)
+
+	return r, mgr, nil
+}
+
+// withBodyLimit returns a handler wrapper limiting the request body to limit
+// bytes via http.MaxBytesReader, so JSON handlers reject oversized payloads
+// with 413.
+func withBodyLimit(limit int64) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Body != nil {
+				r.Body = http.MaxBytesReader(w, r.Body, limit)
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }

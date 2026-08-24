@@ -1,4 +1,4 @@
-package run
+package chat
 
 import (
 	"context"
@@ -44,42 +44,38 @@ func (p *scriptedProvider) Chat(_ context.Context, _ string, _ []orchestrator.Me
 	return resp, nil
 }
 
-// TestManagerOpenCreatesPerWorkspaceFS verifies that Manager.Open creates
-// one workspace-scoped fake filesystem adapter per session and that sessions
-// of different workspaces never share the same instance.
-func TestManagerOpenCreatesWorkspaceFS(t *testing.T) {
+// TestManagerGetOrCreateCreatesWorkspaceFS verifies that GetOrCreate creates
+// one workspace-scoped fake filesystem adapter per chat and that chats of
+// different workspaces never share the same instance.
+func TestManagerGetOrCreateCreatesWorkspaceFS(t *testing.T) {
 	t.Parallel()
 
 	cfg := DefaultConfig()
 	cfg.FSCfg = fakesystem.Config{} // empty APIURL: in-memory adapter
 	mgr, _ := newTestManager(t, newOKProvider(), cfg)
 
-	sessA, err := mgr.Open(context.Background(), testUserID, "ws_alpha", testChatID, testTeamID)
+	cA, err := mgr.GetOrCreate(context.Background(), testUserID, "ws_alpha", "cht_alpha")
 	if err != nil {
-		t.Fatalf("Open(ws_alpha) error = %v", err)
+		t.Fatalf("GetOrCreate(ws_alpha) error = %v", err)
 	}
-	t.Cleanup(func() { _ = sessA.Close() })
-
-	fsA, ok := sessA.fs.(*fakesystem.Memory)
+	fsA, ok := cA.fs.(*fakesystem.Memory)
 	if !ok {
-		t.Fatalf("session fs = %T, want *fakesystem.Memory", sessA.fs)
+		t.Fatalf("chat fs = %T, want *fakesystem.Memory", cA.fs)
 	}
 	if fsA.WorkspaceID() != "ws_alpha" {
-		t.Errorf("session fs WorkspaceID() = %q, want ws_alpha", fsA.WorkspaceID())
+		t.Errorf("chat fs WorkspaceID() = %q, want ws_alpha", fsA.WorkspaceID())
 	}
 
-	sessB, err := mgr.Open(context.Background(), testUserID, "ws_beta", testChatID, testTeamID)
+	cB, err := mgr.GetOrCreate(context.Background(), testUserID, "ws_beta", "cht_beta")
 	if err != nil {
-		t.Fatalf("Open(ws_beta) error = %v", err)
+		t.Fatalf("GetOrCreate(ws_beta) error = %v", err)
 	}
-	t.Cleanup(func() { _ = sessB.Close() })
-
-	fsB, ok := sessB.fs.(*fakesystem.Memory)
+	fsB, ok := cB.fs.(*fakesystem.Memory)
 	if !ok {
-		t.Fatalf("session fs = %T, want *fakesystem.Memory", sessB.fs)
+		t.Fatalf("chat fs = %T, want *fakesystem.Memory", cB.fs)
 	}
 	if fsB.WorkspaceID() != "ws_beta" {
-		t.Errorf("session fs WorkspaceID() = %q, want ws_beta", fsB.WorkspaceID())
+		t.Errorf("chat fs WorkspaceID() = %q, want ws_beta", fsB.WorkspaceID())
 	}
 	if fsA == fsB {
 		t.Error("two workspaces share the same fake filesystem instance")
@@ -109,15 +105,15 @@ func TestNewWorkspaceFSSelectsAdapter(t *testing.T) {
 	}
 }
 
-// TestSessionInputPassesWorkspaceFS drives a full turn through Session.Input
+// TestChatStartTurnPassesWorkspaceFS drives a full turn through Chat.StartTurn
 // where the subagent reads /MEMORY.md with the read tool. The runtime has no
-// adapter installed, so the read can only succeed if Input hands the
-// session-scoped fake filesystem to the CompletionRequest: the tool result
-// must contain the file seeded on the session adapter.
-func TestSessionInputPassesWorkspaceFS(t *testing.T) {
+// adapter installed, so the read can only succeed if StartTurn hands the
+// chat-scoped fake filesystem to the CompletionRequest: the tool result must
+// contain the file seeded on the chat adapter.
+func TestChatStartTurnPassesWorkspaceFS(t *testing.T) {
 	t.Parallel()
 
-	const wsID = "ws_session"
+	const wsID = "ws_turnchat"
 	team := orchestrator.TeamDefinition{
 		ID:   testTeamID,
 		Name: "Test team",
@@ -162,27 +158,25 @@ func TestSessionInputPassesWorkspaceFS(t *testing.T) {
 	}
 	resolver.team = team
 
-	sess, err := mgr.Open(context.Background(), testUserID, wsID, testChatID, testTeamID)
+	c, err := mgr.GetOrCreate(context.Background(), testUserID, wsID, testChatID)
 	if err != nil {
-		t.Fatalf("Open() error = %v", err)
+		t.Fatalf("GetOrCreate() error = %v", err)
 	}
-	t.Cleanup(func() { _ = sess.Close() })
-
-	mem, ok := sess.fs.(*fakesystem.Memory)
+	mem, ok := c.fs.(*fakesystem.Memory)
 	if !ok {
-		t.Fatalf("session fs = %T, want *fakesystem.Memory", sess.fs)
+		t.Fatalf("chat fs = %T, want *fakesystem.Memory", c.fs)
 	}
 	if err := mem.Preseed(map[string][]byte{"/MEMORY.md": []byte("ws2e-seeded-memory")}); err != nil {
 		t.Fatalf("preseed: %v", err)
 	}
 
-	if err := sess.Input(context.Background(), "Vai"); err != nil {
-		t.Fatalf("Input() error = %v", err)
+	if err := c.StartTurn(context.Background(), "Vai"); err != nil {
+		t.Fatalf("StartTurn() error = %v", err)
 	}
-	waitForEventType(t, sess, orchestrator.EventRunTurnCompleted)
+	waitForEventType(t, c, orchestrator.EventTurnCompleted)
 
 	completes := 0
-	for _, e := range sess.Replay(0) {
+	for _, e := range c.Replay(0) {
 		if e.Type != orchestrator.EventAgentToolComplete {
 			continue
 		}

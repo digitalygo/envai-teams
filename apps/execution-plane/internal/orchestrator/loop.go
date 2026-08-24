@@ -9,7 +9,7 @@ import (
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/fakesystem"
 )
 
-type runState struct {
+type turnState struct {
 	rt   *Runtime
 	ctx  context.Context
 	req  CompletionRequest
@@ -31,7 +31,7 @@ type runState struct {
 	inject  chan string
 }
 
-func (st *runState) emit(t string, agent *AgentRef, payload map[string]any) error {
+func (st *turnState) emit(t string, agent *AgentRef, payload map[string]any) error {
 	e := NewEvent(t, agent, payload)
 	if err := st.sink.Emit(st.ctx, e); err != nil {
 		return fmt.Errorf("orchestrator: emit %s: %w", t, err)
@@ -39,7 +39,7 @@ func (st *runState) emit(t string, agent *AgentRef, payload map[string]any) erro
 	return nil
 }
 
-func (st *runState) addUsage(promptTokens, completionTokens int, costUSD float64) {
+func (st *turnState) addUsage(promptTokens, completionTokens int, costUSD float64) {
 	st.usageMu.Lock()
 	defer st.usageMu.Unlock()
 	st.parent.Usage.PromptTokens += promptTokens
@@ -47,7 +47,7 @@ func (st *runState) addUsage(promptTokens, completionTokens int, costUSD float64
 	st.parent.Usage.CostUSD += costUSD
 }
 
-func (st *runState) aggregateChild(c *Completion) {
+func (st *turnState) aggregateChild(c *Completion) {
 	st.usageMu.Lock()
 	defer st.usageMu.Unlock()
 	st.parent.Usage.PromptTokens += c.Usage.PromptTokens
@@ -67,12 +67,12 @@ func (st *runState) aggregateChild(c *Completion) {
 	st.parent.SubagentModels = append(st.parent.SubagentModels, c.Model)
 }
 
-func (rt *Runtime) runParentTurn(st *runState) error {
+func (rt *Runtime) executeParentLoop(st *turnState) error {
 	var delegateFPs []string
 	var delegateWarnings int
 	for {
 		if err := st.ctx.Err(); err != nil {
-			return errRunCancelled
+			return errTurnCancelled
 		}
 		if st.turns >= maxParentIterations {
 			return errMaxIterations
@@ -96,7 +96,7 @@ func (rt *Runtime) runParentTurn(st *runState) error {
 		}
 		if err != nil {
 			if st.ctx.Err() != nil {
-				return errRunCancelled
+				return errTurnCancelled
 			}
 			return err
 		}
@@ -157,7 +157,7 @@ func (rt *Runtime) runParentTurn(st *runState) error {
 	}
 }
 
-func (rt *Runtime) buildParentMessages(st *runState) []Message {
+func (rt *Runtime) buildParentMessages(st *turnState) []Message {
 	out := make([]Message, 0, len(st.history)+1)
 	out = append(out, Message{
 		Role:    "system",

@@ -234,10 +234,14 @@ func TestPgbouncerIsolation(t *testing.T) {
 	check("AuthorizeKey", func() error { return authdb.AuthorizeKey(ctx, fx.keyID, fx.userID) }, nil)
 	check("AuthorizeKey mismatch", func() error { return authdb.AuthorizeKey(ctx, fx.keyID, fx.otherUserID) }, auth.ErrKeyUserMismatch)
 	check("AuthorizeKey missing", func() error { return authdb.AuthorizeKey(ctx, "key_does_not_exist", fx.userID) }, auth.ErrKeyNotFound)
-	check("AuthorizeWorkspace", func() error { return authdb.AuthorizeWorkspace(ctx, fx.workspaceID, fx.userID) }, nil)
-	check("AuthorizeWorkspace denied", func() error { return authdb.AuthorizeWorkspace(ctx, fx.workspaceID, fx.otherUserID) }, auth.ErrWorkspaceDenied)
-	check("AuthorizeChat", func() error { return authdb.AuthorizeChat(ctx, fx.chatID, fx.workspaceID) }, nil)
-	check("AuthorizeChat denied", func() error { return authdb.AuthorizeChat(ctx, fx.chatID, "wsp_other") }, auth.ErrChatDenied)
+	check("ResolveChatTarget", func() error {
+		_, err := authdb.ResolveChatTarget(ctx, fx.chatID, fx.userID)
+		return err
+	}, nil)
+	check("ResolveChatTarget foreign", func() error {
+		_, err := authdb.ResolveChatTarget(ctx, fx.chatID, fx.otherUserID)
+		return err
+	}, auth.ErrChatNotFound)
 }
 
 // TestPgbouncerRuntimeForegroundWithRealTeam runs the full runtime against
@@ -269,14 +273,14 @@ func TestPgbouncerRuntimeForegroundWithRealTeam(t *testing.T) {
 	}
 
 	buf := &EventBuffer{}
-	completion, err := rt.Run(ctx, CompletionRequest{
+	completion, err := rt.ExecuteTurn(ctx, CompletionRequest{
 		UserID:      fx.userID,
 		WorkspaceID: fx.workspaceID,
 		ChatID:      fx.chatID,
 		Messages:    []Message{{Role: "user", Content: "Vai"}},
 	}, buf)
 	if err != nil {
-		t.Fatalf("Run() error = %v", err)
+		t.Fatalf("ExecuteTurn() error = %v", err)
 	}
 	if completion.Status != StatusSucceeded {
 		t.Errorf("completion.Status = %q, want succeeded", completion.Status)
@@ -306,8 +310,8 @@ func TestPgbouncerRuntimeForegroundWithRealTeam(t *testing.T) {
 	if got := len(eventsOfType(events, EventAgentDone)); got != 1 {
 		t.Errorf("agent.done count = %d, want 1", got)
 	}
-	if last := events[len(events)-1]; last.Type != EventRunTurnCompleted {
-		t.Errorf("final event = %q, want run.turn.completed", last.Type)
+	if last := events[len(events)-1]; last.Type != EventTurnCompleted {
+		t.Errorf("final event = %q, want turn.completed", last.Type)
 	}
 }
 
@@ -337,14 +341,14 @@ func TestPgbouncerRuntimeBackgroundWithRealTeam(t *testing.T) {
 	rt.SetFilesystem(fakesystem.NewMemory(fx.workspaceID))
 
 	buf := &EventBuffer{}
-	completion, err := rt.Run(ctx, CompletionRequest{
+	completion, err := rt.ExecuteTurn(ctx, CompletionRequest{
 		UserID:      fx.userID,
 		WorkspaceID: fx.workspaceID,
 		ChatID:      fx.chatID,
 		Messages:    []Message{{Role: "user", Content: "Vai"}},
 	}, buf)
 	if err != nil {
-		t.Fatalf("Run() error = %v", err)
+		t.Fatalf("ExecuteTurn() error = %v", err)
 	}
 	if completion.Status != StatusSucceeded {
 		t.Errorf("completion.Status = %q, want succeeded", completion.Status)
@@ -379,15 +383,15 @@ func TestPgbouncerRuntimeBackgroundWithRealTeam(t *testing.T) {
 		t.Errorf("aggregated tokens = %d, want %d", completion.Usage.PromptTokens+completion.Usage.CompletionTokens, want)
 	}
 	events := buf.Events()
-	if last := events[len(events)-1]; last.Type != EventRunTurnCompleted {
-		t.Errorf("final event = %q, want run.turn.completed", last.Type)
+	if last := events[len(events)-1]; last.Type != EventTurnCompleted {
+		t.Errorf("final event = %q, want turn.completed", last.Type)
 	}
-	donePayload := firstPayload(events, EventRunTurnCompleted)
+	donePayload := firstPayload(events, EventTurnCompleted)
 	usage, ok := donePayload["usage"].(map[string]any)
 	if !ok {
-		t.Fatal("run.turn.completed usage missing")
+		t.Fatal("turn.completed usage missing")
 	}
 	if usage["input_tokens"] != 32 || usage["output_tokens"] != 54 {
-		t.Errorf("run.turn.completed usage = %v, want 32/54", usage)
+		t.Errorf("turn.completed usage = %v, want 32/54", usage)
 	}
 }

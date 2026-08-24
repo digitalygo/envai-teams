@@ -1,0 +1,487 @@
+package chat
+
+import (
+	"context"
+	"strings"
+	"sync"
+
+	"github.com/digitalygo/envai-api/apps/execution-plane/internal/fakesystem"
+	"github.com/digitalygo/envai-api/apps/execution-plane/internal/orchestrator"
+)
+
+// subscriberBuffer is the capacity of every subscriber channel; a slow
+// subscriber is dropped by the non-blocking fan-out instead of blocking the
+// chat.
+const subscriberBuffer = 256
+
+// Chat is one Agent Team Protocol chat: the replayable event buffer, the
+// subscriber fan-out, the SSE stream and the turn lifecycle. Sequence numbers
+// are monotonic per chat and continuous across turns, so replay with
+// ?after=<seq> returns the full chat tail regardless of how many turns have
+// passed. All methods are safe for concurrent use.
+type Chat struct {
+	manager     *Manager
+	cfg         Config
+	chatID      string
+	userID      string
+	workspaceID string
+	teamID      string
+	model       string
+	instanceID  string
+	// fs is the workspace-scoped fake filesystem adapter of this chat,
+	// created by Manager.GetOrCreate and handed to every CompletionRequest.
+	fs fakesystem.Filesystem
+
+	mu sync.Mutex
+	// nextSeq starts at 1 and is monotonic per chat across turns.
+	nextSeq        int64
+	events         []orchestrator.Event
+	subscribers    map[chan orchestrator.Event]struct{}
+	history        []orchestrator.Message
+	currentTurnID  string
+	turnCancel     context.CancelFunc
+	turnInProgress bool
+	// terminalDone guards exactly-one-terminal-event per turn: the runtime
+	// emits one terminal event and any duplicate (for example the runtime
+	// turn.cancelled racing a shutdown turn.failed) is dropped.
+	terminalDone bool
+	// Cumulative turn usage/cost over the chat lifetime: the conversation
+	// totals injected into every terminal event as chat_usage/chat_cost.
+	chatInputTokens   int
+	chatOutputTokens  int
+	chatToolCalls     int
+	chatSpriteMS      int64
+	chatSpriteRAMGBMs int64
+	chatCostUSD       float64
+	forkInitialized   bool
+}
+
+// newChat builds a live chat: no events are buffered until the first turn
+// starts, so the first event of a new chat is the first turn.started.
+func newChat(m *Manager, cfg Config, userID, workspaceID, chatID, teamID, model string, fs fakesystem.Filesystem) *Chat {
+	return &Chat{
+		manager:     m,
+		cfg:         cfg,
+		chatID:      chatID,
+		userID:      userID,
+		workspaceID: workspaceID,
+		teamID:      teamID,
+		model:       model,
+		instanceID:  orchestrator.NewInstanceID(),
+		fs:          fs,
+		nextSeq:     1,
+		events:      make([]orchestrator.Event, 0, 64),
+		subscribers: make(map[chan orchestrator.Event]struct{}),
+	}
+}
+
+// ChatID returns the chat id.
+func (c *Chat) ChatID() string { return c.chatID }
+
+// UserID returns the owner user id.
+func (c *Chat) UserID() string { return c.userID }
+
+// WorkspaceID returns the workspace the chat belongs to.
+func (c *Chat) WorkspaceID() string { return c.workspaceID }
+
+// TeamID returns the team bound to the chat.
+func (c *Chat) TeamID() string { return c.teamID }
+
+// TurnID returns the id of the active turn, or of the most recently started
+// turn when the chat is idle. The id is the orchestrator completion id
+// (cmpl_<ulid>); it stays set until the next turn starts, so handlers can
+// answer 202 {"turn_id": ...} race-free for the turn they just started,
+// cancelled or steered.
+func (c *Chat) TurnID() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.currentTurnID
+}
+
+// TurnInProgress reports whether a turn is currently running.
+func (c *Chat) TurnInProgress() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.turnInProgress
+}
+
+// StartTurn starts a turn with message as the user input and returns
+// immediately: the user message is appended to the chat history BEFORE the
+// orchestrator launches, and the turn runs in a goroutine streaming into the
+// chat buffer. The turn id is a fresh orchestrator completion id
+// (cmpl_<ulid>) that becomes the envelope turn_id of every event of the
+// turn. A message arriving while a turn is active is rejected with
+// ErrTurnInProgress; a blank message is rejected with ErrInvalidMessage.
+func (c *Chat) StartTurn(ctx context.Context, message string) error {
+	if strings.TrimSpace(message) == "" {
+		return ErrInvalidMessage
+	}
+
+	c.mu.Lock()
+	if c.turnInProgress {
+		c.mu.Unlock()
+		return ErrTurnInProgress
+	}
+	if err := ctx.Err(); err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	c.turnInProgress = true
+	c.terminalDone = false
+	c.currentTurnID = orchestrator.NewCompletionID()
+	turnID := c.currentTurnID
+	c.history = append(c.history, orchestrator.Message{Role: "user", Content: message})
+	turnCtx, turnCancel := context.WithCancel(context.Background())
+	c.turnCancel = turnCancel
+	req := orchestrator.CompletionRequest{
+		UserID:         c.userID,
+		WorkspaceID:    c.workspaceID,
+		ChatID:         c.chatID,
+		TeamID:         c.teamID,
+		CompletionID:   turnID,
+		InstanceID:     c.instanceID,
+		RequestedModel: c.model,
+		Filesystem:     c.fs,
+		Messages:       append([]orchestrator.Message(nil), c.history...),
+	}
+	c.mu.Unlock()
+
+	go func() {
+		var finalText string
+		sink := orchestrator.EventSinkFunc(func(_ context.Context, e orchestrator.Event) error {
+			switch e.Type {
+			case orchestrator.EventTurnCompleted:
+				c.appendTerminalTurn(e, finalText, true)
+			case orchestrator.EventTurnCancelled, orchestrator.EventTurnFailed:
+				// A cancelled or failed turn never commits text to the
+				// history; only a completed turn does.
+				c.appendTerminalEvent(e)
+			default:
+				c.appendEvent(e)
+			}
+			if e.Type == orchestrator.EventAgentTextDone && e.Agent != nil && e.Agent.InstanceID == c.instanceID {
+				if text, _ := e.Payload["text"].(string); text != "" {
+					finalText = text
+				}
+			}
+			return nil
+		})
+		_, _ = c.manager.rt.ExecuteTurn(turnCtx, req, sink)
+
+		// The terminal handler already cleared the active state; this cleanup
+		// only applies when the turn ended without a terminal event (runtime
+		// validation failure) and is scoped to THIS turn so a late goroutine
+		// can never clobber the state of a turn started afterwards.
+		c.mu.Lock()
+		if c.turnInProgress && c.currentTurnID == turnID {
+			c.turnInProgress = false
+			c.turnCancel = nil
+		}
+		c.mu.Unlock()
+		turnCancel()
+	}()
+
+	return nil
+}
+
+// appendTerminalTurn commits the final orchestrator text to the history (for
+// a completed turn), accumulates the turn usage/cost into the chat totals,
+// injects chat_usage/chat_cost into the terminal event payload and buffers
+// the event, atomically under c.mu. Exactly one terminal event per turn is
+// buffered and the active turn state is cleared at the terminal event: a turn
+// ends when the orchestrator emits its final event, so a message accepted
+// right after the terminal never races the goroutine cleanup.
+func (c *Chat) appendTerminalTurn(e orchestrator.Event, finalText string, completed bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.terminalForLocked(e) {
+		return
+	}
+	c.terminalDone = true
+	if completed && finalText != "" {
+		c.history = append(c.history, orchestrator.Message{Role: "assistant", Content: finalText})
+	}
+	c.accumulateLocked(e)
+	c.appendEventLocked(e)
+	c.turnInProgress = false
+	c.turnCancel = nil
+}
+
+// appendTerminalEvent buffers a terminal event without committing history:
+// used for turn.cancelled, turn.failed and the shutdown interruption event.
+func (c *Chat) appendTerminalEvent(e orchestrator.Event) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.terminalForLocked(e) {
+		return
+	}
+	c.terminalDone = true
+	c.accumulateLocked(e)
+	c.appendEventLocked(e)
+	c.turnInProgress = false
+	c.turnCancel = nil
+}
+
+// terminalForLocked reports whether e may be buffered as the terminal event
+// of the current turn: a turn must be active, no terminal must have been
+// buffered yet, and the event must belong to the active turn. The turn_id
+// match drops stale terminals of a previous turn whose goroutine is still
+// unwinding after a newer turn already started. Callers hold c.mu.
+func (c *Chat) terminalForLocked(e orchestrator.Event) bool {
+	if !c.turnInProgress || c.terminalDone {
+		return false
+	}
+	turnID, _ := e.Payload["turn_id"].(string)
+	return turnID == "" || turnID == c.currentTurnID
+}
+
+// interruptActiveTurn marks the active turn (if any) as interrupted: it
+// buffers the single terminal turn.failed with code "interrupted", clears
+// the active turn state and cancels the running orchestrator so the work
+// stops promptly. The runtime's own terminal event for the cancelled context
+// is dropped by the exactly-one guard.
+func (c *Chat) interruptActiveTurn() {
+	c.mu.Lock()
+	if !c.turnInProgress || c.terminalDone {
+		c.mu.Unlock()
+		return
+	}
+	c.terminalDone = true
+	turnID := c.currentTurnID
+	cancel := c.turnCancel
+	e := orchestrator.NewEvent(orchestrator.EventTurnFailed, nil, map[string]any{
+		"turn_id": turnID,
+		"code":    "interrupted",
+		"message": "turn interrupted by gateway shutdown",
+		"usage":   map[string]any{},
+		"cost":    float64(0),
+	})
+	c.injectChatTotalsLocked(e)
+	// turnInProgress is still true here so appendEventLocked captures the
+	// envelope turn_id of the interrupted turn.
+	c.appendEventLocked(e)
+	c.turnInProgress = false
+	c.turnCancel = nil
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// accumulateLocked adds the turn usage/cost carried by a terminal event to
+// the chat totals and injects chat_usage/chat_cost into the event payload.
+// Callers hold c.mu.
+func (c *Chat) accumulateLocked(e orchestrator.Event) {
+	usage, _ := e.Payload["usage"].(map[string]any)
+	c.chatInputTokens += usageInt(usage, "input_tokens")
+	c.chatOutputTokens += usageInt(usage, "output_tokens")
+	c.chatToolCalls += usageInt(usage, "tool_calls")
+	c.chatSpriteMS += usageInt64(usage, "sprite_ms")
+	c.chatSpriteRAMGBMs += usageInt64(usage, "sprite_ram_gb_ms")
+	if cost, ok := e.Payload["cost"].(float64); ok {
+		c.chatCostUSD += cost
+	}
+	c.injectChatTotalsLocked(e)
+}
+
+// injectChatTotalsLocked writes the cumulative chat usage/cost into the
+// terminal event payload. Callers hold c.mu.
+func (c *Chat) injectChatTotalsLocked(e orchestrator.Event) {
+	e.Payload["chat_usage"] = map[string]any{
+		"input_tokens":     c.chatInputTokens,
+		"output_tokens":    c.chatOutputTokens,
+		"tool_calls":       c.chatToolCalls,
+		"sprite_ms":        c.chatSpriteMS,
+		"sprite_ram_gb_ms": c.chatSpriteRAMGBMs,
+		"cost_usd":         c.chatCostUSD,
+	}
+	e.Payload["chat_cost"] = c.chatCostUSD
+}
+
+// usageInt reads an int-valued usage field tolerating int, int64 and float64
+// representations (in-process and JSON-round-tripped payloads).
+func usageInt(usage map[string]any, key string) int {
+	switch v := usage[key].(type) {
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case float64:
+		return int(v)
+	}
+	return 0
+}
+
+// usageInt64 reads an int64-valued usage field tolerating int, int64 and
+// float64 representations.
+func usageInt64(usage map[string]any, key string) int64 {
+	switch v := usage[key].(type) {
+	case int64:
+		return v
+	case int:
+		return int64(v)
+	case float64:
+		return int64(v)
+	}
+	return 0
+}
+
+// CancelTurn cancels the in-flight turn: the orchestrator context is
+// cancelled and the runtime emits turn.cancelled as its terminal event (see
+// internal/orchestrator/runtime.go finish). Without an active turn it
+// answers ErrNoTurnInProgress.
+func (c *Chat) CancelTurn() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.turnInProgress {
+		return ErrNoTurnInProgress
+	}
+	if c.turnCancel != nil {
+		c.turnCancel()
+	}
+	return nil
+}
+
+// SteerTurn emits turn.steered with the steer text for the active turn;
+// target_agent_id is included only when non-empty. Steering applies to the
+// active turn only and never mutates the chat history; without an active
+// turn it answers ErrNoTurnInProgress. Actual mid-turn delivery to the LLM
+// is out of scope for this slice: the event is echoed so clients can trace
+// steering.
+func (c *Chat) SteerTurn(text, targetAgentID string) error {
+	c.mu.Lock()
+	if !c.turnInProgress {
+		c.mu.Unlock()
+		return ErrNoTurnInProgress
+	}
+	payload := map[string]any{
+		"turn_id": c.currentTurnID,
+		"text":    text,
+	}
+	if targetAgentID != "" {
+		payload["target_agent_id"] = targetAgentID
+	}
+	e := orchestrator.NewEvent(orchestrator.EventTurnSteered, nil, payload)
+	c.appendEventLocked(e)
+	c.mu.Unlock()
+	return nil
+}
+
+// Replay returns deep copies of the buffered events with Seq greater than
+// after, in emission order.
+func (c *Chat) Replay(after int64) []orchestrator.Event {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]orchestrator.Event, 0, len(c.events))
+	for _, e := range c.events {
+		if e.Seq > after {
+			out = append(out, cloneEvent(e))
+		}
+	}
+	return out
+}
+
+// Subscribe registers a buffered subscriber channel for live events and
+// returns it with a cancel func that deregisters and closes the channel.
+func (c *Chat) Subscribe() (<-chan orchestrator.Event, func()) {
+	ch := make(chan orchestrator.Event, subscriberBuffer)
+	c.mu.Lock()
+	c.subscribers[ch] = struct{}{}
+	c.mu.Unlock()
+
+	var once sync.Once
+	cancel := func() {
+		once.Do(func() {
+			c.mu.Lock()
+			if _, ok := c.subscribers[ch]; ok {
+				delete(c.subscribers, ch)
+				close(ch)
+			}
+			c.mu.Unlock()
+		})
+	}
+	return ch, cancel
+}
+
+// appendEvent assigns the envelope chat_id/v/seq/turn_id, buffers the event
+// and fans it out to subscribers.
+func (c *Chat) appendEvent(e orchestrator.Event) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.appendEventLocked(e)
+}
+
+func (c *Chat) appendEventLocked(e orchestrator.Event) int64 {
+	e.V = 2
+	e.Seq = c.nextSeq
+	c.nextSeq++
+	e.ChatID = c.chatID
+	if c.turnInProgress {
+		turnID := c.currentTurnID
+		e.TurnID = &turnID
+	}
+	if len(c.events) >= c.cfg.MaxBufferedEvents {
+		// Drop the oldest event, in place, keeping the buffer bounded.
+		c.events = append(c.events[:0], c.events[1:]...)
+	}
+	c.events = append(c.events, e)
+	for ch := range c.subscribers {
+		select {
+		case ch <- cloneEvent(e):
+		default:
+		}
+	}
+	return e.Seq
+}
+
+// heartbeatPing returns a wire-only ping envelope with the chat id filled and
+// a null turn_id, without assigning a seq, buffering the event or fanning it
+// out to subscribers. Chat.Stream writes the returned event directly to the
+// requesting connection so pings never enter the replay buffer nor evict
+// buffered events.
+func (c *Chat) heartbeatPing() orchestrator.Event {
+	e := orchestrator.NewEvent(orchestrator.EventPing, nil, map[string]any{})
+	e.ChatID = c.chatID
+	return e
+}
+
+// cloneEvent deep-copies an event so replay and fan-out consumers never
+// mutate the shared buffer entries.
+func cloneEvent(e orchestrator.Event) orchestrator.Event {
+	if e.Agent != nil {
+		a := *e.Agent
+		e.Agent = &a
+	}
+	if e.TurnID != nil {
+		v := *e.TurnID
+		e.TurnID = &v
+	}
+	e.Payload = clonePayload(e.Payload)
+	return e
+}
+
+func clonePayload(p map[string]any) map[string]any {
+	if p == nil {
+		return nil
+	}
+	out := make(map[string]any, len(p))
+	for k, v := range p {
+		out[k] = cloneValue(v)
+	}
+	return out
+}
+
+func cloneValue(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		return clonePayload(t)
+	case []any:
+		out := make([]any, len(t))
+		for i, e := range t {
+			out[i] = cloneValue(e)
+		}
+		return out
+	default:
+		return v
+	}
+}

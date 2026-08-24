@@ -8,14 +8,11 @@ import (
 )
 
 const (
-	EventRunStarted             = "run.started"
-	EventRunClosed              = "run.closed"
-	EventRunExpired             = "run.expired"
-	EventRunFailed              = "run.failed"
-	EventRunSteered             = "run.steered"
-	EventRunTurnStarted         = "run.turn.started"
-	EventRunTurnCompleted       = "run.turn.completed"
-	EventRunTurnCancelled       = "run.turn.cancelled"
+	EventTurnStarted            = "turn.started"
+	EventTurnCompleted          = "turn.completed"
+	EventTurnCancelled          = "turn.cancelled"
+	EventTurnFailed             = "turn.failed"
+	EventTurnSteered            = "turn.steered"
 	EventAgentStarted           = "agent.started"
 	EventAgentPlan              = "agent.plan"
 	EventAgentTextDelta         = "agent.text.delta"
@@ -41,8 +38,8 @@ const (
 	EventPing                   = "ping"
 )
 
-// AgentRef identifies one agent instance of a run: the per-run instance id,
-// the agent definition name, the runtime role and the parent instance id
+// AgentRef identifies one agent instance of a turn: the per-turn instance
+// id, the agent definition name, the runtime role and the parent instance id
 // (empty for the root orchestrator).
 type AgentRef struct {
 	InstanceID string `json:"instance_id"`
@@ -71,7 +68,7 @@ func (a *AgentRef) MarshalJSON() ([]byte, error) {
 }
 
 // agentParentID returns the JSON value for the parent_id field: null when the
-// agent is the root of the run, the id string otherwise.
+// agent is the root of the turn, the id string otherwise.
 func agentParentID(id string) any {
 	if id == "" {
 		return nil
@@ -88,15 +85,17 @@ type Usage struct {
 	CostUSD          float64
 }
 
-// Event is one ATP stream envelope. V is the envelope version, Seq and RunID
-// are filled by the gateway session layer. Payload holds the type-specific
-// fields (docs/envai-aaas-progetto.md §7.2.2).
+// Event is one ATP stream envelope. V is the envelope version, Seq and ChatID
+// are filled by the chat layer; TurnID carries the orchestrator completion id
+// (cmpl_<ulid>) of the turn the event belongs to and is null for wire-only
+// pings. Payload holds the type-specific fields.
 type Event struct {
 	V         int            `json:"v"`
 	ID        string         `json:"id"`
 	Seq       int64          `json:"seq"`
 	Timestamp time.Time      `json:"ts"`
-	RunID     string         `json:"run_id"`
+	ChatID    string         `json:"chat_id"`
+	TurnID    *string        `json:"turn_id"`
 	Agent     *AgentRef      `json:"agent"`
 	Type      string         `json:"type"`
 	Payload   map[string]any `json:"data"`
@@ -114,12 +113,12 @@ func (f EventSinkFunc) Emit(ctx context.Context, e Event) error {
 	return f(ctx, e)
 }
 
-// NewEvent builds an ATP envelope filling V, ID and Timestamp. Seq and RunID
-// are left at their zero values: the gateway session layer fills them. The
-// payload map is stored as given; callers must not mutate it after emission.
+// NewEvent builds an ATP envelope filling V, ID and Timestamp. Seq, ChatID and
+// TurnID are left at their zero values: the chat layer fills them. The payload
+// map is stored as given; callers must not mutate it after emission.
 func NewEvent(t string, agent *AgentRef, payload map[string]any) Event {
 	return Event{
-		V:         1,
+		V:         2,
 		ID:        NewEventID(),
 		Timestamp: time.Now().UTC(),
 		Agent:     agent,
@@ -151,10 +150,21 @@ func (b *EventBuffer) Events() []Event {
 			a := *e.Agent
 			e.Agent = &a
 		}
+		e.TurnID = cloneTurnID(e.TurnID)
 		e.Payload = copyEventPayload(e.Payload)
 		out[i] = e
 	}
 	return out
+}
+
+// cloneTurnID deep-copies a turn id pointer so consumers never share or
+// mutate the buffer's TurnID storage.
+func cloneTurnID(t *string) *string {
+	if t == nil {
+		return nil
+	}
+	v := *t
+	return &v
 }
 
 func copyEventPayload(p map[string]any) map[string]any {

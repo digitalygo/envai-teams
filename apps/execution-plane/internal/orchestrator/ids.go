@@ -12,7 +12,6 @@ const (
 	completionIDPrefix = "cmpl_"
 	eventIDPrefix      = "evt_"
 	instanceIDPrefix   = "ag_"
-	turnIDPrefix       = "turn_"
 	callIDPrefix       = "call_"
 )
 
@@ -27,14 +26,9 @@ func NewEventID() string {
 }
 
 // NewInstanceID returns a fresh orchestrator instance id: one per agent
-// instance of a run (the root orchestrator and every subagent).
+// instance of a turn (the root orchestrator and every subagent).
 func NewInstanceID() string {
 	return instanceIDPrefix + newULID()
-}
-
-// NewTurnID returns a fresh turn id for one run of the orchestrator.
-func NewTurnID() string {
-	return turnIDPrefix + newULID()
 }
 
 // NewCallID returns a fresh tool call id for one agent.tool.start/

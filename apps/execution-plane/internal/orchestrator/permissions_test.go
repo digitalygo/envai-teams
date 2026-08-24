@@ -39,8 +39,8 @@ func TestPermissionsDerivation(t *testing.T) {
 		rt := newTestRuntime(resolver, provider)
 		buf := &EventBuffer{}
 
-		if _, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Vai")), buf); err != nil {
-			t.Fatalf("Run() error = %v", err)
+		if _, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Vai")), buf); err != nil {
+			t.Fatalf("ExecuteTurn() error = %v", err)
 		}
 		childCalls := provider.ChildCalls()
 		if len(childCalls) != 1 {
@@ -74,8 +74,8 @@ func TestPermissionsDerivation(t *testing.T) {
 		rt := newTestRuntime(resolver, provider)
 		buf := &EventBuffer{}
 
-		if _, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Vai")), buf); err != nil {
-			t.Fatalf("Run() error = %v", err)
+		if _, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Vai")), buf); err != nil {
+			t.Fatalf("ExecuteTurn() error = %v", err)
 		}
 		childCalls := provider.ChildCalls()
 		if len(childCalls) != 1 {
@@ -108,8 +108,8 @@ func TestPermissionsDerivation(t *testing.T) {
 		rt := NewRuntime(resolver, provider, subagent.Config{SubagentDepth: 1}, "delegate_task")
 		buf := &EventBuffer{}
 
-		if _, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Vai")), buf); err != nil {
-			t.Fatalf("Run() error = %v", err)
+		if _, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Vai")), buf); err != nil {
+			t.Fatalf("ExecuteTurn() error = %v", err)
 		}
 		if got := permissionsSummary(firstSystem(provider.ChildCalls()[0])); got != "read" {
 			t.Errorf("derived permissions summary = %q, want read (delegate_task denied)", got)
