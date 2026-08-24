@@ -52,6 +52,7 @@ Request bodies lose the routing identifiers (`workspace_id`, `chat_id`) which mo
 - A turn opens when the gateway accepts a message and starts the orchestrator loop. It ends only when the orchestrator emits its final `completed` event. Subagent completion alone never ends a turn.
 - The turn is identified by the orchestrator completion id (`cmpl_<ulid>`). Events belonging to the turn carry this identifier so clients correlate activity without any run id.
 - Cancel and steer apply to the active turn only and never mutate chat history.
+- Loop and iteration guards (hard iteration cap on subagent loops, repetitive-loop escalation) bound one turn's work and reset at every new turn. No cumulative per-chat budget exists: usage counters may be recorded for observability, but a chat is never expired, throttled or refused because of its accumulated turns or history. Context reduction keeps long lived conversations viable.
 - If the gateway restarts while a turn is active, the stream reports the interrupted turn with a terminal event before new messages are accepted. No expiry timers carry over from the run model.
 
 ### Event sequencing

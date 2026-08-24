@@ -23,6 +23,7 @@ A conversation is one durable thing with one continuous history. Clients send me
 - **Work ends when the answer is complete**: the turn finishes only when the orchestrating agent delivers its final result; helper agents finishing earlier do not end anything.
 - **Continuous history**: events are numbered per conversation without gaps across turns, so a reconnecting client resumes exactly where it left off.
 - **Steps belong to the conversation**: the step count is measured over the whole life of a conversation and accumulates across its messages; starting a new message never resets or splits it.
+- **Guardrails reset every message**: work-in-progress limits apply within a single exchange and never accumulate into a lifetime budget; an old conversation is never slowed down or refused for its age.
 - **Branching by copy**: a client can duplicate a fresh conversation with the history of another one; afterwards the two evolve independently.
 
 ### User segments
