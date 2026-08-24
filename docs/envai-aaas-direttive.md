@@ -22,6 +22,7 @@ envai-aaas/
 │       ├── cmd/gateway/        # main http SSE + WS
 │       ├── internal/
 │       │   ├── gateway/        # http, sse, websocket, jwks, rate limit
+│       │   ├── chat/           # stato chat in memoria: turno attivo, buffer eventi, sequenza
 │       │   ├── orchestrator/   # loop orchestratore, intercetta delegate_task
 │       │   ├── subagent/       # loop subagent, permessi, depth, modello
 │       │   ├── fakesystem/     # client per fake-filesystem api
@@ -32,8 +33,8 @@ envai-aaas/
 ├── packages/
 │   ├── fake-filesystem/        # Go — digitalygo/fake-filesystem-for-agents come modulo
 │   └── contracts/              # OpenAPI 3.1 + tipi eventi condivisi (json schema)
-│       ├── openapi.yaml        # /api/v1/api-keys, /api/v1/runs, /api/v1/capabilities
-│       └── events.json         # tipi eventi (run.*, agent.*, approval.*)
+│       ├── openapi.yaml        # /api/v1/api-keys, /api/v1/chats, /api/v1/capabilities
+│       └── events.json         # tipi eventi (turn.*, agent.*, approval.*)
 ├── infra/
 │   ├── edge/                   # Caddyfile o Traefik config (routing per path)
 │   ├── fly/                    # fly.toml per gateway, Sprite config
@@ -54,7 +55,7 @@ Regole monorepo:
 
 - **un solo Postgres** — migration solo in `apps/control-plane`, Go non migra mai, solo `SELECT/INSERT/UPDATE` con ruolo limitato via PgBouncer
 - **contratti condivisi** — `packages/contracts` è source of truth per api e eventi, sia Laravel che Go lo importano/generano
-- **edge routing per path** — verso Laravel: `/api/v1/api-keys`, `/api/v1/agents`, `/api/v1/teams`, `/api/v1/workspaces`, `/api/v1/models`, `/api/v1/memory`, `/api/v1/wiki`, `/api/v1/skills`, `/.well-known/jwks.json` — verso Go: `/api/v1/runs*`, `/api/v1/capabilities`
+- **edge routing per path** — verso Laravel: `/api/v1/api-keys`, `/api/v1/agents`, `/api/v1/teams`, `/api/v1/workspaces`, `/api/v1/models`, `/api/v1/memory`, `/api/v1/wiki`, `/api/v1/skills`, `/.well-known/jwks.json` — verso Go: `/api/v1/chats*`, `/api/v1/capabilities`
 - **versionamento** — tag unico `vX.Y.Z` per repo, changelog per app
 - **ci** — due pipeline: `control-plane` (phpunit, pint) e `execution-plane` (go test, golangci-lint), deploy separati
 

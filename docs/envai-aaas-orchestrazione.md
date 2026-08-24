@@ -12,14 +12,14 @@ Stack: Go gateway + container team Go + fake filesystem api + Sprite per session
 ## 2. Concetti
 
 - **team**: definizione salvata su Postgres `{orchestratore, members: [researcher, coder, explore...]}`. Ogni member ha `name`, `system_prompt`, `model` opzionale, `permission` e `mode` (`primary` o `subagent`).
-- **run**: una esecuzione (conversazione). Ogni run ha `run_id`, `workspace_id`, `chat_id`. La catena di delega si ricostruisce da `agent.parent_id` (null per l'orchestratore, valorizzato per il subagent) e serve a calcolare `depth`.
+- **chat**: l'unica entità di esecuzione (conversazione). Ogni chat ha `chat_id` (e `workspace_id`). Un turno si apre quando il gateway accetta un messaggio e termina solo con l'evento terminale dell'orchestratore. La catena di delega si ricostruisce da `agent.parent_id` (null per l'orchestratore, valorizzato per il subagent) e serve a calcolare `depth`.
 - **delegate_task**: unico tool visto dall'orchestratore. Non è un tool esterno, è intercettato dal gateway.
 
 ```
 orchestratore (LLM) --tool_call delegate_task--> gateway Go --goroutine--> subagent (LLM)
 ```
 
-Per il chiamante esterno resta un unico stream SSE per `run_id`, multiplexato con l'envelope `agent: {instance_id, name, role, parent_id}` (vedi agent-team-protocol §4).
+Per il chiamante esterno resta un unico stream SSE per `chat_id`, multiplexato con l'envelope `{v, id, seq, ts, chat_id, turn_id, agent: {instance_id, name, role, parent_id}, type, data}` (vedi agent-team-protocol §4).
 
 ## 3. Tool delegate_task
 
@@ -183,24 +183,24 @@ Registrazione: `chat_id -> []instance_id` in memoria (o Redis se gateway multi-i
 
 Il `task_id` è l'`instance_id` del child.
 
-- senza `task_id`: nuova sessione figlia fresca, contesto vuoto a parte il prompt che passi
-- con `task_id`: riprende la stessa sessione figlia con la sua history e i suoi tool output
+- senza `task_id`: nuovo contesto figlio fresco, vuoto a parte il prompt che passi
+- con `task_id`: riprende lo stesso contesto figlio con la sua history e i suoi tool output
 
 Utile quando l'orchestratore vuole continuare lo stesso subagent con contesto aggiuntivo senza ripartire da zero.
 
 ## 12. Streaming eventi
 
-Un unico stream per `run_id`, multiplexato. Ogni evento usa l'envelope `{v, id, seq, ts, run_id, agent: {instance_id, name, role, parent_id}, type, data}` definito nell'agent-team-protocol §4.
+Un unico stream per `chat_id`, multiplexato. Ogni evento usa l'envelope `{v, id, seq, ts, chat_id, turn_id, agent: {instance_id, name, role, parent_id}, type, data}` definito nell'agent-team-protocol §4.
 
 Il protocollo (agent-team-protocol §7) usa un namespace neutro. Gli eventi del team sono:
 
-- `run.started`, `run.turn.started`, `run.turn.completed`, `run.turn.cancelled`, `run.closed`, `run.expired`, `run.failed`, `run.steered`, `ping`
+- `turn.started`, `turn.completed`, `turn.cancelled`, `turn.failed`, `turn.steered`, `ping`
 - `agent.started`, `agent.plan`, `agent.text.delta`, `agent.text.done`, `agent.reasoning.delta`, `agent.reasoning.done`, `agent.delegated`, `agent.done`, `agent.failed`
 - `agent.tool.start`, `agent.tool.delta`, `agent.tool.complete`, `agent.tool.request`, `agent.tool.result` con discriminatore `kind ∈ {server, client, knowledge, code}`
 - `agent.escalate`, `agent.escalation.result`, `approval.request`, `approval.response`, `approval.expire`
 - `agent.artifact`, `agent.context.compacting`, `agent.context.compacted`
 
-`run.turn.completed` e `agent.done` portano `usage` e `cost_usd`. La delega non è un tipo a sé: l'orchestratore emette `agent.delegated` e il child `agent.started`, collegati da `parent_id`.
+`turn.completed` e `agent.done` portano `usage` e `cost_usd`. La delega non è un tipo a sé: l'orchestratore emette `agent.delegated` e il child `agent.started`, collegati da `parent_id`.
 
 Il client distingue orchestratore e subagent dal campo `agent` (per `role`), non da stream separati.
 
