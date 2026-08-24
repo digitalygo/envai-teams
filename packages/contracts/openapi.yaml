@@ -4,11 +4,13 @@ info:
   description: >
     Contract for the Envai AaaS HTTP surface covering both the execution plane and the control
     plane. The execution plane serves the Agent Team Protocol (ATP) through the Go gateway: the
-    caller opens a session, sends inputs and steers through small control endpoints, and reads
-    every agent's activity from one multiplexed SSE stream which is the single source of truth.
-    All endpoints live under the canonical `/api/v1` prefix; legacy `/v1` paths are not aliases
-    and receive no redirect. Event envelopes and per-type payloads are defined once in
-    `events.json` and referenced by the events endpoint through external `$ref`.
+    caller sends messages to a chat, steers or cancels the active turn through small control
+    endpoints, and reads every agent's activity from one multiplexed SSE stream which is the
+    single source of truth. The chat is the only execution entity: one chat holds one history
+    and hosts many turns, and no parallel run or session lifecycle exists beside it. All
+    endpoints live under the canonical `/api/v1` prefix; legacy `/v1` paths are not aliases and
+    receive no redirect. Event envelopes and per-type payloads are defined once in `events.json`
+    and referenced by the events endpoint through external `$ref`.
 
     The control plane surface served by Laravel is in scope here: workspaces, chats, completion
     metadata, agent definitions, teams, models, api keys, image operations, signed artifacts and
@@ -17,7 +19,7 @@ info:
     bare `{status: ok}` and the model catalogs which answer a top-level `{object, data,
     defaults}` object. Since 1.1.0 the image operations are reserved to authenticated api
     keys.
-  version: 1.1.0
+  version: 2.0.0
 
 servers:
   - url: http://localhost:8081/api/v1
@@ -29,99 +31,75 @@ security:
   - bearerAuth: []
 
 paths:
-  /runs:
+  /chats/{chat_id}/messages:
     post:
-      operationId: openRun
-      summary: Open a session
+      operationId: sendChatMessage
+      summary: Send a message and start a turn
       description: >
-        Opens a new run for the team selected by the chat. The execution plane
-        resolves the team from `chat.team_id` and the request must confirm it
-        through `team_id`. Returns the new `run_id`; the session then emits
-        `run.started` on the events stream.
+        Sends a user message to the chat. The message opens a turn: the
+        gateway resolves the team from `chat.team_id` and starts the
+        orchestrator loop, and the turn is identified by the orchestrator
+        completion id `cmpl_<ulid>` returned as `turn_id`. The server emits
+        `turn.started` with the message as the turn input. The request is
+        rejected with 409 when a turn is already in progress for the chat and
+        with 404 when the chat does not exist.
       tags:
-        - Runs
+        - Chat execution
+      parameters:
+        - $ref: '#/components/parameters/ChatId'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/OpenRunRequest'
+              $ref: '#/components/schemas/ChatMessageRequest'
       responses:
-        '201':
-          description: Session opened
+        '202':
+          description: Message accepted, turn started
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/RunOpened'
-        '401':
-          $ref: '#/components/responses/UnauthenticatedError'
-        '404':
-          $ref: '#/components/responses/NotFoundError'
-        '422':
-          $ref: '#/components/responses/ValidationError'
-
-    get:
-      operationId: listRuns
-      summary: List active sessions
-      description: >
-        Lists the active sessions for a workspace and chat pair. Sessions that
-        were closed or expired are deleted and not listed.
-      tags:
-        - Runs
-      parameters:
-        - $ref: '#/components/parameters/WorkspaceIdQuery'
-        - $ref: '#/components/parameters/ChatIdQuery'
-      responses:
-        '200':
-          description: Active sessions
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RunList'
+                $ref: '#/components/schemas/ChatMessageAccepted'
         '400':
           $ref: '#/components/responses/InvalidRequestError'
         '401':
           $ref: '#/components/responses/UnauthenticatedError'
-
-  /runs/{run_id}:
-    get:
-      operationId: getRun
-      summary: Get the status of a session
-      description: >
-        Returns the status of a live session. Closed and expired sessions are
-        deleted and answer 404.
-      tags:
-        - Runs
-      parameters:
-        - $ref: '#/components/parameters/RunId'
-      responses:
-        '200':
-          description: Session status
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '409':
+          description: A turn is already in progress for this chat
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/RunStatus'
-        '401':
-          $ref: '#/components/responses/UnauthenticatedError'
-        '404':
-          $ref: '#/components/responses/NotFoundError'
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  type: conflict
+                  code: turn_in_progress
+                  message: A turn is already in progress for this chat.
+                  details: null
+        '422':
+          $ref: '#/components/responses/ValidationError'
 
-  /runs/{run_id}/events:
+  /chats/{chat_id}/events:
     get:
-      operationId: streamRunEvents
-      summary: Stream session events
+      operationId: streamChatEvents
+      summary: Stream chat events
       description: >
         Server-Sent Events stream with one `data:` line per event, JSON
         encoded. Attach with `after=<seq>` to receive every event strictly
-        after that sequence number, so a disconnect never loses state. A
-        `ping` event is emitted periodically to keep proxies and load
-        balancers from closing the idle stream. Each `data:` line is one Agent
-        Team Protocol event envelope and `type` discriminates `data`; the
-        envelope and every per-type payload are defined in `events.json`.
+        after that sequence number, so a disconnect never loses state.
+        Sequence numbers are monotonic per chat and continuous across turns,
+        so replaying with `?after=<seq>` returns the full chat tail regardless
+        of how many turns have passed. A `ping` event is emitted periodically
+        to keep proxies and load balancers from closing the idle stream. Each
+        `data:` line is one Agent Team Protocol event envelope and `type`
+        discriminates `data`; the envelope and every per-type payload are
+        defined in `events.json`.
       tags:
-        - Runs
+        - Chat execution
       parameters:
-        - $ref: '#/components/parameters/RunId'
+        - $ref: '#/components/parameters/ChatId'
         - $ref: '#/components/parameters/AfterSeq'
       responses:
         '200':
@@ -137,7 +115,7 @@ paths:
               schema:
                 $ref: './events.json#/$defs/Event'
               example: >
-                data: {"v":1,"id":"evt_01j5abcdefghjkmnpqrstvwxyz","seq":42,"ts":"2026-08-17T14:00:00Z","run_id":"run_01j5abcdefghjkmnpqrstvwxyz","agent":null,"type":"run.started","data":{"workspace_id":"wsp_01j5abcdefghjkmnpqrstvwxyz","team_id":"team_01j5abcdefghjkmnpqrstvwxyz","model":"anthropic/claude-sonnet-4-5"}}
+                data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxyz","seq":42,"ts":"2026-08-17T14:00:00Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyz","agent":null,"type":"turn.completed","data":{"turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyz","usage":{"input_tokens":120,"output_tokens":450,"cost_usd":0.42,"duration_ms":8123,"sprite_ms":0},"cost":0.42,"chat_usage":{"input_tokens":300,"output_tokens":900,"cost_usd":0.95,"duration_ms":16246,"sprite_ms":0},"chat_cost":0.95,"finish_reason":"completed"}}
         '400':
           $ref: '#/components/responses/InvalidRequestError'
         '401':
@@ -145,173 +123,54 @@ paths:
         '404':
           $ref: '#/components/responses/NotFoundError'
 
-  /runs/{run_id}/input:
+  /chats/{chat_id}/cancel:
     post:
-      operationId: sendRunInput
-      summary: Send a user message
+      operationId: cancelChatTurn
+      summary: Cancel the active turn
       description: >
-        Sends a user message and starts a new turn. The server emits
-        `run.turn.started` with the message as the turn's input. The request
-        is rejected with 409 when a turn is already in progress.
+        Stops the active turn and emits `turn.cancelled`. In flight subagents
+        are cancelled through context propagation. The request is rejected
+        with 409 when no turn is in progress for the chat.
       tags:
-        - Runs
+        - Chat execution
       parameters:
-        - $ref: '#/components/parameters/RunId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/RunInputRequest'
-      responses:
-        '202':
-          description: Input accepted, turn started
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OperationAccepted'
-        '401':
-          $ref: '#/components/responses/UnauthenticatedError'
-        '404':
-          $ref: '#/components/responses/NotFoundError'
-        '409':
-          $ref: '#/components/responses/ConflictError'
-        '422':
-          $ref: '#/components/responses/ValidationError'
-
-  /runs/{run_id}/cancel:
-    post:
-      operationId: cancelRunTurn
-      summary: Cancel the current turn
-      description: >
-        Stops the current turn and emits `run.turn.cancelled`. The session
-        stays alive and idle; in flight subagents are cancelled through
-        context propagation. The request is rejected with 409 when no turn is
-        in progress.
-      tags:
-        - Runs
-      parameters:
-        - $ref: '#/components/parameters/RunId'
+        - $ref: '#/components/parameters/ChatId'
       responses:
         '202':
           description: Cancellation accepted
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OperationAccepted'
+                $ref: '#/components/schemas/TurnAccepted'
         '401':
           $ref: '#/components/responses/UnauthenticatedError'
         '404':
           $ref: '#/components/responses/NotFoundError'
         '409':
-          $ref: '#/components/responses/ConflictError'
-
-  /runs/{run_id}/close:
-    post:
-      operationId: closeRun
-      summary: Close and delete the session
-      description: >
-        Stops everything and deletes the session. The server emits `run.closed`
-        and terminates the stream.
-      tags:
-        - Runs
-      parameters:
-        - $ref: '#/components/parameters/RunId'
-      responses:
-        '202':
-          description: Close accepted
+          description: No turn is in progress for this chat
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OperationAccepted'
-        '401':
-          $ref: '#/components/responses/UnauthenticatedError'
-        '404':
-          $ref: '#/components/responses/NotFoundError'
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  type: conflict
+                  code: no_turn_in_progress
+                  message: No turn is in progress for this chat.
+                  details: null
 
-  /runs/{run_id}/tool-output:
+  /chats/{chat_id}/steer:
     post:
-      operationId: resolveRunTool
-      summary: Resolve a client tool call
-      description: >
-        Resolves a client tool call (`agent.tool.request`) with the client
-        output. Only the branch that issued the call resumes; the server
-        echoes `agent.tool.result`. The request is rejected with 409 when
-        there is no pending client call for `call_id`.
-      tags:
-        - Runs
-      parameters:
-        - $ref: '#/components/parameters/RunId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ToolOutputRequest'
-      responses:
-        '202':
-          description: Tool output accepted
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OperationAccepted'
-        '401':
-          $ref: '#/components/responses/UnauthenticatedError'
-        '404':
-          $ref: '#/components/responses/NotFoundError'
-        '409':
-          $ref: '#/components/responses/ConflictError'
-        '422':
-          $ref: '#/components/responses/ValidationError'
-
-  /runs/{run_id}/approval:
-    post:
-      operationId: resolveRunApproval
-      summary: Resolve an approval
-      description: >
-        Resolves a pending `approval.request` with the user's decision. The
-        orchestrator resumes and relays the decision to the escalating
-        subagent through `agent.escalation.result`; the server echoes
-        `approval.response`. The request is rejected with 409 when there is no
-        pending approval for `approval_id`.
-      tags:
-        - Runs
-      parameters:
-        - $ref: '#/components/parameters/RunId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ApprovalRequest'
-      responses:
-        '202':
-          description: Approval resolved
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OperationAccepted'
-        '401':
-          $ref: '#/components/responses/UnauthenticatedError'
-        '404':
-          $ref: '#/components/responses/NotFoundError'
-        '409':
-          $ref: '#/components/responses/ConflictError'
-        '422':
-          $ref: '#/components/responses/ValidationError'
-
-  /runs/{run_id}/steer:
-    post:
-      operationId: steerRun
+      operationId: steerChatTurn
       summary: Inject guidance mid turn
       description: >
-        Injects guidance into a running turn. The text is delivered at the
-        next tool boundary. `target_agent_id` is optional and targets the
-        orchestrator when omitted. The server echoes `run.steered`.
+        Injects guidance into the active turn. The text is delivered at the
+        next tool boundary; `target_agent_id` is optional and targets the
+        orchestrator when omitted. The server echoes `turn.steered`.
       tags:
-        - Runs
+        - Chat execution
       parameters:
-        - $ref: '#/components/parameters/RunId'
+        - $ref: '#/components/parameters/ChatId'
       requestBody:
         required: true
         content:
@@ -324,7 +183,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OperationAccepted'
+                $ref: '#/components/schemas/TurnAccepted'
         '401':
           $ref: '#/components/responses/UnauthenticatedError'
         '404':
@@ -332,32 +191,36 @@ paths:
         '422':
           $ref: '#/components/responses/ValidationError'
 
-  /runs/restore:
+  /chats/{chat_id}/tool-output:
     post:
-      operationId: restoreRun
-      summary: Reopen a session from client held context
+      operationId: resolveChatTool
+      summary: Resolve a client tool call
       description: >
-        Reopens a session from context the client retained after the last
-        `agent.context.compacted`. The first `orchestrator_context` element is
-        the compacted context; the following elements are the orchestrator's
-        assistant messages. The server reconstructs the orchestrator's state
-        from this alone; subagents are not restored because they are ephemeral
-        and their synthesis is already in the orchestrator output.
+        Resolves a client tool call (`agent.tool.request`) with the client
+        output. Not implemented: the endpoint is a stub and answers 409 until
+        client tool resolution is supported.
       tags:
-        - Restore and fork
+        - Chat execution
+      parameters:
+        - $ref: '#/components/parameters/ChatId'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/RestoreRunRequest'
+              $ref: '#/components/schemas/ToolOutputRequest'
       responses:
-        '201':
-          description: Session restored
+        '409':
+          description: Not implemented, tool output resolution is unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/RunOpened'
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  type: conflict
+                  message: Tool output resolution is not implemented.
+                  details: null
         '401':
           $ref: '#/components/responses/UnauthenticatedError'
         '404':
@@ -365,40 +228,100 @@ paths:
         '422':
           $ref: '#/components/responses/ValidationError'
 
-  /runs/fork:
+  /chats/{chat_id}/approval:
     post:
-      operationId: forkRun
-      summary: Branch a session
+      operationId: resolveChatApproval
+      summary: Resolve an approval
       description: >
-        Branches a new session from a live run (`source.type` `run_id`, with
-        optional `event_id` to start from that exact event) or from client
-        held context (`source.type` `context`, which behaves like restore but
-        marks the new run as divergent). Forking from `event_id` requires the
-        source run to still be live, 409 otherwise. The new session's
-        `run.started` carries `forked_from`.
+        Resolves a pending `approval.request` with the user's decision. Not
+        implemented: the endpoint is a stub and answers 409 until approval
+        resolution is supported.
       tags:
-        - Restore and fork
+        - Chat execution
+      parameters:
+        - $ref: '#/components/parameters/ChatId'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ForkRunRequest'
+              $ref: '#/components/schemas/ApprovalRequest'
       responses:
-        '201':
-          description: Session forked
+        '409':
+          description: Not implemented, approval resolution is unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/RunForked'
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  type: conflict
+                  message: Approval resolution is not implemented.
+                  details: null
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /chats/{chat_id}/fork:
+    post:
+      operationId: forkChat
+      summary: Branch a chat
+      description: >
+        Copies the conversation context of the source chat into a destination
+        chat created beforehand through the control plane. The gateway
+        validates that the destination chat exists, belongs to the same
+        workspace and user and carries no history and no active turn;
+        violations answer 422. The request is rejected with 409 when a turn is
+        in progress for the source chat. After a successful fork the two chats
+        evolve independently.
+      tags:
+        - Chat execution
+      parameters:
+        - $ref: '#/components/parameters/ChatId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ForkChatRequest'
+      responses:
+        '200':
+          description: Chat forked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatForked'
         '401':
           $ref: '#/components/responses/UnauthenticatedError'
         '404':
           $ref: '#/components/responses/NotFoundError'
         '409':
-          $ref: '#/components/responses/ConflictError'
+          description: A turn is in progress for this chat
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  type: conflict
+                  code: turn_in_progress
+                  message: A turn is in progress for this chat.
+                  details: null
         '422':
-          $ref: '#/components/responses/ValidationError'
+          description: Invalid fork destination
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  type: validation_error
+                  code: invalid_fork_destination
+                  message: The destination chat is not valid for forking.
+                  details: null
 
   /capabilities:
     get:
@@ -693,7 +616,7 @@ paths:
         - name: status
           in: query
           required: false
-          description: Filter by run status
+          description: Filter by completion status
           schema:
             type: string
             enum: [running, succeeded, failed, canceled]
@@ -1511,33 +1434,6 @@ components:
       name: session
       description: Laravel web session cookie used by dashboard callers
   parameters:
-    RunId:
-      name: run_id
-      in: path
-      required: true
-      description: Run id `run_<ulid>`, 30 characters
-      schema:
-        type: string
-        pattern: '^run_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
-        example: run_01j5abcdefghjkmnpqrstvwxyz
-    WorkspaceIdQuery:
-      name: workspace_id
-      in: query
-      required: true
-      description: Workspace id `wsp_<ulid>`
-      schema:
-        type: string
-        pattern: '^wsp_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
-        example: wsp_01j5abcdefghjkmnpqrstvwxyz
-    ChatIdQuery:
-      name: chat_id
-      in: query
-      required: true
-      description: Chat id `cht_<ulid>`
-      schema:
-        type: string
-        pattern: '^cht_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
-        example: cht_01j5abcdefghjkmnpqrstvwxyz
     AfterSeq:
       name: after
       in: query
@@ -1757,6 +1653,14 @@ components:
                 - access_denied
                 - provider_error
                 - server_error
+            code:
+              type:
+                - string
+                - 'null'
+              description: >
+                Optional machine-readable error code, for example
+                `turn_in_progress`, `no_turn_in_progress` or
+                `invalid_fork_destination`. Null when not applicable.
             message:
               type: string
               description: Human-readable error message
@@ -1766,122 +1670,9 @@ components:
                 - 'null'
               description: Additional error details (for example validation errors)
 
-    OpenRunRequest:
+    ChatMessageRequest:
       type: object
-      description: >
-        Payload to open a session. The team is resolved from `chat.team_id`
-        and must match `team_id`.
-      required:
-        - workspace_id
-        - chat_id
-        - team_id
-      properties:
-        workspace_id:
-          type: string
-          description: Workspace id `wsp_<ulid>`
-          pattern: '^wsp_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
-          example: wsp_01j5abcdefghjkmnpqrstvwxyz
-        chat_id:
-          type: string
-          description: Chat id `cht_<ulid>`
-          pattern: '^cht_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
-          example: cht_01j5abcdefghjkmnpqrstvwxyz
-        team_id:
-          type: string
-          description: Team id `team_<ulid>`
-          pattern: '^team_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
-          example: team_01j5abcdefghjkmnpqrstvwxyz
-
-    RunOpened:
-      type: object
-      description: New session reference
-      required:
-        - run_id
-      properties:
-        run_id:
-          type: string
-          description: Run id `run_<ulid>`
-          pattern: '^run_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
-          example: run_01j5abcdefghjkmnpqrstvwxyz
-
-    RunStatus:
-      type: object
-      description: >
-        Status of a session. `state` is `active` (open, a turn may be in
-        progress), `idle` (open and awaiting input), `closed` (closed by the
-        client) or `expired` (session TTL elapsed). Sessions in terminal
-        states are deleted and no longer listed.
-      required:
-        - run_id
-        - workspace_id
-        - chat_id
-        - team_id
-        - state
-        - created_at
-        - updated_at
-      properties:
-        run_id:
-          type: string
-          description: Run id `run_<ulid>`
-          pattern: '^run_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
-          example: run_01j5abcdefghjkmnpqrstvwxyz
-        workspace_id:
-          type: string
-          description: Workspace id `wsp_<ulid>`
-          pattern: '^wsp_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
-          example: wsp_01j5abcdefghjkmnpqrstvwxyz
-        chat_id:
-          type: string
-          description: Chat id `cht_<ulid>`
-          pattern: '^cht_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
-          example: cht_01j5abcdefghjkmnpqrstvwxyz
-        team_id:
-          type: string
-          description: Team id `team_<ulid>`
-          pattern: '^team_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
-          example: team_01j5abcdefghjkmnpqrstvwxyz
-        state:
-          type: string
-          description: Session state
-          enum:
-            - active
-            - idle
-            - closed
-            - expired
-        current_turn_id:
-          type:
-            - string
-            - 'null'
-          description: Id of the turn in progress, null when idle
-          example: turn_01j5abcdefghjkmnpqrstvwxyz
-        last_seq:
-          type: integer
-          description: Sequence of the last event emitted on this session
-          example: 42
-        created_at:
-          type: string
-          format: date-time
-          description: Session creation timestamp
-        updated_at:
-          type: string
-          format: date-time
-          description: Last activity timestamp
-
-    RunList:
-      type: object
-      description: Active sessions for a workspace and chat pair
-      required:
-        - runs
-      properties:
-        runs:
-          type: array
-          description: Active sessions, newest first
-          items:
-            $ref: '#/components/schemas/RunStatus'
-
-    RunInputRequest:
-      type: object
-      description: Payload to send a user message
+      description: Payload to send a user message to a chat
       required:
         - message
       properties:
@@ -1891,13 +1682,46 @@ components:
           description: User message, becomes the turn input
           example: Summarize the last week of traffic
 
+    ChatMessageAccepted:
+      type: object
+      description: >
+        Acknowledgment for an accepted message. The message opened a turn
+        identified by `turn_id` (the orchestrator completion id).
+      required:
+        - status
+        - turn_id
+      properties:
+        status:
+          type: string
+          enum:
+            - accepted
+          example: accepted
+        turn_id:
+          type: string
+          description: Turn id `cmpl_<ulid>` of the started turn
+          pattern: '^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
+          example: cmpl_01j5abcdefghjkmnpqrstuvwxyz
+
+    TurnAccepted:
+      type: object
+      description: >
+        Acknowledgment for an accepted asynchronous chat control operation
+        (cancel, steer). Carries the `turn_id` of the affected turn.
+      required:
+        - turn_id
+      properties:
+        turn_id:
+          type: string
+          description: Turn id `cmpl_<ulid>` of the affected turn
+          pattern: '^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
+          example: cmpl_01j5abcdefghjkmnpqrstuvwxyz
+
     ToolOutputRequest:
       type: object
       description: Payload to resolve a pending client tool call
       required:
         - call_id
         - output
-        - is_error
       properties:
         call_id:
           type: string
@@ -1909,7 +1733,8 @@ components:
           example: '{"order_id": "ord_123", "total_cents": 4900}'
         is_error:
           type: boolean
-          description: Whether the client tool failed
+          default: false
+          description: Whether the client tool failed, default false
           example: false
 
     ApprovalRequest:
@@ -1918,7 +1743,6 @@ components:
       required:
         - approval_id
         - approve
-        - reason
       properties:
         approval_id:
           type: string
@@ -1946,7 +1770,7 @@ components:
           type: string
           minLength: 1
           description: Guidance text
-          example: Prefer the cheaper provider for this run
+          example: Prefer the cheaper provider for this turn
         target_agent_id:
           type:
             - string
@@ -1954,197 +1778,38 @@ components:
           description: Running agent instance id, null or absent targets the orchestrator
           example: ag_01j5abcdefghjkmnpqrstvwxyz
 
-    OperationAccepted:
+    ForkChatRequest:
       type: object
       description: >
-        Acknowledgment for an accepted asynchronous control operation. The
-        effect is echoed back on the events stream, for example
-        `run.turn.cancelled` after cancel or `agent.tool.result` after
-        tool-output.
+        Payload to fork a chat. The destination chat must exist, belong to the
+        same workspace and user and carry no history and no active turn; it is
+        created beforehand through the control plane.
       required:
-        - status
+        - destination_chat_id
       properties:
-        status:
+        destination_chat_id:
           type: string
-          enum:
-            - accepted
-          example: accepted
+          description: Chat id `cht_<ulid>` of the destination chat
+          pattern: '^cht_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
+          example: cht_01j5abcdefghjkmnpqrstuvwxyz
 
-    OrchestratorContextItem:
+    ChatForked:
       type: object
-      description: >
-        One orchestrator context element. `kind` discriminates the shape:
-        `compacted` carries the summarized context that replaced the pruned
-        history, `assistant` carries one of the orchestrator's assistant
-        messages.
-      oneOf:
-        - type: object
-          description: Compacted context checkpoint
-          required:
-            - kind
-            - content
-          properties:
-            kind:
-              type: string
-              enum:
-                - compacted
-            content:
-              type: string
-              description: Summarized context from `agent.context.compacted`
-              example: The team analyzed traffic for the last seven days...
-          additionalProperties: false
-        - type: object
-          description: Orchestrator assistant message
-          required:
-            - kind
-            - turn_id
-            - content
-          properties:
-            kind:
-              type: string
-              enum:
-                - assistant
-            turn_id:
-              type: string
-              description: Turn the message belongs to, `turn_<ulid>`
-              pattern: '^turn_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
-              example: turn_01j5abcdefghjkmnpqrstvwxyz
-            content:
-              type: string
-              description: Orchestrator output text
-          additionalProperties: false
-
-    RestoreRunRequest:
-      type: object
-      description: >
-        Payload to reopen a session from client held context. The first
-        `orchestrator_context` element is the compacted context from the last
-        `agent.context.compacted`; the following elements are the
-        orchestrator's assistant messages in chronological order.
+      description: Fork acknowledgement with the source and destination chats
       required:
-        - workspace_id
-        - chat_id
-        - team_id
-        - orchestrator_context
+        - source_chat_id
+        - destination_chat_id
       properties:
-        workspace_id:
+        source_chat_id:
           type: string
-          description: Workspace id `wsp_<ulid>`
-          pattern: '^wsp_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
-          example: wsp_01j5abcdefghjkmnpqrstvwxyz
-        chat_id:
-          type: string
-          description: Chat id `cht_<ulid>`
+          description: Chat id `cht_<ulid>` of the source chat
           pattern: '^cht_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
           example: cht_01j5abcdefghjkmnpqrstvwxyz
-        team_id:
+        destination_chat_id:
           type: string
-          description: Team id `team_<ulid>`
-          pattern: '^team_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
-          example: team_01j5abcdefghjkmnpqrstvwxyz
-        orchestrator_context:
-          type: array
-          minItems: 1
-          description: >
-            Client held orchestrator context, first element compacted, then
-            assistant messages in chronological order.
-          items:
-            $ref: '#/components/schemas/OrchestratorContextItem'
-
-    ForkRunRequest:
-      type: object
-      description: >
-        Payload to branch a session from a live run or from client held
-        context. The team is inherited from the source run, or resolved from
-        `chat.team_id` for context forks.
-      required:
-        - workspace_id
-        - chat_id
-        - source
-      properties:
-        workspace_id:
-          type: string
-          description: Workspace id `wsp_<ulid>`
-          pattern: '^wsp_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
-          example: wsp_01j5abcdefghjkmnpqrstvwxyz
-        chat_id:
-          type: string
-          description: Chat id `cht_<ulid>`
+          description: Chat id `cht_<ulid>` of the destination chat
           pattern: '^cht_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
-          example: cht_01j5abcdefghjkmnpqrstvwxyz
-        source:
-          $ref: '#/components/schemas/ForkSource'
-
-    ForkSource:
-      type: object
-      description: >
-        Fork source. `type` discriminates the shape: `run_id` snapshots a live
-        source run (from its last completed turn, or from the exact `event_id`
-        when provided), `context` behaves like restore but marks the new run
-        as divergent.
-      oneOf:
-        - type: object
-          description: Fork from a live run
-          required:
-            - type
-            - run_id
-          properties:
-            type:
-              type: string
-              enum:
-                - run_id
-            run_id:
-              type: string
-              description: Source run id `run_<ulid>`
-              pattern: '^run_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
-              example: run_01j5abcdefghjkmnpqrstvwxyz
-            event_id:
-              type: string
-              description: >
-                Optional event id `evt_<ulid>`; the fork starts from that
-                exact event in the source run's history. The source run must
-                still be live, 409 otherwise.
-              pattern: '^evt_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
-              example: evt_01j5abcdefghjkmnpqrstvwxyz
-          additionalProperties: false
-        - type: object
-          description: Fork from client held context
-          required:
-            - type
-            - orchestrator_context
-          properties:
-            type:
-              type: string
-              enum:
-                - context
-            orchestrator_context:
-              type: array
-              minItems: 1
-              description: Client held orchestrator context, same shape as restore
-              items:
-                $ref: '#/components/schemas/OrchestratorContextItem'
-          additionalProperties: false
-
-    RunForked:
-      type: object
-      description: New forked session reference
-      required:
-        - run_id
-        - forked_from
-      properties:
-        run_id:
-          type: string
-          description: New run id `run_<ulid>`
-          pattern: '^run_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
-          example: run_01j5abcdefghjkmnpqrstvwxyz
-        forked_from:
-          type:
-            - string
-            - 'null'
-          description: >
-            Source run id, null when the fork came from client held context.
-            Also carried on the new session's `run.started`.
-          example: run_01j5abcdefghjkmnpqrstvwxyz
+          example: cht_01j5abcdefghjkmnpqrstuvwxyz
 
     Capabilities:
       type: object
@@ -2162,28 +1827,43 @@ components:
       properties:
         protocol_version:
           type: integer
-          description: Protocol version implemented by the server, currently 1
-          example: 1
+          description: Protocol version implemented by the server, currently 2
+          example: 2
         families:
           type: array
           description: Event families the server may emit
           items:
             type: string
             enum:
-              - run
               - turn
               - agent
-              - approval
         event_types:
           type: array
           description: Every dotted event type the server may emit
           items:
             type: string
           example:
-            - run.started
+            - ping
+            - turn.started
+            - turn.completed
+            - turn.cancelled
+            - turn.failed
+            - turn.steered
+            - agent.started
+            - agent.plan
             - agent.text.delta
+            - agent.text.done
+            - agent.reasoning.delta
+            - agent.reasoning.done
+            - agent.delegated
+            - agent.tool.start
+            - agent.tool.delta
+            - agent.tool.complete
             - agent.done
-            - run.turn.completed
+            - agent.failed
+            - approval.request
+            - approval.response
+            - approval.expire
         tool_kinds:
           type: array
           description: Tool kinds supported by the server
@@ -2191,7 +1871,6 @@ components:
             type: string
             enum:
               - server
-              - client
               - knowledge
               - code
         features:
@@ -2201,11 +1880,7 @@ components:
             type: string
             enum:
               - replay
-              - restore
               - fork
-              - client_tools
-              - approval
-              - compaction
               - steer
               - ping
               - background_delegation
@@ -2398,9 +2073,9 @@ components:
     Completion:
       type: object
       description: >
-        Metadata-only record of a model run inside a chat, with id
+        Metadata-only record of a model turn inside a chat, with id
         `cmpl_<ulid>`. It never contains message content: usage, cost and
-        lifecycle fields summarize the run while the content lives in the
+        lifecycle fields summarize the turn while the content lives in the
         execution plane stream. The `user_id` property is the owner user.
       required:
         - id
@@ -2444,26 +2119,26 @@ components:
           example: anthropic/claude-sonnet-4
         models_subagents:
           type: array
-          description: Model ids used by the subagents of the run
+          description: Model ids used by the subagents of the turn
           items:
             type: string
           example: ['openai/gpt-4o']
         started_at:
           type: string
           format: date-time
-          description: Run start timestamp in UTC
+          description: Turn start timestamp in UTC
         finished_at:
           type: string
           format: date-time
           nullable: true
-          description: Run end timestamp in UTC, null while the run is running
+          description: Turn end timestamp in UTC, null while the turn is running
         duration_ms:
           type: integer
           nullable: true
-          description: Run duration in milliseconds, null while the run is running
+          description: Turn duration in milliseconds, null while the turn is running
         usage:
           type: object
-          description: Aggregated usage metadata of the run
+          description: Aggregated usage metadata of the turn
           properties:
             prompt_tokens:
               type: integer
@@ -2476,7 +2151,7 @@ components:
         cost_usd:
           type: number
           format: double
-          description: Aggregated run cost in USD (LLM plus Fly.io Sprites), sub-cent precision
+          description: Aggregated turn cost in USD (LLM plus Fly.io Sprites), sub-cent precision
         status:
           type: string
           enum: [running, succeeded, failed, canceled]
@@ -2487,7 +2162,7 @@ components:
         content_hash:
           type: string
           nullable: true
-          description: Optional hash of the run content; the content itself is never stored
+          description: Optional hash of the turn content; the content itself is never stored
         created_at:
           type: string
           format: date-time
@@ -4250,11 +3925,14 @@ components:
           example:
             error:
               type: not_found
-              message: The requested run was not found.
+              message: The requested chat was not found.
               details: null
 
     ConflictError:
-      description: The run is not in a state that accepts the operation
+      description: >
+        The chat is not in a state that accepts the operation. The error
+        carries a `code` of `turn_in_progress` when a turn is already active
+        or `no_turn_in_progress` when the operation needs an active turn.
       content:
         application/json:
           schema:
@@ -4262,7 +3940,8 @@ components:
           example:
             error:
               type: conflict
-              message: No pending client tool call with that call_id.
+              code: turn_in_progress
+              message: A turn is already in progress for this chat.
               details: null
 
     ValidationError:

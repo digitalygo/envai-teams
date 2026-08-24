@@ -12,32 +12,38 @@ JSON Schema (draft 2020-12) for the ATP event envelope and all event
 families. It is the single source of truth for the event stream shapes,
 mirroring sections 4, 7, 8, 9 and 10 of `docs/agent-team-protocol.md`.
 
-The envelope is `{v, id, seq, ts, run_id, agent, type, data}`: `seq` is the
-only ordering authority on a multiplexed stream, `agent` is null for `run.*`
-events and `approval.response`, and `type` discriminates `data`. The schema
-defines the shared `Envelope`, `Agent`, `Usage` and `ToolKind` shapes plus one
-named schema per event type (`run.*`, `agent.*`, `approval.*`, `ping`) and a
-forward compatible `Event` union: an unknown or future `type` still validates,
-so clients ignore what they do not know (additive-only extension within `v`).
-The `Usage` object carries `input_tokens`, `output_tokens`, `cost_usd`,
-`duration_ms` and `sprite_ms` on the terminal events.
+The envelope is `{v, id, seq, ts, chat_id, turn_id, agent, type, data}`:
+`seq` is the only ordering authority on a multiplexed stream, `turn_id` is
+the nullable orchestrator completion id `cmpl_<ulid>` the event belongs to
+(null for `ping`), `agent` is null for `turn.*` events and
+`approval.response`, and `type` discriminates `data`. The schema defines the
+shared `Envelope`, `Agent`, `Usage` and `ToolKind` shapes plus one named
+schema per event type (`turn.*`, `agent.*`, `approval.*`, `ping`) and a
+forward compatible `Event` union: an unknown or future `type` still
+validates, so clients ignore what they do not know (additive-only extension
+within `v`). The `Usage` object carries `input_tokens`, `output_tokens`,
+`cost_usd`, `duration_ms` and `sprite_ms` on the terminal events; the
+terminal turn events also carry the chat lifetime totals (`chat_usage`,
+`chat_cost`).
 
 ## openapi.yaml
 
 OpenAPI 3.1.0 contract for the full HTTP surface of both planes, served under
 the canonical `/api/v1` prefix (legacy `/v1` paths are not aliases). The
-execution plane (Go gateway) exposes the Agent Team Protocol run surface: open,
-list and status, the SSE events stream with `?after=<seq>` replay, the
-`/input`, `/cancel`, `/close`, `/tool-output`, `/approval` and `/steer` control
-endpoints, the `/restore` and `/fork` endpoints and `GET /api/v1/capabilities`.
-The control plane (Laravel) exposes workspaces, chats, completion metadata,
-agent definitions, teams, the LLM model catalog, api keys, image operations,
-signed artifacts, provider webhooks and the public JWKS endpoint. Every
-endpoint carries request and response schemas; the events stream references
-`events.json` through external `$ref` for the envelope and per-type payloads.
-Auth is the long lived api key jwt (`envai_sk_<ulid><jwt>`) sent as a bearer
-token and validated against the control plane JWKS; the control plane also
-accepts a Laravel web session cookie.
+execution plane (Go gateway) exposes the chat based Agent Team Protocol
+surface: sending a message to a chat, the SSE events stream with `?after=<seq>`
+replay, the `/cancel`, `/steer`, `/tool-output` and `/approval` control
+endpoints, the `/fork` endpoint and `GET /api/v1/capabilities`. The chat is
+the only execution entity: one chat holds one history and hosts many turns,
+with no parallel run or session lifecycle. The control plane (Laravel)
+exposes workspaces, chats, completion metadata, agent definitions, teams, the
+LLM model catalog, api keys, image operations, signed artifacts, provider
+webhooks and the public JWKS endpoint. Every endpoint carries request and
+response schemas; the events stream references `events.json` through external
+`$ref` for the envelope and per-type payloads. Auth is the long lived api key
+jwt (`envai_sk_<ulid><jwt>`) sent as a bearer token and validated against the
+control plane JWKS; the control plane also accepts a Laravel web session
+cookie.
 
 ## Relationship to the other contracts
 
