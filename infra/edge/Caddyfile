@@ -8,7 +8,7 @@
 		reverse_proxy gateway:8081
 	}
 
-	@control_plane path /api/v1/api-keys* /api/v1/agents* /api/v1/teams* /api/v1/workspaces* /api/v1/models* /api/v1/memory* /api/v1/wiki* /api/v1/skills* /.well-known/jwks.json
+	@control_plane path /api/v1/api-keys* /api/v1/agents* /api/v1/teams* /api/v1/workspaces* /api/v1/models* /api/v1/memory* /api/v1/wiki* /api/v1/skills* /api/v1/images* /.well-known/jwks.json
 	handle @control_plane {
 		reverse_proxy control-plane:80
 	}
