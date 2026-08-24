@@ -19,4 +19,9 @@ return [
     'images' => [
         'upload_quota_bytes' => 200 * 1024 * 1024,
     ],
+
+    'chats' => [
+        'event_retention_days' => (int) env('ENVAI_CHAT_EVENT_RETENTION_DAYS', 30),
+        'context_retention_days' => (int) env('ENVAI_CHAT_CONTEXT_RETENTION_DAYS', 14),
+    ],
 ];
