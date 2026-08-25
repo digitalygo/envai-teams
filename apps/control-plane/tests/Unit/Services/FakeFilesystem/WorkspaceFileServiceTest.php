@@ -3,9 +3,11 @@
 declare(strict_types=1);
 
 use App\Services\FakeFilesystem\Data\WorkspaceFileData;
+use App\Services\FakeFilesystem\Exceptions\FakeFilesystemException;
 use App\Services\FakeFilesystem\Exceptions\FakeFilesystemFailure;
 use App\Services\FakeFilesystem\FakeFilesystemClient;
 use App\Services\FakeFilesystem\WorkspaceFileService;
+use Illuminate\Support\Facades\Log;
 use Tests\Support\FakeFilesystemHttpFake;
 
 function vfsService(): WorkspaceFileService
@@ -230,6 +232,9 @@ describe('download', function (): void {
         expect($result['content'])->toBe('hello');
         expect($result['descriptor']->name)->toBe('guide.md');
         expect($result['descriptor']->mimeType)->toBe('text/markdown');
+        expect($result['contentType'])->toBe('text/markdown');
+        $fake->assertBinaryRequested('/workspaces/wsp_1/wiki/guide.md');
+        $fake->assertCommandNotSent('read_file');
     });
 
     it('maps a missing file to not found', function (): void {
@@ -248,9 +253,9 @@ describe('download', function (): void {
         expect($e->failure())->toBe(FakeFilesystemFailure::Conflict);
     });
 
-    it('fails with truncated when the file is too large', function (): void {
-        $content = implode("\n", range(1, 1001));
-        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/big.txt' => $content], ['/workspaces/wsp_1']);
+    it('fails with truncated when the download exceeds the binary cap', function (): void {
+        config()->set('envai.fake_filesystem.limits.max_binary_bytes', 32);
+        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/big.txt' => str_repeat('x', 64)], ['/workspaces/wsp_1']);
 
         $e = expectFakeFilesystemFailure(fn () => vfsService()->download('wsp_1', '/big.txt'));
 
@@ -258,33 +263,152 @@ describe('download', function (): void {
     });
 });
 
-describe('convertSource', function (): void {
-    it('returns the content and file name', function (): void {
+describe('convertToPdf', function (): void {
+    it('converts a markdown file through the fake filesystem and cleans up', function (): void {
         $fake = new FakeFilesystemHttpFake(
-            ['/workspaces/wsp_1/docs/plan.pdf' => 'pdf-bytes'],
-            ['/workspaces/wsp_1', '/workspaces/wsp_1/docs'],
+            ['/workspaces/wsp_1/wiki/guide.md' => '# Guide'],
+            ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki'],
         );
 
-        $result = vfsService()->convertSource('wsp_1', '/docs/plan.pdf');
+        $result = vfsService()->convertToPdf('wsp_1', '/wiki/guide.md');
 
-        expect($result['content'])->toBe('pdf-bytes');
-        expect($result['name'])->toBe('plan.pdf');
+        expect($result['content'])->toBe("%PDF-1.7\n% fake pdf");
+        expect($result['name'])->toBe('guide.pdf');
+
+        $payloads = $fake->payloads('convert_file');
+        expect($payloads)->toHaveCount(1);
+        expect($payloads[0]['source'])->toBe('/workspaces/wsp_1/wiki/guide.md');
+        expect($payloads[0]['overwrite'])->toBeFalse();
+        expect($payloads[0]['destination'])->toStartWith('/workspaces/wsp_1/wiki/.guide-');
+        expect($payloads[0]['destination'])->toEndWith('.pdf');
+
+        $destination = $payloads[0]['destination'];
+        $fake->assertBinaryRequested($destination);
+        $fake->assertCommandSent('rm', ['path' => $destination, 'recursive' => false]);
+    });
+
+    it('places the temporary destination next to the source', function (): void {
+        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/MEMORY.md' => 'facts'], ['/workspaces/wsp_1']);
+
+        vfsService()->convertToPdf('wsp_1', '/MEMORY.md');
+
+        $destination = $fake->payloads('convert_file')[0]['destination'];
+        expect($destination)->toStartWith('/workspaces/wsp_1/.MEMORY-');
+        expect($destination)->toEndWith('.pdf');
+    });
+
+    it('retries once with a fresh random destination when the first convert conflicts', function (): void {
+        $fake = new FakeFilesystemHttpFake(
+            ['/workspaces/wsp_1/wiki/guide.md' => '# Guide'],
+            ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki'],
+        );
+        $fake->convertFileConflicts = 1;
+
+        $result = vfsService()->convertToPdf('wsp_1', '/wiki/guide.md');
+
+        expect($result['content'])->toBe("%PDF-1.7\n% fake pdf");
+        expect($result['name'])->toBe('guide.pdf');
+
+        $payloads = $fake->payloads('convert_file');
+        expect($payloads)->toHaveCount(2);
+        expect($payloads[0]['overwrite'])->toBeFalse();
+        expect($payloads[1]['overwrite'])->toBeFalse();
+        expect($payloads[0]['destination'])->not->toBe($payloads[1]['destination']);
+        expect($payloads[1]['destination'])->toStartWith('/workspaces/wsp_1/wiki/.guide-');
+        expect($payloads[1]['destination'])->toEndWith('.pdf');
+
+        $fake->assertBinaryRequested($payloads[1]['destination']);
+        $fake->assertCommandSent('rm', ['path' => $payloads[1]['destination'], 'recursive' => false]);
+    });
+
+    it('propagates a second convert conflict', function (): void {
+        $fake = new FakeFilesystemHttpFake(
+            ['/workspaces/wsp_1/wiki/guide.md' => '# Guide'],
+            ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki'],
+        );
+        $fake->convertFileConflicts = 2;
+
+        $e = expectFakeFilesystemFailure(fn () => vfsService()->convertToPdf('wsp_1', '/wiki/guide.md'));
+
+        expect($e->failure())->toBe(FakeFilesystemFailure::Conflict);
+
+        $payloads = $fake->payloads('convert_file');
+        expect($payloads)->toHaveCount(2);
+        expect($payloads[0]['destination'])->not->toBe($payloads[1]['destination']);
+        expect($fake->binaryRequests())->toBeEmpty();
+    });
+
+    it('maps a missing file to not found', function (): void {
+        new FakeFilesystemHttpFake([], ['/workspaces/wsp_1']);
+
+        $e = expectFakeFilesystemFailure(fn () => vfsService()->convertToPdf('wsp_1', '/absent.md'));
+
+        expect($e->failure())->toBe(FakeFilesystemFailure::NotFound);
     });
 
     it('maps a directory to conflict', function (): void {
         new FakeFilesystemHttpFake([], ['/workspaces/wsp_1', '/workspaces/wsp_1/docs']);
 
-        $e = expectFakeFilesystemFailure(fn () => vfsService()->convertSource('wsp_1', '/docs'));
+        $e = expectFakeFilesystemFailure(fn () => vfsService()->convertToPdf('wsp_1', '/docs'));
 
         expect($e->failure())->toBe(FakeFilesystemFailure::Conflict);
     });
 
-    it('fails with truncated when the file is too large', function (): void {
-        $content = implode("\n", range(1, 1001));
-        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/big.pdf' => $content], ['/workspaces/wsp_1']);
+    it('rejects unsupported extensions as invalid paths', function (): void {
+        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/docs/plan.pdf' => 'pdf-bytes'], ['/workspaces/wsp_1', '/workspaces/wsp_1/docs']);
 
-        $e = expectFakeFilesystemFailure(fn () => vfsService()->convertSource('wsp_1', '/big.pdf'));
+        $e = expectFakeFilesystemFailure(fn () => vfsService()->convertToPdf('wsp_1', '/docs/plan.pdf'));
+
+        expect($e->failure())->toBe(FakeFilesystemFailure::InvalidPath);
+        $fake->assertCommandNotSent('convert_file');
+    });
+
+    it('fails with truncated when the converter output is not a pdf', function (): void {
+        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/wiki/guide.md' => '# Guide'], ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki']);
+        $fake->pdfFixture = 'not a pdf at all';
+
+        $e = expectFakeFilesystemFailure(fn () => vfsService()->convertToPdf('wsp_1', '/wiki/guide.md'));
 
         expect($e->failure())->toBe(FakeFilesystemFailure::Truncated);
+    });
+
+    it('fails with truncated when the pdf output exceeds the binary cap', function (): void {
+        config()->set('envai.fake_filesystem.limits.max_binary_bytes', 32);
+        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/wiki/guide.md' => '# Guide'], ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki']);
+        $fake->pdfFixture = str_repeat('%PDF-1.7', 40);
+
+        $e = expectFakeFilesystemFailure(fn () => vfsService()->convertToPdf('wsp_1', '/wiki/guide.md'));
+
+        expect($e->failure())->toBe(FakeFilesystemFailure::Truncated);
+    });
+
+    it('cleans up the temporary destination when the output is oversized', function (): void {
+        config()->set('envai.fake_filesystem.limits.max_binary_bytes', 32);
+        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/wiki/guide.md' => '# Guide'], ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki']);
+        $fake->pdfFixture = str_repeat('%PDF-1.7', 40);
+
+        expect(fn () => vfsService()->convertToPdf('wsp_1', '/wiki/guide.md'))->toThrow(FakeFilesystemException::class);
+
+        $destination = $fake->payloads('convert_file')[0]['destination'];
+        $fake->assertCommandSent('rm', ['path' => $destination, 'recursive' => false]);
+    });
+
+    it('logs a warning when the cleanup delete fails', function (): void {
+        Log::spy();
+        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/wiki/guide.md' => '# Guide'], ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki']);
+        $fake->conversionError = 'unsupported format pair';
+        $fake->deleteError = 'permission denied';
+
+        expect(fn () => vfsService()->convertToPdf('wsp_1', '/wiki/guide.md'))
+            ->toThrow(function (FakeFilesystemException $e): void {
+                expect($e->failure())->toBe(FakeFilesystemFailure::Unavailable);
+            });
+
+        $destination = $fake->payloads('convert_file')[0]['destination'];
+        $fake->assertCommandSent('rm', ['path' => $destination, 'recursive' => false]);
+
+        Log::shouldHaveReceived('warning')
+            ->once()
+            ->with('Failed to clean up the temporary pdf conversion output', Mockery::on(fn (array $context): bool => $context['destination'] === $destination));
     });
 });

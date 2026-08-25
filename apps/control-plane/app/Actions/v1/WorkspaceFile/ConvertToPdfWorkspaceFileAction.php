@@ -8,7 +8,6 @@ use App\Http\Requests\v1\WorkspaceFile\ConvertToPdfWorkspaceFileRequest;
 use App\Models\Workspace;
 use App\Services\FakeFilesystem\FakeFilesystemClient;
 use App\Services\FakeFilesystem\WorkspaceFileService;
-use App\Services\Pdf\Contracts\PdfConverter;
 use Illuminate\Http\Response;
 use Lorisleiva\Actions\Concerns\AsAction;
 use Symfony\Component\HttpFoundation\ResponseHeaderBag;
@@ -22,18 +21,17 @@ final class ConvertToPdfWorkspaceFileAction
      */
     public function handle(string $workspaceId, string $path): array
     {
-        return $this->files()->convertSource($workspaceId, $path);
+        return $this->files()->convertToPdf($workspaceId, $path);
     }
 
     public function asController(ConvertToPdfWorkspaceFileRequest $request, Workspace $workspace): Response
     {
-        $source = $this->handle($workspace->getKey(), (string) $request->validated('path'));
-        $pdf = app(PdfConverter::class)->convert($source['content'], $source['name']);
+        $pdf = $this->handle($workspace->getKey(), (string) $request->validated('path'));
 
-        return response($pdf, 200, [
+        return response($pdf['content'], 200, [
             'Content-Type' => 'application/pdf',
-            'Content-Disposition' => ResponseHeaderBag::DISPOSITION_ATTACHMENT.'; filename="'.$this->pdfFilename($source['name']).'"',
-            'Content-Length' => (string) strlen($pdf),
+            'Content-Disposition' => ResponseHeaderBag::DISPOSITION_ATTACHMENT.'; filename="'.$this->pdfFilename($pdf['name']).'"',
+            'Content-Length' => (string) strlen($pdf['content']),
             'X-Content-Type-Options' => 'nosniff',
         ]);
     }

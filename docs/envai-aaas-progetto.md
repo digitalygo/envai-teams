@@ -283,7 +283,7 @@ POST   /api/v1/workspaces/{workspace_id}/files                             — c
 PUT    /api/v1/workspaces/{workspace_id}/files                             — aggiorna file (path + content)
 DELETE /api/v1/workspaces/{workspace_id}/files?path=<path>&recursive=<bool> — cancella file o directory (recursive per le non vuote)
 GET    /api/v1/workspaces/{workspace_id}/files/download?path=<path>        — scarica il file come attachment
-POST   /api/v1/workspaces/{workspace_id}/files/convert-to-pdf              — converte .md/.markdown/.txt in pdf (attachment)
+POST   /api/v1/workspaces/{workspace_id}/files/convert-to-pdf              — converte .md/.markdown/.txt in pdf (attachment; la conversione avviene nel fake filesystem service, pandoc/typst sidecar, auth e throttle restano qui)
 ```
 
 L'edge proxy instrada le richieste per path: `/api/v1/api-keys`, `/api/v1/agents`, `/api/v1/teams`, `/api/v1/workspaces` (incluso `/files`), `/api/v1/models` verso Laravel, `/v1/runs*` e `/v1/capabilities` verso Go. I path `/v1` (execution plane, ATP) sono canonici per Go e distinti dai path control-plane `/api/v1`: non sono un alias di `/api/v1` e non ricevono redirect.

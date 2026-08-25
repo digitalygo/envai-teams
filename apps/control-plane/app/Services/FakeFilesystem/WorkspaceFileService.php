@@ -7,6 +7,7 @@ namespace App\Services\FakeFilesystem;
 use App\Services\FakeFilesystem\Data\WorkspaceFileData;
 use App\Services\FakeFilesystem\Exceptions\FakeFilesystemException;
 use App\Services\FakeFilesystem\Exceptions\FakeFilesystemFailure;
+use Illuminate\Support\Facades\Log;
 
 final class WorkspaceFileService
 {
@@ -81,7 +82,7 @@ final class WorkspaceFileService
     }
 
     /**
-     * @return array{descriptor: WorkspaceFileData, content: string}
+     * @return array{descriptor: WorkspaceFileData, content: string, contentType: string}
      */
     public function download(string $workspaceId, string $path): array
     {
@@ -91,16 +92,19 @@ final class WorkspaceFileService
             $this->throwConflict('download');
         }
 
+        $binary = $this->client->downloadBinary($workspaceId, $path);
+
         return [
             'descriptor' => WorkspaceFileData::fromMetadata($metadata),
-            'content' => $this->readContent($workspaceId, $path),
+            'content' => $binary['content'],
+            'contentType' => $binary['contentType'],
         ];
     }
 
     /**
      * @return array{content: string, name: string}
      */
-    public function convertSource(string $workspaceId, string $path): array
+    public function convertToPdf(string $workspaceId, string $path): array
     {
         $metadata = $this->client->metadata($workspaceId, $path);
 
@@ -108,21 +112,51 @@ final class WorkspaceFileService
             $this->throwConflict('convert');
         }
 
-        return [
-            'content' => $this->readContent($workspaceId, $path),
-            'name' => basename($path),
-        ];
-    }
+        $extension = strtolower(pathinfo($path, PATHINFO_EXTENSION));
 
-    private function readContent(string $workspaceId, string $path): string
-    {
-        $read = $this->client->readFile($workspaceId, $path);
-
-        if ($read->truncated) {
-            $this->throwTruncated();
+        if (! in_array($extension, ['md', 'markdown', 'txt'], true)) {
+            $this->throwInvalidPath('convert');
         }
 
-        return $read->content;
+        $destination = $this->temporaryPdfDestination($path);
+
+        try {
+            try {
+                $this->client->convertFile($workspaceId, $path, $destination, false);
+            } catch (FakeFilesystemException $e) {
+                if ($e->failure() !== FakeFilesystemFailure::Conflict) {
+                    throw $e;
+                }
+
+                $destination = $this->temporaryPdfDestination($path);
+                $this->client->convertFile($workspaceId, $path, $destination, false);
+            }
+
+            $bytes = $this->client->downloadBinary($workspaceId, $destination)['content'];
+
+            if (! str_starts_with($bytes, '%PDF-')) {
+                $this->throwTruncated();
+            }
+
+            if (strlen($bytes) > $this->maxBinaryBytes()) {
+                $this->throwTruncated();
+            }
+
+            return [
+                'content' => $bytes,
+                'name' => $this->pdfTargetName($path),
+            ];
+        } finally {
+            try {
+                $this->client->delete($workspaceId, $destination, false);
+            } catch (FakeFilesystemException $e) {
+                Log::warning('Failed to clean up the temporary pdf conversion output', [
+                    'workspace_id' => $workspaceId,
+                    'destination' => '/workspaces/'.$workspaceId.$destination,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
     }
 
     /**
@@ -168,11 +202,37 @@ final class WorkspaceFileService
         );
     }
 
+    private function throwInvalidPath(string $operation): never
+    {
+        throw new FakeFilesystemException(
+            sprintf('Workspace file operation "%s" rejected the path.', $operation),
+            FakeFilesystemFailure::InvalidPath,
+        );
+    }
+
     private function throwTruncated(): never
     {
         throw new FakeFilesystemException(
             'The file is too large to read.',
             FakeFilesystemFailure::Truncated,
         );
+    }
+
+    private function temporaryPdfDestination(string $path): string
+    {
+        $directory = dirname($path);
+        $base = pathinfo($path, PATHINFO_FILENAME);
+
+        return ($directory === '/' ? '/' : $directory.'/').'.'.$base.'-'.bin2hex(random_bytes(16)).'.pdf';
+    }
+
+    private function pdfTargetName(string $path): string
+    {
+        return pathinfo($path, PATHINFO_FILENAME).'.pdf';
+    }
+
+    private function maxBinaryBytes(): int
+    {
+        return (int) config('envai.fake_filesystem.limits.max_binary_bytes', 10 * 1024 * 1024);
     }
 }

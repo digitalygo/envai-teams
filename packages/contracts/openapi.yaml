@@ -1007,13 +1007,16 @@ paths:
       operationId: convertWorkspaceFileToPdf
       summary: Convert a markdown or text file to PDF
       description: >
-        Converts a `.md`, `.markdown` or `.txt` file to PDF through pandoc and
-        returns the document as an attachment. Other extensions are rejected
-        with 422 before conversion. A missing file answers 404 with type
-        `file_not_found`; a directory answers 409 with type `file_conflict`.
-        When the conversion tool is unavailable or fails the request answers
-        503 with type `pdf_conversion_unavailable`. A missing workspace
-        answers 404 with type `not_found`.
+        Converts a `.md`, `.markdown` or `.txt` file to PDF and returns the
+        document as an attachment. The conversion itself executes inside the
+        fake filesystem service (pandoc/typst sidecar); authentication,
+        ownership and the per-route throttle remain on this api. Other
+        extensions are rejected with 422 before conversion. A missing file
+        answers 404 with type `file_not_found`; a directory answers 409 with
+        type `file_conflict`; a pdf larger than the configured cap answers
+        422 with type `file_too_large`. When the file service is unavailable
+        the request answers 503 with type `file_service_unavailable`. A
+        missing workspace answers 404 with type `not_found`.
       tags:
         - Workspace files
       parameters:
@@ -1062,7 +1065,7 @@ paths:
         '422':
           $ref: '#/components/responses/ValidationError'
         '503':
-          $ref: '#/components/responses/PdfConversionUnavailableError'
+          $ref: '#/components/responses/FileServiceUnavailableError'
 
   /agents:
     post:
@@ -2074,7 +2077,6 @@ components:
                 - file_too_large
                 - file_service_error
                 - file_service_unavailable
-                - pdf_conversion_unavailable
             message:
               type: string
               description: Human-readable error message
@@ -4809,18 +4811,6 @@ components:
             error:
               type: file_service_unavailable
               message: The file service is temporarily unavailable.
-              details: null
-
-    PdfConversionUnavailableError:
-      description: PDF conversion is temporarily unavailable
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
-          example:
-            error:
-              type: pdf_conversion_unavailable
-              message: PDF conversion is temporarily unavailable.
               details: null
 
     ProviderAuthError:

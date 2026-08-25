@@ -11,10 +11,15 @@ use App\Services\FakeFilesystem\Exceptions\FakeFilesystemFailure;
 use Carbon\CarbonImmutable;
 use DateTimeImmutable;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 
 final class FakeFilesystemClient
 {
+    private const BINARY_CHUNK_BYTES = 65_536;
+
+    private const ENVELOPE_SCAN_LIMIT = 1_048_576;
+
     public function __construct(
         private readonly ?string $apiUrl,
         private readonly int $timeout = 30,
@@ -79,6 +84,86 @@ final class FakeFilesystemClient
         ]);
 
         $this->assertMutationResponse('rm', $envelope);
+    }
+
+    public function convertFile(string $workspaceId, string $sourcePath, string $destinationPath, bool $overwrite = false): void
+    {
+        $envelope = $this->command('convert_file', [
+            'source' => $this->mapPath('convert_file', $workspaceId, $sourcePath),
+            'destination' => $this->mapPath('convert_file', $workspaceId, $destinationPath),
+            'overwrite' => $overwrite,
+        ]);
+
+        $this->assertMutationResponse('convert_file', $envelope);
+    }
+
+    public function downloadBinary(string $workspaceId, string $path): array
+    {
+        $absolute = $this->mapPath('download_binary', $workspaceId, $path);
+
+        if (! $this->configured()) {
+            $this->fail('download_binary', FakeFilesystemFailure::Unavailable);
+        }
+
+        try {
+            $response = Http::baseUrl((string) $this->apiUrl)
+                ->timeout($this->timeout)
+                ->withOptions(['stream' => true])
+                ->get('/v1/filesystem/binary', ['path' => $absolute]);
+        } catch (ConnectionException $e) {
+            throw new FakeFilesystemException(
+                sprintf('Fake filesystem command "download_binary" failed: %s', FakeFilesystemFailure::Unavailable->description()),
+                FakeFilesystemFailure::Unavailable,
+                $e,
+            );
+        }
+
+        if (! $response->successful()) {
+            $this->fail('download_binary', FakeFilesystemFailure::Unavailable);
+        }
+
+        $contentType = strtolower((string) $response->header('Content-Type'));
+
+        if ($this->contentLengthExceedsCap($response)) {
+            $this->fail('download_binary', FakeFilesystemFailure::Truncated);
+        }
+
+        return [
+            'content' => $this->readBoundedBinary($contentType, $response),
+            'contentType' => $contentType,
+        ];
+    }
+
+    private function contentLengthExceedsCap(Response $response): bool
+    {
+        $contentLength = trim((string) $response->header('Content-Length'));
+
+        if ($contentLength === '' || ! ctype_digit($contentLength)) {
+            return false;
+        }
+
+        return (int) $contentLength > $this->maxBinaryBytes();
+    }
+
+    private function readBoundedBinary(string $contentType, Response $response): string
+    {
+        $stream = $response->toPsrResponse()->getBody();
+        $content = '';
+        $scanForEnvelope = str_starts_with($contentType, 'application/json');
+
+        while (($chunk = $stream->read(self::BINARY_CHUNK_BYTES)) !== '') {
+            $content .= $chunk;
+
+            if ($scanForEnvelope && strlen($content) <= self::ENVELOPE_SCAN_LIMIT && $this->parsesAsEnvelope($content)) {
+                $this->classifyBinaryError($content);
+            }
+
+            if (strlen($content) > $this->maxBinaryBytes()) {
+                $this->fail('download_binary', FakeFilesystemFailure::Truncated);
+            }
+        }
+
+        return $content;
     }
 
     public function metadata(string $workspaceId, string $path): FakeFilesystemMetadataData
@@ -219,6 +304,39 @@ final class FakeFilesystemClient
         if (str_contains($lower, 'file exists')) {
             $this->fail($command, FakeFilesystemFailure::Conflict);
         }
+    }
+
+    private function parsesAsEnvelope(string $body): bool
+    {
+        if (! json_validate($body)) {
+            return false;
+        }
+
+        $decoded = json_decode($body, true);
+
+        return is_array($decoded) && isset($decoded['response']) && is_string($decoded['response']);
+    }
+
+    private function classifyBinaryError(string $body): never
+    {
+        $decoded = json_decode($body, true);
+        $text = is_array($decoded) && isset($decoded['response']) && is_string($decoded['response']) ? $decoded['response'] : '';
+        $lower = strtolower($text);
+
+        if (str_contains($lower, 'no such file or directory')) {
+            $this->fail('download_binary', FakeFilesystemFailure::NotFound);
+        }
+
+        if (str_contains($lower, 'is a directory')) {
+            $this->fail('download_binary', FakeFilesystemFailure::Conflict);
+        }
+
+        $this->fail('download_binary', FakeFilesystemFailure::Unavailable);
+    }
+
+    private function maxBinaryBytes(): int
+    {
+        return (int) config('envai.fake_filesystem.limits.max_binary_bytes', 10 * 1024 * 1024);
     }
 
     /**

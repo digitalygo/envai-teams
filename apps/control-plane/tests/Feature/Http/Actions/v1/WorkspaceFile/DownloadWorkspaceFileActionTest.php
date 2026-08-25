@@ -18,7 +18,7 @@ describe('Download workspace file endpoint', function (): void {
         $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
         $prefix = '/workspaces/'.$workspace->getKey();
         $content = "# Guide\n\nSome markdown body.";
-        new FakeFilesystemHttpFake([$prefix.'/wiki/page.md' => $content], [$prefix, $prefix.'/wiki']);
+        $fake = new FakeFilesystemHttpFake([$prefix.'/wiki/page.md' => $content], [$prefix, $prefix.'/wiki']);
 
         $response = $this->actingAs($user)->get("/api/v1/workspaces/{$workspace->getKey()}/files/download?path=/wiki/page.md");
 
@@ -30,6 +30,9 @@ describe('Download workspace file endpoint', function (): void {
             ->assertHeader('X-Content-Type-Options', 'nosniff');
 
         expect($response->content())->toBe($content);
+
+        $fake->assertBinaryRequested($prefix.'/wiki/page.md');
+        $fake->assertCommandNotSent('read_file');
     });
 
     it('downloads a plain text file as text/plain', function (): void {
@@ -99,13 +102,16 @@ describe('Download workspace file endpoint', function (): void {
 
         $fake->assertCommandSent('get_file_metadata', ['path' => $prefix.'/wiki']);
         $fake->assertCommandNotSent('read_file');
+        expect($fake->binaryRequests())->toBeEmpty();
     });
 
-    it('maps a truncated file to 422', function (): void {
+    it('rejects a download that exceeds the binary size cap', function (): void {
+        config()->set('envai.fake_filesystem.limits.max_binary_bytes', 32);
+
         $user = User::factory()->create();
         $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
         $prefix = '/workspaces/'.$workspace->getKey();
-        $content = implode("\n", range(1, 1001));
+        $content = str_repeat('x', 64);
         new FakeFilesystemHttpFake([$prefix.'/big.txt' => $content], [$prefix]);
 
         $this->actingAs($user)->get("/api/v1/workspaces/{$workspace->getKey()}/files/download?path=/big.txt")

@@ -5,7 +5,6 @@ use App\Services\AI\Exceptions\ProviderResponseException;
 use App\Services\AI\Exceptions\UnknownModelException;
 use App\Services\FakeFilesystem\Exceptions\FakeFilesystemException;
 use App\Services\FakeFilesystem\Exceptions\FakeFilesystemFailure;
-use App\Services\Pdf\Exceptions\PdfConversionException;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -167,19 +166,6 @@ return Application::configure(basePath: dirname(__DIR__))
                         'message' => $message,
                     ],
                 ], $status);
-            }
-
-            return null;
-        });
-
-        $exceptions->render(function (PdfConversionException $e, Request $request): ?JsonResponse {
-            if ($request->is('api/*')) {
-                return response()->json([
-                    'error' => [
-                        'type' => 'pdf_conversion_unavailable',
-                        'message' => 'PDF conversion is temporarily unavailable.',
-                    ],
-                ], 503);
             }
 
             return null;

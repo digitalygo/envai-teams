@@ -11,6 +11,20 @@ use RuntimeException;
 
 final class FakeFilesystemHttpFake
 {
+    public string $pdfFixture = "%PDF-1.7\n% fake pdf";
+
+    public ?string $conversionError = null;
+
+    public ?string $deleteError = null;
+
+    /** @var array<string, int> */
+    public array $binaryContentLengthOverrides = [];
+
+    /** @var array<string, true> */
+    public array $binaryWithoutContentLength = [];
+
+    public int $convertFileConflicts = 0;
+
     /** @var array<string, string> */
     private array $files;
 
@@ -48,9 +62,33 @@ final class FakeFilesystemHttpFake
             ->all();
     }
 
+    public function binaryRequests(): array
+    {
+        return collect(Http::recorded())
+            ->filter(fn (array $pair): bool => str_contains($pair[0]->url(), '/v1/filesystem/binary'))
+            ->map(function (array $pair): string {
+                parse_str((string) parse_url($pair[0]->url(), PHP_URL_QUERY), $query);
+
+                return (string) ($query['path'] ?? '');
+            })
+            ->values()
+            ->all();
+    }
+
+    public function assertBinaryRequested(string $path, int $times = 1): void
+    {
+        expect($this->binaryRequests())->toBe(array_fill(0, $times, $path));
+    }
+
     private function handler(Request $request): PromiseInterface
     {
-        $command = basename((string) parse_url($request->url(), PHP_URL_PATH));
+        $urlPath = (string) parse_url($request->url(), PHP_URL_PATH);
+
+        if (str_ends_with($urlPath, '/v1/filesystem/binary')) {
+            return $this->handleBinary($request);
+        }
+
+        $command = basename($urlPath);
         $payload = $request->data();
         $path = is_string($payload['path'] ?? null) ? $payload['path'] : '';
 
@@ -61,6 +99,7 @@ final class FakeFilesystemHttpFake
             'mkdir' => $this->handleMkdir($path, $payload),
             'get_file_metadata' => $this->handleMetadata($path),
             'rm' => $this->handleRemove($path, $payload),
+            'convert_file' => $this->handleConvertFile($payload),
             default => throw new RuntimeException(sprintf('Unexpected fake filesystem command "%s".', $command)),
         });
     }
@@ -223,12 +262,116 @@ final class FakeFilesystemHttpFake
         return $this->error('get_file_metadata', $path, 'No such file or directory');
     }
 
+    private function handleConvertFile(array $payload): array
+    {
+        $source = is_string($payload['source'] ?? null) ? $payload['source'] : '';
+        $destination = is_string($payload['destination'] ?? null) ? $payload['destination'] : '';
+        $overwrite = is_bool($payload['overwrite'] ?? null) ? $payload['overwrite'] : false;
+
+        if ($this->conversionError !== null) {
+            return $this->error('convert_file', $source, $this->conversionError);
+        }
+
+        if ($this->convertFileConflicts > 0) {
+            $this->convertFileConflicts--;
+
+            return $this->error('convert_file', $destination, 'File exists');
+        }
+
+        if ($this->isDirectory($source)) {
+            return $this->error('convert_file', $source, 'Is a directory');
+        }
+
+        if (! isset($this->files[$source])) {
+            return $this->error('convert_file', $source, 'No such file or directory');
+        }
+
+        $extension = strtolower(pathinfo($source, PATHINFO_EXTENSION));
+
+        if (! in_array($extension, ['md', 'markdown', 'txt'], true)) {
+            return $this->error('convert_file', $source, 'unsupported format pair');
+        }
+
+        if (isset($this->files[$destination]) && ! $overwrite) {
+            return $this->error('convert_file', $destination, 'File exists');
+        }
+
+        $this->files[$destination] = $this->pdfFixture;
+
+        return ['response' => '', 'truncated' => false];
+    }
+
+    private function handleBinary(Request $request): PromiseInterface
+    {
+        $query = [];
+        parse_str((string) parse_url($request->url(), PHP_URL_QUERY), $query);
+        $path = (string) ($query['path'] ?? '');
+
+        if ($this->isDirectory($path)) {
+            return $this->binaryError($path, 'Is a directory');
+        }
+
+        if (! isset($this->files[$path])) {
+            return $this->binaryError($path, 'No such file or directory');
+        }
+
+        $content = $this->files[$path];
+
+        $headers = [
+            'Content-Type' => $this->binaryContentType($path),
+            'Content-Disposition' => 'attachment; filename="'.basename($path).'"',
+        ];
+
+        if (isset($this->binaryContentLengthOverrides[$path])) {
+            $headers['Content-Length'] = (string) $this->binaryContentLengthOverrides[$path];
+        } elseif (! isset($this->binaryWithoutContentLength[$path])) {
+            $headers['Content-Length'] = (string) strlen($content);
+        }
+
+        return Http::response($content, 200, $headers);
+    }
+
+    private function binaryError(string $path, string $message): PromiseInterface
+    {
+        return Http::response(
+            ['response' => sprintf('binary: %s: %s', $path, $message)],
+            200,
+            ['Content-Type' => 'application/json'],
+        );
+    }
+
+    private function binaryContentType(string $path): string
+    {
+        return match (strtolower(pathinfo($path, PATHINFO_EXTENSION))) {
+            'md', 'markdown' => 'text/markdown',
+            'txt' => 'text/plain',
+            'pdf' => 'application/pdf',
+            'json' => 'application/json',
+            'csv' => 'text/csv',
+            'html', 'htm' => 'text/html',
+            'xml' => 'application/xml',
+            'yaml', 'yml' => 'application/yaml',
+            'png' => 'image/png',
+            'jpg', 'jpeg' => 'image/jpeg',
+            'gif' => 'image/gif',
+            'svg' => 'image/svg+xml',
+            'webp' => 'image/webp',
+            'zip' => 'application/zip',
+            'gz' => 'application/gzip',
+            default => 'application/octet-stream',
+        };
+    }
+
     /**
      * @param  array<string, mixed>  $payload
      * @return array{response: string, truncated: bool}
      */
     private function handleRemove(string $path, array $payload): array
     {
+        if ($this->deleteError !== null) {
+            return $this->error('rm', $path, $this->deleteError);
+        }
+
         if (isset($this->files[$path])) {
             unset($this->files[$path]);
 

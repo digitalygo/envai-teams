@@ -18,7 +18,7 @@ final class DownloadWorkspaceFileAction
     use AsAction;
 
     /**
-     * @return array{descriptor: WorkspaceFileData, content: string}
+     * @return array{descriptor: WorkspaceFileData, content: string, contentType: string}
      */
     public function handle(string $workspaceId, string $path): array
     {
@@ -30,17 +30,21 @@ final class DownloadWorkspaceFileAction
         $result = $this->handle($workspace->getKey(), (string) $request->validated('path'));
 
         return response($result['content'], 200, [
-            'Content-Type' => $this->contentType($result['content'], $result['descriptor']->mimeType),
+            'Content-Type' => $this->contentType($result['content'], $result['descriptor']->mimeType, $result['contentType']),
             'Content-Disposition' => ResponseHeaderBag::DISPOSITION_ATTACHMENT.'; filename="'.$this->safeFilename($result['descriptor']->name).'"',
             'Content-Length' => (string) strlen($result['content']),
             'X-Content-Type-Options' => 'nosniff',
         ]);
     }
 
-    private function contentType(string $content, ?string $descriptorMime): string
+    private function contentType(string $content, ?string $descriptorMime, string $detectedType): string
     {
         if ($descriptorMime !== null) {
             return $descriptorMime;
+        }
+
+        if ($detectedType !== '') {
+            return $detectedType;
         }
 
         $finfo = new \finfo(FILEINFO_MIME_TYPE);

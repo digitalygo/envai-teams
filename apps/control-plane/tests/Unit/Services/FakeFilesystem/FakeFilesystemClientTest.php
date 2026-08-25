@@ -293,6 +293,203 @@ describe('rm', function (): void {
     });
 });
 
+describe('convert_file', function (): void {
+    it('sends the source, destination and overwrite flag', function (): void {
+        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/wiki/a.md' => 'a'], ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki']);
+
+        (new FakeFilesystemClient('http://fake-filesystem.test'))->convertFile('wsp_1', '/wiki/a.md', '/wiki/.a-x.pdf', true);
+
+        $fake->assertCommandSent('convert_file', [
+            'source' => '/workspaces/wsp_1/wiki/a.md',
+            'destination' => '/workspaces/wsp_1/wiki/.a-x.pdf',
+            'overwrite' => true,
+        ]);
+    });
+
+    it('defaults overwrite to false', function (): void {
+        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/wiki/a.md' => 'a'], ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki']);
+
+        (new FakeFilesystemClient('http://fake-filesystem.test'))->convertFile('wsp_1', '/wiki/a.md', '/wiki/.a-x.pdf');
+
+        $fake->assertCommandSent('convert_file', [
+            'source' => '/workspaces/wsp_1/wiki/a.md',
+            'destination' => '/workspaces/wsp_1/wiki/.a-x.pdf',
+            'overwrite' => false,
+        ]);
+    });
+
+    it('maps a missing source to not found', function (): void {
+        new FakeFilesystemHttpFake([], ['/workspaces/wsp_1']);
+
+        $e = expectFakeFilesystemFailure(
+            fn () => (new FakeFilesystemClient('http://fake-filesystem.test'))->convertFile('wsp_1', '/absent.md', '/wiki/.absent-x.pdf'),
+        );
+
+        expect($e->failure())->toBe(FakeFilesystemFailure::NotFound);
+    });
+
+    it('maps a source that is a directory to conflict', function (): void {
+        new FakeFilesystemHttpFake([], ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki']);
+
+        $e = expectFakeFilesystemFailure(
+            fn () => (new FakeFilesystemClient('http://fake-filesystem.test'))->convertFile('wsp_1', '/wiki', '/wiki/.wiki-x.pdf'),
+        );
+
+        expect($e->failure())->toBe(FakeFilesystemFailure::Conflict);
+    });
+
+    it('maps an existing destination without overwrite to conflict', function (): void {
+        $fake = new FakeFilesystemHttpFake(
+            ['/workspaces/wsp_1/wiki/a.md' => 'a', '/workspaces/wsp_1/wiki/.a-x.pdf' => 'old'],
+            ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki'],
+        );
+
+        $e = expectFakeFilesystemFailure(
+            fn () => (new FakeFilesystemClient('http://fake-filesystem.test'))->convertFile('wsp_1', '/wiki/a.md', '/wiki/.a-x.pdf'),
+        );
+
+        expect($e->failure())->toBe(FakeFilesystemFailure::Conflict);
+    });
+
+    it('maps an unknown converter error text to unavailable', function (): void {
+        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/wiki/a.md' => 'a'], ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki']);
+        $fake->conversionError = 'unsupported format pair';
+
+        $e = expectFakeFilesystemFailure(
+            fn () => (new FakeFilesystemClient('http://fake-filesystem.test'))->convertFile('wsp_1', '/wiki/a.md', '/wiki/.a-x.pdf'),
+        );
+
+        expect($e->failure())->toBe(FakeFilesystemFailure::Unavailable);
+    });
+
+    it('maps a non-success http status to unavailable', function (): void {
+        Http::fake([
+            '*/v1/filesystem/commands/convert_file' => Http::response(['response' => 'boom'], 500),
+        ]);
+
+        $e = expectFakeFilesystemFailure(
+            fn () => (new FakeFilesystemClient('http://fake-filesystem.test'))->convertFile('wsp_1', '/wiki/a.md', '/wiki/.a-x.pdf'),
+        );
+
+        expect($e->failure())->toBe(FakeFilesystemFailure::Unavailable);
+    });
+});
+
+describe('binary download', function (): void {
+    it('returns the raw bytes and detected content type', function (): void {
+        $fake = new FakeFilesystemHttpFake(
+            ['/workspaces/wsp_1/docs/plan.pdf' => "%PDF-1.7\nfixture"],
+            ['/workspaces/wsp_1', '/workspaces/wsp_1/docs'],
+        );
+
+        $result = (new FakeFilesystemClient('http://fake-filesystem.test'))->downloadBinary('wsp_1', '/docs/plan.pdf');
+
+        expect($result['content'])->toBe("%PDF-1.7\nfixture");
+        expect($result['contentType'])->toBe('application/pdf');
+        $fake->assertBinaryRequested('/workspaces/wsp_1/docs/plan.pdf');
+    });
+
+    it('maps a missing path envelope to not found', function (): void {
+        new FakeFilesystemHttpFake([], ['/workspaces/wsp_1']);
+
+        $e = expectFakeFilesystemFailure(
+            fn () => (new FakeFilesystemClient('http://fake-filesystem.test'))->downloadBinary('wsp_1', '/absent.md'),
+        );
+
+        expect($e->failure())->toBe(FakeFilesystemFailure::NotFound);
+    });
+
+    it('maps a directory envelope to conflict', function (): void {
+        new FakeFilesystemHttpFake([], ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki']);
+
+        $e = expectFakeFilesystemFailure(
+            fn () => (new FakeFilesystemClient('http://fake-filesystem.test'))->downloadBinary('wsp_1', '/wiki'),
+        );
+
+        expect($e->failure())->toBe(FakeFilesystemFailure::Conflict);
+    });
+
+    it('maps an unknown error envelope to unavailable', function (): void {
+        Http::fake([
+            '*/v1/filesystem/binary*' => Http::response(
+                ['response' => 'binary: /workspaces/wsp_1/x: boom'],
+                200,
+                ['Content-Type' => 'application/json'],
+            ),
+        ]);
+
+        $e = expectFakeFilesystemFailure(
+            fn () => (new FakeFilesystemClient('http://fake-filesystem.test'))->downloadBinary('wsp_1', '/x'),
+        );
+
+        expect($e->failure())->toBe(FakeFilesystemFailure::Unavailable);
+    });
+
+    it('maps a non-success http status to unavailable', function (): void {
+        Http::fake([
+            '*/v1/filesystem/binary*' => Http::response(['response' => 'internal server error'], 500),
+        ]);
+
+        $e = expectFakeFilesystemFailure(
+            fn () => (new FakeFilesystemClient('http://fake-filesystem.test'))->downloadBinary('wsp_1', '/x'),
+        );
+
+        expect($e->failure())->toBe(FakeFilesystemFailure::Unavailable);
+    });
+
+    it('rejects bodies over the binary size cap', function (): void {
+        config()->set('envai.fake_filesystem.limits.max_binary_bytes', 32);
+        new FakeFilesystemHttpFake(['/workspaces/wsp_1/big.bin' => str_repeat('x', 64)], ['/workspaces/wsp_1']);
+
+        $e = expectFakeFilesystemFailure(
+            fn () => (new FakeFilesystemClient('http://fake-filesystem.test'))->downloadBinary('wsp_1', '/big.bin'),
+        );
+
+        expect($e->failure())->toBe(FakeFilesystemFailure::Truncated);
+    });
+
+    it('rejects an advertised content length over the cap without reading the body', function (): void {
+        config()->set('envai.fake_filesystem.limits.max_binary_bytes', 32);
+        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/huge.bin' => 'tiny'], ['/workspaces/wsp_1']);
+        $fake->binaryContentLengthOverrides['/workspaces/wsp_1/huge.bin'] = 1024 * 1024;
+
+        $e = expectFakeFilesystemFailure(
+            fn () => (new FakeFilesystemClient('http://fake-filesystem.test'))->downloadBinary('wsp_1', '/huge.bin'),
+        );
+
+        expect($e->failure())->toBe(FakeFilesystemFailure::Truncated);
+    });
+
+    it('aborts mid-stream once the accumulated body exceeds the cap', function (): void {
+        config()->set('envai.fake_filesystem.limits.max_binary_bytes', 128 * 1024);
+        $fake = new FakeFilesystemHttpFake(
+            ['/workspaces/wsp_1/huge.bin' => str_repeat('x', (128 * 1024) + 1)],
+            ['/workspaces/wsp_1'],
+        );
+        $fake->binaryWithoutContentLength['/workspaces/wsp_1/huge.bin'] = true;
+
+        $e = expectFakeFilesystemFailure(
+            fn () => (new FakeFilesystemClient('http://fake-filesystem.test'))->downloadBinary('wsp_1', '/huge.bin'),
+        );
+
+        expect($e->failure())->toBe(FakeFilesystemFailure::Truncated);
+    });
+
+    it('treats a json file whose body is not an envelope as success', function (): void {
+        Http::fake([
+            '*/v1/filesystem/binary*' => Http::response(
+                '{"name": "config", "enabled": true}',
+                200,
+                ['Content-Type' => 'application/json'],
+            ),
+        ]);
+
+        $result = (new FakeFilesystemClient('http://fake-filesystem.test'))->downloadBinary('wsp_1', '/config.json');
+
+        expect($result['content'])->toBe('{"name": "config", "enabled": true}');
+    });
+});
+
 describe('transport errors', function (): void {
     it('maps an invalid json envelope to malformed response', function (): void {
         Http::fake([
