@@ -107,7 +107,10 @@ chat created (control plane) ──message──▶ turn in progress ──turn.
   Usage is recorded per turn and aggregated over the chat lifetime
   (informational only; no cumulative budget).
 - A chat is never closed by the gateway. Archival and deletion are control-plane
-  concerns.
+  concerns. Chat runtime state is evicted after 24 hours of inactivity (no
+  non-ping events). The persisted conversation context survives eviction, so
+  the chat can be hydrated again later — either automatically on reconnection
+  or explicitly via restore.
 - If the gateway restarts while a turn is active, the stream reports the
   interrupted turn with a terminal event before new messages are accepted.
 
@@ -117,6 +120,7 @@ chat created (control plane) ──message──▶ turn in progress ──turn.
 POST /v1/chats/{chat_id}/messages        send a message (starts a turn)
 GET  /v1/chats/{chat_id}/events          SSE stream; ?after=<seq> for replay
 POST /v1/chats/{chat_id}/cancel          stop the active turn
+POST /v1/chats/{chat_id}/restore         rehydrate from client-held context (after eviction)
 POST /v1/chats/{chat_id}/tool-output     resolve a client tool call
 POST /v1/chats/{chat_id}/approval        resolve an approval
 POST /v1/chats/{chat_id}/steer           inject guidance mid-turn
@@ -180,6 +184,28 @@ POST /v1/chats/{chat_id}/steer
 
 `target_agent_id` is optional; when omitted the guidance targets the
 orchestrator. The text is delivered at the next tool boundary.
+
+### Restore
+
+```json
+POST /v1/chats/{chat_id}/restore
+{
+  "orchestrator_context": [
+    { "kind": "compacted", "content": "<compacted_context>" },
+    { "kind": "assistant", "turn_id": "turn_01", "content": "<output>" }
+  ]
+}
+```
+
+Rehydrates the orchestrator from client-held context after the chat runtime
+state was evicted. The first element is the compacted context from the last
+`agent.context.compacted`; subsequent elements are the orchestrator's assistant
+messages. Subagents are not restored because they are ephemeral and their
+synthesis is already in the orchestrator output.
+
+Reconnection (`GET /v1/chats/{chat_id}/events?after=<seq>`) automatically
+hydrates from the gateway's own persisted context. Restore is the explicit path
+for cases where the client held the context across an eviction window.
 
 ### Fork
 
@@ -403,9 +429,32 @@ Compaction is surfaced as two events so clients retain exactly what fork needs.
 - `agent.context.compacting` — compaction begins.
 - `agent.context.compacted` — `{ new_context }`. The summarized context that
   replaces the pruned history. This is the checkpoint from which a client
-  should retain orchestrator output for a later fork.
+  should retain orchestrator output for a later restore or fork.
 
-## 14. Fork
+## 14. Restore
+
+Restore rehydrates a chat whose runtime state was evicted (24h inactivity)
+from context the client retained. It is the explicit equivalent of the
+automatic hydration that happens on reconnection when the gateway still holds
+the persisted context.
+
+```json
+POST /v1/chats/{chat_id}/restore
+{
+  "orchestrator_context": [
+    { "kind": "compacted", "content": "<compacted_context>" },
+    { "kind": "assistant", "turn_id": "turn_01", "content": "<output>" }
+  ]
+}
+```
+
+The first element is the compacted context from the last
+`agent.context.compacted`. Subsequent elements are the orchestrator's assistant
+messages. Subagents are not restored — they are ephemeral and their synthesis
+is already in the orchestrator output. After restore, the next message starts
+a turn from the reconstructed orchestrator state.
+
+## 15. Fork
 
 Fork copies conversation history from a source chat into a freshly created
 destination chat. The client creates the destination chat first through the
@@ -425,7 +474,7 @@ carries `forked_from: "cht_source"`. The two chats evolve independently
 afterwards. Sending the first message to the destination starts execution from
 the copied history at the fork point.
 
-## 15. Extension and versioning
+## 16. Extension and versioning
 
 Three rules keep the protocol evolvable.
 
@@ -438,7 +487,7 @@ Three rules keep the protocol evolvable.
 `GET /v1/capabilities` tells a client which families and features a server
 emits, so it adapts without guessing.
 
-## 16. Sequence examples
+## 17. Sequence examples
 
 ### Simple turn
 
