@@ -34,6 +34,9 @@ execution plane (Go gateway) exposes the chat based Agent Team Protocol
 surface: sending a message to a chat, the SSE events stream with `?after=<seq>`
 replay, the `/cancel`, `/steer`, `/tool-output` and `/approval` control
 endpoints, the `/fork` and `/restore` endpoints and `GET /api/v1/capabilities`.
+The control plane registers the workspace-scoped client tools
+(`/workspaces/{workspace_id}/tools` CRUD) whose names authorize client tool
+visibility when listed in `agent_definitions.external_tools_enabled`.
 The chat is
 the only execution entity: one chat holds one history and hosts many turns,
 with no parallel run or session lifecycle. The control plane (Laravel)
@@ -45,6 +48,27 @@ response schemas; the events stream references `events.json` through external
 jwt (`envai_sk_<ulid><jwt>`) sent as a bearer token and validated against the
 control plane JWKS; the control plane also accepts a Laravel web session
 cookie.
+
+## Client tools
+
+Client tools are workspace-scoped resources registered on the control plane
+(`POST /api/v1/workspaces/{workspace_id}/tools`). An agent sees a client tool
+only when its name is in `agent_definitions.external_tools_enabled` and the
+tool is registered on the workspace; no derived restrictions apply. At runtime
+the execution plane reads the registry directly from Postgres (`workspace_tools`)
+with a 60 second cache per workspace and user.
+
+When an agent calls a client tool the gateway emits `agent.tool.request` with
+`kind: "client"` and an EdDSA signature (same Ed25519 key family that signs the
+api key jwt, `kid` from `/.well-known/jwks.json`) over the canonical payload
+`call_id + "\n" + tool_name + "\n" + canonical_json(args)` per RFC 8785. The
+client verifies, executes locally and posts the output to
+`POST /api/v1/chats/{chat_id}/tool-output`, which answers `204` and echoes
+`agent.tool.result`; the call is idempotent by `call_id` (409
+`tool_already_resolved`/`tool_timed_out`, 404 for unknown or cross-chat ids) and
+auto-resolves with `tool_timeout` past the per-tool deadline (default 120
+seconds, max 600). `GET /api/v1/capabilities` announces the `client_tools`
+feature and the `agent.tool.request`/`agent.tool.result` event types.
 
 ## Relationship to the other contracts
 

@@ -43,7 +43,7 @@ plus a small set of HTTP endpoints for client-to-server control. A WebSocket
 alias may be provided for latency-sensitive clients, but the SSE stream is the
 source of truth.
 
-- `GET /v1/chats/{chat_id}/events` returns `text/event-stream` with one `data:`
+- `GET /api/v1/chats/{chat_id}/events` returns `text/event-stream` with one `data:`
   line per event, JSON-encoded.
 - A client may attach or reattach with `?after=<seq>` and receive every event
   strictly after that sequence number, so a disconnect never loses state.
@@ -114,20 +114,20 @@ chat created (control plane) ──message──▶ turn in progress ──turn.
 ## 6. Endpoints
 
 ```
-POST /v1/chats/{chat_id}/messages        send a message (starts a turn)
-GET  /v1/chats/{chat_id}/events          SSE stream; ?after=<seq> for replay
-POST /v1/chats/{chat_id}/cancel          stop the active turn
-POST /v1/chats/{chat_id}/tool-output     resolve a client tool call
-POST /v1/chats/{chat_id}/approval        resolve an approval
-POST /v1/chats/{chat_id}/steer           inject guidance mid-turn
-POST /v1/chats/{chat_id}/fork            branch conversation into a destination chat
-GET  /v1/capabilities                    event families and features emitted
+POST /api/v1/chats/{chat_id}/messages        send a message (starts a turn)
+GET  /api/v1/chats/{chat_id}/events          SSE stream; ?after=<seq> for replay
+POST /api/v1/chats/{chat_id}/cancel          stop the active turn
+POST /api/v1/chats/{chat_id}/tool-output     resolve a client tool call
+POST /api/v1/chats/{chat_id}/approval        resolve an approval
+POST /api/v1/chats/{chat_id}/steer           inject guidance mid-turn
+POST /api/v1/chats/{chat_id}/fork            branch conversation into a destination chat
+GET  /api/v1/capabilities                    event families and features emitted
 ```
 
 ### Send a message
 
 ```json
-POST /v1/chats/{chat_id}/messages
+POST /api/v1/chats/{chat_id}/messages
 { "message": "..." }
 ```
 
@@ -136,7 +136,7 @@ Rejected with `409` when a turn is already in progress.
 
 ### Stream events
 
-`GET /v1/chats/{chat_id}/events` returns the chat event stream. Replay with
+`GET /api/v1/chats/{chat_id}/events` returns the chat event stream. Replay with
 `?after=<seq>` to receive every event strictly after that sequence number.
 
 ### Cancel
@@ -148,12 +148,15 @@ propagation.
 ### Resolve a client tool call
 
 ```json
-POST /v1/chats/{chat_id}/tool-output
+POST /api/v1/chats/{chat_id}/tool-output
 { "call_id": "...", "output": "...", "is_error": false }
 ```
 
 Resumes only the branch that issued the call. The server echoes
-`agent.tool.result`. Idempotent by `call_id`: duplicate calls return `409`.
+`agent.tool.result`. Idempotent by `call_id`: success answers `204 No Content`;
+duplicate calls return `409` (`tool_already_resolved`), late outputs after the
+timeout return `409` (`tool_timed_out`), and unknown or cross-chat ids return
+`404` without leaking existence.
 
 Every `agent.tool.request` carries an EdDSA signature so the client can verify
 the request originated from the execution plane before executing. The signature
@@ -164,7 +167,7 @@ from `/.well-known/jwks.json`.
 ### Resolve an approval
 
 ```json
-POST /v1/chats/{chat_id}/approval
+POST /api/v1/chats/{chat_id}/approval
 { "approval_id": "...", "approve": true, "reason": "..." }
 ```
 
@@ -174,7 +177,7 @@ subagent. The server echoes `approval.response`.
 ### Steer
 
 ```json
-POST /v1/chats/{chat_id}/steer
+POST /api/v1/chats/{chat_id}/steer
 { "text": "...", "target_agent_id": "ag_..." }
 ```
 
@@ -184,13 +187,13 @@ orchestrator. The text is delivered at the next tool boundary.
 ### Fork
 
 ```json
-POST /v1/chats/{chat_id}/fork
+POST /api/v1/chats/{chat_id}/fork
 { "destination_chat_id": "cht_..." }
 ```
 
 Copies conversation context from the source chat into the destination chat.
 The client creates the destination chat first through the control plane
-(`POST /v1/workspaces/{workspace_id}/chats`), choosing the team there. The
+(`POST /api/v1/workspaces/{workspace_id}/chats`), choosing the team there. The
 gateway validates that the destination chat exists, belongs to the same
 workspace and user, and has no history and no active turn. Violations answer
 `422`.
@@ -337,28 +340,32 @@ strings). The client verifies with the public key from
 ### Client tool registration and permissions
 
 Client tools are **workspace-scoped resources** registered by the caller on the
-control plane (`POST /v1/workspaces/{workspace_id}/tools`). A tool carries a
+control plane (`POST /api/v1/workspaces/{workspace_id}/tools`). A tool carries a
 name, JSON Schema parameters, description, and an optional timeout (default
-120s). Once registered, the tool is assigned to agents through the existing
-`agent_definition.tools` list — a flat array of tool names.
+120s, max 600). Once registered, the tool is assigned to agents through
+`agent_definitions.external_tools_enabled`, a flat array of tool names (the
+field `agent_definition.tools` does not exist).
 
 An agent sees a client tool only when:
 
-1. The tool name is in `agent_definition.tools`, and
+1. The tool name is in `agent_definitions.external_tools_enabled`, and
 2. The tool is registered on the workspace.
 
-The `tools` list is the sole authorization mechanism: if `coder` has
-`send_email`, any subagent delegated from `coder` also sees `send_email`.
-There is no further derived restriction for client tools. If you do not want a
-subagent to call a client tool, do not put it in its definition.
+The `external_tools_enabled` list is the sole authorization mechanism: if
+`coder` has `send_email`, any subagent delegated from `coder` also sees
+`send_email`. There is no further derived restriction for client tools. If you
+do not want a subagent to call a client tool, do not put it in its definition.
 
 ### Client tool timeout
 
-Each client tool has a configurable `timeout_seconds` (default 120). If
+Each client tool has a configurable `timeout_seconds` (default 120, max 600). If
 `tool-output` does not arrive within the timeout, the gateway emits
 `agent.tool.result` with `is_error: true` and code `tool_timeout`.
 
-`tool-output` is idempotent by `call_id`: duplicate calls return `409`.
+`tool-output` is idempotent by `call_id`: success answers `204 No Content`,
+duplicate calls return `409` (`tool_already_resolved`), late outputs return
+`409` (`tool_timed_out`), and unknown or cross-chat ids return `404` without
+leaking existence.
 
 ## 11. Delegation
 
@@ -412,7 +419,7 @@ destination chat. The client creates the destination chat first through the
 control plane, then calls fork on the source chat.
 
 ```json
-POST /v1/chats/{chat_id}/fork
+POST /api/v1/chats/{chat_id}/fork
 { "destination_chat_id": "cht_..." }
 ```
 
@@ -435,7 +442,7 @@ Three rules keep the protocol evolvable.
 3. A breaking change increments `v` and the previous `v` stays served for a
    deprecation window.
 
-`GET /v1/capabilities` tells a client which families and features a server
+`GET /api/v1/capabilities` tells a client which families and features a server
 emits, so it adapts without guessing.
 
 ## 16. Sequence examples
@@ -487,10 +494,10 @@ agent.tool.result { call_id: "...", output: "..." }   // echoed from tool-output
 ### Fork
 
 ```
-POST /v1/chats/cht_src/fork { "destination_chat_id": "cht_dst" }
+POST /api/v1/chats/cht_src/fork { "destination_chat_id": "cht_dst" }
 → 200 OK
 
-POST /v1/chats/cht_dst/messages { "message": "continue from here" }
+POST /api/v1/chats/cht_dst/messages { "message": "continue from here" }
 chat.turn.started { input: "continue from here", forked_from: "cht_src", ... }
 agent.started { role: "orchestrator" }
 ...

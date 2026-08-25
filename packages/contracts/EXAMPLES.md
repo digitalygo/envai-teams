@@ -86,9 +86,22 @@ data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxyM","seq":22,"ts":"2026-08-17T14:
 ### Client tool
 
 ```text
-data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxyN","seq":23,"ts":"2026-08-17T14:08:00Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyC","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxye","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyd"},"type":"agent.tool.request","data":{"call_id":"call_client_01j5abcdefghjkmnpqrst","tool_name":"lookup_order","args":{"order_id":"ord_123"}}}
-data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxyO","seq":24,"ts":"2026-08-17T14:08:05Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyC","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxye","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyd"},"type":"agent.tool.result","data":{"call_id":"call_client_01j5abcdefghjkmnpqrst","output":"{\"order_id\":\"ord_123\",\"total_cents\":4900}"}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxyN","seq":23,"ts":"2026-08-17T14:08:00Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyC","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxye","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyd"},"type":"agent.tool.request","data":{"call_id":"tc_01j5abcdefghjkmnpqrstuvwxyz","tool_name":"lookup_order","kind":"client","args":{"order_id":"ord_123"},"signature":{"alg":"EdDSA","kid":"sig_01j5abcdefghjkmnpqrstvwxyz","sig":"4Z7vK1QpR8wXcB2mN6sT9yDfG0hJqLzMxVbNcAsDfGhJkLzXcVbNmQsWtY"}}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxyO","seq":24,"ts":"2026-08-17T14:08:05Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyC","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxye","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyd"},"type":"agent.tool.result","data":{"call_id":"tc_01j5abcdefghjkmnpqrstuvwxyz","output":"{\"order_id\":\"ord_123\",\"total_cents\":4900}","is_error":false}}
 ```
+
+The client verifies the EdDSA signature (same Ed25519 key family that signs the api key jwt, `kid`
+matching `/.well-known/jwks.json`) over the canonical payload
+`call_id + "\n" + tool_name + "\n" + canonical_json(args)` per RFC 8785 before executing, then
+posts the output to `POST /api/v1/chats/{chat_id}/tool-output`. If no output arrives within the
+tool timeout (default 120 seconds, max 600), the gateway auto-emits the error result instead:
+
+```text
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxyP","seq":25,"ts":"2026-08-17T14:10:05Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyC","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxye","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyd"},"type":"agent.tool.result","data":{"call_id":"tc_01j5abcdefghjkmnpqrstuvwxy1","output":"{\"code\":\"tool_timeout\",\"message\":\"Client tool output was not received before the deadline\"}","is_error":true}}
+```
+
+No `agent.tool.start`/`delta`/`complete` for client tools: the request/result pair is the whole
+lifecycle because execution happens outside the platform.
 
 ## HTTP requests and responses
 
@@ -186,6 +199,55 @@ curl -X POST http://localhost:8081/api/v1/chats/cht_01j5abcdefghjkmnpqrstvwxyz/r
 { "status": "restored", "turn_id": null }
 ```
 
+### Resolve a client tool output
+
+```bash
+curl -X POST http://localhost:8081/api/v1/chats/cht_01j5abcdefghjkmnpqrstvwxyz/tool-output \
+  -H "Authorization: Bearer <jwt>" \
+  -H "Content-Type: application/json" \
+  -d '{"call_id":"tc_01j5abcdefghjkmnpqrstuvwxyz","output":"{\"order_id\":\"ord_123\",\"total_cents\":4900}","is_error":false}'
+```
+
+Answers `204 No Content`. Resolution is idempotent by `call_id`: a duplicate answers `409`
+`tool_already_resolved`, a late output after the timeout answers `409` `tool_timed_out`, and an
+unknown or cross-chat `call_id` answers `404` without leaking existence.
+
+### Register a client tool (control plane)
+
+```bash
+curl -X POST http://localhost:8111/api/v1/workspaces/wsp_01j5abcdefghjkmnpqrstvwxyz/tools \
+  -H "Authorization: Bearer <jwt>" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"lookup_order","kind":"client","description":"Look up an order by id","parameters":{"type":"object","properties":{"order_id":{"type":"string"}},"required":["order_id"]},"timeout_seconds":120}'
+```
+
+```json
+{
+  "data": {
+    "id": "twl_01j5abcdefghjkmnpqrstvwxyz",
+    "workspace_id": "wsp_01j5abcdefghjkmnpqrstvwxyz",
+    "user_id": "usr_01j5abcdefghjkmnpqrstvwxyz",
+    "name": "lookup_order",
+    "kind": "client",
+    "description": "Look up an order by id",
+    "parameters": {
+      "type": "object",
+      "properties": { "order_id": { "type": "string" } },
+      "required": ["order_id"]
+    },
+    "timeout_seconds": 120,
+    "created_at": "2026-08-17T14:00:00Z",
+    "updated_at": "2026-08-17T14:00:00Z"
+  }
+}
+```
+
+List with `GET /api/v1/workspaces/{workspace_id}/tools`, read and update a single tool with
+`GET`/`PUT /api/v1/workspaces/{workspace_id}/tools/{name}` (only `description`, `parameters` and
+`timeout_seconds` are updatable) and remove it with `DELETE` (answers `204`). The tool is visible to
+an agent only when its name is in `agent_definitions.external_tools_enabled` and it is registered on
+the workspace.
+
 ### Capabilities
 
 ```bash
@@ -214,14 +276,16 @@ curl http://localhost:8081/api/v1/capabilities \
     "agent.tool.start",
     "agent.tool.delta",
     "agent.tool.complete",
+    "agent.tool.request",
+    "agent.tool.result",
     "agent.done",
     "agent.failed",
     "approval.request",
     "approval.response",
     "approval.expire"
   ],
-  "tool_kinds": ["server", "knowledge", "code"],
-  "features": ["replay", "fork", "restore", "steer", "ping", "background_delegation"]
+  "tool_kinds": ["server", "client", "knowledge", "code"],
+  "features": ["replay", "fork", "restore", "steer", "ping", "background_delegation", "client_tools"]
 }
 ```
 
@@ -245,8 +309,8 @@ curl http://localhost:8081/api/v1/capabilities \
 | Agent | `agent.tool.start` | `call_id`, `tool_name`, `kind`, `args` |
 | Agent | `agent.tool.delta` | `call_id`, `delta` |
 | Agent | `agent.tool.complete` | `call_id`, `result`, `is_error`, `usage` |
-| Agent | `agent.tool.request` | `call_id`, `tool_name`, `args` |
-| Agent | `agent.tool.result` | `call_id`, `output` |
+| Agent | `agent.tool.request` | `call_id`, `tool_name`, `kind`, `args`, `signature` |
+| Agent | `agent.tool.result` | `call_id`, `output`, `is_error` |
 | Agent | `agent.escalate` | `escalation_id`, `agent_id`, `reason`, `tool_name`, `args` |
 | Agent | `agent.escalation.result` | `escalation_id`, `approve`, `reason` |
 | Agent | `agent.artifact` | `artifact_id`, `name`, `media_type`, `size` |
