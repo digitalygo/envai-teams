@@ -66,3 +66,13 @@ Cross-workspace ownership denial returns 403 `access_denied`, following the sibl
 ## Delivery
 
 Branch `feature/envas-14-fakefilesystem-api`, two commits (`feat(control-plane): add workspace files api with pdf conversion`, `docs(contracts): document workspace file api`), pushed and opened as PR #22 toward `alpha`. YouTrack ENVAS-14 updated with a completion comment referencing the PR.
+
+## Update 2026-08-25: conversion delegated to the fake filesystem service
+
+Team review flagged that pdf conversion already existed in `digitalygo/fake-filesystem-for-agents` (`POST /v1/filesystem/commands/convert_file`, shipped since v1.0.0). Solution architect validated the claim against the upstream repo and designed the delegation; commit 0c9fef2 on the same branch implements it:
+
+- Local pandoc+WeasyPrint stack removed entirely (services, lua filter, Dockerfile packages, config keys); the control-plane image no longer ships pandoc.
+- `convert-to-pdf` remains a Laravel authenticated facade: metadata guard -> vfs `convert_file` with workspace-confined crypto-random temp destination (`overwrite:false`, single conflict retry) -> binary fetch via `GET /v1/filesystem/binary` -> `%PDF` + size validation -> cleanup in `finally` (failure logged, never breaks flow).
+- Downloads switched from `read_file` to the binary endpoint (correct transport for blob content), streamed with early Content-Length rejection and mid-stream cap enforcement.
+- Security review PASS with one documented residual accepted risk: the ffs-side pandoc sidecar runs unsandboxed per that repo's own security review; full closure requires upstream hardening (sandboxed converter without network egress, authenticated tenant-scoped vfs APIs, process limits) in fake-filesystem-for-agents.
+- Suite at 1866 passed (+1 pre-existing risky); slimmed image builds clean; PR #22 updated with follow-up commit and comment.
