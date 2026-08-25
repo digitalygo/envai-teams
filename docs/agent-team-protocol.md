@@ -334,6 +334,24 @@ Where `canonical_json` follows RFC 8785 (sorted keys, no whitespace outside
 strings). The client verifies with the public key from
 `/.well-known/jwks.json`, matching `signature.kid`.
 
+### Client tool registration and permissions
+
+Client tools are **workspace-scoped resources** registered by the caller on the
+control plane (`POST /v1/workspaces/{workspace_id}/tools`). A tool carries a
+name, JSON Schema parameters, description, and an optional timeout (default
+120s). Once registered, the tool is assigned to agents through the existing
+`agent_definition.tools` list — a flat array of tool names.
+
+An agent sees a client tool only when:
+
+1. The tool name is in `agent_definition.tools`, and
+2. The tool is registered on the workspace.
+
+The `tools` list is the sole authorization mechanism: if `coder` has
+`send_email`, any subagent delegated from `coder` also sees `send_email`.
+There is no further derived restriction for client tools. If you do not want a
+subagent to call a client tool, do not put it in its definition.
+
 ### Client tool timeout
 
 Each client tool has a configurable `timeout_seconds` (default 120). If

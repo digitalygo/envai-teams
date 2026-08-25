@@ -8,7 +8,7 @@ area: streaming
 
 ## Purpose and context
 
-Client tools are tool calls the orchestrator (or a subagent) delegates to the caller's environment instead of executing server-side. The caller receives `agent.tool.request`, executes the function locally, and posts the result back to `POST /v1/chats/{chat_id}/tool-output`. This directive defines the signature scheme that lets the client verify the tool request originated from the execution plane before executing it, the timeout model, idempotency guarantees, and the SDK contract.
+Client tools are tool calls the orchestrator (or a subagent) delegates to the caller's environment instead of executing server-side. The caller receives `agent.tool.request`, executes the function locally, and posts the result back to `POST /v1/chats/{chat_id}/tool-output`. This directive defines: the registration model (workspace-scoped), the permission model (`agent_definition.tools` as the sole authorization mechanism), the signature scheme that lets the client verify the tool request originated from the execution plane, the timeout model, idempotency guarantees, and the SDK contract.
 
 The signature reuses the existing JWKS infrastructure: the execution plane signs every `agent.tool.request` payload with the same Ed25519 key that signs API key JWTs, the client verifies with the public key from `/.well-known/jwks.json`, and `kid` enables key rotation without breaking running clients.
 
@@ -108,21 +108,75 @@ Content-Type: application/json
 }
 ```
 
-### Tool definition (control plane)
+### Tool registration (control plane, workspace-scoped)
 
-Client tools are registered as part of an agent or team definition on the control plane. The shape carries the signature verification contract:
+Client tools are **workspace-scoped resources**, registered by the caller on the control plane. The CRUD surface lives under the workspace:
+
+```
+POST   /v1/workspaces/{workspace_id}/tools        register a client tool
+GET    /v1/workspaces/{workspace_id}/tools        list workspace client tools
+GET    /v1/workspaces/{workspace_id}/tools/{name} get a single tool
+PUT    /v1/workspaces/{workspace_id}/tools/{name} update (e.g. timeout, description, parameters)
+DELETE /v1/workspaces/{workspace_id}/tools/{name} remove
+```
+
+A tool is registered once, then **assigned to agents** through the existing `agent_definition.tools` list (see "Permission model" below). The registration shape:
 
 ```json
 {
   "name": "send_email",
   "kind": "client",
   "description": "Send an email through the client's SMTP server",
-  "parameters": { ... },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "to": { "type": "string", "description": "Recipient email" },
+      "subject": { "type": "string" },
+      "body": { "type": "string" }
+    },
+    "required": ["to", "subject", "body"]
+  },
   "timeout_seconds": 120
 }
 ```
 
-`timeout_seconds` defaults to 120 when omitted. The field is optional; a tool without it uses the platform default.
+- `name` — unique within the workspace. Used to match `agent_definition.tools` entries.
+- `kind` — always `client`.
+- `description` — shown to the LLM as the tool description.
+- `parameters` — JSON Schema for the tool arguments, shown to the LLM.
+- `timeout_seconds` — optional, defaults to 120. Max 600.
+
+### Permission model
+
+The `agent_definition.tools` field is the sole authorization mechanism for client tools. It is a flat name list:
+
+```json
+{
+  "name": "coder",
+  "role": "member",
+  "tools": ["execute", "read", "write", "send_email", "lookup_order"],
+  "system_prompt": "...",
+  "config": { "temperature": 0.3, "timeout_seconds": 300 }
+}
+```
+
+Rules:
+
+- An agent sees a client tool only when the tool name is **both** in `agent_definition.tools` **and** registered on the workspace. A name in `tools` without a matching workspace registration drops silently at runtime (log warning, agent does not see it).
+- A client tool registered but absent from `agent_definition.tools` is invisible to that agent.
+- **No further derived restrictions apply to client tools.** The `tools` list on the definition is the complete authorization. If `coder` has `send_email`, a subagent delegated from `coder` also sees `send_email`. If you do not want a subagent to call a client tool, do not put it in its definition.
+- Permissions derive and restrict only for **built-in capabilities** (`read`, `write`, `execute`, `wiki_write`, `skill_write`). Client tools are not in the derived permission set: they are either present in the agent's definition or not.
+
+### Runtime resolution
+
+When the gateway initializes an agent for a turn, it builds the final tool list:
+
+1. Load built-in tools always present (`read`, `stat`, `list`, `skill_list`, `skill_read`, `wiki_ls`, `wiki_read`), gated on derived permissions for write variants.
+2. Load server tools declared in `agent_definition.tools` (`websearch`, `calculator`, `convert_units`), gated on derived server-tool permissions.
+3. Load client tools: for every `t` in `agent_definition.tools` that matches a key in the workspace's tool registry (cached from `GET /v1/workspaces/{id}/tools`), inject the tool with its description, JSON Schema parameters, and `kind: "client"`. If no workspace match exists, log `tool_not_registered` and skip.
+4. The LLM sees a standard function-call shape (name, description, parameters). When it emits a tool call, the gateway intercepts by `kind`, signs the client ones, and emits `agent.tool.request`.
+
+The workspace tool registry is cached per chat session (TTL 60s) to avoid a control-plane round-trip on every agent initialization.
 
 ### SDK contract
 
@@ -173,10 +227,11 @@ No `agent.tool.start`/`delta`/`complete` for client tools: they use the `request
 
 ## Constraints and non-goals
 
+- **Tool registration is workspace-scoped.** A client tool is registered once per workspace and matched to agents by name through `agent_definition.tools`. No separate per-agent registration.
+- **`agent_definition.tools` is the sole authorization.** If a tool name is in the list, the agent can call it (subject to workspace registration). No further derived restrictions: client tools are either present or not. Derived permissions restrict only built-in capabilities.
 - The signature covers `call_id`, `tool_name`, and `args` only. The client is identified by the JWT on the `tool-output` call, not in the signature.
 - The execution plane signs with its own Ed25519 key — the same key that signs API key JWTs. No separate signing keypair for tool requests.
 - No shared secret or HMAC: the client verifies with public JWKS only.
-- No per-tool permission model in this directive: authorization is handled by the existing JWT and workspace isolation.
 
 ## Acceptance criteria
 
@@ -185,4 +240,7 @@ No `agent.tool.start`/`delta`/`complete` for client tools: they use the `request
 - [ ] A client SDK can verify the signature with the public key from `/.well-known/jwks.json`.
 - [ ] `POST /v1/chats/{chat_id}/tool-output` is idempotent by `call_id`: duplicate calls return `409`.
 - [ ] A tool call that exceeds `timeout_seconds` auto-resolves with `is_error: true` and code `tool_timeout`.
-- [ ] `timeout_seconds` defaults to 120 and is configurable per tool definition.
+- [ ] `timeout_seconds` defaults to 120 and is configurable per tool registration.
+- [ ] `POST /v1/workspaces/{workspace_id}/tools` creates a workspace-scoped client tool definition.
+- [ ] A client tool is visible to an agent only when both in `agent_definition.tools` and registered on the workspace.
+- [ ] An agent without a client tool in `tools` never sees it; no derived restrictions strip client tools from subagents.

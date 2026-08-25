@@ -54,16 +54,19 @@ Unknown event types must be forward-compatible: additive only within a protocol 
 
 Tool activity uses one `agent.tool.*` family with `kind` in `server`, `client`, `knowledge`, and `code`. Knowledge operations are the fake filesystem API reads and writes for wiki, skills, and memory. Code operations are Sprite executions and carry their result fields. Client tools pause the agent and resume only on `tool-output`.
 
-### Client tool signatures
+### Client tool signatures and registration
 
 Every `agent.tool.request` with `kind: "client"` carries an EdDSA signature so the client verifies the request before executing. Full specification: `DRC-envai-aaas-client-tools.md`.
 
 Key requirements for the gateway:
+
 - Sign every client tool request with the same Ed25519 key that signs API key JWTs.
 - The canonical payload is `call_id + "\n" + tool_name + "\n" + canonical_json(args)` per RFC 8785.
 - The signature block carries `alg: "EdDSA"`, `kid` matching JWKS, and unpadded base64url `sig`.
+- Client tools are workspace-scoped resources registered via `POST /v1/workspaces/{workspace_id}/tools`.
+- An agent sees a client tool only when the name is in `agent_definition.tools` AND registered on the workspace. The `tools` list is the sole authorization — no further derived restrictions.
 - `tool-output` is idempotent by `call_id`: duplicate calls return `409`.
-- Tool timeout defaults to 120s, configurable per tool definition. On timeout, emit `agent.tool.result` with `is_error: true` and code `tool_timeout`.
+- Tool timeout defaults to 120s, configurable per tool registration. On timeout, emit `agent.tool.result` with `is_error: true` and code `tool_timeout`.
 
 ### Approval and escalation
 
