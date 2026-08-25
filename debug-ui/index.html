@@ -1,0 +1,3241 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Envai AaaS debug ui</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --background: #f3f5f7;
+      --surface: #ffffff;
+      --surface-muted: #f8fafb;
+      --border: #d8dee5;
+      --border-strong: #b8c2cc;
+      --text: #18212b;
+      --text-muted: #5f6b76;
+      --accent: #2457c5;
+      --accent-hover: #19449d;
+      --success: #16734a;
+      --error: #b42318;
+      --shadow: 0 4px 18px rgba(18, 31, 44, 0.07);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-width: 320px;
+      background: var(--background);
+      color: var(--text);
+      line-height: 1.45;
+    }
+
+    button,
+    input,
+    select,
+    textarea {
+      font: inherit;
+    }
+
+    button {
+      border: 1px solid var(--accent);
+      border-radius: 5px;
+      padding: 0.48rem 0.72rem;
+      background: var(--accent);
+      color: #ffffff;
+      cursor: pointer;
+      font-weight: 650;
+    }
+
+    button:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    textarea:focus-visible {
+      outline: 3px solid rgba(36, 87, 197, 0.28);
+      outline-offset: 1px;
+    }
+
+    button:disabled {
+      border-color: var(--border);
+      background: #e4e8ec;
+      color: #89939d;
+      cursor: not-allowed;
+    }
+
+    input,
+    select,
+    textarea {
+      width: 100%;
+      border: 1px solid var(--border-strong);
+      border-radius: 5px;
+      padding: 0.48rem 0.6rem;
+      background: var(--surface);
+      color: var(--text);
+    }
+
+    textarea {
+      min-height: 4.5rem;
+      resize: vertical;
+    }
+
+    label {
+      display: block;
+      margin-bottom: 0.28rem;
+      color: var(--text-muted);
+      font-size: 0.82rem;
+      font-weight: 650;
+    }
+
+    .app-shell {
+      width: min(1440px, calc(100% - 2rem));
+      margin: 0 auto;
+      padding: 1.2rem 0 2rem;
+    }
+
+    .page-header {
+      margin-bottom: 1rem;
+    }
+
+    .eyebrow {
+      margin: 0 0 0.2rem;
+      color: var(--accent);
+      font-size: 0.76rem;
+      font-weight: 750;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    h1,
+    h2,
+    h3,
+    p {
+      margin-top: 0;
+    }
+
+    h1 {
+      margin-bottom: 0.25rem;
+      font-size: clamp(1.55rem, 2vw, 2rem);
+      letter-spacing: -0.025em;
+    }
+
+    h2 {
+      margin-bottom: 0.8rem;
+      font-size: 1.08rem;
+    }
+
+    h3 {
+      margin-bottom: 0.55rem;
+      font-size: 0.94rem;
+    }
+
+    .lead,
+    .hint {
+      color: var(--text-muted);
+      font-size: 0.88rem;
+    }
+
+    .lead {
+      margin-bottom: 0;
+    }
+
+    .panel {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+      box-shadow: var(--shadow);
+      padding: 1rem;
+    }
+
+    .connection-panel {
+      position: sticky;
+      top: 0.75rem;
+      z-index: 10;
+      margin-bottom: 1rem;
+    }
+
+    .connection-fields {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 0.65rem;
+      align-items: end;
+    }
+
+    .hint {
+      margin: 0.45rem 0 0;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(220px, 0.75fr) minmax(280px, 1fr) minmax(360px, 1.55fr);
+      gap: 1rem;
+      align-items: start;
+    }
+
+    .section-heading,
+    .toolbar,
+    .turn-header,
+    .event-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.65rem;
+    }
+
+    .section-heading {
+      align-items: baseline;
+    }
+
+    .toolbar {
+      margin-bottom: 0.7rem;
+    }
+
+    .toolbar h3 {
+      margin-bottom: 0;
+    }
+
+    .list {
+      display: grid;
+      gap: 0.45rem;
+      margin: 0 0 1rem;
+      padding: 0;
+      list-style: none;
+    }
+
+    .list-item {
+      width: 100%;
+      display: grid;
+      gap: 0.15rem;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 0.62rem 0.68rem;
+      background: var(--surface-muted);
+      color: var(--text);
+      text-align: left;
+    }
+
+    .list-item:hover:not(:disabled) {
+      border-color: var(--accent);
+      background: #f2f6ff;
+      color: var(--text);
+    }
+
+    .list-item[aria-pressed="true"] {
+      border-color: var(--accent);
+      box-shadow: inset 3px 0 0 var(--accent);
+      background: #eef3ff;
+    }
+
+    .item-title {
+      overflow: hidden;
+      font-weight: 700;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .item-meta,
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 0.76rem;
+    }
+
+    .item-meta {
+      overflow: hidden;
+      color: var(--text-muted);
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .create-form,
+    .message-form {
+      display: grid;
+      gap: 0.55rem;
+    }
+
+    .form-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 0.55rem;
+      align-items: end;
+    }
+
+    .chat-create-form {
+      margin-top: 1rem;
+      padding-top: 0.9rem;
+      border-top: 1px solid var(--border);
+    }
+
+    .team-fields {
+      display: grid;
+      gap: 0.55rem;
+    }
+
+    .team-fallback {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 0.55rem;
+    }
+
+    .empty-state {
+      margin: 0 0 1rem;
+      border: 1px dashed var(--border-strong);
+      border-radius: 5px;
+      padding: 0.75rem;
+      color: var(--text-muted);
+      font-size: 0.86rem;
+    }
+
+    .status {
+      min-height: 1.25rem;
+      margin: 0.55rem 0 0;
+      color: var(--text-muted);
+      font-size: 0.82rem;
+      overflow-wrap: anywhere;
+    }
+
+    .status.success {
+      color: var(--success);
+    }
+
+    .status.error {
+      color: var(--error);
+    }
+
+    .chat-panel {
+      min-width: 0;
+    }
+
+    .chat-details {
+      margin-bottom: 1rem;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 0.8rem;
+    }
+
+    .chat-details p {
+      margin: 0.15rem 0;
+      color: var(--text-muted);
+      font-size: 0.84rem;
+    }
+
+    .turn-header {
+      align-items: flex-start;
+      margin-bottom: 0.45rem;
+    }
+
+    .turn-id {
+      overflow-wrap: anywhere;
+      color: var(--text);
+    }
+
+    .turn-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-bottom: 0.75rem;
+    }
+
+    .secondary {
+      border-color: var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+    }
+
+    .secondary:hover:not(:disabled) {
+      border-color: var(--accent);
+      background: #f2f6ff;
+      color: var(--text);
+    }
+
+    .chat-view {
+      display: grid;
+      gap: 1rem;
+      min-width: 0;
+      margin-top: 1rem;
+    }
+
+    .usage-bar {
+      position: sticky;
+      top: 0.75rem;
+      z-index: 3;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: var(--surface);
+      box-shadow: 0 3px 12px rgba(18, 31, 44, 0.08);
+      padding: 0.7rem;
+    }
+
+    .usage-heading {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.65rem;
+      margin-bottom: 0.55rem;
+    }
+
+    .usage-heading h3 {
+      margin-bottom: 0;
+    }
+
+    .usage-chat-label {
+      max-width: 60%;
+      overflow: hidden;
+      color: var(--text-muted);
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .usage-metrics {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 0.45rem;
+    }
+
+    .usage-metric {
+      min-width: 0;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: var(--surface-muted);
+      padding: 0.42rem 0.5rem;
+    }
+
+    .usage-label {
+      display: block;
+      overflow: hidden;
+      color: var(--text-muted);
+      font-size: 0.7rem;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .usage-value {
+      display: block;
+      margin-top: 0.08rem;
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 0.88rem;
+      font-weight: 750;
+      overflow-wrap: anywhere;
+    }
+
+    .usage-lifetime {
+      margin: 0.55rem 0 0;
+      color: var(--text-muted);
+      font-size: 0.8rem;
+      overflow-wrap: anywhere;
+    }
+
+    .transcript-section,
+    .subagents-section {
+      min-width: 0;
+      border-top: 1px solid var(--border);
+      padding-top: 0.85rem;
+    }
+
+    .transcript-list {
+      display: grid;
+      gap: 0.65rem;
+      min-height: 7rem;
+      max-height: 52vh;
+      overflow: auto;
+      padding: 0.1rem 0.15rem 0.25rem;
+      scroll-behavior: smooth;
+    }
+
+    .message-row {
+      display: flex;
+      min-width: 0;
+    }
+
+    .message-row.user-message {
+      justify-content: flex-end;
+    }
+
+    .message-bubble {
+      max-width: 88%;
+      min-width: 0;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.65rem 0.75rem;
+    }
+
+    .user-bubble {
+      border-color: var(--accent);
+      background: var(--accent);
+      color: #ffffff;
+    }
+
+    .assistant-bubble {
+      background: var(--surface-muted);
+    }
+
+    .delegation-bubble {
+      border-left: 3px solid var(--accent);
+      background: var(--surface-muted);
+    }
+
+    .done-bubble {
+      border-left: 3px solid var(--success);
+      background: var(--surface-muted);
+    }
+
+    .delegation-title {
+      margin: 0 0 0.3rem;
+      font-weight: 750;
+    }
+
+    .message-label {
+      margin-bottom: 0.25rem;
+      font-size: 0.76rem;
+      font-weight: 750;
+    }
+
+    .message-meta {
+      margin-left: 0.35rem;
+      font-weight: 400;
+      opacity: 0.75;
+    }
+
+    .message-text,
+    .reasoning-content,
+    .subagent-text-content {
+      margin: 0;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .message-text {
+      line-height: 1.5;
+    }
+
+    .reasoning-details,
+    .subagent-text-details {
+      margin-top: 0.6rem;
+      border-top: 1px solid var(--border);
+      padding-top: 0.45rem;
+      color: var(--text-muted);
+    }
+
+    .reasoning-details summary,
+    .subagent-text-details summary,
+    .raw-events summary {
+      cursor: pointer;
+      color: var(--text-muted);
+      font-size: 0.78rem;
+      font-weight: 700;
+    }
+
+    .reasoning-details summary:hover,
+    .subagent-text-details summary:hover,
+    .raw-events summary:hover {
+      color: var(--accent);
+    }
+
+    .reasoning-content,
+    .subagent-text-content {
+      margin-top: 0.4rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 0.76rem;
+      line-height: 1.4;
+    }
+
+    .activity-row {
+      display: flex;
+      align-items: baseline;
+      gap: 0.45rem;
+      min-width: 0;
+      border-left: 3px solid var(--border-strong);
+      padding: 0.18rem 0.45rem;
+      color: var(--text-muted);
+      font-size: 0.8rem;
+    }
+
+    .activity-row.success {
+      border-left-color: var(--success);
+    }
+
+    .activity-row.error {
+      border-left-color: var(--error);
+      color: var(--error);
+    }
+
+    .activity-dot {
+      flex: 0 0 auto;
+      color: var(--border-strong);
+      font-size: 0.7rem;
+    }
+
+    .activity-copy {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .activity-label {
+      color: var(--text);
+      font-weight: 700;
+    }
+
+    .activity-detail {
+      color: var(--text-muted);
+    }
+
+    .activity-seq {
+      margin-left: 0.25rem;
+      color: var(--text-muted);
+      font-size: 0.7rem;
+      opacity: 0.8;
+    }
+
+    .subagent-list {
+      display: grid;
+      gap: 0.65rem;
+    }
+
+    .subagent-card {
+      min-width: 0;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: var(--surface-muted);
+      padding: 0.65rem 0.72rem;
+    }
+
+    .subagent-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 0.65rem;
+    }
+
+    .subagent-name {
+      margin: 0;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 0.9rem;
+    }
+
+    .subagent-model {
+      margin: 0.18rem 0 0;
+      color: var(--text-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 0.72rem;
+      overflow-wrap: anywhere;
+    }
+
+    .status-pill,
+    .tool-status {
+      flex: 0 0 auto;
+      border: 1px solid var(--border-strong);
+      border-radius: 999px;
+      padding: 0.12rem 0.42rem;
+      color: var(--text-muted);
+      font-size: 0.7rem;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .status-pill.running,
+    .tool-status.running {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .status-pill.done,
+    .tool-status.ok {
+      border-color: var(--success);
+      color: var(--success);
+    }
+
+    .status-pill.failed,
+    .tool-status.error {
+      border-color: var(--error);
+      color: var(--error);
+    }
+
+    .subagent-usage {
+      margin-top: 0.55rem;
+      color: var(--text-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 0.72rem;
+    }
+
+    .subagent-tools {
+      margin-top: 0.65rem;
+      border-top: 1px solid var(--border);
+      padding-top: 0.55rem;
+    }
+
+    .subsection-label {
+      margin-bottom: 0.35rem;
+      color: var(--text-muted);
+      font-size: 0.76rem;
+      font-weight: 700;
+    }
+
+    .tool-list {
+      display: grid;
+      gap: 0.4rem;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .tool-row {
+      min-width: 0;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: var(--surface);
+      padding: 0.42rem 0.5rem;
+    }
+
+    .tool-header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    .tool-name {
+      min-width: 0;
+      overflow: hidden;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 0.75rem;
+      font-weight: 700;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .tool-meta,
+    .tool-snippet {
+      color: var(--text-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 0.7rem;
+      line-height: 1.35;
+      overflow-wrap: anywhere;
+    }
+
+    .tool-meta {
+      margin-top: 0.2rem;
+    }
+
+    .tool-snippet {
+      margin-top: 0.14rem;
+    }
+
+    .raw-events {
+      min-width: 0;
+      border-top: 1px solid var(--border);
+      padding-top: 0.75rem;
+    }
+
+    .raw-events summary {
+      list-style-position: inside;
+    }
+
+    .event-list {
+      display: grid;
+      gap: 0.5rem;
+      max-height: 35vh;
+      overflow: auto;
+      margin-top: 0.6rem;
+      padding-right: 0.15rem;
+    }
+
+    .event-row {
+      min-width: 0;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: var(--surface-muted);
+      padding: 0.55rem 0.62rem;
+    }
+
+    .event-meta {
+      justify-content: flex-start;
+      flex-wrap: wrap;
+      margin-bottom: 0.3rem;
+      color: var(--text-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 0.75rem;
+    }
+
+    .event-type {
+      color: var(--accent);
+      font-weight: 750;
+    }
+
+    .event-agent {
+      color: var(--text);
+    }
+
+    .event-data {
+      margin: 0;
+      overflow: auto;
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 0.75rem;
+      line-height: 1.4;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    /* Client tools registration (workspace) */
+    .tools-manage {
+      margin-top: 1rem;
+      padding-top: 0.9rem;
+      border-top: 1px solid var(--border);
+    }
+
+    .tools-manage h3 {
+      margin-bottom: 0.45rem;
+    }
+
+    .tool-manage-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 0.55rem;
+      align-items: center;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: var(--surface-muted);
+      padding: 0.55rem 0.62rem;
+    }
+
+    .tool-manage-copy {
+      min-width: 0;
+    }
+
+    .tool-manage-name {
+      display: block;
+      overflow: hidden;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 0.8rem;
+      font-weight: 700;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .tool-manage-desc {
+      display: block;
+      margin-top: 0.18rem;
+      color: var(--text-muted);
+      font-size: 0.78rem;
+      overflow-wrap: anywhere;
+    }
+
+    /* Pending client tool cards (chat) */
+    .client-tools-section {
+      min-width: 0;
+      border-top: 1px solid var(--border);
+      padding-top: 0.85rem;
+    }
+
+    .client-tool-list {
+      display: grid;
+      gap: 0.65rem;
+    }
+
+    .client-tool-card {
+      min-width: 0;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: var(--surface-muted);
+      padding: 0.65rem 0.72rem;
+    }
+
+    .client-tool-card.pending {
+      border-left: 3px solid var(--accent);
+    }
+
+    .client-tool-card.resolved {
+      border-left: 3px solid var(--success);
+    }
+
+    .client-tool-card.error {
+      border-left: 3px solid var(--error);
+    }
+
+    .client-tool-card.timed_out {
+      border-left: 3px solid var(--border-strong);
+      opacity: 0.8;
+    }
+
+    .client-tool-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 0.65rem;
+    }
+
+    .client-tool-title {
+      min-width: 0;
+    }
+
+    .client-tool-name {
+      display: block;
+      overflow: hidden;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 0.85rem;
+      font-weight: 750;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .client-tool-call {
+      display: block;
+      margin-top: 0.18rem;
+      color: var(--text-muted);
+      font-size: 0.72rem;
+      overflow-wrap: anywhere;
+    }
+
+    .client-tool-data {
+      margin-top: 0.5rem;
+      border-top: 1px solid var(--border);
+      padding-top: 0.45rem;
+    }
+
+    .client-tool-data summary {
+      cursor: pointer;
+      color: var(--text-muted);
+      font-size: 0.76rem;
+      font-weight: 700;
+    }
+
+    .client-tool-data summary:hover {
+      color: var(--accent);
+    }
+
+    .client-tool-pre {
+      margin: 0.4rem 0 0;
+      overflow: auto;
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 0.74rem;
+      line-height: 1.4;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .client-tool-resolve {
+      display: grid;
+      gap: 0.55rem;
+      margin-top: 0.6rem;
+      border-top: 1px solid var(--border);
+      padding-top: 0.55rem;
+    }
+
+    .client-tool-input {
+      min-height: 3.5rem;
+    }
+
+    .client-tool-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 0.55rem;
+      align-items: center;
+    }
+
+    .checkbox-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 0.8rem;
+      font-weight: 650;
+      cursor: pointer;
+    }
+
+    .checkbox-label input {
+      width: auto;
+    }
+
+    .client-tool-output {
+      margin-top: 0.55rem;
+      border-top: 1px solid var(--border);
+      padding-top: 0.45rem;
+    }
+
+    .client-tool-output label {
+      margin-bottom: 0;
+    }
+
+    .status-pill.pending {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .status-pill.resolved {
+      border-color: var(--success);
+      color: var(--success);
+    }
+
+    .status-pill.timed_out {
+      border-color: var(--border-strong);
+      color: var(--text-muted);
+    }
+
+    .status-pill.error {
+      border-color: var(--error);
+      color: var(--error);
+    }
+
+    /* Agents panel */
+    .agents-panel {
+      margin-top: 1rem;
+    }
+
+    .agents-grid {
+      display: grid;
+      grid-template-columns: minmax(220px, 1fr) minmax(320px, 1.4fr);
+      gap: 1rem;
+      align-items: start;
+    }
+
+    .agent-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 0.5rem;
+      align-items: center;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: var(--surface-muted);
+      padding: 0.55rem 0.62rem;
+    }
+
+    .agent-row-copy {
+      min-width: 0;
+    }
+
+    .agent-row-name {
+      display: block;
+      overflow: hidden;
+      font-weight: 700;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .agent-row-meta {
+      display: block;
+      margin-top: 0.18rem;
+      color: var(--text-muted);
+      font-size: 0.78rem;
+      overflow-wrap: anywhere;
+    }
+
+    .agent-row-actions {
+      display: flex;
+      gap: 0.35rem;
+    }
+
+    .agent-row-actions button {
+      padding: 0.3rem 0.55rem;
+      font-size: 0.78rem;
+    }
+
+    @media (max-width: 1040px) {
+      .agents-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .layout {
+        grid-template-columns: minmax(220px, 0.8fr) minmax(280px, 1.2fr);
+      }
+
+      .chat-panel {
+        grid-column: 1 / -1;
+      }
+    }
+
+    @media (max-width: 680px) {
+      .app-shell {
+        width: min(100% - 1rem, 1440px);
+        padding-top: 0.65rem;
+      }
+
+      .connection-panel {
+        top: 0.4rem;
+      }
+
+      .connection-fields,
+      .form-row,
+      .team-fallback,
+      .layout {
+        grid-template-columns: 1fr;
+      }
+
+      .layout {
+        display: grid;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="app-shell">
+    <header class="page-header">
+      <p class="eyebrow">Envai AaaS</p>
+      <h1>API debug ui</h1>
+      <p class="lead">Inspect workspaces, chats, and live turns from one local page.</p>
+    </header>
+
+    <section class="panel connection-panel" aria-labelledby="connection-heading">
+      <div class="section-heading">
+        <h2 id="connection-heading">Connection</h2>
+        <span class="mono">same-origin proxy</span>
+      </div>
+      <form id="connection-form">
+        <div class="connection-fields">
+          <div>
+            <label for="api-key">API key</label>
+            <input id="api-key" name="api-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste a bearer JWT">
+          </div>
+          <button type="submit">Test</button>
+        </div>
+      </form>
+      <p class="hint">Use a long-lived bearer JWT. The key stays in this browser's local storage.</p>
+      <p id="connection-status" class="status" role="status" aria-live="polite"></p>
+    </section>
+
+    <div class="layout">
+      <section class="panel" aria-labelledby="workspaces-heading">
+        <div class="section-heading">
+          <h2 id="workspaces-heading">Workspaces</h2>
+          <button id="refresh-workspaces" class="secondary" type="button">Refresh</button>
+        </div>
+        <ul id="workspace-list" class="list" aria-label="Workspaces"></ul>
+        <p id="workspace-empty" class="empty-state">No workspaces loaded.</p>
+        <form id="workspace-form" class="create-form">
+          <label for="workspace-name">Workspace name</label>
+          <div class="form-row">
+            <input id="workspace-name" name="workspace-name" type="text" autocomplete="off" required placeholder="Development workspace">
+            <button type="submit">Create</button>
+          </div>
+        </form>
+        <p id="workspace-status" class="status" role="status" aria-live="polite"></p>
+
+        <div class="tools-manage">
+          <h3>Client tools</h3>
+          <p id="tool-selection" class="hint">Choose a workspace to manage client tools.</p>
+          <ul id="tool-list" class="list" aria-label="Client tools"></ul>
+          <p id="tool-empty" class="empty-state">Select a workspace first.</p>
+          <form id="tool-form" class="create-form">
+            <label for="tool-name">Tool name</label>
+            <input id="tool-name" name="tool-name" type="text" autocomplete="off" spellcheck="false" placeholder="my_tool">
+            <label for="tool-description">Description</label>
+            <input id="tool-description" name="tool-description" type="text" autocomplete="off" placeholder="What the tool does">
+            <label for="tool-parameters">Parameters (JSON Schema)</label>
+            <textarea id="tool-parameters" name="tool-parameters" autocomplete="off" spellcheck="false">{"type":"object","properties":{}}</textarea>
+            <label for="tool-timeout">Timeout seconds (optional)</label>
+            <input id="tool-timeout" name="tool-timeout" type="number" min="1" max="600" placeholder="120">
+            <button id="tool-submit" type="submit">Register tool</button>
+          </form>
+          <p id="tool-status" class="status" role="status" aria-live="polite"></p>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="chats-heading">
+        <div class="section-heading">
+          <h2 id="chats-heading">Chats</h2>
+          <button id="refresh-chats" class="secondary" type="button">Refresh</button>
+        </div>
+        <p id="chat-selection" class="hint">Choose a workspace to load chats.</p>
+        <ul id="chat-list" class="list" aria-label="Chats"></ul>
+        <p id="chat-empty" class="empty-state">Select a workspace first.</p>
+        <form id="chat-form" class="create-form chat-create-form">
+          <h3>New chat</h3>
+          <div class="team-fields">
+            <div>
+              <label for="team-select">Team</label>
+              <select id="team-select" name="team-select">
+                <option value="">Select a team</option>
+              </select>
+            </div>
+            <div class="team-fallback">
+              <div>
+                <label for="team-id">Team id fallback</label>
+                <input id="team-id" name="team-id" type="text" autocomplete="off" spellcheck="false" placeholder="team_..."></input>
+              </div>
+              <p class="hint">Choose a team or enter its id.</p>
+            </div>
+          </div>
+          <button id="create-chat" type="submit">Create chat</button>
+        </form>
+        <p id="team-status" class="status" role="status" aria-live="polite"></p>
+        <p id="chat-status" class="status" role="status" aria-live="polite"></p>
+      </section>
+
+      <section class="panel chat-panel" aria-labelledby="chat-panel-heading">
+        <h2 id="chat-panel-heading">Chat panel</h2>
+        <p id="chat-panel-empty" class="empty-state">Select a chat to start a turn.</p>
+        <div id="chat-controls" hidden>
+          <div class="chat-details">
+            <h3 id="selected-chat-name">Chat</h3>
+            <p>Chat id: <span id="selected-chat-id" class="mono"></span></p>
+            <p>Team id: <span id="selected-chat-team" class="mono"></span></p>
+          </div>
+
+          <div class="turn-header">
+            <div>
+              <h3>Turn controls</h3>
+              <p class="hint">Turn id: <span id="turn-id" class="turn-id mono">No active turn.</span></p>
+            </div>
+            <span id="turn-state" class="status" role="status" aria-live="polite"></span>
+          </div>
+          <div class="turn-actions">
+            <button id="cancel-turn" class="secondary" type="button">Cancel turn</button>
+            <button id="steer-turn" class="secondary" type="button">Steer</button>
+          </div>
+          <form id="message-form" class="message-form">
+            <label for="message">Message</label>
+            <textarea id="message" name="message" autocomplete="off" placeholder="Send a message to the team"></textarea>
+            <button id="send-message" type="submit">Send</button>
+          </form>
+          <p id="stream-status" class="status" role="status" aria-live="polite"></p>
+        </div>
+
+        <div class="chat-view">
+          <section class="usage-bar" aria-labelledby="usage-heading">
+            <div class="usage-heading">
+              <h3 id="usage-heading">Chat usage</h3>
+              <span id="usage-chat-label" class="usage-chat-label mono">No chat selected</span>
+            </div>
+            <div class="usage-metrics">
+              <div class="usage-metric">
+                <span class="usage-label">Input tokens</span>
+                <span id="input-token-count" class="usage-value">0</span>
+              </div>
+              <div class="usage-metric">
+                <span class="usage-label">Output tokens</span>
+                <span id="output-token-count" class="usage-value">0</span>
+              </div>
+              <div class="usage-metric">
+                <span class="usage-label">Total tokens</span>
+                <span id="total-token-count" class="usage-value">0</span>
+              </div>
+              <div class="usage-metric">
+                <span class="usage-label">Cost</span>
+                <span id="cost-count" class="usage-value">$0.00</span>
+              </div>
+            </div>
+            <p id="chat-lifetime" class="usage-lifetime" role="status" aria-live="polite"></p>
+          </section>
+
+          <section class="transcript-section" aria-labelledby="transcript-heading">
+            <div class="section-heading">
+              <h3 id="transcript-heading">Transcript</h3>
+              <span id="event-count" class="mono">0 events</span>
+            </div>
+            <div id="transcript-list" class="transcript-list" role="log" aria-live="polite" aria-relevant="additions"></div>
+          </section>
+
+          <section class="subagents-section" aria-labelledby="subagents-heading">
+            <div class="section-heading">
+              <h3 id="subagents-heading">Subagents</h3>
+              <span id="subagent-count" class="mono">0 active</span>
+            </div>
+            <div id="subagent-list" class="subagent-list"></div>
+          </section>
+
+          <section class="client-tools-section" aria-labelledby="client-tools-heading">
+            <div class="section-heading">
+              <h3 id="client-tools-heading">Client tools</h3>
+              <span id="client-tool-count" class="mono">0 pending</span>
+            </div>
+            <div id="client-tool-list" class="client-tool-list"></div>
+          </section>
+
+          <details class="raw-events">
+            <summary>Raw events</summary>
+            <div id="event-list" class="event-list" role="log" aria-label="Raw events"></div>
+          </details>
+        </div>
+      </section>
+    </div>
+
+    <section class="panel agents-panel" aria-labelledby="agents-heading">
+      <div class="section-heading">
+        <h2 id="agents-heading">Agents</h2>
+        <button id="refresh-agents" class="secondary" type="button">Refresh</button>
+      </div>
+      <div class="agents-grid">
+        <div>
+          <ul id="agent-list" class="list" aria-label="Agents"></ul>
+          <p id="agent-empty" class="empty-state">No agents. Create one to configure client tool access.</p>
+        </div>
+        <form id="agent-form" class="create-form">
+          <h3 id="agent-form-title">New agent</h3>
+          <label for="agent-name">Name</label>
+          <input id="agent-name" name="agent-name" type="text" autocomplete="off" spellcheck="false" required placeholder="analyst">
+          <label for="agent-description">Description</label>
+          <input id="agent-description" name="agent-description" type="text" autocomplete="off" placeholder="What the agent does">
+          <label for="agent-system-prompt">System prompt</label>
+          <textarea id="agent-system-prompt" name="agent-system-prompt" autocomplete="off" spellcheck="false" required placeholder="You are a specialist agent."></textarea>
+          <div class="team-fallback">
+            <div>
+              <label for="agent-mode">Mode</label>
+              <select id="agent-mode" name="agent-mode">
+                <option value="subagent">subagent</option>
+                <option value="primary">primary</option>
+              </select>
+            </div>
+            <div>
+              <label for="agent-model">Model (optional)</label>
+              <input id="agent-model" name="agent-model" type="text" autocomplete="off" spellcheck="false" placeholder="openrouter/model">
+            </div>
+          </div>
+          <label for="agent-external-tools">External tools enabled</label>
+          <input id="agent-external-tools" name="agent-external-tools" type="text" autocomplete="off" spellcheck="false" placeholder="exa_search, calculator">
+          <p class="hint">Comma-separated client tool names this agent may call.</p>
+          <div class="turn-actions">
+            <button id="agent-submit" type="submit">Create agent</button>
+            <button id="agent-cancel" class="secondary" type="button" hidden>Cancel edit</button>
+          </div>
+        </form>
+      </div>
+      <p id="agent-status" class="status" role="status" aria-live="polite"></p>
+    </section>
+  </main>
+
+  <script>
+    const STORAGE_KEY = 'envai-debug-api-key';
+    const DEFAULT_TOOL_PARAMETERS = '{"type":"object","properties":{}}';
+
+    const state = {
+      workspaces: [],
+      teams: [],
+      chats: [],
+      selectedWorkspace: null,
+      selectedChat: null,
+      turnId: null,
+      turnMessage: 'Send a message to start a turn.',
+      turnMessageKind: 'muted',
+      streamMessage: '',
+      streamMessageKind: 'muted',
+      events: [],
+      transcript: [],
+      orchestrator: {
+        instanceId: null,
+        text: '',
+        reasoning: '',
+        entry: null
+      },
+      subagents: new Map(),
+      usage: {
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0
+      },
+      chatLifetime: {
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0,
+        present: false
+      },
+      lastSeq: 0,
+      streamController: null,
+      chatsRequest: 0,
+      teamsRequest: 0,
+      tools: [],
+      toolsRequest: 0,
+      clientTools: new Map(),
+      agents: [],
+      agentsRequest: 0,
+      editingAgent: null
+    };
+
+    const elements = {
+      apiKey: document.querySelector('#api-key'),
+      connectionForm: document.querySelector('#connection-form'),
+      connectionStatus: document.querySelector('#connection-status'),
+      workspaceForm: document.querySelector('#workspace-form'),
+      workspaceName: document.querySelector('#workspace-name'),
+      workspaceList: document.querySelector('#workspace-list'),
+      workspaceEmpty: document.querySelector('#workspace-empty'),
+      workspaceStatus: document.querySelector('#workspace-status'),
+      refreshWorkspaces: document.querySelector('#refresh-workspaces'),
+      chatSelection: document.querySelector('#chat-selection'),
+      chatList: document.querySelector('#chat-list'),
+      chatEmpty: document.querySelector('#chat-empty'),
+      chatForm: document.querySelector('#chat-form'),
+      teamSelect: document.querySelector('#team-select'),
+      teamId: document.querySelector('#team-id'),
+      createChat: document.querySelector('#create-chat'),
+      teamStatus: document.querySelector('#team-status'),
+      chatStatus: document.querySelector('#chat-status'),
+      refreshChats: document.querySelector('#refresh-chats'),
+      chatPanelEmpty: document.querySelector('#chat-panel-empty'),
+      chatControls: document.querySelector('#chat-controls'),
+      selectedChatName: document.querySelector('#selected-chat-name'),
+      selectedChatId: document.querySelector('#selected-chat-id'),
+      selectedChatTeam: document.querySelector('#selected-chat-team'),
+      turnId: document.querySelector('#turn-id'),
+      turnState: document.querySelector('#turn-state'),
+      cancelTurn: document.querySelector('#cancel-turn'),
+      steerTurn: document.querySelector('#steer-turn'),
+      messageForm: document.querySelector('#message-form'),
+      message: document.querySelector('#message'),
+      sendMessage: document.querySelector('#send-message'),
+      streamStatus: document.querySelector('#stream-status'),
+      usageChatLabel: document.querySelector('#usage-chat-label'),
+      inputTokenCount: document.querySelector('#input-token-count'),
+      outputTokenCount: document.querySelector('#output-token-count'),
+      totalTokenCount: document.querySelector('#total-token-count'),
+      costCount: document.querySelector('#cost-count'),
+      chatLifetime: document.querySelector('#chat-lifetime'),
+      eventCount: document.querySelector('#event-count'),
+      transcriptList: document.querySelector('#transcript-list'),
+      subagentCount: document.querySelector('#subagent-count'),
+      subagentList: document.querySelector('#subagent-list'),
+      eventList: document.querySelector('#event-list'),
+      toolSelection: document.querySelector('#tool-selection'),
+      toolList: document.querySelector('#tool-list'),
+      toolEmpty: document.querySelector('#tool-empty'),
+      toolForm: document.querySelector('#tool-form'),
+      toolName: document.querySelector('#tool-name'),
+      toolDescription: document.querySelector('#tool-description'),
+      toolParameters: document.querySelector('#tool-parameters'),
+      toolTimeout: document.querySelector('#tool-timeout'),
+      toolSubmit: document.querySelector('#tool-submit'),
+      toolStatus: document.querySelector('#tool-status'),
+      clientToolCount: document.querySelector('#client-tool-count'),
+      clientToolList: document.querySelector('#client-tool-list'),
+      agentList: document.querySelector('#agent-list'),
+      agentEmpty: document.querySelector('#agent-empty'),
+      agentForm: document.querySelector('#agent-form'),
+      agentFormTitle: document.querySelector('#agent-form-title'),
+      agentName: document.querySelector('#agent-name'),
+      agentDescription: document.querySelector('#agent-description'),
+      agentSystemPrompt: document.querySelector('#agent-system-prompt'),
+      agentMode: document.querySelector('#agent-mode'),
+      agentModel: document.querySelector('#agent-model'),
+      agentExternalTools: document.querySelector('#agent-external-tools'),
+      agentSubmit: document.querySelector('#agent-submit'),
+      agentCancel: document.querySelector('#agent-cancel'),
+      agentStatus: document.querySelector('#agent-status'),
+      refreshAgents: document.querySelector('#refresh-agents')
+    };
+
+    function readApiKey() {
+      try {
+        return window.localStorage.getItem(STORAGE_KEY) || '';
+      } catch {
+        return '';
+      }
+    }
+
+    function storeApiKey(value) {
+      try {
+        window.localStorage.setItem(STORAGE_KEY, value);
+      } catch {
+        return;
+      }
+    }
+
+    function setStatus(element, message, kind = 'muted') {
+      element.textContent = message || '';
+      element.className = `status ${kind}`;
+    }
+
+    function formatJson(value) {
+      try {
+        const output = JSON.stringify(value, null, 2);
+        return output === undefined ? 'null' : output;
+      } catch {
+        return String(value);
+      }
+    }
+
+    function formatErrorDetails(details) {
+      if (typeof details === 'string') {
+        return details;
+      }
+      try {
+        return JSON.stringify(details);
+      } catch {
+        return String(details);
+      }
+    }
+
+    function errorFromPayload(payload, status) {
+      const fallback = `Request failed with status ${status}`;
+      const error = payload && typeof payload === 'object' ? payload.error : null;
+      const message = error && error.message
+        ? String(error.message)
+        : typeof payload === 'string' && payload
+          ? payload
+          : fallback;
+      const details = error && error.details !== undefined && error.details !== null
+        ? formatErrorDetails(error.details)
+        : '';
+      const err = new Error(details ? `${message}: ${details}` : message);
+      err.status = status;
+      err.code = error && error.code ? String(error.code) : '';
+      err.type = error && error.type ? String(error.type) : '';
+      return err;
+    }
+
+    async function responsePayload(response) {
+      const text = await response.text();
+      if (!text) {
+        return null;
+      }
+      try {
+        return JSON.parse(text);
+      } catch {
+        return text;
+      }
+    }
+
+    async function api(path, options = {}) {
+      const { stream = false, ...fetchOptions } = options;
+      const headers = new Headers(fetchOptions.headers || {});
+      headers.set('Authorization', `Bearer ${elements.apiKey.value.trim()}`);
+      headers.set('Accept', headers.get('Accept') || (stream ? 'text/event-stream' : 'application/json'));
+      if (fetchOptions.body !== undefined && fetchOptions.body !== null && !headers.has('Content-Type')) {
+        headers.set('Content-Type', 'application/json');
+      }
+
+      const response = await fetch(path, { ...fetchOptions, headers });
+      if (stream) {
+        if (!response.ok) {
+          throw errorFromPayload(await responsePayload(response), response.status);
+        }
+        return response;
+      }
+
+      const payload = await responsePayload(response);
+      if (!response.ok) {
+        throw errorFromPayload(payload, response.status);
+      }
+      return payload;
+    }
+
+    function idValue(value) {
+      return value === undefined || value === null ? '' : String(value);
+    }
+
+    function sameId(left, right) {
+      return idValue(left) !== '' && idValue(left) === idValue(right);
+    }
+
+    function itemName(item, fallback) {
+      if (item && item.name) {
+        return String(item.name);
+      }
+      if (item && item.id) {
+        return String(item.id);
+      }
+      return fallback;
+    }
+
+    function dataArray(payload) {
+      return payload && Array.isArray(payload.data) ? payload.data : [];
+    }
+
+    function setTurnMessage(message, kind = 'muted') {
+      state.turnMessage = message;
+      state.turnMessageKind = kind;
+      renderTurnControls();
+    }
+
+    function setStreamMessage(message, kind = 'muted') {
+      state.streamMessage = message;
+      state.streamMessageKind = kind;
+      renderTurnControls();
+    }
+
+    function stopEventStream() {
+      const controller = state.streamController;
+      state.streamController = null;
+      if (controller) {
+        controller.abort();
+      }
+    }
+
+    function resetChatState() {
+      stopEventStream();
+      state.turnId = null;
+      state.turnMessage = 'Send a message to start a turn.';
+      state.turnMessageKind = 'muted';
+      state.streamMessage = '';
+      state.streamMessageKind = 'muted';
+      state.events = [];
+      state.transcript = [];
+      state.orchestrator = { instanceId: null, text: '', reasoning: '', entry: null };
+      state.subagents = new Map();
+      state.usage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
+      state.chatLifetime = { inputTokens: 0, outputTokens: 0, costUsd: 0, present: false };
+      state.lastSeq = 0;
+      state.clientTools = new Map();
+    }
+
+    function renderWorkspaceList() {
+      elements.workspaceList.replaceChildren();
+      elements.workspaceEmpty.hidden = state.workspaces.length > 0;
+      for (const workspace of state.workspaces) {
+        const item = document.createElement('li');
+        const button = document.createElement('button');
+        const title = document.createElement('span');
+        const meta = document.createElement('span');
+        const selected = state.selectedWorkspace && sameId(state.selectedWorkspace.id, workspace.id);
+
+        button.type = 'button';
+        button.className = 'list-item';
+        button.setAttribute('aria-pressed', selected ? 'true' : 'false');
+        title.className = 'item-title';
+        title.textContent = itemName(workspace, 'Unnamed workspace');
+        meta.className = 'item-meta';
+        meta.textContent = idValue(workspace.id) || 'No id';
+        button.append(title, meta);
+        button.addEventListener('click', () => selectWorkspace(workspace.id));
+        item.append(button);
+        elements.workspaceList.append(item);
+      }
+    }
+
+    function renderChatList() {
+      const hasWorkspace = Boolean(state.selectedWorkspace);
+      elements.chatSelection.textContent = hasWorkspace
+        ? `Workspace: ${itemName(state.selectedWorkspace, 'Unnamed workspace')}`
+        : 'Choose a workspace to load chats.';
+      elements.chatList.replaceChildren();
+      elements.chatEmpty.hidden = state.chats.length > 0;
+      if (!hasWorkspace) {
+        elements.chatEmpty.textContent = 'Select a workspace first.';
+      } else if (state.chats.length === 0) {
+        elements.chatEmpty.textContent = 'No chats found.';
+      }
+
+      for (const chat of state.chats) {
+        const item = document.createElement('li');
+        const button = document.createElement('button');
+        const title = document.createElement('span');
+        const meta = document.createElement('span');
+        const selected = state.selectedChat && sameId(state.selectedChat.id, chat.id);
+
+        button.type = 'button';
+        button.className = 'list-item';
+        button.setAttribute('aria-pressed', selected ? 'true' : 'false');
+        title.className = 'item-title';
+        title.textContent = itemName(chat, 'Unnamed chat');
+        meta.className = 'item-meta';
+        meta.textContent = `${idValue(chat.id) || 'No id'} | team ${idValue(chat.team_id) || 'No team id'}`;
+        button.append(title, meta);
+        button.addEventListener('click', () => selectChat(chat.id));
+        item.append(button);
+        elements.chatList.append(item);
+      }
+    }
+
+    function renderTeams() {
+      const hasWorkspace = Boolean(state.selectedWorkspace);
+      elements.teamSelect.replaceChildren();
+      const placeholder = document.createElement('option');
+      placeholder.value = '';
+      placeholder.textContent = state.teams.length > 0 ? 'Select a team' : 'No teams loaded';
+      elements.teamSelect.append(placeholder);
+      for (const team of state.teams) {
+        const teamId = idValue(team.id);
+        if (!teamId) {
+          continue;
+        }
+        const option = document.createElement('option');
+        option.value = teamId;
+        option.textContent = itemName(team, teamId);
+        option.title = teamId;
+        elements.teamSelect.append(option);
+      }
+      elements.teamSelect.disabled = !hasWorkspace;
+      elements.teamId.disabled = !hasWorkspace;
+      elements.createChat.disabled = !hasWorkspace;
+    }
+
+    function renderTurnControls() {
+      const hasChat = Boolean(state.selectedChat && state.selectedWorkspace);
+      elements.chatPanelEmpty.hidden = hasChat;
+      elements.chatControls.hidden = !hasChat;
+      if (!hasChat) {
+        return;
+      }
+
+      const isTurnActive = Boolean(state.turnId);
+      elements.selectedChatName.textContent = itemName(state.selectedChat, 'Unnamed chat');
+      elements.selectedChatId.textContent = idValue(state.selectedChat.id) || 'No id';
+      elements.selectedChatTeam.textContent = idValue(state.selectedChat.team_id) || 'No team id';
+      elements.turnId.textContent = state.turnId || 'No active turn.';
+      setStatus(elements.turnState, state.turnMessage, state.turnMessageKind);
+      setStatus(elements.streamStatus, state.streamMessage, state.streamMessageKind);
+      elements.cancelTurn.disabled = !isTurnActive;
+      elements.steerTurn.disabled = !isTurnActive;
+      elements.sendMessage.disabled = isTurnActive;
+    }
+
+    function numberValue(value) {
+      const number = Number(value);
+      return Number.isFinite(number) ? number : 0;
+    }
+
+    function usageValue(usage) {
+      return usage && typeof usage === 'object' ? usage : {};
+    }
+
+    function formatCount(value) {
+      return Math.round(numberValue(value)).toLocaleString();
+    }
+
+    function formatCost(value) {
+      return `$${numberValue(value).toFixed(2)}`;
+    }
+
+    function shortSnippet(value, limit = 180) {
+      let text;
+      if (typeof value === 'string') {
+        text = value;
+      } else {
+        text = formatJson(value);
+      }
+      text = text.replace(/\\s+/g, ' ').trim();
+      return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+    }
+
+    function agentName(agent, fallback = 'system') {
+      return agent && agent.name ? String(agent.name) : fallback;
+    }
+
+    function isOrchestratorAgent(agent) {
+      return Boolean(agent && (agent.role === 'orchestrator' || agent.parent_id === null));
+    }
+
+    function eventAgentId(event) {
+      return event && event.agent && event.agent.instance_id ? String(event.agent.instance_id) : '';
+    }
+
+    function ensureOrchestrator(event) {
+      const agent = event && event.agent;
+      if (agent && isOrchestratorAgent(agent) && agent.instance_id) {
+        if (!state.orchestrator.instanceId) {
+          state.orchestrator.instanceId = String(agent.instance_id);
+        }
+        return state.orchestrator.instanceId === String(agent.instance_id);
+      }
+      return false;
+    }
+
+    function ensureSubagent(event) {
+      const agent = event && event.agent;
+      if (!agent || isOrchestratorAgent(agent) || !agent.instance_id) {
+        return null;
+      }
+      const instanceId = String(agent.instance_id);
+      let subagent = state.subagents.get(instanceId);
+      if (!subagent) {
+        subagent = {
+          instanceId,
+          name: agent.name || 'Unnamed subagent',
+          model: '',
+          status: 'running',
+          text: '',
+          tools: new Map(),
+          inputTokens: 0,
+          outputTokens: 0
+        };
+        state.subagents.set(instanceId, subagent);
+      }
+      if (agent.name) {
+        subagent.name = String(agent.name);
+      }
+      return subagent;
+    }
+
+    function addUsage(usage, target = state.usage) {
+      const value = usageValue(usage);
+      target.inputTokens += numberValue(value.input_tokens);
+      target.outputTokens += numberValue(value.output_tokens);
+      if (target === state.usage) {
+        target.costUsd += numberValue(value.cost_usd);
+      }
+    }
+
+    function addTranscriptEntry(entry) {
+      state.transcript.push(entry);
+    }
+
+    function updateOrchestratorText() {
+      if (!state.orchestrator.entry) {
+        state.orchestrator.entry = { kind: 'assistant', text: '', reasoning: '' };
+        state.transcript.push(state.orchestrator.entry);
+      }
+      state.orchestrator.entry.text = state.orchestrator.text;
+      state.orchestrator.entry.reasoning = state.orchestrator.reasoning;
+    }
+
+    function activityLabel(type, data, event) {
+      const payload = data && typeof data === 'object' ? data : {};
+      const name = agentName(event && event.agent);
+      switch (type) {
+        case 'turn.started':
+          return ['Turn started', ''];
+        case 'turn.completed':
+          return ['Turn completed', [payload.finish_reason, usageSummary(payload.usage)].filter(Boolean).join(' | ')];
+        case 'turn.cancelled':
+          return ['Turn cancelled', payload.reason || usageSummary(payload.usage)];
+        case 'turn.failed':
+          return ['Turn failed', [payload.code, payload.message].filter(Boolean).join(' | ')];
+        case 'turn.steered':
+          return ['Turn steered', payload.text || ''];
+        case 'agent.started':
+          return [`${name} started`, [payload.role || event.agent && event.agent.role, payload.model].filter(Boolean).join(' | ')];
+        case 'agent.done':
+          return [`${name} done`, [payload.status, usageSummary(payload.usage), payload.summary].filter(Boolean).join(' | ')];
+        case 'agent.failed':
+          return [`${name} failed`, payload.message || payload.code || 'Unknown error'];
+        case 'agent.plan':
+          return [`${name} plan`, payload.plan || 'Plan updated'];
+        case 'agent.delegated':
+          return ['Delegation', `→ delegated to ${payload.child_name || 'subagent'} (${payload.mode || 'foreground'})`];
+        case 'agent.tool.start':
+          return [`${name} tool`, `tool: ${payload.tool_name || 'unknown'} (${payload.kind || 'unknown'})`];
+        case 'agent.tool.complete':
+          return [`${name} tool complete`, `tool: ${payload.tool_name || 'unknown'}${payload.is_error ? ' | error' : ' | ok'}${payload.result !== undefined ? ` | ${shortSnippet(payload.result)}` : ''}`];
+        case 'agent.tool.request':
+          return [`${name} client tool`, `request: ${payload.tool_name || 'unknown'}${payload.args !== undefined ? ` | ${shortSnippet(payload.args)}` : ''}`];
+        case 'agent.tool.result':
+          return [`${name} client tool result`, payload.output !== undefined ? shortSnippet(payload.output) : 'Result received'];
+        case 'agent.artifact':
+          return ['Artifact created', [payload.name, payload.media_type, payload.size !== undefined ? `${payload.size} bytes` : ''].filter(Boolean).join(' | ')];
+        case 'agent.escalate':
+          return ['Escalation requested', [payload.tool_name, payload.reason].filter(Boolean).join(' | ')];
+        case 'approval.request':
+          return ['Approval requested', payload.tool_name ? `tool: ${payload.tool_name}` : 'Action needs approval'];
+        default:
+          return [type || 'Activity', ''];
+      }
+    }
+
+    function usageSummary(usage) {
+      const value = usageValue(usage);
+      const input = numberValue(value.input_tokens);
+      const output = numberValue(value.output_tokens);
+      const cost = numberValue(value.cost_usd);
+      if (!input && !output && !cost) {
+        return '';
+      }
+      return `${formatCount(input + output)} tokens${cost ? ` | ${formatCost(cost)}` : ''}`;
+    }
+
+    function renderUsage() {
+      const input = state.usage.inputTokens;
+      const output = state.usage.outputTokens;
+      elements.usageChatLabel.textContent = state.selectedChat ? `Chat ${idValue(state.selectedChat.id)}` : 'No chat selected';
+      elements.inputTokenCount.textContent = formatCount(input);
+      elements.outputTokenCount.textContent = formatCount(output);
+      elements.totalTokenCount.textContent = formatCount(input + output);
+      elements.costCount.textContent = formatCost(state.usage.costUsd);
+      if (state.chatLifetime.present) {
+        const tokens = state.chatLifetime.inputTokens + state.chatLifetime.outputTokens;
+        elements.chatLifetime.textContent = `Chat lifetime: ${formatCount(tokens)} tokens | ${formatCost(state.chatLifetime.costUsd)}`;
+      } else {
+        elements.chatLifetime.textContent = '';
+      }
+    }
+
+    function appendText(parent, text, className = '') {
+      const element = document.createElement('p');
+      if (className) {
+        element.className = className;
+      }
+      element.textContent = text || '';
+      parent.append(element);
+      return element;
+    }
+
+    function renderTranscript() {
+      elements.transcriptList.replaceChildren();
+      const count = state.events.length;
+      elements.eventCount.textContent = `${count} ${count === 1 ? 'event' : 'events'}`;
+      if (state.transcript.length === 0) {
+        const empty = document.createElement('p');
+        empty.className = 'empty-state';
+        empty.textContent = state.selectedChat ? 'No transcript activity yet.' : 'Select a chat to see the transcript.';
+        elements.transcriptList.append(empty);
+      }
+
+      for (const entry of state.transcript) {
+        if (entry.kind === 'user' || entry.kind === 'assistant' || entry.kind === 'delegation' || entry.kind === 'done') {
+          const row = document.createElement('div');
+          const bubble = document.createElement('article');
+          const label = document.createElement('div');
+          row.className = `message-row ${entry.kind === 'user' ? 'user-message' : ''}`;
+          bubble.className = `message-bubble ${entry.kind === 'user' ? 'user-bubble' : entry.kind === 'delegation' ? 'delegation-bubble' : entry.kind === 'done' ? 'done-bubble' : 'assistant-bubble'}`;
+          label.className = 'message-label';
+          if (entry.kind === 'user') {
+            label.textContent = 'You';
+          } else if (entry.kind === 'delegation') {
+            label.textContent = 'Delegation';
+          } else if (entry.kind === 'done') {
+            label.textContent = `${entry.name || 'Agent'} done`;
+          } else {
+            label.textContent = 'Assistant';
+          }
+          if (entry.kind === 'delegation' && entry.name) {
+            const meta = document.createElement('span');
+            meta.className = 'message-meta';
+            meta.textContent = `→ ${entry.name}${entry.mode ? ` (${entry.mode})` : ''}`;
+            label.append(meta);
+          } else if (entry.name && entry.kind !== 'done') {
+            const meta = document.createElement('span');
+            meta.className = 'message-meta';
+            meta.textContent = entry.name;
+            label.append(meta);
+          }
+          bubble.append(label);
+          if (entry.kind === 'delegation' && entry.title) {
+            const title = document.createElement('p');
+            title.className = 'delegation-title';
+            title.textContent = entry.title;
+            bubble.append(title);
+          }
+          appendText(bubble, entry.text, 'message-text');
+          if (entry.kind === 'assistant' && entry.reasoning) {
+            const details = document.createElement('details');
+            const summary = document.createElement('summary');
+            const reasoning = document.createElement('p');
+            details.className = 'reasoning-details';
+            summary.textContent = 'Reasoning';
+            reasoning.className = 'reasoning-content';
+            reasoning.textContent = entry.reasoning;
+            details.append(summary, reasoning);
+            bubble.append(details);
+          }
+          row.append(bubble);
+          elements.transcriptList.append(row);
+          continue;
+        }
+
+        const row = document.createElement('div');
+        const dot = document.createElement('span');
+        const copy = document.createElement('span');
+        const label = document.createElement('span');
+        const detail = document.createElement('span');
+        const sequence = document.createElement('span');
+        row.className = `activity-row ${entry.tone || ''}`;
+        dot.className = 'activity-dot';
+        dot.textContent = '•';
+        copy.className = 'activity-copy';
+        label.className = 'activity-label';
+        label.textContent = entry.label;
+        copy.append(label);
+        if (entry.detail) {
+          detail.className = 'activity-detail';
+          detail.textContent = ` ${entry.detail}`;
+          copy.append(detail);
+        }
+        if (entry.seq !== undefined && entry.seq !== null) {
+          sequence.className = 'activity-seq mono';
+          sequence.textContent = `seq ${idValue(entry.seq)}`;
+          copy.append(sequence);
+        }
+        row.append(dot, copy);
+        elements.transcriptList.append(row);
+      }
+      elements.transcriptList.scrollTop = elements.transcriptList.scrollHeight;
+    }
+
+    function renderSubagents() {
+      elements.subagentList.replaceChildren();
+      const subagents = [...state.subagents.values()];
+      const activeCount = subagents.filter(subagent => subagent.status === 'running').length;
+      elements.subagentCount.textContent = `${subagents.length} ${subagents.length === 1 ? 'subagent' : 'subagents'}${activeCount ? ` | ${activeCount} running` : ''}`;
+      if (subagents.length === 0) {
+        const empty = document.createElement('p');
+        empty.className = 'empty-state';
+        empty.textContent = 'No subagent activity yet.';
+        elements.subagentList.append(empty);
+        return;
+      }
+
+      for (const subagent of subagents) {
+        const card = document.createElement('article');
+        const header = document.createElement('div');
+        const identity = document.createElement('div');
+        const name = document.createElement('h4');
+        const model = document.createElement('p');
+        const status = document.createElement('span');
+        card.className = 'subagent-card';
+        header.className = 'subagent-header';
+        name.className = 'subagent-name';
+        name.textContent = subagent.name;
+        model.className = 'subagent-model';
+        model.textContent = subagent.model || 'Model not reported';
+        status.className = `status-pill ${subagent.status}`;
+        status.textContent = subagent.status;
+        identity.append(name, model);
+        header.append(identity, status);
+        card.append(header);
+
+        if (subagent.text) {
+          const details = document.createElement('details');
+          const summary = document.createElement('summary');
+          const text = document.createElement('p');
+          details.className = 'subagent-text-details';
+          summary.textContent = 'Streamed text';
+          text.className = 'subagent-text-content';
+          text.textContent = subagent.text;
+          details.append(summary, text);
+          card.append(details);
+        }
+
+        const usage = document.createElement('p');
+        usage.className = 'subagent-usage';
+        usage.textContent = `Usage: ${formatCount(subagent.inputTokens)} input + ${formatCount(subagent.outputTokens)} output = ${formatCount(subagent.inputTokens + subagent.outputTokens)} tokens`;
+        card.append(usage);
+
+        if (subagent.tools.size > 0) {
+          const tools = document.createElement('div');
+          const label = document.createElement('div');
+          const list = document.createElement('ul');
+          tools.className = 'subagent-tools';
+          label.className = 'subsection-label';
+          label.textContent = 'Tools used';
+          list.className = 'tool-list';
+          for (const tool of subagent.tools.values()) {
+            const item = document.createElement('li');
+            const toolHeader = document.createElement('div');
+            const toolName = document.createElement('span');
+            const toolStatus = document.createElement('span');
+            const meta = document.createElement('div');
+            item.className = 'tool-row';
+            toolHeader.className = 'tool-header';
+            toolName.className = 'tool-name';
+            toolName.textContent = tool.toolName;
+            toolStatus.className = `tool-status ${tool.status}`;
+            toolStatus.textContent = tool.status;
+            meta.className = 'tool-meta';
+            meta.textContent = `${tool.kind || 'client'} | call ${tool.callId}`;
+            toolHeader.append(toolName, toolStatus);
+            item.append(toolHeader, meta);
+            if (tool.args !== undefined) {
+              const args = document.createElement('div');
+              args.className = 'tool-snippet';
+              args.textContent = `args: ${shortSnippet(tool.args)}`;
+              item.append(args);
+            }
+            if (tool.result !== undefined) {
+              const result = document.createElement('div');
+              result.className = 'tool-snippet';
+              result.textContent = `result: ${shortSnippet(tool.result)}`;
+              item.append(result);
+            }
+            list.append(item);
+          }
+          tools.append(label, list);
+          card.append(tools);
+        }
+        elements.subagentList.append(card);
+      }
+    }
+
+    function renderRawEvents() {
+      elements.eventList.replaceChildren();
+      if (state.events.length === 0) {
+        const empty = document.createElement('p');
+        empty.className = 'empty-state';
+        empty.textContent = state.selectedChat ? 'No events yet.' : 'Select a chat to inspect events.';
+        elements.eventList.append(empty);
+        return;
+      }
+
+      for (const event of state.events) {
+        const row = document.createElement('article');
+        const meta = document.createElement('div');
+        const sequence = document.createElement('span');
+        const timestamp = document.createElement('span');
+        const turn = document.createElement('span');
+        const type = document.createElement('span');
+        const agent = document.createElement('span');
+        const data = document.createElement('pre');
+        row.className = 'event-row';
+        meta.className = 'event-meta';
+        sequence.textContent = `seq ${idValue(event.seq) || '?'}`;
+        timestamp.textContent = idValue(event.ts);
+        turn.textContent = idValue(event.turn_id) ? `turn ${idValue(event.turn_id)}` : '';
+        type.className = 'event-type';
+        type.textContent = idValue(event.type) || 'unknown event';
+        agent.className = 'event-agent';
+        agent.textContent = agentName(event.agent);
+        data.className = 'event-data';
+        data.textContent = formatJson(event.data);
+        meta.append(sequence);
+        if (timestamp.textContent) {
+          meta.append(timestamp);
+        }
+        if (turn.textContent) {
+          meta.append(turn);
+        }
+        meta.append(type, agent);
+        row.append(meta, data);
+        elements.eventList.append(row);
+      }
+    }
+
+    function renderChatView() {
+      renderUsage();
+      renderTranscript();
+      renderSubagents();
+      renderClientTools();
+      renderRawEvents();
+    }
+
+    function isTimeoutResult(output) {
+      let parsed = output;
+      if (typeof output === 'string') {
+        try {
+          parsed = JSON.parse(output);
+        } catch {
+          return false;
+        }
+      }
+      return Boolean(parsed && typeof parsed === 'object' && parsed.code === 'tool_timeout');
+    }
+
+    function handleClientToolEvent(event) {
+      const type = idValue(event.type);
+      const data = event.data && typeof event.data === 'object' ? event.data : {};
+      const callId = idValue(data.call_id);
+      if (!callId) {
+        return;
+      }
+      if (type === 'agent.tool.request') {
+        const entry = state.clientTools.get(callId) || {
+          callId,
+          toolName: 'client tool',
+          args: undefined,
+          signature: null,
+          status: 'pending',
+          output: '',
+          isError: false,
+          error: '',
+          outputDraft: '',
+          draftError: false
+        };
+        entry.toolName = idValue(data.tool_name) || entry.toolName;
+        entry.args = data.args;
+        entry.signature = data.signature && typeof data.signature === 'object' ? data.signature : null;
+        entry.status = 'pending';
+        entry.error = '';
+        state.clientTools.set(callId, entry);
+      } else if (type === 'agent.tool.result') {
+        let entry = state.clientTools.get(callId);
+        if (!entry) {
+          entry = {
+            callId,
+            toolName: 'client tool',
+            args: undefined,
+            signature: null,
+            status: 'pending',
+            output: '',
+            isError: false,
+            error: '',
+            outputDraft: '',
+            draftError: false
+          };
+        }
+        entry.output = idValue(data.output);
+        entry.isError = Boolean(data.is_error);
+        entry.status = isTimeoutResult(entry.output) ? 'timed_out' : 'resolved';
+        entry.error = '';
+        state.clientTools.set(callId, entry);
+      }
+    }
+
+    function clientToolStatusLabel(status) {
+      switch (status) {
+        case 'pending':
+          return 'pending';
+        case 'resolved':
+          return 'resolved';
+        case 'timed_out':
+          return 'timed out';
+        case 'error':
+          return 'error';
+        default:
+          return status || 'pending';
+      }
+    }
+
+    function renderClientTools() {
+      elements.clientToolList.replaceChildren();
+      const entries = [...state.clientTools.values()];
+      const pendingCount = entries.filter(entry => entry.status === 'pending').length;
+      const total = entries.length;
+      elements.clientToolCount.textContent = total
+        ? `${pendingCount} pending | ${total} ${total === 1 ? 'call' : 'calls'}`
+        : '0 pending';
+      if (entries.length === 0) {
+        const empty = document.createElement('p');
+        empty.className = 'empty-state';
+        empty.textContent = state.selectedChat ? 'No client tool calls yet.' : 'Select a chat to inspect client tool calls.';
+        elements.clientToolList.append(empty);
+        return;
+      }
+      for (const entry of entries) {
+        elements.clientToolList.append(buildClientToolCard(entry));
+      }
+    }
+
+    function buildClientToolCard(entry) {
+      const card = document.createElement('article');
+      card.className = `client-tool-card ${entry.status}`;
+
+      const header = document.createElement('div');
+      const title = document.createElement('div');
+      const name = document.createElement('span');
+      const call = document.createElement('span');
+      const pill = document.createElement('span');
+      header.className = 'client-tool-header';
+      title.className = 'client-tool-title';
+      name.className = 'client-tool-name';
+      name.textContent = entry.toolName || 'client tool';
+      call.className = 'client-tool-call mono';
+      call.textContent = entry.callId ? `call ${entry.callId}` : '';
+      pill.className = `status-pill ${entry.status}`;
+      pill.textContent = clientToolStatusLabel(entry.status);
+      title.append(name, call);
+      header.append(title, pill);
+      card.append(header);
+
+      if (entry.args !== undefined && entry.args !== null) {
+        const args = document.createElement('details');
+        const summary = document.createElement('summary');
+        const pre = document.createElement('pre');
+        args.className = 'client-tool-data';
+        summary.textContent = 'Arguments';
+        pre.className = 'client-tool-pre';
+        pre.textContent = formatJson(entry.args);
+        args.append(summary, pre);
+        card.append(args);
+      }
+
+      if (entry.signature) {
+        const sig = document.createElement('details');
+        const summary = document.createElement('summary');
+        const pre = document.createElement('pre');
+        sig.className = 'client-tool-data';
+        summary.textContent = 'Signature';
+        pre.className = 'client-tool-pre';
+        pre.textContent = formatJson(entry.signature);
+        sig.append(summary, pre);
+        card.append(sig);
+      }
+
+      if (entry.status === 'pending') {
+        const form = document.createElement('form');
+        const label = document.createElement('label');
+        const textarea = document.createElement('textarea');
+        const row = document.createElement('div');
+        const checkboxLabel = document.createElement('label');
+        const checkbox = document.createElement('input');
+        const button = document.createElement('button');
+        const status = document.createElement('p');
+        form.className = 'client-tool-resolve';
+        label.textContent = 'Output (manual)';
+        textarea.className = 'client-tool-input';
+        textarea.value = entry.outputDraft || '';
+        textarea.placeholder = 'Paste the result as a string (JSON is fine too)';
+        textarea.addEventListener('input', () => {
+          entry.outputDraft = textarea.value;
+        });
+        row.className = 'client-tool-row';
+        checkboxLabel.className = 'checkbox-label';
+        checkbox.type = 'checkbox';
+        checkbox.checked = Boolean(entry.draftError);
+        checkbox.addEventListener('change', () => {
+          entry.draftError = checkbox.checked;
+        });
+        checkboxLabel.append(checkbox, document.createTextNode(' is error'));
+        button.type = 'submit';
+        button.textContent = 'Resolve';
+        row.append(checkboxLabel, button);
+        status.className = 'status';
+        status.textContent = entry.error || '';
+        if (entry.error) {
+          status.className = 'status error';
+        }
+        form.append(label, textarea, row, status);
+        form.addEventListener('submit', event => {
+          event.preventDefault();
+          void resolveClientTool(entry, textarea.value, checkbox.checked, status);
+        });
+        card.append(form);
+      } else {
+        const out = document.createElement('div');
+        const label = document.createElement('label');
+        const pre = document.createElement('pre');
+        out.className = 'client-tool-output';
+        label.textContent = entry.isError ? 'Error output' : 'Output';
+        pre.className = 'client-tool-pre';
+        pre.textContent = entry.output || '';
+        out.append(label, pre);
+        card.append(out);
+        if (entry.error) {
+          const status = document.createElement('p');
+          status.className = 'status error';
+          status.textContent = entry.error;
+          card.append(status);
+        }
+      }
+      return card;
+    }
+
+    async function resolveClientTool(entry, output, isError, statusEl) {
+      if (!state.selectedChat) {
+        setStatus(statusEl, 'Select a chat to resolve a tool.', 'error');
+        return;
+      }
+      if (!output.trim()) {
+        setStatus(statusEl, 'Enter an output string first.', 'error');
+        return;
+      }
+      setStatus(statusEl, 'Resolving tool.', 'muted');
+      try {
+        const chatId = idValue(state.selectedChat.id);
+        await api(`/api/v1/chats/${encodeURIComponent(chatId)}/tool-output`, {
+          method: 'POST',
+          body: JSON.stringify({ call_id: entry.callId, output, is_error: isError })
+        });
+        entry.status = 'resolved';
+        entry.output = output;
+        entry.isError = isError;
+        entry.error = '';
+        entry.outputDraft = '';
+        entry.draftError = false;
+        renderClientTools();
+      } catch (error) {
+        const code = error.code || '';
+        if (code === 'tool_already_resolved') {
+          entry.status = 'resolved';
+          entry.output = output;
+          entry.isError = isError;
+          entry.error = error.message;
+          entry.outputDraft = '';
+          entry.draftError = false;
+          renderClientTools();
+        } else if (code === 'tool_timed_out') {
+          entry.status = 'timed_out';
+          entry.error = error.message;
+          renderClientTools();
+        } else if (error.status === 404) {
+          entry.status = 'error';
+          entry.error = error.message;
+          renderClientTools();
+        } else {
+          entry.error = error.message;
+          setStatus(statusEl, error.message, 'error');
+        }
+      }
+    }
+
+    async function loadTools() {
+      if (!state.selectedWorkspace) {
+        state.tools = [];
+        renderToolList();
+        setStatus(elements.toolStatus, 'Choose a workspace to load tools.', 'muted');
+        return [];
+      }
+      const workspaceId = idValue(state.selectedWorkspace.id);
+      const requestId = ++state.toolsRequest;
+      setStatus(elements.toolStatus, 'Loading tools.', 'muted');
+      try {
+        const payload = await api(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/tools`);
+        if (requestId !== state.toolsRequest || !state.selectedWorkspace || !sameId(state.selectedWorkspace.id, workspaceId)) {
+          return [];
+        }
+        state.tools = dataArray(payload);
+        renderToolList();
+        setStatus(elements.toolStatus, `${state.tools.length} ${state.tools.length === 1 ? 'tool' : 'tools'} loaded.`, 'success');
+        return state.tools;
+      } catch (error) {
+        if (requestId === state.toolsRequest) {
+          setStatus(elements.toolStatus, error.message, 'error');
+        }
+        return [];
+      }
+    }
+
+    function renderToolList() {
+      elements.toolList.replaceChildren();
+      const hasWorkspace = Boolean(state.selectedWorkspace);
+      elements.toolSelection.textContent = hasWorkspace
+        ? `Workspace: ${itemName(state.selectedWorkspace, 'Unnamed workspace')}`
+        : 'Choose a workspace to manage client tools.';
+      elements.toolEmpty.hidden = state.tools.length > 0;
+      elements.toolName.disabled = !hasWorkspace;
+      elements.toolDescription.disabled = !hasWorkspace;
+      elements.toolParameters.disabled = !hasWorkspace;
+      elements.toolTimeout.disabled = !hasWorkspace;
+      elements.toolSubmit.disabled = !hasWorkspace;
+      if (!hasWorkspace) {
+        elements.toolEmpty.textContent = 'Select a workspace first.';
+      } else if (state.tools.length === 0) {
+        elements.toolEmpty.textContent = 'No tools registered.';
+      }
+      for (const tool of state.tools) {
+        const item = document.createElement('li');
+        const row = document.createElement('div');
+        const copy = document.createElement('div');
+        const name = document.createElement('span');
+        const desc = document.createElement('span');
+        const del = document.createElement('button');
+        row.className = 'tool-manage-row';
+        copy.className = 'tool-manage-copy';
+        name.className = 'tool-manage-name';
+        name.textContent = itemName(tool, 'Unnamed tool');
+        desc.className = 'tool-manage-desc';
+        desc.textContent = idValue(tool.description) || 'No description';
+        copy.append(name, desc);
+        del.type = 'button';
+        del.className = 'secondary';
+        del.textContent = 'Delete';
+        del.setAttribute('aria-label', `Delete tool ${name.textContent}`);
+        del.addEventListener('click', () => void deleteTool(idValue(tool.name)));
+        row.append(copy, del);
+        item.append(row);
+        elements.toolList.append(item);
+      }
+    }
+
+    async function createTool() {
+      if (!state.selectedWorkspace) {
+        setStatus(elements.toolStatus, 'Select a workspace first.', 'error');
+        return;
+      }
+      const name = elements.toolName.value.trim();
+      if (!name) {
+        setStatus(elements.toolStatus, 'Enter a tool name.', 'error');
+        return;
+      }
+      const description = elements.toolDescription.value.trim();
+      const parametersText = elements.toolParameters.value.trim();
+      let parameters;
+      try {
+        parameters = JSON.parse(parametersText);
+      } catch {
+        setStatus(elements.toolStatus, 'Parameters must be valid JSON.', 'error');
+        return;
+      }
+      if (!parameters || typeof parameters !== 'object' || Array.isArray(parameters) || parameters.type !== 'object') {
+        setStatus(elements.toolStatus, 'Parameters must be a JSON Schema object with type "object".', 'error');
+        return;
+      }
+      const body = { name, description, parameters };
+      const timeoutText = elements.toolTimeout.value.trim();
+      if (timeoutText) {
+        const timeoutSeconds = Number(timeoutText);
+        if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 600) {
+          setStatus(elements.toolStatus, 'Timeout must be an integer between 1 and 600.', 'error');
+          return;
+        }
+        body.timeout_seconds = timeoutSeconds;
+      }
+      setStatus(elements.toolStatus, 'Registering tool.', 'muted');
+      try {
+        const workspaceId = idValue(state.selectedWorkspace.id);
+        const payload = await api(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/tools`, {
+          method: 'POST',
+          body: JSON.stringify(body)
+        });
+        const createdName = payload && payload.data ? idValue(payload.data.name) : null;
+        elements.toolName.value = '';
+        elements.toolDescription.value = '';
+        elements.toolParameters.value = DEFAULT_TOOL_PARAMETERS;
+        elements.toolTimeout.value = '';
+        await loadTools();
+        setStatus(elements.toolStatus, createdName ? `Tool ${createdName} registered.` : 'Tool registered.', 'success');
+      } catch (error) {
+        setStatus(elements.toolStatus, error.message, 'error');
+      }
+    }
+
+    async function deleteTool(name) {
+      if (!state.selectedWorkspace) {
+        return;
+      }
+      const toolName = idValue(name);
+      if (!toolName) {
+        return;
+      }
+      setStatus(elements.toolStatus, `Deleting tool ${toolName}.`, 'muted');
+      try {
+        const workspaceId = idValue(state.selectedWorkspace.id);
+        await api(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/tools/${encodeURIComponent(toolName)}`, {
+          method: 'DELETE'
+        });
+        await loadTools();
+        setStatus(elements.toolStatus, 'Tool deleted.', 'success');
+      } catch (error) {
+        setStatus(elements.toolStatus, error.message, 'error');
+      }
+    }
+
+    function parseExternalTools(value) {
+      return String(value || '')
+        .split(',')
+        .map(part => part.trim())
+        .filter(Boolean)
+        .map(name => ({ name }));
+    }
+
+    function externalToolsToString(list) {
+      if (!Array.isArray(list)) {
+        return '';
+      }
+      return list
+        .map(item => item && item.name ? String(item.name) : '')
+        .filter(Boolean)
+        .join(', ');
+    }
+
+    function renderAgentList() {
+      elements.agentList.replaceChildren();
+      elements.agentEmpty.hidden = state.agents.length > 0;
+      for (const agent of state.agents) {
+        const item = document.createElement('li');
+        const row = document.createElement('div');
+        const copy = document.createElement('div');
+        const name = document.createElement('span');
+        const meta = document.createElement('span');
+        const actions = document.createElement('div');
+        const edit = document.createElement('button');
+        const del = document.createElement('button');
+        const editing = state.editingAgent && sameId(state.editingAgent.id, agent.id);
+        row.className = 'agent-row';
+        copy.className = 'agent-row-copy';
+        name.className = 'agent-row-name';
+        name.textContent = itemName(agent, 'Unnamed agent');
+        const external = externalToolsToString(agent.external_tools_enabled);
+        meta.className = 'agent-row-meta';
+        meta.textContent = `${idValue(agent.mode) || 'subagent'}${external ? ` | tools: ${external}` : ''}`;
+        copy.append(name, meta);
+        actions.className = 'agent-row-actions';
+        edit.type = 'button';
+        edit.className = 'secondary';
+        edit.textContent = editing ? 'Editing' : 'Edit';
+        edit.disabled = editing;
+        edit.addEventListener('click', () => void startEditAgent(idValue(agent.id)));
+        del.type = 'button';
+        del.className = 'secondary';
+        del.textContent = 'Delete';
+        del.addEventListener('click', () => void deleteAgent(idValue(agent.id)));
+        actions.append(edit, del);
+        row.append(copy, actions);
+        item.append(row);
+        elements.agentList.append(item);
+      }
+    }
+
+    function renderAgentForm() {
+      const editing = Boolean(state.editingAgent);
+      elements.agentFormTitle.textContent = editing ? 'Edit agent' : 'New agent';
+      elements.agentSubmit.textContent = editing ? 'Update agent' : 'Create agent';
+      elements.agentCancel.hidden = !editing;
+      if (editing) {
+        elements.agentName.value = idValue(state.editingAgent.name);
+        elements.agentDescription.value = idValue(state.editingAgent.description);
+        elements.agentSystemPrompt.value = idValue(state.editingAgent.system_prompt);
+        elements.agentModel.value = idValue(state.editingAgent.model);
+        elements.agentMode.value = idValue(state.editingAgent.mode) || 'subagent';
+        elements.agentExternalTools.value = externalToolsToString(state.editingAgent.external_tools_enabled);
+      }
+    }
+
+    function resetAgentForm() {
+      state.editingAgent = null;
+      elements.agentForm.reset();
+      elements.agentFormTitle.textContent = 'New agent';
+      elements.agentSubmit.textContent = 'Create agent';
+      elements.agentCancel.hidden = true;
+      renderAgentList();
+    }
+
+    function collectAgentBody() {
+      return {
+        name: elements.agentName.value.trim(),
+        description: elements.agentDescription.value.trim() || null,
+        system_prompt: elements.agentSystemPrompt.value.trim(),
+        model: elements.agentModel.value.trim() || null,
+        mode: elements.agentMode.value,
+        external_tools_enabled: parseExternalTools(elements.agentExternalTools.value)
+      };
+    }
+
+    async function saveAgent() {
+      const body = collectAgentBody();
+      if (!body.name) {
+        setStatus(elements.agentStatus, 'Enter an agent name.', 'error');
+        return;
+      }
+      if (!body.system_prompt) {
+        setStatus(elements.agentStatus, 'Enter a system prompt.', 'error');
+        return;
+      }
+      if (!body.external_tools_enabled.length) {
+        delete body.external_tools_enabled;
+      }
+      if (state.editingAgent) {
+        setStatus(elements.agentStatus, 'Updating agent.', 'muted');
+        try {
+          await api(`/api/v1/agents/${encodeURIComponent(idValue(state.editingAgent.id))}`, {
+            method: 'PUT',
+            body: JSON.stringify(body)
+          });
+          resetAgentForm();
+          await loadAgents();
+          setStatus(elements.agentStatus, body.name ? `Agent ${body.name} updated.` : 'Agent updated.', 'success');
+        } catch (error) {
+          setStatus(elements.agentStatus, error.message, 'error');
+        }
+      } else {
+        setStatus(elements.agentStatus, 'Creating agent.', 'muted');
+        try {
+          const payload = await api('/api/v1/agents', {
+            method: 'POST',
+            body: JSON.stringify(body)
+          });
+          resetAgentForm();
+          await loadAgents();
+          setStatus(elements.agentStatus, body.name ? `Agent ${body.name} created.` : 'Agent created.', 'success');
+        } catch (error) {
+          setStatus(elements.agentStatus, error.message, 'error');
+        }
+      }
+    }
+
+    async function startEditAgent(id) {
+      setStatus(elements.agentStatus, 'Loading agent.', 'muted');
+      try {
+        const payload = await api(`/api/v1/agents/${encodeURIComponent(idValue(id))}`);
+        const agent = payload && payload.data ? payload.data : payload;
+        state.editingAgent = agent || null;
+        renderAgentForm();
+        renderAgentList();
+        setStatus(elements.agentStatus, state.editingAgent ? `Editing ${itemName(state.editingAgent, 'agent')}.` : '', 'muted');
+      } catch (error) {
+        setStatus(elements.agentStatus, error.message, 'error');
+      }
+    }
+
+    async function loadAgents() {
+      const requestId = ++state.agentsRequest;
+      setStatus(elements.agentStatus, 'Loading agents.', 'muted');
+      try {
+        const payload = await api('/api/v1/agents');
+        if (requestId !== state.agentsRequest) {
+          return [];
+        }
+        state.agents = dataArray(payload);
+        renderAgentList();
+        setStatus(elements.agentStatus, `${state.agents.length} ${state.agents.length === 1 ? 'agent' : 'agents'} loaded.`, 'success');
+        return state.agents;
+      } catch (error) {
+        if (requestId === state.agentsRequest) {
+          setStatus(elements.agentStatus, error.message, 'error');
+        }
+        return [];
+      }
+    }
+
+    async function deleteAgent(id) {
+      setStatus(elements.agentStatus, 'Deleting agent.', 'muted');
+      try {
+        await api(`/api/v1/agents/${encodeURIComponent(idValue(id))}`, { method: 'DELETE' });
+        if (state.editingAgent && sameId(state.editingAgent.id, id)) {
+          resetAgentForm();
+        }
+        await loadAgents();
+        setStatus(elements.agentStatus, 'Agent deleted.', 'success');
+      } catch (error) {
+        setStatus(elements.agentStatus, error.message, 'error');
+      }
+    }
+
+    async function loadWorkspaces(preferredId = null) {
+      const payload = await api('/api/v1/workspaces');
+      state.workspaces = dataArray(payload);
+      const previousId = state.selectedWorkspace ? state.selectedWorkspace.id : null;
+      const requested = preferredId === null
+        ? state.selectedWorkspace
+        : state.workspaces.find(workspace => sameId(workspace.id, preferredId));
+      const target = requested && state.workspaces.find(workspace => sameId(workspace.id, requested.id))
+        || state.workspaces[0]
+        || null;
+
+      if (!target) {
+        state.selectedWorkspace = null;
+        state.selectedChat = null;
+        state.chats = [];
+        state.teams = [];
+        state.tools = [];
+        resetChatState();
+      } else {
+        state.selectedWorkspace = target;
+        if (!sameId(previousId, target.id)) {
+          state.selectedChat = null;
+          state.chats = [];
+          state.teams = [];
+          state.tools = [];
+          resetChatState();
+        }
+      }
+
+      renderWorkspaceList();
+      renderChatList();
+      renderTeams();
+      renderToolList();
+      renderTurnControls();
+      renderChatView();
+      if (state.selectedWorkspace) {
+        void loadChats();
+        void loadTeams();
+        void loadTools();
+      }
+      return state.workspaces;
+    }
+
+    async function loadChats(preferredId = null) {
+      if (!state.selectedWorkspace) {
+        state.chats = [];
+        renderChatList();
+        return [];
+      }
+
+      const workspaceId = idValue(state.selectedWorkspace.id);
+      const requestId = ++state.chatsRequest;
+      setStatus(elements.chatStatus, 'Loading chats.', 'muted');
+      try {
+        const payload = await api(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/chats`);
+        if (requestId !== state.chatsRequest || !state.selectedWorkspace || !sameId(state.selectedWorkspace.id, workspaceId)) {
+          return [];
+        }
+        state.chats = dataArray(payload);
+        const previousId = state.selectedChat ? state.selectedChat.id : null;
+        const requested = preferredId === null
+          ? state.selectedChat
+          : state.chats.find(chat => sameId(chat.id, preferredId));
+        const nextChat = requested && state.chats.find(chat => sameId(chat.id, requested.id)) || null;
+        const chatChanged = Boolean(!state.selectedChat || !nextChat || !sameId(state.selectedChat.id, nextChat.id));
+        state.selectedChat = nextChat;
+        if (chatChanged) {
+          resetChatState();
+        }
+        renderChatList();
+        renderTurnControls();
+        renderChatView();
+        setStatus(elements.chatStatus, `${state.chats.length} ${state.chats.length === 1 ? 'chat' : 'chats'} loaded.`, 'success');
+        if (state.selectedChat) {
+          void streamEvents();
+        }
+        return state.chats;
+      } catch (error) {
+        if (requestId === state.chatsRequest) {
+          setStatus(elements.chatStatus, error.message, 'error');
+        }
+        return [];
+      }
+    }
+
+    async function loadTeams() {
+      if (!state.selectedWorkspace) {
+        state.teams = [];
+        renderTeams();
+        setStatus(elements.teamStatus, 'Choose a workspace to load teams.', 'muted');
+        return [];
+      }
+
+      const requestId = ++state.teamsRequest;
+      state.teams = [];
+      renderTeams();
+      setStatus(elements.teamStatus, 'Loading teams.', 'muted');
+      try {
+        const payload = await api('/api/v1/teams');
+        if (requestId !== state.teamsRequest || !state.selectedWorkspace) {
+          return [];
+        }
+        state.teams = dataArray(payload);
+        renderTeams();
+        setStatus(elements.teamStatus, `${state.teams.length} ${state.teams.length === 1 ? 'team' : 'teams'} loaded.`, 'success');
+        return state.teams;
+      } catch (error) {
+        if (requestId === state.teamsRequest) {
+          renderTeams();
+          setStatus(elements.teamStatus, error.message, 'error');
+        }
+        return [];
+      }
+    }
+
+    function selectWorkspace(workspaceId) {
+      const workspace = state.workspaces.find(item => sameId(item.id, workspaceId));
+      if (!workspace) {
+        return;
+      }
+      const changed = !state.selectedWorkspace || !sameId(state.selectedWorkspace.id, workspace.id);
+      state.selectedWorkspace = workspace;
+      if (changed) {
+        state.selectedChat = null;
+        state.chats = [];
+        state.teams = [];
+        state.tools = [];
+        resetChatState();
+      }
+      renderWorkspaceList();
+      renderChatList();
+      renderTeams();
+      renderToolList();
+      renderTurnControls();
+      renderChatView();
+      void loadChats();
+      void loadTeams();
+      void loadTools();
+    }
+
+    function selectChat(chatId) {
+      const chat = state.chats.find(item => sameId(item.id, chatId));
+      if (!chat) {
+        return;
+      }
+      const changed = !state.selectedChat || !sameId(state.selectedChat.id, chat.id);
+      state.selectedChat = chat;
+      if (changed) {
+        resetChatState();
+      }
+      renderChatList();
+      renderTurnControls();
+      renderChatView();
+      if (changed) {
+        void streamEvents();
+      }
+    }
+
+    async function createWorkspace() {
+      const name = elements.workspaceName.value.trim();
+      if (!name) {
+        setStatus(elements.workspaceStatus, 'Enter a workspace name.', 'error');
+        return;
+      }
+      setStatus(elements.workspaceStatus, 'Creating workspace.', 'muted');
+      try {
+        const payload = await api('/api/v1/workspaces', {
+          method: 'POST',
+          body: JSON.stringify({ name })
+        });
+        const createdId = payload && payload.data ? payload.data.id : null;
+        elements.workspaceName.value = '';
+        await loadWorkspaces(createdId);
+        setStatus(elements.workspaceStatus, 'Workspace created and selected.', 'success');
+      } catch (error) {
+        setStatus(elements.workspaceStatus, error.message, 'error');
+      }
+    }
+
+    async function createChat() {
+      if (!state.selectedWorkspace) {
+        setStatus(elements.chatStatus, 'Select a workspace first.', 'error');
+        return;
+      }
+      const teamId = elements.teamId.value.trim() || elements.teamSelect.value;
+      if (!teamId) {
+        setStatus(elements.teamStatus, 'Choose a team or enter a team id.', 'error');
+        return;
+      }
+      setStatus(elements.chatStatus, 'Creating chat.', 'muted');
+      try {
+        const workspaceId = idValue(state.selectedWorkspace.id);
+        const payload = await api(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/chats`, {
+          method: 'POST',
+          body: JSON.stringify({ team_id: teamId })
+        });
+        const createdId = payload && payload.data ? payload.data.id : null;
+        await loadChats(createdId);
+        setStatus(elements.chatStatus, 'Chat created and selected.', 'success');
+      } catch (error) {
+        setStatus(elements.chatStatus, error.message, 'error');
+      }
+    }
+
+    async function sendMessage() {
+      if (!state.selectedWorkspace || !state.selectedChat) {
+        setTurnMessage('Select a chat to send a message.', 'error');
+        return;
+      }
+      if (state.turnId) {
+        setTurnMessage('A turn is already active for this chat.', 'error');
+        return;
+      }
+      const message = elements.message.value.trim();
+      if (!message) {
+        setTurnMessage('Enter a message first.', 'error');
+        return;
+      }
+      elements.sendMessage.disabled = true;
+      try {
+        const chatId = idValue(state.selectedChat.id);
+        const payload = await api(`/api/v1/chats/${encodeURIComponent(chatId)}/messages`, {
+          method: 'POST',
+          body: JSON.stringify({ message })
+        });
+        const turnId = payload && payload.turn_id;
+        if (!turnId) {
+          throw new Error('The gateway did not return a turn id.');
+        }
+        state.turnId = String(turnId);
+        elements.message.value = '';
+        setTurnMessage(`Turn ${state.turnId} is active.`, 'success');
+        if (!state.streamController) {
+          void streamEvents();
+        }
+      } catch (error) {
+        setTurnMessage(error.message, 'error');
+      } finally {
+        renderTurnControls();
+      }
+    }
+
+    async function cancelTurn() {
+      if (!state.selectedChat || !state.turnId) {
+        setTurnMessage('No active turn to cancel.', 'error');
+        return;
+      }
+      setTurnMessage('Cancelling turn.', 'muted');
+      try {
+        const chatId = idValue(state.selectedChat.id);
+        await api(`/api/v1/chats/${encodeURIComponent(chatId)}/cancel`, {
+          method: 'POST'
+        });
+        setTurnMessage('Cancellation accepted.', 'success');
+      } catch (error) {
+        setTurnMessage(error.message, 'error');
+      } finally {
+        renderTurnControls();
+      }
+    }
+
+    async function steerTurn() {
+      if (!state.selectedChat || !state.turnId) {
+        setTurnMessage('No active turn to steer.', 'error');
+        return;
+      }
+      const text = elements.message.value.trim();
+      if (!text) {
+        setTurnMessage('Enter guidance to steer with.', 'error');
+        return;
+      }
+      setTurnMessage('Steering turn.', 'muted');
+      try {
+        const chatId = idValue(state.selectedChat.id);
+        await api(`/api/v1/chats/${encodeURIComponent(chatId)}/steer`, {
+          method: 'POST',
+          body: JSON.stringify({ text })
+        });
+        setTurnMessage('Guidance accepted.', 'success');
+      } catch (error) {
+        setTurnMessage(error.message, 'error');
+      } finally {
+        renderTurnControls();
+      }
+    }
+
+    function addEvent(event) {
+      if (!event || typeof event !== 'object') {
+        setStreamMessage('Stream error: Received an invalid event.', 'error');
+        return;
+      }
+      state.events.push(event);
+      const sequence = Number(event.seq);
+      if (Number.isFinite(sequence)) {
+        state.lastSeq = Math.max(state.lastSeq, sequence);
+      }
+
+      const type = idValue(event.type);
+      const data = event.data && typeof event.data === 'object' ? event.data : {};
+      const agent = event.agent;
+      const isOrchestrator = ensureOrchestrator(event);
+      const subagent = ensureSubagent(event);
+
+      if (type === 'ping') {
+        renderChatView();
+        return;
+      }
+
+      if (type === 'turn.started') {
+        state.orchestrator.text = '';
+        state.orchestrator.reasoning = '';
+        state.orchestrator.entry = null;
+        if (data.turn_id) {
+          state.turnId = String(data.turn_id);
+        }
+        addTranscriptEntry({ kind: 'user', text: data.input || '' });
+      } else if (type === 'agent.text.delta' && isOrchestrator) {
+        state.orchestrator.text += idValue(data.delta);
+        updateOrchestratorText();
+      } else if (type === 'agent.text.done' && isOrchestrator) {
+        state.orchestrator.text = idValue(data.text);
+        updateOrchestratorText();
+        state.orchestrator.entry = null;
+        state.orchestrator.text = '';
+      } else if (type === 'agent.reasoning.delta' && isOrchestrator) {
+        state.orchestrator.reasoning += idValue(data.delta);
+        updateOrchestratorText();
+      } else if (type === 'agent.reasoning.done' && isOrchestrator) {
+        state.orchestrator.reasoning = idValue(data.text);
+        updateOrchestratorText();
+      } else if (subagent && type === 'agent.started') {
+        subagent.model = idValue(data.model);
+        subagent.status = 'running';
+      } else if (subagent && type === 'agent.text.delta') {
+        subagent.text += idValue(data.delta);
+      } else if (subagent && type === 'agent.text.done') {
+        subagent.text = idValue(data.text);
+      } else if (subagent && type === 'agent.done') {
+        subagent.status = 'done';
+        addUsage(data.usage, subagent);
+        addTranscriptEntry({ kind: 'done', text: data.summary || '', name: subagent.name });
+      } else if (subagent && type === 'agent.failed') {
+        subagent.status = 'failed';
+      } else if (type === 'agent.delegated') {
+        addTranscriptEntry({ kind: 'delegation', title: data.title || '', text: data.task || '', name: data.child_name || '', mode: data.mode || '' });
+        state.orchestrator.text = '';
+        state.orchestrator.reasoning = '';
+        state.orchestrator.entry = null;
+      }
+
+      if (subagent && ['agent.tool.start', 'agent.tool.request'].includes(type)) {
+        const callId = idValue(data.call_id) || `call-${state.events.length}`;
+        const tool = subagent.tools.get(callId) || {
+          callId,
+          toolName: idValue(data.tool_name) || 'unknown tool',
+          kind: type === 'agent.tool.request' ? 'client' : idValue(data.kind) || 'unknown',
+          status: 'running',
+          args: undefined,
+          result: undefined
+        };
+        tool.toolName = idValue(data.tool_name) || tool.toolName;
+        tool.kind = type === 'agent.tool.request' ? 'client' : idValue(data.kind) || tool.kind;
+        tool.args = data.args;
+        subagent.tools.set(callId, tool);
+      }
+      if (subagent && type === 'agent.tool.complete') {
+        const callId = idValue(data.call_id) || `call-${state.events.length}`;
+        const tool = subagent.tools.get(callId) || {
+          callId,
+          toolName: idValue(data.tool_name) || 'unknown tool',
+          kind: idValue(data.kind) || 'unknown',
+          status: 'running',
+          args: undefined,
+          result: undefined
+        };
+        tool.status = data.is_error ? 'error' : 'ok';
+        tool.result = data.result;
+        subagent.tools.set(callId, tool);
+        addUsage(data.usage, subagent);
+      }
+      if (subagent && type === 'agent.tool.result') {
+        const callId = idValue(data.call_id) || `call-${state.events.length}`;
+        const tool = subagent.tools.get(callId) || {
+          callId,
+          toolName: 'client tool',
+          kind: 'client',
+          status: 'running',
+          args: undefined,
+          result: undefined
+        };
+        tool.status = 'ok';
+        tool.result = data.output;
+        subagent.tools.set(callId, tool);
+      }
+      if (type === 'agent.tool.request' || type === 'agent.tool.result') {
+        handleClientToolEvent(event);
+      }
+
+      const usageEvents = ['agent.done', 'agent.tool.complete', 'turn.completed', 'turn.cancelled', 'turn.failed'];
+      if (usageEvents.includes(type)) {
+        addUsage(data.usage);
+      }
+      const terminalTurnTypes = ['turn.completed', 'turn.cancelled', 'turn.failed'];
+      if (terminalTurnTypes.includes(type)) {
+        state.turnId = null;
+        const detail = type === 'turn.completed'
+          ? [data.finish_reason, usageSummary(data.usage)].filter(Boolean).join(' | ')
+          : type === 'turn.cancelled'
+            ? (data.reason || '')
+            : [data.code, data.message].filter(Boolean).join(' | ');
+        const label = type === 'turn.completed' ? 'Turn completed' : type === 'turn.cancelled' ? 'Turn cancelled' : 'Turn failed';
+        const tone = type === 'turn.completed' ? 'success' : type === 'turn.failed' ? 'error' : '';
+        addTranscriptEntry({ kind: 'activity', label, detail, seq: event.seq, tone });
+        if (data.chat_usage && typeof data.chat_usage === 'object') {
+          state.chatLifetime.inputTokens = numberValue(data.chat_usage.input_tokens);
+          state.chatLifetime.outputTokens = numberValue(data.chat_usage.output_tokens);
+          state.chatLifetime.costUsd = numberValue(data.chat_cost !== undefined ? data.chat_cost : data.chat_usage.cost_usd);
+          state.chatLifetime.present = true;
+        }
+      } else if (type === 'turn.steered') {
+        addTranscriptEntry({ kind: 'activity', label: 'Turn steered', detail: data.text || '', seq: event.seq, tone: '' });
+      } else if (!['agent.text.delta', 'agent.text.done', 'agent.reasoning.delta', 'agent.reasoning.done', 'agent.done', 'agent.delegated', 'turn.started'].includes(type)) {
+        const [label, detail] = activityLabel(type, data, event);
+        const tone = type.includes('failed') || (type === 'agent.tool.complete' && data.is_error) ? 'error' : ['agent.done'].includes(type) ? 'success' : '';
+        addTranscriptEntry({ kind: 'activity', label, detail, seq: event.seq, tone });
+      }
+      renderChatView();
+    }
+
+    function parseSseBlock(block) {
+      const dataLines = block
+        .split('\n')
+        .map(line => line.endsWith('\r') ? line.slice(0, -1) : line)
+        .filter(line => line.startsWith('data: '))
+        .map(line => line.slice(6));
+      if (dataLines.length === 0) {
+        return;
+      }
+      try {
+        addEvent(JSON.parse(dataLines.join('\n')));
+      } catch {
+        setStreamMessage('Stream error: Received invalid event JSON.', 'error');
+      }
+    }
+
+    async function streamEvents() {
+      if (!state.selectedChat || state.streamController) {
+        return;
+      }
+      const chatId = idValue(state.selectedChat.id);
+      const controller = new AbortController();
+      state.streamController = controller;
+      try {
+        const after = state.lastSeq;
+        const response = await api(`/api/v1/chats/${encodeURIComponent(chatId)}/events?after=${encodeURIComponent(after)}`, {
+          headers: { Accept: 'text/event-stream' },
+          signal: controller.signal,
+          stream: true
+        });
+        if (!response.body) {
+          throw new Error('The event stream has no response body.');
+        }
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        setStreamMessage('Streaming events.', 'success');
+        for (;;) {
+          const result = await reader.read();
+          if (result.done) {
+            break;
+          }
+          buffer += decoder.decode(result.value, { stream: true });
+          const blocks = buffer.split('\n\n');
+          buffer = blocks.pop() || '';
+          for (const block of blocks) {
+            parseSseBlock(block);
+          }
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          parseSseBlock(buffer);
+        }
+        if (!controller.signal.aborted && state.streamController === controller) {
+          setStreamMessage('Event stream ended.', 'muted');
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setStreamMessage(`Stream error: ${error.message}`, 'error');
+        }
+      } finally {
+        if (state.streamController === controller) {
+          state.streamController = null;
+        }
+      }
+    }
+
+    async function testConnection() {
+      setStatus(elements.connectionStatus, 'Testing connection.', 'muted');
+      try {
+        const workspaces = await loadWorkspaces();
+        void loadAgents();
+        setStatus(elements.connectionStatus, `Connection successful. ${workspaces.length} ${workspaces.length === 1 ? 'workspace' : 'workspaces'} loaded.`, 'success');
+      } catch (error) {
+        setStatus(elements.connectionStatus, error.message, 'error');
+      }
+    }
+
+    async function refreshWorkspaces() {
+      setStatus(elements.workspaceStatus, 'Loading workspaces.', 'muted');
+      try {
+        const workspaces = await loadWorkspaces();
+        setStatus(elements.workspaceStatus, `${workspaces.length} ${workspaces.length === 1 ? 'workspace' : 'workspaces'} loaded.`, 'success');
+      } catch (error) {
+        setStatus(elements.workspaceStatus, error.message, 'error');
+      }
+    }
+
+    function initialize() {
+      elements.apiKey.value = readApiKey();
+      elements.apiKey.addEventListener('input', () => storeApiKey(elements.apiKey.value));
+      elements.connectionForm.addEventListener('submit', event => {
+        event.preventDefault();
+        storeApiKey(elements.apiKey.value);
+        void testConnection();
+      });
+      elements.workspaceForm.addEventListener('submit', event => {
+        event.preventDefault();
+        void createWorkspace();
+      });
+      elements.chatForm.addEventListener('submit', event => {
+        event.preventDefault();
+        void createChat();
+      });
+      elements.refreshWorkspaces.addEventListener('click', () => void refreshWorkspaces());
+      elements.refreshChats.addEventListener('click', () => void loadChats());
+      elements.cancelTurn.addEventListener('click', () => void cancelTurn());
+      elements.steerTurn.addEventListener('click', () => void steerTurn());
+      elements.messageForm.addEventListener('submit', event => {
+        event.preventDefault();
+        void sendMessage();
+      });
+      elements.toolForm.addEventListener('submit', event => {
+        event.preventDefault();
+        void createTool();
+      });
+      elements.agentForm.addEventListener('submit', event => {
+        event.preventDefault();
+        void saveAgent();
+      });
+      elements.agentCancel.addEventListener('click', () => resetAgentForm());
+      elements.refreshAgents.addEventListener('click', () => void loadAgents());
+
+      renderWorkspaceList();
+      renderChatList();
+      renderTeams();
+      renderToolList();
+      renderAgentList();
+      renderAgentForm();
+      renderTurnControls();
+      renderChatView();
+      if (elements.apiKey.value) {
+        void refreshWorkspaces();
+        void loadAgents();
+      } else {
+        setStatus(elements.connectionStatus, 'Paste a bearer JWT to connect.', 'muted');
+      }
+    }
+
+    initialize();
+  </script>
+</body>
+</html>

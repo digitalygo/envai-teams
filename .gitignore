@@ -29,7 +29,6 @@ Thumbs.db
 /apps/control-plane/substrate/traces/status/
 docker/compose.override.yml
 tmp/
-debug-ui/
 
 # monorepo
 /apps/control-plane/vendor
