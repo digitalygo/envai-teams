@@ -173,6 +173,7 @@ services:
             OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
             OPENROUTER_BASE_URL: "${OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}"
             EXA_API_KEY: "${EXA_API_KEY:-}"
+            CHAT_CONTEXT_WINDOW_TOKENS: "${CHAT_CONTEXT_WINDOW_TOKENS:-128000}"
         networks:
             - sail
         depends_on:
