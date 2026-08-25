@@ -1,6 +1,6 @@
 # Envai AaaS — agents as a service
 
-> documento di progetto — v0.7 — 9 agosto 2026
+> documento di progetto — v0.8 — 25 agosto 2026
 
 ## 1. Sommario
 
@@ -394,7 +394,7 @@ Tutti gli eventi di tutti gli agenti sono emessi sullo stesso stream in ordine t
 
 | famiglia | eventi | note |
 |---|---|---|
-| turno | `turn.started`, `turn.completed`, `turn.cancelled`, `turn.failed`, `turn.steered`, `ping` | `turn.started` porta `{ message, model }`; `turn.completed` porta `{ usage, cost, finish_reason, chat_usage, chat_cost }`; il turno è l'unità "un messaggio utente a una risposta finale" |
+| turno | `turn.started`, `turn.completed`, `turn.cancelled`, `turn.failed`, `turn.steered`, `ping` | `turn.started` porta `{ message, model, chat }` con i metadati della chat; `turn.completed` porta `{ usage, cost, finish_reason, chat_usage, chat_cost }`; il turno è l'unità "un messaggio utente a una risposta finale" |
 | agente | `agent.started`, `agent.plan`, `agent.text.delta`, `agent.text.done`, `agent.reasoning.delta`, `agent.reasoning.done`, `agent.delegated`, `agent.tool.*`, `agent.escalate`, `agent.escalation.result`, `agent.artifact`, `agent.context.compacting`, `agent.context.compacted`, `agent.done`, `agent.failed` | `agent.done` porta `{ status, summary, usage, duration_ms }` |
 | approvazione | `approval.request`, `approval.response`, `approval.expire` | `approval.request` è emesso solo dall'orchestratore |
 
@@ -698,4 +698,4 @@ Nessuna decisione aperta residua su questi punti. Restano da definire solo quote
 
 ---
 
-*documento generato per Envai AaaS — v0.7: infrastruttura Go + fake filesystem come api, auth jwt lunga con JWKS, db condiviso senza storico conversazione su disco, chat long-lived con stream SSE paralleli (ATP).*
+*documento generato per Envai AaaS — v0.8: modello chat-only senza run, infrastruttura Go + fake filesystem come api, auth jwt lunga con JWKS, db condiviso senza storico conversazione su disco, chat long-lived con stream SSE paralleli (ATP).*

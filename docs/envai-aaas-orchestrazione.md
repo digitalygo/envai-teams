@@ -1,6 +1,6 @@
 # Envai AaaS — orchestrazione orchestratore → subagent
 
-> documento orchestrazione — v1.0 — 9 agosto 2026
+> documento orchestrazione — v1.1 — 25 agosto 2026 — modello chat-only (run rimosso)
 > pattern Go ispirato a opencode `task` + team alla agno, per monorepo php+go
 
 ## 1. Obiettivo
@@ -179,16 +179,7 @@ Ogni child è una goroutine (2-4KB), non un processo OS. Ne lanci 20-50 in paral
 
 Registrazione: `chat_id -> []instance_id` in memoria (o Redis se gateway multi-istanza).
 
-## 11. Resume via task_id
-
-Il `task_id` è l'`instance_id` del child.
-
-- senza `task_id`: nuovo contesto figlio fresco, vuoto a parte il prompt che passi
-- con `task_id`: riprende lo stesso contesto figlio con la sua history e i suoi tool output
-
-Utile quando l'orchestratore vuole continuare lo stesso subagent con contesto aggiuntivo senza ripartire da zero.
-
-## 12. Streaming eventi
+## 11. Streaming eventi
 
 Un unico stream per `chat_id`, multiplexato. Ogni evento usa l'envelope `{v, id, seq, ts, chat_id, turn_id, agent: {instance_id, name, role, parent_id}, type, data}` definito nell'agent-team-protocol §4.
 
@@ -204,13 +195,13 @@ Il protocollo (agent-team-protocol §7) usa un namespace neutro. Gli eventi del 
 
 Il client distingue orchestratore e subagent dal campo `agent` (per `role`), non da stream separati.
 
-## 13. Fake filesystem e Sprite
+## 12. Fake filesystem e Sprite
 
 - subagent legge e scrive wiki, skills e MEMORY.md solo via fake filesystem api (http interna), mai via sql diretta
 - se deve eseguire codice, il gateway materializza i file nello Sprite della sessione del subagent, esegue, raccoglie stdout/stderr e li re-inietta come tool result
 - lo Sprite è creato alla prima `exec` della sessione e riusato per tutte le `exec` successive: i file scritti in una `exec` restano visibili nelle successive. La persistenza non vale tra subagent diversi né oltre la sessione: per gli artefatti durevoli il subagent usa il fake filesystem api
 
-## 14. Sequenza Go (senza sottoprocessi)
+## 13. Sequenza Go (senza sottoprocessi)
 
 ```
 gateway (Go, per chat_id)
@@ -229,7 +220,7 @@ gateway (Go, per chat_id)
 
 Niente `exec.Command` o fork. Solo goroutine + `errgroup` + `context` + channel.
 
-## 15. Cosa non fare in v1
+## 14. Cosa non fare in v1
 
 - non implementare modalità `tasks` con TaskList condivisa e loop autonomo (agno) — parti da `coordinate` (leader decide)
 - non aggiungere HITL approval gate — tienilo come estensione del tool executor
