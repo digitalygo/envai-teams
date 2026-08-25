@@ -95,6 +95,7 @@ services:
             BLACK_FOREST_LABS_WEBHOOK_SECRET: "${BLACK_FOREST_LABS_WEBHOOK_SECRET:-}"
             BYTEPLUS_API_KEY: "${BYTEPLUS_API_KEY:-}"
             FAKESYSTEM_API_URL: "${FAKESYSTEM_API_URL:-}"
+            EXECUTION_SIGNING_KEK: "${EXECUTION_SIGNING_KEK:-}"
         volumes:
             - ./apps/control-plane:/var/www/html
             # Single root .env bind-mounted so Laravel reads one config source.
@@ -194,6 +195,7 @@ services:
             OPENROUTER_BASE_URL: "${OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}"
             EXA_API_KEY: "${EXA_API_KEY:-}"
             CHAT_CONTEXT_WINDOW_TOKENS: "${CHAT_CONTEXT_WINDOW_TOKENS:-128000}"
+            EXECUTION_SIGNING_KEK: "${EXECUTION_SIGNING_KEK:-}"
         networks:
             - sail
         depends_on:

@@ -3,12 +3,14 @@ package gateway
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/chat"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/chatcontext"
+	"github.com/digitalygo/envai-api/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/completions"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/orchestrator"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/sprites"
@@ -52,6 +54,13 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	store := orchestrator.NewStore(pool)
 	rt := orchestrator.NewRuntime(store, provider, subCfg)
 
+	// Client tools wiring: the workspace registry is ALWAYS installed so
+	// the runtime resolves the registered tools of every workspace (DRC
+	// client tools §runtime resolution); the request signer is optional
+	// and its absence never blocks the gateway (see wireClientTools).
+	ctw := wireClientTools(pool, os.Getenv("EXECUTION_SIGNING_KEK"))
+	rt.SetClientToolsRegistry(ctw.registry)
+
 	// The per-workspace fake filesystem adapter is created by the chat
 	// manager at chat creation (see chat.Manager.newWorkspaceFS), so the
 	// runtime here only wires the ephemeral code executor: the execute tool
@@ -71,6 +80,10 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	// limited Go role and never run DDL.
 	mgrCfg.Trace = trace.NewAsyncWriter(trace.NewPGWriter(pool), trace.AsyncConfigFromEnv())
 	mgrCfg.ContextStore = chatcontext.NewStore(pool)
+	// RequestSigner signs the canonical payload of every client tool
+	// request of the chat (DRC client tools §signature): nil leaves the
+	// broker fail-closed with clienttools.ErrSignerNotConfigured.
+	mgrCfg.RequestSigner = ctw.signer
 	mgr := chat.NewManager(rt, store, mgrCfg)
 
 	api := &api{mgr: mgr, authDB: db}
@@ -98,6 +111,44 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	r.Get("/api/v1/capabilities", authMW.Wrap(http.HandlerFunc(api.capabilities)).ServeHTTP)
 
 	return r, mgr, nil
+}
+
+// clientToolsWiring is the result of wireClientTools: the workspace-scoped
+// client tool registry, always installed, and the optional request signer.
+type clientToolsWiring struct {
+	registry clienttools.Registry
+	signer   clienttools.RequestSigner
+}
+
+// clientToolsPool is the pgx surface consumed by the client tools wiring:
+// the db Registry queries rows (Query) and the signing KeySource resolves
+// the active key row (QueryRow). *pgxpool.Pool satisfies it in production,
+// pgxmock in tests.
+type clientToolsPool interface {
+	clienttools.DB
+	clienttools.RowQueryer
+}
+
+// wireClientTools builds the gateway client tool dependencies over pool.
+// The workspace registry is ALWAYS installed (the tool schema must be
+// exposed even when signing is disabled); the request signer is optional.
+// kekBase64 is the raw EXECUTION_SIGNING_KEK value: when empty, or present
+// but not a base64 of exactly 32 bytes, the gateway still boots with a nil
+// signer so client tool calls fail closed at request time
+// (clienttools.ErrSignerNotConfigured) instead of blocking startup.
+func wireClientTools(pool clientToolsPool, kekBase64 string) clientToolsWiring {
+	w := clientToolsWiring{registry: clienttools.NewRegistry(pool)}
+	if kekBase64 == "" {
+		log.Printf("client tools signing disabled: EXECUTION_SIGNING_KEK not set")
+		return w
+	}
+	ks, err := clienttools.NewDBKeySource(pool, kekBase64)
+	if err != nil {
+		log.Printf("client tools signing disabled: invalid EXECUTION_SIGNING_KEK: %v", err)
+		return w
+	}
+	w.signer = clienttools.NewSigner(ks)
+	return w
 }
 
 // withBodyLimit returns a handler wrapper limiting the request body to limit
