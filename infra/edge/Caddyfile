@@ -3,8 +3,8 @@
 # See docs/envai-aaas-infra.md §4.
 
 :80 {
-	@go_runs path /api/v1/runs* /api/v1/capabilities
-	handle @go_runs {
+	@go_chat path /api/v1/chats* /api/v1/capabilities
+	handle @go_chat {
 		reverse_proxy gateway:8081
 	}
 

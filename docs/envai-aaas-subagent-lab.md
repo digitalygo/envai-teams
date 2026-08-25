@@ -162,8 +162,9 @@ Schema in [`store/schema.go`](../apps/execution-plane/internal/lab/store/schema.
 `provider_calls`, `resource_samples`. Persiste solo ciò che serve a dimostrare il
 flusso (ID, stati, timestamps, eventi sintetici, tool call/result runtime, usage,
 metriche aggregate, preview sanitizzata). **Mai chiavi né Authorization header.**
-È un artefatto diagnostico locale, separato dalla retention del prodotto (le
-sessioni sono eliminate alla chiusura o per TTL, nessuno storico del contenuto; vedi
+È un artefatto diagnostico locale, separato dalla persistenza del prodotto (la chat
+non viene mai chiusa o scaduta dal gateway, lo storico è il flusso eventi della chat
+con replay `?after=<seq>`; vedi
 agent-team-protocol §5).
 
 ## 6. Tool file virtuali e semantica path
@@ -193,8 +194,8 @@ agenti configurabili del team).
   quindi il runtime **ferma la call successiva** quando il costo accumulato osservato ha
   già raggiunto `LAB_LIVE_MAX_COST_USD`. **Limite noto**: una singola call in-flight può
   in teoria sforare il tetto in dollari — non è una pre-riservazione stretta che renda
-  l'overshoot impossibile; l'harness live/load fa fallire la run se **una call finale**
-  supera il cap. Nei run actual effettuati (vedi §12, §13) il costo è sempre rimasto
+  l'overshoot impossibile; l'harness live/load fa fallire la prova se **una call finale**
+  supera il cap. Nelle esecuzioni actual effettuate (vedi §12, §13) il costo è sempre rimasto
   sotto il tetto. Nessun `-1`/illimitato (`Validate` rifiuta ≤ 0).
 - **Costi actual/estimated/unknown.** 1) se OpenRouter riporta `usage.cost` lo si usa
   come **actual**; 2) altrimenti si risolve il prezzo dalla metadata API OpenRouter al
@@ -291,7 +292,7 @@ go test -tags=live -count=1 -timeout=20m -v ./...
   corto per la suite completa, failure reale §14) e budget passati per nome.
 - `make test-go-live-compile` → compila la suite live senza eseguirla/network.
 - Se manca `OPENROUTER_API_KEY` la suite live termina come **non eseguibile / NOT
-  VERIFIED** (`t.Fatal`), mai dichiarata verificata su una run saltata.
+  VERIFIED** (`t.Fatal`), mai dichiarata verificata su una prova saltata.
 
 ### Comando di carico reale
 
@@ -300,7 +301,7 @@ go test -tags=live -count=1 -timeout=20m -v ./...
 make subagent-lab-load ARGS="-sessions=1,3,6 -background-ratio=0 -max-provider-concurrency=4 -max-concurrent-sessions=4 -max-requests=40 -max-cost-usd=0.05 -timeout=8m -report=tmp/lab-reports/final-load.json"
 ```
 
-La run finale riprodotta in §13 (10 sessioni, tutto foreground):
+La prova finale riprodotta in §13 (10 sessioni, tutto foreground):
 
 ```bash
 cd apps/execution-plane
@@ -335,7 +336,7 @@ Flag principali: `-sessions=<csv>`, `-background-ratio=<[0,1]>`, `-max-provider-
 Il report JSON è scritto in modo **atomico** sotto
 `apps/execution-plane/tmp/lab-reports/subagent-lab-load-<ts>.json` (default), **git-ignored**
 (`/apps/execution-plane/tmp/lab-reports/`), e non va mai committato. Il DB auto del load è
-`tmp/subagent-lab-load-*.sqlite`, univoco e rimosso a fine run; un path `-db` esplicito **già
+`tmp/subagent-lab-load-*.sqlite`, univoco e rimosso a fine prova; un path `-db` esplicito **già
 esistente** è rifiutato (mai riusare SQLite stale). Il tool verifica il budget copre il floor
 di call per sessione, valida centralmente il modello su OGNI sessione (anche quelle fallite),
 elimina e porta a quiescenza ogni batch prima del relativo snapshot, include le failure di
@@ -400,7 +401,7 @@ scenario pagato separato.
    task + un rejected, nessun task perso/fantasma, gauge e goroutine entro i limiti,
    niente deadlock. Le call ammesse restano reali.
 
-## 12. Evidenza dell'ultima run di suite (unica fonte, ACTUAL)
+## 12. Evidenza dell'ultima prova di suite (unica fonte, ACTUAL)
 
 Eseguito realmente e **PASSATO** (via `make test-go-live`, che espande in):
 
@@ -434,7 +435,7 @@ Artefatto: `/tmp/envai-lab-live-final4.txt` (SHA
 Le righe `resource_samples` di scenario sono **snapshot di processo** (view corrente),
 non delta isolati: non vanno aggregate in modo ingannevole (vedi §8).
 
-## 13. Evidenza della run di carico finale (unica fonte, ACTUAL)
+## 13. Evidenza della prova di carico finale (unica fonte, ACTUAL)
 
 Eseguito realmente e **PASS** in **35,391ms** con **10 sessioni, tutto foreground**
 (`-background-ratio=0`), in batch incrementali `[1,3,6]`. Artefatti:
@@ -467,7 +468,7 @@ Eseguito realmente e **PASS** in **35,391ms** con **10 sessioni, tutto foregroun
 | goroutines | before **5** / peak **29** / after **4** |
 | heap alloc (B) | 542,000 / **3,031,856** / 2,664,352 |
 | RSS (B) | 10,821,632 / **19,779,584** / 19,181,568 |
-| CPU (delta run) | user **0.17s**, system **0.12s** |
+| CPU (delta) | user **0.17s**, system **0.12s** |
 | sample persistiti | **120**; goroutine peak 29, heap peak 3,005,080 B, RSS/HWM peak 19,779,584 B |
 | local time | provider-window-sum **82,573 ms** · busy-union **34,147 ms** · non-provider-wall **1,244 ms** |
 | report | `tmp/lab-reports/final-load.json` (ignored) |
@@ -514,7 +515,7 @@ nello stesso turno** (200 subagent totali, profondità 1). Modello
 | goroutines | before **5** / peak **525** / after **2** (persistito: peak 537) |
 | heap alloc (B) | 536,888 / **10,878,752** / 2,257,928 (persistito: peak 11,107,400) |
 | RSS (B) | 10,993,664 / **35,524,608** / 23,240,704 (persistito: peak 35,651,584) |
-| CPU (delta run) | user **2.31s**, system **1.44s** |
+| CPU (delta) | user **2.31s**, system **1.44s** |
 | persistenza best-effort | event failure **0**, resource-sample failure **0** (1,500 sample) |
 | leak / cleanup | goroutine after sotto il baseline, `Lab.Close` pulito, DB auto rimosso |
 | report | `tmp/lab-reports/fifty-orch-4sub-ds.json` (ignored), `errors: []` |
@@ -523,11 +524,11 @@ Prove per sessione: stato `completed`, marker finale parent, **esattamente 4 tas
 terminati `completed` e foreground con call provider reali, e per ogni child il file
 virtuale esatto (`/ld/{k}/{i}/child_note.txt`) con contenuto esatto. Ogni call ha
 richiesto e riportato il modello esatto. Il busy-union (38.2s) quasi uguale al wall
-(41.6s) mostra una run quasi interamente provider-bound: il processo Go ha sostenuto
+(41.6s) mostra una prova quasi interamente provider-bound: il processo Go ha sostenuto
 525 goroutine e 200 child paralleli con ~2.3s di CPU user totale.
 
-Le run intermedie su `qwen/qwen3.7-flash` che hanno portato agli hardening di §14.12–14
-sono documentate lì; questa run DeepSeek con routing preferito è l'evidenza passata.
+Le prove intermedie su `qwen/qwen3.7-flash` che hanno portato agli hardening di §14.12–14
+sono documentate lì; questa prova DeepSeek con routing preferito è l'evidenza passata.
 
 ## 14. Storia reale di failure e correzioni (TDD, non nascosta)
 
@@ -553,7 +554,7 @@ In ordine cronologico, failure reali e fix effettivi:
 4. **Marker wording ambiguo** — il testo della notifica background lasciava il parent
    a dire "sto aspettando/polling". Fix: `BackgroundProcessDirective` esplicita
    ("già arrivata, processala ora"), più regola 8 del system prompt parent.
-5. **Scenario 5: wording del marker ambiguo** — in una run live lo Scenario 5
+5. **Scenario 5: wording del marker ambiguo** — in una prova live lo Scenario 5
    falliva perché il child, ricevuto l'update di contesto same-task, affermava che il
    testo arrivato «non era il secret promesso»: si aspettava un secret/prefix/label
    separato da confrontare, invece di trattare il testo dell'update stesso come valore
@@ -573,7 +574,7 @@ In ordine cronologico, failure reali e fix effettivi:
    corroboration** richiede che anche il report finale del parent menzioni l'errore
    delete-missing (non solo lo echo del tool). È stata irrobustita perché la prosa del
    modello poteva ometterlo; la prova resta ancorata al dato reale del tool result.
-9. **Run di carico mista 10 sessioni sotto cap (failure onesta di saturazione)** — il
+9. **Prova di carico mista 10 sessioni sotto cap (failure onesta di saturazione)** — il
    primo tentativo finale di scalata a 10 sessioni con `-background-ratio=.5` sotto lo
    stesso cap di 40 request fallisce (artefatto `/tmp/envai-lab-load-final.txt`, SHA
    `2773e763864aacb3cbc64f4daaf53b8b0eac0621f9a694de8d24978a2976b4b1`): **7/10 sessioni
@@ -582,21 +583,21 @@ In ordine cronologico, failure reali e fix effettivi:
    non-zero. È un risultato di saturazione/cap onesto, non un bug: il protocollo
    background misto aggiunge l'ack immediato + il lavoro del wake sintetico, e sotto
    questo **esatto** cap di 40 call non entra in modo affidabile in 10 sessioni. La
-   correzione **non** è alzare il cap impostato: la run finale di scalata a 10 sessioni
+   correzione **non** è alzare il cap impostato: la prova finale di scalata a 10 sessioni
    è tutta foreground (§13), mentre background/parallelo/backpressure/cancellazione
    reali restano provati dagli scenari live 3–7 (§11).
-10. **Sample finale oltre la barriera di shutdown** — la prima run dopo aver reso
+10. **Sample finale oltre la barriera di shutdown** — la prima prova dopo aver reso
     bloccanti i counter di degradazione ha esposto quattro scenari funzionalmente PASS
     ma con `resource_sample_persistence_failures=1` durante cleanup: `runActor` eseguiva
     `wg.Done` prima del sample differito, quindi `Close` poteva chiudere SQLite sotto
     l'ultima scrittura. Fix: `finishActor` esegue drain/drop/sample/gauge e rilascia il
-    tracked slot **solo per ultimo**; la run §12 chiude con entrambi i counter a zero.
+    tracked slot **solo per ultimo**; la prova §12 chiude con entrambi i counter a zero.
 11. **Artefatti root sul bind mount** — il driver eseguito nel container dev creava il
     report `0600` come root, illeggibile dall'utente host. `gateway-dev` ora gira con
     `${WWWUSER}:${WWWGROUP}` e usa `/tmp` per la build cache; la prova nativa verifica
     ownership `1000:1000` sul bind mount.
 
-12. **429 da shared pool upstream (run 50×4 su qwen/qwen3.7-flash)** — a concorrenza
+12. **429 da shared pool upstream (prova 50×4 su qwen/qwen3.7-flash)** — a concorrenza
     provider 40 con output raddoppiato (2048 token) 260/700 call sono fallite con 429:
     il corpo errore qualifica il limite come upstream del provider Alibaba
     (`provider_error_code: insufficient_quota`, `limit_source: upstream_provider_shared_pool`,
@@ -604,9 +605,9 @@ In ordine cronologico, failure reali e fix effettivi:
     modello (`rate_limit: null` nei metadati) ma del pool condiviso del provider.
     Fix: supporto **provider routing** nel client (`provider.order` +
     `allow_fallbacks`, knob `LAB_PROVIDER_ORDER`/`LAB_PROVIDER_ALLOW_FALLBACKS`) per
-    preferire il provider diretto (es. DeepSeek) con fallback; la run §13.1 con
+    preferire il provider diretto (es. DeepSeek) con fallback; la prova §13.1 con
     routing `DeepSeek` chiude con **0 failed** su 500 call.
-13. **Argomenti tool malformati avvelenano l'eco (run 50×4)** — in alcune sessioni il
+13. **Argomenti tool malformati avvelenano l'eco (prova 50×4)** — in alcune sessioni il
     modello emetteva la 4ª tool call con arguments JSON troncati: il tool result era
     `invalid_args` (corretto) ma l'eco della tool call malformata nel turno successivo
     faceva rigettare l'intera request dal provider con **400 `invalid_parameter`**,
@@ -689,7 +690,7 @@ Non implementato né dimostrato dal lab (non va rivendicato):
 - billing definitivo (`cost_usd` da OpenRouter `usage.cost` + Sprite + tool) e riconciliazione
   fattura esterna;
 - scalata di rate dell'provider oltre il singolo processo;
-- la **run mista** a 10 sessioni sotto il cap di 40 call fallisce (7/10, §14.9);
+- la **prova mista** a 10 sessioni sotto il cap di 40 call fallisce (7/10, §14.9);
   background/parallelo/backpressure/cancellazione reali restano provati dagli scenari
   live 3–7 (§11).
 
@@ -697,5 +698,5 @@ La scala **50 orchestratori × 4 subagent foreground** nello stesso processo è 
 **provata** (§13.1): 500/500 call, 200/200 task, picco 525 goroutine, ~35.5 MB RSS,
 nessun leak. Scala superiore (100+, multi-node) resta non provata.
 
-Il gateway production resta uno scheletro (`/health`; le run sono `501`): il lab non ne
+Il gateway production resta uno scheletro (`/health`; gli endpoint execution sono `501`): il lab non ne
 cambia la semantica.

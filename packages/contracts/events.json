@@ -5,13 +5,14 @@
   "$defs": {
     "Envelope": {
       "type": "object",
-      "description": "Envelope wrapping every event on the stream. `seq` is the only ordering authority on a multiplexed stream, `id` is used by fork as `event_id`, and `type` discriminates `data`. `agent` is null for `run.*` events and for `approval.response` (which echoes the user, not an agent).",
+      "description": "Envelope wrapping every event on the stream. `seq` is the only ordering authority on a multiplexed stream, `id` is the unique event id within the chat, and `type` discriminates `data`. `turn_id` is the orchestrator completion id of the turn the event belongs to, null for `ping`. `agent` is null for `turn.*` events and for `approval.response` (which echoes the user, not an agent).",
       "required": [
         "v",
         "id",
         "seq",
         "ts",
-        "run_id",
+        "chat_id",
+        "turn_id",
         "agent",
         "type",
         "data"
@@ -19,28 +20,40 @@
       "properties": {
         "v": {
           "type": "integer",
-          "const": 1,
+          "const": 2,
           "description": "Protocol version. Clients must check it against the version they implement; a mismatch means a breaking protocol change."
         },
         "id": {
           "type": "string",
           "pattern": "^evt_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
-          "description": "Unique event id `evt_<ulid>` within the run. Used by fork as `event_id`."
+          "description": "Unique event id `evt_<ulid>` within the chat."
         },
         "seq": {
           "type": "integer",
           "minimum": 0,
-          "description": "Monotonic integer, unique across the whole run. The only ordering authority."
+          "description": "Monotonic integer, unique across the whole chat and continuous across turns. The only ordering authority."
         },
         "ts": {
           "type": "string",
           "format": "date-time",
           "description": "RFC 3339 timestamp."
         },
-        "run_id": {
+        "chat_id": {
           "type": "string",
-          "pattern": "^run_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
-          "description": "Session id `run_<ulid>` this event belongs to."
+          "pattern": "^cht_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
+          "description": "Chat id `cht_<ulid>` this event belongs to. One chat holds one history and hosts many turns."
+        },
+        "turn_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Turn id `cmpl_<ulid>`, the orchestrator completion id of the turn this event belongs to. Null for `ping`."
         },
         "agent": {
           "anyOf": [
@@ -51,7 +64,7 @@
               "type": "null"
             }
           ],
-          "description": "The agent that produced the event. Null for `run.*` events and for `approval.response`."
+          "description": "The agent that produced the event. Null for `turn.*` events and for `approval.response`."
         },
         "type": {
           "type": "string",
@@ -78,7 +91,7 @@
         "instance_id": {
           "type": "string",
           "pattern": "^ag_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
-          "description": "Running agent instance id `ag_<ulid>`, unique per run."
+          "description": "Running agent instance id `ag_<ulid>`, unique per turn."
         },
         "name": {
           "type": "string",
@@ -104,7 +117,7 @@
     },
     "Usage": {
       "type": "object",
-      "description": "Usage and cost summary carried by `agent.done`, `agent.tool.complete`, `run.turn.completed` and `run.turn.cancelled`. `run.turn.completed` and `run.turn.cancelled` carry the turn total.",
+      "description": "Usage and cost summary carried by `agent.done`, `agent.tool.complete` and the terminal turn events (`turn.completed`, `turn.cancelled`, `turn.failed`). The terminal turn events also carry the chat lifetime totals (`chat_usage`, `chat_cost`).",
       "required": [
         "input_tokens",
         "output_tokens",
@@ -155,83 +168,7 @@
       "additionalProperties": false,
       "description": "No payload. Emitted periodically to keep proxies and load balancers from closing idle streams."
     },
-    "run.started": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "workspace_id",
-        "team_id",
-        "model"
-      ],
-      "properties": {
-        "workspace_id": {
-          "type": "string",
-          "pattern": "^wsp_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
-          "description": "Workspace id `wsp_<ulid>`."
-        },
-        "team_id": {
-          "type": "string",
-          "pattern": "^team_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
-          "description": "Resolved team id `team_<ulid>`."
-        },
-        "model": {
-          "type": "string",
-          "description": "Resolved orchestrator model id."
-        },
-        "forked_from": {
-          "type": ["string", "null"],
-          "pattern": "^run_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
-          "description": "Source run id when the session is a fork."
-        }
-      }
-    },
-    "run.closed": {
-      "type": "object",
-      "additionalProperties": false,
-      "description": "No payload. The session was closed and is being deleted."
-    },
-    "run.expired": {
-      "type": "object",
-      "additionalProperties": false,
-      "description": "No payload. The session TTL elapsed and the session is being deleted."
-    },
-    "run.failed": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "code",
-        "message"
-      ],
-      "properties": {
-        "code": {
-          "type": "string",
-          "description": "Machine-readable failure code."
-        },
-        "message": {
-          "type": "string",
-          "description": "Human-readable failure message."
-        }
-      }
-    },
-    "run.steered": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "text"
-      ],
-      "properties": {
-        "text": {
-          "type": "string",
-          "description": "Guidance injected mid turn."
-        },
-        "target_agent_id": {
-          "type": "string",
-          "pattern": "^ag_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
-          "description": "Target agent instance id, absent when the guidance targets the orchestrator."
-        }
-      }
-    },
-    "run.turn.started": {
+    "turn.started": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -241,29 +178,31 @@
       "properties": {
         "turn_id": {
           "type": "string",
-          "pattern": "^turn_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
-          "description": "Turn id `turn_<ulid>`, unique within the run."
+          "pattern": "^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
+          "description": "Turn id `cmpl_<ulid>`, the orchestrator completion id, unique within the chat."
         },
         "input": {
           "type": "string",
-          "description": "The user message that triggered the turn. There is no separate run.input event."
+          "description": "The user message that triggered the turn. There is no separate input event."
         }
       }
     },
-    "run.turn.completed": {
+    "turn.completed": {
       "type": "object",
       "additionalProperties": false,
       "required": [
         "turn_id",
         "usage",
         "cost",
+        "chat_usage",
+        "chat_cost",
         "finish_reason"
       ],
       "properties": {
         "turn_id": {
           "type": "string",
-          "pattern": "^turn_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
-          "description": "Turn id `turn_<ulid>`."
+          "pattern": "^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
+          "description": "Turn id `cmpl_<ulid>`."
         },
         "usage": {
           "$ref": "#/$defs/Usage",
@@ -274,25 +213,37 @@
           "minimum": 0,
           "description": "Turn total cost in USD, mirrors `usage.cost_usd`."
         },
+        "chat_usage": {
+          "$ref": "#/$defs/Usage",
+          "description": "Chat lifetime totals accumulated over every turn of the chat, inclusive of this turn."
+        },
+        "chat_cost": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Chat lifetime cost in USD, mirrors `chat_usage.cost_usd`. Informational only: no cumulative budget exists, a chat is never throttled or refused for its accumulated turns."
+        },
         "finish_reason": {
           "type": "string",
-          "description": "Why the turn ended, for example `completed` or `cancelled`."
+          "description": "Why the turn ended, for example `completed`."
         }
       }
     },
-    "run.turn.cancelled": {
+    "turn.cancelled": {
       "type": "object",
       "additionalProperties": false,
       "required": [
         "turn_id",
         "reason",
-        "usage"
+        "usage",
+        "cost",
+        "chat_usage",
+        "chat_cost"
       ],
       "properties": {
         "turn_id": {
           "type": "string",
-          "pattern": "^turn_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
-          "description": "Turn id `turn_<ulid>`."
+          "pattern": "^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
+          "description": "Turn id `cmpl_<ulid>`."
         },
         "reason": {
           "type": "string",
@@ -301,6 +252,90 @@
         "usage": {
           "$ref": "#/$defs/Usage",
           "description": "Turn totals up to the cancellation."
+        },
+        "cost": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Turn total cost in USD up to the cancellation."
+        },
+        "chat_usage": {
+          "$ref": "#/$defs/Usage",
+          "description": "Chat lifetime totals accumulated over every turn of the chat."
+        },
+        "chat_cost": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Chat lifetime cost in USD, mirrors `chat_usage.cost_usd`. Informational only."
+        }
+      }
+    },
+    "turn.failed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "turn_id",
+        "code",
+        "message",
+        "usage",
+        "cost",
+        "chat_usage",
+        "chat_cost"
+      ],
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "pattern": "^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
+          "description": "Turn id `cmpl_<ulid>`."
+        },
+        "code": {
+          "type": "string",
+          "description": "Machine-readable failure code."
+        },
+        "message": {
+          "type": "string",
+          "description": "Human-readable failure message."
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage",
+          "description": "Turn totals up to the failure."
+        },
+        "cost": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Turn total cost in USD up to the failure."
+        },
+        "chat_usage": {
+          "$ref": "#/$defs/Usage",
+          "description": "Chat lifetime totals accumulated over every turn of the chat."
+        },
+        "chat_cost": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Chat lifetime cost in USD, mirrors `chat_usage.cost_usd`. Informational only."
+        }
+      }
+    },
+    "turn.steered": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "turn_id",
+        "text"
+      ],
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "pattern": "^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
+          "description": "Turn id `cmpl_<ulid>`."
+        },
+        "text": {
+          "type": "string",
+          "description": "Guidance injected mid turn."
+        },
+        "target_agent_id": {
+          "type": "string",
+          "pattern": "^ag_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
+          "description": "Target agent instance id, absent when the guidance targets the orchestrator."
         }
       }
     },
@@ -451,7 +486,7 @@
       "properties": {
         "call_id": {
           "type": "string",
-          "description": "Tool call id, unique per agent run."
+          "description": "Tool call id, unique per agent instance within a turn."
         },
         "tool_name": {
           "type": "string",
@@ -674,7 +709,7 @@
       "properties": {
         "new_context": {
           "type": "string",
-          "description": "The summarized context that replaces the pruned history. The checkpoint a client retains for a later restore."
+          "description": "The summarized context that replaces the pruned history."
         }
       }
     },
@@ -690,7 +725,7 @@
       "properties": {
         "status": {
           "type": "string",
-          "description": "Outcome of the agent run, for example `completed`."
+          "description": "Outcome of the agent's work, for example `completed`."
         },
         "summary": {
           "type": "string",
@@ -702,7 +737,7 @@
         "duration_ms": {
           "type": "integer",
           "minimum": 0,
-          "description": "Wall clock duration of the agent run in milliseconds."
+          "description": "Wall clock duration of the agent's work in milliseconds."
         }
       }
     },
@@ -823,8 +858,7 @@
               }
             }
           ]
-        },
-        {
+        },        {
           "allOf": [
             {
               "$ref": "#/$defs/Envelope"
@@ -832,10 +866,10 @@
             {
               "properties": {
                 "type": {
-                  "const": "run.started"
+                  "const": "turn.started"
                 },
                 "data": {
-                  "$ref": "#/$defs/run.started"
+                  "$ref": "#/$defs/turn.started"
                 },
                 "agent": {
                   "type": "null"
@@ -852,10 +886,10 @@
             {
               "properties": {
                 "type": {
-                  "const": "run.closed"
+                  "const": "turn.completed"
                 },
                 "data": {
-                  "$ref": "#/$defs/run.closed"
+                  "$ref": "#/$defs/turn.completed"
                 },
                 "agent": {
                   "type": "null"
@@ -872,10 +906,10 @@
             {
               "properties": {
                 "type": {
-                  "const": "run.expired"
+                  "const": "turn.cancelled"
                 },
                 "data": {
-                  "$ref": "#/$defs/run.expired"
+                  "$ref": "#/$defs/turn.cancelled"
                 },
                 "agent": {
                   "type": "null"
@@ -892,10 +926,10 @@
             {
               "properties": {
                 "type": {
-                  "const": "run.failed"
+                  "const": "turn.failed"
                 },
                 "data": {
-                  "$ref": "#/$defs/run.failed"
+                  "$ref": "#/$defs/turn.failed"
                 },
                 "agent": {
                   "type": "null"
@@ -912,10 +946,10 @@
             {
               "properties": {
                 "type": {
-                  "const": "run.steered"
+                  "const": "turn.steered"
                 },
                 "data": {
-                  "$ref": "#/$defs/run.steered"
+                  "$ref": "#/$defs/turn.steered"
                 },
                 "agent": {
                   "type": "null"
@@ -924,66 +958,7 @@
             }
           ]
         },
-        {
-          "allOf": [
-            {
-              "$ref": "#/$defs/Envelope"
-            },
-            {
-              "properties": {
-                "type": {
-                  "const": "run.turn.started"
-                },
-                "data": {
-                  "$ref": "#/$defs/run.turn.started"
-                },
-                "agent": {
-                  "type": "null"
-                }
-              }
-            }
-          ]
-        },
-        {
-          "allOf": [
-            {
-              "$ref": "#/$defs/Envelope"
-            },
-            {
-              "properties": {
-                "type": {
-                  "const": "run.turn.completed"
-                },
-                "data": {
-                  "$ref": "#/$defs/run.turn.completed"
-                },
-                "agent": {
-                  "type": "null"
-                }
-              }
-            }
-          ]
-        },
-        {
-          "allOf": [
-            {
-              "$ref": "#/$defs/Envelope"
-            },
-            {
-              "properties": {
-                "type": {
-                  "const": "run.turn.cancelled"
-                },
-                "data": {
-                  "$ref": "#/$defs/run.turn.cancelled"
-                },
-                "agent": {
-                  "type": "null"
-                }
-              }
-            }
-          ]
-        },
+
         {
           "allOf": [
             {
@@ -1435,14 +1410,11 @@
                   "type": {
                     "enum": [
                       "ping",
-                      "run.started",
-                      "run.closed",
-                      "run.expired",
-                      "run.failed",
-                      "run.steered",
-                      "run.turn.started",
-                      "run.turn.completed",
-                      "run.turn.cancelled",
+                      "turn.started",
+                      "turn.completed",
+                      "turn.cancelled",
+                      "turn.failed",
+                      "turn.steered",
                       "agent.started",
                       "agent.plan",
                       "agent.text.delta",

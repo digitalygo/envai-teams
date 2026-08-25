@@ -10,8 +10,8 @@ import (
 )
 
 // TestRunHappyPath covers the no-delegation run: the events sequence starts
-// with run.turn.started and the orchestrator agent.started, streams
-// agent.text.delta, closes with agent.text.done and run.turn.completed last,
+// with turn.started and the orchestrator agent.started, streams
+// agent.text.delta, closes with agent.text.done and turn.completed last,
 // and the returned completion carries team id, effective model, the generated
 // instance id and the aggregated usage.
 func TestRunHappyPath(t *testing.T) {
@@ -23,9 +23,9 @@ func TestRunHappyPath(t *testing.T) {
 	rt := newTestRuntime(resolver, provider)
 	buf := &EventBuffer{}
 
-	completion, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
+	completion, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
 	if err != nil {
-		t.Fatalf("Run() error = %v", err)
+		t.Fatalf("ExecuteTurn() error = %v", err)
 	}
 
 	if completion.ID == "" {
@@ -63,20 +63,20 @@ func TestRunHappyPath(t *testing.T) {
 	if len(events) == 0 {
 		t.Fatal("no events emitted")
 	}
-	if events[0].Type != EventRunTurnStarted {
-		t.Errorf("first event = %q, want run.turn.started", events[0].Type)
+	if events[0].Type != EventTurnStarted {
+		t.Errorf("first event = %q, want turn.started", events[0].Type)
 	}
 	last := events[len(events)-1]
-	if last.Type != EventRunTurnCompleted {
-		t.Errorf("last event = %q, want run.turn.completed", last.Type)
+	if last.Type != EventTurnCompleted {
+		t.Errorf("last event = %q, want turn.completed", last.Type)
 	}
 
-	turnStarted := firstPayload(events, EventRunTurnStarted)
+	turnStarted := firstPayload(events, EventTurnStarted)
 	if turnStarted["turn_id"] == "" {
-		t.Errorf("run.turn.started turn_id = %v, want a turn id", turnStarted["turn_id"])
+		t.Errorf("turn.started turn_id = %v, want a turn id", turnStarted["turn_id"])
 	}
 	if turnStarted["input"] != "Ciao" {
-		t.Errorf("run.turn.started input = %v, want Ciao", turnStarted["input"])
+		t.Errorf("turn.started input = %v, want Ciao", turnStarted["input"])
 	}
 
 	started := eventsOfType(events, EventAgentStarted)
@@ -112,34 +112,34 @@ func TestRunHappyPath(t *testing.T) {
 		t.Errorf("agent.text.done text = %v, want Hello, world!", done[0].Payload["text"])
 	}
 
-	donePayload := firstPayload(events, EventRunTurnCompleted)
+	donePayload := firstPayload(events, EventTurnCompleted)
 	usage, ok := donePayload["usage"].(map[string]any)
 	if !ok {
-		t.Fatalf("run.turn.completed usage = %v, want object", donePayload["usage"])
+		t.Fatalf("turn.completed usage = %v, want object", donePayload["usage"])
 	}
 	if usage["input_tokens"] != 10 || usage["output_tokens"] != 20 {
-		t.Errorf("run.turn.completed usage = %v, want 10/20", usage)
+		t.Errorf("turn.completed usage = %v, want 10/20", usage)
 	}
 	if usage["sprite_ms"] != int64(0) {
-		t.Errorf("run.turn.completed sprite usage = %v, want 0 in M5", usage["sprite_ms"])
+		t.Errorf("turn.completed sprite usage = %v, want 0 in M5", usage["sprite_ms"])
 	}
 	if usage["sprite_ram_gb_ms"] != int64(0) {
-		t.Errorf("run.turn.completed sprite ram usage = %v, want 0 in M5", usage["sprite_ram_gb_ms"])
+		t.Errorf("turn.completed sprite ram usage = %v, want 0 in M5", usage["sprite_ram_gb_ms"])
 	}
 	if usage["tool_calls"] != 0 {
-		t.Errorf("run.turn.completed tool_calls = %v, want 0 in M5", usage["tool_calls"])
+		t.Errorf("turn.completed tool_calls = %v, want 0 in M5", usage["tool_calls"])
 	}
 	if usage["cost_usd"] != float64(0) {
-		t.Errorf("run.turn.completed usage.cost_usd = %v, want 0 for a provider without cost", usage["cost_usd"])
+		t.Errorf("turn.completed usage.cost_usd = %v, want 0 for a provider without cost", usage["cost_usd"])
 	}
 	if donePayload["cost"] != float64(0) {
-		t.Errorf("run.turn.completed cost = %v, want 0 for a provider without cost", donePayload["cost"])
+		t.Errorf("turn.completed cost = %v, want 0 for a provider without cost", donePayload["cost"])
 	}
 	if donePayload["finish_reason"] != FinishStop {
-		t.Errorf("run.turn.completed finish_reason = %v, want stop", donePayload["finish_reason"])
+		t.Errorf("turn.completed finish_reason = %v, want stop", donePayload["finish_reason"])
 	}
 	if donePayload["turn_id"] != turnStarted["turn_id"] {
-		t.Errorf("run.turn.completed turn_id = %v, want %v", donePayload["turn_id"], turnStarted["turn_id"])
+		t.Errorf("turn.completed turn_id = %v, want %v", donePayload["turn_id"], turnStarted["turn_id"])
 	}
 
 	calls := provider.ParentCalls()
@@ -182,19 +182,19 @@ func TestRunInvalidInput(t *testing.T) {
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := rt.Run(context.Background(), tt.req, buf); err == nil {
-				t.Error("Run() error = nil, want validation error")
+			if _, err := rt.ExecuteTurn(context.Background(), tt.req, buf); err == nil {
+				t.Error("ExecuteTurn() error = nil, want validation error")
 			}
 		})
 	}
 
-	if _, err := rt.Run(context.Background(), testRequest("cht_1", testUser("x")), nil); err == nil {
+	if _, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("x")), nil); err == nil {
 		t.Error("Run() with nil sink error = nil, want validation error")
 	}
 
 	badCfg := NewRuntime(&fakeResolver{}, newFakeProvider(nil, nil), subagent.Config{SubagentDepth: 0})
-	if _, err := badCfg.Run(context.Background(), testRequest("cht_1", testUser("x")), buf); err == nil {
-		t.Error("Run() with invalid cfg error = nil, want validation error")
+	if _, err := badCfg.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("x")), buf); err == nil {
+		t.Error("ExecuteTurn() with invalid cfg error = nil, want validation error")
 	}
 
 	if len(buf.Events()) != 0 {
@@ -203,7 +203,7 @@ func TestRunInvalidInput(t *testing.T) {
 }
 
 // TestRunTeamResolutionFailure verifies the team_resolution_failed path: the
-// run.failed event is emitted and the resolver error is returned.
+// turn.failed event is emitted and the resolver error is returned.
 func TestRunTeamResolutionFailure(t *testing.T) {
 	t.Parallel()
 
@@ -212,19 +212,19 @@ func TestRunTeamResolutionFailure(t *testing.T) {
 	rt := newTestRuntime(resolver, newFakeProvider(nil, nil))
 	buf := &EventBuffer{}
 
-	_, err := rt.Run(context.Background(), testRequest("cht_1", testUser("x")), buf)
+	_, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("x")), buf)
 	if !errors.Is(err, boom) {
-		t.Fatalf("Run() error = %v, want %v", err, boom)
+		t.Fatalf("ExecuteTurn() error = %v, want %v", err, boom)
 	}
 	events := buf.Events()
-	if len(events) != 1 || events[0].Type != EventRunFailed {
-		t.Fatalf("events = %+v, want a single run.failed", events)
+	if len(events) != 1 || events[0].Type != EventTurnFailed {
+		t.Fatalf("events = %+v, want a single turn.failed", events)
 	}
 	payload := events[0].Payload
 	if payload["code"] != "team_resolution_failed" {
-		t.Errorf("run.failed code = %v, want team_resolution_failed", payload["code"])
+		t.Errorf("turn.failed code = %v, want team_resolution_failed", payload["code"])
 	}
 	if payload["message"] != "db down" {
-		t.Errorf("run.failed message = %v, want db down", payload["message"])
+		t.Errorf("turn.failed message = %v, want db down", payload["message"])
 	}
 }

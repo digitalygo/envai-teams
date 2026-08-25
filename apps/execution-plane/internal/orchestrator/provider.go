@@ -9,6 +9,11 @@ import (
 type Message struct {
 	Role    string
 	Content string
+	// Compact marks a system message that carries a compaction summary: it
+	// is persisted into chat_contexts as {role:"system", compact:true} and
+	// never appears in the provider wire format (openrouter.go serializes
+	// only Role and Content).
+	Compact bool
 }
 
 type ToolCall struct {

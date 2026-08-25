@@ -34,7 +34,7 @@ func TestBackgroundContextUpdate(t *testing.T) {
 	wantUpdate := ContextUpdateData("Nuovo contesto")
 
 	// The second parent turn re-delegates with the SAME task_id, extracted at
-	// runtime from the running-ack tool message of the previous turn.
+	// runtime from the turnning-ack tool message of the previous turn.
 	updateTurn := func(ctx context.Context, call providerCall) (ProviderResponse, error) {
 		id := taskIDFromMessages(call.messages, runningTaskIDRe)
 		if id == "" {
@@ -86,7 +86,7 @@ func TestBackgroundContextUpdate(t *testing.T) {
 	}
 	done := make(chan runResult, 1)
 	go func() {
-		c, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Vai")), buf)
+		c, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Vai")), buf)
 		done <- runResult{c, err}
 	}()
 
@@ -98,7 +98,7 @@ func TestBackgroundContextUpdate(t *testing.T) {
 
 	res := <-done
 	if res.err != nil {
-		t.Fatalf("Run() error = %v", res.err)
+		t.Fatalf("ExecuteTurn() error = %v", res.err)
 	}
 	if res.completion.Status != StatusSucceeded {
 		t.Fatalf("completion.Status = %q, want succeeded", res.completion.Status)

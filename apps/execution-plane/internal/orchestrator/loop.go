@@ -9,7 +9,7 @@ import (
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/fakesystem"
 )
 
-type runState struct {
+type turnState struct {
 	rt   *Runtime
 	ctx  context.Context
 	req  CompletionRequest
@@ -26,12 +26,23 @@ type runState struct {
 	turnID           string
 	parentInstanceID string
 
+	// lastPromptTokens is the provider-reported prompt tokens of the last
+	// parent completion; lastHistoryLen is len(history) at that completion.
+	// Together they seed the compaction token estimate at turn boundaries.
+	lastPromptTokens int
+	lastHistoryLen   int
+	// lastCompactTokens is the estimated tokens at the last compaction
+	// attempt: the trigger skips while the estimate does not grow, so a
+	// failed compaction is retried at the next boundary only once new
+	// messages arrive.
+	lastCompactTokens int
+
 	usageMu sync.Mutex
 	bg      *bgScheduler
 	inject  chan string
 }
 
-func (st *runState) emit(t string, agent *AgentRef, payload map[string]any) error {
+func (st *turnState) emit(t string, agent *AgentRef, payload map[string]any) error {
 	e := NewEvent(t, agent, payload)
 	if err := st.sink.Emit(st.ctx, e); err != nil {
 		return fmt.Errorf("orchestrator: emit %s: %w", t, err)
@@ -39,7 +50,7 @@ func (st *runState) emit(t string, agent *AgentRef, payload map[string]any) erro
 	return nil
 }
 
-func (st *runState) addUsage(promptTokens, completionTokens int, costUSD float64) {
+func (st *turnState) addUsage(promptTokens, completionTokens int, costUSD float64) {
 	st.usageMu.Lock()
 	defer st.usageMu.Unlock()
 	st.parent.Usage.PromptTokens += promptTokens
@@ -47,7 +58,7 @@ func (st *runState) addUsage(promptTokens, completionTokens int, costUSD float64
 	st.parent.Usage.CostUSD += costUSD
 }
 
-func (st *runState) aggregateChild(c *Completion) {
+func (st *turnState) aggregateChild(c *Completion) {
 	st.usageMu.Lock()
 	defer st.usageMu.Unlock()
 	st.parent.Usage.PromptTokens += c.Usage.PromptTokens
@@ -67,17 +78,27 @@ func (st *runState) aggregateChild(c *Completion) {
 	st.parent.SubagentModels = append(st.parent.SubagentModels, c.Model)
 }
 
-func (rt *Runtime) runParentTurn(st *runState) error {
+func (rt *Runtime) executeParentLoop(st *turnState) error {
 	var delegateFPs []string
 	var delegateWarnings int
 	for {
 		if err := st.ctx.Err(); err != nil {
-			return errRunCancelled
+			return errTurnCancelled
 		}
 		if st.turns >= maxParentIterations {
 			return errMaxIterations
 		}
 		st.turns++
+
+		// Token-based compaction trigger, evaluated at every turn boundary
+		// before the parent messages are built. On trigger the runtime emits
+		// agent.context.compacting, produces the compact and rewrites the
+		// working history as [system(compact)] + messages from the last user
+		// message onward; the chat layer mirrors the rewrite and the
+		// persisted context when it intercepts agent.context.compacted.
+		if err := rt.maybeCompact(st); err != nil {
+			return err
+		}
 
 		delegateTool := DelegateTaskTool(invocableNames(st.team), strings.Join(invocableDescriptions(st.team), ", "))
 		msgs := rt.buildParentMessages(st)
@@ -96,11 +117,13 @@ func (rt *Runtime) runParentTurn(st *runState) error {
 		}
 		if err != nil {
 			if st.ctx.Err() != nil {
-				return errRunCancelled
+				return errTurnCancelled
 			}
 			return err
 		}
 		st.addUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
+		st.lastPromptTokens = res.PromptTokens
+		st.lastHistoryLen = len(st.history)
 
 		if len(res.Message.ToolCalls) > 0 {
 			looped := false
@@ -157,7 +180,7 @@ func (rt *Runtime) runParentTurn(st *runState) error {
 	}
 }
 
-func (rt *Runtime) buildParentMessages(st *runState) []Message {
+func (rt *Runtime) buildParentMessages(st *turnState) []Message {
 	out := make([]Message, 0, len(st.history)+1)
 	out = append(out, Message{
 		Role:    "system",

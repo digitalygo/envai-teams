@@ -135,9 +135,9 @@ func TestChildUsesSessionCodeExecutor(t *testing.T) {
 	rt.SetCodeExecutor(ce)
 	buf := &EventBuffer{}
 
-	completion, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
+	completion, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
 	if err != nil {
-		t.Fatalf("Run() error = %v", err)
+		t.Fatalf("ExecuteTurn() error = %v", err)
 	}
 	if completion.Status != StatusSucceeded {
 		t.Fatalf("completion.Status = %q, want succeeded", completion.Status)
@@ -211,9 +211,9 @@ func TestChildFallsBackWhenStartSessionFails(t *testing.T) {
 	rt.SetCodeExecutor(ce)
 	buf := &EventBuffer{}
 
-	completion, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
+	completion, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
 	if err != nil {
-		t.Fatalf("Run() error = %v", err)
+		t.Fatalf("ExecuteTurn() error = %v", err)
 	}
 	if completion.Status != StatusSucceeded {
 		t.Fatalf("completion.Status = %q, want succeeded", completion.Status)

@@ -145,9 +145,9 @@ func TestRunAggregatesSubagentModels(t *testing.T) {
 	rt := newTestRuntime(resolver, provider)
 	buf := &EventBuffer{}
 
-	completion, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
+	completion, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
 	if err != nil {
-		t.Fatalf("Run() error = %v", err)
+		t.Fatalf("ExecuteTurn() error = %v", err)
 	}
 	if len(completion.SubagentModels) != 1 || completion.SubagentModels[0] != "sub-model" {
 		t.Errorf("SubagentModels = %v, want [sub-model] deduplicated", completion.SubagentModels)
@@ -186,9 +186,9 @@ func TestRunAggregatesLLMCosts(t *testing.T) {
 	rt.SetWriter(w)
 	buf := &EventBuffer{}
 
-	completion, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
+	completion, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
 	if err != nil {
-		t.Fatalf("Run() error = %v", err)
+		t.Fatalf("ExecuteTurn() error = %v", err)
 	}
 	if completion.CostUSD != want {
 		t.Errorf("completion.CostUSD = %v, want %v (parent+child usage.cost)", completion.CostUSD, want)
@@ -202,9 +202,9 @@ func TestRunAggregatesLLMCosts(t *testing.T) {
 		t.Errorf("record CostUSD = %v, want %v", rec.CostUSD, want)
 	}
 
-	done := firstPayload(buf.Events(), EventRunTurnCompleted)
+	done := firstPayload(buf.Events(), EventTurnCompleted)
 	if done["cost"] != want {
-		t.Errorf("run.turn.completed cost = %v, want %v", done["cost"], want)
+		t.Errorf("turn.completed cost = %v, want %v", done["cost"], want)
 	}
 }
 
@@ -238,9 +238,9 @@ func TestRunAggregatesToolUsage(t *testing.T) {
 	rt.SetCodeExecutor(&fakeCodeExecutor{res: sprites.ExecResult{CPUMs: cpuMs, RAMGBMs: ramGBMs}})
 	buf := &EventBuffer{}
 
-	completion, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
+	completion, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
 	if err != nil {
-		t.Fatalf("Run() error = %v", err)
+		t.Fatalf("ExecuteTurn() error = %v", err)
 	}
 	if completion.Usage.ToolCalls != 1 {
 		t.Errorf("aggregated tool calls = %d, want 1", completion.Usage.ToolCalls)
@@ -267,19 +267,19 @@ func TestRunAggregatesToolUsage(t *testing.T) {
 
 	// The terminal usage map includes the aggregated Sprite metrics and the
 	// tool call count.
-	done := firstPayload(buf.Events(), EventRunTurnCompleted)
+	done := firstPayload(buf.Events(), EventTurnCompleted)
 	usage, ok := done["usage"].(map[string]any)
 	if !ok {
-		t.Fatalf("run.turn.completed usage = %v, want object", done["usage"])
+		t.Fatalf("turn.completed usage = %v, want object", done["usage"])
 	}
 	if usage["sprite_ms"] != cpuMs {
-		t.Errorf("run.turn.completed sprite_ms = %v, want %d", usage["sprite_ms"], cpuMs)
+		t.Errorf("turn.completed sprite_ms = %v, want %d", usage["sprite_ms"], cpuMs)
 	}
 	if usage["sprite_ram_gb_ms"] != ramGBMs {
-		t.Errorf("run.turn.completed sprite_ram_gb_ms = %v, want %d", usage["sprite_ram_gb_ms"], ramGBMs)
+		t.Errorf("turn.completed sprite_ram_gb_ms = %v, want %d", usage["sprite_ram_gb_ms"], ramGBMs)
 	}
 	if usage["tool_calls"] != 1 {
-		t.Errorf("run.turn.completed tool_calls = %v, want 1", usage["tool_calls"])
+		t.Errorf("turn.completed tool_calls = %v, want 1", usage["tool_calls"])
 	}
 
 	// The completion cost prices the flat per-tool-call charge plus the
@@ -291,7 +291,7 @@ func TestRunAggregatesToolUsage(t *testing.T) {
 }
 
 // TestRunWritesCompletionRecord verifies the runtime writer integration: with
-// a writer installed, finish() persists a terminal record for the run with
+// a writer installed, finish() persists a terminal record for the turn with
 // the provider-reported cost (OpenRouter usage.cost).
 func TestRunWritesCompletionRecord(t *testing.T) {
 	t.Parallel()
@@ -305,9 +305,9 @@ func TestRunWritesCompletionRecord(t *testing.T) {
 	rt.SetWriter(w)
 	buf := &EventBuffer{}
 
-	completion, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
+	completion, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
 	if err != nil {
-		t.Fatalf("Run() error = %v", err)
+		t.Fatalf("ExecuteTurn() error = %v", err)
 	}
 
 	rec := w.Last()
@@ -341,9 +341,9 @@ func TestRunWritesCompletionRecord(t *testing.T) {
 	}
 
 	// The terminal event carries the same cost.
-	done := firstPayload(buf.Events(), EventRunTurnCompleted)
+	done := firstPayload(buf.Events(), EventTurnCompleted)
 	if done["cost"] != float64(0.000023) {
-		t.Errorf("run.turn.completed cost = %v, want 0.000023", done["cost"])
+		t.Errorf("turn.completed cost = %v, want 0.000023", done["cost"])
 	}
 }
 
@@ -360,8 +360,8 @@ func TestRunWritesFailedRecord(t *testing.T) {
 	rt.SetWriter(w)
 	buf := &EventBuffer{}
 
-	if _, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Ciao")), buf); err == nil {
-		t.Fatal("Run() error = nil, want provider error")
+	if _, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Ciao")), buf); err == nil {
+		t.Fatal("ExecuteTurn() error = nil, want provider error")
 	}
 
 	rec := w.Last()
@@ -377,7 +377,7 @@ func TestRunWritesFailedRecord(t *testing.T) {
 }
 
 // TestRunWriterFailureIgnored verifies the best-effort contract: a writer
-// error never fails the run.
+// error never fails the turn.
 func TestRunWriterFailureIgnored(t *testing.T) {
 	t.Parallel()
 
@@ -387,9 +387,9 @@ func TestRunWriterFailureIgnored(t *testing.T) {
 	rt.SetWriter(errWriter{err: errors.New("db down")})
 	buf := &EventBuffer{}
 
-	completion, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
+	completion, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
 	if err != nil {
-		t.Fatalf("Run() error = %v, want success despite writer error", err)
+		t.Fatalf("ExecuteTurn() error = %v, want success despite writer error", err)
 	}
 	if completion.Status != StatusSucceeded {
 		t.Errorf("Status = %q, want succeeded", completion.Status)

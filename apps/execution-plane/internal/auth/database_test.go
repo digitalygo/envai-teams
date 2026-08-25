@@ -61,18 +61,17 @@ func TestAuthorizeKey(t *testing.T) {
 	}
 }
 
-func TestAuthorizeWorkspace(t *testing.T) {
+func TestResolveChatTarget(t *testing.T) {
 	t.Parallel()
 
-	const query = `SELECT 1 FROM workspaces WHERE id = $1 AND user_id = $2`
-
 	tests := []struct {
-		name    string
-		rowErr  error
-		wantErr error
+		name       string
+		rowErr     error
+		wantErr    error
+		wantTarget ChatTarget
 	}{
-		{"owned", nil, nil},
-		{"not owned or missing", pgx.ErrNoRows, ErrWorkspaceDenied},
+		{"owned chat", nil, nil, ChatTarget{ChatID: "cht_" + testULID, WorkspaceID: "wsp_" + testULID, TeamID: "team_" + testULID}},
+		{"missing or foreign", pgx.ErrNoRows, ErrChatNotFound, ChatTarget{}},
 	}
 
 	for _, tt := range tests {
@@ -81,16 +80,21 @@ func TestAuthorizeWorkspace(t *testing.T) {
 			mock := newDBMock(t)
 			db := &DB{pool: mock}
 
-			exp := expectQuery(mock, query).WithArgs("wsp_"+testULID, testUserID())
+			exp := expectQuery(mock, chatTargetQuery).WithArgs("cht_"+testULID, testUserID())
 			if tt.rowErr != nil {
 				exp.WillReturnError(tt.rowErr)
 			} else {
-				exp.WillReturnRows(pgxmock.NewRows([]string{"1"}).AddRow(1))
+				exp.WillReturnRows(pgxmock.NewRows([]string{"workspace_id", "team_id"}).AddRow("wsp_"+testULID, "team_"+testULID))
 			}
 
-			err := db.AuthorizeWorkspace(context.Background(), "wsp_"+testULID, testUserID())
+			got, err := db.ResolveChatTarget(context.Background(), "cht_"+testULID, testUserID())
 			if !errors.Is(err, tt.wantErr) {
-				t.Errorf("AuthorizeWorkspace() error = %v, want %v", err, tt.wantErr)
+				t.Errorf("ResolveChatTarget() error = %v, want %v", err, tt.wantErr)
+			}
+			if err == nil {
+				if got != tt.wantTarget {
+					t.Errorf("ResolveChatTarget() = %+v, want %+v", got, tt.wantTarget)
+				}
 			}
 			if err := mock.ExpectationsWereMet(); err != nil {
 				t.Errorf("unexpected db queries: %v", err)
@@ -99,41 +103,21 @@ func TestAuthorizeWorkspace(t *testing.T) {
 	}
 }
 
-func TestAuthorizeChat(t *testing.T) {
+func TestResolveChatTargetDatabaseError(t *testing.T) {
 	t.Parallel()
 
-	const query = `SELECT 1 FROM chats WHERE id = $1 AND workspace_id = $2`
+	mock := newDBMock(t)
+	db := &DB{pool: mock}
 
-	tests := []struct {
-		name    string
-		rowErr  error
-		wantErr error
-	}{
-		{"in workspace", nil, nil},
-		{"wrong workspace or missing", pgx.ErrNoRows, ErrChatDenied},
+	expectQuery(mock, chatTargetQuery).WithArgs("cht_"+testULID, testUserID()).
+		WillReturnError(errors.New("connection refused"))
+
+	_, err := db.ResolveChatTarget(context.Background(), "cht_"+testULID, testUserID())
+	if !errors.Is(err, ErrDatabase) {
+		t.Errorf("ResolveChatTarget() error = %v, want ErrDatabase", err)
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			mock := newDBMock(t)
-			db := &DB{pool: mock}
-
-			exp := expectQuery(mock, query).WithArgs("cht_"+testULID, "wsp_"+testULID)
-			if tt.rowErr != nil {
-				exp.WillReturnError(tt.rowErr)
-			} else {
-				exp.WillReturnRows(pgxmock.NewRows([]string{"1"}).AddRow(1))
-			}
-
-			err := db.AuthorizeChat(context.Background(), "cht_"+testULID, "wsp_"+testULID)
-			if !errors.Is(err, tt.wantErr) {
-				t.Errorf("AuthorizeChat() error = %v, want %v", err, tt.wantErr)
-			}
-			if err := mock.ExpectationsWereMet(); err != nil {
-				t.Errorf("unexpected db queries: %v", err)
-			}
-		})
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unexpected db queries: %v", err)
 	}
 }
 

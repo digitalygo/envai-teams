@@ -14,8 +14,7 @@ var (
 	ErrKeyNotFound     = errors.New("api key not found")
 	ErrKeyRevoked      = errors.New("api key revoked")
 	ErrKeyUserMismatch = errors.New("api key owner mismatch")
-	ErrWorkspaceDenied = errors.New("workspace denied")
-	ErrChatDenied      = errors.New("chat denied")
+	ErrChatNotFound    = errors.New("chat not found")
 	ErrDatabase        = errors.New("database error")
 )
 
@@ -48,6 +47,35 @@ func NewDBWithPool(pool *pgxpool.Pool) *DB {
 	return &DB{pool: pool}
 }
 
+// ChatTarget is the chat resolution result: the workspace and team bound to
+// one chat, both verified to belong to the requesting subject.
+type ChatTarget struct {
+	ChatID      string
+	WorkspaceID string
+	TeamID      string
+}
+
+// ResolveChatTarget verifies the chat exists and belongs to subject, and
+// returns the workspace and team it is bound to. The join against workspaces
+// fails closed: a missing chat, a chat owned by another user, or a chat whose
+// workspace is not owned by the subject all answer ErrChatNotFound, so the
+// handler can return 404 without leaking existence.
+func (d *DB) ResolveChatTarget(ctx context.Context, chatID, subject string) (ChatTarget, error) {
+	var t ChatTarget
+	t.ChatID = chatID
+	err := d.pool.QueryRow(ctx,
+		`SELECT c.workspace_id, c.team_id FROM chats c JOIN workspaces w ON w.id = c.workspace_id AND w.user_id = c.user_id WHERE c.id = $1 AND c.user_id = $2 AND w.user_id = $2`,
+		chatID, subject,
+	).Scan(&t.WorkspaceID, &t.TeamID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ChatTarget{}, fmt.Errorf("%w: chat %s", ErrChatNotFound, chatID)
+	}
+	if err != nil {
+		return ChatTarget{}, fmt.Errorf("%w: %v", ErrDatabase, err)
+	}
+	return t, nil
+}
+
 // AuthorizeKey verifies the api key row exists, is not revoked and belongs to
 // subject. Typed errors distinguish not found, revoked and owner mismatch.
 func (d *DB) AuthorizeKey(ctx context.Context, jti, subject string) error {
@@ -72,35 +100,6 @@ func (d *DB) AuthorizeKey(ctx context.Context, jti, subject string) error {
 }
 
 // AuthorizeWorkspace verifies the workspace exists and belongs to subject.
-func (d *DB) AuthorizeWorkspace(ctx context.Context, workspaceID, subject string) error {
-	var one int
-	err := d.pool.QueryRow(ctx,
-		`SELECT 1 FROM workspaces WHERE id = $1 AND user_id = $2`, workspaceID, subject,
-	).Scan(&one)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrWorkspaceDenied
-	}
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrDatabase, err)
-	}
-	return nil
-}
-
-// AuthorizeChat verifies the chat exists and belongs to the given workspace.
-func (d *DB) AuthorizeChat(ctx context.Context, chatID, workspaceID string) error {
-	var one int
-	err := d.pool.QueryRow(ctx,
-		`SELECT 1 FROM chats WHERE id = $1 AND workspace_id = $2`, chatID, workspaceID,
-	).Scan(&one)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrChatDenied
-	}
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrDatabase, err)
-	}
-	return nil
-}
-
 func (d *DB) revoked(ctx context.Context, jti string) (bool, error) {
 	var revoked bool
 	err := d.pool.QueryRow(ctx,

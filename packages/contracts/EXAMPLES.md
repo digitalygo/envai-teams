@@ -2,29 +2,31 @@
 
 Illustrative examples for the Agent Team Protocol (ATP) shared contracts in
 this package. The authoritative schemas are `events.json` (event envelope and
-payloads) and `openapi.yaml` (run endpoints). The sequences mirror
-`docs/agent-team-protocol.md` section 16 and the payloads follow sections 4,
-7 and 8. All identifiers use the repository `xxx_<ulid>` convention.
+payloads) and `openapi.yaml` (chat endpoints). The sequences mirror
+`docs/agent-team-protocol.md` and the payloads follow the schema sections. All
+identifiers use the repository `xxx_<ulid>` convention.
 
 ## Envelope
 
-Every event uses one envelope. `agent` is null for `run.*` events and for
-`approval.response`; it is a non-null agent instance for `agent.*` and
-`approval.request`/`approval.expire`.
+Every event uses one envelope. `turn_id` is the orchestrator completion id
+`cmpl_<ulid>` of the turn the event belongs to and is null only for `ping`.
+`agent` is null for `turn.*` events and for `approval.response`; it is a
+non-null agent instance for `agent.*` and `approval.request` and
+`approval.expire`.
 
 ```json
 {
-  "v": 1,
+  "v": 2,
   "id": "evt_01j5abcdefghjkmnpqrstvwxyz",
   "seq": 1,
   "ts": "2026-08-17T14:00:00Z",
-  "run_id": "run_01j5abcdefghjkmnpqrstvwxyz",
+  "chat_id": "cht_01j5abcdefghjkmnpqrstvwxyz",
+  "turn_id": "cmpl_01j5abcdefghjkmnpqrstuvwxyz",
   "agent": null,
-  "type": "run.started",
+  "type": "turn.started",
   "data": {
-    "workspace_id": "wsp_01j5abcdefghjkmnpqrstvwxyz",
-    "team_id": "team_01j5abcdefghjkmnpqrstvwxyz",
-    "model": "anthropic/claude-sonnet-4-5"
+    "turn_id": "cmpl_01j5abcdefghjkmnpqrstuvwxyz",
+    "input": "Analizza il traffico dell'ultima settimana"
   }
 }
 ```
@@ -32,50 +34,60 @@ Every event uses one envelope. `agent` is null for `run.*` events and for
 ## Event sequences
 
 Each sequence shows the Server-Sent Events wire format: one `data:` line per
-event, as served by `GET /api/v1/runs/{run_id}/events`.
+event, as served by `GET /api/v1/chats/{chat_id}/events`. Sequence numbers are
+monotonic per chat and continuous across turns, so `?after=<seq>` replays the
+full chat tail regardless of how many turns have passed.
 
 ### Simple turn
 
 ```text
-data: {"v":1,"id":"evt_01j5abcdefghjkmnpqrstvwxy1","seq":1,"ts":"2026-08-17T14:00:00Z","run_id":"run_01j5abcdefghjkmnpqrstvwxyz","agent":null,"type":"run.started","data":{"workspace_id":"wsp_01j5abcdefghjkmnpqrstvwxyz","team_id":"team_01j5abcdefghjkmnpqrstvwxyz","model":"anthropic/claude-sonnet-4-5"}}
-data: {"v":1,"id":"evt_01j5abcdefghjkmnpqrstvwxy2","seq":2,"ts":"2026-08-17T14:00:00Z","run_id":"run_01j5abcdefghjkmnpqrstvwxyz","agent":null,"type":"run.turn.started","data":{"turn_id":"turn_01j5abcdefghjkmnpqrstvwxyz","input":"Analizza il traffico dell'ultima settimana"}}
-data: {"v":1,"id":"evt_01j5abcdefghjkmnpqrstvwxy3","seq":3,"ts":"2026-08-17T14:00:01Z","run_id":"run_01j5abcdefghjkmnpqrstvwxyz","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxyz","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"agent.started","data":{"name":"orchestrator","role":"orchestrator","model":"anthropic/claude-sonnet-4-5","parent_id":null}}
-data: {"v":1,"id":"evt_01j5abcdefghjkmnpqrstvwxy4","seq":4,"ts":"2026-08-17T14:00:01Z","run_id":"run_01j5abcdefghjkmnpqrstvwxyz","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxyz","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"agent.plan","data":{"plan":"Delego la raccolta dati al researcher e poi sintetizzo."}}
-data: {"v":1,"id":"evt_01j5abcdefghjkmnpqrstvwxy5","seq":5,"ts":"2026-08-17T14:00:02Z","run_id":"run_01j5abcdefghjkmnpqrstvwxyz","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxyz","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"agent.text.delta","data":{"delta":"Ecco l'analisi del traffico:"}}
-data: {"v":1,"id":"evt_01j5abcdefghjkmnpqrstvwxy6","seq":6,"ts":"2026-08-17T14:00:03Z","run_id":"run_01j5abcdefghjkmnpqrstvwxyz","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxyz","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"agent.text.done","data":{"text":"Ecco l'analisi del traffico: 12k visitatori, +8% rispetto alla scorsa settimana."}}
-data: {"v":1,"id":"evt_01j5abcdefghjkmnpqrstvwxy7","seq":7,"ts":"2026-08-17T14:00:03Z","run_id":"run_01j5abcdefghjkmnpqrstvwxyz","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxyz","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"agent.done","data":{"status":"completed","summary":"Turno completato","usage":{"input_tokens":120,"output_tokens":450,"cost_usd":0.42,"duration_ms":8123,"sprite_ms":0},"duration_ms":8123}}
-data: {"v":1,"id":"evt_01j5abcdefghjkmnpqrstvwxy8","seq":8,"ts":"2026-08-17T14:00:03Z","run_id":"run_01j5abcdefghjkmnpqrstvwxyz","agent":null,"type":"run.turn.completed","data":{"turn_id":"turn_01j5abcdefghjkmnpqrstvwxyz","usage":{"input_tokens":120,"output_tokens":450,"cost_usd":0.42,"duration_ms":8123,"sprite_ms":0},"cost":0.42,"finish_reason":"completed"}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxy1","seq":1,"ts":"2026-08-17T14:00:00Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyz","agent":null,"type":"turn.started","data":{"turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyz","input":"Analizza il traffico dell'ultima settimana"}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxy2","seq":2,"ts":"2026-08-17T14:00:01Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyz","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxyz","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"agent.started","data":{"name":"orchestrator","role":"orchestrator","model":"anthropic/claude-sonnet-4-5","parent_id":null}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxy3","seq":3,"ts":"2026-08-17T14:00:01Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyz","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxyz","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"agent.plan","data":{"plan":"Delego la raccolta dati al researcher e poi sintetizzo."}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxy4","seq":4,"ts":"2026-08-17T14:00:02Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyz","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxyz","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"agent.text.delta","data":{"delta":"Ecco l'analisi del traffico:"}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxy5","seq":5,"ts":"2026-08-17T14:00:03Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyz","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxyz","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"agent.text.done","data":{"text":"Ecco l'analisi del traffico: 12k visitatori, +8% rispetto alla scorsa settimana."}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxy6","seq":6,"ts":"2026-08-17T14:00:03Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyz","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxyz","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"agent.done","data":{"status":"completed","summary":"Turno completato","usage":{"input_tokens":120,"output_tokens":450,"cost_usd":0.42,"duration_ms":8123,"sprite_ms":0},"duration_ms":8123}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxy7","seq":7,"ts":"2026-08-17T14:00:03Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyz","agent":null,"type":"turn.completed","data":{"turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyz","usage":{"input_tokens":120,"output_tokens":450,"cost_usd":0.42,"duration_ms":8123,"sprite_ms":0},"cost":0.42,"chat_usage":{"input_tokens":120,"output_tokens":450,"cost_usd":0.42,"duration_ms":8123,"sprite_ms":0},"chat_cost":0.42,"finish_reason":"completed"}}
+```
+
+### Second turn, continuous sequence
+
+The sequence never resets: the next message continues from `seq` 8, and the
+terminal event reports both the turn totals and the accumulated chat totals.
+
+```text
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxy8","seq":8,"ts":"2026-08-17T14:05:00Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyA","agent":null,"type":"turn.started","data":{"turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyA","input":"E confronta con il mese scorso"}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxy9","seq":9,"ts":"2026-08-17T14:05:01Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyA","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxyB","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"agent.started","data":{"name":"orchestrator","role":"orchestrator","model":"anthropic/claude-sonnet-4-5","parent_id":null}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxyA","seq":10,"ts":"2026-08-17T14:05:03Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyA","agent":null,"type":"turn.completed","data":{"turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyA","usage":{"input_tokens":200,"output_tokens":300,"cost_usd":0.5,"duration_ms":12345,"sprite_ms":0},"cost":0.5,"chat_usage":{"input_tokens":320,"output_tokens":750,"cost_usd":0.92,"duration_ms":20468,"sprite_ms":0},"chat_cost":0.92,"finish_reason":"completed"}}
 ```
 
 ### Delegation
 
 ```text
-data: {"v":1,"id":"evt_01j5abcdefghjkmnpqrstvwxy9","seq":9,"ts":"2026-08-17T14:01:00Z","run_id":"run_01j5abcdefghjkmnpqrstvwxyz","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxyz","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"agent.delegated","data":{"child_instance_id":"ag_01j5abcdefghjkmnpqrstvwxya","child_name":"researcher","mode":"foreground","title":"Raccogli traffico","task":"Raccogli i dati di traffico degli ultimi 7 giorni"}}
-data: {"v":1,"id":"evt_01j5abcdefghjkmnpqrstvwxya","seq":10,"ts":"2026-08-17T14:01:00Z","run_id":"run_01j5abcdefghjkmnpqrstvwxyz","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxya","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyz"},"type":"agent.started","data":{"name":"researcher","role":"member","model":"anthropic/claude-haiku-4-5","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyz"}}
-data: {"v":1,"id":"evt_01j5abcdefghjkmnpqrstvwxyb","seq":11,"ts":"2026-08-17T14:01:01Z","run_id":"run_01j5abcdefghjkmnpqrstvwxyz","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxya","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyz"},"type":"agent.reasoning.delta","data":{"delta":"Cerco le fonti sul traffico..."}}
-data: {"v":1,"id":"evt_01j5abcdefghjkmnpqrstvwxyc","seq":12,"ts":"2026-08-17T14:01:02Z","run_id":"run_01j5abcdefghjkmnpqrstvwxyz","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxya","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyz"},"type":"agent.tool.start","data":{"call_id":"call_01j5abcdefghjkmnpqrstvwxyz","tool_name":"read_wiki","kind":"knowledge","args":{"page":"traffic"}}}
-data: {"v":1,"id":"evt_01j5abcdefghjkmnpqrstvwxyd","seq":13,"ts":"2026-08-17T14:01:03Z","run_id":"run_01j5abcdefghjkmnpqrstvwxyz","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxya","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyz"},"type":"agent.tool.complete","data":{"call_id":"call_01j5abcdefghjkmnpqrstvwxyz","result":"Dati estratti dalla wiki","is_error":false,"usage":{"input_tokens":50,"output_tokens":80,"cost_usd":0.05,"duration_ms":1000,"sprite_ms":0}}}
-data: {"v":1,"id":"evt_01j5abcdefghjkmnpqrstvwxye","seq":14,"ts":"2026-08-17T14:01:04Z","run_id":"run_01j5abcdefghjkmnpqrstvwxyz","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxya","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyz"},"type":"agent.text.delta","data":{"delta":"12k visitatori, +8%."}}
-data: {"v":1,"id":"evt_01j5abcdefghjkmnpqrstvwxyf","seq":15,"ts":"2026-08-17T14:01:05Z","run_id":"run_01j5abcdefghjkmnpqrstvwxyz","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxya","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyz"},"type":"agent.done","data":{"status":"completed","summary":"Dati raccolti","usage":{"input_tokens":50,"output_tokens":80,"cost_usd":0.05,"duration_ms":1000,"sprite_ms":0},"duration_ms":1000}}
-data: {"v":1,"id":"evt_01j5abcdefghjkmnpqrstvwxyg","seq":16,"ts":"2026-08-17T14:01:06Z","run_id":"run_01j5abcdefghjkmnpqrstvwxyz","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxyz","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"agent.text.delta","data":{"delta":"Sintesi: 12k visitatori, +8% rispetto alla scorsa settimana."}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxyB","seq":11,"ts":"2026-08-17T14:06:00Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyC","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxyd","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"agent.delegated","data":{"child_instance_id":"ag_01j5abcdefghjkmnpqrstvwxye","child_name":"researcher","mode":"foreground","title":"Raccogli traffico","task":"Raccogli i dati di traffico degli ultimi 7 giorni"}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxyC","seq":12,"ts":"2026-08-17T14:06:00Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyC","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxye","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyd"},"type":"agent.started","data":{"name":"researcher","role":"member","model":"anthropic/claude-haiku-4-5","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyd"}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxyD","seq":13,"ts":"2026-08-17T14:06:01Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyC","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxye","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyd"},"type":"agent.reasoning.delta","data":{"delta":"Cerco le fonti sul traffico..."}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxyE","seq":14,"ts":"2026-08-17T14:06:02Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyC","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxye","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyd"},"type":"agent.tool.start","data":{"call_id":"call_01j5abcdefghjkmnpqrstvwxyz","tool_name":"read_wiki","kind":"knowledge","args":{"page":"traffic"}}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxyF","seq":15,"ts":"2026-08-17T14:06:03Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyC","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxye","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyd"},"type":"agent.tool.complete","data":{"call_id":"call_01j5abcdefghjkmnpqrstvwxyz","result":"Dati estratti dalla wiki","is_error":false,"usage":{"input_tokens":50,"output_tokens":80,"cost_usd":0.05,"duration_ms":1000,"sprite_ms":0}}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxyG","seq":16,"ts":"2026-08-17T14:06:04Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyC","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxye","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyd"},"type":"agent.text.delta","data":{"delta":"12k visitatori, +8%."}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxyH","seq":17,"ts":"2026-08-17T14:06:05Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyC","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxye","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyd"},"type":"agent.done","data":{"status":"completed","summary":"Dati raccolti","usage":{"input_tokens":50,"output_tokens":80,"cost_usd":0.05,"duration_ms":1000,"sprite_ms":0},"duration_ms":1000}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxyI","seq":18,"ts":"2026-08-17T14:06:06Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyC","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxyd","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"agent.text.delta","data":{"delta":"Sintesi: 12k visitatori, +8% rispetto alla scorsa settimana."}}
 ```
 
 ### Escalation to approval
 
 ```text
-data: {"v":1,"id":"evt_01j5abcdefghjkmnpqrstvwxyh","seq":17,"ts":"2026-08-17T14:02:00Z","run_id":"run_01j5abcdefghjkmnpqrstvwxyz","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxya","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyz"},"type":"agent.escalate","data":{"escalation_id":"escal_01j5abcdefghjkmnpqrstvwxyz","agent_id":"ag_01j5abcdefghjkmnpqrstvwxya","reason":"La scrittura su wiki richiede approvazione","tool_name":"write_wiki","args":{"page":"traffic"}}}
-data: {"v":1,"id":"evt_01j5abcdefghjkmnpqrstvwxyp","seq":18,"ts":"2026-08-17T14:02:00Z","run_id":"run_01j5abcdefghjkmnpqrstvwxyz","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxyz","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"approval.request","data":{"approval_id":"appr_01j5abcdefghjkmnpqrstvwxyz","origin_agent_id":"ag_01j5abcdefghjkmnpqrstvwxya","tool_name":"write_wiki","args":{"page":"traffic"},"reason":"La scrittura su wiki richiede approvazione","deadline":"2026-08-17T14:05:00Z"}}
-data: {"v":1,"id":"evt_01j5abcdefghjkmnpqrstvwxyj","seq":19,"ts":"2026-08-17T14:02:30Z","run_id":"run_01j5abcdefghjkmnpqrstvwxyz","agent":null,"type":"approval.response","data":{"approval_id":"appr_01j5abcdefghjkmnpqrstvwxyz","approve":true,"reason":"Ok"}}
-data: {"v":1,"id":"evt_01j5abcdefghjkmnpqrstvwxyk","seq":20,"ts":"2026-08-17T14:02:30Z","run_id":"run_01j5abcdefghjkmnpqrstvwxyz","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxyz","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"agent.escalation.result","data":{"escalation_id":"escal_01j5abcdefghjkmnpqrstvwxyz","approve":true,"reason":"Ok"}}
-data: {"v":1,"id":"evt_01j5abcdefghjkmnpqrstvwxyq","seq":21,"ts":"2026-08-17T14:02:31Z","run_id":"run_01j5abcdefghjkmnpqrstvwxyz","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxya","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyz"},"type":"agent.tool.start","data":{"call_id":"call_01j5abcdefghjkmnpqrstvwxyt","tool_name":"write_wiki","kind":"knowledge","args":{"page":"traffic","content":"12k visitatori, +8%"}}}
-data: {"v":1,"id":"evt_01j5abcdefghjkmnpqrstvwxym","seq":22,"ts":"2026-08-17T14:02:32Z","run_id":"run_01j5abcdefghjkmnpqrstvwxyz","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxya","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyz"},"type":"agent.tool.complete","data":{"call_id":"call_01j5abcdefghjkmnpqrstvwxyt","result":"Pagina aggiornata","is_error":false,"usage":{"input_tokens":30,"output_tokens":60,"cost_usd":0.03,"duration_ms":700,"sprite_ms":0}}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxyJ","seq":19,"ts":"2026-08-17T14:07:00Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyC","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxye","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyd"},"type":"agent.escalate","data":{"escalation_id":"escal_01j5abcdefghjkmnpqrstvwxyz","agent_id":"ag_01j5abcdefghjkmnpqrstvwxye","reason":"La scrittura su wiki richiede approvazione","tool_name":"write_wiki","args":{"page":"traffic"}}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxyK","seq":20,"ts":"2026-08-17T14:07:00Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyC","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxyd","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"approval.request","data":{"approval_id":"appr_01j5abcdefghjkmnpqrstvwxyz","origin_agent_id":"ag_01j5abcdefghjkmnpqrstvwxye","tool_name":"write_wiki","args":{"page":"traffic"},"reason":"La scrittura su wiki richiede approvazione","deadline":"2026-08-17T14:10:00Z"}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxyL","seq":21,"ts":"2026-08-17T14:07:30Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyC","agent":null,"type":"approval.response","data":{"approval_id":"appr_01j5abcdefghjkmnpqrstvwxyz","approve":true,"reason":"Ok"}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxyM","seq":22,"ts":"2026-08-17T14:07:30Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyC","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxyd","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"agent.escalation.result","data":{"escalation_id":"escal_01j5abcdefghjkmnpqrstvwxyz","approve":true,"reason":"Ok"}}
 ```
 
 ### Client tool
 
 ```text
-data: {"v":1,"id":"evt_01j5abcdefghjkmnpqrstvwxyn","seq":23,"ts":"2026-08-17T14:03:00Z","run_id":"run_01j5abcdefghjkmnpqrstvwxyz","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxya","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyz"},"type":"agent.tool.request","data":{"call_id":"call_client_01j5abcdefghjkmnpqrst","tool_name":"lookup_order","args":{"order_id":"ord_123"}}}
-data: {"v":1,"id":"evt_01j5abcdefghjkmnpqrstvwxyr","seq":24,"ts":"2026-08-17T14:03:05Z","run_id":"run_01j5abcdefghjkmnpqrstvwxyz","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxya","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyz"},"type":"agent.tool.result","data":{"call_id":"call_client_01j5abcdefghjkmnpqrst","output":"{\"order_id\":\"ord_123\",\"total_cents\":4900}"}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxyN","seq":23,"ts":"2026-08-17T14:08:00Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyC","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxye","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyd"},"type":"agent.tool.request","data":{"call_id":"call_client_01j5abcdefghjkmnpqrst","tool_name":"lookup_order","args":{"order_id":"ord_123"}}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxyO","seq":24,"ts":"2026-08-17T14:08:05Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyC","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxye","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyd"},"type":"agent.tool.result","data":{"call_id":"call_client_01j5abcdefghjkmnpqrst","output":"{\"order_id\":\"ord_123\",\"total_cents\":4900}"}}
 ```
 
 ## HTTP requests and responses
@@ -83,77 +95,95 @@ data: {"v":1,"id":"evt_01j5abcdefghjkmnpqrstvwxyr","seq":24,"ts":"2026-08-17T14:
 The gateway serves under `/api/v1`. The bearer token is the long lived api key
 jwt `envai_sk_<ulid><jwt>`.
 
-### Open a session
+### Send a message
 
 ```bash
-curl -X POST http://localhost:8081/api/v1/runs \
-  -H "Authorization: Bearer <jwt>" \
-  -H "Content-Type: application/json" \
-  -d '{"workspace_id":"wsp_01j5abcdefghjkmnpqrstvwxyz","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","team_id":"team_01j5abcdefghjkmnpqrstvwxyz"}'
-```
-
-```json
-{ "run_id": "run_01j5abcdefghjkmnpqrstvwxyz" }
-```
-
-### Stream events
-
-```bash
-curl -N http://localhost:8081/api/v1/runs/run_01j5abcdefghjkmnpqrstvwxyz/events?after=0 \
-  -H "Authorization: Bearer <jwt>" \
-  -H "Accept: text/event-stream"
-```
-
-### Send input
-
-```bash
-curl -X POST http://localhost:8081/api/v1/runs/run_01j5abcdefghjkmnpqrstvwxyz/input \
+curl -X POST http://localhost:8081/api/v1/chats/cht_01j5abcdefghjkmnpqrstvwxyz/messages \
   -H "Authorization: Bearer <jwt>" \
   -H "Content-Type: application/json" \
   -d '{"message":"Analizza il traffico dell''ultima settimana"}'
 ```
 
 ```json
-{ "status": "accepted" }
+{ "status": "accepted", "turn_id": "cmpl_01j5abcdefghjkmnpqrstuvwxyz" }
 ```
 
-### Resolve a client tool
+A second message while the first turn is still active answers 409 with
+`turn_in_progress`.
+
+### Stream events
 
 ```bash
-curl -X POST http://localhost:8081/api/v1/runs/run_01j5abcdefghjkmnpqrstvwxyz/tool-output \
+curl -N "http://localhost:8081/api/v1/chats/cht_01j5abcdefghjkmnpqrstvwxyz/events?after=0" \
   -H "Authorization: Bearer <jwt>" \
-  -H "Content-Type: application/json" \
-  -d '{"call_id":"call_client_01j5abcdefghjkmnpqrst","output":"{\"order_id\":\"ord_123\"}","is_error":false}'
+  -H "Accept: text/event-stream"
+```
+
+Replay from any past point with `?after=<seq>`; the sequence is continuous
+across turns of the chat.
+
+### Cancel the active turn
+
+```bash
+curl -X POST http://localhost:8081/api/v1/chats/cht_01j5abcdefghjkmnpqrstvwxyz/cancel \
+  -H "Authorization: Bearer <jwt>"
 ```
 
 ```json
-{ "status": "accepted" }
+{ "turn_id": "cmpl_01j5abcdefghjkmnpqrstuvwxyz" }
 ```
 
-### Resolve an approval
-
-```bash
-curl -X POST http://localhost:8081/api/v1/runs/run_01j5abcdefghjkmnpqrstvwxyz/approval \
-  -H "Authorization: Bearer <jwt>" \
-  -H "Content-Type: application/json" \
-  -d '{"approval_id":"appr_01j5abcdefghjkmnpqrstvwxyz","approve":true,"reason":"Ok"}'
-```
-
-```json
-{ "status": "accepted" }
-```
+When no turn is in progress the request answers 409 with
+`no_turn_in_progress`.
 
 ### Steer
 
 ```bash
-curl -X POST http://localhost:8081/api/v1/runs/run_01j5abcdefghjkmnpqrstvwxyz/steer \
+curl -X POST http://localhost:8081/api/v1/chats/cht_01j5abcdefghjkmnpqrstvwxyz/steer \
   -H "Authorization: Bearer <jwt>" \
   -H "Content-Type: application/json" \
-  -d '{"text":"Preferisci il provider più economico per questa run","target_agent_id":"ag_01j5abcdefghjkmnpqrstvwxyz"}'
+  -d '{"text":"Preferisci il provider più economico per questo turno","target_agent_id":"ag_01j5abcdefghjkmnpqrstvwxyz"}'
 ```
 
 ```json
-{ "status": "accepted" }
+{ "turn_id": "cmpl_01j5abcdefghjkmnpqrstuvwxyz" }
+```
+
+### Fork
+
+Create the destination chat through the control plane first, then fork by
+referencing it.
+
+```bash
+curl -X POST http://localhost:8081/api/v1/chats/cht_01j5abcdefghjkmnpqrstvwxyz/fork \
+  -H "Authorization: Bearer <jwt>" \
+  -H "Content-Type: application/json" \
+  -d '{"destination_chat_id":"cht_01j5abcdefghjkmnpqrstuvwxyZ"}'
+```
+
+```json
+{
+  "source_chat_id": "cht_01j5abcdefghjkmnpqrstvwxyz",
+  "destination_chat_id": "cht_01j5abcdefghjkmnpqrstuvwxyZ"
+}
+```
+
+### Restore
+
+Rebuild the orchestrator from client held context: the compacted context
+first, followed by orchestrator assistant messages. Restore overwrites the
+persisted context of the chat and does not open a turn, so `turn_id` answers
+null.
+
+```bash
+curl -X POST http://localhost:8081/api/v1/chats/cht_01j5abcdefghjkmnpqrstvwxyz/restore \
+  -H "Authorization: Bearer <jwt>" \
+  -H "Content-Type: application/json" \
+  -d '{"orchestrator_context":[{"kind":"compacted","content":"Compattazione del contesto fino al turno cmpl_01j5abcdefghjkmnpqrstuvwxyz."},{"kind":"assistant","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyz","content":"Ecco l''analisi del traffico: 12k visitatori, +8% rispetto alla scorsa settimana."}]}'
+```
+
+```json
+{ "status": "restored", "turn_id": null }
 ```
 
 ### Capabilities
@@ -165,11 +195,33 @@ curl http://localhost:8081/api/v1/capabilities \
 
 ```json
 {
-  "protocol_version": 1,
-  "families": ["run", "turn", "agent", "approval"],
-  "event_types": ["run.started", "agent.text.delta", "agent.done", "run.turn.completed"],
-  "tool_kinds": ["server", "client", "knowledge", "code"],
-  "features": ["replay", "restore", "fork", "client_tools", "approval", "compaction", "steer", "ping", "background_delegation"]
+  "protocol_version": 2,
+  "families": ["turn", "agent"],
+  "event_types": [
+    "ping",
+    "turn.started",
+    "turn.completed",
+    "turn.cancelled",
+    "turn.failed",
+    "turn.steered",
+    "agent.started",
+    "agent.plan",
+    "agent.text.delta",
+    "agent.text.done",
+    "agent.reasoning.delta",
+    "agent.reasoning.done",
+    "agent.delegated",
+    "agent.tool.start",
+    "agent.tool.delta",
+    "agent.tool.complete",
+    "agent.done",
+    "agent.failed",
+    "approval.request",
+    "approval.response",
+    "approval.expire"
+  ],
+  "tool_kinds": ["server", "knowledge", "code"],
+  "features": ["replay", "fork", "restore", "steer", "ping", "background_delegation"]
 }
 ```
 
@@ -177,15 +229,12 @@ curl http://localhost:8081/api/v1/capabilities \
 
 | Family | Type | Key data fields |
 | --- | --- | --- |
-| Session | `run.started` | `workspace_id`, `team_id`, `model`, `forked_from?` |
-| Session | `run.closed` | none |
-| Session | `run.expired` | none |
-| Session | `run.failed` | `code`, `message` |
-| Session | `run.steered` | `text`, `target_agent_id?` |
-| Session | `ping` | none |
-| Turn | `run.turn.started` | `turn_id`, `input` |
-| Turn | `run.turn.completed` | `turn_id`, `usage`, `cost`, `finish_reason` |
-| Turn | `run.turn.cancelled` | `turn_id`, `reason`, `usage` |
+| Turn | `turn.started` | `turn_id`, `input` |
+| Turn | `turn.completed` | `turn_id`, `usage`, `cost`, `chat_usage`, `chat_cost`, `finish_reason` |
+| Turn | `turn.cancelled` | `turn_id`, `reason`, `usage`, `cost`, `chat_usage`, `chat_cost` |
+| Turn | `turn.failed` | `turn_id`, `code`, `message`, `usage`, `cost`, `chat_usage`, `chat_cost` |
+| Turn | `turn.steered` | `turn_id`, `text`, `target_agent_id?` |
+| System | `ping` | none |
 | Agent | `agent.started` | `name`, `role`, `model`, `parent_id` |
 | Agent | `agent.plan` | `plan` |
 | Agent | `agent.text.delta` | `delta` |

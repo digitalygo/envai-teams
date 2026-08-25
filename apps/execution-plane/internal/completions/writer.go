@@ -10,7 +10,7 @@ import (
 
 // Writer persists one completion record. Implementations must be safe for
 // concurrent use; Write is best-effort from the runtime (errors are ignored
-// so a persistence failure never fails the run stream).
+// so a persistence failure never fails the turn stream).
 type Writer interface {
 	Write(ctx context.Context, r Record) error
 }

@@ -32,14 +32,6 @@ func TestNewInstanceIDShape(t *testing.T) {
 	}
 }
 
-func TestNewTurnIDShape(t *testing.T) {
-	t.Parallel()
-	id := NewTurnID()
-	if !strings.HasPrefix(id, "turn_") {
-		t.Fatalf("NewTurnID() = %q, want turn_ prefix", id)
-	}
-}
-
 func TestNewIDsUnique(t *testing.T) {
 	t.Parallel()
 	seen := make(map[string]bool, 3000)

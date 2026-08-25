@@ -49,8 +49,8 @@ func TestPromptInjection(t *testing.T) {
 	)
 	rt := newTestRuntime(resolver, provider)
 
-	if _, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Vai")), &EventBuffer{}); err != nil {
-		t.Fatalf("Run() error = %v", err)
+	if _, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Vai")), &EventBuffer{}); err != nil {
+		t.Fatalf("ExecuteTurn() error = %v", err)
 	}
 	calls := provider.ParentCalls()
 	if len(calls) != 1 {

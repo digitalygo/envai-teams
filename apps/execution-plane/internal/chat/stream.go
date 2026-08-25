@@ -1,4 +1,4 @@
-package run
+package chat
 
 import (
 	"encoding/json"
@@ -8,10 +8,10 @@ import (
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/orchestrator"
 )
 
-// Stream serves the Agent Team Protocol SSE stream of the session: it
-// replays the buffered events with Seq > after, then forwards live events
-// and heartbeats until the client disconnects or the session closes.
-func (s *Session) Stream(w http.ResponseWriter, r *http.Request, after int64) {
+// Stream serves the Agent Team Protocol SSE stream of the chat: it replays
+// the buffered events with Seq > after, then forwards live events and
+// heartbeats until the client disconnects.
+func (c *Chat) Stream(w http.ResponseWriter, r *http.Request, after int64) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
@@ -35,30 +35,29 @@ func (s *Session) Stream(w http.ResponseWriter, r *http.Request, after int64) {
 		flusher.Flush()
 	}
 
-	for _, e := range s.Replay(after) {
+	for _, e := range c.Replay(after) {
 		writeEvent(e)
 	}
 
-	ch, cancel := s.Subscribe()
+	ch, cancel := c.Subscribe()
 	defer cancel()
 
-	ticker := time.NewTicker(s.cfg.HeartbeatInterval)
+	ticker := time.NewTicker(c.cfg.HeartbeatInterval)
 	defer ticker.Stop()
 
 	for {
 		select {
 		case e, ok := <-ch:
 			if !ok {
-				// The session closed all subscriber channels.
+				// The chat closed all subscriber channels.
 				return
 			}
 			writeEvent(e)
 		case <-ticker.C:
-			// Heartbeat: wire-only keepalive that re-arms the session
-			// TTL without entering the replay buffer or the subscriber
-			// fan-out, so pings are never replayed nor evict buffered
-			// events.
-			writeEvent(s.heartbeatPing())
+			// Heartbeat: wire-only keepalive that never enters the replay
+			// buffer nor the subscriber fan-out, so pings are never replayed
+			// nor evict buffered events.
+			writeEvent(c.heartbeatPing())
 		case <-r.Context().Done():
 			return
 		}

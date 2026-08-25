@@ -30,9 +30,9 @@ func TestDelegateForeground(t *testing.T) {
 	rt := newTestRuntime(resolver, provider)
 	buf := &EventBuffer{}
 
-	completion, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
+	completion, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
 	if err != nil {
-		t.Fatalf("Run() error = %v", err)
+		t.Fatalf("ExecuteTurn() error = %v", err)
 	}
 	if completion.Status != StatusSucceeded {
 		t.Fatalf("completion.Status = %q, want succeeded", completion.Status)
@@ -164,12 +164,12 @@ func TestDelegateForeground(t *testing.T) {
 	if completion.Usage.CompletionTokens != 120 {
 		t.Errorf("aggregated completion tokens = %d, want 120", completion.Usage.CompletionTokens)
 	}
-	donePayload := firstPayload(events, EventRunTurnCompleted)
+	donePayload := firstPayload(events, EventTurnCompleted)
 	usage, ok := donePayload["usage"].(map[string]any)
 	if !ok {
-		t.Fatalf("run.turn.completed usage = %v, want object", donePayload["usage"])
+		t.Fatalf("turn.completed usage = %v, want object", donePayload["usage"])
 	}
 	if usage["input_tokens"] != 90 || usage["output_tokens"] != 120 {
-		t.Errorf("run.turn.completed usage = %v, want 90/120", usage)
+		t.Errorf("turn.completed usage = %v, want 90/120", usage)
 	}
 }

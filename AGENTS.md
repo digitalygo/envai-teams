@@ -21,6 +21,7 @@ envai-api/                               # monorepo root
 ├── apps/execution-plane/                # Go — execution plane
 │   ├── cmd/gateway/main.go              # http entrypoint :8081
 │   ├── internal/gateway/                # router, sse, ws, jwks validation
+│   ├── internal/chat/                   # stato chat in memoria: turno attivo, buffer eventi, sequenza
 │   ├── internal/orchestrator/           # loop orchestratore, delegate_task handling
 │   ├── internal/subagent/               # loop subagent, permessi, depth, modello
 │   ├── internal/fakesystem/             # client per fake-filesystem api
@@ -46,13 +47,13 @@ envai-api/                               # monorepo root
 
 2. **Auth** — `POST /api/v1/api-keys` su Laravel crea api key jwt a scadenza lunga (fino a mai), con `kid` e `jti`. Laravel espone `GET /.well-known/jwks.json`. Go valida al handshake via JWKS cache + Redis denylist dei `jti` revocati. Niente ticket breve, stream non passa da php.
 
-3. **Esecuzione** — il client apre una run direttamente su Go con `POST /api/v1/runs` (Agent Team Protocol, SSE) e legge gli eventi da `GET /api/v1/runs/{run_id}/events` (replay con `?after=<seq>`). Go risolve il team persistito su `chat.team_id` (obbligatorio, nessun default di piattaforma) e carica gli agenti da Postgres (ruolo limitato via pgbouncer), inizializza il fake filesystem api con wiki, skills e `MEMORY.md` del workspace e avvia il team.
+3. **Esecuzione** — il client invia un messaggio direttamente su Go con `POST /api/v1/chats/{chat_id}/messages` (Agent Team Protocol, SSE): il messaggio apre un turno, che termina solo con l'evento terminale dell'orchestratore (`turn.completed`, `turn.cancelled` o `turn.failed`). Gli eventi si leggono da `GET /api/v1/chats/{chat_id}/events` (replay con `?after=<seq>`). Go risolve il team persistito su `chat.team_id` (obbligatorio, nessun default di piattaforma) e carica gli agenti da Postgres (ruolo limitato via pgbouncer), inizializza il fake filesystem api con wiki, skills e `MEMORY.md` del workspace e avvia il team.
 
 4. **Orchestrazione** — `docs/envai-aaas-orchestrazione.md` §3-5. L'orchestratore vede un solo tool `delegate_task(description, prompt, subagent_type, task_id?, background?)`. Il gateway Go lo intercetta, controlla `depth < subagent_depth` (default 1), deriva permessi ristretti, risolve modello (`request > config > default`), lancia il subagent in goroutine. Foreground blocca e ritorna `<task><task_result>`, background ritorna subito `state=running` e poi inietta un messaggio sintetico `state=completed` nella coda del parent. Più task nello stesso turno partono in parallelo con `errgroup`. Cancel propaga via `context`. Il fake filesystem è api http, gli Sprite Fly.io sono effimeri e vuoti all'avvio. I prompt di sistema degli agenti runtime sono definiti in `docs/envai-aaas-direttive.md` e implementati in Go, non qui.
 
 5. **Persistenza** — `docs/envai-aaas-infra.md` §6. Un solo Postgres (migration solo da control-plane). Go legge `workspaces`, `chats`, `teams`, `agent_definitions` e wiki/skills/memory via fake filesystem api, scrive `completions` solo metadata senza contenuto (usage, `cost_usd` da OpenRouter `usage.cost` + Sprite `durata × tariffe` + tool, `content_hash` opzionale). Lo storico è `GET /api/v1/workspaces/{id}/chats/{chat_id}/completions`.
 
-6. **Routing** — `infra/edge/Caddyfile` §4. Edge su `/api/v1/api-keys*`, `/api/v1/agents*`, `/api/v1/teams*`, `/api/v1/workspaces*`, `/api/v1/models*`, `/api/v1/memory*`, `/api/v1/wiki*`, `/api/v1/skills*`, `/.well-known/jwks.json` verso `control-plane:80`; `/api/v1/runs*`, `/api/v1/capabilities` verso `gateway:8081`. In dev puoi chiamare i due direttamente senza edge.
+6. **Routing** — `infra/edge/Caddyfile` §4. Edge su `/api/v1/api-keys*`, `/api/v1/agents*`, `/api/v1/teams*`, `/api/v1/workspaces*`, `/api/v1/models*`, `/api/v1/memory*`, `/api/v1/wiki*`, `/api/v1/skills*`, `/.well-known/jwks.json` verso `control-plane:80`; `/api/v1/chats*`, `/api/v1/capabilities` verso `gateway:8081`. In dev puoi chiamare i due direttamente senza edge.
 
 ### Comandi (Makefile a root, non sail)
 
@@ -72,7 +73,7 @@ Esempio: `make artisan ARGS="migrate:fresh --seed"` invece di `vendor/bin/sail a
 
 ### Regole
 
-- Un solo Postgres, migration solo da `apps/control-plane`. Go non migra, solo `SELECT`/`INSERT`/`UPDATE` con utente limitato via `pgbouncer:6432` (Laravel via `pgsql:5432`).
+- Un solo Postgres, tabelle create sempre e soltanto con migration Laravel (`apps/control-plane/database/migrations`, unica fonte per Postgres): nessun altro piano o servizio crea o altera tabelle. Go non migra mai e non esegue DDL, solo `SELECT`/`INSERT`/`UPDATE` con utente limitato via `pgbouncer:6432` (Laravel via `pgsql:5432`).
 - Edge by path: lo stream non passa da php.
 - Path pubblici canonici sotto `/api/v1` (Laravel e Go). I path legacy `/v1`
   non sono alias supportati e non ricevono redirect, in particolare per POST e
@@ -80,9 +81,9 @@ Esempio: `make artisan ARGS="migrate:fresh --seed"` invece di `vendor/bin/sail a
   Laravel framework `/up` sono probe interni e non hanno prefisso.
 - Fake filesystem è api, non vista sul db. Gli agenti runtime non fanno sql diretto.
 - `completions` senza contenuto — metadata only.
-- Nessun `MAX_TOKENS` su `agent_definitions`. Limiti solo a livello di run.
+- Nessun `MAX_TOKENS` su `agent_definitions`. Limiti solo a livello di turno.
 - Nessun `versionamento` per wiki/skills/memory — solo stato corrente (12k cap per `MEMORY.md`, priorità ai fatti recenti).
-- Workspace possiede lo stato wiki/skills/MEMORY, non un team. Chat seleziona il team alla creazione (`team_id` obbligatorio, con FK verso `teams`). Go risolve `chat.team_id` e dà errore se assente; nessun override team per singola run.
+- Workspace possiede lo stato wiki/skills/MEMORY, non un team. Chat seleziona il team alla creazione (`team_id` obbligatorio, con FK verso `teams`). Go risolve `chat.team_id` e dà errore se assente; nessun override team per singolo turno o messaggio.
 - Jwt lungo, revoca via Redis `jti` denylist, `kid` per rotazione.
 - Subagent come goroutine + `errgroup` + `context`, non sottoprocesso OS.
 

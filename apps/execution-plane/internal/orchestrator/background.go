@@ -17,23 +17,23 @@ const (
 const bgShutdownWait = 5 * time.Second
 
 type bgScheduler struct {
-	st         *runState
+	st         *turnState
 	maxRunning int
 	maxQueued  int
 
 	mu      sync.Mutex
-	running map[string]*childRun
-	queue   []*childRun
+	running map[string]*childTask
+	queue   []*childTask
 	pending int
 	wg      sync.WaitGroup
 }
 
-func newBGScheduler(st *runState, maxRunning, maxQueued int) *bgScheduler {
+func newBGScheduler(st *turnState, maxRunning, maxQueued int) *bgScheduler {
 	return &bgScheduler{
 		st:         st,
 		maxRunning: maxRunning,
 		maxQueued:  maxQueued,
-		running:    make(map[string]*childRun),
+		running:    make(map[string]*childTask),
 	}
 }
 
@@ -82,7 +82,7 @@ func (s *bgScheduler) wait() bool {
 	}
 }
 
-func (s *bgScheduler) submit(child *childRun) bgOutcome {
+func (s *bgScheduler) submit(child *childTask) bgOutcome {
 	if s.st.ctx.Err() != nil {
 		return bgRejected
 	}
@@ -112,17 +112,17 @@ func (s *bgScheduler) submit(child *childRun) bgOutcome {
 	}
 }
 
-func (s *bgScheduler) execute(child *childRun) {
+func (s *bgScheduler) execute(child *childTask) {
 	defer s.wg.Done()
 	st := s.st
-	out, runErr := st.rt.runChild(child.ctx, st.team, child.member, child.derived, child.prompt, st.model, child.completion)
+	out, taskErr := st.rt.executeChild(child.ctx, st.team, child.member, child.derived, child.prompt, st.model, child.completion)
 	child.cancel()
-	st.completeChild(child, out, runErr)
+	st.completeChild(child, out, taskErr)
 	st.aggregateChild(child.completion)
 	st.rt.unregisterChild(child.id)
 
-	var next *childRun
-	var drained []*childRun
+	var next *childTask
+	var drained []*childTask
 	s.mu.Lock()
 	delete(s.running, child.id)
 	if len(s.queue) > 0 && s.st.ctx.Err() == nil {
@@ -150,14 +150,14 @@ func (s *bgScheduler) execute(child *childRun) {
 
 	summary := out
 	switch {
-	case runErr == nil:
-	case errors.Is(runErr, errChildCancelled):
+	case taskErr == nil:
+	case errors.Is(taskErr, errChildCancelled):
 		summary = "task cancelled"
 	default:
-		summary = sanitizeError(runErr)
+		summary = sanitizeError(taskErr)
 	}
 	_ = st.emit(EventAgentDone, child.agent, map[string]any{
-		"status":      statusFor(runErr),
+		"status":      statusFor(taskErr),
 		"summary":     summary,
 		"usage":       usageMapForChild(child),
 		"duration_ms": durationMsForChild(child),
@@ -165,19 +165,19 @@ func (s *bgScheduler) execute(child *childRun) {
 
 	if st.ctx.Err() == nil {
 		select {
-		case st.inject <- s.renderOutcome(child, out, runErr):
+		case st.inject <- s.renderOutcome(child, out, taskErr):
 		case <-st.ctx.Done():
 		}
 	}
 }
 
-func (s *bgScheduler) renderOutcome(child *childRun, out string, runErr error) string {
+func (s *bgScheduler) renderOutcome(child *childTask, out string, taskErr error) string {
 	switch {
-	case runErr == nil:
+	case taskErr == nil:
 		return BackgroundCompleted(child.id, child.description, out)
-	case errors.Is(runErr, errChildCancelled):
+	case errors.Is(taskErr, errChildCancelled):
 		return BackgroundCancelled(child.id)
 	default:
-		return BackgroundFailed(child.id, sanitizeError(runErr))
+		return BackgroundFailed(child.id, sanitizeError(taskErr))
 	}
 }

@@ -23,14 +23,14 @@ func TestNewEvent(t *testing.T) {
 	if e.Type != EventAgentTextDelta {
 		t.Errorf("Type = %q, want %q", e.Type, EventAgentTextDelta)
 	}
-	if e.V != 1 {
-		t.Errorf("V = %d, want 1", e.V)
+	if e.V != 2 {
+		t.Errorf("V = %d, want 2", e.V)
 	}
 	if e.Timestamp.IsZero() || e.Timestamp.Before(before) || e.Timestamp.After(after) {
 		t.Errorf("Timestamp = %v, want within [%v, %v]", e.Timestamp, before, after)
 	}
-	if e.Seq != 0 || e.RunID != "" {
-		t.Errorf("Seq/RunID = %d/%q, want zero values (filled by the session layer)", e.Seq, e.RunID)
+	if e.Seq != 0 || e.ChatID != "" || e.TurnID != nil {
+		t.Errorf("Seq/ChatID/TurnID = %d/%q/%v, want zero values (filled by the chat layer)", e.Seq, e.ChatID, e.TurnID)
 	}
 	if e.Agent != agent {
 		t.Errorf("Agent = %+v, want %+v", e.Agent, agent)

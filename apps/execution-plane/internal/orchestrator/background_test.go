@@ -33,9 +33,9 @@ func TestBackgroundDelegate(t *testing.T) {
 	rt := newTestRuntime(resolver, provider)
 	buf := &EventBuffer{}
 
-	completion, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Vai")), buf)
+	completion, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Vai")), buf)
 	if err != nil {
-		t.Fatalf("Run() error = %v", err)
+		t.Fatalf("ExecuteTurn() error = %v", err)
 	}
 	if completion.Status != StatusSucceeded {
 		t.Fatalf("completion.Status = %q, want succeeded", completion.Status)
@@ -117,10 +117,10 @@ func TestBackgroundDelegate(t *testing.T) {
 	if completion.Usage.CompletionTokens != 200 {
 		t.Errorf("aggregated completion tokens = %d, want 200", completion.Usage.CompletionTokens)
 	}
-	donePayload := firstPayload(events, EventRunTurnCompleted)
+	donePayload := firstPayload(events, EventTurnCompleted)
 	usage := donePayload["usage"].(map[string]any)
 	if usage["input_tokens"] != 160 || usage["output_tokens"] != 200 {
-		t.Errorf("run.turn.completed usage = %v, want 160/200", usage)
+		t.Errorf("turn.completed usage = %v, want 160/200", usage)
 	}
 }
 
@@ -147,9 +147,9 @@ func TestRunBackgroundFailed(t *testing.T) {
 	rt := newTestRuntime(resolver, provider)
 	buf := &EventBuffer{}
 
-	completion, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Vai")), buf)
+	completion, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Vai")), buf)
 	if err != nil {
-		t.Fatalf("Run() error = %v", err)
+		t.Fatalf("ExecuteTurn() error = %v", err)
 	}
 	if completion.Status != StatusSucceeded {
 		t.Fatalf("completion.Status = %q, want succeeded", completion.Status)
@@ -186,7 +186,7 @@ func TestRunBackgroundFailed(t *testing.T) {
 }
 
 // TestRunBackgroundCancelled covers the background cancellation injection: a
-// child cancelled without the run being cancelled injects the cancelled
+// child cancelled without the turn being cancelled injects the cancelled
 // wrapper. (Run-level cancellation suppresses injection entirely; that is
 // covered by TestRunCancelBackground.)
 func TestRunBackgroundCancelled(t *testing.T) {
@@ -204,7 +204,7 @@ func TestRunBackgroundCancelled(t *testing.T) {
 			respondUsage("Il task è stato annullato.", 10, 20),
 		},
 		// The child is cancelled by the fake provider simulating a
-		// task-level cancellation while the run context stays alive.
+		// task-level cancellation while the turn context stays alive.
 		[]providerHandler{
 			func(ctx context.Context, call providerCall) (ProviderResponse, error) {
 				return ProviderResponse{}, errChildCancelled
@@ -214,9 +214,9 @@ func TestRunBackgroundCancelled(t *testing.T) {
 	rt := newTestRuntime(resolver, provider)
 	buf := &EventBuffer{}
 
-	completion, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Vai")), buf)
+	completion, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Vai")), buf)
 	if err != nil {
-		t.Fatalf("Run() error = %v", err)
+		t.Fatalf("ExecuteTurn() error = %v", err)
 	}
 	if completion.Status != StatusSucceeded {
 		t.Fatalf("completion.Status = %q, want succeeded", completion.Status)

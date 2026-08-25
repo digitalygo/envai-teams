@@ -8,7 +8,7 @@ import (
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/subagent"
 )
 
-func (rt *Runtime) runChild(ctx context.Context, team TeamDefinition, member Member, derived subagent.PermissionSet, prompt, parentModel string, c *Completion) (string, error) {
+func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member Member, derived subagent.PermissionSet, prompt, parentModel string, c *Completion) (string, error) {
 	child, ok := rt.lookupChild(c.ID)
 	if !ok {
 		return "", fmt.Errorf("orchestrator: child %s not registered", c.ID)

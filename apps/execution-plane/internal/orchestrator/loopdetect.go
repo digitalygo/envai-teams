@@ -76,8 +76,9 @@ func sortStrings(src []string) []string {
 	return out
 }
 
-// loopEscalateAfter is the number of consecutive loop detections before a run
-// is force-stopped. The first detection only injects a steering warning.
+// loopEscalateAfter is the number of consecutive loop detections before a
+// turn is force-stopped. The first detection only injects a steering warning.
+// The counters reset at every new turn.
 const loopEscalateAfter = 2
 
 // loopWarningMessage is injected into the agent history on the first loop

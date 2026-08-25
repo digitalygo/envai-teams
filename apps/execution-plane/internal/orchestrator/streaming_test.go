@@ -36,7 +36,7 @@ func (f *fakeStreamingProvider) ChatStream(_ context.Context, model string, _ []
 
 // TestRunStreamingDeltas covers the streaming parent path: each ChatStream
 // delta becomes one agent.text.delta event, the accumulated text closes with
-// agent.text.done and run.turn.completed arrives last.
+// agent.text.done and turn.completed arrives last.
 func TestRunStreamingDeltas(t *testing.T) {
 	t.Parallel()
 
@@ -46,9 +46,9 @@ func TestRunStreamingDeltas(t *testing.T) {
 	rt := newTestRuntime(resolver, provider)
 	buf := &EventBuffer{}
 
-	completion, err := rt.Run(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
+	completion, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
 	if err != nil {
-		t.Fatalf("Run() error = %v", err)
+		t.Fatalf("ExecuteTurn() error = %v", err)
 	}
 
 	events := buf.Events()
@@ -72,8 +72,8 @@ func TestRunStreamingDeltas(t *testing.T) {
 	}
 
 	last := events[len(events)-1]
-	if last.Type != EventRunTurnCompleted {
-		t.Errorf("last event = %q, want run.turn.completed", last.Type)
+	if last.Type != EventTurnCompleted {
+		t.Errorf("last event = %q, want turn.completed", last.Type)
 	}
 	if completion.Usage.PromptTokens != 10 || completion.Usage.CompletionTokens != 20 {
 		t.Errorf("completion.Usage = %+v, want 10/20", completion.Usage)

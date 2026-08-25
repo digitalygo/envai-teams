@@ -11,7 +11,7 @@ import (
 func TestRouterStatusCodes(t *testing.T) {
 	t.Parallel()
 
-	h, err := NewRouter(context.Background())
+	h, _, err := NewRouter(context.Background())
 	if err != nil {
 		t.Fatalf("NewRouter() error = %v", err)
 	}
@@ -22,21 +22,16 @@ func TestRouterStatusCodes(t *testing.T) {
 		path   string
 		want   int
 	}{
-		{"open run unauthenticated", http.MethodPost, "/api/v1/runs", http.StatusUnauthorized},
-		{"list runs unauthenticated", http.MethodGet, "/api/v1/runs", http.StatusUnauthorized},
-		{"get run unauthenticated", http.MethodGet, "/api/v1/runs/run_x", http.StatusUnauthorized},
-		{"run events unauthenticated", http.MethodGet, "/api/v1/runs/run_x/events", http.StatusUnauthorized},
-		{"run input unauthenticated", http.MethodPost, "/api/v1/runs/run_x/input", http.StatusUnauthorized},
-		{"run cancel unauthenticated", http.MethodPost, "/api/v1/runs/run_x/cancel", http.StatusUnauthorized},
-		{"run close unauthenticated", http.MethodPost, "/api/v1/runs/run_x/close", http.StatusUnauthorized},
-		{"run tool-output unauthenticated", http.MethodPost, "/api/v1/runs/run_x/tool-output", http.StatusUnauthorized},
-		{"run approval unauthenticated", http.MethodPost, "/api/v1/runs/run_x/approval", http.StatusUnauthorized},
-		{"run steer unauthenticated", http.MethodPost, "/api/v1/runs/run_x/steer", http.StatusUnauthorized},
-		{"restore unauthenticated", http.MethodPost, "/api/v1/runs/restore", http.StatusUnauthorized},
-		{"fork unauthenticated", http.MethodPost, "/api/v1/runs/fork", http.StatusUnauthorized},
+		{"messages unauthenticated", http.MethodPost, "/api/v1/chats/cht_x/messages", http.StatusUnauthorized},
+		{"events unauthenticated", http.MethodGet, "/api/v1/chats/cht_x/events", http.StatusUnauthorized},
+		{"cancel unauthenticated", http.MethodPost, "/api/v1/chats/cht_x/cancel", http.StatusUnauthorized},
+		{"steer unauthenticated", http.MethodPost, "/api/v1/chats/cht_x/steer", http.StatusUnauthorized},
+		{"tool-output unauthenticated", http.MethodPost, "/api/v1/chats/cht_x/tool-output", http.StatusUnauthorized},
+		{"approval unauthenticated", http.MethodPost, "/api/v1/chats/cht_x/approval", http.StatusUnauthorized},
+		{"fork unauthenticated", http.MethodPost, "/api/v1/chats/cht_x/fork", http.StatusUnauthorized},
+		{"restore unauthenticated", http.MethodPost, "/api/v1/chats/cht_x/restore", http.StatusUnauthorized},
 		{"capabilities unauthenticated", http.MethodGet, "/api/v1/capabilities", http.StatusUnauthorized},
 		{"health", http.MethodGet, "/health", http.StatusOK},
-		{"legacy runs", http.MethodPost, "/v1/runs", http.StatusNotFound},
 		{"legacy chat completions", http.MethodPost, "/v1/chat/completions", http.StatusNotFound},
 		{"removed canonical chat completions", http.MethodPost, "/api/v1/chat/completions", http.StatusNotFound},
 		{"removed canonical native completions", http.MethodPost, "/api/v1/completions/native", http.StatusNotFound},
@@ -60,7 +55,7 @@ func TestRouterStatusCodes(t *testing.T) {
 func TestRouterUnauthenticatedBody(t *testing.T) {
 	t.Parallel()
 
-	h, err := NewRouter(context.Background())
+	h, _, err := NewRouter(context.Background())
 	if err != nil {
 		t.Fatalf("NewRouter() error = %v", err)
 	}
@@ -72,18 +67,14 @@ func TestRouterUnauthenticatedBody(t *testing.T) {
 		method string
 		path   string
 	}{
-		{"open run", http.MethodPost, "/api/v1/runs"},
-		{"list runs", http.MethodGet, "/api/v1/runs"},
-		{"get run", http.MethodGet, "/api/v1/runs/run_x"},
-		{"run events", http.MethodGet, "/api/v1/runs/run_x/events"},
-		{"run input", http.MethodPost, "/api/v1/runs/run_x/input"},
-		{"run cancel", http.MethodPost, "/api/v1/runs/run_x/cancel"},
-		{"run close", http.MethodPost, "/api/v1/runs/run_x/close"},
-		{"run tool-output", http.MethodPost, "/api/v1/runs/run_x/tool-output"},
-		{"run approval", http.MethodPost, "/api/v1/runs/run_x/approval"},
-		{"run steer", http.MethodPost, "/api/v1/runs/run_x/steer"},
-		{"restore", http.MethodPost, "/api/v1/runs/restore"},
-		{"fork", http.MethodPost, "/api/v1/runs/fork"},
+		{"messages", http.MethodPost, "/api/v1/chats/cht_x/messages"},
+		{"events", http.MethodGet, "/api/v1/chats/cht_x/events"},
+		{"cancel", http.MethodPost, "/api/v1/chats/cht_x/cancel"},
+		{"steer", http.MethodPost, "/api/v1/chats/cht_x/steer"},
+		{"tool-output", http.MethodPost, "/api/v1/chats/cht_x/tool-output"},
+		{"approval", http.MethodPost, "/api/v1/chats/cht_x/approval"},
+		{"fork", http.MethodPost, "/api/v1/chats/cht_x/fork"},
+		{"restore", http.MethodPost, "/api/v1/chats/cht_x/restore"},
 		{"capabilities", http.MethodGet, "/api/v1/capabilities"},
 	}
 
@@ -108,7 +99,7 @@ func TestRouterUnauthenticatedBody(t *testing.T) {
 func TestHealthPayload(t *testing.T) {
 	t.Parallel()
 
-	h, err := NewRouter(context.Background())
+	h, _, err := NewRouter(context.Background())
 	if err != nil {
 		t.Fatalf("NewRouter() error = %v", err)
 	}

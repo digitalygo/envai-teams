@@ -1,4 +1,4 @@
-package run
+package chat
 
 import (
 	"context"
@@ -11,13 +11,12 @@ import (
 	"time"
 
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/fakesystem"
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/orchestrator"
 )
 
 // provisionRecorder is a minimal fake-filesystem command server for the
 // provisioning path: it answers every command with the vfs "ok" envelope
 // and records the mkdir paths it observed, so a test can assert exactly
-// which directories openSession provisioned on the vfs.
+// which directories GetOrCreate provisioned on the vfs.
 type provisionRecorder struct {
 	mu     sync.Mutex
 	mkdirs []string
@@ -45,12 +44,12 @@ func (rec *provisionRecorder) paths() []string {
 	return out
 }
 
-// TestManagerOpenProvisionsWorkspaceDirs proves openSession provisions the
-// canonical workspace layout on the vfs-backed adapter before the session
-// becomes usable: opening a run must mkdir the workspace root, /wiki and
-// /skills. Without this, list /, wiki_ls, skill_list and read /MEMORY.md
-// fail with ENOENT on a fresh workspace.
-func TestManagerOpenProvisionsWorkspaceDirs(t *testing.T) {
+// TestManagerGetOrCreateProvisionsWorkspaceDirs proves GetOrCreate
+// provisions the canonical workspace layout on the vfs-backed adapter before
+// the chat becomes usable: creating a chat must mkdir the workspace root,
+// /wiki and /skills. Without this, list /, wiki_ls, skill_list and read
+// /MEMORY.md fail with ENOENT on a fresh workspace.
+func TestManagerGetOrCreateProvisionsWorkspaceDirs(t *testing.T) {
 	t.Parallel()
 
 	rec := &provisionRecorder{}
@@ -61,11 +60,13 @@ func TestManagerOpenProvisionsWorkspaceDirs(t *testing.T) {
 	cfg.FSCfg = fakesystem.Config{APIURL: srv.URL, HTTPTimeout: 5 * time.Second}
 	mgr, _ := newTestManager(t, newOKProvider(), cfg)
 
-	sess, err := mgr.Open(context.Background(), testUserID, "wsp_prov", testChatID, testTeamID)
+	c, err := mgr.GetOrCreate(context.Background(), testUserID, "wsp_prov", "cht_prov")
 	if err != nil {
-		t.Fatalf("Open() error = %v", err)
+		t.Fatalf("GetOrCreate() error = %v", err)
 	}
-	t.Cleanup(func() { _ = sess.Close() })
+	if c.ChatID() != "cht_prov" {
+		t.Errorf("chat id = %q, want cht_prov", c.ChatID())
+	}
 
 	want := []string{
 		"/workspaces/wsp_prov",
@@ -77,11 +78,11 @@ func TestManagerOpenProvisionsWorkspaceDirs(t *testing.T) {
 	}
 }
 
-// TestManagerOpenToleratesProvisioningFailure proves provisioning is best
-// effort: when the vfs is unreachable at open time the session still opens
-// (every Write lazily mkdir -p's its parents, so provisioning failure must
-// never fail session open).
-func TestManagerOpenToleratesProvisioningFailure(t *testing.T) {
+// TestManagerGetOrCreateToleratesProvisioningFailure proves provisioning is
+// best effort: when the vfs is unreachable at creation time the chat still
+// opens (every Write lazily mkdir -p's its parents, so provisioning failure
+// must never fail chat creation).
+func TestManagerGetOrCreateToleratesProvisioningFailure(t *testing.T) {
 	t.Parallel()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -93,15 +94,11 @@ func TestManagerOpenToleratesProvisioningFailure(t *testing.T) {
 	cfg.FSCfg = fakesystem.Config{APIURL: srv.URL, HTTPTimeout: 5 * time.Second}
 	mgr, _ := newTestManager(t, newOKProvider(), cfg)
 
-	sess, err := mgr.Open(context.Background(), testUserID, "wsp_down", testChatID, testTeamID)
+	c, err := mgr.GetOrCreate(context.Background(), testUserID, "wsp_down", "cht_down")
 	if err != nil {
-		t.Fatalf("Open() error = %v, want session open despite provisioning failure", err)
+		t.Fatalf("GetOrCreate() error = %v, want chat despite provisioning failure", err)
 	}
-	t.Cleanup(func() { _ = sess.Close() })
-	if got := sess.State(); got != stateActive {
-		t.Fatalf("session State() = %q, want active", got)
-	}
-	if evs := sess.Replay(0); len(evs) != 1 || evs[0].Type != orchestrator.EventRunStarted {
-		t.Fatalf("Replay(0) = %+v, want a single run.started event", evs)
+	if evs := c.Replay(0); len(evs) != 0 {
+		t.Fatalf("Replay(0) = %+v, want no events before the first turn", evs)
 	}
 }

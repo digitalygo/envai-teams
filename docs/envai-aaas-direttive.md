@@ -22,6 +22,7 @@ envai-aaas/
 │       ├── cmd/gateway/        # main http SSE + WS
 │       ├── internal/
 │       │   ├── gateway/        # http, sse, websocket, jwks, rate limit
+│       │   ├── chat/           # stato chat in memoria: turno attivo, buffer eventi, sequenza
 │       │   ├── orchestrator/   # loop orchestratore, intercetta delegate_task
 │       │   ├── subagent/       # loop subagent, permessi, depth, modello
 │       │   ├── fakesystem/     # client per fake-filesystem api
@@ -32,8 +33,8 @@ envai-aaas/
 ├── packages/
 │   ├── fake-filesystem/        # Go — digitalygo/fake-filesystem-for-agents come modulo
 │   └── contracts/              # OpenAPI 3.1 + tipi eventi condivisi (json schema)
-│       ├── openapi.yaml        # /api/v1/api-keys, /api/v1/runs, /api/v1/capabilities
-│       └── events.json         # tipi eventi (run.*, agent.*, approval.*)
+│       ├── openapi.yaml        # /api/v1/api-keys, /api/v1/chats, /api/v1/capabilities
+│       └── events.json         # tipi eventi (turn.*, agent.*, approval.*)
 ├── infra/
 │   ├── edge/                   # Caddyfile o Traefik config (routing per path)
 │   ├── fly/                    # fly.toml per gateway, Sprite config
@@ -54,7 +55,7 @@ Regole monorepo:
 
 - **un solo Postgres** — migration solo in `apps/control-plane`, Go non migra mai, solo `SELECT/INSERT/UPDATE` con ruolo limitato via PgBouncer
 - **contratti condivisi** — `packages/contracts` è source of truth per api e eventi, sia Laravel che Go lo importano/generano
-- **edge routing per path** — verso Laravel: `/api/v1/api-keys`, `/api/v1/agents`, `/api/v1/teams`, `/api/v1/workspaces`, `/api/v1/models`, `/api/v1/memory`, `/api/v1/wiki`, `/api/v1/skills`, `/.well-known/jwks.json` — verso Go: `/api/v1/runs*`, `/api/v1/capabilities`
+- **edge routing per path** — verso Laravel: `/api/v1/api-keys`, `/api/v1/agents`, `/api/v1/teams`, `/api/v1/workspaces`, `/api/v1/models`, `/api/v1/memory`, `/api/v1/wiki`, `/api/v1/skills`, `/.well-known/jwks.json` — verso Go: `/api/v1/chats*`, `/api/v1/capabilities`
 - **versionamento** — tag unico `vX.Y.Z` per repo, changelog per app
 - **ci** — due pipeline: `control-plane` (phpunit, pint) e `execution-plane` (go test, golangci-lint), deploy separati
 
@@ -148,8 +149,7 @@ o <task state="running">Background task started</task> e poi <task state="comple
 ## 7. File da aggiungere al repo
 
 - `AGENTS.md` alla radice — copia sezioni 3 e 4 per i coding agent
-- `apps/control-plane/.env.example` con `JWT_KID`, `JWT_PRIVATE_KEY`, `JWKS_TTL`
-- `apps/execution-plane/.env.example` con `JWKS_URL`, `REDIS_URL`, `DATABASE_URL`, `SUBAGENT_DEPTH=1`
+- un solo `.env.example` alla radice con le variabili per entrambi i piani: `JWT_KID`, `JWT_PRIVATE_KEY`, `JWKS_TTL` per il control plane, `JWKS_URL`, `REDIS_URL`, `DATABASE_URL`, `SUBAGENT_DEPTH` per il gateway; documentate nel template di radice e iniettate esplicitamente via `environment` in `compose.yaml`
 - `packages/contracts/openapi.yaml` generato da Laravel + Go
 
 ---

@@ -1,19 +1,18 @@
 # Agent Team Protocol
 
-Version 0.1, working draft. This document defines the Agent Team Protocol
-(ATP),
-protocol: the transport, envelope, endpoint set, event taxonomy, and state
-model for streaming multi agent team runs over HTTP. It is a clean room
+Version 0.2, working draft. This document defines the Agent Team Protocol
+(ATP): the transport, envelope, endpoint set, event taxonomy, and state
+model for streaming multi-agent team execution over HTTP. It is a clean-room
 standard, not an adaptation of any existing provider protocol.
 
 ## 1. Overview
 
 The protocol exposes a team of agents as a streaming API. A team is an
 orchestrator plus a set of members, all running in one execution environment.
-The caller opens a session, sends user inputs, and receives a multiplexed
-event stream carrying every agent's activity.
+The caller sends messages to a chat and receives a multiplexed event stream
+carrying every agent's activity.
 
-The event namespace is deliberately neutral (`run.*`, `agent.*`,
+The event namespace is deliberately neutral (`chat.*`, `agent.*`,
 `approval.*`) so the protocol is not tied to Envai and can be adopted by other
 implementations.
 
@@ -21,31 +20,31 @@ implementations.
 
 These invariants hold across the whole protocol.
 
-- **A run is a conversation.** A run is a long lived session that accepts
-  multiple user inputs, not a single request. Turns are the unit of "one user
-  message to one final answer".
-- **The orchestrator is the sole user facing authority.** Only the
+- **A chat is the execution entity.** A chat holds one history and hosts many
+  turns. There is no parallel lifecycle concept (run or session) beside it.
+  Turns are the unit of "one user message to one final answer".
+- **The orchestrator is the sole user-facing authority.** Only the
   orchestrator emits approvals and asks the user anything. Subagents escalate
   to the orchestrator, never to the user.
-- **Per branch suspension.** A tool or approval suspends only the agent that
+- **Per-branch suspension.** A tool or approval suspends only the agent that
   raised it. Sibling agents keep streaming.
-- **The event stream is the source of truth.** Every client to server mutation
+- **The event stream is the source of truth.** Every client-to-server mutation
   that affects the conversation is echoed back as an event, so a replayed or
-  forked stream is self contained.
+  forked stream is self-contained.
 - **A single monotonic sequence.** `seq` is the only ordering authority on a
-  multiplexed stream.
-- **Additive and forward compatible.** New event types and fields are ignored
+  multiplexed stream. Sequence numbers are continuous across turns.
+- **Additive and forward-compatible.** New event types and fields are ignored
   by clients that do not know them. Breaking changes bump `v`.
 
 ## 3. Transport
 
 The canonical transport is Server-Sent Events over HTTP for the event stream,
-plus a small set of HTTP endpoints for client to server control. A WebSocket
-alias may be provided for latency sensitive clients, but the SSE stream is the
+plus a small set of HTTP endpoints for client-to-server control. A WebSocket
+alias may be provided for latency-sensitive clients, but the SSE stream is the
 source of truth.
 
-- `GET /v1/runs/{run_id}/events` returns `text/event-stream` with one `data:`
-  line per event, JSON encoded.
+- `GET /v1/chats/{chat_id}/events` returns `text/event-stream` with one `data:`
+  line per event, JSON-encoded.
 - A client may attach or reattach with `?after=<seq>` and receive every event
   strictly after that sequence number, so a disconnect never loses state.
 - A `ping` event is emitted periodically to keep proxies and load balancers
@@ -61,7 +60,7 @@ Every event uses one envelope.
   "id": "evt_01j2x8...",
   "seq": 42,
   "ts": "2026-08-17T14:00:00Z",
-  "run_id": "run_01j2x7...",
+  "chat_id": "cht_01j2x7...",
   "agent": {
     "instance_id": "ag_01j2x6...",
     "name": "researcher",
@@ -75,94 +74,97 @@ Every event uses one envelope.
 
 - `v` — protocol version. Clients must check it against the version they
   implement.
-- `id` — unique event identifier within the run. Used by fork as `event_id`.
-- `seq` — monotonic integer, unique across the whole run. The only ordering
-  authority.
+- `id` — unique event identifier within the chat. Used by fork as `event_id`.
+- `seq` — monotonic integer, unique across the whole chat. The only ordering
+  authority. Continuous across turns.
 - `ts` — RFC 3339 timestamp.
-- `run_id` — the session this event belongs to.
-- `agent` — the agent that produced the event. Null for `run.*` events and for
+- `chat_id` — the chat this event belongs to.
+- `agent` — the agent that produced the event. Null for `chat.*` events and for
   `approval.response` (which echoes the user, not an agent).
 - `type` — dotted namespace, see section 7.
 - `data` — payload specific to the `type`.
 
-## 5. Session lifecycle
+## 5. Chat and turn lifecycle
 
-A run is a conversation. It moves through these states.
+A chat is a persistent conversation entity owned by the control plane. The
+execution plane accepts messages on it and streams agent activity.
 
 ```
-active ──input──▶ turn in progress ──turn.completed──▶ idle ──input──▶ ...
-   │                    │
-   │                cancel ──▶ turn.cancelled ──▶ idle (session alive)
-   │
-   ├─ close ──▶ closed ──▶ deleted
-   └─ TTL (no iteration for X time) ──▶ expired ──▶ deleted
+chat created (control plane) ──message──▶ turn in progress ──turn.completed──▶ idle ──message──▶ ...
+                                       │
+                                   cancel ──▶ turn.cancelled ──▶ idle
 ```
 
-Retention: a session lives until the client closes it or X time passes since
-the last iteration, then the server deletes it. The server does not retain user
-conversation data; persistence of the conversation is the client's
-responsibility, and restore (section 14) exists for that purpose.
+- At most one active turn per chat. A message arriving while a turn is active
+  is rejected with `409 turn_in_progress`.
+- A turn opens when the gateway accepts a message and starts the orchestrator
+  loop. It ends only when the orchestrator emits its final `agent.done`.
+- The turn is identified by the orchestrator completion id (`cmpl_<ulid>`).
+  Events belonging to the turn carry this identifier so clients correlate
+  activity.
+- Cancel and steer apply to the active turn only and never mutate chat history.
+- Loop and iteration guards bound one turn's work and reset at every new turn.
+  Usage is recorded per turn and aggregated over the chat lifetime
+  (informational only; no cumulative budget).
+- A chat is never closed by the gateway. Archival and deletion are control-plane
+  concerns.
+- If the gateway restarts while a turn is active, the stream reports the
+  interrupted turn with a terminal event before new messages are accepted.
 
 ## 6. Endpoints
 
 ```
-POST /v1/runs                        open a session
-GET  /v1/runs                        list active sessions (workspace_id + chat_id)
-GET  /v1/runs/{run_id}               status
-GET  /v1/runs/{run_id}/events        SSE stream; ?after=<seq> for replay
-POST /v1/runs/{run_id}/input         send a user message (starts a turn)
-POST /v1/runs/{run_id}/cancel        stop the current turn
-POST /v1/runs/{run_id}/close         stop everything and delete the session
-POST /v1/runs/{run_id}/tool-output   resolve a client tool call
-POST /v1/runs/{run_id}/approval      resolve an approval
-POST /v1/runs/{run_id}/steer         inject guidance mid turn
-POST /v1/runs/restore                reopen a session from client held context
-POST /v1/runs/fork                   branch a session from a live run or context
-GET  /v1/capabilities                event families and features emitted
+POST /v1/chats/{chat_id}/messages        send a message (starts a turn)
+GET  /v1/chats/{chat_id}/events          SSE stream; ?after=<seq> for replay
+POST /v1/chats/{chat_id}/cancel          stop the active turn
+POST /v1/chats/{chat_id}/tool-output     resolve a client tool call
+POST /v1/chats/{chat_id}/approval        resolve an approval
+POST /v1/chats/{chat_id}/steer           inject guidance mid-turn
+POST /v1/chats/{chat_id}/fork            branch conversation into a destination chat
+GET  /v1/capabilities                    event families and features emitted
 ```
 
-### Open a session
+### Send a message
 
 ```json
-POST /v1/runs
-{ "workspace_id": "...", "chat_id": "...", "team_id": "..." }
-```
-
-Response: `{ "run_id": "run_..." }`, then `run.started` on the events stream.
-
-### Send input
-
-```json
-POST /v1/runs/{run_id}/input
+POST /v1/chats/{chat_id}/messages
 { "message": "..." }
 ```
 
-The server emits `run.turn.started` with the message as the turn's input.
+The server emits `chat.turn.started` with the message as the turn's input.
+Rejected with `409` when a turn is already in progress.
+
+### Stream events
+
+`GET /v1/chats/{chat_id}/events` returns the chat event stream. Replay with
+`?after=<seq>` to receive every event strictly after that sequence number.
 
 ### Cancel
 
-Stops the current turn, emits `run.turn.cancelled`. The session stays alive and
-idle. In flight subagents are cancelled via context propagation.
-
-### Close
-
-Stops everything and deletes the session. Emits `run.closed` and terminates the
-stream.
+Stops the active turn, emits `chat.turn.cancelled`. The chat stays idle; new
+messages are accepted. In-flight subagents are cancelled via context
+propagation.
 
 ### Resolve a client tool call
 
 ```json
-POST /v1/runs/{run_id}/tool-output
+POST /v1/chats/{chat_id}/tool-output
 { "call_id": "...", "output": "...", "is_error": false }
 ```
 
 Resumes only the branch that issued the call. The server echoes
-`agent.tool.result`.
+`agent.tool.result`. Idempotent by `call_id`: duplicate calls return `409`.
+
+Every `agent.tool.request` carries an EdDSA signature so the client can verify
+the request originated from the execution plane before executing. The signature
+covers `{call_id, tool_name, args}` canonicalized per RFC 8785, signed with
+the same Ed25519 key that signs API key JWTs, and verified with the public key
+from `/.well-known/jwks.json`.
 
 ### Resolve an approval
 
 ```json
-POST /v1/runs/{run_id}/approval
+POST /v1/chats/{chat_id}/approval
 { "approval_id": "...", "approve": true, "reason": "..." }
 ```
 
@@ -172,12 +174,30 @@ subagent. The server echoes `approval.response`.
 ### Steer
 
 ```json
-POST /v1/runs/{run_id}/steer
+POST /v1/chats/{chat_id}/steer
 { "text": "...", "target_agent_id": "ag_..." }
 ```
 
 `target_agent_id` is optional; when omitted the guidance targets the
 orchestrator. The text is delivered at the next tool boundary.
+
+### Fork
+
+```json
+POST /v1/chats/{chat_id}/fork
+{ "destination_chat_id": "cht_..." }
+```
+
+Copies conversation context from the source chat into the destination chat.
+The client creates the destination chat first through the control plane
+(`POST /v1/workspaces/{workspace_id}/chats`), choosing the team there. The
+gateway validates that the destination chat exists, belongs to the same
+workspace and user, and has no history and no active turn. Violations answer
+`422`.
+
+After a successful fork, sending the first message to the destination chat
+starts execution from the copied history of the source chat at the fork point.
+The two chats evolve independently afterwards.
 
 ### Capabilities
 
@@ -186,21 +206,14 @@ can adapt without hardcoding a version.
 
 ## 7. Events
 
-### Session
+### Chat and turn
 
-- `run.started` — `{ workspace_id, team_id, model, forked_from? }`
-- `run.closed` — `{}`
-- `run.expired` — `{}`
-- `run.failed` — `{ code, message }`
-- `run.steered` — `{ text, target_agent_id? }`
+- `chat.turn.started` — `{ turn_id, completion_id, input, workspace_id, team_id, model, forked_from? }`. The user message is the turn trigger. On the first turn of a chat, this event also carries the workspace, team, and model metadata.
+- `chat.turn.completed` — `{ turn_id, completion_id, usage, cost, finish_reason }`
+- `chat.turn.cancelled` — `{ turn_id, completion_id, reason, usage }`
+- `chat.failed` — `{ code, message }`
+- `chat.steered` — `{ text, target_agent_id? }`
 - `ping` — `{}`
-
-### Turn
-
-- `run.turn.started` — `{ turn_id, input }`. The user message is the turn
-  trigger, so there is no separate `run.input` event.
-- `run.turn.completed` — `{ turn_id, usage, cost, finish_reason }`
-- `run.turn.cancelled` — `{ turn_id, reason, usage }`
 
 ### Agent
 
@@ -214,8 +227,8 @@ can adapt without hardcoding a version.
 - `agent.tool.start` — `{ call_id, tool_name, kind, args }`
 - `agent.tool.delta` — `{ call_id, delta }`
 - `agent.tool.complete` — `{ call_id, result, is_error, usage }`
-- `agent.tool.request` — `{ call_id, tool_name, args }`
-- `agent.tool.result` — `{ call_id, output }`
+- `agent.tool.request` — `{ call_id, tool_name, kind, args, signature }`
+- `agent.tool.result` — `{ call_id, output, is_error }`
 - `agent.escalate` — `{ escalation_id, agent_id, reason, tool_name, args }`
 - `agent.escalation.result` — `{ escalation_id, approve, reason }`
 - `agent.artifact` — `{ artifact_id, name, media_type, size }`
@@ -232,7 +245,7 @@ can adapt without hardcoding a version.
 - `approval.expire` — `{ approval_id }`
 
 `approval.request` is emitted only by the orchestrator. `origin_agent_id` is
-the orchestrator itself for self initiated approvals, or the escalating
+the orchestrator itself for self-initiated approvals, or the escalating
 subagent when the orchestrator escalates on its behalf.
 
 ## 8. Usage object
@@ -249,9 +262,9 @@ Every `done` and terminal event carries a `usage` object.
 }
 ```
 
-`agent.done`, `agent.tool.complete`, `run.turn.completed`, and
-`run.turn.cancelled` all carry it. `run.turn.completed` and
-`run.turn.cancelled` carry the turn total.
+`agent.done`, `agent.tool.complete`, `chat.turn.completed`, and
+`chat.turn.cancelled` all carry it. `chat.turn.completed` and
+`chat.turn.cancelled` carry the turn total.
 
 ## 9. Agent model
 
@@ -283,7 +296,8 @@ kind ∈ { server, client, knowledge, code }
 ```
 
 - `server` — executed by the platform
-- `client` — executed by the client, which returns the result
+- `client` — executed by the client, which returns the result. Signed with
+  EdDSA so the client verifies the request before executing.
 - `knowledge` — wiki, skills, and memory read and write
 - `code` — ephemeral sandbox execution (Sprite), with its own result fields
 
@@ -291,6 +305,60 @@ Server, knowledge, and code tools use `agent.tool.start`, optional
 `agent.tool.delta`, and `agent.tool.complete`. Client tools use
 `agent.tool.request` (pause the agent, ask the client) and `agent.tool.result`
 (resume with the client output).
+
+### Client tool signature
+
+Every `agent.tool.request` with `kind: "client"` carries a `signature` block:
+
+```json
+{
+  "call_id": "tc_01j5...",
+  "tool_name": "send_email",
+  "kind": "client",
+  "args": { "to": "user@example.com", "body": "..." },
+  "signature": {
+    "alg": "EdDSA",
+    "kid": "sig_01j5...",
+    "sig": "base64url_no_padding..."
+  }
+}
+```
+
+The canonical payload for verification is:
+
+```
+call_id + "\n" + tool_name + "\n" + canonical_json(args)
+```
+
+Where `canonical_json` follows RFC 8785 (sorted keys, no whitespace outside
+strings). The client verifies with the public key from
+`/.well-known/jwks.json`, matching `signature.kid`.
+
+### Client tool registration and permissions
+
+Client tools are **workspace-scoped resources** registered by the caller on the
+control plane (`POST /v1/workspaces/{workspace_id}/tools`). A tool carries a
+name, JSON Schema parameters, description, and an optional timeout (default
+120s). Once registered, the tool is assigned to agents through the existing
+`agent_definition.tools` list — a flat array of tool names.
+
+An agent sees a client tool only when:
+
+1. The tool name is in `agent_definition.tools`, and
+2. The tool is registered on the workspace.
+
+The `tools` list is the sole authorization mechanism: if `coder` has
+`send_email`, any subagent delegated from `coder` also sees `send_email`.
+There is no further derived restriction for client tools. If you do not want a
+subagent to call a client tool, do not put it in its definition.
+
+### Client tool timeout
+
+Each client tool has a configurable `timeout_seconds` (default 120). If
+`tool-output` does not arrive within the timeout, the gateway emits
+`agent.tool.result` with `is_error: true` and code `tool_timeout`.
+
+`tool-output` is idempotent by `call_id`: duplicate calls return `409`.
 
 ## 11. Delegation
 
@@ -309,7 +377,7 @@ completes; background mode means parent and child interleave.
 
 ## 12. Approval and escalation
 
-Approval is a two hop model. Only the orchestrator talks to the user.
+Approval is a two-hop model. Only the orchestrator talks to the user.
 
 ```
 subagent ─agent.escalate─▶ orchestrator ─approval.request─▶ user
@@ -324,91 +392,38 @@ subagent ─agent.escalate─▶ orchestrator ─approval.request─▶ user
   asked. It always originates from the orchestrator.
 - The user resolves via the approval endpoint, echoed as `approval.response`.
 - The orchestrator relays the outcome to the subagent via
-  `agent.escalation.result`, resuming or fail closed the subagent.
+  `agent.escalation.result`, resuming or fail-closing the subagent.
 - An approval that reaches its `deadline` emits `approval.expire` and the
   branch fails closed.
 
 ## 13. Context compaction
 
-Compaction is surfaced as two events so clients retain exactly what restore
-needs.
+Compaction is surfaced as two events so clients retain exactly what fork needs.
 
 - `agent.context.compacting` — compaction begins.
 - `agent.context.compacted` — `{ new_context }`. The summarized context that
   replaces the pruned history. This is the checkpoint from which a client
-  should retain orchestrator output for a later restore.
+  should retain orchestrator output for a later fork.
 
-## 14. Restore and fork
+## 14. Fork
 
-The server does not retain conversation data after a session ends. Restore and
-fork let a client reconstruct or branch a session from state it holds.
-
-### Restore
-
-```json
-POST /v1/runs/restore
-{
-  "workspace_id": "...",
-  "chat_id": "...",
-  "team_id": "...",
-  "orchestrator_context": [
-    { "kind": "compacted", "content": "<new_context>" },
-    { "kind": "assistant", "turn_id": "turn_01", "content": "<output>" },
-    { "kind": "assistant", "turn_id": "turn_02", "content": "<output>" }
-  ]
-}
-```
-
-The first element is the compacted context from the last
-`agent.context.compacted`. Subsequent elements are the orchestrator's assistant
-messages. The server reconstructs the orchestrator's state from this alone;
-subagents are not restored because they are ephemeral and their synthesis is
-already in the orchestrator output.
-
-### Fork
-
-Fork is a superset of restore with two source shapes.
+Fork copies conversation history from a source chat into a freshly created
+destination chat. The client creates the destination chat first through the
+control plane, then calls fork on the source chat.
 
 ```json
-POST /v1/runs/fork
-{
-  "workspace_id": "...",
-  "chat_id": "...",
-  "source": {
-    "type": "run_id",
-    "run_id": "run_...",
-    "event_id": "evt_..."   // optional
-  }
-}
+POST /v1/chats/{chat_id}/fork
+{ "destination_chat_id": "cht_..." }
 ```
 
-```json
-POST /v1/runs/fork
-{
-  "workspace_id": "...",
-  "chat_id": "...",
-  "source": {
-    "type": "context",
-    "orchestrator_context": [ ... ]
-  }
-}
-```
+The gateway validates:
+- The destination chat exists, belongs to the same workspace and user.
+- The destination chat has no history and no active turn.
 
-Fork from a live run snapshots the source run's state. With only `run_id`, the
-fork starts from the last completed turn. With `event_id`, the fork starts from
-that exact event in the source run's history. Fork from `context` behaves like
-restore but marks the new run as divergent.
-
-Both shapes return:
-
-```json
-{ "run_id": "run_new", "forked_from": "run_old" }
-```
-
-`forked_from` also appears on the new session's `run.started`. Fork from
-`event_id` requires the source run to still be live, since the server only
-retains state for live sessions; dead sessions are restored from client held
-context.
+After a successful fork, the destination chat's first `chat.turn.started`
+carries `forked_from: "cht_source"`. The two chats evolve independently
+afterwards. Sending the first message to the destination starts execution from
+the copied history at the fork point.
 
 ## 15. Extension and versioning
 
@@ -428,21 +443,20 @@ emits, so it adapts without guessing.
 ### Simple turn
 
 ```
-run.started
-run.turn.started { input: "..." }
+chat.turn.started { input: "...", workspace_id: "...", team_id: "..." }
 agent.started { role: "orchestrator" }
 agent.plan { plan: "..." }
 agent.text.delta { delta: "..." }
 agent.text.delta { delta: "..." }
 agent.text.done { text: "..." }
 agent.done { status: "completed", usage: {...} }
-run.turn.completed { usage: {...} }
+chat.turn.completed { usage: {...} }
 ```
 
 ### Delegation
 
 ```
-agent.delegated { child_name: "researcher", mode: "foreground", title: "Raccogli traffico", task: "Raccogli i dati di traffico degli ultimi 7 giorni" }
+agent.delegated { child_name: "researcher", mode: "foreground", title: "Gather traffic", task: "Gather last 7 days of traffic data" }
 agent.started { name: "researcher", role: "member", parent_id: "..." }
 agent.reasoning.delta { delta: "..." }
 agent.tool.start { tool_name: "read_wiki", kind: "knowledge" }
@@ -466,6 +480,18 @@ agent.tool.complete { result: "...", usage: {...} }
 ### Client tool
 
 ```
-agent.tool.request { call_id: "...", tool_name: "lookup_order", kind implied client }
+agent.tool.request { call_id: "...", tool_name: "lookup_order", kind: "client", signature: {...} }
 agent.tool.result { call_id: "...", output: "..." }   // echoed from tool-output
+```
+
+### Fork
+
+```
+POST /v1/chats/cht_src/fork { "destination_chat_id": "cht_dst" }
+→ 200 OK
+
+POST /v1/chats/cht_dst/messages { "message": "continue from here" }
+chat.turn.started { input: "continue from here", forked_from: "cht_src", ... }
+agent.started { role: "orchestrator" }
+...
 ```

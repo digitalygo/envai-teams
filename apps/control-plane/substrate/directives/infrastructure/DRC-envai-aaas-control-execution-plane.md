@@ -24,7 +24,7 @@ Envai AaaS must serve configuration and streaming through separate runtimes insi
 - The repository root must be `envai-api` as the single monorepo. Laravel must live in `apps/control-plane/` with `app/`, `routes/`, `database/`, `config/`, `tests/`, `composer.json`, `package.json`, `vite.config.js`, `phpunit.xml`, `bootstrap/`, `public/`, `storage/`, `resources/`, `docker/` and `substrate/`. Go must live in `apps/execution-plane/` with `cmd/gateway/main.go` plus `internal/gateway`, `internal/orchestrator`, `internal/subagent`, `internal/fakesystem`, `internal/sprites` and `internal/completions`.
 - Shared contracts must live in `packages/contracts/` for the OpenAPI 3.1 document and `events.json`. The optional local fake filesystem module must live in `packages/fake-filesystem/` when vendored. The edge contract must live in `infra/edge/Caddyfile`.
 - Product documents `docs/envai-aaas-progetto.md`, `docs/envai-aaas-infra.md`, `docs/envai-aaas-orchestrazione.md` and `docs/envai-aaas-direttive.md` must remain at the repository root. No new Laravel base folder may be created without approval according to `AGENTS.md`.
-- The root `.env.example` must remain a valid docker compose env file and a copy must also exist in `apps/control-plane/.env.example` for local artisan usage.
+- The root `.env.example` must remain a valid docker compose env file and the single source for local configuration; the Laravel control plane consumes the root `.env` through a container bind mount, so no per-app env file exists.
 
 ### Root composition
 

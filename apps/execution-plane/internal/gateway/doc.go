@@ -1,6 +1,8 @@
 // Package gateway — execution plane HTTP surface. It serves the Agent Team
-// Protocol run surface (/api/v1/runs*, /api/v1/capabilities) over SSE plus
+// Protocol chat surface (/api/v1/chats/*, /api/v1/capabilities) over SSE plus
 // control endpoints, protected by JWT auth; the stream never goes through
-// PHP. See docs/envai-aaas-orchestrazione.md for design.
+// PHP. The chat is the only execution entity: messages open turns, replay and
+// steer apply per chat, and there is no run or session lifecycle. See
+// docs/envai-aaas-orchestrazione.md for design.
 // Monorepo: github.com/digitalygo/envai-api/apps/execution-plane/internal/gateway
 package gateway
