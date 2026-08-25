@@ -72,7 +72,7 @@ func TestBuildSubagentToolsGating(t *testing.T) {
 			t.Parallel()
 			// fs and ce are nil: the tools must still be listed and the
 			// gating is purely permission-driven.
-			tools := buildSubagentTools(nil, nil, tt.derived, tt.def)
+			tools := buildSubagentTools(nil, nil, tt.derived, tt.def, nil)
 			got := make([]string, len(tools))
 			for i, tool := range tools {
 				got[i] = tool.Name
@@ -88,7 +88,7 @@ func TestBuildSubagentToolsKinds(t *testing.T) {
 	t.Parallel()
 	tools := buildSubagentTools(nil, nil, subagent.PermissionSet{
 		"read": true, "list": true, "stat": true, "write": true, "execute": true,
-	}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true})
+	}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, nil)
 	if len(tools) != 11 {
 		t.Fatalf("tool count = %d, want 11", len(tools))
 	}

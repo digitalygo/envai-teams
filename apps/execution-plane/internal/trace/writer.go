@@ -75,6 +75,11 @@ var keepKeys = map[string]bool{
 	"artifact_id":       true,
 	"media_type":        true,
 	"size":              true,
+	// signature keeps the key id of a client tool request while the sig is
+	// stripped by the content blacklist; is_error is the boolean error flag
+	// of a client tool result (metadata, like status/code).
+	"signature": true,
+	"is_error":  true,
 }
 
 // excludeKeys is the content blacklist applied at EVERY nesting level: the
@@ -92,6 +97,9 @@ var excludeKeys = map[string]bool{
 	"summary":     true,
 	"new_context": true,
 	"content":     true,
+	// sig is the base64url EdDSA signature of a client tool request: never
+	// persisted (the signature authenticates the wire event, not the trace).
+	"sig": true,
 }
 
 // Sanitize returns the metadata-only view of an event payload: top-level

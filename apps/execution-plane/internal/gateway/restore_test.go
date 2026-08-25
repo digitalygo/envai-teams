@@ -50,15 +50,26 @@ func gwTeam() orchestrator.TeamDefinition {
 }
 
 // gwProvider answers Chat immediately, or blocks when block is set.
+// blocked is closed the moment a blocking Chat enters its wait, and
+// releaseOnce unblocks it; both are safe to use from the test goroutine.
 type gwProvider struct {
-	mu      sync.Mutex
-	block   bool
-	release chan struct{}
+	mu       sync.Mutex
+	block    bool
+	blocked  chan struct{}
+	release  chan struct{}
+	released bool
 }
 
 func (p *gwProvider) Chat(ctx context.Context, model string, messages []orchestrator.Message, tools []orchestrator.Tool) (orchestrator.ProviderResponse, error) {
 	p.mu.Lock()
 	block := p.block
+	if block && p.blocked != nil {
+		select {
+		case <-p.blocked:
+		default:
+			close(p.blocked)
+		}
+	}
 	p.mu.Unlock()
 	if block {
 		select {
@@ -73,6 +84,17 @@ func (p *gwProvider) Chat(ctx context.Context, model string, messages []orchestr
 		CompletionTokens: 3,
 		Model:            model,
 	}, nil
+}
+
+// releaseOnce unblocks a blocking Chat; idempotent so test cleanup and the
+// test body can both release safely.
+func (p *gwProvider) releaseOnce() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.released {
+		close(p.release)
+		p.released = true
+	}
 }
 
 // gwTargetResolver resolves chat targets: cht_1 exists, everything else is
@@ -267,11 +289,11 @@ func TestRestoreChatTurnInProgress(t *testing.T) {
 	t.Parallel()
 
 	resolver := &gwFakeResolver{team: gwTeam(), model: "model_test"}
-	provider := &gwProvider{block: true, release: make(chan struct{})}
+	provider := &gwProvider{block: true, blocked: make(chan struct{}), release: make(chan struct{})}
 	rt := orchestrator.NewRuntime(resolver, provider, subagent.Config{SubagentDepth: 1})
 	mgr := chat.NewManager(rt, resolver, chat.Config{})
 	a := &api{mgr: mgr, authDB: gwTargetResolver{}}
-	t.Cleanup(func() { close(provider.release) })
+	t.Cleanup(provider.releaseOnce)
 
 	// Open a turn via the messages endpoint, routed like production.
 	msgReq := httptest.NewRequest(http.MethodPost, "/api/v1/chats/cht_1/messages", strings.NewReader(`{"message":"run"}`))
@@ -283,14 +305,12 @@ func TestRestoreChatTurnInProgress(t *testing.T) {
 	if msgRec.Code != http.StatusAccepted {
 		t.Fatalf("messages status = %d, want 202", msgRec.Code)
 	}
-	// Wait until the turn goroutine is inside the provider call.
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		c, _ := mgr.Get("cht_1")
-		if c != nil && c.TurnInProgress() {
-			break
-		}
-		time.Sleep(2 * time.Millisecond)
+	// Wait until the turn goroutine is actually blocked inside the provider
+	// call, so the turn is provably in flight before the restore attempt.
+	select {
+	case <-provider.blocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("provider Chat never blocked")
 	}
 
 	rec := serveRestore(t, a, restoreRequest(t, "cht_1", validRestoreBody))
@@ -302,10 +322,8 @@ func TestRestoreChatTurnInProgress(t *testing.T) {
 	}
 
 	// The active turn completes unaffected.
-	provider.mu.Lock()
-	provider.block = false
-	provider.mu.Unlock()
-	deadline = time.Now().Add(5 * time.Second)
+	provider.releaseOnce()
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		c, _ := mgr.Get("cht_1")
 		if c == nil || !c.TurnInProgress() {

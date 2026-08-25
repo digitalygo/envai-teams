@@ -9,10 +9,17 @@ import (
 type Message struct {
 	Role    string
 	Content string
+	// ToolCalls carries the assistant tool calls of this message: the
+	// provider wire format serializes them as tool_calls so a multi-turn
+	// tool loop keeps the provider's call ids stable across requests.
+	ToolCalls []ToolCall
+	// ToolCallID is the provider tool call id a role=tool message answers;
+	// the provider wire format serializes it as tool_call_id.
+	ToolCallID string
 	// Compact marks a system message that carries a compaction summary: it
 	// is persisted into chat_contexts as {role:"system", compact:true} and
 	// never appears in the provider wire format (openrouter.go serializes
-	// only Role and Content).
+	// only the wire-relevant fields).
 	Compact bool
 }
 

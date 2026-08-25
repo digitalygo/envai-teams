@@ -172,3 +172,20 @@ func indexOf(types []string, want string) int {
 	}
 	return -1
 }
+
+// messagesEqual compares two orchestrator messages field by field
+// (Message now carries slices, so == is unavailable).
+func messagesEqual(a, b orchestrator.Message) bool {
+	if a.Role != b.Role || a.Content != b.Content || a.Compact != b.Compact || a.ToolCallID != b.ToolCallID {
+		return false
+	}
+	if len(a.ToolCalls) != len(b.ToolCalls) {
+		return false
+	}
+	for i := range a.ToolCalls {
+		if a.ToolCalls[i] != b.ToolCalls[i] {
+			return false
+		}
+	}
+	return true
+}
