@@ -55,4 +55,9 @@ class Workspace extends Model
     {
         return $this->hasMany(Chat::class);
     }
+
+    public function tools(): HasMany
+    {
+        return $this->hasMany(WorkspaceTool::class);
+    }
 }
