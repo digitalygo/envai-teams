@@ -74,14 +74,16 @@ fresh: ## Alias for migrate-fresh
 pint: ## Run pint formatter
 	$(DC) $(CP) ./vendor/bin/pint --dirty $(ARGS)
 
-install: ## First-time setup (env, control-plane deps, key, migrate)
+# Single root .env is bind-mounted into control-plane, scheduler and queue-worker;
+# key:generate runs only when APP_KEY is empty in .env (stdout suppressed so the
+# key is never printed).
+install: ## First-time setup (root .env, deps, key, migrate)
 	cp -n .env.example .env 2>/dev/null || true
-	cp -n apps/control-plane/.env.example apps/control-plane/.env 2>/dev/null || true
 	$(COMPOSE) up -d --build pgsql redis $(CP)
 	@echo "waiting for Postgres and the control-plane container..."
 	@sleep 4
 	$(DC) $(CP) composer install --no-interaction
-	$(DC) $(CP) php artisan key:generate --no-interaction || true
+	@grep -qE '^APP_KEY=.+$$' .env 2>/dev/null || $(DC) $(CP) php artisan key:generate --no-interaction >/dev/null
 	$(DC) $(CP) php artisan migrate --no-interaction
 	@echo "install done — run: make up or make up-edge"
 
