@@ -95,10 +95,11 @@ describe('SigningKey', function (): void {
         expect($fresh->activated_at)->toBeInstanceOf(DateTimeInterface::class);
     });
 
-    it('hides private_key from array representation', function (): void {
+    it('hides private key material from array representation', function (): void {
         $signingKey = SigningKey::factory()->create();
 
         expect($signingKey->toArray())->not->toHaveKey('private_key');
+        expect($signingKey->toArray())->not->toHaveKey('execution_private_key_envelope');
         expect($signingKey->toArray())->toHaveKey('public_key');
     });
 
@@ -121,11 +122,13 @@ describe('SigningKey', function (): void {
             'activated_at',
             'created_at',
             'updated_at',
+            'execution_private_key_envelope',
         ]);
         expect($columns->get('algorithm')['default'])->toBe("'EdDSA'::character varying");
         expect($columns->get('is_active')['default'])->toBe('false');
         expect($columns->get('is_active')['nullable'])->toBeFalse();
         expect($columns->get('activated_at')['nullable'])->toBeTrue();
+        expect($columns->get('execution_private_key_envelope')['nullable'])->toBeTrue();
     });
 
     it('defines no foreign keys', function (): void {

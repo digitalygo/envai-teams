@@ -4,10 +4,11 @@ declare(strict_types=1);
 
 use App\Models\ApiKey;
 use App\Models\SigningKey;
+use App\Services\Auth\JwtCodec;
+use App\Services\Auth\SigningKeyEnvelope;
 use App\Services\Auth\SigningKeyService;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Crypt;
-use PDOException;
 
 function signingKeyService(): SigningKeyService
 {
@@ -157,6 +158,26 @@ describe('SigningKeyService', function (): void {
 
         expect($jwks)->toHaveCount(2);
         expect(array_column($jwks, 'kid'))->toContain($first->id)->toContain($next->id);
+    });
+
+    it('writes the execution envelope when the KEK is configured', function (): void {
+        config(['services.execution_kek' => base64_encode(str_repeat('k', 32))]);
+
+        $signingKey = signingKeyService()->ensureActive();
+
+        expect($signingKey->execution_private_key_envelope)->not->toBeNull();
+
+        $envelope = new SigningKeyEnvelope(app(JwtCodec::class), (string) config('services.execution_kek'));
+        expect($envelope->unwrap($signingKey->id, $signingKey->execution_private_key_envelope))
+            ->toBe(Crypt::decryptString($signingKey->private_key));
+    });
+
+    it('skips the execution envelope when the KEK is not configured', function (): void {
+        config(['services.execution_kek' => null]);
+
+        $signingKey = signingKeyService()->ensureActive();
+
+        expect($signingKey->execution_private_key_envelope)->toBeNull();
     });
 
     it('throws when a stored public key is not valid PEM', function (): void {

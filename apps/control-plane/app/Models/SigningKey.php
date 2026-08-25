@@ -26,6 +26,7 @@ class SigningKey extends Model
         'algorithm',
         'public_key',
         'private_key',
+        'execution_private_key_envelope',
         'is_active',
         'activated_at',
     ];
@@ -35,6 +36,7 @@ class SigningKey extends Model
      */
     protected $hidden = [
         'private_key',
+        'execution_private_key_envelope',
     ];
 
     /**
