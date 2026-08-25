@@ -208,7 +208,7 @@ can adapt without hardcoding a version.
 
 ### Chat and turn
 
-- `chat.turn.started` — `{ turn_id, completion_id, input, workspace_id, team_id, model, forked_from? }`. The user message is the turn trigger; on the first turn it also carries the chat metadata previously on `run.started`.
+- `chat.turn.started` — `{ turn_id, completion_id, input, workspace_id, team_id, model, forked_from? }`. The user message is the turn trigger. On the first turn of a chat, this event also carries the workspace, team, and model metadata.
 - `chat.turn.completed` — `{ turn_id, completion_id, usage, cost, finish_reason }`
 - `chat.turn.cancelled` — `{ turn_id, completion_id, reason, usage }`
 - `chat.failed` — `{ code, message }`
