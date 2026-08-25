@@ -8,7 +8,6 @@ See `docs/envai-aaas-progetto.md` (product v0.7), `docs/envai-aaas-infra.md` (in
 
 ```bash
 cp .env.example .env
-cp apps/control-plane/.env.example apps/control-plane/.env  # if present
 make install   # pgsql+redis up, composer install, key:generate, migrate
 make up        # control-plane :80, gateway :8081, pgbouncer :6432
 make artisan ARGS="migrate --help"

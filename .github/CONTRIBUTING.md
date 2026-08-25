@@ -65,6 +65,7 @@ docker-compose exec app php artisan migrate
 - `.env` files must store **only secrets** (API keys, passwords, salts, tokens). Runtime settings such as `APP_URL`, `APP_DEBUG`, locales, log channels, and similar toggles must live in versioned configuration (for example, our Docker Compose files).
 - Docker Compose files **must not** use `env_file`. Declare each variable explicitly under `environment` so contributors immediately see which secrets they must provide in their personal `.env`.
 - Non-secret defaults should be hard-coded in Compose (for example, `APP_ENV=production`), while secrets must reference `${VAR_NAME}` placeholders and be documented in `.env.example`.
+- The repository uses a single root `.env` shared by Docker Compose and the Laravel control plane via container bind mount.
 
 ## No-Comments Policy
 

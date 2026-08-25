@@ -149,8 +149,7 @@ o <task state="running">Background task started</task> e poi <task state="comple
 ## 7. File da aggiungere al repo
 
 - `AGENTS.md` alla radice — copia sezioni 3 e 4 per i coding agent
-- `apps/control-plane/.env.example` con `JWT_KID`, `JWT_PRIVATE_KEY`, `JWKS_TTL`
-- `apps/execution-plane/.env.example` con `JWKS_URL`, `REDIS_URL`, `DATABASE_URL`, `SUBAGENT_DEPTH=1`
+- un solo `.env.example` alla radice con le variabili per entrambi i piani: `JWT_KID`, `JWT_PRIVATE_KEY`, `JWKS_TTL` per il control plane, `JWKS_URL`, `REDIS_URL`, `DATABASE_URL`, `SUBAGENT_DEPTH` per il gateway; documentate nel template di radice e iniettate esplicitamente via `environment` in `compose.yaml`
 - `packages/contracts/openapi.yaml` generato da Laravel + Go
 
 ---
