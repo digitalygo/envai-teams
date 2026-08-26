@@ -3,6 +3,8 @@
 use App\Http\Middleware\RequireDevelopmentOrTestingEnvironment;
 use App\Services\AI\Exceptions\ProviderResponseException;
 use App\Services\AI\Exceptions\UnknownModelException;
+use App\Services\FakeFilesystem\Exceptions\FakeFilesystemException;
+use App\Services\FakeFilesystem\Exceptions\FakeFilesystemFailure;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -147,8 +149,30 @@ return Application::configure(basePath: dirname(__DIR__))
             return null;
         });
 
+        $exceptions->render(function (FakeFilesystemException $e, Request $request): ?JsonResponse {
+            if ($request->is('api/*')) {
+                [$type, $message, $status] = match ($e->failure()) {
+                    FakeFilesystemFailure::NotFound => ['file_not_found', 'The requested file or directory was not found.', 404],
+                    FakeFilesystemFailure::Conflict => ['file_conflict', 'The operation conflicts with the current state of the file or directory.', 409],
+                    FakeFilesystemFailure::InvalidPath => ['invalid_path', 'The provided path is invalid.', 422],
+                    FakeFilesystemFailure::Truncated => ['file_too_large', 'The file is too large to read.', 422],
+                    FakeFilesystemFailure::MalformedResponse => ['file_service_error', 'The file service returned an invalid response.', 422],
+                    FakeFilesystemFailure::Unavailable => ['file_service_unavailable', 'The file service is temporarily unavailable.', 503],
+                };
+
+                return response()->json([
+                    'error' => [
+                        'type' => $type,
+                        'message' => $message,
+                    ],
+                ], $status);
+            }
+
+            return null;
+        });
+
         $exceptions->render(function (Throwable $e, Request $request): ?JsonResponse {
-            if ($request->is('api/*') && ! $e instanceof AuthenticationException && ! $e instanceof ValidationException && ! $e instanceof NotFoundHttpException && ! $e instanceof AccessDeniedHttpException && ! $e instanceof UnknownModelException && ! $e instanceof ProviderResponseException) {
+            if ($request->is('api/*') && ! $e instanceof AuthenticationException && ! $e instanceof ValidationException && ! $e instanceof NotFoundHttpException && ! $e instanceof AccessDeniedHttpException && ! $e instanceof UnknownModelException && ! $e instanceof ProviderResponseException && ! $e instanceof FakeFilesystemException) {
                 return response()->json([
                     'error' => [
                         'type' => 'server_error',

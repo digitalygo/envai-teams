@@ -68,7 +68,7 @@ describe('Store Workspace scaffolds the fake filesystem', function (): void {
                 ->once()
                 ->with('Failed to scaffold fake filesystem for workspace.', [
                     'workspace_id' => $workspaceId,
-                    'error' => 'Fake filesystem command "mkdir" failed: mkdir: disk full',
+                    'error' => 'Fake filesystem command "mkdir" failed: the file service is unavailable',
                 ]);
         } finally {
             config()->set('envai.fake_filesystem.api_url', '');

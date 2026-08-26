@@ -2,9 +2,21 @@
 
 declare(strict_types=1);
 
+use App\Services\FakeFilesystem\Exceptions\FakeFilesystemException;
 use Tests\TestCase;
 
 pest()->extend(TestCase::class);
+
+function expectFakeFilesystemFailure(callable $callback): FakeFilesystemException
+{
+    try {
+        $callback();
+    } catch (FakeFilesystemException $e) {
+        return $e;
+    }
+
+    throw new RuntimeException('Expected a FakeFilesystemException to be thrown.');
+}
 
 function validPngBase64(): string
 {

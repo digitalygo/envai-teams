@@ -278,18 +278,16 @@ POST   /api/v1/chats/{chat_id}/approval      : risolve una richiesta di approvaz
 POST   /api/v1/chats/{chat_id}/fork          : copia lo storico della chat in una chat di destinazione
 GET    /api/v1/capabilities                  : famiglie di eventi e feature emesse
 
-# stato workspace (Laravel; nessuno storico conversazione: lo storico è il flusso eventi della chat)
-GET    /api/v1/workspaces/{workspace_id}/memory
-PUT    /api/v1/workspaces/{workspace_id}/memory
-
-# conoscenza (alternativa a modifica diretta via agenti curatori, Laravel)
-GET    /api/v1/workspaces/{workspace_id}/wiki
-PUT    /api/v1/workspaces/{workspace_id}/wiki/{page}
-GET    /api/v1/workspaces/{workspace_id}/skills
-PUT    /api/v1/workspaces/{workspace_id}/skills/{skill}
+# file workspace (Laravel; fake filesystem api; nessuno storico conversazione: lo storico è il flusso eventi della chat)
+GET    /api/v1/workspaces/{workspace_id}/files?path=<path>                  — legge file o directory (path assoluto; `/` solo per la radice)
+POST   /api/v1/workspaces/{workspace_id}/files                             — crea file (path + content; crea le directory mancanti)
+PUT    /api/v1/workspaces/{workspace_id}/files                             — aggiorna file (path + content)
+DELETE /api/v1/workspaces/{workspace_id}/files?path=<path>&recursive=<bool> — cancella file o directory (recursive per le non vuote)
+GET    /api/v1/workspaces/{workspace_id}/files/download?path=<path>        — scarica il file come attachment
+POST   /api/v1/workspaces/{workspace_id}/files/convert-to-pdf              — converte .md/.markdown/.txt in pdf (attachment; la conversione avviene nel fake filesystem service, pandoc/typst sidecar, auth e throttle restano qui)
 ```
 
-L'edge proxy instrada le richieste per path: `/api/v1/api-keys`, `/api/v1/agents`, `/api/v1/teams`, `/api/v1/workspaces`, `/api/v1/models`, `/api/v1/memory`, `/api/v1/wiki`, `/api/v1/skills` verso Laravel, `/api/v1/chats*` e `/api/v1/capabilities` verso Go. I path legacy `/v1` non sono alias supportati e non ricevono redirect, in particolare per POST e stream.
+L'edge proxy instrada le richieste per path: `/api/v1/api-keys`, `/api/v1/agents`, `/api/v1/teams`, `/api/v1/workspaces` (incluso `/files`), `/api/v1/models`, `/api/v1/memory`, `/api/v1/wiki`, `/api/v1/skills` verso Laravel, `/api/v1/chats*` e `/api/v1/capabilities` verso Go. I path legacy `/v1` non sono alias supportati e non ricevono redirect, in particolare per POST e stream.
 
 La chat seleziona il team alla creazione (`team_id` su `POST /api/v1/workspaces/{workspace_id}/chats`); il workspace possiede lo stato, non il team. Nel codice Laravel le route sono registrate nel gruppo `v1` di `routes/api.php` e il prefisso applicativo `/api` le espone come `/api/v1`.
 

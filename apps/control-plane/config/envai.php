@@ -14,6 +14,13 @@ return [
     'fake_filesystem' => [
         'api_url' => env('FAKESYSTEM_API_URL'),
         'http_timeout' => (int) env('FAKESYSTEM_HTTP_TIMEOUT', 30),
+        'limits' => [
+            'max_content_bytes' => (int) env('FAKESYSTEM_MAX_CONTENT_BYTES', 1048576),
+            'max_lines' => (int) env('FAKESYSTEM_MAX_LINES', 1000),
+            'max_memory_chars' => (int) env('FAKESYSTEM_MAX_MEMORY_CHARS', 12000),
+            'max_entries' => (int) env('FAKESYSTEM_MAX_ENTRIES', 500),
+            'max_binary_bytes' => (int) env('FAKESYSTEM_MAX_BINARY_BYTES', 10485760),
+        ],
     ],
 
     'images' => [

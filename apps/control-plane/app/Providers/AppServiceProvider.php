@@ -24,11 +24,6 @@ use Illuminate\Support\ServiceProvider;
 
 final class AppServiceProvider extends ServiceProvider
 {
-    public function register(): void
-    {
-        //
-    }
-
     public function boot(): void
     {
         Gate::policy(ApiKey::class, ApiKeyPolicy::class);

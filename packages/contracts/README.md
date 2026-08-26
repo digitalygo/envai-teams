@@ -42,7 +42,9 @@ the only execution entity: one chat holds one history and hosts many turns,
 with no parallel run or session lifecycle. The control plane (Laravel)
 exposes workspaces, chats, completion metadata, agent definitions, teams, the
 LLM model catalog, api keys, image operations, signed artifacts, provider
-webhooks and the public JWKS endpoint. Every endpoint carries request and
+webhooks, the workspace files api (read, write, download and pdf conversion of
+the workspace fake filesystem: wiki, skills and `MEMORY.md` are plain files
+under it) and the public JWKS endpoint. Every endpoint carries request and
 response schemas; the events stream references `events.json` through external
 `$ref` for the envelope and per-type payloads. Auth is the long lived api key
 jwt (`envai_sk_<ulid><jwt>`) sent as a bearer token and validated against the
