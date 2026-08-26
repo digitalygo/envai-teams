@@ -135,6 +135,75 @@ func TestOpenRouterChatToolCalls(t *testing.T) {
 	}
 }
 
+// TestWireChatMessageToolFidelity verifies the provider wire format keeps
+// the assistant tool_calls (id, type, function{name, arguments}) and the
+// role=tool tool_call_id: without them a multi-turn tool loop would lose the
+// provider call ids on the wire.
+func TestWireChatMessageToolFidelity(t *testing.T) {
+	t.Parallel()
+	messages := []Message{
+		{Role: "assistant", Content: "", ToolCalls: []ToolCall{
+			{ID: "call_1", Name: "delegate_task", Arguments: `{"description":"x"}`},
+			{ID: "call_2", Name: "send_email", Arguments: `{"to":"a@b.c"}`},
+		}},
+		{Role: "tool", Content: "ok", ToolCallID: "call_1"},
+		{Role: "tool", Content: `{"sent":true}`, ToolCallID: "call_2"},
+		{Role: "user", Content: "plain"},
+	}
+	req := buildWireChatRequest("m", messages, nil, false)
+	b, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(b, &body); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	msgs, ok := body["messages"].([]any)
+	if !ok || len(msgs) != 4 {
+		t.Fatalf("messages = %v, want 4", body["messages"])
+	}
+
+	asst := msgs[0].(map[string]any)
+	tcs, ok := asst["tool_calls"].([]any)
+	if !ok || len(tcs) != 2 {
+		t.Fatalf("assistant tool_calls = %v, want 2", asst["tool_calls"])
+	}
+	call1 := tcs[0].(map[string]any)
+	if call1["id"] != "call_1" || call1["type"] != "function" {
+		t.Errorf("tool_call[0] = %v, want id call_1 / type function", call1)
+	}
+	fn := call1["function"].(map[string]any)
+	if fn["name"] != "delegate_task" || fn["arguments"] != `{"description":"x"}` {
+		t.Errorf("tool_call[0].function = %v", fn)
+	}
+	call2 := tcs[1].(map[string]any)
+	if call2["id"] != "call_2" || call2["type"] != "function" {
+		t.Errorf("tool_call[1] = %v, want id call_2 / type function", call2)
+	}
+	fn2 := call2["function"].(map[string]any)
+	if fn2["name"] != "send_email" || fn2["arguments"] != `{"to":"a@b.c"}` {
+		t.Errorf("tool_call[1].function = %v", fn2)
+	}
+
+	tool1 := msgs[1].(map[string]any)
+	if tool1["role"] != "tool" || tool1["tool_call_id"] != "call_1" || tool1["content"] != "ok" {
+		t.Errorf("tool message[1] = %v, want tool_call_id call_1", tool1)
+	}
+	tool2 := msgs[2].(map[string]any)
+	if tool2["role"] != "tool" || tool2["tool_call_id"] != "call_2" {
+		t.Errorf("tool message[2] = %v, want tool_call_id call_2", tool2)
+	}
+	// Plain messages carry no tool fields.
+	plain := msgs[3].(map[string]any)
+	if _, ok := plain["tool_calls"]; ok {
+		t.Errorf("user message carries tool_calls: %v", plain)
+	}
+	if _, ok := plain["tool_call_id"]; ok {
+		t.Errorf("user message carries tool_call_id: %v", plain)
+	}
+}
+
 func TestOpenRouterChatParsesUsageCost(t *testing.T) {
 	t.Parallel()
 	const cost = 0.000023

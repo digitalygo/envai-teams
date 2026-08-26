@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/digitalygo/envai-api/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/subagent"
 	"golang.org/x/sync/errgroup"
 )
@@ -96,6 +97,17 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 			fg = append(fg, i)
 			fgArgs[i] = a
 		default:
+			// Client tools authorized for the orchestrator are delegated to
+			// the per-turn broker, never to the built-in executor; the
+			// broker signs the request, emits agent.tool.request and blocks
+			// the branch until the client posts tool-output (or the timeout
+			// fires, or the turn is cancelled). The provider call id of the
+			// tool call stays the message binding: the loop pairs each
+			// result with the matching ToolCall.ID.
+			if def, ok := st.parentClientToolByName[tc.Name]; ok {
+				results[i] = rt.executeParentClientTool(st, tc, def)
+				continue
+			}
 			results[i] = toolResult{content: StructuredToolError("unknown_tool", "unknown tool: "+tc.Name), isError: true}
 		}
 	}
@@ -118,6 +130,23 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 		}
 	}
 	return results, nil
+}
+
+// executeParentClientTool runs one client tool call of the orchestrator
+// through the per-turn broker: the broker signs the request, emits
+// agent.tool.request, waits for the client output (or the deadline) and
+// returns the tool message content the loop appends as role=tool. A nil
+// broker or a registry not configured answers a structured error; a broken
+// request emission fails the turn (the stream is unusable anyway).
+func (rt *Runtime) executeParentClientTool(st *turnState, tc ToolCall, def clienttools.Definition) toolResult {
+	if st.clientTools == nil {
+		return toolResult{content: StructuredToolError("client_tools_error", "client tools are not configured for this chat"), isError: true}
+	}
+	output, isError, err := st.clientTools.Request(st.ctx, def, json.RawMessage(tc.Arguments), parentClientToolEmit(st))
+	if err != nil {
+		return toolResult{content: StructuredToolError("client_tools_error", sanitizeError(err)), isError: true}
+	}
+	return toolResult{content: output, isError: isError}
 }
 
 func (rt *Runtime) executeForegroundDelegate(ctx context.Context, st *turnState, a delegateArgs) toolResult {

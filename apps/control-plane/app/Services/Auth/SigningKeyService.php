@@ -90,6 +90,11 @@ final class SigningKeyService
             'is_active' => true,
             'activated_at' => now(),
         ]);
+        $signingKey->setUniqueIds();
+
+        if ($envelope = SigningKeyEnvelope::fromConfig()) {
+            $signingKey->execution_private_key_envelope = $envelope->wrap($signingKey->id, $pair['private_key']);
+        }
 
         try {
             DB::transaction(function () use ($signingKey): void {

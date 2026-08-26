@@ -3,9 +3,11 @@ package orchestrator
 import (
 	"context"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 
+	"github.com/digitalygo/envai-api/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/fakesystem"
 )
 
@@ -40,6 +42,17 @@ type turnState struct {
 	usageMu sync.Mutex
 	bg      *bgScheduler
 	inject  chan string
+
+	// clientTools is the per-turn broker of pending client tool calls
+	// (CompletionRequest.ClientTools, created by the chat at StartTurn).
+	clientTools *clienttools.Broker
+	// clientDefs is the workspace client tool registry, loaded once per
+	// turn; parentClientTools is the orchestrator's resolved intersection
+	// with its external_tools_enabled names (authorized order) and
+	// parentClientToolByName its name lookup for dispatch.
+	clientDefs             []clienttools.Definition
+	parentClientTools      []clienttools.Definition
+	parentClientToolByName map[string]clienttools.Definition
 }
 
 func (st *turnState) emit(t string, agent *AgentRef, payload map[string]any) error {
@@ -103,6 +116,12 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		delegateTool := DelegateTaskTool(invocableNames(st.team), strings.Join(invocableDescriptions(st.team), ", "))
 		msgs := rt.buildParentMessages(st)
 		tools := []Tool{delegateTool}
+		// Client tools authorized for the orchestrator follow the delegate
+		// tool, in external_tools_enabled order (DRC client tools §runtime
+		// resolution step 3).
+		for _, def := range st.parentClientTools {
+			tools = append(tools, clientToolToTool(def))
+		}
 
 		var res ProviderResponse
 		var err error
@@ -147,13 +166,13 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			if looped {
 				continue
 			}
-			st.history = append(st.history, Message{Role: "assistant", Content: ""})
+			st.history = append(st.history, Message{Role: "assistant", Content: "", ToolCalls: res.Message.ToolCalls})
 			results, err := rt.executeParentTools(st, res.Message.ToolCalls)
 			if err != nil {
 				return err
 			}
-			for _, r := range results {
-				st.history = append(st.history, Message{Role: "tool", Content: r.content})
+			for i, r := range results {
+				st.history = append(st.history, Message{Role: "tool", Content: r.content, ToolCallID: res.Message.ToolCalls[i].ID})
 			}
 			continue
 		}
@@ -206,6 +225,36 @@ func invocableDescriptions(team TeamDefinition) []string {
 		out = append(out, m.Agent.Name+" ("+m.CapabilityHint()+")")
 	}
 	return out
+}
+
+// resolveClientTools intersects an agent's authorized client tool names
+// (agent_definition.external_tools_enabled, converted to the resolver's
+// minimal AuthorizedTool shape) with the workspace registry, keeping the
+// authorized order and reporting the dropped names as warnings (DRC client
+// tools §permission model).
+func resolveClientTools(authorized []ToolSpec, registered []clienttools.Definition) ([]clienttools.Definition, []clienttools.Warning) {
+	auth := make([]clienttools.AuthorizedTool, 0, len(authorized))
+	for _, spec := range authorized {
+		auth = append(auth, clienttools.AuthorizedTool{Name: spec.Name})
+	}
+	return clienttools.Resolve(auth, registered)
+}
+
+// logClientToolWarnings logs the authorized-but-unregistered client tool
+// names of one agent: the directive requires the drop to be logged, the
+// agent must not see the tool.
+func logClientToolWarnings(agentName string, warnings []clienttools.Warning) {
+	for _, w := range warnings {
+		log.Printf("orchestrator: client tool %q for agent %s is not registered on the workspace (%s); the agent will not see it", w.Name, agentName, w.Reason)
+	}
+}
+
+// parentClientToolEmit returns the EmitFunc the broker uses to attribute
+// agent.tool.request/result events to the orchestrator of the turn.
+func parentClientToolEmit(st *turnState) clienttools.EmitFunc {
+	return func(eventType string, payload map[string]any) error {
+		return st.emit(eventType, orchestratorRef(st.team, st.parentInstanceID), payload)
+	}
 }
 
 func boundHistory(h []Message) []Message {

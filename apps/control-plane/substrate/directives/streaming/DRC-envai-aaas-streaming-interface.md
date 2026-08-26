@@ -28,7 +28,8 @@ The run concept is removed entirely — `DRC-envai-aaas-chat-execution-model.md`
 - A turn opens when the gateway accepts a message and starts the orchestrator loop. It ends only when the orchestrator emits `agent.done`.
 - The turn is identified by the orchestrator completion id (`cmpl_<ulid>`), carried on every turn event.
 - Sequence numbers are monotonic per `chat_id` and continuous across turns: replay with `?after=<seq>` returns the full chat tail.
-- No close or expiry: a chat is never closed by the gateway. Archival stays control-plane CRUD.
+- Chat runtime state is evicted after 24 hours of inactivity (no non-ping events). The persisted conversation context survives eviction: the gateway hydrates automatically on reconnection, and the client can restore explicitly via `POST /v1/chats/{chat_id}/restore`.
+- Archival and deletion stay control-plane CRUD; the gateway never closes a chat.
 - Loop and iteration guards reset at every new turn. Usage is per-turn and aggregated over the chat lifetime (informational only).
 
 ### Endpoints on the Go gateway
@@ -36,6 +37,7 @@ The run concept is removed entirely — `DRC-envai-aaas-chat-execution-model.md`
 - `POST /v1/chats/{chat_id}/messages` — send a message, starts a turn. Rejected with `409` when a turn is active.
 - `GET /v1/chats/{chat_id}/events` — SSE stream with `?after=<seq>` replay.
 - `POST /v1/chats/{chat_id}/cancel` — stop the active turn, chat stays idle.
+- `POST /v1/chats/{chat_id}/restore` — rehydrate orchestrator from client-held context after eviction.
 - `POST /v1/chats/{chat_id}/tool-output` — resolve a client tool call, idempotent by `call_id`.
 - `POST /v1/chats/{chat_id}/approval` — resolve an approval.
 - `POST /v1/chats/{chat_id}/steer` — inject guidance mid-turn.
@@ -80,6 +82,13 @@ Only the orchestrator emits `approval.request`. A subagent that needs a decision
 - After fork, the destination chat's first `chat.turn.started` carries `forked_from`.
 - Two concurrent forks into the same destination: first wins, second sees non-empty history and answers `422`.
 
+### Restore
+
+- `POST /v1/chats/{chat_id}/restore` rehydrates the orchestrator from client-held context after the chat runtime state was evicted (24h inactivity).
+- The body carries `orchestrator_context`: the compacted context first, followed by orchestrator assistant messages.
+- Subagents are not restored — they are ephemeral and their synthesis is already in the orchestrator output.
+- The gateway also hydrates automatically from its own persisted context on reconnection; restore is the explicit client-driven path.
+
 ### Edge routing
 
 `infra/edge/Caddyfile` must route every execution endpoint under `/api/v1/chats/*` and `/api/v1/capabilities` to the Go gateway. `/api/v1/workspaces/*/chats` stays on Laravel for CRUD. The stream never passes through PHP.
@@ -95,6 +104,7 @@ Only the orchestrator emits `approval.request`. A subagent that needs a decision
 | `approval_id` and `approve` on `approval` | Yes | Approval decision |
 | `text` on `steer` | Yes | Guidance, optional `target_agent_id` |
 | `destination_chat_id` on `fork` | Yes | Chat that receives the copied conversation |
+| `orchestrator_context` on `restore` | Yes | Compacted context first, then orchestrator messages |
 
 ### Output from the streaming layer
 
@@ -121,7 +131,7 @@ Only the orchestrator emits `approval.request`. A subagent that needs a decision
 - [ ] `POST /v1/chats/{chat_id}/messages` starts a turn; `409` when a turn is active.
 - [ ] `GET /v1/chats/{chat_id}/events` streams envelope events with monotonic `seq` across turns and supports replay via `?after=<seq>`.
 - [ ] Every event type matches `docs/agent-team-protocol.md` and carries the exact payload fields, with `agent` attribution on every `agent.*` event.
-- [ ] No `run_id`, `/v1/runs`, restore, close, or run list endpoints remain in the gateway or contracts.
+- [ ] No `run_id`, `/v1/runs`, close, or run list endpoints remain in the gateway or contracts.
 - [ ] Client tools suspend only the issuing branch; `tool-output` resumes only that branch. Requests carry valid EdDSA signatures.
 - [ ] `tool-output` is idempotent by `call_id`; timeout auto-resolves with `tool_timeout`.
 - [ ] Only the orchestrator emits `approval.request`; subagents escalate via `agent.escalate`; an expired approval fails closed.

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/digitalygo/envai-api/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/orchestrator"
 )
@@ -38,6 +39,16 @@ var (
 	// ErrWorkspaceMismatch reports a fork whose destination chat belongs to a
 	// different workspace than the source chat.
 	ErrWorkspaceMismatch = errors.New("chat: workspace mismatch")
+	// ErrClientToolNotFound reports a tool-output for a call_id with no
+	// matching pending client tool call of the active turn (unknown id or
+	// no active turn): the gateway answers 404.
+	ErrClientToolNotFound = errors.New("chat: client tool call not found")
+	// ErrClientToolAlreadyResolved reports a duplicate tool-output for an
+	// already resolved call: the gateway answers 409 tool_already_resolved.
+	ErrClientToolAlreadyResolved = errors.New("chat: client tool call already resolved")
+	// ErrClientToolTimedOut reports a tool-output arriving after the
+	// caller-side deadline: the gateway answers 409 tool_timed_out.
+	ErrClientToolTimedOut = errors.New("chat: client tool call timed out")
 )
 
 // Config tunes the chat manager. The zero value is normalized by NewManager
@@ -61,6 +72,11 @@ type Config struct {
 	// IdleEvictAfter evicts chats with no buffered non-ping activity for
 	// this long; <= 0 disables eviction. Default 24h (CHAT_IDLE_EVICT).
 	IdleEvictAfter time.Duration
+	// RequestSigner signs the canonical payload of every client tool
+	// request of the chat (DRC client tools §signature). Optional: without
+	// it, client tool calls fail closed with a structured error at request
+	// time.
+	RequestSigner clienttools.RequestSigner
 }
 
 // DefaultIdleEvictAfter is the idle eviction window: a chat whose last

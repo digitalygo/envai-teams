@@ -199,8 +199,15 @@ paths:
       summary: Resolve a client tool call
       description: >
         Resolves a client tool call (`agent.tool.request`) with the client
-        output. Not implemented: the endpoint is a stub and answers 409 until
-        client tool resolution is supported.
+        output. The body carries `call_id` and `output` (required; `output`
+        is the double-encoded JSON string of the client tool contract) and
+        `is_error` (optional, default false). Resolution is idempotent by
+        `call_id` (tombstone kept for the whole chat lifetime in memory): a
+        duplicate while the call is still pending answers 409
+        `tool_already_resolved`, a late output after the timeout answers 409
+        `tool_timed_out`, and an unknown `call_id` (or one belonging to a
+        different chat) answers 404 without leaking existence. Success
+        answers 204 No Content and echoes `agent.tool.result` on the stream.
       tags:
         - Chat execution
       parameters:
@@ -212,8 +219,16 @@ paths:
             schema:
               $ref: '#/components/schemas/ToolOutputRequest'
       responses:
+        '204':
+          description: Tool call resolved
+        '400':
+          $ref: '#/components/responses/InvalidRequestError'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
         '409':
-          description: Not implemented, tool output resolution is unavailable
+          description: The tool call is already resolved or timed out
           content:
             application/json:
               schema:
@@ -221,12 +236,9 @@ paths:
               example:
                 error:
                   type: conflict
-                  message: Tool output resolution is not implemented.
+                  code: tool_already_resolved
+                  message: Tool call already resolved.
                   details: null
-        '401':
-          $ref: '#/components/responses/UnauthenticatedError'
-        '404':
-          $ref: '#/components/responses/NotFoundError'
         '422':
           $ref: '#/components/responses/ValidationError'
 
@@ -569,6 +581,159 @@ paths:
           $ref: '#/components/responses/NotFoundError'
         '422':
           $ref: '#/components/responses/ValidationError'
+
+  /workspaces/{workspace_id}/tools:
+    post:
+      operationId: createWorkspaceTool
+      summary: Register a client tool in the workspace
+      description: >
+        Registers a workspace-scoped client tool with id `twl_<ulid>`. The
+        tool becomes visible to an agent only when its name is in
+        `agent_definitions.external_tools_enabled` and it is registered on
+        the workspace. `name` must match `^[a-z][a-z0-9_]{0,254}$`, must be
+        unique within the workspace and must not be a reserved platform tool
+        name (`read`, `list`, `stat`, `write`, `execute`, `wiki_read`,
+        `wiki_ls`, `wiki_write`, `skill_read`, `skill_list`, `skill_write`,
+        `exa_search`, `exa_contents`, `calculator`, `convert_units`,
+        `delegate_task`). `parameters` must be a JSON Schema with root type
+        `object`; `timeout_seconds` defaults to 120 and is capped at 600.
+      tags:
+        - Workspaces
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkspaceToolCreateRequest'
+      security:
+        - session: []
+        - bearerAuth: []
+      responses:
+        '201':
+          description: Client tool registered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceToolResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+    get:
+      operationId: listWorkspaceTools
+      summary: List workspace client tools
+      description: Lists the client tools registered on the workspace.
+      tags:
+        - Workspaces
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+      security:
+        - session: []
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Client tools registered on the workspace
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceToolCollection'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+
+  /workspaces/{workspace_id}/tools/{name}:
+    get:
+      operationId: getWorkspaceTool
+      summary: Get a workspace client tool
+      description: Returns a client tool registered on the workspace by name.
+      tags:
+        - Workspaces
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/WorkspaceToolName'
+      security:
+        - session: []
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Client tool found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceToolResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+
+    put:
+      operationId: updateWorkspaceTool
+      summary: Update a workspace client tool
+      description: >
+        Updates a workspace client tool. Only `description`, `parameters`
+        and `timeout_seconds` are updatable; `name`, `kind`, `workspace_id`
+        and `user_id` are prohibited.
+      tags:
+        - Workspaces
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/WorkspaceToolName'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkspaceToolUpdateRequest'
+      security:
+        - session: []
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Client tool updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceToolResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+    delete:
+      operationId: deleteWorkspaceTool
+      summary: Delete a workspace client tool
+      description: Removes the client tool from the workspace.
+      tags:
+        - Workspaces
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/WorkspaceToolName'
+      security:
+        - session: []
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Client tool deleted
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
 
   /workspaces/{workspace_id}/chats:
     post:
@@ -1807,6 +1972,14 @@ components:
         type: string
         pattern: '^[wW][sS][pP]_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
         example: wsp_01j5abcdefghjkmnpqrstvwxyz
+    WorkspaceToolName:
+      name: name
+      in: path
+      required: true
+      description: Client tool name as registered on the workspace
+      schema:
+        type: string
+        example: send_email
     ChatId:
       name: chat_id
       in: path
@@ -2105,11 +2278,13 @@ components:
       properties:
         call_id:
           type: string
-          description: Id of the `agent.tool.request` being resolved
-          example: toolcall_01j5abcdefghjkmnpqrstvwxyz
+          description: Id `tc_<ulid>` of the `agent.tool.request` being resolved
+          maxLength: 64
+          example: tc_01j5abcdefghjkmnpqrstvwxyz
         output:
           type: string
-          description: Client output delivered to the resumed branch
+          description: Client output delivered to the resumed branch. 128 KiB limit enforced by the gateway.
+          maxLength: 131072
           example: '{"order_id": "ord_123", "total_cents": 4900}'
         is_error:
           type: boolean
@@ -2322,6 +2497,8 @@ components:
             - agent.tool.start
             - agent.tool.delta
             - agent.tool.complete
+            - agent.tool.request
+            - agent.tool.result
             - agent.done
             - agent.failed
             - approval.request
@@ -2334,6 +2511,7 @@ components:
             type: string
             enum:
               - server
+              - client
               - knowledge
               - code
         features:
@@ -2348,6 +2526,7 @@ components:
               - steer
               - ping
               - background_delegation
+              - client_tools
 
     Workspace:
       type: object
@@ -2450,6 +2629,195 @@ components:
           example: Product analytics
         metadata:
           $ref: '#/components/schemas/WorkspaceMetadata'
+
+    WorkspaceTool:
+      type: object
+      description: >
+        A workspace-scoped client tool with id `twl_<ulid>`. The `kind` is
+        always `client`. The tool is visible to an agent only when its `name`
+        is in the agent definition `external_tools_enabled` and it is
+        registered on the workspace. The `user_id` property is the owner
+        user.
+      required:
+        - id
+        - workspace_id
+        - user_id
+        - name
+        - kind
+        - description
+        - parameters
+        - timeout_seconds
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          description: Tool id `twl_<ulid>`, 30 characters
+          example: twl_01j5abcdefghjkmnpqrstvwxyz
+        workspace_id:
+          type: string
+          description: Workspace id `wsp_<ulid>`, 30 characters
+          example: wsp_01j5abcdefghjkmnpqrstvwxyz
+        user_id:
+          type: string
+          description: Owner user id `usr_<ulid>`, 30 characters
+          example: usr_01j5abcdefghjkmnpqrstvwxyz
+        name:
+          type: string
+          maxLength: 255
+          description: >
+            Tool name, unique within the workspace, matching
+            `^[a-z][a-z0-9_]{0,254}$`. Reserved platform tool names are
+            rejected.
+          example: send_email
+        kind:
+          type: string
+          enum:
+            - client
+          description: Always `client`
+          example: client
+        description:
+          type:
+            - string
+            - 'null'
+          maxLength: 65535
+          description: Free text description shown to the LLM, null when not set
+          example: Send an email through the client SMTP server
+        parameters:
+          type: object
+          description: >
+            JSON Schema describing the tool arguments, shown to the LLM. The
+            root `type` must be `object`.
+          example:
+            type: object
+            properties:
+              to:
+                type: string
+                description: Recipient email
+            required:
+              - to
+        timeout_seconds:
+          type: integer
+          default: 120
+          minimum: 1
+          maximum: 600
+          description: >
+            Resolution deadline for `agent.tool.request` of this tool,
+            default 120 seconds, max 600.
+          example: 120
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    WorkspaceToolResource:
+      type: object
+      description: Laravel JsonResource wrapper for a single workspace tool
+      required:
+        - data
+      properties:
+        data:
+          $ref: '#/components/schemas/WorkspaceTool'
+
+    WorkspaceToolCollection:
+      type: object
+      description: Laravel JsonResource collection wrapper
+      required:
+        - data
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/WorkspaceTool'
+
+    WorkspaceToolCreateRequest:
+      type: object
+      description: >
+        Payload to register a client tool on the workspace. `name` and
+        `parameters` are required; `kind` defaults to `client`; `description`
+        is optional; `timeout_seconds` defaults to 120 (min 1, max 600).
+        `workspace_id` and `user_id` are prohibited.
+      required:
+        - name
+        - parameters
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          pattern: '^[a-z][a-z0-9_]{0,254}$'
+          description: >
+            Tool name, unique within the workspace. Reserved platform tool
+            names are rejected.
+          example: send_email
+        kind:
+          type: string
+          enum:
+            - client
+          default: client
+          description: Always `client`
+          example: client
+        description:
+          type:
+            - string
+            - 'null'
+          maxLength: 65535
+          description: Free text description shown to the LLM
+          example: Send an email through the client SMTP server
+        parameters:
+          type: object
+          description: >
+            JSON Schema describing the tool arguments. The root `type` must
+            be `object`.
+          example:
+            type: object
+            properties:
+              to:
+                type: string
+                description: Recipient email
+            required:
+              - to
+        timeout_seconds:
+          type: integer
+          default: 120
+          minimum: 1
+          maximum: 600
+          description: Resolution deadline in seconds, default 120, max 600
+          example: 120
+
+    WorkspaceToolUpdateRequest:
+      type: object
+      description: >
+        Payload to update a workspace client tool. Only `description`,
+        `parameters` and `timeout_seconds` are accepted; `name`, `kind`,
+        `workspace_id` and `user_id` are prohibited. At least one field is
+        required.
+      anyOf:
+        - required:
+            - description
+        - required:
+            - parameters
+        - required:
+            - timeout_seconds
+      properties:
+        description:
+          type:
+            - string
+            - 'null'
+          maxLength: 65535
+          description: Free text description shown to the LLM
+        parameters:
+          type: object
+          description: >
+            JSON Schema describing the tool arguments. The root `type` must
+            be `object`.
+        timeout_seconds:
+          type: integer
+          minimum: 1
+          maximum: 600
+          description: Resolution deadline in seconds, max 600
 
     Chat:
       type: object
@@ -2759,7 +3127,10 @@ components:
         external_tools_enabled:
           type: array
           description: >
-            Tools the agent may receive from the caller, default empty list
+            Tools the agent may receive from the caller, default empty list.
+            A client tool is visible to the agent only when its name is here
+            and the tool is registered on the workspace (`workspace_tools`);
+            no derived restrictions apply to client tools.
           items:
             $ref: '#/components/schemas/AgentTool'
         permissions:
@@ -2857,7 +3228,10 @@ components:
             $ref: '#/components/schemas/AgentTool'
         external_tools_enabled:
           type: array
-          description: Tools the agent may receive from the caller, default empty list
+          description: >
+            Tools the agent may receive from the caller, default empty list.
+            A client tool is visible to the agent only when its name is here
+            and the tool is registered on the workspace (`workspace_tools`).
           items:
             $ref: '#/components/schemas/AgentTool'
         permissions:
@@ -2946,7 +3320,10 @@ components:
             $ref: '#/components/schemas/AgentTool'
         external_tools_enabled:
           type: array
-          description: Tools the agent may receive from the caller, default empty list
+          description: >
+            Tools the agent may receive from the caller, default empty list.
+            A client tool is visible to the agent only when its name is here
+            and the tool is registered on the workspace (`workspace_tools`).
           items:
             $ref: '#/components/schemas/AgentTool'
         permissions:
@@ -2970,7 +3347,9 @@ components:
       type: object
       description: >
         Tool reference of `tools_enabled` or `external_tools_enabled`. The
-        `name` is required; additional keys are allowed.
+        `name` is required; additional keys are allowed. For
+        `external_tools_enabled`, `name` matches a client tool registered on
+        the workspace (`workspace_tools`).
       required:
         - name
       properties:

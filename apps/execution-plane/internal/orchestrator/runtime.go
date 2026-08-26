@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/digitalygo/envai-api/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/completions"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/subagent"
@@ -87,6 +88,13 @@ type CompletionRequest struct {
 	// PromptTokensHint (the history length at the previous terminal): the
 	// estimate counts only the messages appended after them.
 	HintHistoryLen int
+	// ClientTools is the per-turn broker of pending client tool calls: it is
+	// created by the chat at StartTurn (DRC client tools §timeout and
+	// §idempotency) and handed to the runtime so the parent and every
+	// subagent share one pending map for the turn. Nil disables client tool
+	// execution (the tools are still offered when the registry resolves
+	// them, but the call answers a structured "not configured" error).
+	ClientTools *clienttools.Broker
 }
 
 // Completion is one execution record: the orchestrator completion with
@@ -135,12 +143,13 @@ type Runtime struct {
 	primaryTools []string
 	compaction   CompactionConfig
 
-	mu       sync.Mutex
-	fs       fakesystem.Filesystem
-	codeExec CodeExecutor
-	active   map[string]*activeTurn
-	children map[string]*childTask
-	writer   completions.Writer
+	mu        sync.Mutex
+	fs        fakesystem.Filesystem
+	codeExec  CodeExecutor
+	active    map[string]*activeTurn
+	children  map[string]*childTask
+	writer    completions.Writer
+	clientReg clienttools.Registry
 }
 
 type activeTurn struct {
@@ -201,6 +210,40 @@ func (rt *Runtime) SetWriter(w completions.Writer) {
 	rt.writer = w
 }
 
+// SetClientToolsRegistry installs the workspace-scoped client tool registry
+// used by ExecuteTurn to load the registered tools of the workspace once per
+// turn (DRC client tools §runtime resolution). Passing nil disables client
+// tools. The db Registry is preferred over orchestrator.Store
+// ListWorkspaceTools because it caches per (workspace, user) with the
+// directive-mandated 60s TTL, avoiding a control-plane round-trip on every
+// turn; the Store method would query Postgres once per turn without caching.
+func (rt *Runtime) SetClientToolsRegistry(reg clienttools.Registry) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.clientReg = reg
+}
+
+func (rt *Runtime) clientToolsRegistry() clienttools.Registry {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.clientReg
+}
+
+// loadClientTools returns the client tools registered on a workspace for a
+// user, or nil when no registry is installed. The registry contract is
+// fail-closed: a load error is propagated, never masked.
+func (rt *Runtime) loadClientTools(ctx context.Context, workspaceID, userID string) ([]clienttools.Definition, error) {
+	reg := rt.clientToolsRegistry()
+	if reg == nil {
+		return nil, nil
+	}
+	defs, err := reg.ForWorkspace(ctx, workspaceID, userID)
+	if err != nil {
+		return nil, fmt.Errorf("orchestrator: load client tools for workspace %s: %w", workspaceID, err)
+	}
+	return defs, nil
+}
+
 // ExecuteTurn executes one completion turn for req, streaming native events
 // into sink, and returns the parent Completion with aggregated usage.
 // Cancellation is not a failure: a cancelled turn returns StatusCanceled with
@@ -229,11 +272,12 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 	}()
 
 	st := &turnState{
-		rt:     rt,
-		ctx:    turnCtx,
-		req:    req,
-		sink:   sink,
-		inject: make(chan string, maxRunningBackground+maxQueuedBackground),
+		rt:          rt,
+		ctx:         turnCtx,
+		req:         req,
+		sink:        sink,
+		inject:      make(chan string, maxRunningBackground+maxQueuedBackground),
+		clientTools: req.ClientTools,
 	}
 	if req.Filesystem != nil {
 		st.fs = req.Filesystem
@@ -321,6 +365,25 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 	st.lastPromptTokens = st.req.PromptTokensHint
 	st.lastHistoryLen = st.req.HintHistoryLen
 	st.bg = newBGScheduler(st, maxRunningBackground, maxQueuedBackground)
+
+	// Client tools: the workspace registry is loaded ONCE per turn (the db
+	// Registry caches per workspace with the directive-mandated 60s TTL) and
+	// the orchestrator's visible set is the intersection of its
+	// external_tools_enabled names with the registry, in the authorized
+	// order (DRC client tools §runtime resolution and §permission model). A
+	// registry failure is fail-closed: the turn fails with a dedicated code.
+	if err := rt.loadTurnClientTools(st); err != nil {
+		st.parent.Status = StatusFailed
+		st.parent.FinishReason = FinishError
+		_ = st.emit(EventTurnFailed, nil, map[string]any{
+			"turn_id": st.turnID,
+			"code":    "client_tools_resolution_failed",
+			"message": sanitizeError(err),
+			"usage":   usageMap(st.parent, st.parent.Usage),
+			"cost":    st.parent.CostUSD,
+		})
+		return Completion{}, err
+	}
 
 	// The chat layer emits the first turn.started; the orchestrator opens
 	// the stream with its own agent.started envelope.
@@ -429,6 +492,28 @@ func (rt *Runtime) finish(st *turnState, turnErr error) (Completion, error) {
 		return out, turnErr
 	}
 	return out, nil
+}
+
+// loadTurnClientTools loads the workspace registry once per turn and
+// resolves the orchestrator's visible client tools from its
+// external_tools_enabled names.
+func (rt *Runtime) loadTurnClientTools(st *turnState) error {
+	defs, err := rt.loadClientTools(st.ctx, st.req.WorkspaceID, st.req.UserID)
+	if err != nil {
+		return err
+	}
+	st.clientDefs = defs
+	if len(defs) == 0 {
+		return nil
+	}
+	parentTools, warnings := resolveClientTools(st.team.Orchestrator.ExternalToolsEnabled, defs)
+	st.parentClientTools = parentTools
+	logClientToolWarnings(st.team.Orchestrator.Name, warnings)
+	st.parentClientToolByName = make(map[string]clienttools.Definition, len(st.parentClientTools))
+	for _, def := range st.parentClientTools {
+		st.parentClientToolByName[def.Name] = def
+	}
+	return nil
 }
 
 func (rt *Runtime) writeCompletion(st *turnState, c *Completion) {

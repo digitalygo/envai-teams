@@ -237,8 +237,10 @@ func runeTruncate(s string, maxBytes int) string {
 }
 
 type wireChatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role       string         `json:"role"`
+	Content    string         `json:"content"`
+	ToolCallID string         `json:"tool_call_id,omitempty"`
+	ToolCalls  []wireToolCall `json:"tool_calls,omitempty"`
 }
 
 type wireToolFunction struct {
@@ -266,7 +268,18 @@ func buildWireChatRequest(model string, messages []Message, tools []Tool, stream
 		w.StreamOptions = map[string]any{"include_usage": true}
 	}
 	for _, m := range messages {
-		w.Messages = append(w.Messages, wireChatMessage{Role: m.Role, Content: m.Content})
+		wm := wireChatMessage{Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID}
+		for _, tc := range m.ToolCalls {
+			wm.ToolCalls = append(wm.ToolCalls, wireToolCall{
+				ID:   tc.ID,
+				Type: "function",
+				Function: wireToolCallFunction{
+					Name:      tc.Name,
+					Arguments: tc.Arguments,
+				},
+			})
+		}
+		w.Messages = append(w.Messages, wm)
 	}
 	if len(tools) > 0 {
 		for _, t := range tools {
@@ -283,24 +296,23 @@ func buildWireChatRequest(model string, messages []Message, tools []Tool, stream
 	return w
 }
 
+type wireToolCallFunction struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
 type wireToolCall struct {
-	ID       string `json:"id"`
-	Type     string `json:"type"`
-	Function struct {
-		Name      string `json:"name"`
-		Arguments string `json:"arguments"`
-	} `json:"function"`
+	ID       string               `json:"id"`
+	Type     string               `json:"type"`
+	Function wireToolCallFunction `json:"function"`
 }
 
 // wireStreamToolCall is one streaming tool_call delta: fragments arrive in
 // separate chunks and are merged by Index.
 type wireStreamToolCall struct {
-	Index    int    `json:"index"`
-	ID       string `json:"id"`
-	Function struct {
-		Name      string `json:"name"`
-		Arguments string `json:"arguments"`
-	} `json:"function"`
+	Index    int                  `json:"index"`
+	ID       string               `json:"id"`
+	Function wireToolCallFunction `json:"function"`
 }
 
 // wireStreamDelta is the delta carried by one streaming chunk. Content is

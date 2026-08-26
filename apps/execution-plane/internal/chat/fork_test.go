@@ -130,7 +130,7 @@ func TestForkCopiesHistory(t *testing.T) {
 		t.Fatalf("fork history length = %d, want %d", len(dstHistory), len(srcHistory))
 	}
 	for i := range srcHistory {
-		if dstHistory[i] != srcHistory[i] {
+		if !messagesEqual(dstHistory[i], srcHistory[i]) {
 			t.Errorf("history[%d] = %+v, want %+v (deep copy)", i, dstHistory[i], srcHistory[i])
 		}
 	}
@@ -195,7 +195,7 @@ func TestForkDivergence(t *testing.T) {
 	if srcLast[2].Content != "source only" || dstLast[2].Content != "destination only" {
 		t.Errorf("divergence failed: src = %+v, dst = %+v", srcLast, dstLast)
 	}
-	if srcLast[0] != dstLast[0] || srcLast[1] != dstLast[1] {
+	if !messagesEqual(srcLast[0], dstLast[0]) || !messagesEqual(srcLast[1], dstLast[1]) {
 		t.Error("pre-fork history diverged unexpectedly")
 	}
 }
