@@ -573,21 +573,55 @@
       "required": [
         "call_id",
         "tool_name",
-        "args"
+        "kind",
+        "args",
+        "signature"
       ],
       "properties": {
         "call_id": {
           "type": "string",
-          "description": "Tool call id, resolved later through `agent.tool.result`."
+          "pattern": "^tc_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
+          "maxLength": 64,
+          "description": "Tool call id `tc_<ulid>` (29 characters), resolved later through `agent.tool.result`."
         },
         "tool_name": {
           "type": "string",
-          "description": "Tool name of the client tool. The kind is implied `client`."
+          "description": "Tool name of the client tool, matching a workspace tool registration."
+        },
+        "kind": {
+          "type": "string",
+          "const": "client",
+          "description": "Always `client` for these requests: the tool is executed by the client, which returns the result."
         },
         "args": {
           "type": "object",
           "additionalProperties": true,
           "description": "Tool arguments as a JSON object."
+        },
+        "signature": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "alg",
+            "kid",
+            "sig"
+          ],
+          "properties": {
+            "alg": {
+              "type": "string",
+              "const": "EdDSA",
+              "description": "Signature algorithm, always EdDSA (Ed25519)."
+            },
+            "kid": {
+              "type": "string",
+              "description": "Key id matching a public key in `/.well-known/jwks.json`."
+            },
+            "sig": {
+              "type": "string",
+              "description": "Unpadded base64url Ed25519 signature over the canonical payload `call_id + \"\\n\" + tool_name + \"\\n\" + canonical_json(args)` per RFC 8785."
+            }
+          },
+          "description": "EdDSA signature covering the canonical request payload, so the client can verify the request originated from the execution plane before executing."
         }
       }
     },
@@ -596,16 +630,23 @@
       "additionalProperties": false,
       "required": [
         "call_id",
-        "output"
+        "output",
+        "is_error"
       ],
       "properties": {
         "call_id": {
           "type": "string",
-          "description": "Tool call id of the resolved client call."
+          "pattern": "^tc_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
+          "description": "Tool call id `tc_<ulid>` of the resolved client call."
         },
         "output": {
           "type": "string",
-          "description": "Client output delivered to the resumed branch. Echoed from the tool-output endpoint."
+          "description": "Client output delivered to the resumed branch. Echoed from the tool-output endpoint. 128 KiB limit enforced by the gateway.",
+          "maxLength": 131072
+        },
+        "is_error": {
+          "type": "boolean",
+          "description": "Whether the client failed to execute the tool. True also for auto-resolved timeouts, whose output is the error object `{\"code\":\"tool_timeout\",\"message\":...}`."
         }
       }
     },

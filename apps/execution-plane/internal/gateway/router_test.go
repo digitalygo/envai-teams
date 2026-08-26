@@ -2,10 +2,13 @@ package gateway
 
 import (
 	"context"
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/pashagolub/pgxmock/v4"
 )
 
 func TestRouterStatusCodes(t *testing.T) {
@@ -114,5 +117,75 @@ func TestHealthPayload(t *testing.T) {
 
 	if body := strings.TrimSpace(rec.Body.String()); body != `{"status":"up"}` {
 		t.Errorf("GET /health body = %q, want %q", body, `{"status":"up"}`)
+	}
+}
+
+// validTestKEK is the base64 of 32 bytes of 0x42: an EXECUTION_SIGNING_KEK
+// value accepted by clienttools.NewDBKeySource (decodeKEK requires base64 of
+// exactly 32 bytes).
+const validTestKEK = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI="
+
+// TestWireClientTools verifies the client tools wiring decision: the
+// workspace registry is always installed over the pool, while the request
+// signer is configured only when EXECUTION_SIGNING_KEK is present and
+// valid. The constructors validate at build time and never query the pool,
+// so a pgxmock pool with no expectations is enough.
+func TestWireClientTools(t *testing.T) {
+	tests := []struct {
+		name       string
+		kek        string
+		wantSigner bool
+	}{
+		{"kek absent", "", false},
+		{"kek valid", validTestKEK, true},
+		{"kek invalid base64", "not-a-valid-kek!", false},
+		{"kek wrong length", base64.StdEncoding.EncodeToString(make([]byte, 16)), false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mock, err := pgxmock.NewPool()
+			if err != nil {
+				t.Fatalf("pgxmock.NewPool() error = %v", err)
+			}
+
+			w := wireClientTools(mock, tt.kek)
+
+			if w.registry == nil {
+				t.Error("registry is nil: the workspace registry must be wired regardless of the KEK")
+			}
+			if got := w.signer != nil; got != tt.wantSigner {
+				t.Errorf("signer configured = %v, want %v", got, tt.wantSigner)
+			}
+		})
+	}
+}
+
+// TestNewRouterClientToolsEnv verifies the production boot path: NewRouter
+// must not fail when EXECUTION_SIGNING_KEK is absent, valid or invalid (the
+// signer decision is handled inside wireClientTools; the registry is always
+// wired). These subtests must not run in parallel because t.Setenv mutates
+// the process environment.
+func TestNewRouterClientToolsEnv(t *testing.T) {
+	tests := []struct {
+		name string
+		kek  string
+	}{
+		{"kek absent", ""},
+		{"kek valid", validTestKEK},
+		{"kek invalid", "not-a-valid-kek!"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("EXECUTION_SIGNING_KEK", tt.kek)
+			h, mgr, err := NewRouter(context.Background())
+			if err != nil {
+				t.Fatalf("NewRouter() error = %v", err)
+			}
+			if h == nil || mgr == nil {
+				t.Error("NewRouter() returned a nil handler or manager")
+			}
+		})
 	}
 }

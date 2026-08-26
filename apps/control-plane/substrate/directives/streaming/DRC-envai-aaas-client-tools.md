@@ -8,7 +8,7 @@ area: streaming
 
 ## Purpose and context
 
-Client tools are tool calls the orchestrator (or a subagent) delegates to the caller's environment instead of executing server-side. The caller receives `agent.tool.request`, executes the function locally, and posts the result back to `POST /v1/chats/{chat_id}/tool-output`. This directive defines: the registration model (workspace-scoped), the permission model (`agent_definition.tools` as the sole authorization mechanism), the signature scheme that lets the client verify the tool request originated from the execution plane, the timeout model, idempotency guarantees, and the SDK contract.
+Client tools are tool calls the orchestrator (or a subagent) delegates to the caller's environment instead of executing server-side. The caller receives `agent.tool.request`, executes the function locally, and posts the result back to `POST /api/v1/chats/{chat_id}/tool-output`. This directive defines: the registration model (workspace-scoped), the permission model (`agent_definition.external_tools_enabled` as the sole authorization mechanism), the signature scheme that lets the client verify the tool request originated from the execution plane, the timeout model, idempotency guarantees, and the SDK contract.
 
 The signature reuses the existing JWKS infrastructure: the execution plane signs every `agent.tool.request` payload with the same Ed25519 key that signs API key JWTs, the client verifies with the public key from `/.well-known/jwks.json`, and `kid` enables key rotation without breaking running clients.
 
@@ -47,7 +47,7 @@ Where `canonical_json` is the JSON serialization of `arguments` with sorted keys
 }
 ```
 
-- `call_id` — unique tool call id `tc_<ulid>`, 30 characters.
+- `call_id`: unique tool call id `tc_<ulid>`, 29 characters (`tc_` plus a 26-character ULID).
 - `tool_name` — the function name the client registered for this workspace.
 - `kind` — always `client` for these requests.
 - `args` — JSON object with the tool arguments.
@@ -76,18 +76,19 @@ Every client tool definition carries an optional `timeout_seconds` (default 120)
 
 ### Idempotency
 
-`POST /v1/chats/{chat_id}/tool-output` is idempotent by `call_id`:
+`POST /api/v1/chats/{chat_id}/tool-output` is idempotent by `call_id`:
 
-- First call with a given `call_id`: the branch resumes and `agent.tool.result` is emitted.
+- First call with a given `call_id`: the branch resumes, `agent.tool.result` is emitted and the endpoint answers `204 No Content`.
 - Subsequent calls with the same `call_id` while the tool is still pending: `409 Conflict` with code `tool_already_resolved`.
 - Calls after the tool has timed out: `409 Conflict` with code `tool_timed_out`.
+- Unknown `call_id` (or a `call_id` belonging to a different chat): `404 Not Found`, without leaking existence across chats.
 
-The client may safely retry `tool-output` on network errors; the gateway deduplicates.
+The client may safely retry `tool-output` on network errors; the gateway deduplicates via a tombstone kept for the whole chat lifetime in memory.
 
 ### Endpoint shape
 
 ```
-POST /v1/chats/{chat_id}/tool-output
+POST /api/v1/chats/{chat_id}/tool-output
 Authorization: Bearer <api_key_jwt>
 Content-Type: application/json
 
@@ -97,6 +98,8 @@ Content-Type: application/json
   "is_error": false
 }
 ```
+
+Success answers `204 No Content`. Errors: `400 invalid_request` (malformed body), `401` (missing or invalid bearer token), `404 not_found` (unknown or cross-chat `call_id`, no leak), `409 conflict` (`tool_already_resolved` or `tool_timed_out`), `422 validation_error` (`call_id` or `output` missing).
 
 `output` is a JSON string (double-encoded, matching the OpenAI/ATP convention). When the client cannot execute the tool, `is_error` is true and `output` carries an error object:
 
@@ -113,14 +116,14 @@ Content-Type: application/json
 Client tools are **workspace-scoped resources**, registered by the caller on the control plane. The CRUD surface lives under the workspace:
 
 ```
-POST   /v1/workspaces/{workspace_id}/tools        register a client tool
-GET    /v1/workspaces/{workspace_id}/tools        list workspace client tools
-GET    /v1/workspaces/{workspace_id}/tools/{name} get a single tool
-PUT    /v1/workspaces/{workspace_id}/tools/{name} update (e.g. timeout, description, parameters)
-DELETE /v1/workspaces/{workspace_id}/tools/{name} remove
+POST   /api/v1/workspaces/{workspace_id}/tools        register a client tool
+GET    /api/v1/workspaces/{workspace_id}/tools        list workspace client tools
+GET    /api/v1/workspaces/{workspace_id}/tools/{name} get a single tool
+PUT    /api/v1/workspaces/{workspace_id}/tools/{name} update (description, parameters, timeout_seconds only)
+DELETE /api/v1/workspaces/{workspace_id}/tools/{name} remove
 ```
 
-A tool is registered once, then **assigned to agents** through the existing `agent_definition.tools` list (see "Permission model" below). The registration shape:
+A tool is registered once, then **assigned to agents** through `agent_definition.external_tools_enabled` (see "Permission model" below). The registration shape:
 
 ```json
 {
@@ -140,7 +143,7 @@ A tool is registered once, then **assigned to agents** through the existing `age
 }
 ```
 
-- `name` — unique within the workspace. Used to match `agent_definition.tools` entries.
+- `name`: unique within the workspace, matching `^[a-z][a-z0-9_]{0,254}$`. Used to match `agent_definition.external_tools_enabled` entries. Reserved platform tool names are rejected: `read`, `list`, `stat`, `write`, `execute`, `wiki_read`, `wiki_ls`, `wiki_write`, `skill_read`, `skill_list`, `skill_write`, `exa_search`, `exa_contents`, `calculator`, `convert_units`, `delegate_task`.
 - `kind` — always `client`.
 - `description` — shown to the LLM as the tool description.
 - `parameters` — JSON Schema for the tool arguments, shown to the LLM.
@@ -148,13 +151,14 @@ A tool is registered once, then **assigned to agents** through the existing `age
 
 ### Permission model
 
-The `agent_definition.tools` field is the sole authorization mechanism for client tools. It is a flat name list:
+The `agent_definition.external_tools_enabled` field is the sole authorization mechanism for client tools. It is a flat name list (the field `agent_definition.tools` does not exist):
 
 ```json
 {
   "name": "coder",
   "role": "member",
-  "tools": ["execute", "read", "write", "send_email", "lookup_order"],
+  "external_tools_enabled": ["send_email", "lookup_order"],
+  "tools_enabled": ["execute", "read", "write"],
   "system_prompt": "...",
   "config": { "temperature": 0.3, "timeout_seconds": 300 }
 }
@@ -162,9 +166,9 @@ The `agent_definition.tools` field is the sole authorization mechanism for clien
 
 Rules:
 
-- An agent sees a client tool only when the tool name is **both** in `agent_definition.tools` **and** registered on the workspace. A name in `tools` without a matching workspace registration drops silently at runtime (log warning, agent does not see it).
-- A client tool registered but absent from `agent_definition.tools` is invisible to that agent.
-- **No further derived restrictions apply to client tools.** The `tools` list on the definition is the complete authorization. If `coder` has `send_email`, a subagent delegated from `coder` also sees `send_email`. If you do not want a subagent to call a client tool, do not put it in its definition.
+- An agent sees a client tool only when the tool name is **both** in `agent_definition.external_tools_enabled` **and** registered on the workspace. A name in `external_tools_enabled` without a matching workspace registration drops silently at runtime (log warning, agent does not see it).
+- A client tool registered but absent from `external_tools_enabled` is invisible to that agent.
+- **No further derived restrictions apply to client tools.** The `external_tools_enabled` list on the definition is the complete authorization. If `coder` has `send_email`, a subagent delegated from `coder` also sees `send_email`. If you do not want a subagent to call a client tool, do not put it in its definition.
 - Permissions derive and restrict only for **built-in capabilities** (`read`, `write`, `execute`, `wiki_write`, `skill_write`). Client tools are not in the derived permission set: they are either present in the agent's definition or not.
 
 ### Runtime resolution
@@ -172,11 +176,11 @@ Rules:
 When the gateway initializes an agent for a turn, it builds the final tool list:
 
 1. Load built-in tools always present (`read`, `stat`, `list`, `skill_list`, `skill_read`, `wiki_ls`, `wiki_read`), gated on derived permissions for write variants.
-2. Load server tools declared in `agent_definition.tools` (`websearch`, `calculator`, `convert_units`), gated on derived server-tool permissions.
-3. Load client tools: for every `t` in `agent_definition.tools` that matches a key in the workspace's tool registry (cached from `GET /v1/workspaces/{id}/tools`), inject the tool with its description, JSON Schema parameters, and `kind: "client"`. If no workspace match exists, log `tool_not_registered` and skip.
+2. Load server tools declared in `agent_definition.tools_enabled` (`websearch`, `calculator`, `convert_units`), gated on derived server-tool permissions.
+3. Load client tools: for every `t` in `agent_definition.external_tools_enabled` that matches a name in the workspace's tool registry (`workspace_tools`), inject the tool with its description, JSON Schema parameters, and `kind: "client"`. If no workspace match exists, log `tool_not_registered` and skip.
 4. The LLM sees a standard function-call shape (name, description, parameters). When it emits a tool call, the gateway intercepts by `kind`, signs the client ones, and emits `agent.tool.request`.
 
-The workspace tool registry is cached per chat session (TTL 60s) to avoid a control-plane round-trip on every agent initialization.
+The execution plane reads the workspace tool registry directly from Postgres (`workspace_tools`), cached per (workspace, user) with a TTL of 60 seconds to avoid re-reading on every agent initialization; no control-plane HTTP round trip is involved.
 
 ### SDK contract
 
@@ -207,7 +211,7 @@ No `agent.tool.start`/`delta`/`complete` for client tools: they use the `request
 | --- | --- | --- |
 | `call_id` on `tool-output` | Yes | Tool call being resolved |
 | `output` on `tool-output` | Yes | Result as JSON string |
-| `is_error` on `tool-output` | Yes | Whether the client failed to execute |
+| `is_error` on `tool-output` | No | Whether the client failed to execute, optional (default false) |
 | `signature` on `agent.tool.request` | Yes | EdDSA signature for client verification |
 
 | Output | Nullable | Description |
@@ -227,8 +231,8 @@ No `agent.tool.start`/`delta`/`complete` for client tools: they use the `request
 
 ## Constraints and non-goals
 
-- **Tool registration is workspace-scoped.** A client tool is registered once per workspace and matched to agents by name through `agent_definition.tools`. No separate per-agent registration.
-- **`agent_definition.tools` is the sole authorization.** If a tool name is in the list, the agent can call it (subject to workspace registration). No further derived restrictions: client tools are either present or not. Derived permissions restrict only built-in capabilities.
+- **Tool registration is workspace-scoped.** A client tool is registered once per workspace and matched to agents by name through `agent_definition.external_tools_enabled`. No separate per-agent registration.
+- **`agent_definition.external_tools_enabled` is the sole authorization.** If a tool name is in the list, the agent can call it (subject to workspace registration). No further derived restrictions: client tools are either present or not. Derived permissions restrict only built-in capabilities.
 - The signature covers `call_id`, `tool_name`, and `args` only. The client is identified by the JWT on the `tool-output` call, not in the signature.
 - The execution plane signs with its own Ed25519 key — the same key that signs API key JWTs. No separate signing keypair for tool requests.
 - No shared secret or HMAC: the client verifies with public JWKS only.
@@ -238,9 +242,9 @@ No `agent.tool.start`/`delta`/`complete` for client tools: they use the `request
 - [ ] `agent.tool.request` carries a valid EdDSA `signature` block with `alg`, `kid`, and unpadded base64url `sig`.
 - [ ] The canonical payload is `call_id + "\n" + tool_name + "\n" + canonical_json(args)` with RFC 8785 canonicalization.
 - [ ] A client SDK can verify the signature with the public key from `/.well-known/jwks.json`.
-- [ ] `POST /v1/chats/{chat_id}/tool-output` is idempotent by `call_id`: duplicate calls return `409`.
+- [ ] `POST /api/v1/chats/{chat_id}/tool-output` is idempotent by `call_id`: success answers `204`, duplicate calls return `409`.
 - [ ] A tool call that exceeds `timeout_seconds` auto-resolves with `is_error: true` and code `tool_timeout`.
-- [ ] `timeout_seconds` defaults to 120 and is configurable per tool registration.
-- [ ] `POST /v1/workspaces/{workspace_id}/tools` creates a workspace-scoped client tool definition.
-- [ ] A client tool is visible to an agent only when both in `agent_definition.tools` and registered on the workspace.
-- [ ] An agent without a client tool in `tools` never sees it; no derived restrictions strip client tools from subagents.
+- [ ] `timeout_seconds` defaults to 120 and is configurable per tool registration (max 600).
+- [ ] `POST /api/v1/workspaces/{workspace_id}/tools` creates a workspace-scoped client tool definition.
+- [ ] A client tool is visible to an agent only when both in `agent_definition.external_tools_enabled` and registered on the workspace.
+- [ ] An agent without a client tool in `external_tools_enabled` never sees it; no derived restrictions strip client tools from subagents.

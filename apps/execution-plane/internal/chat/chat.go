@@ -2,10 +2,13 @@ package chat
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/digitalygo/envai-api/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/orchestrator"
 )
@@ -78,6 +81,12 @@ type Chat struct {
 	// active or activity resumed.
 	lastActivity time.Time
 	idleTimer    *time.Timer
+
+	// signer signs client tool request canonical payloads (manager config);
+	// broker is the pending map of the ACTIVE turn, created at StartTurn
+	// and reset at the terminal events.
+	signer clienttools.RequestSigner
+	broker *clienttools.Broker
 }
 
 // newChat builds a live chat: no events are buffered until the first turn
@@ -101,6 +110,7 @@ func newChat(m *Manager, cfg Config, userID, workspaceID, chatID, teamID, model 
 		history:      initialHistory,
 		compactAtSeq: compactAtSeq,
 		lastActivity: time.Now(),
+		signer:       cfg.RequestSigner,
 	}
 	if m.cfg.IdleEvictAfter > 0 {
 		c.idleTimer = time.AfterFunc(m.cfg.IdleEvictAfter, func() { m.evictIdle(c) })
@@ -163,6 +173,9 @@ func (c *Chat) StartTurn(ctx context.Context, message string) error {
 	c.terminalDone = false
 	c.currentTurnID = orchestrator.NewCompletionID()
 	turnID := c.currentTurnID
+	// A fresh broker per turn: pending client tool calls of the previous
+	// turn are dropped at its terminal event and can no longer be resolved.
+	c.broker = clienttools.NewBroker(c.signer, turnID)
 	c.history = append(c.history, orchestrator.Message{Role: "user", Content: message})
 	c.lastActivity = time.Now()
 	turnCtx, turnCancel := context.WithCancel(context.Background())
@@ -179,6 +192,7 @@ func (c *Chat) StartTurn(ctx context.Context, message string) error {
 		Messages:         append([]orchestrator.Message(nil), c.history...),
 		PromptTokensHint: c.lastTurnPromptTokens,
 		HintHistoryLen:   c.lastTurnHistoryLen,
+		ClientTools:      c.broker,
 	}
 	snap := c.snapshotContextLocked()
 	c.mu.Unlock()
@@ -222,8 +236,12 @@ func (c *Chat) StartTurn(ctx context.Context, message string) error {
 		if c.turnInProgress && c.currentTurnID == turnID {
 			c.turnInProgress = false
 			c.turnCancel = nil
+			broker := c.resetBrokerLocked()
+			c.mu.Unlock()
+			cancelBroker(broker)
+		} else {
+			c.mu.Unlock()
 		}
-		c.mu.Unlock()
 		turnCancel()
 	}()
 
@@ -251,6 +269,7 @@ func (c *Chat) appendTerminalTurn(e orchestrator.Event, finalText string, comple
 	c.appendEventLocked(e)
 	c.turnInProgress = false
 	c.turnCancel = nil
+	broker := c.resetBrokerLocked()
 	c.lastActivity = time.Now()
 	// The completed turn's prompt tokens seed the compaction estimate of the
 	// next turn (approximation: the turn's aggregated prompt tokens).
@@ -262,6 +281,7 @@ func (c *Chat) appendTerminalTurn(e orchestrator.Event, finalText string, comple
 	// context best-effort.
 	snap := c.snapshotContextLocked()
 	c.mu.Unlock()
+	cancelBroker(broker)
 	c.persistContext(snap)
 }
 
@@ -269,8 +289,8 @@ func (c *Chat) appendTerminalTurn(e orchestrator.Event, finalText string, comple
 // used for turn.cancelled, turn.failed and the shutdown interruption event.
 func (c *Chat) appendTerminalEvent(e orchestrator.Event) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if !c.terminalForLocked(e) {
+		c.mu.Unlock()
 		return
 	}
 	c.terminalDone = true
@@ -278,7 +298,10 @@ func (c *Chat) appendTerminalEvent(e orchestrator.Event) {
 	c.appendEventLocked(e)
 	c.turnInProgress = false
 	c.turnCancel = nil
+	broker := c.resetBrokerLocked()
 	c.lastActivity = time.Now()
+	c.mu.Unlock()
+	cancelBroker(broker)
 }
 
 // terminalForLocked reports whether e may be buffered as the terminal event
@@ -321,8 +344,10 @@ func (c *Chat) interruptActiveTurn() {
 	c.appendEventLocked(e)
 	c.turnInProgress = false
 	c.turnCancel = nil
+	broker := c.resetBrokerLocked()
 	c.lastActivity = time.Now()
 	c.mu.Unlock()
+	cancelBroker(broker)
 	if cancel != nil {
 		cancel()
 	}
@@ -400,6 +425,55 @@ func (c *Chat) CancelTurn() error {
 		c.turnCancel()
 	}
 	return nil
+}
+
+// ResolveClientTool resolves a pending client tool call of the active turn
+// with the client output (POST /api/v1/chats/{chat_id}/tool-output). It is
+// thread-safe and delegates to the per-turn broker, mapping its idempotency
+// sentinels to the gateway-facing errors: unknown call_id (or no active
+// turn) -> ErrClientToolNotFound (404), duplicate ->
+// ErrClientToolAlreadyResolved (409 tool_already_resolved), after the
+// deadline -> ErrClientToolTimedOut (409 tool_timed_out). The chat lock is
+// released before the broker is called because the broker emits the
+// agent.tool.result event into the chat buffer: holding c.mu across the
+// broker call would deadlock with that emission.
+func (c *Chat) ResolveClientTool(callID, output string, isError bool) error {
+	c.mu.Lock()
+	b := c.broker
+	c.mu.Unlock()
+	if b == nil {
+		return fmt.Errorf("%w: no active turn", ErrClientToolNotFound)
+	}
+	err := b.Resolve(callID, output, isError)
+	switch {
+	case errors.Is(err, clienttools.ErrNotFound):
+		return fmt.Errorf("%w: call_id %s", ErrClientToolNotFound, callID)
+	case errors.Is(err, clienttools.ErrAlreadyResolved):
+		return fmt.Errorf("%w: call_id %s", ErrClientToolAlreadyResolved, callID)
+	case errors.Is(err, clienttools.ErrTimedOut):
+		return fmt.Errorf("%w: call_id %s", ErrClientToolTimedOut, callID)
+	default:
+		return err
+	}
+}
+
+// resetBrokerLocked detaches the active turn broker so its pending calls can
+// no longer be resolved and returns it; the caller cancels it OUTSIDE the
+// chat lock (cancelBroker takes the broker lock, and the broker emits into
+// the chat buffer under its own lock, so cancelling under c.mu would
+// deadlock with a concurrent Resolve). Callers hold c.mu.
+func (c *Chat) resetBrokerLocked() *clienttools.Broker {
+	b := c.broker
+	c.broker = nil
+	return b
+}
+
+// cancelBroker drops the pending calls of an ended turn without emitting
+// anything; blocked waiters exit via their cancelled turn context.
+func cancelBroker(b *clienttools.Broker) {
+	if b != nil {
+		b.CancelTurn()
+	}
 }
 
 // SteerTurn emits turn.steered with the steer text for the active turn;

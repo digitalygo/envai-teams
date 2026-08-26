@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/digitalygo/envai-api/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/orchestrator/skills"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/sprites"
@@ -108,12 +109,14 @@ func toolErrCode(err error, fallback string) string {
 // buildSubagentTools returns the tools offered to a subagent in stable
 // order: read, list, stat, write and execute (generic workspace tools),
 // then the dedicated wiki and skills tools, then the server tools (Exa
-// search/fetch, calculator, unit converter). Every tool is included only
-// when derived grants its permission; wiki_write and skill_write additionally
-// require def.CanWriteKnowledge and def.CanWriteSkills. fs and ce may be
-// nil, in which case the corresponding tools still execute and report "not
+// search/fetch, calculator, unit converter) and finally the client tools
+// the agent is authorized for (after all built-ins, in
+// external_tools_enabled order). Every tool is included only when derived
+// grants its permission; wiki_write and skill_write additionally require
+// def.CanWriteKnowledge and def.CanWriteSkills. fs and ce may be nil, in
+// which case the corresponding tools still execute and report "not
 // configured" at call time.
-func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subagent.PermissionSet, def AgentDefinition) []Tool {
+func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subagent.PermissionSet, def AgentDefinition, clientTools []clienttools.Definition) []Tool {
 	tools := make([]Tool, 0, 15)
 	if derived.Allowed("read") {
 		tools = append(tools, Tool{
@@ -300,7 +303,33 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 			Parameters:  convertUnitsToolParams,
 		})
 	}
+	// Client tools are appended after every built-in/server tool, in the
+	// external_tools_enabled order (the resolver already intersected the
+	// authorized names with the workspace registry and kept that order).
+	for _, def := range clientTools {
+		tools = append(tools, clientToolToTool(def))
+	}
 	return tools
+}
+
+// clientToolToTool converts a workspace client tool definition into the
+// provider tool shape the LLM sees: kind client, the registry description
+// and the JSON Schema parameters (DRC client tools §runtime resolution step
+// 3). Parameters is raw JSON in the registry and must become the provider's
+// map shape; invalid schema degrades to an empty object.
+func clientToolToTool(def clienttools.Definition) Tool {
+	var params map[string]any
+	if len(def.Parameters) > 0 {
+		if err := json.Unmarshal(def.Parameters, &params); err != nil || params == nil {
+			params = map[string]any{}
+		}
+	}
+	return Tool{
+		Kind:        ToolKindClient,
+		Name:        def.Name,
+		Description: def.Description,
+		Parameters:  params,
+	}
 }
 
 // executeSubagentTool runs one subagent tool call against fs and ce,

@@ -35,6 +35,8 @@ return [
         ],
     ],
 
+    'execution_kek' => env('EXECUTION_SIGNING_KEK'),
+
     'replicate' => [
         'api_token' => env('REPLICATE_API_TOKEN'),
         'base_url' => env('REPLICATE_BASE_URL', 'https://api.replicate.com/v1'),

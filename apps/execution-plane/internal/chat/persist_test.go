@@ -321,7 +321,7 @@ func TestForkPersistsDestinationContext(t *testing.T) {
 		t.Fatalf("fork persisted context length = %d, want %d", len(dstMsgs), len(srcHist))
 	}
 	for i := range srcHist {
-		if dstMsgs[i] != srcHist[i] {
+		if !messagesEqual(dstMsgs[i], srcHist[i]) {
 			t.Errorf("fork persisted[%d] = %+v, want %+v", i, dstMsgs[i], srcHist[i])
 		}
 	}
@@ -395,7 +395,7 @@ func TestEncodeDecodeRoundTrip(t *testing.T) {
 		t.Fatalf("round-trip length = %d, want %d", len(got), len(history))
 	}
 	for i := range history {
-		if got[i] != history[i] {
+		if !messagesEqual(got[i], history[i]) {
 			t.Errorf("round-trip[%d] = %+v, want %+v", i, got[i], history[i])
 		}
 	}

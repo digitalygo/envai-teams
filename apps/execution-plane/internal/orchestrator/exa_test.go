@@ -45,7 +45,7 @@ func TestServerToolsGating(t *testing.T) {
 		"read": true, "websearch": true, "webfetch": true,
 		"calculator": true, "unit_converter": true,
 	}
-	got := toolNames(buildSubagentTools(nil, nil, all, AgentDefinition{}))
+	got := toolNames(buildSubagentTools(nil, nil, all, AgentDefinition{}, nil))
 	want := "read, wiki_read, skill_read, exa_search, exa_contents, calculator, convert_units"
 	if strings.Join(got, ", ") != want {
 		t.Errorf("all-perm tools = [%s], want [%s]", strings.Join(got, ", "), want)
@@ -60,7 +60,7 @@ func TestServerToolsGating(t *testing.T) {
 		{"calculator", "calculator"},
 		{"unit_converter", "convert_units"},
 	} {
-		tools := buildSubagentTools(nil, nil, subagent.PermissionSet{tc.perm: true}, AgentDefinition{})
+		tools := buildSubagentTools(nil, nil, subagent.PermissionSet{tc.perm: true}, AgentDefinition{}, nil)
 		if len(tools) != 1 || tools[0].Name != tc.name {
 			t.Errorf("single-perm tools for %q = %+v, want only %q", tc.perm, tools, tc.name)
 		}
@@ -73,7 +73,7 @@ func TestServerToolsGating(t *testing.T) {
 	}
 
 	// Absent keys do not unlock the tools.
-	if tools := buildSubagentTools(nil, nil, subagent.PermissionSet{"read": true}, AgentDefinition{}); len(tools) != 3 {
+	if tools := buildSubagentTools(nil, nil, subagent.PermissionSet{"read": true}, AgentDefinition{}, nil); len(tools) != 3 {
 		t.Errorf("read-only tools = %+v, want the 3 read tools", tools)
 	}
 }

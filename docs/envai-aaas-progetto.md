@@ -258,6 +258,13 @@ POST   /api/v1/workspaces/{workspace_id}/chats — crea chat (`cht_<ulid>`, sele
 GET    /api/v1/workspaces/{workspace_id}/chats
 GET    /api/v1/workspaces/{workspace_id}/chats/{chat_id}
 
+# client tools (Laravel; registro workspace_tools, kind client)
+POST   /api/v1/workspaces/{workspace_id}/tools            — registra un client tool (`twl_<ulid>`)
+GET    /api/v1/workspaces/{workspace_id}/tools
+GET    /api/v1/workspaces/{workspace_id}/tools/{name}
+PUT    /api/v1/workspaces/{workspace_id}/tools/{name}     — solo description, parameters, timeout_seconds
+DELETE /api/v1/workspaces/{workspace_id}/tools/{name}
+
 # modelli (ricicla Envai model list, esteso)
 GET    /api/v1/models                    — lista modelli LLM + team come modelli (vedi §6.4)
 
@@ -266,7 +273,7 @@ POST   /api/v1/chats/{chat_id}/messages      : invia un messaggio utente (apre u
 GET    /api/v1/chats/{chat_id}/events        : stream SSE; ?after=<seq> per replay
 POST   /api/v1/chats/{chat_id}/cancel        : ferma il turno attivo
 POST   /api/v1/chats/{chat_id}/steer         : inietta guida a metà turno
-POST   /api/v1/chats/{chat_id}/tool-output   : risolve una tool call client (non implementato)
+POST   /api/v1/chats/{chat_id}/tool-output   : risolve una tool call client (204, echo agent.tool.result)
 POST   /api/v1/chats/{chat_id}/approval      : risolve una richiesta di approvazione (non implementato)
 POST   /api/v1/chats/{chat_id}/fork          : copia lo storico della chat in una chat di destinazione
 GET    /api/v1/capabilities                  : famiglie di eventi e feature emesse
@@ -335,7 +342,7 @@ All'accettazione di un messaggio, Go:
 
 1. valida il jwt via JWKS + Redis denylist (vedi §8), autorizza il `chat_id` contro gli scopes del jwt
 2. carica la chat e risolve il team con `SELECT` su `chats`: usa il `team_id` persistito sulla chat, che è obbligatorio. Nessun override del team per singolo turno o messaggio
-3. per ogni `agent_definition` risolve prompt, modello secondo §6.4 e tool effettivi con `SELECT` su `teams`, `team_agents` e `agent_definitions`
+3. per ogni `agent_definition` risolve prompt, modello secondo §6.4 e tool effettivi con `SELECT` su `teams`, `team_agents` e `agent_definitions`; il registro dei client tool (`workspace_tools`) è letto con cache TTL 60s per workspace e utente
 4. inizializza il fake filesystem api con wiki, skills e `MEMORY.md` del workspace
 5. inietta la configurazione nel container del team e avvia lo stream di eventi. Più chat in parallelo sono possibili sullo stesso workspace
 
@@ -482,10 +489,12 @@ La chat non viene mai chiusa o scaduta dal gateway: non esiste TTL, né chiusura
 
 - `POST /api/v1/chats/{chat_id}/messages`: `{ "message": "..." }`, apre un turno (il server emette `turn.started`). Se un turno è già attivo risponde 409 `turn_in_progress`.
 - `POST /api/v1/chats/{chat_id}/cancel`: ferma il turno attivo, emette `turn.cancelled`; la chat resta viva e pronta per il prossimo messaggio. Se non c'è un turno attivo risponde 409 `no_turn_in_progress`.
-- `POST /api/v1/chats/{chat_id}/tool-output`: `{ "call_id", "output", "is_error" }`, riprende solo il ramo che ha emesso la chiamata (echo `agent.tool.result`). Non implementato: risponde 409 `not implemented`.
+- `POST /api/v1/chats/{chat_id}/tool-output`: `{ "call_id", "output", "is_error" }`, consegna l'output del client e riprende solo il ramo che ha emesso la chiamata (echo `agent.tool.result`). Successo: 204 No Content. Idempotente per `call_id` (tombstone per tutta la vita della chat in memoria): duplicato 409 `tool_already_resolved`, output arrivato dopo la scadenza 409 `tool_timed_out`, `call_id` sconosciuto o di un'altra chat 404 `not_found` senza leak di esistenza. Su scadenza (default 120s, max 600 dal registro) il gateway emette da solo `agent.tool.result` con `is_error: true` e output `{"code":"tool_timeout","message":"Client tool output was not received before the deadline"}`.
 - `POST /api/v1/chats/{chat_id}/approval`: `{ "approval_id", "approve", "reason" }` (echo `approval.response`). Non implementato: risponde 409 `not implemented`.
 - `POST /api/v1/chats/{chat_id}/steer`: `{ "text", "target_agent_id?" }`, inietta guida a metà turno; senza `target_agent_id` la guida è per l'orchestratore. Non muta mai lo storico della chat.
-- `GET /api/v1/capabilities`: famiglie di eventi e feature emesse, così il client si adatta senza hardcodare una versione.
+- `GET /api/v1/capabilities`: famiglie di eventi e feature emesse, così il client si adatta senza hardcodare una versione. Annuncia la feature `client_tools` e gli eventi `agent.tool.request`/`agent.tool.result` (nessuna feature `approval`: l'approval resta stub).
+
+I client tool sono risorse scoped al workspace registrate su Laravel (`workspace_tools`, id `twl_<ulid>`): un agente li vede solo se il nome è in `agent_definitions.external_tools_enabled` E registrato sul workspace, senza restrizioni derivate. Ogni `agent.tool.request` con kind `client` porta una firma EdDSA (stessa chiave Ed25519 dei jwt api-key, `kid` dal JWKS) sul payload canonico `call_id + "\n" + tool_name + "\n" + canonical_json(args)` RFC 8785, che il client verifica prima di eseguire. Il registro è letto da Go direttamente da Postgres con cache TTL 60s per workspace e utente. Nessun `agent.tool.start`/`complete` per i client tool.
 
 ---
 
@@ -601,7 +610,7 @@ Laravel (control plane) — owner delle migration
     └── (nessuno storico conversazione su disco: lo storico è il flusso eventi della chat)
 
 Go gateway (execution plane) — ruolo limitato su Postgres, via PgBouncer
-  ├── read: workspaces, chats, teams, team_agents, agent_definitions, models_defaults
+  ├── read: workspaces, chats, teams, team_agents, agent_definitions, workspace_tools, models_defaults
   │         wiki, skills, memory (solo via fake filesystem api, non via query diretta degli agenti)
   └── write: completions (solo metadata, senza contenuto), wiki, skills, memory se modificati via fake filesystem api
 
@@ -648,9 +657,9 @@ Il server non conserva il contenuto della conversazione su disco. Usage e costo 
 - template di workspace e team condivisibili
 - import ed export workspace
 - policy granulari per tool e scrittura
-- estensioni del protocollo ATP segnalate via `GET /v1/capabilities`
+- estensioni del protocollo ATP segnalate via `GET /api/v1/capabilities`
 
-**Nota stato implementazione (gap da chiudere)** — nel gateway Go attuale `POST /api/v1/chats/{chat_id}/approval` e `POST /api/v1/chats/{chat_id}/tool-output` sono registrati e auth-protetti ma stub: rispondono `409 conflict: "not implemented"`. Non esiste emissione di `approval.request`, né mapping escalation→approval, né store di approval pendenti o scadenza `approval.expire`. Sono però annunciati in `GET /api/v1/capabilities` (feature `approval` e `client_tools`) e documentati nell'OpenAPI come operativi (202 accepted). Da chiudere: implementare il flusso oppure rimuovere `approval` e `client_tools` dall'annuncio finché non sono implementati.
+**Nota stato implementazione (gap da chiudere)** — il flusso client tools è chiuso: `POST /api/v1/chats/{chat_id}/tool-output` risolve le call con 204/409/404/422 (vedi §7.9), i client tool si registrano su `POST /api/v1/workspaces/{workspace_id}/tools`, e `GET /api/v1/capabilities` annuncia la feature `client_tools` e gli eventi `agent.tool.request`/`agent.tool.result`. Resta stub solo `POST /api/v1/chats/{chat_id}/approval`: registrato e auth-protetto ma risponde 409 `not implemented`, non esiste emissione di `approval.request`, né mapping escalation→approval, né store di approval pendenti o scadenza `approval.expire`, e la feature `approval` NON è annunciata in `GET /api/v1/capabilities` (features attuali: `replay`, `fork`, `steer`, `restore`, `ping`, `background_delegation`, `client_tools`). Da chiudere: implementare il flusso approval oppure rimuovere l'endpoint e la documentazione OpenAPI finché non è implementato.
 
 ---
 

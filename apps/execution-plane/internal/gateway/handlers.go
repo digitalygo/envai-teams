@@ -181,13 +181,60 @@ func (a *api) steerChat(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"status": "accepted", "turn_id": c.TurnID()})
 }
 
-// toolOutputChat is wired in a later slice; the endpoint stays registered and
-// auth-protected.
+// toolOutputChat resolves a pending client tool call of the active turn with
+// the client output (POST /api/v1/chats/{chat_id}/tool-output): the body
+// carries call_id and output (required; output is the double-encoded JSON
+// string of the DRC contract) and is_error (optional, default false).
+// Resolution is idempotent by call_id: an unknown call_id (or no active
+// turn) answers 404 without leaking existence across chats, a duplicate
+// 409 conflict tool_already_resolved and a late output 409 conflict
+// tool_timed_out.
 func (a *api) toolOutputChat(w http.ResponseWriter, r *http.Request) {
-	if _, ok := a.chatByRequest(w, r); !ok {
+	c, ok := a.chatByRequest(w, r)
+	if !ok {
 		return
 	}
-	writeError(w, http.StatusConflict, "conflict", "not implemented")
+
+	var req struct {
+		CallID  string `json:"call_id"`
+		Output  string `json:"output"`
+		IsError bool   `json:"is_error"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
+		return
+	}
+	if req.CallID == "" {
+		writeError(w, http.StatusUnprocessableEntity, "validation_error", "call_id is required")
+		return
+	}
+	if len(req.CallID) > 64 {
+		writeError(w, http.StatusUnprocessableEntity, "validation_error", "call_id too long")
+		return
+	}
+	if req.Output == "" {
+		writeError(w, http.StatusUnprocessableEntity, "validation_error", "output is required")
+		return
+	}
+	if len(req.Output) > 131072 {
+		writeError(w, http.StatusUnprocessableEntity, "validation_error", "output too large")
+		return
+	}
+
+	if err := c.ResolveClientTool(req.CallID, req.Output, req.IsError); err != nil {
+		switch {
+		case errors.Is(err, chat.ErrClientToolNotFound):
+			writeError(w, http.StatusNotFound, "not_found", "tool call not found")
+		case errors.Is(err, chat.ErrClientToolAlreadyResolved):
+			writeErrorCode(w, http.StatusConflict, "conflict", "tool_already_resolved", "tool call already resolved")
+		case errors.Is(err, chat.ErrClientToolTimedOut):
+			writeErrorCode(w, http.StatusConflict, "conflict", "tool_timed_out", "tool call timed out")
+		default:
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal error")
+		}
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // approvalChat is wired in a later slice; the endpoint stays registered and
@@ -319,6 +366,8 @@ func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
 			"agent.tool.start",
 			"agent.tool.delta",
 			"agent.tool.complete",
+			"agent.tool.request",
+			"agent.tool.result",
 			"agent.done",
 			"agent.failed",
 			"approval.request",
@@ -326,6 +375,6 @@ func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
 			"approval.expire",
 		},
 		"tool_kinds": []string{"server", "client", "knowledge", "code"},
-		"features":   []string{"replay", "fork", "steer", "restore", "ping", "background_delegation"},
+		"features":   []string{"replay", "fork", "steer", "restore", "ping", "background_delegation", "client_tools"},
 	})
 }

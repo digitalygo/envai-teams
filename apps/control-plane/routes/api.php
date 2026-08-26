@@ -33,6 +33,11 @@ use App\Actions\v1\Workspace\GetWorkspaceAction;
 use App\Actions\v1\Workspace\IndexWorkspaceAction;
 use App\Actions\v1\Workspace\StoreWorkspaceAction;
 use App\Actions\v1\Workspace\UpdateWorkspaceAction;
+use App\Actions\v1\WorkspaceTool\DeleteWorkspaceToolAction;
+use App\Actions\v1\WorkspaceTool\GetWorkspaceToolAction;
+use App\Actions\v1\WorkspaceTool\IndexWorkspaceToolAction;
+use App\Actions\v1\WorkspaceTool\StoreWorkspaceToolAction;
+use App\Actions\v1\WorkspaceTool\UpdateWorkspaceToolAction;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', function () {
@@ -75,6 +80,14 @@ Route::group(['prefix' => 'v1'], function () {
                 Route::get('/{chat}', GetChatAction::class)->scopeBindings();
                 Route::get('/{chat}/completions', IndexCompletionAction::class)->scopeBindings();
                 Route::get('/{chat}/completions/{completion}', GetCompletionAction::class)->scopeBindings();
+            });
+
+            Route::group(['prefix' => 'tools'], function () {
+                Route::post('/', StoreWorkspaceToolAction::class);
+                Route::get('/', IndexWorkspaceToolAction::class);
+                Route::get('/{tool}', GetWorkspaceToolAction::class)->scopeBindings();
+                Route::put('/{tool}', UpdateWorkspaceToolAction::class)->scopeBindings();
+                Route::delete('/{tool}', DeleteWorkspaceToolAction::class)->scopeBindings();
             });
         });
     });

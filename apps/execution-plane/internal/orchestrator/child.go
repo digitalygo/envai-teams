@@ -2,9 +2,11 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
+	"github.com/digitalygo/envai-api/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/subagent"
 )
 
@@ -52,10 +54,21 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		{Role: "user", Content: prompt},
 	}
 
+	// The child's client tools are the intersection of its
+	// external_tools_enabled names with the workspace registry, in the
+	// authorized order (DRC client tools §permission model: no derived
+	// restrictions apply to client tools).
+	childClientTools, warnings := resolveClientTools(member.Agent.ExternalToolsEnabled, child.st.clientDefs)
+	logClientToolWarnings(member.Agent.Name, warnings)
+	childClientToolByName := make(map[string]clienttools.Definition, len(childClientTools))
+	for _, def := range childClientTools {
+		childClientToolByName[def.Name] = def
+	}
+
 	iter := 0
 	var toolFPs []string
 	var loopWarnings int
-	tools := buildSubagentTools(child.st.fs, ce, derived, member.Agent)
+	tools := buildSubagentTools(child.st.fs, ce, derived, member.Agent, childClientTools)
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", errChildCancelled
@@ -95,7 +108,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		if streamed != "" {
 			content = streamed
 		}
-		history = append(history, Message{Role: "assistant", Content: content})
+		history = append(history, Message{Role: "assistant", Content: content, ToolCalls: res.Message.ToolCalls})
 
 		if ups := child.drainUpdates(); len(ups) > 0 {
 			history = appendContextUpdateMessages(history, ups)
@@ -114,6 +127,20 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					history = append(history, Message{Role: "user", Content: loopWarningMessage})
 					toolFPs = nil
 					break
+				}
+				// Client tools are delegated to the per-turn broker (the
+				// static switch below never sees them): the broker signs the
+				// request, emits agent.tool.request and agent.tool.result and
+				// no agent.tool.start/complete pair is ever produced (DRC
+				// client tools §events on the stream).
+				if def, ok := childClientToolByName[tc.Name]; ok {
+					output, _, err := rt.executeChildClientTool(ctx, child, tc, def)
+					if err != nil {
+						return "", err
+					}
+					c.Usage.ToolCalls++
+					history = append(history, Message{Role: "tool", Content: output, ToolCallID: tc.ID})
+					continue
 				}
 				callID := NewCallID()
 				if err := child.st.emit(EventAgentToolStart, child.agent, map[string]any{
@@ -139,7 +166,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 						c.Usage.SpriteRAMGBMs += v
 					}
 				}
-				history = append(history, Message{Role: "tool", Content: content})
+				history = append(history, Message{Role: "tool", Content: content, ToolCallID: tc.ID})
 				payload := map[string]any{
 					"call_id":  callID,
 					"result":   content,
@@ -171,4 +198,28 @@ func appendContextUpdateMessages(history []Message, ups []string) []Message {
 		history = append(history, Message{Role: "user", Content: ContextUpdateData(u)})
 	}
 	return history
+}
+
+// executeChildClientTool runs one client tool call of a subagent through the
+// per-turn broker: the broker signs the request, emits agent.tool.request
+// attributed to the child, waits for the client output (or the deadline) and
+// returns the role=tool content. A nil broker answers a structured error; a
+// cancelled child context is mapped to errChildCancelled like every other
+// child cancellation so the delegate handler reports the branch as
+// cancelled.
+func (rt *Runtime) executeChildClientTool(ctx context.Context, child *childTask, tc ToolCall, def clienttools.Definition) (string, bool, error) {
+	if child.st.clientTools == nil {
+		return StructuredToolError("client_tools_error", "client tools are not configured for this chat"), true, nil
+	}
+	emit := func(eventType string, payload map[string]any) error {
+		return child.st.emit(eventType, child.agent, payload)
+	}
+	output, isError, err := child.st.clientTools.Request(ctx, def, json.RawMessage(tc.Arguments), emit)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", false, errChildCancelled
+		}
+		return StructuredToolError("client_tools_error", sanitizeError(err)), true, nil
+	}
+	return output, isError, nil
 }

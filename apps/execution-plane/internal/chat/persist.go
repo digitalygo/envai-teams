@@ -36,10 +36,11 @@ type ContextStore interface {
 
 // contextEntry is one persisted orchestrator message: role/content plus the
 // compaction marker carried by the synthetic system message of a compacted
-// context. Tool-call and tool-result fidelity is limited to what
-// orchestrator.Message exposes (role/content); assistant tool calls persist
-// as assistant messages with empty content followed by role=tool messages
-// with the result text.
+// context. Tool-call fidelity is intentionally NOT persisted: assistant
+// tool calls and role=tool bindings live only in the in-memory turn history
+// (provider wire fidelity, see openrouter.go) while chat_contexts keeps the
+// role/content shape, so a hydrated chat restarts a turn without the tool
+// loop context of the previous turn.
 type contextEntry struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
