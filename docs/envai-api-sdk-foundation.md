@@ -209,7 +209,7 @@ Lo snapshot `alpha` annuncia in `features`: `replay`, `fork`, `steer`, `restore`
 
 La risposta corrente di `capabilities` non è un allowlist completo: `families` omette `approval` nonostante i relativi tipi siano elencati, mentre `event_types` omette `agent.escalate`, `agent.escalation.result`, `agent.artifact`, `agent.context.compacting` e `agent.context.compacted`, che fanno parte di `events.json`. Lo SDK deve quindi usare `events.json` per il parsing tipizzato e trattare le capabilities soltanto come discovery positiva di feature, senza rifiutare un evento valido perché non annunciato.
 
-### 10.2 Workspace e workspace tool
+### 10.2 Workspace e user tool
 
 | Metodo | Path | Metodo SDK consigliato |
 | --- | --- | --- |
@@ -217,15 +217,15 @@ La risposta corrente di `capabilities` non è un allowlist completo: `families` 
 | GET | `/workspaces` | `workspaces.list` |
 | GET | `/workspaces/{workspace_id}` | `workspaces.get` |
 | PUT | `/workspaces/{workspace_id}` | `workspaces.update` |
-| POST | `/workspaces/{workspace_id}/tools` | `workspace_tools.create` |
-| GET | `/workspaces/{workspace_id}/tools` | `workspace_tools.list` |
-| GET | `/workspaces/{workspace_id}/tools/{name}` | `workspace_tools.get` |
-| PUT | `/workspaces/{workspace_id}/tools/{name}` | `workspace_tools.update` |
-| DELETE | `/workspaces/{workspace_id}/tools/{name}` | `workspace_tools.delete` |
+| POST | `/tools` | `tools.create` |
+| GET | `/tools` | `tools.list` |
+| GET | `/tools/{name}` | `tools.get` |
+| PUT | `/tools/{name}` | `tools.update` |
+| DELETE | `/tools/{name}` | `tools.delete` |
 
-Un workspace tool è sempre `kind: "client"`. Il nome deve rispettare `^[a-z][a-z0-9_]{0,254}$`, essere unico nel workspace e non collidere con un tool di piattaforma riservato. `parameters` è un JSON Schema con root `object`. `timeout_seconds` ha default 120 e massimo 600.
+Un user tool è sempre `kind: "client"`. Il nome deve rispettare `^[a-z][a-z0-9_]{0,254}$`, essere unico per utente e non collidere con un tool di piattaforma riservato. `parameters` è un JSON Schema con root `object`. `timeout_seconds` ha default 120 e massimo 600.
 
-La registrazione nel workspace non basta ad autorizzare il tool. `agent.external_tools_enabled` è un array di oggetti `AgentTool`, non un array di stringhe: ogni elemento richiede almeno `{ "name": "send_email" }` e può contenere proprietà aggiuntive. Il nome del workspace tool deve corrispondere al campo `name` di uno di questi oggetti.
+La registrazione dell'utente non basta ad autorizzare il tool. `agent.external_tools_enabled` è un array di oggetti `AgentTool`, non un array di stringhe: ogni elemento richiede almeno `{ "name": "send_email" }` e può contenere proprietà aggiuntive. Il nome dell'user tool registrato deve corrispondere al campo `name` di uno di questi oggetti.
 
 ### 10.3 Chat e metadata completion
 
@@ -266,7 +266,7 @@ I download devono poter essere consumati come byte, stream o salvataggio su file
 
 I campi principali sono `name`, `description`, `system_prompt`, `model`, `mode`, `tools_enabled`, `external_tools_enabled`, `permissions`, `can_write_knowledge`, `can_write_skills` e `config`.
 
-`tools_enabled` riguarda capacità built-in. `external_tools_enabled` contiene oggetti `AgentTool` con almeno il campo `name`, riferiti ai client tool registrati nel workspace. Gli SDK non devono convertirli in stringhe né fondere i due array.
+`tools_enabled` riguarda capacità built-in. `external_tools_enabled` contiene oggetti `AgentTool` con almeno il campo `name`, riferiti ai client tool registrati dall'utente nel proprio registro (`user_tools`). Gli SDK non devono convertirli in stringhe né fondere i due array.
 
 ### 10.6 Team
 
@@ -511,7 +511,7 @@ La API di basso livello deve lasciare disponibili separatamente `events` e `send
 
 ### 14.1 Registrazione e visibilità
 
-Il chiamante registra il tool nel workspace e inserisce `{ "name": "<tool_name>" }` in `external_tools_enabled` della definizione agente. Il gateway espone il tool al modello soltanto se entrambe le condizioni sono vere.
+Il chiamante registra il tool nel proprio account (`POST /api/v1/tools`), condiviso tra tutti i suoi workspace, e inserisce `{ "name": "<tool_name>" }` in `external_tools_enabled` della definizione agente. Il gateway espone il tool al modello soltanto se entrambe le condizioni sono vere.
 
 ### 14.2 Richiesta firmata
 
@@ -612,7 +612,7 @@ Ogni implementazione deve separare il codice generabile dal runtime ATP scritto 
 
 - `EnvaiClient`: configurazione, lifecycle e accesso ai service
 - `WorkspacesService`
-- `WorkspaceToolsService`
+- `UserToolsService`
 - `ChatsService`
 - `CompletionsService`
 - `WorkspaceFilesService`
@@ -787,7 +787,7 @@ Sono già presenti:
 - persistenza del contesto, con idratazione corrente fail-open in caso di errore
 - compaction events
 - fork e restore
-- client tool registrati per workspace
+- client tool registrati per utente, condivisi tra i workspace del proprietario
 - firma EdDSA e JWKS
 - timeout server e risoluzione at-most-once dei client tool, senza deduplicazione automatica degli effetti locali
 - completion metadata-only con usage e costo

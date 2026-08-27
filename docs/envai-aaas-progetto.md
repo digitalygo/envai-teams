@@ -258,12 +258,12 @@ POST   /api/v1/workspaces/{workspace_id}/chats — crea chat (`cht_<ulid>`, sele
 GET    /api/v1/workspaces/{workspace_id}/chats
 GET    /api/v1/workspaces/{workspace_id}/chats/{chat_id}
 
-# client tools (Laravel; registro workspace_tools, kind client)
-POST   /api/v1/workspaces/{workspace_id}/tools            — registra un client tool (`twl_<ulid>`)
-GET    /api/v1/workspaces/{workspace_id}/tools
-GET    /api/v1/workspaces/{workspace_id}/tools/{name}
-PUT    /api/v1/workspaces/{workspace_id}/tools/{name}     — solo description, parameters, timeout_seconds
-DELETE /api/v1/workspaces/{workspace_id}/tools/{name}
+# client tools (Laravel; registro user_tools per utente, kind client)
+POST   /api/v1/tools            — registra un client tool (`twl_<ulid>`, condiviso tra tutti i workspace dell'utente)
+GET    /api/v1/tools
+GET    /api/v1/tools/{name}
+PUT    /api/v1/tools/{name}     — solo description, parameters, timeout_seconds
+DELETE /api/v1/tools/{name}
 
 # modelli (ricicla Envai model list, esteso)
 GET    /api/v1/models                    — lista modelli LLM + team come modelli (vedi §6.4)
@@ -287,7 +287,7 @@ GET    /api/v1/workspaces/{workspace_id}/files/download?path=<path>        — s
 POST   /api/v1/workspaces/{workspace_id}/files/convert-to-pdf              — converte .md/.markdown/.txt in pdf (attachment; la conversione avviene nel fake filesystem service, pandoc/typst sidecar, auth e throttle restano qui)
 ```
 
-L'edge proxy instrada le richieste per path: `/api/v1/api-keys`, `/api/v1/agents`, `/api/v1/teams`, `/api/v1/workspaces` (incluso `/files`), `/api/v1/models`, `/api/v1/memory`, `/api/v1/wiki`, `/api/v1/skills` verso Laravel, `/api/v1/chats*` e `/api/v1/capabilities` verso Go. I path legacy `/v1` non sono alias supportati e non ricevono redirect, in particolare per POST e stream.
+L'edge proxy instrada le richieste per path: `/api/v1/api-keys`, `/api/v1/agents`, `/api/v1/teams`, `/api/v1/workspaces` (incluso `/files`), `/api/v1/tools*`, `/api/v1/models`, `/api/v1/memory`, `/api/v1/wiki`, `/api/v1/skills` verso Laravel, `/api/v1/chats*` e `/api/v1/capabilities` verso Go. I path legacy `/v1` non sono alias supportati e non ricevono redirect, in particolare per POST e stream.
 
 La chat seleziona il team alla creazione (`team_id` su `POST /api/v1/workspaces/{workspace_id}/chats`); il workspace possiede lo stato, non il team. Nel codice Laravel le route sono registrate nel gruppo `v1` di `routes/api.php` e il prefisso applicativo `/api` le espone come `/api/v1`.
 
@@ -340,7 +340,7 @@ All'accettazione di un messaggio, Go:
 
 1. valida il jwt via JWKS + Redis denylist (vedi §8), autorizza il `chat_id` contro gli scopes del jwt
 2. carica la chat e risolve il team con `SELECT` su `chats`: usa il `team_id` persistito sulla chat, che è obbligatorio. Nessun override del team per singolo turno o messaggio
-3. per ogni `agent_definition` risolve prompt, modello secondo §6.4 e tool effettivi con `SELECT` su `teams`, `team_agents` e `agent_definitions`; il registro dei client tool (`workspace_tools`) è letto con cache TTL 60s per workspace e utente
+3. per ogni `agent_definition` risolve prompt, modello secondo §6.4 e tool effettivi con `SELECT` su `teams`, `team_agents` e `agent_definitions`; il registro dei client tool (`user_tools`) è letto direttamente da Postgres con cache TTL 60s per utente
 4. inizializza il fake filesystem api con wiki, skills e `MEMORY.md` del workspace
 5. inietta la configurazione nel container del team e avvia lo stream di eventi. Più chat in parallelo sono possibili sullo stesso workspace
 
@@ -492,7 +492,7 @@ La chat non viene mai chiusa o scaduta dal gateway: non esiste TTL, né chiusura
 - `POST /api/v1/chats/{chat_id}/steer`: `{ "text", "target_agent_id?" }`, inietta guida a metà turno; senza `target_agent_id` la guida è per l'orchestratore. Non muta mai lo storico della chat.
 - `GET /api/v1/capabilities`: famiglie di eventi e feature emesse, così il client si adatta senza hardcodare una versione. Annuncia la feature `client_tools` e gli eventi `agent.tool.request`/`agent.tool.result` (nessuna feature `approval`: l'approval resta stub).
 
-I client tool sono risorse scoped al workspace registrate su Laravel (`workspace_tools`, id `twl_<ulid>`): un agente li vede solo se il nome è in `agent_definitions.external_tools_enabled` E registrato sul workspace, senza restrizioni derivate. Ogni `agent.tool.request` con kind `client` porta una firma EdDSA (stessa chiave Ed25519 dei jwt api-key, `kid` dal JWKS) sul payload canonico `call_id + "\n" + tool_name + "\n" + canonical_json(args)` RFC 8785, che il client verifica prima di eseguire. Il registro è letto da Go direttamente da Postgres con cache TTL 60s per workspace e utente. Nessun `agent.tool.start`/`complete` per i client tool.
+I client tool sono risorse scoped all'utente registrate su Laravel (`user_tools`, id `twl_<ulid>`), condivise tra tutti i workspace del proprietario: un agente li vede solo se il nome è in `agent_definitions.external_tools_enabled` E registrato dall'utente proprietario, senza restrizioni derivate. Ogni `agent.tool.request` con kind `client` porta una firma EdDSA (stessa chiave Ed25519 dei jwt api-key, `kid` dal JWKS) sul payload canonico `call_id + "\n" + tool_name + "\n" + canonical_json(args)` RFC 8785, che il client verifica prima di eseguire. Il registro è letto da Go direttamente da Postgres con cache TTL 60s per utente. Nessun `agent.tool.start`/`complete` per i client tool.
 
 ---
 
@@ -502,7 +502,7 @@ I client tool sono risorse scoped al workspace registrate su Laravel (`workspace
 
 Un edge proxy (Caddy, Traefik o Fly proxy) termina TLS, applica rate limiting e instrada per path:
 
-- `/api/v1/api-keys`, `/api/v1/agents`, `/api/v1/teams`, `/api/v1/workspaces`, `/api/v1/models`, `/api/v1/memory`, `/api/v1/wiki`, `/api/v1/skills`, `/.well-known/jwks.json` verso Laravel (control plane)
+- `/api/v1/api-keys`, `/api/v1/agents`, `/api/v1/teams`, `/api/v1/workspaces`, `/api/v1/tools*`, `/api/v1/models`, `/api/v1/memory`, `/api/v1/wiki`, `/api/v1/skills`, `/.well-known/jwks.json` verso Laravel (control plane)
 - `/api/v1/chats*`, `/api/v1/capabilities` verso Go gateway (execution plane). La CRUD delle chat (`/api/v1/workspaces/{id}/chats`) resta sul control plane
 
 I path legacy `/v1` non sono alias supportati e non ricevono redirect, in particolare per POST e stream. Lo stream usa solo `/api/v1/chats/{chat_id}/events`.
@@ -608,7 +608,7 @@ Laravel (control plane) — owner delle migration
     └── (nessuno storico conversazione su disco: lo storico è il flusso eventi della chat)
 
 Go gateway (execution plane) — ruolo limitato su Postgres, via PgBouncer
-  ├── read: workspaces, chats, teams, team_agents, agent_definitions, workspace_tools, models_defaults
+  ├── read: workspaces, chats, teams, team_agents, agent_definitions, user_tools, models_defaults
   │         wiki, skills, memory (solo via fake filesystem api, non via query diretta degli agenti)
   └── write: completions (solo metadata, senza contenuto), wiki, skills, memory se modificati via fake filesystem api
 
@@ -657,7 +657,7 @@ Il server non conserva il contenuto della conversazione su disco. Usage e costo 
 - policy granulari per tool e scrittura
 - estensioni del protocollo ATP segnalate via `GET /api/v1/capabilities`
 
-**Nota stato implementazione (gap da chiudere)** — il flusso client tools è chiuso: `POST /api/v1/chats/{chat_id}/tool-output` risolve le call con 204/409/404/422 (vedi §7.9), i client tool si registrano su `POST /api/v1/workspaces/{workspace_id}/tools`, e `GET /api/v1/capabilities` annuncia la feature `client_tools` e gli eventi `agent.tool.request`/`agent.tool.result`. Resta stub solo `POST /api/v1/chats/{chat_id}/approval`: registrato e auth-protetto ma risponde 409 `not implemented`, non esiste emissione di `approval.request`, né mapping escalation→approval, né store di approval pendenti o scadenza `approval.expire`, e la feature `approval` NON è annunciata in `GET /api/v1/capabilities` (features attuali: `replay`, `fork`, `steer`, `restore`, `ping`, `background_delegation`, `client_tools`). Da chiudere: implementare il flusso approval oppure rimuovere l'endpoint e la documentazione OpenAPI finché non è implementato.
+**Nota stato implementazione (gap da chiudere)** — il flusso client tools è chiuso: `POST /api/v1/chats/{chat_id}/tool-output` risolve le call con 204/409/404/422 (vedi §7.9), i client tool si registrano su `POST /api/v1/tools` (registro `user_tools` per utente), e `GET /api/v1/capabilities` annuncia la feature `client_tools` e gli eventi `agent.tool.request`/`agent.tool.result`. Resta stub solo `POST /api/v1/chats/{chat_id}/approval`: registrato e auth-protetto ma risponde 409 `not implemented`, non esiste emissione di `approval.request`, né mapping escalation→approval, né store di approval pendenti o scadenza `approval.expire`, e la feature `approval` NON è annunciata in `GET /api/v1/capabilities` (features attuali: `replay`, `fork`, `steer`, `restore`, `ping`, `background_delegation`, `client_tools`). Da chiudere: implementare il flusso approval oppure rimuovere l'endpoint e la documentazione OpenAPI finché non è implementato.
 
 ---
 
