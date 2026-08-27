@@ -29,6 +29,11 @@ use App\Actions\v1\Team\IndexTeamAction;
 use App\Actions\v1\Team\StoreTeamAction;
 use App\Actions\v1\Team\UpdateTeamAction;
 use App\Actions\v1\Tests\Images\GenerateImageAction;
+use App\Actions\v1\UserTool\DeleteUserToolAction;
+use App\Actions\v1\UserTool\GetUserToolAction;
+use App\Actions\v1\UserTool\IndexUserToolAction;
+use App\Actions\v1\UserTool\StoreUserToolAction;
+use App\Actions\v1\UserTool\UpdateUserToolAction;
 use App\Actions\v1\Workspace\GetWorkspaceAction;
 use App\Actions\v1\Workspace\IndexWorkspaceAction;
 use App\Actions\v1\Workspace\StoreWorkspaceAction;
@@ -39,11 +44,6 @@ use App\Actions\v1\WorkspaceFile\DeleteWorkspaceFileAction;
 use App\Actions\v1\WorkspaceFile\DownloadWorkspaceFileAction;
 use App\Actions\v1\WorkspaceFile\IndexWorkspaceFileAction;
 use App\Actions\v1\WorkspaceFile\UpdateWorkspaceFileAction;
-use App\Actions\v1\WorkspaceTool\DeleteWorkspaceToolAction;
-use App\Actions\v1\WorkspaceTool\GetWorkspaceToolAction;
-use App\Actions\v1\WorkspaceTool\IndexWorkspaceToolAction;
-use App\Actions\v1\WorkspaceTool\StoreWorkspaceToolAction;
-use App\Actions\v1\WorkspaceTool\UpdateWorkspaceToolAction;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', function () {
@@ -96,14 +96,6 @@ Route::group(['prefix' => 'v1'], function () {
                 Route::get('/{chat}/completions', IndexCompletionAction::class)->scopeBindings();
                 Route::get('/{chat}/completions/{completion}', GetCompletionAction::class)->scopeBindings();
             });
-
-            Route::group(['prefix' => 'tools'], function () {
-                Route::post('/', StoreWorkspaceToolAction::class);
-                Route::get('/', IndexWorkspaceToolAction::class);
-                Route::get('/{tool}', GetWorkspaceToolAction::class)->scopeBindings();
-                Route::put('/{tool}', UpdateWorkspaceToolAction::class)->scopeBindings();
-                Route::delete('/{tool}', DeleteWorkspaceToolAction::class)->scopeBindings();
-            });
         });
     });
 
@@ -140,5 +132,13 @@ Route::group(['prefix' => 'v1'], function () {
         Route::group(['prefix' => '{apiKey}'], function () {
             Route::delete('/', DeleteApiKeyAction::class);
         });
+    });
+
+    Route::group(['prefix' => 'tools', 'middleware' => 'auth:web,api-key'], function () {
+        Route::post('/', StoreUserToolAction::class);
+        Route::get('/', IndexUserToolAction::class);
+        Route::get('/{tool}', GetUserToolAction::class);
+        Route::put('/{tool}', UpdateUserToolAction::class);
+        Route::delete('/{tool}', DeleteUserToolAction::class);
     });
 });

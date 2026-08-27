@@ -2,20 +2,20 @@
 
 declare(strict_types=1);
 
-namespace App\Http\Requests\v1\WorkspaceTool;
+namespace App\Http\Requests\v1\UserTool;
 
-use App\Models\WorkspaceTool;
+use App\Models\UserTool;
 use Closure;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Facades\Gate;
 
-final class UpdateWorkspaceToolRequest extends FormRequest
+final class UpdateUserToolRequest extends FormRequest
 {
     public function authorize(): bool
     {
         $tool = $this->route('tool');
 
-        return $tool instanceof WorkspaceTool && Gate::allows('update', $tool);
+        return $tool instanceof UserTool && Gate::allows('update', $tool);
     }
 
     /**

@@ -4,14 +4,14 @@ declare(strict_types=1);
 
 namespace Database\Factories;
 
-use App\Models\Workspace;
-use App\Models\WorkspaceTool;
+use App\Models\User;
+use App\Models\UserTool;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
 /**
- * @extends Factory<WorkspaceTool>
+ * @extends Factory<UserTool>
  */
-class WorkspaceToolFactory extends Factory
+class UserToolFactory extends Factory
 {
     /**
      * @return array<string, mixed>
@@ -19,10 +19,7 @@ class WorkspaceToolFactory extends Factory
     public function definition(): array
     {
         return [
-            'workspace_id' => Workspace::factory(),
-            'user_id' => fn (array $attributes): string => Workspace::query()
-                ->findOrFail($attributes['workspace_id'])
-                ->user_id,
+            'user_id' => User::factory(),
             'name' => 'tool_'.fake()->unique()->numerify('#####'),
             'kind' => 'client',
             'description' => null,

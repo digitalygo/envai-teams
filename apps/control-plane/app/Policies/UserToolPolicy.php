@@ -5,16 +5,16 @@ declare(strict_types=1);
 namespace App\Policies;
 
 use App\Models\User;
-use App\Models\WorkspaceTool;
+use App\Models\UserTool;
 
-class WorkspaceToolPolicy
+class UserToolPolicy
 {
     public function viewAny(User $user): bool
     {
         return true;
     }
 
-    public function view(User $user, WorkspaceTool $tool): bool
+    public function view(User $user, UserTool $tool): bool
     {
         return $tool->user_id === $user->getKey();
     }
@@ -24,12 +24,12 @@ class WorkspaceToolPolicy
         return true;
     }
 
-    public function update(User $user, WorkspaceTool $tool): bool
+    public function update(User $user, UserTool $tool): bool
     {
         return $tool->user_id === $user->getKey();
     }
 
-    public function delete(User $user, WorkspaceTool $tool): bool
+    public function delete(User $user, UserTool $tool): bool
     {
         return $tool->user_id === $user->getKey();
     }

@@ -3,38 +3,34 @@
 declare(strict_types=1);
 
 use App\Models\User;
-use App\Models\Workspace;
-use App\Models\WorkspaceTool;
+use App\Models\UserTool;
 
-describe('WorkspaceTool', function (): void {
+describe('UserTool', function (): void {
     it('uses twl_ prefix for its key', function (): void {
-        $tool = WorkspaceTool::factory()->create();
+        $tool = UserTool::factory()->create();
 
         expect($tool->getKey())->toStartWith('twl_');
     });
 
     it('uses the name as the route key', function (): void {
-        $tool = WorkspaceTool::factory()->create(['name' => 'get_weather']);
+        $tool = UserTool::factory()->create(['name' => 'get_weather']);
 
         expect($tool->getRouteKeyName())->toBe('name');
         expect($tool->getRouteKey())->toBe('get_weather');
     });
 
-    it('does not mass assign workspace_id or user_id', function (): void {
-        $workspace = Workspace::factory()->create();
+    it('does not mass assign user_id', function (): void {
         $user = User::factory()->create();
 
-        $tool = new WorkspaceTool([
-            'workspace_id' => $workspace->getKey(),
+        $tool = new UserTool([
             'user_id' => $user->getKey(),
         ]);
 
-        expect($tool->workspace_id)->toBeNull();
         expect($tool->user_id)->toBeNull();
     });
 
     it('applies client defaults for kind, parameters and timeout', function (): void {
-        $tool = WorkspaceTool::factory()->create();
+        $tool = UserTool::factory()->create();
 
         expect($tool->kind)->toBe('client')
             ->and($tool->parameters)->toBe(['type' => 'object'])
@@ -42,7 +38,7 @@ describe('WorkspaceTool', function (): void {
     });
 
     it('casts parameters to an array and timeout_seconds to an integer', function (): void {
-        $tool = WorkspaceTool::factory()->create([
+        $tool = UserTool::factory()->create([
             'parameters' => ['type' => 'object', 'properties' => ['q' => ['type' => 'string']]],
             'timeout_seconds' => '45',
         ]);
@@ -53,23 +49,35 @@ describe('WorkspaceTool', function (): void {
             ->and($tool->timeout_seconds)->toBe(45);
     });
 
-    it('returns the workspace it belongs to', function (): void {
-        $workspace = Workspace::factory()->create();
-        $tool = WorkspaceTool::factory()->create(['workspace_id' => $workspace->getKey()]);
-
-        expect($tool->workspace->getKey())->toBe($workspace->getKey());
-        expect($tool->workspace)->toBeInstanceOf(Workspace::class);
-    });
-
     it('returns the owner user', function (): void {
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $tool = WorkspaceTool::factory()->create([
-            'workspace_id' => $workspace->getKey(),
+        $tool = UserTool::factory()->create([
             'user_id' => $user->getKey(),
         ]);
 
         expect($tool->owner->getKey())->toBe($user->getKey());
         expect($tool->owner)->toBeInstanceOf(User::class);
+    });
+
+    it('has no workspace relation anymore', function (): void {
+        expect(method_exists(UserTool::class, 'workspace'))->toBeFalse();
+    });
+
+    it('is reachable through the User tools relation', function (): void {
+        $user = User::factory()->create();
+        $tool = UserTool::factory()->create([
+            'user_id' => $user->getKey(),
+            'name' => 'get_weather',
+        ]);
+
+        expect($user->tools->pluck('id'))->toContain($tool->getKey());
+    });
+
+    it('resolves route bindings fail-closed without an authenticated user', function (): void {
+        UserTool::factory()->create([
+            'name' => 'get_weather',
+        ]);
+
+        expect((new UserTool)->resolveRouteBinding('get_weather'))->toBeNull();
     });
 });

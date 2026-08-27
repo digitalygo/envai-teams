@@ -5,14 +5,14 @@ declare(strict_types=1);
 namespace App\Models;
 
 use App\Models\Concerns\HasPrefixedUlid;
-use Database\Factories\WorkspaceToolFactory;
+use Database\Factories\UserToolFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
-class WorkspaceTool extends Model
+class UserTool extends Model
 {
-    /** @use HasFactory<WorkspaceToolFactory> */
+    /** @use HasFactory<UserToolFactory> */
     use HasFactory, HasPrefixedUlid;
 
     public static function prefix(): string
@@ -61,8 +61,17 @@ class WorkspaceTool extends Model
         return $this->belongsTo(User::class, 'user_id');
     }
 
-    public function workspace(): BelongsTo
+    public function resolveRouteBinding($value, $field = null): ?UserTool
     {
-        return $this->belongsTo(Workspace::class);
+        $user = request()->user();
+
+        if ($user === null) {
+            return null;
+        }
+
+        return static::query()
+            ->where($field ?? $this->getRouteKeyName(), $value)
+            ->where('user_id', $user->getKey())
+            ->first();
     }
 }

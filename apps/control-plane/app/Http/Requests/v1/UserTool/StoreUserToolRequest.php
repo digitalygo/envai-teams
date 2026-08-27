@@ -2,16 +2,15 @@
 
 declare(strict_types=1);
 
-namespace App\Http\Requests\v1\WorkspaceTool;
+namespace App\Http\Requests\v1\UserTool;
 
-use App\Models\Workspace;
-use App\Models\WorkspaceTool;
+use App\Models\UserTool;
 use Closure;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
 
-final class StoreWorkspaceToolRequest extends FormRequest
+final class StoreUserToolRequest extends FormRequest
 {
     /**
      * @var list<string>
@@ -37,11 +36,7 @@ final class StoreWorkspaceToolRequest extends FormRequest
 
     public function authorize(): bool
     {
-        $workspace = $this->route('workspace');
-
-        return $workspace instanceof Workspace
-            && Gate::allows('create', WorkspaceTool::class)
-            && Gate::allows('view', $workspace);
+        return Gate::allows('create', UserTool::class);
     }
 
     /**
@@ -49,8 +44,6 @@ final class StoreWorkspaceToolRequest extends FormRequest
      */
     public function rules(): array
     {
-        $workspace = $this->route('workspace');
-
         return [
             'name' => [
                 'required',
@@ -58,7 +51,7 @@ final class StoreWorkspaceToolRequest extends FormRequest
                 'max:255',
                 'regex:/^[a-z][a-z0-9_]{0,254}$/',
                 Rule::notIn(self::RESERVED_NAMES),
-                Rule::unique('workspace_tools', 'name')->where('workspace_id', $workspace?->getKey()),
+                Rule::unique('user_tools', 'name')->where('user_id', $this->user()?->getKey()),
             ],
             'kind' => ['sometimes', Rule::in(['client'])],
             'description' => ['nullable', 'string', 'max:65535'],

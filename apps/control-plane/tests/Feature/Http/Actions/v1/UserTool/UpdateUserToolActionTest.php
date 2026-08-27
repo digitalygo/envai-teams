@@ -3,22 +3,20 @@
 declare(strict_types=1);
 
 use App\Models\User;
-use App\Models\Workspace;
-use App\Models\WorkspaceTool;
+use App\Models\UserTool;
 
-describe('Update Workspace Tool endpoint', function (): void {
+describe('Update User Tool endpoint', function (): void {
     it('updates description, parameters and timeout_seconds', function (): void {
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $tool = WorkspaceTool::factory()->create([
-            'workspace_id' => $workspace->getKey(),
+        $tool = UserTool::factory()->create([
+            'user_id' => $user->getKey(),
             'name' => 'get_weather',
             'description' => 'Old description.',
             'parameters' => ['type' => 'object', 'properties' => ['city' => ['type' => 'string']]],
             'timeout_seconds' => 120,
         ]);
 
-        $response = $this->actingAs($user)->putJson("/api/v1/workspaces/{$workspace->getKey()}/tools/{$tool->name}", [
+        $response = $this->actingAs($user)->putJson('/api/v1/tools/'.$tool->name, [
             'description' => 'New description.',
             'parameters' => ['type' => 'object', 'properties' => ['lat' => ['type' => 'number']]],
             'timeout_seconds' => 30,
@@ -31,7 +29,9 @@ describe('Update Workspace Tool endpoint', function (): void {
             ->assertJsonPath('data.kind', 'client')
             ->assertJsonPath('data.description', 'New description.')
             ->assertJsonPath('data.parameters.properties.lat.type', 'number')
-            ->assertJsonPath('data.timeout_seconds', 30);
+            ->assertJsonPath('data.timeout_seconds', 30)
+            ->assertJsonMissingPath('data.workspace_id')
+            ->assertJsonMissingPath('data.user_id');
 
         $fresh = $tool->fresh();
         expect($fresh->description)->toBe('New description.')
@@ -41,15 +41,14 @@ describe('Update Workspace Tool endpoint', function (): void {
 
     it('applies a partial update without touching the other fields', function (): void {
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $tool = WorkspaceTool::factory()->create([
-            'workspace_id' => $workspace->getKey(),
+        $tool = UserTool::factory()->create([
+            'user_id' => $user->getKey(),
             'name' => 'get_weather',
             'description' => 'Keep me.',
             'timeout_seconds' => 120,
         ]);
 
-        $response = $this->actingAs($user)->putJson("/api/v1/workspaces/{$workspace->getKey()}/tools/{$tool->name}", [
+        $response = $this->actingAs($user)->putJson('/api/v1/tools/'.$tool->name, [
             'timeout_seconds' => 300,
         ]);
 
@@ -69,14 +68,13 @@ describe('Update Workspace Tool endpoint', function (): void {
 
     it('clears the description when a null description is sent', function (): void {
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $tool = WorkspaceTool::factory()->create([
-            'workspace_id' => $workspace->getKey(),
+        $tool = UserTool::factory()->create([
+            'user_id' => $user->getKey(),
             'name' => 'get_weather',
             'description' => 'Remove me.',
         ]);
 
-        $response = $this->actingAs($user)->putJson("/api/v1/workspaces/{$workspace->getKey()}/tools/{$tool->name}", [
+        $response = $this->actingAs($user)->putJson('/api/v1/tools/'.$tool->name, [
             'description' => null,
         ]);
 
@@ -89,13 +87,12 @@ describe('Update Workspace Tool endpoint', function (): void {
 
     it('rejects changing the name', function (): void {
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $tool = WorkspaceTool::factory()->create([
-            'workspace_id' => $workspace->getKey(),
+        $tool = UserTool::factory()->create([
+            'user_id' => $user->getKey(),
             'name' => 'get_weather',
         ]);
 
-        $response = $this->actingAs($user)->putJson("/api/v1/workspaces/{$workspace->getKey()}/tools/{$tool->name}", [
+        $response = $this->actingAs($user)->putJson('/api/v1/tools/'.$tool->name, [
             'name' => 'get_forecast',
         ]);
 
@@ -110,13 +107,12 @@ describe('Update Workspace Tool endpoint', function (): void {
 
     it('rejects changing the kind', function (): void {
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $tool = WorkspaceTool::factory()->create([
-            'workspace_id' => $workspace->getKey(),
+        $tool = UserTool::factory()->create([
+            'user_id' => $user->getKey(),
             'name' => 'get_weather',
         ]);
 
-        $response = $this->actingAs($user)->putJson("/api/v1/workspaces/{$workspace->getKey()}/tools/{$tool->name}", [
+        $response = $this->actingAs($user)->putJson('/api/v1/tools/'.$tool->name, [
             'kind' => 'server',
         ]);
 
@@ -131,13 +127,12 @@ describe('Update Workspace Tool endpoint', function (): void {
 
     it('rejects parameters without the object type', function (): void {
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $tool = WorkspaceTool::factory()->create([
-            'workspace_id' => $workspace->getKey(),
+        $tool = UserTool::factory()->create([
+            'user_id' => $user->getKey(),
             'name' => 'get_weather',
         ]);
 
-        $response = $this->actingAs($user)->putJson("/api/v1/workspaces/{$workspace->getKey()}/tools/{$tool->name}", [
+        $response = $this->actingAs($user)->putJson('/api/v1/tools/'.$tool->name, [
             'parameters' => ['type' => 'array'],
         ]);
 
@@ -150,13 +145,12 @@ describe('Update Workspace Tool endpoint', function (): void {
 
     it('rejects a timeout outside the allowed range', function (): void {
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $tool = WorkspaceTool::factory()->create([
-            'workspace_id' => $workspace->getKey(),
+        $tool = UserTool::factory()->create([
+            'user_id' => $user->getKey(),
             'name' => 'get_weather',
         ]);
 
-        $response = $this->actingAs($user)->putJson("/api/v1/workspaces/{$workspace->getKey()}/tools/{$tool->name}", [
+        $response = $this->actingAs($user)->putJson('/api/v1/tools/'.$tool->name, [
             'timeout_seconds' => 601,
         ]);
 
@@ -167,31 +161,36 @@ describe('Update Workspace Tool endpoint', function (): void {
             ->assertJsonMissingPath('data');
     });
 
-    it('returns 403 when the tool belongs to another user', function (): void {
-        $owner = User::factory()->create();
-        $intruder = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $owner->getKey()]);
-        $tool = WorkspaceTool::factory()->create([
-            'workspace_id' => $workspace->getKey(),
+    it('rejects workspace_id and user_id in the payload', function (): void {
+        $user = User::factory()->create();
+        $tool = UserTool::factory()->create([
+            'user_id' => $user->getKey(),
             'name' => 'get_weather',
         ]);
 
-        $response = $this->actingAs($intruder)->putJson("/api/v1/workspaces/{$workspace->getKey()}/tools/{$tool->name}", [
+        $response = $this->actingAs($user)->putJson('/api/v1/tools/'.$tool->name, [
             'timeout_seconds' => 30,
+            'workspace_id' => 'wsp_doesnotexist',
+            'user_id' => $user->getKey(),
         ]);
 
         $response
-            ->assertStatus(403)
-            ->assertJsonPath('error.type', 'access_denied');
-
-        expect($tool->fresh()->timeout_seconds)->toBe(120);
+            ->assertStatus(422)
+            ->assertJsonPath('error.type', 'validation_error')
+            ->assertJsonPath('error.details.workspace_id', ['The workspace id field is prohibited.'])
+            ->assertJsonPath('error.details.user_id', ['The user id field is prohibited.'])
+            ->assertJsonMissingPath('data');
     });
 
-    it('returns 404 for a non-existent tool name', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+    it('returns 404 for another user\'s identically-named tool without modifying it', function (): void {
+        $owner = User::factory()->create();
+        $intruder = User::factory()->create();
+        $tool = UserTool::factory()->create([
+            'user_id' => $owner->getKey(),
+            'name' => 'get_weather',
+        ]);
 
-        $response = $this->actingAs($user)->putJson("/api/v1/workspaces/{$workspace->getKey()}/tools/does_not_exist", [
+        $response = $this->actingAs($intruder)->putJson('/api/v1/tools/'.$tool->name, [
             'timeout_seconds' => 30,
         ]);
 
@@ -199,18 +198,14 @@ describe('Update Workspace Tool endpoint', function (): void {
             ->assertNotFound()
             ->assertJsonPath('error.type', 'not_found')
             ->assertJsonMissingPath('data');
+
+        expect($tool->fresh()->timeout_seconds)->toBe(120);
     });
 
-    it('returns 404 for a tool in a sibling workspace via scoped binding', function (): void {
+    it('returns 404 for a non-existent tool name', function (): void {
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $otherWorkspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $tool = WorkspaceTool::factory()->create([
-            'workspace_id' => $workspace->getKey(),
-            'name' => 'get_weather',
-        ]);
 
-        $response = $this->actingAs($user)->putJson("/api/v1/workspaces/{$otherWorkspace->getKey()}/tools/{$tool->name}", [
+        $response = $this->actingAs($user)->putJson('/api/v1/tools/does_not_exist', [
             'timeout_seconds' => 30,
         ]);
 
@@ -222,13 +217,12 @@ describe('Update Workspace Tool endpoint', function (): void {
 
     it('returns 401 for unauthenticated requests', function (): void {
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $tool = WorkspaceTool::factory()->create([
-            'workspace_id' => $workspace->getKey(),
+        $tool = UserTool::factory()->create([
+            'user_id' => $user->getKey(),
             'name' => 'get_weather',
         ]);
 
-        $response = $this->putJson("/api/v1/workspaces/{$workspace->getKey()}/tools/{$tool->name}", [
+        $response = $this->putJson('/api/v1/tools/'.$tool->name, [
             'timeout_seconds' => 30,
         ]);
 
