@@ -22,12 +22,15 @@ info:
     keys. Since 1.2.0 the workspace files api exposes the workspace fake filesystem
     (wiki, skills and `MEMORY.md` are plain files under it) through the control plane.
   version: 2.0.0
+  license:
+    name: MIT
+    identifier: MIT
 
 servers:
-  - url: http://localhost:8081/api/v1
-    description: Local development gateway
   - url: http://localhost:8111/api/v1
     description: Local development edge (control plane single entrypoint)
+  - url: http://localhost:8081/api/v1
+    description: Local development execution-plane gateway only
 
 security:
   - bearerAuth: []
@@ -89,15 +92,16 @@ paths:
       summary: Stream chat events
       description: >
         Server-Sent Events stream with one `data:` line per event, JSON
-        encoded. Attach with `after=<seq>` to receive every event strictly
-        after that sequence number, so a disconnect never loses state.
-        Sequence numbers are monotonic per chat and continuous across turns,
-        so replaying with `?after=<seq>` returns the full chat tail regardless
-        of how many turns have passed. A `ping` event is emitted periodically
-        to keep proxies and load balancers from closing the idle stream. Each
-        `data:` line is one Agent Team Protocol event envelope and `type`
-        discriminates `data`; the envelope and every per-type payload are
-        defined in `events.json`.
+        encoded. Attach with `after=<seq>` to receive retained events strictly
+        after that sequence number. In the current implementation the replay
+        window is bounded and in memory; eviction or restart discards events,
+        resets sequence to 1 and exposes no epoch or cursor-expired signal.
+        Within a resident runtime, positive sequence numbers are monotonic and
+        continuous across turns. A wire-only `ping` with `seq: 0` is emitted
+        periodically to keep proxies and load balancers from closing the idle
+        stream. Each `data:` line is one Agent Team Protocol event envelope;
+        `type` discriminates `data`, and the envelope and every per-type payload
+        are defined in `events.json`.
       tags:
         - Chat execution
       parameters:
@@ -115,9 +119,12 @@ paths:
           content:
             text/event-stream:
               schema:
+                type: string
+                description: SSE frames whose `data` field contains one ATP event envelope
+              x-event-schema:
                 $ref: './events.json#/$defs/Event'
               example: >
-                data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxyz","seq":42,"ts":"2026-08-17T14:00:00Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyz","agent":null,"type":"turn.completed","data":{"turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyz","usage":{"input_tokens":120,"output_tokens":450,"cost_usd":0.42,"duration_ms":8123,"sprite_ms":0},"cost":0.42,"chat_usage":{"input_tokens":300,"output_tokens":900,"cost_usd":0.95,"duration_ms":16246,"sprite_ms":0},"chat_cost":0.95,"finish_reason":"completed"}}
+                data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxyz","seq":42,"ts":"2026-08-17T14:00:00Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxyz","agent":null,"type":"turn.completed","data":{"turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxyz","usage":{"input_tokens":120,"output_tokens":450,"cost_usd":0.42,"duration_ms":8123,"sprite_ms":0},"cost":0.42,"chat_usage":{"input_tokens":300,"output_tokens":900,"cost_usd":0.95,"duration_ms":16246,"sprite_ms":0},"chat_cost":0.95,"finish_reason":"completed"}}
         '400':
           $ref: '#/components/responses/InvalidRequestError'
         '401':
@@ -164,11 +171,12 @@ paths:
   /chats/{chat_id}/steer:
     post:
       operationId: steerChatTurn
-      summary: Inject guidance mid turn
+      summary: Record guidance for the active turn
       description: >
-        Injects guidance into the active turn. The text is delivered at the
-        next tool boundary; `target_agent_id` is optional and targets the
-        orchestrator when omitted. The server echoes `turn.steered`.
+        Validates that a turn is active and records guidance by echoing
+        `turn.steered`. `target_agent_id` is optional and targets the
+        orchestrator when omitted. In the current alpha implementation the
+        text is not injected into the running LLM loop.
       tags:
         - Chat execution
       parameters:
@@ -201,12 +209,16 @@ paths:
         Resolves a client tool call (`agent.tool.request`) with the client
         output. The body carries `call_id` and `output` (required; `output`
         is the double-encoded JSON string of the client tool contract) and
-        `is_error` (optional, default false). Resolution is idempotent by
-        `call_id` (tombstone kept for the whole chat lifetime in memory): a
-        duplicate while the call is still pending answers 409
+        `is_error` (optional, default false). Resolution is at most once by
+        `call_id` while the turn remains active; the broker and its tombstones
+        are discarded at the terminal event. It is
+        not transparently retry-safe because duplicates do not return the
+        original success response. A
+        duplicate while the turn is active answers 409
         `tool_already_resolved`, a late output after the timeout answers 409
-        `tool_timed_out`, and an unknown `call_id` (or one belonging to a
-        different chat) answers 404 without leaking existence. Success
+        `tool_timed_out`; after the terminal event the same `call_id` answers
+        404, as does an unknown `call_id` or one belonging to a different chat,
+        without leaking existence. Success
         answers 204 No Content and echoes `agent.tool.result` on the stream.
       tags:
         - Chat execution
@@ -345,11 +357,14 @@ paths:
         Rebuilds the orchestrator from the `orchestrator_context` supplied in
         the body: the compacted context first, followed by orchestrator
         assistant messages. Restore is the client driven rehydration path; the
-        gateway also hydrates chats automatically from its own persisted
-        context when a chat is reloaded. The request is rejected with 409 when
+        gateway can hydrate chats automatically from persisted context when it
+        is available and readable. Loading is fail-open on DB/JSON errors and
+        persistence is asynchronous best-effort, so the restored in-memory
+        context is not a durability acknowledgement. The request is rejected
+        with 409 when
         a turn is in progress for the chat and with 404 when the chat does not
-        exist. Restore overwrites the persisted context of the chat and does
-        not open a turn, so `turn_id` answers null.
+        exist. Restore replaces the in-memory context, schedules persistence and
+        does not open a turn, so `turn_id` answers null.
       tags:
         - Chat execution
       parameters:
@@ -399,10 +414,11 @@ paths:
   /capabilities:
     get:
       operationId: getCapabilities
-      summary: Event families and features emitted
+      summary: Advertised protocol metadata
       description: >
-        Returns the event families and optional features the server emits, so
-        a client can adapt without hardcoding a version.
+        Returns protocol metadata and positively advertised names. The current
+        alpha response is not exhaustive and a feature name may advertise an
+        endpoint/event surface without proving the full intended semantics.
       tags:
         - Capabilities
       responses:
@@ -621,6 +637,8 @@ paths:
           $ref: '#/components/responses/UnauthenticatedError'
         '403':
           $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
         '422':
           $ref: '#/components/responses/ValidationError'
 
@@ -1492,6 +1510,8 @@ paths:
           $ref: '#/components/responses/AccessDeniedError'
         '404':
           $ref: '#/components/responses/NotFoundError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
 
   /models:
     get:
@@ -1957,7 +1977,11 @@ components:
       name: after
       in: query
       required: false
-      description: Replay every event strictly after this sequence number
+      description: >
+        Replay every retained event strictly after this sequence number. The
+        cursor is meaningful only inside the resident runtime's bounded
+        in-memory replay window; eviction or restart resets the sequence without
+        an epoch or cursor-expired signal.
       schema:
         type: integer
         minimum: 0
@@ -1997,7 +2021,7 @@ components:
       schema:
         type: string
         pattern: '^[cC][mM][pP][lL]_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
-        example: cmpl_01j5abcdefghjkmnpqrstuvwxyz
+        example: cmpl_01j5abcdefghjkmnpqrstvwxyz
     AgentId:
       name: agent_id
       in: path
@@ -2200,12 +2224,14 @@ components:
                 - access_denied
                 - provider_error
                 - server_error
+                - internal_error
                 - file_not_found
                 - file_conflict
                 - invalid_path
                 - file_too_large
                 - file_service_error
                 - file_service_unavailable
+                - too_many_requests
             code:
               type:
                 - string
@@ -2253,7 +2279,7 @@ components:
           type: string
           description: Turn id `cmpl_<ulid>` of the started turn
           pattern: '^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
-          example: cmpl_01j5abcdefghjkmnpqrstuvwxyz
+          example: cmpl_01j5abcdefghjkmnpqrstvwxyz
 
     TurnAccepted:
       type: object
@@ -2267,7 +2293,7 @@ components:
           type: string
           description: Turn id `cmpl_<ulid>` of the affected turn
           pattern: '^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
-          example: cmpl_01j5abcdefghjkmnpqrstuvwxyz
+          example: cmpl_01j5abcdefghjkmnpqrstvwxyz
 
     ToolOutputRequest:
       type: object
@@ -2315,9 +2341,9 @@ components:
     SteerRequest:
       type: object
       description: >
-        Payload to inject guidance mid turn. The text is delivered at the next
-        tool boundary; `target_agent_id` is optional and targets the
-        orchestrator when omitted.
+        Payload to record guidance for an active turn. `target_agent_id` is
+        optional and targets the orchestrator when omitted. Current alpha emits
+        `turn.steered` but does not inject the text into the running LLM loop.
       required:
         - text
       properties:
@@ -2346,7 +2372,7 @@ components:
           type: string
           description: Chat id `cht_<ulid>` of the destination chat
           pattern: '^cht_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
-          example: cht_01j5abcdefghjkmnpqrstuvwxyz
+          example: cht_01j5abcdefghjkmnpqrstvwxyz
 
     ChatForked:
       type: object
@@ -2364,7 +2390,7 @@ components:
           type: string
           description: Chat id `cht_<ulid>` of the destination chat
           pattern: '^cht_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
-          example: cht_01j5abcdefghjkmnpqrstuvwxyz
+          example: cht_01j5abcdefghjkmnpqrstvwxyz
 
     OrchestratorContextItem:
       type: object
@@ -2395,7 +2421,7 @@ components:
             Turn id `cmpl_<ulid>` the assistant message belongs to, null when
             not applicable.
           pattern: '^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
-          example: cmpl_01j5abcdefghjkmnpqrstuvwxyz
+          example: cmpl_01j5abcdefghjkmnpqrstvwxyz
         content:
           type: string
           description: Compacted context summary or assistant message content
@@ -2406,8 +2432,9 @@ components:
       description: >
         Payload to restore a chat from client held context. The
         `orchestrator_context` lists the compacted context first, followed by
-        orchestrator assistant messages, and replaces the persisted context of
-        the chat.
+        orchestrator assistant messages. It replaces in-memory history and
+        schedules asynchronous best-effort persistence; the accepted response
+        does not prove that durable storage succeeded.
       required:
         - orchestrator_context
       properties:
@@ -2422,9 +2449,9 @@ components:
           minItems: 1
           example:
             - kind: compacted
-              content: Compattazione del contesto fino al turno cmpl_01j5abcdefghjkmnpqrstuvwxyz.
+              content: Compattazione del contesto fino al turno cmpl_01j5abcdefghjkmnpqrstvwxyz.
             - kind: assistant
-              turn_id: cmpl_01j5abcdefghjkmnpqrstuvwxyz
+              turn_id: cmpl_01j5abcdefghjkmnpqrstvwxyz
               content: "Ecco l'analisi del traffico: 12k visitatori, +8% rispetto alla scorsa settimana."
 
     RestoreChatAccepted:
@@ -2452,10 +2479,13 @@ components:
     Capabilities:
       type: object
       description: >
-        Event families and optional features the server emits. `event_types`
-        lists the dotted event types the server may emit, `tool_kinds` the
-        tool kinds it supports and `features` the optional protocol features
-        it implements.
+        Event families and optional features advertised by the server. `event_types`
+        is a positive discovery list rather than a parser allowlist, `tool_kinds`
+        lists the supported tool kinds and `features` positively advertised
+        protocol surfaces. A feature name does not by itself prove that every
+        intended semantic is implemented; for example alpha advertises `steer`
+        while only recording `turn.steered`. Clients remain forward compatible
+        with valid ATP events absent from this response.
       required:
         - protocol_version
         - families
@@ -2477,7 +2507,7 @@ components:
               - agent
         event_types:
           type: array
-          description: Every dotted event type the server may emit
+          description: Dotted event types currently advertised by the server; additive and not an exhaustive parser allowlist
           items:
             type: string
           example:
@@ -2926,7 +2956,7 @@ components:
         id:
           type: string
           description: Completion id `cmpl_<ulid>`, 31 characters
-          example: cmpl_01j5abcdefghjkmnpqrstuvwxyz
+          example: cmpl_01j5abcdefghjkmnpqrstvwxyz
         workspace_id:
           type: string
           description: Workspace id `wsp_<ulid>`, 30 characters
@@ -2945,8 +2975,7 @@ components:
           description: Owner user id `usr_<ulid>`, 30 characters
           example: usr_01j5abcdefghjkmnpqrstvwxyz
         model_orchestrator:
-          type: string
-          nullable: true
+          type: [string, 'null']
           description: Model id used by the team orchestrator, or null when not yet resolved
           example: anthropic/claude-sonnet-4
         models_subagents:
@@ -2960,13 +2989,11 @@ components:
           format: date-time
           description: Turn start timestamp in UTC
         finished_at:
-          type: string
+          type: [string, 'null']
           format: date-time
-          nullable: true
           description: Turn end timestamp in UTC, null while the turn is running
         duration_ms:
-          type: integer
-          nullable: true
+          type: [integer, 'null']
           description: Turn duration in milliseconds, null while the turn is running
         usage:
           type: object
@@ -2988,12 +3015,10 @@ components:
           type: string
           enum: [running, succeeded, failed, canceled]
         finish_reason:
-          type: string
-          nullable: true
-          enum: [stop, error, canceled]
+          type: [string, 'null']
+          enum: [stop, error, canceled, null]
         content_hash:
-          type: string
-          nullable: true
+          type: [string, 'null']
           description: Optional hash of the turn content; the content itself is never stored
         created_at:
           type: string
@@ -3027,32 +3052,26 @@ components:
           type: object
           properties:
             first:
-              type: string
-              nullable: true
+              type: [string, 'null']
             last:
-              type: string
-              nullable: true
+              type: [string, 'null']
             prev:
-              type: string
-              nullable: true
+              type: [string, 'null']
             next:
-              type: string
-              nullable: true
+              type: [string, 'null']
         meta:
           type: object
           properties:
             current_page:
               type: integer
             from:
-              type: integer
-              nullable: true
+              type: [integer, 'null']
             last_page:
               type: integer
             per_page:
               type: integer
             to:
-              type: integer
-              nullable: true
+              type: [integer, 'null']
             total:
               type: integer
 
@@ -4881,13 +4900,23 @@ components:
 
     ThrottleError:
       type: object
-      description: Default Laravel throttle response body
+      description: Laravel throttle response using the standard error envelope
       required:
-        - message
+        - error
       properties:
-        message:
-          type: string
-          example: Too Many Requests
+        error:
+          type: object
+          additionalProperties: false
+          required:
+            - type
+            - message
+          properties:
+            type:
+              type: string
+              const: too_many_requests
+            message:
+              type: string
+              example: Too Many Attempts.
 
   responses:
     UnauthenticatedError:
