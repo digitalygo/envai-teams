@@ -787,7 +787,7 @@
       overflow-wrap: anywhere;
     }
 
-    /* Client tools registration (workspace) */
+    /* Client tools registration (account-level, shared across workspaces) */
     .tools-manage {
       margin-top: 1rem;
       padding-top: 0.9rem;
@@ -1124,9 +1124,9 @@
 
         <div class="tools-manage">
           <h3>Client tools</h3>
-          <p id="tool-selection" class="hint">Choose a workspace to manage client tools.</p>
+          <p id="tool-selection" class="hint">Manage your client tools (shared across all your workspaces).</p>
           <ul id="tool-list" class="list" aria-label="Client tools"></ul>
-          <p id="tool-empty" class="empty-state">Select a workspace first.</p>
+          <p id="tool-empty" class="empty-state">No tools registered.</p>
           <form id="tool-form" class="create-form">
             <label for="tool-name">Tool name</label>
             <input id="tool-name" name="tool-name" type="text" autocomplete="off" spellcheck="false" placeholder="my_tool">
@@ -2345,18 +2345,11 @@
     }
 
     async function loadTools() {
-      if (!state.selectedWorkspace) {
-        state.tools = [];
-        renderToolList();
-        setStatus(elements.toolStatus, 'Choose a workspace to load tools.', 'muted');
-        return [];
-      }
-      const workspaceId = idValue(state.selectedWorkspace.id);
       const requestId = ++state.toolsRequest;
       setStatus(elements.toolStatus, 'Loading tools.', 'muted');
       try {
-        const payload = await api(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/tools`);
-        if (requestId !== state.toolsRequest || !state.selectedWorkspace || !sameId(state.selectedWorkspace.id, workspaceId)) {
+        const payload = await api('/api/v1/tools');
+        if (requestId !== state.toolsRequest) {
           return [];
         }
         state.tools = dataArray(payload);
@@ -2373,21 +2366,14 @@
 
     function renderToolList() {
       elements.toolList.replaceChildren();
-      const hasWorkspace = Boolean(state.selectedWorkspace);
-      elements.toolSelection.textContent = hasWorkspace
-        ? `Workspace: ${itemName(state.selectedWorkspace, 'Unnamed workspace')}`
-        : 'Choose a workspace to manage client tools.';
+      elements.toolSelection.textContent = 'Manage your client tools (shared across all your workspaces).';
       elements.toolEmpty.hidden = state.tools.length > 0;
-      elements.toolName.disabled = !hasWorkspace;
-      elements.toolDescription.disabled = !hasWorkspace;
-      elements.toolParameters.disabled = !hasWorkspace;
-      elements.toolTimeout.disabled = !hasWorkspace;
-      elements.toolSubmit.disabled = !hasWorkspace;
-      if (!hasWorkspace) {
-        elements.toolEmpty.textContent = 'Select a workspace first.';
-      } else if (state.tools.length === 0) {
-        elements.toolEmpty.textContent = 'No tools registered.';
-      }
+      elements.toolEmpty.textContent = 'No tools registered.';
+      elements.toolName.disabled = false;
+      elements.toolDescription.disabled = false;
+      elements.toolParameters.disabled = false;
+      elements.toolTimeout.disabled = false;
+      elements.toolSubmit.disabled = false;
       for (const tool of state.tools) {
         const item = document.createElement('li');
         const row = document.createElement('div');
@@ -2414,10 +2400,6 @@
     }
 
     async function createTool() {
-      if (!state.selectedWorkspace) {
-        setStatus(elements.toolStatus, 'Select a workspace first.', 'error');
-        return;
-      }
       const name = elements.toolName.value.trim();
       if (!name) {
         setStatus(elements.toolStatus, 'Enter a tool name.', 'error');
@@ -2448,8 +2430,7 @@
       }
       setStatus(elements.toolStatus, 'Registering tool.', 'muted');
       try {
-        const workspaceId = idValue(state.selectedWorkspace.id);
-        const payload = await api(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/tools`, {
+        const payload = await api('/api/v1/tools', {
           method: 'POST',
           body: JSON.stringify(body)
         });
@@ -2466,17 +2447,13 @@
     }
 
     async function deleteTool(name) {
-      if (!state.selectedWorkspace) {
-        return;
-      }
       const toolName = idValue(name);
       if (!toolName) {
         return;
       }
       setStatus(elements.toolStatus, `Deleting tool ${toolName}.`, 'muted');
       try {
-        const workspaceId = idValue(state.selectedWorkspace.id);
-        await api(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/tools/${encodeURIComponent(toolName)}`, {
+        await api(`/api/v1/tools/${encodeURIComponent(toolName)}`, {
           method: 'DELETE'
         });
         await loadTools();
@@ -2705,8 +2682,8 @@
       if (state.selectedWorkspace) {
         void loadChats();
         void loadTeams();
-        void loadTools();
       }
+      void loadTools();
       return state.workspaces;
     }
 
@@ -2804,7 +2781,6 @@
       renderChatView();
       void loadChats();
       void loadTeams();
-      void loadTools();
     }
 
     function selectChat(chatId) {
