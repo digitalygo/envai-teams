@@ -210,13 +210,12 @@ func (rt *Runtime) SetWriter(w completions.Writer) {
 	rt.writer = w
 }
 
-// SetClientToolsRegistry installs the workspace-scoped client tool registry
-// used by ExecuteTurn to load the registered tools of the workspace once per
+// SetClientToolsRegistry installs the user-scoped client tool registry
+// used by ExecuteTurn to load the client tools of the calling user once per
 // turn (DRC client tools §runtime resolution). Passing nil disables client
-// tools. The db Registry is preferred over orchestrator.Store
-// ListWorkspaceTools because it caches per (workspace, user) with the
+// tools. The db Registry is preferred because it caches per user with the
 // directive-mandated 60s TTL, avoiding a control-plane round-trip on every
-// turn; the Store method would query Postgres once per turn without caching.
+// turn.
 func (rt *Runtime) SetClientToolsRegistry(reg clienttools.Registry) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
@@ -229,17 +228,17 @@ func (rt *Runtime) clientToolsRegistry() clienttools.Registry {
 	return rt.clientReg
 }
 
-// loadClientTools returns the client tools registered on a workspace for a
-// user, or nil when no registry is installed. The registry contract is
-// fail-closed: a load error is propagated, never masked.
-func (rt *Runtime) loadClientTools(ctx context.Context, workspaceID, userID string) ([]clienttools.Definition, error) {
+// loadClientTools returns the client tools registered by a user, or nil
+// when no registry is installed. The registry contract is fail-closed: a
+// load error is propagated, never masked.
+func (rt *Runtime) loadClientTools(ctx context.Context, userID string) ([]clienttools.Definition, error) {
 	reg := rt.clientToolsRegistry()
 	if reg == nil {
 		return nil, nil
 	}
-	defs, err := reg.ForWorkspace(ctx, workspaceID, userID)
+	defs, err := reg.ForUser(ctx, userID)
 	if err != nil {
-		return nil, fmt.Errorf("orchestrator: load client tools for workspace %s: %w", workspaceID, err)
+		return nil, fmt.Errorf("orchestrator: load client tools for user %s: %w", userID, err)
 	}
 	return defs, nil
 }
@@ -366,9 +365,9 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 	st.lastHistoryLen = st.req.HintHistoryLen
 	st.bg = newBGScheduler(st, maxRunningBackground, maxQueuedBackground)
 
-	// Client tools: the workspace registry is loaded ONCE per turn (the db
-	// Registry caches per workspace with the directive-mandated 60s TTL) and
-	// the orchestrator's visible set is the intersection of its
+	// Client tools: the user registry is loaded ONCE per turn (the db
+	// Registry caches per user with the directive-mandated 60s TTL) and the
+	// orchestrator's visible set is the intersection of its
 	// external_tools_enabled names with the registry, in the authorized
 	// order (DRC client tools §runtime resolution and §permission model). A
 	// registry failure is fail-closed: the turn fails with a dedicated code.
@@ -494,11 +493,11 @@ func (rt *Runtime) finish(st *turnState, turnErr error) (Completion, error) {
 	return out, nil
 }
 
-// loadTurnClientTools loads the workspace registry once per turn and
+// loadTurnClientTools loads the user client tool registry once per turn and
 // resolves the orchestrator's visible client tools from its
 // external_tools_enabled names.
 func (rt *Runtime) loadTurnClientTools(st *turnState) error {
-	defs, err := rt.loadClientTools(st.ctx, st.req.WorkspaceID, st.req.UserID)
+	defs, err := rt.loadClientTools(st.ctx, st.req.UserID)
 	if err != nil {
 		return err
 	}

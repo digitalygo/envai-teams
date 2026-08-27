@@ -105,8 +105,6 @@ func TestResolveRegistryMetadataWins(t *testing.T) {
 	}
 }
 
-// TestResolveRegisteredWithoutAuthorization ensures tools registered on the
-// workspace but absent from the agent's tools list stay invisible.
 func TestResolveRegisteredWithoutAuthorization(t *testing.T) {
 	t.Parallel()
 

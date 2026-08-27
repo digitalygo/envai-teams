@@ -3,11 +3,9 @@ package orchestrator
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/clienttools"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -45,10 +43,6 @@ const (
 	membersQuery   = `SELECT ta.position, ta.role, ad.id, ad.name, ad.description, ad.system_prompt, ad.model, ad.mode, ad.tools_enabled, ad.external_tools_enabled, ad.permissions, ad.can_write_knowledge, ad.can_write_skills, ad.config FROM team_agents ta JOIN agent_definitions ad ON ad.id = ta.agent_definition_id AND ad.user_id = ta.user_id WHERE ta.team_id=$1 AND ta.user_id=$2 ORDER BY ta.position`
 	defaultsQuery  = `SELECT role, model_id FROM models_defaults`
 	availableQuery = `SELECT 1 FROM models WHERE id=$1 AND (sunset_at IS NULL OR sunset_at > now())`
-	// workspaceToolsQuery selects the resolvable metadata of the client
-	// tools registered on a workspace for a user, in deterministic name
-	// order. Same literal as clienttools.workspaceToolsSQL.
-	workspaceToolsQuery = `SELECT name, description, parameters, timeout_seconds FROM workspace_tools WHERE workspace_id=$1 AND user_id=$2 ORDER BY name`
 )
 
 // ResolveTeam returns the TeamDefinition bound to the chat. A missing chat is
@@ -148,41 +142,6 @@ func (s *Store) ModelDefaults(ctx context.Context) (map[string]string, error) {
 		return nil, err
 	}
 	return defaults, nil
-}
-
-// ListWorkspaceTools returns the client tools registered on workspaceID for
-// userID (workspace_tools), in name order, ready to be intersected with an
-// agent's authorized tools by clienttools.Resolve. Metadata only: parameters
-// stays raw JSON and timeout_seconds becomes the caller-side deadline.
-func (s *Store) ListWorkspaceTools(ctx context.Context, workspaceID, userID string) ([]clienttools.Definition, error) {
-	rows, err := s.db.Query(ctx, workspaceToolsQuery, workspaceID, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	defs := make([]clienttools.Definition, 0)
-	for rows.Next() {
-		var (
-			name        string
-			description sql.NullString
-			parameters  []byte
-			timeoutSecs int
-		)
-		if err := rows.Scan(&name, &description, &parameters, &timeoutSecs); err != nil {
-			return nil, err
-		}
-		defs = append(defs, clienttools.Definition{
-			Name:        name,
-			Description: description.String,
-			Parameters:  json.RawMessage(parameters),
-			Timeout:     clienttools.TimeoutFromSeconds(timeoutSecs),
-		})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return defs, nil
 }
 
 // ModelAvailable reports whether modelID exists and is not past its sunset

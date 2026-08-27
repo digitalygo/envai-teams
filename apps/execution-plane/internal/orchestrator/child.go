@@ -55,7 +55,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 	}
 
 	// The child's client tools are the intersection of its
-	// external_tools_enabled names with the workspace registry, in the
+	// external_tools_enabled names with the user registry, in the
 	// authorized order (DRC client tools §permission model: no derived
 	// restrictions apply to client tools).
 	childClientTools, warnings := resolveClientTools(member.Agent.ExternalToolsEnabled, child.st.clientDefs)

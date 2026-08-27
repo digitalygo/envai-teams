@@ -113,11 +113,9 @@ type gwToolRegistry struct {
 	defs []clienttools.Definition
 }
 
-func (r *gwToolRegistry) ForWorkspace(context.Context, string, string) ([]clienttools.Definition, error) {
+func (r *gwToolRegistry) ForUser(context.Context, string) ([]clienttools.Definition, error) {
 	return r.defs, nil
 }
-
-func (r *gwToolRegistry) Invalidate(string) {}
 
 // gwTestSigner is a stub clienttools.RequestSigner for gateway tests.
 type gwTestSigner struct{}

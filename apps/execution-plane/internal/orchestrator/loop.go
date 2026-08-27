@@ -46,7 +46,7 @@ type turnState struct {
 	// clientTools is the per-turn broker of pending client tool calls
 	// (CompletionRequest.ClientTools, created by the chat at StartTurn).
 	clientTools *clienttools.Broker
-	// clientDefs is the workspace client tool registry, loaded once per
+	// clientDefs is the user client tool registry, loaded once per
 	// turn; parentClientTools is the orchestrator's resolved intersection
 	// with its external_tools_enabled names (authorized order) and
 	// parentClientToolByName its name lookup for dispatch.
@@ -229,7 +229,7 @@ func invocableDescriptions(team TeamDefinition) []string {
 
 // resolveClientTools intersects an agent's authorized client tool names
 // (agent_definition.external_tools_enabled, converted to the resolver's
-// minimal AuthorizedTool shape) with the workspace registry, keeping the
+// minimal AuthorizedTool shape) with the user registry, keeping the
 // authorized order and reporting the dropped names as warnings (DRC client
 // tools §permission model).
 func resolveClientTools(authorized []ToolSpec, registered []clienttools.Definition) ([]clienttools.Definition, []clienttools.Warning) {
@@ -245,7 +245,7 @@ func resolveClientTools(authorized []ToolSpec, registered []clienttools.Definiti
 // agent must not see the tool.
 func logClientToolWarnings(agentName string, warnings []clienttools.Warning) {
 	for _, w := range warnings {
-		log.Printf("orchestrator: client tool %q for agent %s is not registered on the workspace (%s); the agent will not see it", w.Name, agentName, w.Reason)
+		log.Printf("orchestrator: client tool %q for agent %s is not registered for the user (%s); the agent will not see it", w.Name, agentName, w.Reason)
 	}
 }
 

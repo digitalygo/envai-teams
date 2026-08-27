@@ -24,11 +24,9 @@ type chatFakeRegistry struct {
 	defs []clienttools.Definition
 }
 
-func (r *chatFakeRegistry) ForWorkspace(context.Context, string, string) ([]clienttools.Definition, error) {
+func (r *chatFakeRegistry) ForUser(context.Context, string) ([]clienttools.Definition, error) {
 	return r.defs, nil
 }
-
-func (r *chatFakeRegistry) Invalidate(string) {}
 
 // toolCallResponse builds a provider response carrying one tool call.
 func toolCallResponse(id, name, args string) orchestrator.ProviderResponse {

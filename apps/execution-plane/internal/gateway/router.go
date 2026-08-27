@@ -54,8 +54,8 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	store := orchestrator.NewStore(pool)
 	rt := orchestrator.NewRuntime(store, provider, subCfg)
 
-	// Client tools wiring: the workspace registry is ALWAYS installed so
-	// the runtime resolves the registered tools of every workspace (DRC
+	// Client tools wiring: the user registry is ALWAYS installed so
+	// the runtime resolves the registered tools of every calling user (DRC
 	// client tools §runtime resolution); the request signer is optional
 	// and its absence never blocks the gateway (see wireClientTools).
 	ctw := wireClientTools(pool, os.Getenv("EXECUTION_SIGNING_KEK"))
@@ -113,7 +113,7 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	return r, mgr, nil
 }
 
-// clientToolsWiring is the result of wireClientTools: the workspace-scoped
+// clientToolsWiring is the result of wireClientTools: the user-scoped
 // client tool registry, always installed, and the optional request signer.
 type clientToolsWiring struct {
 	registry clienttools.Registry
@@ -130,8 +130,8 @@ type clientToolsPool interface {
 }
 
 // wireClientTools builds the gateway client tool dependencies over pool.
-// The workspace registry is ALWAYS installed (the tool schema must be
-// exposed even when signing is disabled); the request signer is optional.
+// The user registry is ALWAYS installed (the tool schema must be exposed
+// even when signing is disabled); the request signer is optional.
 // kekBase64 is the raw EXECUTION_SIGNING_KEK value: when empty, or present
 // but not a base64 of exactly 32 bytes, the gateway still boots with a nil
 // signer so client tool calls fail closed at request time

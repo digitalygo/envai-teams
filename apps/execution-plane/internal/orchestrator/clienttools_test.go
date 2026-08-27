@@ -5,9 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,11 +34,28 @@ type fakeClientToolsRegistry struct {
 	err  error
 }
 
-func (f *fakeClientToolsRegistry) ForWorkspace(context.Context, string, string) ([]clienttools.Definition, error) {
+func (f *fakeClientToolsRegistry) ForUser(context.Context, string) ([]clienttools.Definition, error) {
 	return f.defs, f.err
 }
 
-func (f *fakeClientToolsRegistry) Invalidate(string) {}
+type fakeUserClientToolsRegistry struct {
+	defsByUser map[string][]clienttools.Definition
+	mu         sync.Mutex
+	calls      []string
+}
+
+func (f *fakeUserClientToolsRegistry) ForUser(_ context.Context, userID string) ([]clienttools.Definition, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, userID)
+	return f.defsByUser[userID], nil
+}
+
+func (f *fakeUserClientToolsRegistry) seenUsers() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.calls...)
+}
 
 func clientToolDef(name string, timeout time.Duration) clienttools.Definition {
 	return clienttools.Definition{
@@ -542,5 +562,118 @@ func TestClientToolsResolutionFailure(t *testing.T) {
 	}
 	if events[0].Payload["code"] != "client_tools_resolution_failed" {
 		t.Errorf("turn.failed code = %v, want client_tools_resolution_failed", events[0].Payload["code"])
+	}
+}
+
+func clientToolsOf(call providerCall) []Tool {
+	var out []Tool
+	for _, tool := range call.tools {
+		if tool.Kind == ToolKindClient {
+			out = append(out, tool)
+		}
+	}
+	return out
+}
+
+func TestClientToolsSameUserAcrossWorkspaces(t *testing.T) {
+	t.Parallel()
+
+	team := testTeam(nil, member("researcher", nil))
+	team.Orchestrator.ExternalToolsEnabled = []ToolSpec{{Name: "send_email"}}
+	resolver := &fakeResolver{team: team, defaults: map[string]string{RoleOrchestrator: "orch-model", RoleSubagent: "sub-model"}}
+	provider := newFakeProvider(
+		[]providerHandler{respond("ok"), respond("ok")},
+		nil,
+	)
+	rt := newTestRuntime(resolver, provider)
+	reg := &fakeUserClientToolsRegistry{defsByUser: map[string][]clienttools.Definition{
+		"user_1": {clientToolDef("send_email", time.Hour)},
+	}}
+	rt.SetClientToolsRegistry(reg)
+
+	for i, ws := range []string{"wsp_1", "wsp_2"} {
+		req := testRequest(fmt.Sprintf("cht_%d", i), testUser("Ciao"))
+		req.WorkspaceID = ws
+		completion, err := rt.ExecuteTurn(context.Background(), req, &EventBuffer{})
+		if err != nil {
+			t.Fatalf("turn %d (workspace %s) error = %v", i, ws, err)
+		}
+		if completion.Status != StatusSucceeded {
+			t.Fatalf("turn %d (workspace %s) status = %q, want succeeded", i, ws, completion.Status)
+		}
+	}
+
+	calls := provider.ParentCalls()
+	if len(calls) != 2 {
+		t.Fatalf("parent call count = %d, want 2", len(calls))
+	}
+	a, b := clientToolsOf(calls[0]), clientToolsOf(calls[1])
+	if len(a) != 1 || len(b) != 1 {
+		t.Fatalf("client tools per turn = %d/%d, want 1/1", len(a), len(b))
+	}
+	for _, tool := range []Tool{a[0], b[0]} {
+		if tool.Name != "send_email" || tool.Kind != ToolKindClient || tool.Description != "desc send_email" {
+			t.Errorf("offered client tool = %+v, want send_email (kind client) with registry metadata", tool)
+		}
+	}
+	if a[0].Name != b[0].Name || a[0].Description != b[0].Description || a[0].Kind != b[0].Kind || !reflect.DeepEqual(a[0].Parameters, b[0].Parameters) {
+		t.Errorf("client tools differ across workspaces: %+v vs %+v", a[0], b[0])
+	}
+	if got := reg.seenUsers(); len(got) != 2 || got[0] != "user_1" || got[1] != "user_1" {
+		t.Errorf("ForUser calls = %v, want [user_1 user_1]", got)
+	}
+}
+
+func TestClientToolsDisjointPerUser(t *testing.T) {
+	t.Parallel()
+
+	team := testTeam(nil, member("researcher", nil))
+	team.Orchestrator.ExternalToolsEnabled = []ToolSpec{{Name: "send_email"}, {Name: "lookup_order"}}
+	resolver := &fakeResolver{team: team, defaults: map[string]string{RoleOrchestrator: "orch-model", RoleSubagent: "sub-model"}}
+	provider := newFakeProvider(
+		[]providerHandler{respond("ok"), respond("ok")},
+		nil,
+	)
+	rt := newTestRuntime(resolver, provider)
+	reg := &fakeUserClientToolsRegistry{defsByUser: map[string][]clienttools.Definition{
+		"user_1": {clientToolDef("send_email", time.Hour)},
+		"user_2": {clientToolDef("lookup_order", time.Hour)},
+	}}
+	rt.SetClientToolsRegistry(reg)
+
+	reqA := testRequest("cht_1", testUser("Ciao"))
+	reqB := testRequest("cht_2", testUser("Ciao"))
+	reqB.UserID = "user_2"
+	for i, req := range []CompletionRequest{reqA, reqB} {
+		completion, err := rt.ExecuteTurn(context.Background(), req, &EventBuffer{})
+		if err != nil {
+			t.Fatalf("turn %d error = %v", i, err)
+		}
+		if completion.Status != StatusSucceeded {
+			t.Fatalf("turn %d status = %q, want succeeded", i, completion.Status)
+		}
+	}
+
+	calls := provider.ParentCalls()
+	if len(calls) != 2 {
+		t.Fatalf("parent call count = %d, want 2", len(calls))
+	}
+	names := func(tools []Tool) map[string]bool {
+		out := make(map[string]bool)
+		for _, tool := range tools {
+			out[tool.Name] = true
+		}
+		return out
+	}
+	user1 := names(calls[0].tools)
+	if !user1["send_email"] || user1["lookup_order"] {
+		t.Errorf("user_1 tools = %v, want send_email only (no lookup_order leak)", user1)
+	}
+	user2 := names(calls[1].tools)
+	if user2["send_email"] || !user2["lookup_order"] {
+		t.Errorf("user_2 tools = %v, want lookup_order only (no send_email leak)", user2)
+	}
+	if got := reg.seenUsers(); len(got) != 2 || got[0] != "user_1" || got[1] != "user_2" {
+		t.Errorf("ForUser calls = %v, want [user_1 user_2]", got)
 	}
 }

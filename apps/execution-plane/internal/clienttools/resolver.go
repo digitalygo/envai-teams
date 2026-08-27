@@ -2,7 +2,7 @@ package clienttools
 
 // Resolve intersects the tools an agent is authorized for
 // (agent_definition.tools, converted by the caller to AuthorizedTool) with
-// the tools registered on the workspace, per the permission model of
+// the tools registered by the user, per the permission model of
 // DRC-envai-aaas-client-tools.md:
 //
 //   - A tool is visible only when its name is in both sets.

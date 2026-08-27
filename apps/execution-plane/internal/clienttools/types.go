@@ -1,5 +1,5 @@
-// Package clienttools implements the workspace-scoped registry of client
-// tools and the authorization resolver that intersects it with
+// Package clienttools implements the user-scoped registry of client tools
+// and the authorization resolver that intersects it with
 // agent_definition.tools (DRC-envai-aaas-client-tools.md, "Tool
 // registration" and "Permission model").
 package clienttools
@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Definition is one registered client tool resolved from workspace_tools.
+// Definition is one registered client tool resolved from user_tools.
 // Parameters is the raw JSON Schema shown to the LLM as the function-call
 // shape; Timeout is the caller-side deadline to post tool-output.
 type Definition struct {
@@ -37,9 +37,9 @@ type Warning struct {
 
 // Reasons reported by Resolve.
 const (
-	// ReasonNotRegistered marks an authorized tool name with no matching
-	// workspace registration: it is dropped at runtime and the agent never
-	// sees it (DRC-envai-aaas-client-tools.md "Permission model").
+	// ReasonNotRegistered marks an authorized tool name with no matching user
+	// registration: it is dropped at runtime and the agent never sees it
+	// (DRC-envai-aaas-client-tools.md "Permission model").
 	ReasonNotRegistered = "not_registered"
 )
 
@@ -48,9 +48,9 @@ const (
 const DefaultTimeout = 120 * time.Second
 
 // TimeoutFromSeconds converts a registration timeout_seconds to a Duration.
-// Values outside the 1-600 contract (checked by the workspace_tools CHECK
-// constraint) fall back to DefaultTimeout instead of producing a zero or
-// negative deadline.
+// Values outside the 1-600 API contract (validated by the control-plane
+// registration requests) fall back to DefaultTimeout instead of producing a
+// zero or negative deadline.
 func TimeoutFromSeconds(secs int) time.Duration {
 	if secs < 1 || secs > 600 {
 		return DefaultTimeout

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"regexp"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/pashagolub/pgxmock/v4"
@@ -19,7 +18,6 @@ var (
 	memberCols   = append([]string{"position", "role"}, agentCols...)
 	defaultsCols = []string{"role", "model_id"}
 	availCols    = []string{"1"}
-	toolCols     = []string{"name", "description", "parameters", "timeout_seconds"}
 )
 
 func newStoreMock(t *testing.T) pgxmock.PgxPoolIface {
@@ -271,61 +269,6 @@ func TestResolveTeamJSONParsing(t *testing.T) {
 		t.Errorf("config = %+v", cod.Config)
 	}
 
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Errorf("unexpected db queries: %v", err)
-	}
-}
-
-func TestListWorkspaceTools(t *testing.T) {
-	t.Parallel()
-
-	mock := newStoreMock(t)
-	store := NewStore(mock)
-
-	expectQuery(mock, workspaceToolsQuery).WithArgs(testWsID, testUserID).
-		WillReturnRows(pgxmock.NewRows(toolCols).
-			AddRow("send_email", "Send an email", `{"type":"object","required":["to"]}`, 120).
-			AddRow("lookup_order", nil, `{}`, 30))
-
-	got, err := store.ListWorkspaceTools(context.Background(), testWsID, testUserID)
-	if err != nil {
-		t.Fatalf("ListWorkspaceTools() error = %v", err)
-	}
-	if len(got) != 2 {
-		t.Fatalf("ListWorkspaceTools() = %d tools, want 2", len(got))
-	}
-	if got[0].Name != "send_email" || got[0].Description != "Send an email" {
-		t.Errorf("tool[0] = %+v", got[0])
-	}
-	if string(got[0].Parameters) != `{"type":"object","required":["to"]}` {
-		t.Errorf("tool[0].Parameters = %s", got[0].Parameters)
-	}
-	if got[0].Timeout != 120*time.Second {
-		t.Errorf("tool[0].Timeout = %v, want 120s", got[0].Timeout)
-	}
-	if got[1].Name != "lookup_order" || got[1].Description != "" || got[1].Timeout != 30*time.Second {
-		t.Errorf("tool[1] = %+v", got[1])
-	}
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Errorf("unexpected db queries: %v", err)
-	}
-}
-
-func TestListWorkspaceToolsNoRows(t *testing.T) {
-	t.Parallel()
-
-	mock := newStoreMock(t)
-	store := NewStore(mock)
-	expectQuery(mock, workspaceToolsQuery).WithArgs(testWsID, testUserID).
-		WillReturnRows(pgxmock.NewRows(toolCols))
-
-	got, err := store.ListWorkspaceTools(context.Background(), testWsID, testUserID)
-	if err != nil {
-		t.Fatalf("ListWorkspaceTools() error = %v", err)
-	}
-	if len(got) != 0 {
-		t.Errorf("ListWorkspaceTools() = %+v, want empty", got)
-	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Errorf("unexpected db queries: %v", err)
 	}

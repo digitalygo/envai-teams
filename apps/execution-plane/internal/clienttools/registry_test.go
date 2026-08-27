@@ -13,10 +13,7 @@ import (
 	"github.com/pashagolub/pgxmock/v4"
 )
 
-const (
-	testWsID   = "wsp_01ARZ3NDEKTSV4RRFFQ69G5FAV"
-	testUserID = "usr_01ARZ3NDEKTSV4RRFFQ69G5FAV"
-)
+const testUserID = "usr_01ARZ3NDEKTSV4RRFFQ69G5FAV"
 
 // fixedClock returns a mutable fake time source and a setter.
 func fixedClock(t0 time.Time) (now func() time.Time, advance func(d time.Duration)) {
@@ -36,9 +33,9 @@ func fixedClock(t0 time.Time) (now func() time.Time, advance func(d time.Duratio
 }
 
 func countLoader(calls *atomic.Int32) loadFunc {
-	return func(_ context.Context, workspaceID, _ string) ([]Definition, error) {
+	return func(_ context.Context, userID string) ([]Definition, error) {
 		calls.Add(1)
-		return []Definition{{Name: workspaceID}}, nil
+		return []Definition{{Name: userID}}, nil
 	}
 }
 
@@ -49,26 +46,26 @@ func TestDBRegistryLoadsAndCaches(t *testing.T) {
 	var calls atomic.Int32
 	reg := NewRegistry(nil, WithClock(now), WithLoader(countLoader(&calls)))
 
-	first, err := reg.ForWorkspace(context.Background(), testWsID, testUserID)
+	first, err := reg.ForUser(context.Background(), testUserID)
 	if err != nil {
-		t.Fatalf("ForWorkspace() error = %v", err)
+		t.Fatalf("ForUser() error = %v", err)
 	}
 	if calls.Load() != 1 {
 		t.Errorf("loads = %d, want 1", calls.Load())
 	}
-	if len(first) != 1 || first[0].Name != testWsID {
+	if len(first) != 1 || first[0].Name != testUserID {
 		t.Errorf("first = %+v", first)
 	}
 
 	// Second call within the TTL must hit the cache.
-	second, err := reg.ForWorkspace(context.Background(), testWsID, testUserID)
+	second, err := reg.ForUser(context.Background(), testUserID)
 	if err != nil {
-		t.Fatalf("ForWorkspace() error = %v", err)
+		t.Fatalf("ForUser() error = %v", err)
 	}
 	if calls.Load() != 1 {
 		t.Errorf("loads = %d after cache hit, want 1", calls.Load())
 	}
-	if len(second) != 1 || second[0].Name != testWsID {
+	if len(second) != 1 || second[0].Name != testUserID {
 		t.Errorf("second = %+v", second)
 	}
 }
@@ -94,12 +91,12 @@ func TestDBRegistryTTL(t *testing.T) {
 			var calls atomic.Int32
 			reg := NewRegistry(nil, WithClock(now), WithLoader(countLoader(&calls)))
 
-			if _, err := reg.ForWorkspace(context.Background(), testWsID, testUserID); err != nil {
-				t.Fatalf("first ForWorkspace() error = %v", err)
+			if _, err := reg.ForUser(context.Background(), testUserID); err != nil {
+				t.Fatalf("first ForUser() error = %v", err)
 			}
 			advance(tt.advance)
-			if _, err := reg.ForWorkspace(context.Background(), testWsID, testUserID); err != nil {
-				t.Fatalf("second ForWorkspace() error = %v", err)
+			if _, err := reg.ForUser(context.Background(), testUserID); err != nil {
+				t.Fatalf("second ForUser() error = %v", err)
 			}
 			if got := calls.Load(); got != tt.wantLoads {
 				t.Errorf("loads = %d after advancing %v, want %d", got, tt.advance, tt.wantLoads)
@@ -115,8 +112,8 @@ func TestDBRegistryTTLDisabled(t *testing.T) {
 	reg := NewRegistry(nil, WithCacheTTL(0), WithLoader(countLoader(&calls)))
 
 	for i := 0; i < 3; i++ {
-		if _, err := reg.ForWorkspace(context.Background(), testWsID, testUserID); err != nil {
-			t.Fatalf("ForWorkspace() error = %v", err)
+		if _, err := reg.ForUser(context.Background(), testUserID); err != nil {
+			t.Fatalf("ForUser() error = %v", err)
 		}
 	}
 	if calls.Load() != 3 {
@@ -129,10 +126,10 @@ func TestDBRegistrySingleFlight(t *testing.T) {
 
 	var calls atomic.Int32
 	release := make(chan struct{})
-	loader := func(_ context.Context, workspaceID, _ string) ([]Definition, error) {
+	loader := func(_ context.Context, userID string) ([]Definition, error) {
 		calls.Add(1)
 		<-release
-		return []Definition{{Name: workspaceID}}, nil
+		return []Definition{{Name: userID}}, nil
 	}
 	reg := NewRegistry(nil, WithLoader(loader))
 
@@ -146,7 +143,7 @@ func TestDBRegistrySingleFlight(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			defs, err := reg.ForWorkspace(context.Background(), testWsID, testUserID)
+			defs, err := reg.ForUser(context.Background(), testUserID)
 			results[i] = result{defs: defs, err: err}
 		}(i)
 	}
@@ -164,77 +161,41 @@ func TestDBRegistrySingleFlight(t *testing.T) {
 		if r.err != nil {
 			t.Errorf("caller %d error = %v", i, r.err)
 		}
-		if len(r.defs) != 1 || r.defs[0].Name != testWsID {
+		if len(r.defs) != 1 || r.defs[0].Name != testUserID {
 			t.Errorf("caller %d defs = %+v", i, r.defs)
 		}
 	}
 }
 
-func TestDBRegistryWorkspaceUserIsolation(t *testing.T) {
+func TestDBRegistryUserIsolation(t *testing.T) {
 	t.Parallel()
 
 	now, _ := fixedClock(time.Unix(1000, 0))
 	var calls atomic.Int32
 	reg := NewRegistry(nil, WithClock(now), WithLoader(countLoader(&calls)))
 
-	pairs := []struct {
-		name string
-		ws   string
-		user string
-	}{
-		{"same workspace same user", testWsID, testUserID},
-		{"different workspace", "wsp_other", testUserID},
-		{"different user", testWsID, "usr_other"},
-		{"both different", "wsp_other", "usr_other"},
+	users := []string{
+		testUserID,
+		"usr_other",
+		"usr_third",
 	}
-	for _, p := range pairs {
-		defs, err := reg.ForWorkspace(context.Background(), p.ws, p.user)
+	for _, user := range users {
+		defs, err := reg.ForUser(context.Background(), user)
 		if err != nil {
-			t.Fatalf("ForWorkspace(%q, %q) error = %v", p.ws, p.user, err)
+			t.Fatalf("ForUser(%q) error = %v", user, err)
 		}
-		if len(defs) != 1 || defs[0].Name != p.ws {
-			t.Errorf("%s: defs = %+v, want tool named %q", p.name, defs, p.ws)
+		if len(defs) != 1 || defs[0].Name != user {
+			t.Errorf("%s: defs = %+v, want tool named %q", user, defs, user)
 		}
 	}
 	// A second round within the TTL must all hit the cache.
-	for _, p := range pairs {
-		if _, err := reg.ForWorkspace(context.Background(), p.ws, p.user); err != nil {
-			t.Fatalf("second ForWorkspace(%q, %q) error = %v", p.ws, p.user, err)
+	for _, user := range users {
+		if _, err := reg.ForUser(context.Background(), user); err != nil {
+			t.Fatalf("second ForUser(%q) error = %v", user, err)
 		}
 	}
-	if calls.Load() != int32(len(pairs)) {
-		t.Errorf("loads = %d, want %d (one per workspace/user pair)", calls.Load(), len(pairs))
-	}
-}
-
-func TestDBRegistryInvalidate(t *testing.T) {
-	t.Parallel()
-
-	now, _ := fixedClock(time.Unix(1000, 0))
-	var calls atomic.Int32
-	reg := NewRegistry(nil, WithClock(now), WithLoader(countLoader(&calls)))
-
-	// Fill the cache for two workspaces and one user.
-	if _, err := reg.ForWorkspace(context.Background(), testWsID, testUserID); err != nil {
-		t.Fatalf("ForWorkspace() error = %v", err)
-	}
-	if _, err := reg.ForWorkspace(context.Background(), "wsp_other", testUserID); err != nil {
-		t.Fatalf("ForWorkspace() error = %v", err)
-	}
-	if calls.Load() != 2 {
-		t.Fatalf("loads = %d, want 2", calls.Load())
-	}
-
-	// Invalidate one workspace: only its entries reload.
-	reg.Invalidate(testWsID)
-	if _, err := reg.ForWorkspace(context.Background(), testWsID, testUserID); err != nil {
-		t.Fatalf("ForWorkspace() error = %v", err)
-	}
-	if _, err := reg.ForWorkspace(context.Background(), "wsp_other", testUserID); err != nil {
-		t.Fatalf("ForWorkspace() error = %v", err)
-	}
-	if calls.Load() != 3 {
-		t.Errorf("loads = %d, want 3 (only invalidated workspace reloaded)", calls.Load())
+	if calls.Load() != int32(len(users)) {
+		t.Errorf("loads = %d, want %d (one per user)", calls.Load(), len(users))
 	}
 }
 
@@ -242,30 +203,77 @@ func TestDBRegistryErrorFailClosed(t *testing.T) {
 	t.Parallel()
 
 	var calls atomic.Int32
-	loader := func(_ context.Context, workspaceID, _ string) ([]Definition, error) {
+	loader := func(_ context.Context, userID string) ([]Definition, error) {
 		if calls.Add(1) == 1 {
 			return nil, errors.New("db down")
 		}
-		return []Definition{{Name: workspaceID}}, nil
+		return []Definition{{Name: userID}}, nil
 	}
 	reg := NewRegistry(nil, WithLoader(loader))
 
-	_, err := reg.ForWorkspace(context.Background(), testWsID, testUserID)
+	_, err := reg.ForUser(context.Background(), testUserID)
 	if err == nil {
-		t.Fatal("ForWorkspace() error = nil, want propagated db error (fail-closed)")
+		t.Fatal("ForUser() error = nil, want propagated db error (fail-closed)")
 	}
 
-	// Errors are not cached: the next call retries and succeeds.
-	defs, err := reg.ForWorkspace(context.Background(), testWsID, testUserID)
+	defs, err := reg.ForUser(context.Background(), testUserID)
 	if err != nil {
-		t.Fatalf("second ForWorkspace() error = %v, want success after transient failure", err)
+		t.Fatalf("second ForUser() error = %v, want success after transient failure", err)
 	}
-	if len(defs) != 1 || defs[0].Name != testWsID {
+	if len(defs) != 1 || defs[0].Name != testUserID {
 		t.Errorf("defs = %+v", defs)
 	}
 }
 
-// toolCols mirrors the workspace_tools row shape returned by the store.
+func TestDBRegistryContextCancelDoesNotPoison(t *testing.T) {
+	t.Parallel()
+
+	var calls atomic.Int32
+	release := make(chan struct{})
+	loader := func(_ context.Context, userID string) ([]Definition, error) {
+		calls.Add(1)
+		<-release
+		return []Definition{{Name: userID}}, nil
+	}
+	reg := NewRegistry(nil, WithLoader(loader))
+
+	ctxA, cancelA := context.WithCancel(context.Background())
+	cancelA()
+	if _, err := reg.ForUser(ctxA, testUserID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ForUser(cancelled ctx) error = %v, want context.Canceled", err)
+	}
+
+	done := make(chan struct{})
+	var defs []Definition
+	var loadErr error
+	go func() {
+		defer close(done)
+		defs, loadErr = reg.ForUser(context.Background(), testUserID)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for calls.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	close(release)
+	<-done
+
+	if loadErr != nil {
+		t.Fatalf("ForUser() after cancel error = %v, want success", loadErr)
+	}
+	if len(defs) != 1 || defs[0].Name != testUserID {
+		t.Errorf("defs = %+v", defs)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Errorf("loads = %d, want 2 (one cancelled flight, one live load)", got)
+	}
+	if _, err := reg.ForUser(context.Background(), testUserID); err != nil {
+		t.Fatalf("cached ForUser() error = %v", err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Errorf("loads = %d after cache hit, want 2 (no reload)", got)
+	}
+}
+
 var toolCols = []string{"name", "description", "parameters", "timeout_seconds"}
 
 func TestDBRegistryQuery(t *testing.T) {
@@ -278,15 +286,15 @@ func TestDBRegistryQuery(t *testing.T) {
 	now, _ := fixedClock(time.Unix(1000, 0))
 	reg := NewRegistry(mock, WithClock(now))
 
-	mock.ExpectQuery(regexp.QuoteMeta(workspaceToolsSQL)).
-		WithArgs(testWsID, testUserID).
+	mock.ExpectQuery(regexp.QuoteMeta(userToolsSQL)).
+		WithArgs(testUserID).
 		WillReturnRows(pgxmock.NewRows(toolCols).
 			AddRow("send_email", "Send an email", `{"type":"object","required":["to"]}`, 120).
 			AddRow("lookup_order", nil, `{}`, 30))
 
-	defs, err := reg.ForWorkspace(context.Background(), testWsID, testUserID)
+	defs, err := reg.ForUser(context.Background(), testUserID)
 	if err != nil {
-		t.Fatalf("ForWorkspace() error = %v", err)
+		t.Fatalf("ForUser() error = %v", err)
 	}
 	if len(defs) != 2 {
 		t.Fatalf("defs = %d, want 2", len(defs))
@@ -305,8 +313,8 @@ func TestDBRegistryQuery(t *testing.T) {
 	}
 
 	// Second call serves from cache: no additional query expected.
-	if _, err := reg.ForWorkspace(context.Background(), testWsID, testUserID); err != nil {
-		t.Fatalf("second ForWorkspace() error = %v", err)
+	if _, err := reg.ForUser(context.Background(), testUserID); err != nil {
+		t.Fatalf("second ForUser() error = %v", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Errorf("unexpected db queries: %v", err)
@@ -322,33 +330,31 @@ func TestDBRegistryQueryError(t *testing.T) {
 	}
 	reg := NewRegistry(mock)
 
-	mock.ExpectQuery(regexp.QuoteMeta(workspaceToolsSQL)).
-		WithArgs(testWsID, testUserID).
+	mock.ExpectQuery(regexp.QuoteMeta(userToolsSQL)).
+		WithArgs(testUserID).
 		WillReturnError(errors.New("db down"))
 
-	_, err = reg.ForWorkspace(context.Background(), testWsID, testUserID)
+	_, err = reg.ForUser(context.Background(), testUserID)
 	if err == nil {
-		t.Fatal("ForWorkspace() error = nil, want propagated db error")
+		t.Fatal("ForUser() error = nil, want propagated db error")
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Errorf("unexpected db queries: %v", err)
 	}
 }
 
-// cacheKeys returns whether the given workspace/user pairs are still cached
-// and the current cache size, under the registry lock.
-func cacheState(r *dbRegistry, pairs ...cacheKey) (present map[cacheKey]bool, size int) {
+func cacheState(r *dbRegistry, users ...cacheKey) (present map[cacheKey]bool, size int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	present = make(map[cacheKey]bool, len(pairs))
-	for _, k := range pairs {
+	present = make(map[cacheKey]bool, len(users))
+	for _, k := range users {
 		_, present[k] = r.entries[k]
 	}
 	return present, len(r.entries)
 }
 
-func wsKey(workspaceID string) cacheKey {
-	return cacheKey{workspaceID: workspaceID, userID: testUserID}
+func userKey(userID string) cacheKey {
+	return cacheKey{userID: userID}
 }
 
 // TestDBRegistryMaxEntriesEvictsLRU verifies the cardinality cap: inserting
@@ -365,27 +371,27 @@ func TestDBRegistryMaxEntriesEvictsLRU(t *testing.T) {
 	// Fill a and b, refresh a (its last-access moves forward), then insert c:
 	// the eviction must drop b (least recently used), not a. Timestamps are
 	// advanced between steps so the LRU ordering is never ambiguous.
-	reg.ForWorkspace(context.Background(), "wsp_a", testUserID)
+	reg.ForUser(context.Background(), "usr_a")
 	advance(time.Second)
-	reg.ForWorkspace(context.Background(), "wsp_b", testUserID)
+	reg.ForUser(context.Background(), "usr_b")
 	advance(time.Second)
-	reg.ForWorkspace(context.Background(), "wsp_a", testUserID) // cache hit refreshes last
+	reg.ForUser(context.Background(), "usr_a")
 	advance(time.Second)
-	reg.ForWorkspace(context.Background(), "wsp_c", testUserID) // evicts wsp_b
+	reg.ForUser(context.Background(), "usr_c")
 
-	present, size := cacheState(reg, wsKey("wsp_a"), wsKey("wsp_b"), wsKey("wsp_c"))
-	if size != 2 || !present[wsKey("wsp_a")] || !present[wsKey("wsp_c")] || present[wsKey("wsp_b")] {
-		t.Errorf("cache after eviction: size=%d a=%v b=%v c=%v, want a and c cached, b evicted", size, present[wsKey("wsp_a")], present[wsKey("wsp_b")], present[wsKey("wsp_c")])
+	present, size := cacheState(reg, userKey("usr_a"), userKey("usr_b"), userKey("usr_c"))
+	if size != 2 || !present[userKey("usr_a")] || !present[userKey("usr_c")] || present[userKey("usr_b")] {
+		t.Errorf("cache after eviction: size=%d a=%v b=%v c=%v, want a and c cached, b evicted", size, present[userKey("usr_a")], present[userKey("usr_b")], present[userKey("usr_c")])
 	}
 
 	// The survivors keep hitting the cache; the evicted entry reloads from
 	// the source on its next access.
 	before := calls.Load()
-	reg.ForWorkspace(context.Background(), "wsp_a", testUserID)
-	reg.ForWorkspace(context.Background(), "wsp_c", testUserID)
-	reg.ForWorkspace(context.Background(), "wsp_b", testUserID)
+	reg.ForUser(context.Background(), "usr_a")
+	reg.ForUser(context.Background(), "usr_c")
+	reg.ForUser(context.Background(), "usr_b")
 	if got := calls.Load(); got != before+1 {
-		t.Errorf("loads = %d, want %d (only the evicted workspace reloads)", got, before+1)
+		t.Errorf("loads = %d, want %d (only the evicted user reloads)", got, before+1)
 	}
 }
 
@@ -399,32 +405,30 @@ func TestDBRegistryMaxEntriesSweepsExpired(t *testing.T) {
 	var calls atomic.Int32
 	reg := NewRegistry(nil, WithClock(now), WithLoader(countLoader(&calls)), WithCacheTTL(60*time.Second), WithMaxEntries(2)).(*dbRegistry)
 
-	reg.ForWorkspace(context.Background(), "wsp_a", testUserID)
-	reg.ForWorkspace(context.Background(), "wsp_b", testUserID)
+	reg.ForUser(context.Background(), "usr_a")
+	reg.ForUser(context.Background(), "usr_b")
 	advance(61 * time.Second)
 
 	// Inserting c sweeps the two expired entries first, so no eviction is
 	// needed and the cache holds only c.
-	reg.ForWorkspace(context.Background(), "wsp_c", testUserID)
+	reg.ForUser(context.Background(), "usr_c")
 
-	present, size := cacheState(reg, wsKey("wsp_a"), wsKey("wsp_b"), wsKey("wsp_c"))
-	if size != 1 || !present[wsKey("wsp_c")] || present[wsKey("wsp_a")] || present[wsKey("wsp_b")] {
-		t.Errorf("cache after sweep: size=%d a=%v b=%v c=%v, want only c", size, present[wsKey("wsp_a")], present[wsKey("wsp_b")], present[wsKey("wsp_c")])
+	present, size := cacheState(reg, userKey("usr_a"), userKey("usr_b"), userKey("usr_c"))
+	if size != 1 || !present[userKey("usr_c")] || present[userKey("usr_a")] || present[userKey("usr_b")] {
+		t.Errorf("cache after sweep: size=%d a=%v b=%v c=%v, want only c", size, present[userKey("usr_a")], present[userKey("usr_b")], present[userKey("usr_c")])
 	}
 
 	// The swept entries reload from the source on the next access; the fresh
 	// one keeps hitting the cache.
 	before := calls.Load()
-	reg.ForWorkspace(context.Background(), "wsp_a", testUserID)
-	reg.ForWorkspace(context.Background(), "wsp_c", testUserID)
+	reg.ForUser(context.Background(), "usr_a")
+	reg.ForUser(context.Background(), "usr_c")
 	if got := calls.Load(); got != before+1 {
-		t.Errorf("loads = %d, want %d (only the swept workspace reloads)", got, before+1)
+		t.Errorf("loads = %d, want %d (only the swept user reloads)", got, before+1)
 	}
 }
 
 // TestDBRegistryHitRefreshesLRU verifies a cache hit refreshes the LRU
-// ordering: a workspace hit repeatedly must never be evicted by inserts of
-// fresh workspaces, while an untouched one is evicted first.
 func TestDBRegistryHitRefreshesLRU(t *testing.T) {
 	t.Parallel()
 
@@ -432,20 +436,20 @@ func TestDBRegistryHitRefreshesLRU(t *testing.T) {
 	var calls atomic.Int32
 	reg := NewRegistry(nil, WithClock(now), WithLoader(countLoader(&calls)), WithMaxEntries(2)).(*dbRegistry)
 
-	reg.ForWorkspace(context.Background(), "wsp_a", testUserID)
-	reg.ForWorkspace(context.Background(), "wsp_b", testUserID)
+	reg.ForUser(context.Background(), "usr_a")
+	reg.ForUser(context.Background(), "usr_b")
 	for i := 0; i < 5; i++ {
 		advance(time.Second)
-		reg.ForWorkspace(context.Background(), "wsp_b", testUserID) // hit refreshes b
+		reg.ForUser(context.Background(), "usr_b")
 		advance(time.Second)
-		reg.ForWorkspace(context.Background(), fmt.Sprintf("wsp_new_%d", i), testUserID) // insert evicts LRU
+		reg.ForUser(context.Background(), fmt.Sprintf("usr_new_%d", i))
 	}
 
-	present, size := cacheState(reg, wsKey("wsp_a"), wsKey("wsp_b"))
-	if size != 2 || !present[wsKey("wsp_b")] {
-		t.Errorf("cache: size=%d b=%v, want b retained by the recent hits", size, present[wsKey("wsp_b")])
+	present, size := cacheState(reg, userKey("usr_a"), userKey("usr_b"))
+	if size != 2 || !present[userKey("usr_b")] {
+		t.Errorf("cache: size=%d b=%v, want b retained by the recent hits", size, present[userKey("usr_b")])
 	}
-	if present[wsKey("wsp_a")] {
-		t.Error("wsp_a still cached, want it evicted as the least recently used")
+	if present[userKey("usr_a")] {
+		t.Error("usr_a still cached, want it evicted as the least recently used")
 	}
 }
