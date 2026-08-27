@@ -35,8 +35,8 @@ execution plane (Go gateway) exposes the chat based Agent Team Protocol
 surface: sending a message to a chat, the SSE events stream with `?after=<seq>`
 replay, the `/cancel`, `/steer`, `/tool-output` and `/approval` control
 endpoints, the `/fork` and `/restore` endpoints and `GET /api/v1/capabilities`.
-The control plane registers the workspace-scoped client tools
-(`/workspaces/{workspace_id}/tools` CRUD) whose names authorize client tool
+The control plane registers the user-scoped client tools
+(`/api/v1/tools` CRUD) whose names authorize client tool
 visibility when listed in `agent_definitions.external_tools_enabled`.
 The chat is
 the only execution entity: one chat holds one history and hosts many turns,
@@ -54,12 +54,12 @@ cookie.
 
 ## Client tools
 
-Client tools are workspace-scoped resources registered on the control plane
-(`POST /api/v1/workspaces/{workspace_id}/tools`). An agent sees a client tool
-only when its name is in `agent_definitions.external_tools_enabled` and the
-tool is registered on the workspace; no derived restrictions apply. At runtime
-the execution plane reads the registry directly from Postgres (`workspace_tools`)
-with a 60 second cache per workspace and user.
+Client tools are user-scoped resources registered on the control plane
+(`POST /api/v1/tools`), shared across all workspaces of the owner. An agent sees
+a client tool only when its name is in `agent_definitions.external_tools_enabled`
+and the tool is registered by the same user; no derived restrictions apply. At
+runtime the execution plane reads the registry directly from Postgres
+(`user_tools`) with a 60 second cache per user.
 
 When an agent calls a client tool the gateway emits `agent.tool.request` with
 `kind: "client"` and an EdDSA signature (same Ed25519 key family that signs the

@@ -226,8 +226,11 @@ existence.
 
 ### Register a client tool (control plane)
 
+Client tools are user-scoped: a tool is registered once per user and shared
+across all the user's workspaces.
+
 ```bash
-curl -X POST http://localhost:8111/api/v1/workspaces/wsp_01j5abcdefghjkmnpqrstvwxyz/tools \
+curl -X POST http://localhost:8111/api/v1/tools \
   -H "Authorization: Bearer <jwt>" \
   -H "Content-Type: application/json" \
   -d '{"name":"lookup_order","kind":"client","description":"Look up an order by id","parameters":{"type":"object","properties":{"order_id":{"type":"string"}},"required":["order_id"]},"timeout_seconds":120}'
@@ -237,8 +240,6 @@ curl -X POST http://localhost:8111/api/v1/workspaces/wsp_01j5abcdefghjkmnpqrstvw
 {
   "data": {
     "id": "twl_01j5abcdefghjkmnpqrstvwxyz",
-    "workspace_id": "wsp_01j5abcdefghjkmnpqrstvwxyz",
-    "user_id": "usr_01j5abcdefghjkmnpqrstvwxyz",
     "name": "lookup_order",
     "kind": "client",
     "description": "Look up an order by id",
@@ -254,11 +255,12 @@ curl -X POST http://localhost:8111/api/v1/workspaces/wsp_01j5abcdefghjkmnpqrstvw
 }
 ```
 
-List with `GET /api/v1/workspaces/{workspace_id}/tools`, read and update a single tool with
-`GET`/`PUT /api/v1/workspaces/{workspace_id}/tools/{name}` (only `description`, `parameters` and
-`timeout_seconds` are updatable) and remove it with `DELETE` (answers `204`). The tool is visible to
-an agent only when its name is in `agent_definitions.external_tools_enabled` and it is registered on
-the workspace.
+List with `GET /api/v1/tools`, read and update a single tool with
+`GET`/`PUT /api/v1/tools/{name}` (only `description`, `parameters` and
+`timeout_seconds` are updatable) and remove it with `DELETE` (answers `204`).
+The tool is visible to an agent only when its name is in
+`agent_definitions.external_tools_enabled` and it is registered by the same
+user on the platform; names are unique per user.
 
 ### Capabilities
 

@@ -598,31 +598,31 @@ paths:
         '422':
           $ref: '#/components/responses/ValidationError'
 
-  /workspaces/{workspace_id}/tools:
+  /tools:
     post:
-      operationId: createWorkspaceTool
-      summary: Register a client tool in the workspace
+      operationId: createUserTool
+      summary: Register a client tool
       description: >
-        Registers a workspace-scoped client tool with id `twl_<ulid>`. The
-        tool becomes visible to an agent only when its name is in
-        `agent_definitions.external_tools_enabled` and it is registered on
-        the workspace. `name` must match `^[a-z][a-z0-9_]{0,254}$`, must be
-        unique within the workspace and must not be a reserved platform tool
-        name (`read`, `list`, `stat`, `write`, `execute`, `wiki_read`,
-        `wiki_ls`, `wiki_write`, `skill_read`, `skill_list`, `skill_write`,
-        `exa_search`, `exa_contents`, `calculator`, `convert_units`,
-        `delegate_task`). `parameters` must be a JSON Schema with root type
-        `object`; `timeout_seconds` defaults to 120 and is capped at 600.
+        Registers a user-scoped client tool with id `twl_<ulid>`. The tool
+        is shared across all the caller's workspaces and becomes visible to
+        an agent only when its name is in
+        `agent_definitions.external_tools_enabled` and it is registered by
+        the same user on the platform. `name` must match
+        `^[a-z][a-z0-9_]{0,254}$`, must be unique per user and must not be a
+        reserved platform tool name (`read`, `list`, `stat`, `write`,
+        `execute`, `wiki_read`, `wiki_ls`, `wiki_write`, `skill_read`,
+        `skill_list`, `skill_write`, `exa_search`, `exa_contents`,
+        `calculator`, `convert_units`, `delegate_task`). `parameters` must
+        be a JSON Schema with root type `object`; `timeout_seconds` defaults
+        to 120 and is capped at 600.
       tags:
-        - Workspaces
-      parameters:
-        - $ref: '#/components/parameters/WorkspaceId'
+        - Tools
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/WorkspaceToolCreateRequest'
+              $ref: '#/components/schemas/UserToolCreateRequest'
       security:
         - session: []
         - bearerAuth: []
@@ -632,7 +632,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/WorkspaceToolResource'
+                $ref: '#/components/schemas/UserToolResource'
         '401':
           $ref: '#/components/responses/UnauthenticatedError'
         '403':
@@ -643,23 +643,21 @@ paths:
           $ref: '#/components/responses/ValidationError'
 
     get:
-      operationId: listWorkspaceTools
-      summary: List workspace client tools
-      description: Lists the client tools registered on the workspace.
+      operationId: listUserTools
+      summary: List the user's client tools
+      description: Lists the client tools registered by the caller.
       tags:
-        - Workspaces
-      parameters:
-        - $ref: '#/components/parameters/WorkspaceId'
+        - Tools
       security:
         - session: []
         - bearerAuth: []
       responses:
         '200':
-          description: Client tools registered on the workspace
+          description: Client tools registered by the user
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/WorkspaceToolCollection'
+                $ref: '#/components/schemas/UserToolCollection'
         '401':
           $ref: '#/components/responses/UnauthenticatedError'
         '403':
@@ -667,16 +665,15 @@ paths:
         '404':
           $ref: '#/components/responses/NotFoundError'
 
-  /workspaces/{workspace_id}/tools/{name}:
+  /tools/{name}:
     get:
-      operationId: getWorkspaceTool
-      summary: Get a workspace client tool
-      description: Returns a client tool registered on the workspace by name.
+      operationId: getUserTool
+      summary: Get a client tool
+      description: Returns a client tool registered by the caller, by name.
       tags:
-        - Workspaces
+        - Tools
       parameters:
-        - $ref: '#/components/parameters/WorkspaceId'
-        - $ref: '#/components/parameters/WorkspaceToolName'
+        - $ref: '#/components/parameters/ToolName'
       security:
         - session: []
         - bearerAuth: []
@@ -686,7 +683,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/WorkspaceToolResource'
+                $ref: '#/components/schemas/UserToolResource'
         '401':
           $ref: '#/components/responses/UnauthenticatedError'
         '403':
@@ -695,23 +692,22 @@ paths:
           $ref: '#/components/responses/NotFoundError'
 
     put:
-      operationId: updateWorkspaceTool
-      summary: Update a workspace client tool
+      operationId: updateUserTool
+      summary: Update a client tool
       description: >
-        Updates a workspace client tool. Only `description`, `parameters`
-        and `timeout_seconds` are updatable; `name`, `kind`, `workspace_id`
-        and `user_id` are prohibited.
+        Updates a client tool. Only `description`, `parameters` and
+        `timeout_seconds` are updatable; `name`, `kind`, `workspace_id` and
+        `user_id` are prohibited.
       tags:
-        - Workspaces
+        - Tools
       parameters:
-        - $ref: '#/components/parameters/WorkspaceId'
-        - $ref: '#/components/parameters/WorkspaceToolName'
+        - $ref: '#/components/parameters/ToolName'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/WorkspaceToolUpdateRequest'
+              $ref: '#/components/schemas/UserToolUpdateRequest'
       security:
         - session: []
         - bearerAuth: []
@@ -721,7 +717,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/WorkspaceToolResource'
+                $ref: '#/components/schemas/UserToolResource'
         '401':
           $ref: '#/components/responses/UnauthenticatedError'
         '403':
@@ -732,14 +728,13 @@ paths:
           $ref: '#/components/responses/ValidationError'
 
     delete:
-      operationId: deleteWorkspaceTool
-      summary: Delete a workspace client tool
-      description: Removes the client tool from the workspace.
+      operationId: deleteUserTool
+      summary: Delete a client tool
+      description: Removes the client tool from the user's registry.
       tags:
-        - Workspaces
+        - Tools
       parameters:
-        - $ref: '#/components/parameters/WorkspaceId'
-        - $ref: '#/components/parameters/WorkspaceToolName'
+        - $ref: '#/components/parameters/ToolName'
       security:
         - session: []
         - bearerAuth: []
@@ -1996,11 +1991,11 @@ components:
         type: string
         pattern: '^[wW][sS][pP]_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
         example: wsp_01j5abcdefghjkmnpqrstvwxyz
-    WorkspaceToolName:
+    ToolName:
       name: name
       in: path
       required: true
-      description: Client tool name as registered on the workspace
+      description: Client tool name within the caller's user registry, unique per user
       schema:
         type: string
         example: send_email
@@ -2660,18 +2655,17 @@ components:
         metadata:
           $ref: '#/components/schemas/WorkspaceMetadata'
 
-    WorkspaceTool:
+    UserTool:
       type: object
       description: >
-        A workspace-scoped client tool with id `twl_<ulid>`. The `kind` is
-        always `client`. The tool is visible to an agent only when its `name`
-        is in the agent definition `external_tools_enabled` and it is
-        registered on the workspace. The `user_id` property is the owner
-        user.
+        A user-scoped client tool with id `twl_<ulid>`. The `kind` is always
+        `client`. The tool is shared across all the caller's workspaces and
+        is visible to an agent only when its `name` is in the agent
+        definition `external_tools_enabled` and it is registered by the same
+        user on the platform. Names are unique per user.
+      additionalProperties: false
       required:
         - id
-        - workspace_id
-        - user_id
         - name
         - kind
         - description
@@ -2684,21 +2678,12 @@ components:
           type: string
           description: Tool id `twl_<ulid>`, 30 characters
           example: twl_01j5abcdefghjkmnpqrstvwxyz
-        workspace_id:
-          type: string
-          description: Workspace id `wsp_<ulid>`, 30 characters
-          example: wsp_01j5abcdefghjkmnpqrstvwxyz
-        user_id:
-          type: string
-          description: Owner user id `usr_<ulid>`, 30 characters
-          example: usr_01j5abcdefghjkmnpqrstvwxyz
         name:
           type: string
           maxLength: 255
           description: >
-            Tool name, unique within the workspace, matching
-            `^[a-z][a-z0-9_]{0,254}$`. Reserved platform tool names are
-            rejected.
+            Tool name, unique per user, matching `^[a-z][a-z0-9_]{0,254}$`.
+            Reserved platform tool names are rejected.
           example: send_email
         kind:
           type: string
@@ -2742,16 +2727,16 @@ components:
           type: string
           format: date-time
 
-    WorkspaceToolResource:
+    UserToolResource:
       type: object
-      description: Laravel JsonResource wrapper for a single workspace tool
+      description: Laravel JsonResource wrapper for a single user tool
       required:
         - data
       properties:
         data:
-          $ref: '#/components/schemas/WorkspaceTool'
+          $ref: '#/components/schemas/UserTool'
 
-    WorkspaceToolCollection:
+    UserToolCollection:
       type: object
       description: Laravel JsonResource collection wrapper
       required:
@@ -2760,15 +2745,16 @@ components:
         data:
           type: array
           items:
-            $ref: '#/components/schemas/WorkspaceTool'
+            $ref: '#/components/schemas/UserTool'
 
-    WorkspaceToolCreateRequest:
+    UserToolCreateRequest:
       type: object
       description: >
-        Payload to register a client tool on the workspace. `name` and
-        `parameters` are required; `kind` defaults to `client`; `description`
-        is optional; `timeout_seconds` defaults to 120 (min 1, max 600).
-        `workspace_id` and `user_id` are prohibited.
+        Payload to register a client tool for the caller's user registry.
+        `name` and `parameters` are required; `kind` defaults to `client`;
+        `description` is optional; `timeout_seconds` defaults to 120 (min 1,
+        max 600). `workspace_id` and `user_id` are prohibited.
+      additionalProperties: false
       required:
         - name
         - parameters
@@ -2779,8 +2765,8 @@ components:
           maxLength: 255
           pattern: '^[a-z][a-z0-9_]{0,254}$'
           description: >
-            Tool name, unique within the workspace. Reserved platform tool
-            names are rejected.
+            Tool name, unique per user. Reserved platform tool names are
+            rejected.
           example: send_email
         kind:
           type: string
@@ -2801,6 +2787,12 @@ components:
           description: >
             JSON Schema describing the tool arguments. The root `type` must
             be `object`.
+          required:
+            - type
+          additionalProperties: true
+          properties:
+            type:
+              const: object
           example:
             type: object
             properties:
@@ -2817,13 +2809,14 @@ components:
           description: Resolution deadline in seconds, default 120, max 600
           example: 120
 
-    WorkspaceToolUpdateRequest:
+    UserToolUpdateRequest:
       type: object
       description: >
-        Payload to update a workspace client tool. Only `description`,
-        `parameters` and `timeout_seconds` are accepted; `name`, `kind`,
-        `workspace_id` and `user_id` are prohibited. At least one field is
-        required.
+        Payload to update a client tool in the user's registry. Only
+        `description`, `parameters` and `timeout_seconds` are accepted;
+        `name`, `kind`, `workspace_id` and `user_id` are prohibited. At
+        least one field is required.
+      additionalProperties: false
       anyOf:
         - required:
             - description
@@ -2843,6 +2836,20 @@ components:
           description: >
             JSON Schema describing the tool arguments. The root `type` must
             be `object`.
+          required:
+            - type
+          additionalProperties: true
+          properties:
+            type:
+              const: object
+          example:
+            type: object
+            properties:
+              to:
+                type: string
+                description: Recipient email
+            required:
+              - to
         timeout_seconds:
           type: integer
           minimum: 1
@@ -3148,8 +3155,8 @@ components:
           description: >
             Tools the agent may receive from the caller, default empty list.
             A client tool is visible to the agent only when its name is here
-            and the tool is registered on the workspace (`workspace_tools`);
-            no derived restrictions apply to client tools.
+            and it is registered by the same user on the platform
+            (`user_tools`); no derived restrictions apply to client tools.
           items:
             $ref: '#/components/schemas/AgentTool'
         permissions:
@@ -3250,7 +3257,8 @@ components:
           description: >
             Tools the agent may receive from the caller, default empty list.
             A client tool is visible to the agent only when its name is here
-            and the tool is registered on the workspace (`workspace_tools`).
+            and it is registered by the same user on the platform
+            (`user_tools`).
           items:
             $ref: '#/components/schemas/AgentTool'
         permissions:
@@ -3342,7 +3350,8 @@ components:
           description: >
             Tools the agent may receive from the caller, default empty list.
             A client tool is visible to the agent only when its name is here
-            and the tool is registered on the workspace (`workspace_tools`).
+            and it is registered by the same user on the platform
+            (`user_tools`).
           items:
             $ref: '#/components/schemas/AgentTool'
         permissions:
@@ -3367,8 +3376,8 @@ components:
       description: >
         Tool reference of `tools_enabled` or `external_tools_enabled`. The
         `name` is required; additional keys are allowed. For
-        `external_tools_enabled`, `name` matches a client tool registered on
-        the workspace (`workspace_tools`).
+        `external_tools_enabled`, `name` matches a client tool registered by
+        the same user on the platform (`user_tools`).
       required:
         - name
       properties:
