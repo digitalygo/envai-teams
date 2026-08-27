@@ -13,10 +13,11 @@ families. It is the single source of truth for the event stream shapes,
 mirroring sections 4, 7, 8, 9 and 10 of `docs/agent-team-protocol.md`.
 
 The envelope is `{v, id, seq, ts, chat_id, turn_id, agent, type, data}`:
-`seq` is the only ordering authority on a multiplexed stream, `turn_id` is
-the nullable orchestrator completion id `cmpl_<ulid>` the event belongs to
-(null for `ping`), `agent` is null for `turn.*` events and
-`approval.response`, and `type` discriminates `data`. The schema defines the
+positive `seq` values order replayable events while the chat runtime remains
+resident; wire-only `ping` uses `seq: 0`. `turn_id` is the nullable orchestrator
+completion id `cmpl_<ulid>` the event belongs to (null for `ping`), `agent` is
+null for `turn.*`, `ping` and `approval.response`, and `type` discriminates
+`data`. The schema defines the
 shared `Envelope`, `Agent`, `Usage` and `ToolKind` shapes plus one named
 schema per event type (`turn.*`, `agent.*`, `approval.*`, `ping`) and a
 forward compatible `Event` union: an unknown or future `type` still
@@ -66,8 +67,10 @@ api key jwt, `kid` from `/.well-known/jwks.json`) over the canonical payload
 `call_id + "\n" + tool_name + "\n" + canonical_json(args)` per RFC 8785. The
 client verifies, executes locally and posts the output to
 `POST /api/v1/chats/{chat_id}/tool-output`, which answers `204` and echoes
-`agent.tool.result`; the call is idempotent by `call_id` (409
-`tool_already_resolved`/`tool_timed_out`, 404 for unknown or cross-chat ids) and
+`agent.tool.result`; resolution is at most once by `call_id` during the active
+turn rather than transparently retry-safe (409
+`tool_already_resolved`/`tool_timed_out`, then 404 after the terminal event;
+404 also covers unknown or cross-chat ids) and
 auto-resolves with `tool_timeout` past the per-tool deadline (default 120
 seconds, max 600). `GET /api/v1/capabilities` announces the `client_tools`
 feature and the `agent.tool.request`/`agent.tool.result` event types.

@@ -34,9 +34,10 @@ non-null agent instance for `agent.*` and `approval.request` and
 ## Event sequences
 
 Each sequence shows the Server-Sent Events wire format: one `data:` line per
-event, as served by `GET /api/v1/chats/{chat_id}/events`. Sequence numbers are
-monotonic per chat and continuous across turns, so `?after=<seq>` replays the
-full chat tail regardless of how many turns have passed.
+event, as served by `GET /api/v1/chats/{chat_id}/events`. Positive sequence
+numbers are monotonic and continuous across turns while the chat runtime stays
+resident. `?after=<seq>` replays only the retained in-memory tail; eviction or
+restart currently resets the sequence and discards that replay window.
 
 ### Simple turn
 
@@ -75,6 +76,9 @@ data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxyI","seq":18,"ts":"2026-08-17T14:
 ```
 
 ### Escalation to approval
+
+This is a normative ATP sequence. Current alpha does not advertise the
+`approval` feature and `POST /api/v1/chats/{chat_id}/approval` returns `409`.
 
 ```text
 data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxyJ","seq":19,"ts":"2026-08-17T14:07:00Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstuvwxyC","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxye","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyd"},"type":"agent.escalate","data":{"escalation_id":"escal_01j5abcdefghjkmnpqrstvwxyz","agent_id":"ag_01j5abcdefghjkmnpqrstvwxye","reason":"La scrittura su wiki richiede approvazione","tool_name":"write_wiki","args":{"page":"traffic"}}}
@@ -132,8 +136,10 @@ curl -N "http://localhost:8081/api/v1/chats/cht_01j5abcdefghjkmnpqrstvwxyz/event
   -H "Accept: text/event-stream"
 ```
 
-Replay from any past point with `?after=<seq>`; the sequence is continuous
-across turns of the chat.
+Replay retained events with `?after=<seq>`. Positive sequence numbers remain
+continuous across turns only while the chat runtime is resident. The default
+in-memory window is 10,000 events; eviction or restart discards it and resets
+the sequence without an epoch or cursor-expired signal.
 
 ### Cancel the active turn
 
@@ -161,6 +167,9 @@ curl -X POST http://localhost:8081/api/v1/chats/cht_01j5abcdefghjkmnpqrstvwxyz/s
 ```json
 { "turn_id": "cmpl_01j5abcdefghjkmnpqrstuvwxyz" }
 ```
+
+Current alpha records the request and emits `turn.steered`; it does not inject
+the text into the running LLM loop.
 
 ### Fork
 
@@ -208,9 +217,12 @@ curl -X POST http://localhost:8081/api/v1/chats/cht_01j5abcdefghjkmnpqrstvwxyz/t
   -d '{"call_id":"tc_01j5abcdefghjkmnpqrstuvwxyz","output":"{\"order_id\":\"ord_123\",\"total_cents\":4900}","is_error":false}'
 ```
 
-Answers `204 No Content`. Resolution is idempotent by `call_id`: a duplicate answers `409`
-`tool_already_resolved`, a late output after the timeout answers `409` `tool_timed_out`, and an
-unknown or cross-chat `call_id` answers `404` without leaking existence.
+Answers `204 No Content`. During the active turn, resolution is at most once by
+`call_id`, not transparently retry-safe: a duplicate answers `409`
+`tool_already_resolved` and a late output answers `409` `tool_timed_out`. After
+the terminal event the broker and tombstones are discarded, so the same id
+answers `404`; unknown and cross-chat ids also answer `404` without leaking
+existence.
 
 ### Register a client tool (control plane)
 

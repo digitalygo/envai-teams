@@ -5,7 +5,7 @@
   "$defs": {
     "Envelope": {
       "type": "object",
-      "description": "Envelope wrapping every event on the stream. `seq` is the only ordering authority on a multiplexed stream, `id` is the unique event id within the chat, and `type` discriminates `data`. `turn_id` is the orchestrator completion id of the turn the event belongs to, null for `ping`. `agent` is null for `turn.*` events and for `approval.response` (which echoes the user, not an agent).",
+      "description": "Envelope wrapping every event on the stream. Positive `seq` values order replayable events while the chat runtime remains resident; wire-only `ping` uses `seq: 0`. `id` is the unique event id within the resident chat runtime, and `type` discriminates `data`. `turn_id` is the orchestrator completion id of the turn the event belongs to, null for `ping`. `agent` is null for `turn.*`, `ping`, and `approval.response` (which echoes the user, not an agent).",
       "required": [
         "v",
         "id",
@@ -31,7 +31,7 @@
         "seq": {
           "type": "integer",
           "minimum": 0,
-          "description": "Monotonic integer, unique across the whole chat and continuous across turns. The only ordering authority."
+          "description": "Positive monotonic integer for replayable events, unique and continuous across turns while the chat runtime remains resident. Wire-only `ping` uses zero and does not participate in replay ordering; the current implementation resets sequence after eviction or restart."
         },
         "ts": {
           "type": "string",
@@ -64,7 +64,7 @@
               "type": "null"
             }
           ],
-          "description": "The agent that produced the event. Null for `turn.*` events and for `approval.response`."
+          "description": "The agent that produced the event. Null for `turn.*`, `ping`, and `approval.response`."
         },
         "type": {
           "type": "string",
@@ -879,6 +879,40 @@
     "Event": {
       "type": "object",
       "description": "One event envelope discriminated by `type`. The union is additive: for each known `type` the matching payload validates strictly, while an unknown or future `type` validates as a plain envelope (see the last member) so the stream stays forward compatible.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "ping"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "seq": {
+                "const": 0
+              },
+              "turn_id": {
+                "type": "null"
+              },
+              "agent": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "seq": {
+                "minimum": 1
+              }
+            }
+          }
+        }
+      ],
       "oneOf": [
         {
           "allOf": [

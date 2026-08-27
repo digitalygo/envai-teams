@@ -2,7 +2,7 @@
 
 Monorepo: **Laravel control plane** (`apps/control-plane/`, `docs/envai-aaas-*.md`) + **Go execution plane** (`apps/execution-plane/`, `infra/edge/`). Stream never through php. Single Postgres via PgBouncer, JWT long-lived with JWKS.
 
-See `docs/envai-aaas-progetto.md` (product v0.7), `docs/envai-aaas-infra.md` (infra v1.0), `docs/envai-aaas-orchestrazione.md` (orchestrator→subagent), `docs/envai-aaas-direttive.md` (directives), `AGENTS.md` (agent rules).
+See `docs/envai-aaas-progetto.md` (product v0.7), `docs/envai-aaas-infra.md` (infra v1.0), `docs/envai-aaas-orchestrazione.md` (orchestrator→subagent), `docs/envai-aaas-direttive.md` (directives), `docs/agent-team-protocol.md` (ATP) and `docs/envai-api-sdk-foundation.md` (language-neutral SDK foundation). See `AGENTS.md` for contributor rules.
 
 ## Quick start
 
@@ -93,7 +93,10 @@ make artisan ARGS="migrate"  # was vendor/bin/sail artisan migrate
 | `apps/control-plane/app/Http/Resources/` | API Resources |
 | `apps/control-plane/tests/Feature/Http/Actions/` | Action feature tests |
 | `apps/control-plane/routes/api.php` | Route-to-Action bindings |
-| `docs/openapi.yaml` | OpenAPI 3 spec |
+| `packages/contracts/openapi.yaml` | Combined OpenAPI 3.1 contract for both planes |
+| `packages/contracts/events.json` | ATP event envelope and payload schemas |
+| `docs/agent-team-protocol.md` | ATP narrative specification |
+| `docs/envai-api-sdk-foundation.md` | Language-neutral SDK implementation base |
 | `compose.yaml` | Docker Compose at root |
 | `apps/control-plane/docker/8.5/` | Sail PHP 8.5 runtime |
 
