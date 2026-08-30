@@ -41,6 +41,7 @@ final class StoreWorkspaceAction
         try {
             $client->mkdir($workspace->getKey(), '/wiki');
             $client->mkdir($workspace->getKey(), '/skills');
+            $client->mkdir($workspace->getKey(), '/artifact');
         } catch (Throwable $e) {
             Log::warning('Failed to scaffold fake filesystem for workspace.', [
                 'workspace_id' => $workspace->getKey(),

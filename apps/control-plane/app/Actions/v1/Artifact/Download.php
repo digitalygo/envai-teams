@@ -15,9 +15,26 @@ final class Download
 {
     use AsAction;
 
+    /**
+     * Resolve the artifact content across both artifact disks.
+     *
+     * ArtifactStorageService stores SVGs on the "local" disk and other
+     * generated images on the "public" disk, both under "generated/".
+     * Returns null when the file exists on neither disk.
+     */
     public function handle(string $path): ?string
     {
-        return Storage::disk('local')->get($path);
+        foreach (['local', 'public'] as $disk) {
+            $storage = Storage::disk($disk);
+
+            if ($storage->exists($path)) {
+                $content = $storage->get($path);
+
+                return $content === false ? null : $content;
+            }
+        }
+
+        return null;
     }
 
     public function asController(Request $request): Response|JsonResponse

@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\URL;
 
 beforeEach(function (): void {
     Storage::fake('local');
+    Storage::fake('public');
 });
 
 describe('Artifact Download signed route', function (): void {
@@ -26,6 +27,21 @@ describe('Artifact Download signed route', function (): void {
         $response->assertHeader('X-Content-Type-Options', 'nosniff');
         expect($response->headers->get('Content-Disposition'))->toContain('attachment');
         expect($response->content())->toBe($svgContent);
+    });
+
+    it('serves PNG artifact stored on the public disk', function (): void {
+        $pngContent = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==');
+        $path = 'generated/test-key/test-key_0.png';
+        Storage::disk('public')->put($path, $pngContent);
+
+        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['path' => $path], absolute: false);
+
+        $response = $this->get($signedUrl);
+
+        $response->assertSuccessful();
+        $response->assertHeader('Content-Type', 'image/png');
+        expect($response->headers->get('Content-Disposition'))->toContain('attachment');
+        expect($response->content())->toBe($pngContent);
     });
 
     it('rejects unsigned requests with 403', function (): void {

@@ -5,16 +5,14 @@ declare(strict_types=1);
 use App\Models\User;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Tests\Support\FakeFilesystemHttpFake;
 
 describe('Store Workspace scaffolds the fake filesystem', function (): void {
-    it('mkdirs wiki and skills when the fake filesystem is configured', function (): void {
+    it('mkdirs wiki, skills and artifact when the fake filesystem is configured', function (): void {
         config()->set('envai.fake_filesystem.api_url', 'http://fake-filesystem.test');
 
         try {
-            Http::fake([
-                '*/v1/filesystem/commands/mkdir' => Http::response(['response' => '', 'truncated' => false]),
-            ]);
-
+            $fake = new FakeFilesystemHttpFake;
             $user = User::factory()->create();
 
             $response = $this->actingAs($user)->postJson('/api/v1/workspaces', [
@@ -24,17 +22,19 @@ describe('Store Workspace scaffolds the fake filesystem', function (): void {
             $response->assertCreated();
             $workspaceId = $response->json('data.id');
 
-            $bodies = collect(Http::recorded())
-                ->map(fn (array $pair) => $pair[0]->data())
-                ->all();
+            $bodies = $fake->payloads('mkdir');
 
-            expect($bodies)->toHaveCount(2);
+            expect($bodies)->toHaveCount(3);
             expect($bodies)->toContain([
                 'path' => "/workspaces/{$workspaceId}/wiki",
                 'parents' => true,
             ]);
             expect($bodies)->toContain([
                 'path' => "/workspaces/{$workspaceId}/skills",
+                'parents' => true,
+            ]);
+            expect($bodies)->toContain([
+                'path' => "/workspaces/{$workspaceId}/artifact",
                 'parents' => true,
             ]);
 

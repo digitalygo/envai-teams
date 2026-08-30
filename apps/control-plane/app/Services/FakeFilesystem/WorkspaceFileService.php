@@ -74,7 +74,7 @@ final class WorkspaceFileService
 
     public function destroy(string $workspaceId, string $path, bool $recursive): void
     {
-        if ($path === '/' || $path === '/wiki' || $path === '/skills') {
+        if ($path === '/' || $path === '/wiki' || $path === '/skills' || $path === '/artifact') {
             $this->throwConflict('destroy');
         }
 

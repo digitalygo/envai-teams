@@ -65,7 +65,7 @@ describe('Delete workspace file endpoint', function (): void {
             ->assertJsonPath('error.type', 'file_conflict');
 
         expect($fake->payloads('rm'))->toBeEmpty();
-    })->with(['/wiki', '/skills']);
+    })->with(['/wiki', '/skills', '/artifact']);
 
     it('maps a missing path to 404', function (): void {
         $user = User::factory()->create();

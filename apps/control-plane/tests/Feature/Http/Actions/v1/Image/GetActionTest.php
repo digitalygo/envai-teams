@@ -11,9 +11,11 @@ use App\Services\AI\Data\Responses\ImageGenerationResponseData;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Lifecycle\ResultFinalizer;
 use App\Services\AI\Lifecycle\StateTransitionService;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\URL;
 
 beforeEach(function (): void {
     Http::fake();
@@ -55,7 +57,8 @@ describe('Image Status endpoint', function (): void {
             ->assertJsonPath('data.model', 'google/nano-banana-2')
             ->assertJsonPath('data.provider', 'replicate')
             ->assertJsonPath('data.initial_provider', 'replicate')
-            ->assertJsonPath('data.routed', false);
+            ->assertJsonPath('data.routed', false)
+            ->assertJsonMissingPath('data.files');
     });
 
     it('returns status with result for a succeeded record', function (): void {
@@ -102,7 +105,133 @@ describe('Image Status endpoint', function (): void {
             ->assertJsonPath('data.result.model', 'google/nano-banana-2')
             ->assertJsonPath('data.result.images.0.source_url', '/storage/generated/01ARZ3NDEK/01ARZ3NDEK_0.jpeg')
             ->assertJsonPath('data.files.0.public_url', '/storage/generated/01ARZ3NDEK/01ARZ3NDEK_0.jpeg')
-            ->assertJsonPath('data.files.0.disk', 'public');
+            ->assertJsonPath('data.files.0.disk', 'public')
+            ->assertJsonPath('data.files.0.download_url', fn ($url): bool => is_string($url) && str_starts_with($url, '/api/v1/artifacts/download?'));
+    });
+
+    it('adds a fresh signed relative download_url to every file entry on status read', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->callback_token = 'test-token';
+        $record->provider = 'replicate';
+        $record->status = GenerationStatus::Succeeded;
+        $record->submitted_at = now();
+        $record->completed_at = now();
+        $record->result_payload = [
+            'model' => 'google/nano-banana-2',
+            'provider' => 'replicate',
+            'prompt' => 'Test prompt',
+            'images' => [
+                [
+                    'provider_asset_id' => null,
+                    'mime_type' => 'image/png',
+                    'source_url' => 'https://app.example/storage/generated/x/y.png',
+                    'format' => 'png',
+                ],
+            ],
+        ];
+        $record->result_files = [
+            [
+                'disk' => 'public',
+                'path' => 'generated/x/y.png',
+                'mime_type' => 'image/png',
+                'size' => 5,
+                'public_url' => 'https://app.example/storage/generated/x/y.png',
+            ],
+            [
+                'disk' => 'local',
+                'path' => 'generated/x/z.svg',
+                'mime_type' => 'image/svg+xml',
+                'size' => 42,
+                'download_url' => '/api/v1/artifacts/download?expires=111&path=generated%2Fx%2Fz.svg&signature=stale-signature',
+            ],
+        ];
+        $record->user_id = $this->user->getKey();
+        $record->save();
+
+        $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
+
+        $response->assertStatus(200);
+
+        $pngDownloadUrl = (string) $response->json('data.files.0.download_url');
+        expect($pngDownloadUrl)->toStartWith('/api/v1/artifacts/download?');
+        expect($pngDownloadUrl)->toContain('path=generated%2Fx%2Fy.png');
+        expect($pngDownloadUrl)->toContain('expires=');
+        expect($pngDownloadUrl)->toContain('signature=');
+        expect(URL::hasValidRelativeSignature(Request::create($pngDownloadUrl)))->toBeTrue();
+
+        $staleSvgUrl = '/api/v1/artifacts/download?expires=111&path=generated%2Fx%2Fz.svg&signature=stale-signature';
+        $svgDownloadUrl = (string) $response->json('data.files.1.download_url');
+        expect($svgDownloadUrl)->not->toBe($staleSvgUrl);
+        expect($svgDownloadUrl)->toContain('path=generated%2Fx%2Fz.svg');
+        expect(URL::hasValidRelativeSignature(Request::create($svgDownloadUrl)))->toBeTrue();
+
+        $response
+            ->assertJsonPath('data.files.0.disk', 'public')
+            ->assertJsonPath('data.files.0.path', 'generated/x/y.png')
+            ->assertJsonPath('data.files.0.mime_type', 'image/png')
+            ->assertJsonPath('data.files.0.size', 5)
+            ->assertJsonPath('data.files.0.public_url', 'https://app.example/storage/generated/x/y.png')
+            ->assertJsonPath('data.result.images.0.source_url', 'https://app.example/storage/generated/x/y.png');
+
+        $stored = $record->fresh();
+        expect($stored->result_files[0])->not->toHaveKey('download_url');
+        expect($stored->result_files[1]['download_url'])->toBe($staleSvgUrl);
+    });
+
+    it('serves the rendered files download_url end-to-end through the signed route', function (): void {
+        Storage::fake('local');
+        $svgContent = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>';
+        Storage::disk('local')->put('generated/x/z.svg', $svgContent);
+
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->callback_token = 'test-token';
+        $record->provider = 'replicate';
+        $record->status = GenerationStatus::Succeeded;
+        $record->submitted_at = now();
+        $record->completed_at = now();
+        $record->result_files = [
+            [
+                'disk' => 'local',
+                'path' => 'generated/x/z.svg',
+                'mime_type' => 'image/svg+xml',
+                'size' => strlen($svgContent),
+            ],
+        ];
+        $record->user_id = $this->user->getKey();
+        $record->save();
+
+        $statusResponse = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
+        $statusResponse->assertStatus(200);
+
+        $downloadUrl = (string) $statusResponse->json('data.files.0.download_url');
+        expect($downloadUrl)->toStartWith('/api/v1/artifacts/download?');
+
+        $downloadResponse = $this->get($downloadUrl);
+
+        $downloadResponse->assertSuccessful();
+        expect($downloadResponse->content())->toBe($svgContent);
+    });
+
+    it('omits files when result_files is empty', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->callback_token = 'test-token';
+        $record->provider = 'replicate';
+        $record->status = GenerationStatus::Succeeded;
+        $record->submitted_at = now();
+        $record->completed_at = now();
+        $record->result_files = [];
+        $record->user_id = $this->user->getKey();
+        $record->save();
+
+        $this->getJson("/api/v1/images/generations/{$record->getKey()}")
+            ->assertStatus(200)
+            ->assertJsonMissingPath('data.files');
     });
 
     it('returns status with error for a failed record', function (): void {

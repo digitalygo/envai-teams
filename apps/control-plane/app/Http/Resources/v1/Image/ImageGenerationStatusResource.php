@@ -6,6 +6,7 @@ namespace App\Http\Resources\v1\Image;
 
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
+use Illuminate\Support\Facades\URL;
 
 final class ImageGenerationStatusResource extends JsonResource
 {
@@ -36,7 +37,7 @@ final class ImageGenerationStatusResource extends JsonResource
         }
 
         if ($this->resource->result_files !== null && $this->resource->result_files !== []) {
-            $data['files'] = $this->resource->result_files;
+            $data['files'] = $this->signFileDownloadUrls($this->resource->result_files);
         }
 
         if ($this->resource->price_amount_micros !== null) {
@@ -60,5 +61,41 @@ final class ImageGenerationStatusResource extends JsonResource
         }
 
         return $data;
+    }
+
+    /**
+     * Sign download URLs fresh on every status read: signatures in the
+     * persisted result_files payload go stale, while a freshly signed,
+     * origin-relative URL is signature-authorized and does not depend on the
+     * public storage symlink or APP_URL. Internal consumers (the
+     * execution-plane gateway) resolve it against their configured origin.
+     *
+     * The underlying model attribute is never mutated: entries are copied
+     * before the download_url key is added or overridden.
+     *
+     * @param  array<int, mixed>  $files
+     * @return array<int, mixed>
+     */
+    private function signFileDownloadUrls(array $files): array
+    {
+        return array_map(function (mixed $file): mixed {
+            if (! is_array($file)) {
+                return $file;
+            }
+
+            $signed = $file;
+            $path = $file['path'] ?? null;
+
+            if (is_string($path) && $path !== '') {
+                $signed['download_url'] = URL::temporarySignedRoute(
+                    'artifacts.download',
+                    now()->addDay(),
+                    ['path' => $path],
+                    absolute: false,
+                );
+            }
+
+            return $signed;
+        }, $files);
     }
 }

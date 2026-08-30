@@ -212,7 +212,21 @@ describe('destroy', function (): void {
 
         expect($e->failure())->toBe(FakeFilesystemFailure::Conflict);
         $fake->assertCommandNotSent('rm');
-    })->with(['/', '/wiki', '/skills']);
+    })->with(['/', '/wiki', '/skills', '/artifact']);
+
+    it('deletes an artifact child without recursion', function (): void {
+        $fake = new FakeFilesystemHttpFake(
+            ['/workspaces/wsp_1/artifact/child.png' => 'png'],
+            ['/workspaces/wsp_1', '/workspaces/wsp_1/artifact'],
+        );
+
+        vfsService()->destroy('wsp_1', '/artifact/child.png', false);
+
+        $fake->assertCommandSent('rm', [
+            'path' => '/workspaces/wsp_1/artifact/child.png',
+            'recursive' => false,
+        ]);
+    });
 
     it('maps a missing path to not found', function (): void {
         new FakeFilesystemHttpFake([], ['/workspaces/wsp_1']);
