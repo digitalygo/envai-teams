@@ -226,6 +226,18 @@ Niente `exec.Command` o fork. Solo goroutine + `errgroup` + `context` + channel.
 - non aggiungere HITL approval gate — tienilo come estensione del tool executor
 - non esporre `background` se non ti serve subito — foreground copre 90% dei casi
 
+## 15. Tool generate_image
+
+Oltre a `delegate_task`, il gateway espone `generate_image` come tool `server` con completamento asincrono:
+
+```text
+submit all'api immagini del control plane ──▶ sospensione del ramo ──▶ webhook terminale ──▶ ripresa con i percorsi /artifact
+```
+
+La chiamata sottomette la generazione a `POST /api/v1/images/generations`, autenticata con la api key del chiamante, con una `webhook_url` costruita su `IMAGE_WEBHOOK_PUBLIC_BASE_URL`, poi il ramo dell'agente si sospende senza bloccare lo stream. Il risveglio avviene quando il control plane consegna il webhook a `POST /api/v1/webhooks/image-generations/{token}`, endpoint non autenticato con capability token a uso singolo. Alla scadenza del timeout il gateway esegue un ultimo status check autenticato con `GET /api/v1/images/generations/{record}` e chiude la tool call. Il risultato porta l'id della generazione e i percorsi `/artifact` delle immagini salvate, una per evento `agent.artifact`.
+
+Permessi: il permesso booleano `generate_image` dell'orchestratore è il tetto, i subagent lo ereditano con la derivazione ristretta di §6 (intersezione parent ∩ child, chiave `generate_image`).
+
 ---
 
 *Pattern: definizione Team alla agno, runtime figlia alla opencode, esecuzione Go con goroutine.*

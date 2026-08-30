@@ -302,11 +302,16 @@ protocol violation rather than fabricate missing usage values.
 - `agent.tool.result` — `{ call_id, output, is_error }`
 - `agent.escalate` — `{ escalation_id, agent_id, reason, tool_name, args }`
 - `agent.escalation.result` — `{ escalation_id, approve, reason }`
-- `agent.artifact` — `{ artifact_id, name, media_type, size }`
+- `agent.artifact` — `{ artifact_id, name, path, media_type, size }`
 - `agent.context.compacting` — `{}`
 - `agent.context.compacted` — `{ new_context }`
 - `agent.done` — `{ status, summary, usage, duration_ms }`
 - `agent.failed` — `{ code, message }`
+
+`agent.artifact` carries a workspace-relative `path` next to the artifact id,
+name, media type, and size. The event is emitted by the `generate_image` tool
+once per generated image, and by `register_artifact` for artifacts an agent
+creates itself.
 
 ### Approval
 
@@ -376,6 +381,22 @@ Server, knowledge, and code tools use `agent.tool.start`, optional
 `agent.tool.delta`, and `agent.tool.complete`. Client tools use
 `agent.tool.request` (pause the agent, ask the client) and `agent.tool.result`
 (resume with the client output).
+
+`generate_image` is a `server` tool with an asynchronous completion model:
+the call submits the generation to the control-plane image API with a webhook
+callback, then the agent branch suspends (per-branch, non-blocking for the
+stream) until the gateway receives the provider webhook, or the configured
+timeout fires and the gateway performs one final authenticated status check.
+The result carries the generation id and the `/artifact` paths of the stored
+images, each also announced with an `agent.artifact` event.
+
+`register_artifact` is a `server` tool available to every agent without a
+permission gate. It takes a required `path` referencing an existing file under
+`/artifact`, plus an optional `name` (defaults to the file basename) and an
+optional `media_type` (defaults to a type derived from the extension). The tool
+verifies that the file exists, emits one `agent.artifact` event with the
+workspace-relative path, and returns the artifact descriptor. Agents should
+call it after writing a durable artifact under `/artifact`.
 
 ### Client tool signature
 

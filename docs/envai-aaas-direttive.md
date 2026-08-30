@@ -87,6 +87,7 @@ Regole:
 6. Se background=true verrai notificato con "Background task completed" quando finisce, non fare polling.
 7. Quando deleghi a explore usa prompt focalizzati su ricerca, non chiedere modifiche.
 8. Non inventare file o wiki page, verifica via fake filesystem api.
+9. Usa generate_image solo quando il task richiede di produrre un'immagine: il risultato è un percorso durevole in /artifact, non un file temporaneo dello Sprite. Ogni file durevole creato in /artifact va registrato con register_artifact, così il client riceve l'evento agent.artifact con il percorso workspace del file.
 
 Puoi delegare solo a: {{member_names}}.
 ```
@@ -107,6 +108,7 @@ Regole:
 4. Ritorna solo fatti e output utili all'orchestratore, concisi, con riferimenti a file se rilevanti.
 5. Non scrivere su wiki index o log, solo l'orchestratore scrive riassunti se autorizzato.
 6. Se superi il cap di MEMORY.md (12k) dai priorità ai fatti recenti.
+7. Se hai il permesso generate_image, usalo solo quando il task richiede un'immagine: ricevi percorsi durevoli in /artifact, non file temporanei dello Sprite. Gli artefatti che produci stanno in /artifact, mai in wiki, skills o MEMORY.md. Ogni file durevole che crei in /artifact va registrato con register_artifact, così il client riceve l'evento agent.artifact con il percorso workspace del file.
 
 Permessi: {{permissions_summary}} — non puoi escalare oltre questi.
 ```

@@ -66,7 +66,7 @@ edge proxy (Caddy / Traefik / Fly proxy) — TLS + rate limiting + routing per p
 Regola di routing per path:
 
 - verso Laravel: `/api/v1/api-keys`, `/api/v1/agents`, `/api/v1/teams`, `/api/v1/workspaces`, `/api/v1/models`, `/api/v1/memory`, `/api/v1/wiki`, `/api/v1/skills`, `/.well-known/jwks.json`
-- verso Go: `/api/v1/chats/{chat_id}` e sotto-path (`/messages`, `/events`, `/cancel`, `/steer`, `/tool-output`, `/approval`, `/fork`) e `/api/v1/capabilities`
+- verso Go: `/api/v1/chats/{chat_id}` e sotto-path (`/messages`, `/events`, `/cancel`, `/steer`, `/tool-output`, `/approval`, `/fork`), `/api/v1/capabilities` e il webhook immagini `/api/v1/webhooks/image-generations/*`
 
 I path legacy `/v1` non sono alias supportati: nessun redirect, in particolare
 per POST e stream.
@@ -238,6 +238,17 @@ Più chat (e più stream) possono essere attive in parallelo sullo stesso worksp
 - code execution: sandbox Sprite con rete limitata, timeout e limiti risorse
 - scrittura conoscenza: `can_write_knowledge` per skills, solo wiki-updater asincrono per wiki (orchestratore solo riassunti, mai index o log), cap 12k per MEMORY.md con priorità ai fatti recenti
 - revoca api key immediata via Redis anche con jwt a scadenza lunga
+
+## 13. Integrazione generazione immagini
+
+Il tool `generate_image` del gateway sottomette le generazioni all'api immagini del control plane (`POST /api/v1/images/generations`, autenticata con la api key del chiamante) e riceve il callback su `POST /api/v1/webhooks/image-generations/{token}`. I byte immagine vengono scaricati solo dall'origine del control plane, validati (PNG, JPEG, WebP, SVG) e salvati nel fake filesystem del workspace sotto `/artifact`.
+
+Variabili d'ambiente del gateway:
+
+- `IMAGE_CONTROL_PLANE_BASE_URL`: origine del control plane per submit, status check e download
+- `IMAGE_WEBHOOK_PUBLIC_BASE_URL`: origine pubblica su cui il gateway costruisce la `webhook_url` passata al control plane. Deve essere HTTPS pubblico perché il callback raggiunga il gateway: per il flusso end-to-end in sviluppo locale serve un tunnel
+- `IMAGE_GENERATION_TIMEOUT`: timeout di attesa del webhook; alla scadenza il gateway esegue un ultimo status check autenticato (`GET /api/v1/images/generations/{record}`) prima di chiudere la tool call
+- limiti opzionali: `IMAGE_MAX_FILE_BYTES`, `IMAGE_MAX_PENDING_GLOBAL`, `IMAGE_MAX_PENDING_PER_USER`, `IMAGE_MAX_PENDING_PER_TURN`
 
 ---
 

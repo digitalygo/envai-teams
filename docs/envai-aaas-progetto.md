@@ -148,6 +148,8 @@ Flusso:
 - L'api del fake filesystem è l'unica interfaccia file vista dagli agenti. Internamente può persistere su Postgres o storage del backend, ma per gli agenti è solo un'api. Questo mantiene disaccoppiamento tra runtime agenti e storage.
 - Quando l'agente deve davvero eseguire codice, il contenuto rilevante viene materializzato nello Sprite della sessione, eseguito e poi scartato a fine sessione.
 - Vantaggi: determinismo, facilità di mock e test, nessun rischio di leak tra workspace, nessun file utente esposto di default.
+- Il layout canonico include anche `/artifact`, accanto a `/wiki`, `/skills` e `/MEMORY.md`: sono gli artefatti durevoli prodotti dagli agenti, distinti da wiki, skills e memory. Tutti gli attori possono scrivere sotto `/artifact/**`; la radice `/artifact` è protetta dalla cancellazione via api workspace-files.
+- Il tool server `generate_image`, abilitato dal permesso booleano `generate_image` nella definizione dell'agente, salva le immagini generate in `/artifact/<artifact_id>/<name>` con un sidecar `artifact.json` ed emette un evento `agent.artifact` per immagine.
 
 ### 4.4 Wiki LLM (wikillm)
 
