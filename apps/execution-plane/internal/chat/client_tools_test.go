@@ -85,7 +85,7 @@ func TestChatResolveClientTool(t *testing.T) {
 	mgr := managerWithClientTools(t, provider, []clienttools.Definition{sendEmailDef(time.Hour)})
 	c := getTestChat(t, mgr)
 
-	if err := c.StartTurn(context.Background(), "invia una email"); err != nil {
+	if err := c.StartTurn(context.Background(), "invia una email", ""); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	req := waitForEventType(t, c, orchestrator.EventAgentToolRequest)
@@ -153,7 +153,7 @@ func TestChatClientToolTimeout(t *testing.T) {
 	mgr := managerWithClientTools(t, provider, []clienttools.Definition{sendEmailDef(40 * time.Millisecond)})
 	c := getTestChat(t, mgr)
 
-	if err := c.StartTurn(context.Background(), "invia"); err != nil {
+	if err := c.StartTurn(context.Background(), "invia", ""); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	req := waitForEventType(t, c, orchestrator.EventAgentToolRequest)

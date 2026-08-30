@@ -155,7 +155,7 @@ func (c *Chat) TurnInProgress() bool {
 // (cmpl_<ulid>) that becomes the envelope turn_id of every event of the
 // turn. A message arriving while a turn is active is rejected with
 // ErrTurnInProgress; a blank message is rejected with ErrInvalidMessage.
-func (c *Chat) StartTurn(ctx context.Context, message string) error {
+func (c *Chat) StartTurn(ctx context.Context, message, bearerToken string) error {
 	if strings.TrimSpace(message) == "" {
 		return ErrInvalidMessage
 	}
@@ -189,6 +189,7 @@ func (c *Chat) StartTurn(ctx context.Context, message string) error {
 		InstanceID:       c.instanceID,
 		RequestedModel:   c.model,
 		Filesystem:       c.fs,
+		BearerToken:      bearerToken,
 		Messages:         append([]orchestrator.Message(nil), c.history...),
 		PromptTokensHint: c.lastTurnPromptTokens,
 		HintHistoryLen:   c.lastTurnHistoryLen,

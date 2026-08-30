@@ -152,8 +152,8 @@ func TestRunHappyPath(t *testing.T) {
 	if firstSystem(calls[0]) != OrchestratorPrompt(team.Orchestrator, invocableDescriptions(team)) {
 		t.Errorf("parent system prompt mismatch:\n%s", firstSystem(calls[0]))
 	}
-	if len(calls[0].tools) != 1 || calls[0].tools[0].Name != "delegate_task" {
-		t.Errorf("parent tools = %+v, want [delegate_task]", calls[0].tools)
+	if len(calls[0].tools) != 2 || calls[0].tools[0].Name != "delegate_task" || calls[0].tools[1].Name != "register_artifact" {
+		t.Errorf("parent tools = %+v, want [delegate_task register_artifact]", calls[0].tools)
 	}
 	users := userMessages(calls[0])
 	if len(users) != 1 || users[0].Content != "Ciao" {

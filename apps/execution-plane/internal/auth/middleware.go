@@ -25,8 +25,9 @@ const (
 
 // Identity is the authenticated caller, injected into the request context.
 type Identity struct {
-	UserID string
-	KeyID  string
+	UserID      string
+	KeyID       string
+	BearerToken string
 }
 
 type identityContextKey struct{}
@@ -174,7 +175,7 @@ func (m *Middleware) authenticateToken(w http.ResponseWriter, r *http.Request) (
 		return Identity{}, false
 	}
 
-	return Identity{UserID: tok.Claims.Subject, KeyID: tok.Claims.JTI}, true
+	return Identity{UserID: tok.Claims.Subject, KeyID: tok.Claims.JTI, BearerToken: raw}, true
 }
 
 type apiError struct {

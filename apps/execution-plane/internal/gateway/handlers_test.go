@@ -20,7 +20,7 @@ import (
 
 // TestCapabilitiesContract verifies the advertised protocol surface: version
 // 2, turn/agent families, the actual emitted event set (no run.* events, no
-// artifact/escalation leftovers) and the feature list.
+// escalation leftovers) and the feature list.
 func TestCapabilitiesContract(t *testing.T) {
 	a := &api{}
 	rec := httptest.NewRecorder()
@@ -69,6 +69,7 @@ func TestCapabilitiesContract(t *testing.T) {
 		"agent.tool.complete",
 		"agent.tool.request",
 		"agent.tool.result",
+		"agent.artifact",
 		"agent.done",
 		"agent.failed",
 		"approval.request",
@@ -97,7 +98,7 @@ func TestCapabilitiesContract(t *testing.T) {
 	for _, f := range body.Features {
 		got[f] = true
 	}
-	for _, want := range []string{"replay", "fork", "steer", "restore", "ping", "background_delegation", "client_tools"} {
+	for _, want := range []string{"replay", "fork", "steer", "restore", "ping", "background_delegation", "client_tools", "artifacts", "image_generation"} {
 		if !got[want] {
 			t.Errorf("features missing %q", want)
 		}

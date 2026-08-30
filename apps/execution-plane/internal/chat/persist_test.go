@@ -209,7 +209,7 @@ func TestHydrationFromPersistedContext(t *testing.T) {
 	}
 
 	// The next turn sends the persisted context to the model.
-	if err := c.StartTurn(context.Background(), "second"); err != nil {
+	if err := c.StartTurn(context.Background(), "second", ""); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForEventType(t, c, orchestrator.EventTurnCompleted)

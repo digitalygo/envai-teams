@@ -89,6 +89,11 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	id, ok := auth.IdentityFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthenticated", "missing bearer token")
+		return
+	}
 
 	var req struct {
 		Message string `json:"message"`
@@ -98,7 +103,7 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := c.StartTurn(r.Context(), req.Message); err != nil {
+	if err := c.StartTurn(r.Context(), req.Message, id.BearerToken); err != nil {
 		switch {
 		case errors.Is(err, chat.ErrInvalidMessage):
 			writeError(w, http.StatusUnprocessableEntity, "validation_error", "message is required")
@@ -368,6 +373,7 @@ func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
 			"agent.tool.complete",
 			"agent.tool.request",
 			"agent.tool.result",
+			"agent.artifact",
 			"agent.done",
 			"agent.failed",
 			"approval.request",
@@ -375,6 +381,6 @@ func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
 			"approval.expire",
 		},
 		"tool_kinds": []string{"server", "client", "knowledge", "code"},
-		"features":   []string{"replay", "fork", "steer", "restore", "ping", "background_delegation", "client_tools"},
+		"features":   []string{"replay", "fork", "steer", "restore", "ping", "background_delegation", "client_tools", "artifacts", "image_generation"},
 	})
 }

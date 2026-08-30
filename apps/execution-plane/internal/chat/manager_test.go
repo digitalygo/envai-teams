@@ -142,13 +142,13 @@ func TestSequentialTurnsShareHistory(t *testing.T) {
 	mgr, _ := newTestManager(t, newOKProvider(), DefaultConfig())
 	c := getTestChat(t, mgr)
 
-	if err := c.StartTurn(context.Background(), "Prima domanda"); err != nil {
+	if err := c.StartTurn(context.Background(), "Prima domanda", ""); err != nil {
 		t.Fatalf("StartTurn(1) error = %v", err)
 	}
 	waitForEventType(t, c, orchestrator.EventTurnCompleted)
 	waitState(t, c, false)
 
-	if err := c.StartTurn(context.Background(), "Seconda domanda"); err != nil {
+	if err := c.StartTurn(context.Background(), "Seconda domanda", ""); err != nil {
 		t.Fatalf("StartTurn(2) error = %v", err)
 	}
 	done2 := waitForNthTerminal(t, c, 2)
@@ -220,12 +220,12 @@ func TestStartTurnRejectsConcurrentTurn(t *testing.T) {
 	mgr, _ := newTestManager(t, provider, DefaultConfig())
 	c := getTestChat(t, mgr)
 
-	if err := c.StartTurn(context.Background(), "Vai"); err != nil {
+	if err := c.StartTurn(context.Background(), "Vai", ""); err != nil {
 		t.Fatalf("first StartTurn() error = %v", err)
 	}
 	waitForCall(t, provider, 1)
 
-	if err := c.StartTurn(context.Background(), "Di nuovo"); !errors.Is(err, ErrTurnInProgress) {
+	if err := c.StartTurn(context.Background(), "Di nuovo", ""); !errors.Is(err, ErrTurnInProgress) {
 		t.Errorf("second StartTurn() error = %v, want ErrTurnInProgress", err)
 	}
 
@@ -252,7 +252,7 @@ func TestStartTurnRejectsBlankMessage(t *testing.T) {
 	mgr, _ := newTestManager(t, newOKProvider(), DefaultConfig())
 	c := getTestChat(t, mgr)
 
-	if err := c.StartTurn(context.Background(), "   "); !errors.Is(err, ErrInvalidMessage) {
+	if err := c.StartTurn(context.Background(), "   ", ""); !errors.Is(err, ErrInvalidMessage) {
 		t.Errorf("StartTurn(blank) error = %v, want ErrInvalidMessage", err)
 	}
 	// The rejected message never entered the history.
@@ -285,7 +285,7 @@ func TestTurnIDPersistence(t *testing.T) {
 	mgr, _ := newTestManager(t, newOKProvider(), DefaultConfig())
 	c := getTestChat(t, mgr)
 
-	if err := c.StartTurn(context.Background(), "Ciao"); err != nil {
+	if err := c.StartTurn(context.Background(), "Ciao", ""); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	done := waitForEventType(t, c, orchestrator.EventTurnCompleted)

@@ -37,7 +37,7 @@ func TestCancelEmitsTurnCancelled(t *testing.T) {
 	mgr, _ := newTestManager(t, provider, DefaultConfig())
 	c := getTestChat(t, mgr)
 
-	if err := c.StartTurn(context.Background(), "Vai"); err != nil {
+	if err := c.StartTurn(context.Background(), "Vai", ""); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForCall(t, provider, 1)
@@ -59,7 +59,7 @@ func TestCancelEmitsTurnCancelled(t *testing.T) {
 
 	// A cancelled chat accepts a new turn; release the provider first.
 	close(provider.release)
-	if err := c.StartTurn(context.Background(), "Di nuovo"); err != nil {
+	if err := c.StartTurn(context.Background(), "Di nuovo", ""); err != nil {
 		t.Errorf("StartTurn() after cancel error = %v, want nil", err)
 	}
 	waitForEventType(t, c, orchestrator.EventTurnCompleted)
@@ -79,7 +79,7 @@ func TestSteerEmitsTurnSteered(t *testing.T) {
 		t.Errorf("SteerTurn() without turn error = %v, want ErrNoTurnInProgress", err)
 	}
 
-	if err := c.StartTurn(context.Background(), "Vai"); err != nil {
+	if err := c.StartTurn(context.Background(), "Vai", ""); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForCall(t, provider, 1)
@@ -133,7 +133,7 @@ func TestEnvelopeFields(t *testing.T) {
 	mgr, _ := newTestManager(t, newOKProvider(), DefaultConfig())
 	c := getTestChat(t, mgr)
 
-	if err := c.StartTurn(context.Background(), "Ciao"); err != nil {
+	if err := c.StartTurn(context.Background(), "Ciao", ""); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForEventType(t, c, orchestrator.EventTurnCompleted)
@@ -168,7 +168,7 @@ func TestCumulativeChatUsage(t *testing.T) {
 	c := getTestChat(t, mgr)
 
 	for i := 0; i < 3; i++ {
-		if err := c.StartTurn(context.Background(), "turn"); err != nil {
+		if err := c.StartTurn(context.Background(), "turn", ""); err != nil {
 			t.Fatalf("StartTurn(%d) error = %v", i, err)
 		}
 		waitForEventType(t, c, orchestrator.EventTurnCompleted)
@@ -226,7 +226,7 @@ func TestSubscribeReceivesLiveEvents(t *testing.T) {
 	ch, cancel := c.Subscribe()
 	defer cancel()
 
-	if err := c.StartTurn(context.Background(), "Ciao"); err != nil {
+	if err := c.StartTurn(context.Background(), "Ciao", ""); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 
@@ -274,7 +274,7 @@ func TestStreamReplaysAndStreams(t *testing.T) {
 
 	mgr, _ := newTestManager(t, newOKProvider(), Config{MaxBufferedEvents: 10000, HeartbeatInterval: 10 * time.Millisecond})
 	c := getTestChat(t, mgr)
-	if err := c.StartTurn(context.Background(), "Ciao"); err != nil {
+	if err := c.StartTurn(context.Background(), "Ciao", ""); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForEventType(t, c, orchestrator.EventTurnCompleted)

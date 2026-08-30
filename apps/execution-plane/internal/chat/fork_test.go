@@ -61,7 +61,7 @@ func (p *recProvider) Messages(call int) []orchestrator.Message {
 func turnOn(t *testing.T, c *Chat, message string) {
 	t.Helper()
 	after := lastBufferedSeq(c)
-	if err := c.StartTurn(context.Background(), message); err != nil {
+	if err := c.StartTurn(context.Background(), message, ""); err != nil {
 		t.Fatalf("StartTurn(%q) error = %v", message, err)
 	}
 	waitForTerminalAfter(t, c, after)
@@ -268,7 +268,7 @@ func TestForkValidation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetOrCreate error = %v", err)
 		}
-		if err := dst.StartTurn(context.Background(), "running"); err != nil {
+		if err := dst.StartTurn(context.Background(), "running", ""); err != nil {
 			t.Fatalf("StartTurn error = %v", err)
 		}
 		waitForCall(t, provider, 1)
@@ -286,7 +286,7 @@ func TestForkValidation(t *testing.T) {
 		if _, err := mgr.GetOrCreate(context.Background(), testUserID, testWSPID, "cht_srcbusy"); err != nil {
 			t.Fatalf("GetOrCreate error = %v", err)
 		}
-		if err := src.StartTurn(context.Background(), "running"); err != nil {
+		if err := src.StartTurn(context.Background(), "running", ""); err != nil {
 			t.Fatalf("StartTurn error = %v", err)
 		}
 		waitForCall(t, provider, 1)
@@ -380,7 +380,7 @@ func TestNoGeneratedExecutionID(t *testing.T) {
 
 	mgr, _ := newTestManager(t, newOKProvider(), DefaultConfig())
 	c := getTestChat(t, mgr)
-	if err := c.StartTurn(context.Background(), "Ciao"); err != nil {
+	if err := c.StartTurn(context.Background(), "Ciao", ""); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForEventType(t, c, orchestrator.EventTurnCompleted)
@@ -404,7 +404,7 @@ func TestInterruptActiveTurns(t *testing.T) {
 	provider := newBlockingProvider()
 	mgr, _ := newTestManager(t, provider, DefaultConfig())
 	c := getTestChat(t, mgr)
-	if err := c.StartTurn(context.Background(), "Vai"); err != nil {
+	if err := c.StartTurn(context.Background(), "Vai", ""); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForCall(t, provider, 1)
@@ -450,7 +450,7 @@ func TestInterruptActiveTurns(t *testing.T) {
 	}
 
 	// The chat accepts new work after the interruption.
-	if err := c.StartTurn(context.Background(), "Di nuovo"); err != nil {
+	if err := c.StartTurn(context.Background(), "Di nuovo", ""); err != nil {
 		t.Errorf("StartTurn() after interrupt error = %v, want nil", err)
 	}
 	close(provider.release)

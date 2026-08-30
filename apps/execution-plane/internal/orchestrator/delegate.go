@@ -96,6 +96,10 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 			accepted++
 			fg = append(fg, i)
 			fgArgs[i] = a
+		case "register_artifact":
+			results[i] = rt.executeParentRegisterArtifactTool(st, tc)
+		case "generate_image":
+			results[i] = rt.executeParentImageTool(st, tc)
 		default:
 			// Client tools authorized for the orchestrator are delegated to
 			// the per-turn broker, never to the built-in executor; the

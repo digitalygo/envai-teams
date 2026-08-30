@@ -170,7 +170,7 @@ func TestChatStartTurnPassesWorkspaceFS(t *testing.T) {
 		t.Fatalf("preseed: %v", err)
 	}
 
-	if err := c.StartTurn(context.Background(), "Vai"); err != nil {
+	if err := c.StartTurn(context.Background(), "Vai", ""); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForEventType(t, c, orchestrator.EventTurnCompleted)

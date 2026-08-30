@@ -47,8 +47,8 @@ func (rec *provisionRecorder) paths() []string {
 // TestManagerGetOrCreateProvisionsWorkspaceDirs proves GetOrCreate
 // provisions the canonical workspace layout on the vfs-backed adapter before
 // the chat becomes usable: creating a chat must mkdir the workspace root,
-// /wiki and /skills. Without this, list /, wiki_ls, skill_list and read
-// /MEMORY.md fail with ENOENT on a fresh workspace.
+// /wiki, /skills and /artifact. Without this, list /, wiki_ls, skill_list and
+// read /MEMORY.md fail with ENOENT on a fresh workspace.
 func TestManagerGetOrCreateProvisionsWorkspaceDirs(t *testing.T) {
 	t.Parallel()
 
@@ -72,6 +72,7 @@ func TestManagerGetOrCreateProvisionsWorkspaceDirs(t *testing.T) {
 		"/workspaces/wsp_prov",
 		"/workspaces/wsp_prov/wiki",
 		"/workspaces/wsp_prov/skills",
+		"/workspaces/wsp_prov/artifact",
 	}
 	if got := rec.paths(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("provisioning mkdirs = %v, want %v", got, want)

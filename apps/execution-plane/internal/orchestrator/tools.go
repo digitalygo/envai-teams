@@ -60,17 +60,19 @@ type SessionCodeExecutor interface {
 // toolKindRegistry maps the subagent tool names to their ATP kind. Unknown
 // tools default to ToolKindServer.
 var toolKindRegistry = map[string]string{
-	"read":        ToolKindKnowledge,
-	"list":        ToolKindKnowledge,
-	"stat":        ToolKindKnowledge,
-	"write":       ToolKindKnowledge,
-	"execute":     ToolKindCode,
-	"wiki_read":   ToolKindKnowledge,
-	"wiki_ls":     ToolKindKnowledge,
-	"wiki_write":  ToolKindKnowledge,
-	"skill_read":  ToolKindKnowledge,
-	"skill_list":  ToolKindKnowledge,
-	"skill_write": ToolKindKnowledge,
+	"read":              ToolKindKnowledge,
+	"list":              ToolKindKnowledge,
+	"stat":              ToolKindKnowledge,
+	"write":             ToolKindKnowledge,
+	"execute":           ToolKindCode,
+	"wiki_read":         ToolKindKnowledge,
+	"wiki_ls":           ToolKindKnowledge,
+	"wiki_write":        ToolKindKnowledge,
+	"skill_read":        ToolKindKnowledge,
+	"skill_list":        ToolKindKnowledge,
+	"skill_write":       ToolKindKnowledge,
+	"generate_image":    ToolKindServer,
+	"register_artifact": ToolKindServer,
 }
 
 // kindForTool returns the ATP tool kind of a tool name, ToolKindServer for
@@ -108,16 +110,16 @@ func toolErrCode(err error, fallback string) string {
 
 // buildSubagentTools returns the tools offered to a subagent in stable
 // order: read, list, stat, write and execute (generic workspace tools),
-// then the dedicated wiki and skills tools, then the server tools (Exa
-// search/fetch, calculator, unit converter) and finally the client tools
-// the agent is authorized for (after all built-ins, in
-// external_tools_enabled order). Every tool is included only when derived
-// grants its permission; wiki_write and skill_write additionally require
-// def.CanWriteKnowledge and def.CanWriteSkills. fs and ce may be nil, in
-// which case the corresponding tools still execute and report "not
+// then the dedicated wiki and skills tools, then the permission-gated server
+// tools and the unconditional register_artifact tool, and finally the client
+// tools the agent is authorized for (after all built-ins, in
+// external_tools_enabled order). Every gated tool is included only when
+// derived grants its permission; wiki_write and skill_write additionally
+// require def.CanWriteKnowledge and def.CanWriteSkills. fs and ce may be nil,
+// in which case the corresponding tools still execute and report "not
 // configured" at call time.
 func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subagent.PermissionSet, def AgentDefinition, clientTools []clienttools.Definition) []Tool {
-	tools := make([]Tool, 0, 15)
+	tools := make([]Tool, 0, 17)
 	if derived.Allowed("read") {
 		tools = append(tools, Tool{
 			Kind:        ToolKindKnowledge,
@@ -303,6 +305,10 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 			Parameters:  convertUnitsToolParams,
 		})
 	}
+	if derived.Allowed("generate_image") {
+		tools = append(tools, generateImageTool())
+	}
+	tools = append(tools, registerArtifactTool())
 	// Client tools are appended after every built-in/server tool, in the
 	// external_tools_enabled order (the resolver already intersected the
 	// authorized names with the user registry and kept that order).

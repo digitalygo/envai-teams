@@ -1,6 +1,6 @@
-# Server tools (web, math, conversions)
+# Server tools (web, math, conversions, images, artifacts)
 
-You have "server" tools for external data and reliable computation. Use them judiciously: some are paid.
+You have "server" tools for external data, reliable computation, image generation, and artifact registration. Use them judiciously: some are paid.
 
 ## exa_search(query, ...) — web search
 
@@ -25,3 +25,20 @@ You have "server" tools for external data and reliable computation. Use them jud
 
 - Converts between units of measure (data size, length, mass, temperature, volume, area, time, speed, data rate, energy, power, pressure, angle).
 - Check first that `from` and `to` belong to the same category, then convert.
+
+## generate_image(model?, prompt, ...) — image generation
+
+- Permission-gated: requires `generate_image`.
+- `model` is optional. Omit it to use the default platform image model. Unknown model ids are rejected with the valid list.
+- The tool waits asynchronously for completion and returns durable artifact paths under `/artifact`; it emits one `agent.artifact` event per image.
+- Use it only when the task requires producing an image.
+
+## register_artifact(path, name?, media_type?) — artifact registration
+
+Available to every agent. Call it after writing a durable file under `/artifact`.
+
+- `path` must reference an existing file under `/artifact`.
+- `name` defaults to the basename.
+- `media_type` defaults to the extension-derived type.
+
+The tool emits one `agent.artifact` event with the workspace path and returns the artifact descriptor. Always register every artifact you create.

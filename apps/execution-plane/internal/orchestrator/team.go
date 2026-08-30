@@ -80,6 +80,9 @@ func (m Member) CapabilityHint() string {
 	if m.Agent.Permissions["unit_converter"] {
 		hints = append(hints, "unit conversion")
 	}
+	if m.Agent.Permissions["generate_image"] {
+		hints = append(hints, "image generation")
+	}
 	if len(hints) == 0 {
 		if m.Role != "" {
 			return m.Role

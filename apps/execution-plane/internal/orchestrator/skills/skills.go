@@ -36,10 +36,10 @@ var serverTools string
 // Prompt assembles the hardcoded skill blocks for the subagent system
 // prompt. Baseline skills (filesystem, wiki read, skills read, memory) are
 // always included; the execute skill follows the "execute" permission;
-// write_wiki follows canWriteKnowledge; create_skills follows canWriteSkills;
-// the server-tools skill follows any server-tool permission (websearch,
-// webfetch, calculator, unit_converter). derived is the derived permission
-// set of the subagent (map key -> allowed).
+// server_tools is always included because register_artifact is available to
+// every agent; write_wiki follows canWriteKnowledge; create_skills follows
+// canWriteSkills. derived is the derived permission set of the subagent (map
+// key -> allowed).
 func Prompt(derived map[string]bool, canWriteKnowledge, canWriteSkills bool) string {
 	blocks := []string{
 		strings.TrimSpace(filesystem),
@@ -50,9 +50,7 @@ func Prompt(derived map[string]bool, canWriteKnowledge, canWriteSkills bool) str
 	if derived["execute"] {
 		blocks = append(blocks, strings.TrimSpace(execute))
 	}
-	if hasServerTool(derived) {
-		blocks = append(blocks, strings.TrimSpace(serverTools))
-	}
+	blocks = append(blocks, strings.TrimSpace(serverTools))
 	if canWriteKnowledge {
 		blocks = append(blocks, strings.TrimSpace(writeWiki))
 	}
@@ -63,12 +61,6 @@ func Prompt(derived map[string]bool, canWriteKnowledge, canWriteSkills bool) str
 	sb.WriteString("## Available skills (in code)\n\n")
 	sb.WriteString(strings.Join(blocks, "\n\n"))
 	return sb.String()
-}
-
-// hasServerTool reports whether any server tool permission is granted.
-func hasServerTool(derived map[string]bool) bool {
-	return derived["websearch"] || derived["webfetch"] ||
-		derived["calculator"] || derived["unit_converter"]
 }
 
 // Skill is a first-class readonly skill defined in code. Hardcoded skills

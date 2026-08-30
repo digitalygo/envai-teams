@@ -115,7 +115,10 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 
 		delegateTool := DelegateTaskTool(invocableNames(st.team), strings.Join(invocableDescriptions(st.team), ", "))
 		msgs := rt.buildParentMessages(st)
-		tools := []Tool{delegateTool}
+		tools := []Tool{delegateTool, registerArtifactTool()}
+		if st.perms["generate_image"] {
+			tools = append(tools, generateImageTool())
+		}
 		// Client tools authorized for the orchestrator follow the delegate
 		// tool, in external_tools_enabled order (DRC client tools §runtime
 		// resolution step 3).

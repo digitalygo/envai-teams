@@ -97,9 +97,9 @@ func SubagentPrompt(def AgentDefinition, role string, derived subagent.Permissio
 	return base + "\n\n" + skills.Prompt(derived, def.CanWriteKnowledge, def.CanWriteSkills)
 }
 
-// toolOverviewBullets maps the permission key of each gated server tool to
-// its "Strumenti" bullet: the tool signature followed by when-to-use
-// guidance. Keep the keys in sync with the gating in buildSubagentTools.
+// toolOverviewBullets maps each server tool to its "Strumenti" bullet: the
+// tool signature followed by when-to-use guidance. register_artifact is
+// unconditional; the other keys stay in sync with buildSubagentTools gating.
 var toolOverviewBullets = []struct {
 	key    string
 	bullet string
@@ -108,16 +108,16 @@ var toolOverviewBullets = []struct {
 	{"webfetch", "- exa_contents(urls, ...): fetch the full text of known pages (1-10 HTTPS URLs) via the Exa API. Use it when you need the complete content of a page you already identified (for example from an exa_search result)."},
 	{"calculator", "- calculator(expression): evaluate a math expression exactly: arithmetic (+ - * / % ^), parentheses, unary signs, the constants pi and e, and the functions abs, sqrt, cbrt, exp, ln, log10, log, sin, cos, tan, asin, acos, atan, floor, ceil, round, min, max, pow. Use it for any numeric computation instead of estimating the result in your head."},
 	{"unit_converter", "- convert_units(value, from, to): convert a value between units of measure (data size, length, mass, temperature, volume, area, time, speed, data rate, energy, power, pressure, angle). Use it for precise conversions; check first that `from` and `to` belong to the same category."},
+	{"generate_image", "- generate_image(model, prompt, ...): generate an image via the platform image service and store it in /artifact. Use it only when the task explicitly requires producing an image; it waits for completion and returns the artifact path(s)."},
+	{"register_artifact", "- register_artifact(path, name?, media_type?): after writing a durable file under /artifact, register it so the client is notified via agent.artifact. Always call it for every artifact you create."},
 }
 
-// buildToolOverview renders the "## Strumenti" section listing only the
-// gated server tools (exa_search, exa_contents, calculator, convert_units)
-// whose permission key is allowed in derived, in stable order. When none of
-// the four keys is allowed it returns "" so the section is omitted entirely.
+// buildToolOverview renders the "## Strumenti" section listing allowed
+// server tools in stable order and always includes register_artifact.
 func buildToolOverview(derived subagent.PermissionSet) string {
 	bullets := make([]string, 0, len(toolOverviewBullets))
 	for _, entry := range toolOverviewBullets {
-		if derived.Allowed(entry.key) {
+		if entry.key == "register_artifact" || derived.Allowed(entry.key) {
 			bullets = append(bullets, entry.bullet)
 		}
 	}

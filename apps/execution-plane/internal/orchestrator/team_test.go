@@ -97,9 +97,10 @@ func TestCapabilityHint(t *testing.T) {
 		{"webfetch", Member{Agent: AgentDefinition{Permissions: PermissionSet{"webfetch": true}}}, "web search"},
 		{"calculator", Member{Agent: AgentDefinition{Permissions: PermissionSet{"calculator": true}}}, "calculation"},
 		{"unit converter", Member{Agent: AgentDefinition{Permissions: PermissionSet{"unit_converter": true}}}, "unit conversion"},
+		{"image generation", Member{Agent: AgentDefinition{Permissions: PermissionSet{"generate_image": true}}}, "image generation"},
 		{"web tools together", Member{Agent: AgentDefinition{Permissions: PermissionSet{"websearch": true, "webfetch": true}}}, "web search"},
 		{"combined", Member{Agent: AgentDefinition{Permissions: PermissionSet{"execute": true}, CanWriteKnowledge: true, CanWriteSkills: true}}, "code execution, wiki editing, skill authoring"},
-		{"combined with new tools", Member{Agent: AgentDefinition{Permissions: PermissionSet{"execute": true, "websearch": true, "webfetch": true, "calculator": true, "unit_converter": true}, CanWriteKnowledge: true, CanWriteSkills: true}}, "code execution, wiki editing, skill authoring, web search, calculation, unit conversion"},
+		{"combined with new tools", Member{Agent: AgentDefinition{Permissions: PermissionSet{"execute": true, "websearch": true, "webfetch": true, "calculator": true, "unit_converter": true, "generate_image": true}, CanWriteKnowledge: true, CanWriteSkills: true}}, "code execution, wiki editing, skill authoring, web search, calculation, unit conversion, image generation"},
 		{"role fallback", Member{Role: "leaf"}, "leaf"},
 		{"generic fallback", Member{}, "generic"},
 	}

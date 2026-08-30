@@ -10,6 +10,7 @@ import (
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/completions"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/fakesystem"
+	"github.com/digitalygo/envai-api/apps/execution-plane/internal/imagegen"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/subagent"
 )
 
@@ -77,7 +78,11 @@ type CompletionRequest struct {
 	RequestedModel string
 	InstanceID     string
 	Filesystem     fakesystem.Filesystem
-	Messages       []Message
+	// BearerToken is the caller's raw api key, used only by server-side tools
+	// calling the control plane on the user's behalf. It is never persisted in
+	// chat history, events, or completions.
+	BearerToken string
+	Messages    []Message
 	// PromptTokensHint is the provider-reported prompt tokens of the last
 	// parent completion of the previous turn (0 for a fresh chat): the
 	// baseline of the compaction token estimate before this turn calls the
@@ -145,6 +150,7 @@ type Runtime struct {
 
 	mu        sync.Mutex
 	fs        fakesystem.Filesystem
+	imageGen  *imagegen.Service
 	codeExec  CodeExecutor
 	active    map[string]*activeTurn
 	children  map[string]*childTask
@@ -185,6 +191,20 @@ func (rt *Runtime) Filesystem() fakesystem.Filesystem {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	return rt.fs
+}
+
+// SetImageGenerator installs the image-generation service used by server-side
+// image tools; passing nil disables it.
+func (rt *Runtime) SetImageGenerator(gen *imagegen.Service) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.imageGen = gen
+}
+
+func (rt *Runtime) imageGenerator() *imagegen.Service {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.imageGen
 }
 
 // SetCodeExecutor installs the sandbox executor used by the execute tool of

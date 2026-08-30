@@ -130,7 +130,7 @@ func TestActiveTurnPostponesEviction(t *testing.T) {
 	mgr, _ := newTestManager(t, provider, Config{IdleEvictAfter: 50 * time.Millisecond})
 	c := getTestChat(t, mgr)
 
-	if err := c.StartTurn(context.Background(), "long turn"); err != nil {
+	if err := c.StartTurn(context.Background(), "long turn", ""); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForCall(t, provider, 1)

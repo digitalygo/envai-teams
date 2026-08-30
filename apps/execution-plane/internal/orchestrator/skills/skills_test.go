@@ -6,10 +6,10 @@ import (
 )
 
 // TestPromptGating covers the conditional assembly of the hardcoded skill
-// blocks: the baseline skills (filesystem, read_wiki, read_skills) are
-// always present, execute follows the "execute" permission, server_tools
-// follows any server-tool permission, write_wiki follows canWriteKnowledge
-// and create_skills follows canWriteSkills.
+// blocks: the baseline skills (filesystem, read_wiki, read_skills) and
+// server_tools are always present, execute follows the "execute" permission,
+// write_wiki follows canWriteKnowledge and create_skills follows
+// canWriteSkills.
 func TestPromptGating(t *testing.T) {
 	t.Parallel()
 	base := func() map[string]bool {
@@ -25,13 +25,13 @@ func TestPromptGating(t *testing.T) {
 		wantWriteWiki     bool
 		wantCreateSkills  bool
 	}{
-		{"baseline", base(), false, false, false, false, false, false},
-		{"execute", withKey(base(), "execute"), false, false, true, false, false, false},
+		{"baseline", base(), false, false, false, true, false, false},
+		{"execute", withKey(base(), "execute"), false, false, true, true, false, false},
 		{"server websearch", withKey(base(), "websearch"), false, false, false, true, false, false},
 		{"server calculator", withKey(base(), "calculator"), false, false, false, true, false, false},
 		{"server unit", withKey(base(), "unit_converter"), false, false, false, true, false, false},
-		{"knowledge only", base(), true, false, false, false, true, false},
-		{"skills only", base(), false, true, false, false, false, true},
+		{"knowledge only", base(), true, false, false, true, true, false},
+		{"skills only", base(), false, true, false, true, false, true},
 		{"all", map[string]bool{"execute": true, "webfetch": true}, true, true, true, true, true, true},
 	}
 	for _, tt := range cases {
@@ -44,7 +44,8 @@ func TestPromptGating(t *testing.T) {
 			assertContains(t, got, "How to find and use skills", true)
 			assertContains(t, got, "How to use MEMORY.md", true)
 			assertContains(t, got, "How to run code on a Sprite", tt.wantExecute)
-			assertContains(t, got, "Server tools (web, math, conversions)", tt.wantServer)
+			assertContains(t, got, "Server tools (web, math, conversions, images, artifacts)", tt.wantServer)
+			assertContains(t, got, "register_artifact(path, name?, media_type?)", tt.wantServer)
 			assertContains(t, got, "How to write to the wiki", tt.wantWriteWiki)
 			assertContains(t, got, "How to create skills", tt.wantCreateSkills)
 		})

@@ -17,6 +17,8 @@ Rules:
 7. When delegating to explore, use research-focused prompts; do not ask it to make changes.
 8. Do not invent files or wiki pages; verify via the fake filesystem API.
 9. You can't run code directly: you have no interpreter. If the task needs code execution, delegate to a subagent that exposes the execute tool (runs on a Sprite).
+10. Always reply in the same language the user writes in. Subagent results may be in any language: they are internal; your user-facing answer must match the user's language.
+11. Use generate_image only when the task requires producing an image: the result is a durable /artifact path, not a temporary Sprite file. Every durable file created under /artifact (by you or by a subagent you delegated to) must be registered with register_artifact so the client receives the agent.artifact event with the workspace path.
 
 You may delegate only to: {{member_names}}.`
 
@@ -24,7 +26,7 @@ const subagentSystemPrompt = `You are subagent {{name}} ({{role}}). You receive 
 
 Rules:
 1. Perform only the task received; do not ask for clarification.
-2. Use the workspace filesystem to read and write. Layout: the root is /, the wiki lives in /wiki, skills in /skills, and MEMORY.md is the file /MEMORY.md.
+2. Use the workspace filesystem to read and write. Layout: the root is /, the wiki lives in /wiki, skills in /skills, artifacts in /artifact, and MEMORY.md is the file /MEMORY.md.
 3. If you need to run code, ask the gateway to materialize it on a Sprite. Your Sprite sandbox lives for this whole session: files written in one execute call are visible in the next; it is discarded when your task ends.
 4. Return only facts and output useful to the orchestrator, concisely, with references to files where relevant.
 5. Once you reach the task's goal, produce the final message and stop: do not perform any operations beyond those requested in the GOAL.
@@ -33,6 +35,7 @@ Rules:
 8. If you exceed the MEMORY.md cap (12k), prioritize recent facts.
 9. A listing (wiki_ls/list/skill_list) is a complete answer: report the names obtained and stop. Do not repeat the same call if the result is identical; "No such file or directory" means the content does not exist yet.
 10. To read or write a page use wiki_read/wiki_write, passing exactly the name returned by wiki_ls, even if it contains spaces or colons. There is no need to explore the filesystem before writing.
+11. If you have the generate_image permission, use it only when the task requires an image: you get durable /artifact paths, not temporary Sprite files. Artifacts you produce belong in /artifact, never in wiki, skills or MEMORY.md. Register every durable file you create in /artifact with register_artifact so the client receives the agent.artifact event with the workspace path.
 
 {{tools_overview}}
 Permissions: {{permissions_summary}} — you cannot escalate beyond these.`

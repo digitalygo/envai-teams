@@ -12,6 +12,7 @@ import (
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/chatcontext"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/completions"
+	"github.com/digitalygo/envai-api/apps/execution-plane/internal/imagegen"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/orchestrator"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/sprites"
 	"github.com/digitalygo/envai-api/apps/execution-plane/internal/subagent"
@@ -45,6 +46,14 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 
 	authMW := auth.New(jwks, revoker, db)
 
+	imageCfg := imagegen.ConfigFromEnv()
+	var imageSvc *imagegen.Service
+	if err := imageCfg.Validate(); err != nil {
+		log.Printf("warning: image generation disabled: %v", err)
+	} else {
+		imageSvc = imagegen.NewService(imageCfg)
+	}
+
 	subCfg := subagent.ConfigFromEnv()
 	provider := orchestrator.NewOpenRouterClient(os.Getenv("OPENROUTER_API_KEY"), os.Getenv("OPENROUTER_BASE_URL"))
 	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
@@ -68,6 +77,7 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	// tools (read/list/stat/write) resolve against the workspace-scoped
 	// adapter carried by each CompletionRequest.
 	rt.SetCodeExecutor(sprites.New(sprites.ConfigFromEnv()))
+	rt.SetImageGenerator(imageSvc)
 	// Completion metadata persists for every turn: one record per turn
 	// (orchestrator + subagents), written best-effort by the runtime.
 	rt.SetWriter(completions.NewPGWriter(pool))
@@ -94,6 +104,8 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"up"}`))
 	})
+
+	r.Post("/api/v1/webhooks/image-generations/{token}", imageWebhookHandler(imageSvc))
 
 	// JSON POST bodies are bounded by the gateway itself (the auth
 	// middleware no longer reads bodies); the SSE and cancel routes carry no

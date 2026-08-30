@@ -181,15 +181,21 @@ func TestBuildToolOverview(t *testing.T) {
 			absent:  []string{"- exa_search(", "- exa_contents(", "- calculator(expression):"},
 		},
 		{
+			name:    "image generation only",
+			derived: subagent.PermissionSet{"generate_image": true},
+			want:    []string{"## Tools", "- generate_image(model, prompt, ...):"},
+			absent:  []string{"- exa_search(", "- exa_contents(", "- calculator(", "- convert_units("},
+		},
+		{
 			name:    "denied keys ignored",
 			derived: subagent.PermissionSet{"websearch": false, "calculator": true, "read": true},
 			want:    []string{"## Tools", "- calculator(expression):"},
 			absent:  []string{"- exa_search(", "- exa_contents(", "- convert_units("},
 		},
 		{
-			name:    "none allowed",
+			name:    "artifact registration always available",
 			derived: subagent.PermissionSet{},
-			want:    nil,
+			want:    []string{"## Tools", "- register_artifact(path, name?, media_type?):"},
 		},
 	}
 	for _, tt := range cases {
@@ -260,11 +266,11 @@ func TestSubagentPromptEmptyToolsOverview(t *testing.T) {
 	if strings.Contains(got, "{{") {
 		t.Errorf("SubagentPrompt leaves placeholders behind: %q", got)
 	}
-	if strings.Contains(got, "## Tools") {
-		t.Errorf("SubagentPrompt renders an empty Tools section: %q", got)
+	if !strings.Contains(got, "## Tools") || !strings.Contains(got, "- register_artifact(path, name?, media_type?):") {
+		t.Errorf("SubagentPrompt = %q, want the unconditional register_artifact bullet", got)
 	}
 	if !strings.Contains(got, "Permissions: read — you cannot escalate beyond these.") {
-		t.Errorf("SubagentPrompt = %q, want Permissions line intact and directly after rules", got)
+		t.Errorf("SubagentPrompt = %q, want Permissions line intact", got)
 	}
 }
 

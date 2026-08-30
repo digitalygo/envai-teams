@@ -55,17 +55,17 @@ func TestBuildSubagentToolsGating(t *testing.T) {
 		def     AgentDefinition
 		want    string
 	}{
-		{"all tools", full, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "read, list, stat, write, execute, wiki_read, wiki_ls, wiki_write, skill_read, skill_list, skill_write"},
-		{"read only", subagent.PermissionSet{"read": true}, AgentDefinition{}, "read, wiki_read, skill_read"},
-		{"write and execute", subagent.PermissionSet{"write": true, "execute": true}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "write, execute, wiki_write, skill_write"},
-		{"no code", subagent.PermissionSet{"read": true, "list": true, "stat": true, "write": true}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "read, list, stat, write, wiki_read, wiki_ls, wiki_write, skill_read, skill_list, skill_write"},
-		{"false values denied", subagent.PermissionSet{"read": false, "execute": true}, AgentDefinition{}, "execute"},
-		{"empty set", subagent.PermissionSet{}, AgentDefinition{}, ""},
-		{"nil set", nil, AgentDefinition{}, ""},
-		{"write perm without knowledge flag", subagent.PermissionSet{"write": true}, AgentDefinition{}, "write"},
-		{"write perm with knowledge only", subagent.PermissionSet{"write": true}, AgentDefinition{CanWriteKnowledge: true}, "write, wiki_write"},
-		{"write perm with skills only", subagent.PermissionSet{"write": true}, AgentDefinition{CanWriteSkills: true}, "write, skill_write"},
-		{"read perm flags do not unlock write tools", subagent.PermissionSet{"read": true}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "read, wiki_read, skill_read"},
+		{"all tools", full, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "read, list, stat, write, execute, wiki_read, wiki_ls, wiki_write, skill_read, skill_list, skill_write, register_artifact"},
+		{"read only", subagent.PermissionSet{"read": true}, AgentDefinition{}, "read, wiki_read, skill_read, register_artifact"},
+		{"write and execute", subagent.PermissionSet{"write": true, "execute": true}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "write, execute, wiki_write, skill_write, register_artifact"},
+		{"no code", subagent.PermissionSet{"read": true, "list": true, "stat": true, "write": true}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "read, list, stat, write, wiki_read, wiki_ls, wiki_write, skill_read, skill_list, skill_write, register_artifact"},
+		{"false values denied", subagent.PermissionSet{"read": false, "execute": true}, AgentDefinition{}, "execute, register_artifact"},
+		{"empty set", subagent.PermissionSet{}, AgentDefinition{}, "register_artifact"},
+		{"nil set", nil, AgentDefinition{}, "register_artifact"},
+		{"write perm without knowledge flag", subagent.PermissionSet{"write": true}, AgentDefinition{}, "write, register_artifact"},
+		{"write perm with knowledge only", subagent.PermissionSet{"write": true}, AgentDefinition{CanWriteKnowledge: true}, "write, wiki_write, register_artifact"},
+		{"write perm with skills only", subagent.PermissionSet{"write": true}, AgentDefinition{CanWriteSkills: true}, "write, skill_write, register_artifact"},
+		{"read perm flags do not unlock write tools", subagent.PermissionSet{"read": true}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "read, wiki_read, skill_read, register_artifact"},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
@@ -89,8 +89,8 @@ func TestBuildSubagentToolsKinds(t *testing.T) {
 	tools := buildSubagentTools(nil, nil, subagent.PermissionSet{
 		"read": true, "list": true, "stat": true, "write": true, "execute": true,
 	}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, nil)
-	if len(tools) != 11 {
-		t.Fatalf("tool count = %d, want 11", len(tools))
+	if len(tools) != 12 {
+		t.Fatalf("tool count = %d, want 12", len(tools))
 	}
 	wantKinds := map[string]string{
 		"read": ToolKindKnowledge, "list": ToolKindKnowledge,
@@ -98,6 +98,7 @@ func TestBuildSubagentToolsKinds(t *testing.T) {
 		"execute":   ToolKindCode,
 		"wiki_read": ToolKindKnowledge, "wiki_ls": ToolKindKnowledge, "wiki_write": ToolKindKnowledge,
 		"skill_read": ToolKindKnowledge, "skill_list": ToolKindKnowledge, "skill_write": ToolKindKnowledge,
+		"register_artifact": ToolKindServer,
 	}
 	for i, tool := range tools {
 		if tool.Kind != wantKinds[tool.Name] {
@@ -132,6 +133,8 @@ func TestKindForTool(t *testing.T) {
 		{"skill_read", ToolKindKnowledge},
 		{"skill_list", ToolKindKnowledge},
 		{"skill_write", ToolKindKnowledge},
+		{"generate_image", ToolKindServer},
+		{"register_artifact", ToolKindServer},
 		{"delegate_task", ToolKindServer},
 		{"unknown", ToolKindServer},
 		{"", ToolKindServer},
@@ -143,6 +146,22 @@ func TestKindForTool(t *testing.T) {
 				t.Errorf("kindForTool(%q) = %q, want %q", tt.name, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestBuildSubagentToolsImageGenerationGating(t *testing.T) {
+	t.Parallel()
+
+	denied := buildSubagentTools(nil, nil, subagent.PermissionSet{}, AgentDefinition{}, nil)
+	for _, tool := range denied {
+		if tool.Name == "generate_image" {
+			t.Fatal("generate_image listed without permission")
+		}
+	}
+
+	allowed := buildSubagentTools(nil, nil, subagent.PermissionSet{"generate_image": true}, AgentDefinition{}, nil)
+	if len(allowed) != 2 || allowed[0].Name != "generate_image" || allowed[0].Kind != ToolKindServer || allowed[1].Name != "register_artifact" || allowed[1].Kind != ToolKindServer {
+		t.Fatalf("allowed tools = %+v, want generate_image and register_artifact server tools", allowed)
 	}
 }
 
@@ -791,15 +810,15 @@ func TestChildKnowledgeToolEndToEnd(t *testing.T) {
 		t.Fatalf("child call count = %d, want 2 (tool turn + final)", len(childCalls))
 	}
 	childTools := childCalls[0].tools
-	if len(childTools) != 3 {
-		t.Fatalf("child tools = %+v, want [read wiki_read skill_read]", childTools)
+	if len(childTools) != 4 {
+		t.Fatalf("child tools = %+v, want [read wiki_read skill_read register_artifact]", childTools)
 	}
 	gotNames := make([]string, len(childTools))
 	for i, tool := range childTools {
 		gotNames[i] = tool.Name
 	}
-	if joined := strings.Join(gotNames, ", "); joined != "read, wiki_read, skill_read" {
-		t.Errorf("child tools = [%s], want [read, wiki_read, skill_read]", joined)
+	if joined := strings.Join(gotNames, ", "); joined != "read, wiki_read, skill_read, register_artifact" {
+		t.Errorf("child tools = [%s], want [read, wiki_read, skill_read, register_artifact]", joined)
 	}
 	toolMsgs := toolMessages(childCalls[1])
 	if len(toolMsgs) != 1 || !strings.Contains(toolMsgs[0].Content, "memory content") {

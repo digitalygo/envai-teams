@@ -68,6 +68,7 @@ func newFixture(t *testing.T, jwksHandler http.HandlerFunc) *fixture {
 func echoIdentity(w http.ResponseWriter, r *http.Request) {
 	id, _ := IdentityFromContext(r.Context())
 	body, _ := io.ReadAll(r.Body)
+	w.Header().Set("X-Test-Bearer-Token", id.BearerToken)
 	w.WriteHeader(http.StatusOK)
 	_, _ = fmt.Fprintf(w, "%s|%s|%s", id.UserID, id.KeyID, body)
 }
@@ -158,8 +159,9 @@ func TestMiddlewareValidTokenAccepted(t *testing.T) {
 
 	f := newFixture(t, nil)
 	f.expectActiveKey()
+	token := f.token()
 
-	rec := f.post(f.token(), requestBody)
+	rec := f.post(token, requestBody)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d (body %s)", rec.Code, http.StatusOK, rec.Body.String())
@@ -167,6 +169,9 @@ func TestMiddlewareValidTokenAccepted(t *testing.T) {
 	want := testUserID() + "|" + testKeyID() + "|" + requestBody
 	if got := rec.Body.String(); got != want {
 		t.Errorf("identity/body = %q, want %q", got, want)
+	}
+	if got := rec.Header().Get("X-Test-Bearer-Token"); got != token {
+		t.Errorf("bearer token = %q, want the raw token", got)
 	}
 	f.expectMet()
 }

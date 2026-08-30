@@ -142,6 +142,24 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					history = append(history, Message{Role: "tool", Content: output, ToolCallID: tc.ID})
 					continue
 				}
+				if tc.Name == "register_artifact" {
+					output, _, err := rt.executeChildRegisterArtifactTool(ctx, child, tc)
+					c.Usage.ToolCalls++
+					if err != nil {
+						return "", err
+					}
+					history = append(history, Message{Role: "tool", Content: output, ToolCallID: tc.ID})
+					continue
+				}
+				if tc.Name == "generate_image" {
+					output, _, err := rt.executeChildImageTool(ctx, child, tc)
+					c.Usage.ToolCalls++
+					if err != nil {
+						return "", err
+					}
+					history = append(history, Message{Role: "tool", Content: output, ToolCallID: tc.ID})
+					continue
+				}
 				callID := NewCallID()
 				if err := child.st.emit(EventAgentToolStart, child.agent, map[string]any{
 					"call_id":   callID,
