@@ -713,6 +713,7 @@
       "required": [
         "artifact_id",
         "name",
+        "path",
         "media_type",
         "size"
       ],
@@ -724,6 +725,10 @@
         "name": {
           "type": "string",
           "description": "Artifact file name."
+        },
+        "path": {
+          "type": "string",
+          "description": "Workspace-relative path of the artifact file, for example `/artifact/art_.../image.png`."
         },
         "media_type": {
           "type": "string",

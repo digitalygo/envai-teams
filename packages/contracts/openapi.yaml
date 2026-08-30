@@ -11,7 +11,9 @@ info:
     and hosts many turns, and no parallel run or session lifecycle exists beside it. All
     endpoints live under the canonical `/api/v1` prefix; legacy `/v1` paths are not aliases and
     receive no redirect. Event envelopes and per-type payloads are defined once in `events.json`
-    and referenced by the events endpoint through external `$ref`.
+    and referenced by the events endpoint through external `$ref`. The gateway also receives the
+    unauthenticated control-plane callback for the `generate_image` server tool at
+    `POST /webhooks/image-generations/{token}`.
 
     The control plane surface served by Laravel is in scope here: workspaces, chats, completion
     metadata, agent definitions, teams, models, api keys, image operations, signed artifacts and
@@ -1950,6 +1952,63 @@ paths:
           $ref: '#/components/responses/ValidationError'
         '500':
           $ref: '#/components/responses/ServerError'
+
+  /webhooks/image-generations/{token}:
+    post:
+      operationId: receiveImageGenerationWebhook
+      summary: Receive an image generation webhook
+      description: >
+        Gateway endpoint (execution plane) that receives the control-plane
+        callback for an asynchronous image generation started through the
+        `generate_image` server tool. The `token` path segment is the
+        unguessable per-attempt capability token embedded in the callback URL.
+        Unknown, expired or cancelled tokens answer 404, a generation id
+        mismatch answers 409, and duplicate notifications whose generation id
+        matches are idempotent and answer 204 again. No authentication.
+      tags:
+        - Webhooks
+      parameters:
+        - name: token
+          in: path
+          required: true
+          description: Capability token of the pending image generation
+          schema:
+            type: string
+            example: imgcap_9f2c7b1e4a6d8f3c
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - id
+                - status
+              properties:
+                id:
+                  type: string
+                  description: Control plane image generation id this callback belongs to
+                status:
+                  type: string
+                  description: Generation status, for example `succeeded`, `failed` or `cancelled`
+      security: []
+      responses:
+        '204':
+          description: Webhook accepted
+        '400':
+          $ref: '#/components/responses/InvalidRequestError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '409':
+          description: Generation id mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  type: conflict
+                  message: generation id mismatch
 
 
 components:
