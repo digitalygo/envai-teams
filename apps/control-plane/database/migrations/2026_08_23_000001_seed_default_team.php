@@ -140,7 +140,7 @@ return new class extends Migration
             [
                 'id' => self::ORCHESTRATOR_ID,
                 'name' => 'orchestrator',
-                'model' => 'stealth/ox-alpha',
+                'model' => 'z-ai/glm-5.3-flash',
                 'description' => 'Plans work and delegates tasks to the team members.',
                 'mode' => 'orchestrator',
                 'system_prompt' => self::ORCHESTRATOR_SYSTEM_PROMPT,
@@ -164,7 +164,7 @@ return new class extends Migration
             [
                 'id' => self::WIKI_AGENT_ID,
                 'name' => 'wiki_agent',
-                'model' => 'stealth/ox-alpha',
+                'model' => 'z-ai/glm-5.3-flash',
                 'description' => 'Manages the workspace knowledge wiki: lists, reads, stats and writes wiki pages.',
                 'mode' => 'subagent',
                 'system_prompt' => self::SUBAGENT_SYSTEM_PROMPT,
@@ -182,7 +182,7 @@ return new class extends Migration
             [
                 'id' => self::SKILLS_AGENT_ID,
                 'name' => 'skills_agent',
-                'model' => 'stealth/ox-alpha',
+                'model' => 'z-ai/glm-5.3-flash',
                 'description' => 'Manages workspace skills: lists, reads, stats and writes skills.',
                 'mode' => 'subagent',
                 'system_prompt' => self::SUBAGENT_SYSTEM_PROMPT,
@@ -200,7 +200,7 @@ return new class extends Migration
             [
                 'id' => self::RESEARCHER_ID,
                 'name' => 'researcher',
-                'model' => 'stealth/ox-alpha',
+                'model' => 'z-ai/glm-5.3-flash',
                 'description' => 'Research specialist: gathers information from the web and the workspace, executes commands and converts units when needed.',
                 'mode' => 'subagent',
                 'system_prompt' => self::SUBAGENT_SYSTEM_PROMPT,

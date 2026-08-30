@@ -15,7 +15,7 @@ describe('models catalog schema', function (): void {
             'deepseek/deepseek-v4-pro-0813',
             'meta/muse-spark-1.2-contributor',
             'moonshotai/kimi-k3',
-            'stealth/ox-alpha',
+            'z-ai/glm-5.3-flash',
         ]);
     });
 
@@ -46,8 +46,8 @@ describe('models catalog schema', function (): void {
     });
 
     it('allows deletion of a model not referenced by a default', function (): void {
-        LlmModel::query()->where('id', 'stealth/ox-alpha')->delete();
+        LlmModel::query()->where('id', 'z-ai/glm-5.3-flash')->delete();
 
-        expect(DB::table('models')->where('id', 'stealth/ox-alpha')->exists())->toBeFalse();
+        expect(DB::table('models')->where('id', 'z-ai/glm-5.3-flash')->exists())->toBeFalse();
     });
 });

@@ -24,9 +24,9 @@ return new class extends Migration
      * @var array<string, array{provider: string, display_name: string}>
      */
     private const METADATA_CORRECTIONS = [
-        'stealth/ox-alpha' => [
-            'provider' => 'stealth',
-            'display_name' => 'Ox Alpha',
+        'z-ai/glm-5.3-flash' => [
+            'provider' => 'z-ai',
+            'display_name' => 'glm-5.3-flash',
         ],
     ];
 
@@ -91,9 +91,9 @@ return new class extends Migration
         return [
             ...$this->insertedModels(),
             [
-                'id' => 'stealth/ox-alpha',
-                'provider' => 'stealth',
-                'display_name' => 'Ox Alpha',
+                'id' => 'z-ai/glm-5.3-flash',
+                'provider' => 'z-ai',
+                'display_name' => 'glm-5.3-flash',
                 'released_at' => '2026-08-20 21:24:55',
                 'deprecated_at' => null,
                 'sunset_at' => null,
