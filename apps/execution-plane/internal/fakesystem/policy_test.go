@@ -2,6 +2,7 @@ package fakesystem
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 )
 
@@ -59,6 +60,29 @@ func TestKnowledgePolicyAuthorizeWrite(t *testing.T) {
 	}
 }
 
+func TestKnowledgePolicyAllowsArtifactsForEveryActor(t *testing.T) {
+	p := &KnowledgePolicy{}
+	actors := []struct {
+		name  string
+		actor Actor
+	}{
+		{"member", Actor{Role: "researcher"}},
+		{"curator", Actor{Role: "researcher", CanWriteKnowledge: true}},
+		{"wiki updater", Actor{Role: RoleWikiUpdater}},
+		{"orchestrator", Actor{Role: RoleOrchestrator}},
+		{"empty role", Actor{}},
+	}
+	for _, tt := range actors {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, artifactPath := range []string{ArtifactDir, ArtifactDir + "/foo.bin"} {
+				if err := p.AuthorizeWrite(tt.actor, artifactPath); err != nil {
+					t.Errorf("AuthorizeWrite(%+v, %q) = %v, want nil", tt.actor, artifactPath, err)
+				}
+			}
+		})
+	}
+}
+
 func TestKnowledgePolicyCustomReservedPrefixes(t *testing.T) {
 	p := &KnowledgePolicy{ReservedWikiPrefixes: []string{WikiDir + "/private"}}
 	orchestrator := Actor{Role: RoleOrchestrator}
@@ -86,6 +110,21 @@ func TestPolicyFSWriteGuard(t *testing.T) {
 	got, err := mem.Read(testCtx, MemoryPath)
 	if err != nil || string(got) != "m" {
 		t.Fatalf("MEMORY.md after PolicyFS write: %q, %v", got, err)
+	}
+
+	binary := []byte{0xff, 0x00, 0x89}
+	if err := wrapped.WriteBinary(testCtx, ArtifactDir+"/x.bin", binary); err != nil {
+		t.Fatalf("artifact binary write should be allowed: %v", err)
+	}
+	got, err = mem.Read(testCtx, ArtifactDir+"/x.bin")
+	if err != nil || !reflect.DeepEqual(got, binary) {
+		t.Fatalf("artifact after PolicyFS binary write: %#v, %v", got, err)
+	}
+	if err := wrapped.WriteBinary(testCtx, WikiDir+"/x.bin", binary); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("wiki binary write: got %v, want ErrPermissionDenied", err)
+	}
+	if _, err := mem.Read(testCtx, WikiDir+"/x.bin"); !errors.Is(err, ErrNotFound) {
+		t.Fatal("denied binary write leaked into the underlying filesystem")
 	}
 }
 

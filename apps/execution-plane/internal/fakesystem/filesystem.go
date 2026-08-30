@@ -28,14 +28,17 @@ var (
 )
 
 // Canonical layout of the workspace fake filesystem. The workspace state
-// (wiki, skills, memory) lives at these fixed paths; adapters are free to
-// hold additional files, but agents rely on this layout.
+// (wiki, skills, memory, and artifacts) lives at these fixed paths; adapters
+// are free to hold additional files, but agents rely on this layout.
 const (
 	// WikiDir is the canonical directory for workspace wiki files.
 	WikiDir = "/wiki"
 
 	// SkillsDir is the canonical directory for workspace skill files.
 	SkillsDir = "/skills"
+
+	// ArtifactDir is the canonical directory for workspace artifact files.
+	ArtifactDir = "/artifact"
 
 	// MemoryPath is the canonical path of the workspace MEMORY.md file.
 	MemoryPath = "/MEMORY.md"
@@ -58,9 +61,9 @@ type FileInfo struct {
 }
 
 // Filesystem is the workspace-scoped contract used by runtime agents to
-// access workspace state (wiki, skills, MEMORY.md) as file operations.
-// Implementations must be safe for concurrent use and must return the
-// package sentinel errors. The context is accepted on every method for
+// access workspace state (wiki, skills, MEMORY.md, and artifacts) as file
+// operations. Implementations must be safe for concurrent use and must return
+// the package sentinel errors. The context is accepted on every method for
 // cancellation; in-memory implementations may ignore it.
 type Filesystem interface {
 	// Read returns a copy of the content of the file at path.
@@ -70,6 +73,10 @@ type Filesystem interface {
 	// directories implicitly.
 	Write(ctx context.Context, path string, data []byte) error
 
+	// WriteBinary creates or overwrites the file at path with raw bytes,
+	// without applying a text/binary heuristic.
+	WriteBinary(ctx context.Context, path string, data []byte) error
+
 	// List returns the entries of the directory at dir, sorted by name.
 	List(ctx context.Context, dir string) ([]Entry, error)
 
@@ -77,8 +84,9 @@ type Filesystem interface {
 	Stat(ctx context.Context, path string) (FileInfo, error)
 
 	// EnsureWorkspace provisions the canonical workspace layout on the
-	// backing store: the workspace root plus WikiDir and SkillsDir. It is
-	// idempotent and must return nil when the layout already exists.
+	// backing store: the workspace root plus WikiDir, SkillsDir, and
+	// ArtifactDir. It is idempotent and must return nil when the layout
+	// already exists.
 	// In-memory adapters have no external state to provision and may
 	// return nil unconditionally.
 	EnsureWorkspace(ctx context.Context) error

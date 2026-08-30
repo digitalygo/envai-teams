@@ -84,6 +84,11 @@ func (m *Memory) Write(ctx context.Context, p string, data []byte) error {
 	return nil
 }
 
+// WriteBinary stores raw bytes without applying a text/binary heuristic.
+func (m *Memory) WriteBinary(ctx context.Context, p string, data []byte) error {
+	return m.Write(ctx, p, data)
+}
+
 // List returns the entries of the directory at p, sorted by name. It
 // returns ErrNotFound when the directory is missing and ErrNotADirectory
 // when p is a file. An existing directory with no entries yields an empty,

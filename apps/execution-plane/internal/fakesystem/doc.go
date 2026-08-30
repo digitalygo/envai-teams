@@ -1,7 +1,8 @@
 // Package fakesystem provides the workspace-scoped fake filesystem contract
-// used by runtime agents to access workspace state. Wiki, skills, and
-// MEMORY.md are exposed as plain file operations over a canonical layout
-// (see WikiDir, SkillsDir, and MemoryPath).
+// used by runtime agents to access workspace state. Wiki, skills, MEMORY.md,
+// and /artifact files are exposed as plain file operations over a canonical
+// layout (see WikiDir, SkillsDir, ArtifactDir, and MemoryPath). Binary writes
+// store raw artifact bytes without applying a text/binary heuristic.
 //
 // The runtime agents never query the database directly: the Filesystem
 // interface is the only contract between the execution plane and workspace

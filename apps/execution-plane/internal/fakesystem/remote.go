@@ -3,6 +3,7 @@ package fakesystem
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -55,9 +56,10 @@ func (r *Remote) WorkspaceID() string {
 }
 
 // EnsureWorkspace provisions the canonical workspace layout on the vfs
-// api: the workspace root (the mapped "/") plus WikiDir and SkillsDir.
-// The real fake-filesystem api never creates /workspaces/{id} implicitly,
-// so without this a fresh workspace fails list /, wiki_ls, skill_list and
+// api: the workspace root (the mapped "/") plus WikiDir, SkillsDir, and
+// ArtifactDir. The real fake-filesystem api never creates
+// /workspaces/{id} implicitly, so without this a fresh workspace fails list /,
+// wiki_ls, skill_list and
 // read /MEMORY.md with "No such file or directory". Every directory is
 // created with mkdir (parents:true), which is idempotent: a layout that
 // already exists yields no error and no state change.
@@ -66,7 +68,12 @@ func (r *Remote) EnsureWorkspace(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, dir := range []string{vfsRoot, path.Join(vfsRoot, WikiDir), path.Join(vfsRoot, SkillsDir)} {
+	for _, dir := range []string{
+		vfsRoot,
+		path.Join(vfsRoot, WikiDir),
+		path.Join(vfsRoot, SkillsDir),
+		path.Join(vfsRoot, ArtifactDir),
+	} {
 		if err := r.mkdirAll(ctx, dir); err != nil {
 			return err
 		}
@@ -108,6 +115,27 @@ func (r *Remote) Write(ctx context.Context, p string, data []byte) error {
 		Path:        vfsPath,
 		ContentText: string(data),
 		Overwrite:   true,
+	})
+	if err != nil {
+		return err
+	}
+	return checkVFSResponse(commandWriteFile, env.Response)
+}
+
+// WriteBinary creates or overwrites the file at p with raw bytes, without
+// applying a text/binary heuristic.
+func (r *Remote) WriteBinary(ctx context.Context, p string, data []byte) error {
+	_, vfsPath, err := r.mapPath(p)
+	if err != nil {
+		return err
+	}
+	if err := r.mkdirAll(ctx, path.Dir(vfsPath)); err != nil {
+		return err
+	}
+	env, err := r.doCommand(ctx, commandWriteFile, vfsWriteBinaryRequest{
+		Path:          vfsPath,
+		ContentBinary: base64.StdEncoding.EncodeToString(data),
+		Overwrite:     true,
 	})
 	if err != nil {
 		return err
@@ -345,6 +373,12 @@ type vfsWriteRequest struct {
 	Path        string `json:"path"`
 	ContentText string `json:"content_text"`
 	Overwrite   bool   `json:"overwrite"`
+}
+
+type vfsWriteBinaryRequest struct {
+	Path          string `json:"path"`
+	ContentBinary string `json:"content_binary,omitempty"`
+	Overwrite     bool   `json:"overwrite"`
 }
 
 type vfsMkdirRequest struct {

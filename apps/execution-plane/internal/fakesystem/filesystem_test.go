@@ -100,6 +100,21 @@ func TestWriteCopiesInput(t *testing.T) {
 	}
 }
 
+func TestWriteBinaryRoundTrip(t *testing.T) {
+	m := NewMemory("ws-1")
+	data := []byte{0xff, 0x00, 0x89}
+	if err := m.WriteBinary(testCtx, ArtifactDir+"/image.bin", data); err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.Read(testCtx, ArtifactDir+"/image.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, data) {
+		t.Fatalf("WriteBinary round trip: got %#v, want %#v", got, data)
+	}
+}
+
 func TestWriteZeroLength(t *testing.T) {
 	m := NewMemory("ws-1")
 	if err := m.Write(testCtx, "/empty.md", nil); err != nil {

@@ -2,6 +2,7 @@ package fakesystem
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -298,6 +299,39 @@ func TestRemoteWriteSendsMkdirThenWriteFile(t *testing.T) {
 	}
 }
 
+func TestRemoteWriteBinarySendsBase64WithoutText(t *testing.T) {
+	mock := newVFSMock()
+	r := newTestRemote(t, "ws-1", mock)
+	data := []byte{0xff, 0x00, 0x89}
+	if err := r.WriteBinary(testCtx, ArtifactDir+"/image.bin", data); err != nil {
+		t.Fatal(err)
+	}
+	calls := mock.snapshotCalls()
+	if len(calls) != 2 {
+		t.Fatalf("WriteBinary issued %d calls, want 2 (mkdir + write_file): %+v", len(calls), calls)
+	}
+	mkdir := calls[0]
+	if mkdir.command != commandMkdir || strField(mkdir.body, "path") != "/workspaces/ws-1/artifact" || !boolField(mkdir.body, "parents") {
+		t.Fatalf("first call = %+v, want mkdir on the artifact directory with parents:true", mkdir)
+	}
+	wf := calls[1]
+	if wf.command != commandWriteFile {
+		t.Fatalf("second call = %q, want %q", wf.command, commandWriteFile)
+	}
+	if strField(wf.body, "path") != "/workspaces/ws-1/artifact/image.bin" {
+		t.Fatalf("write_file path = %q, want %q", strField(wf.body, "path"), "/workspaces/ws-1/artifact/image.bin")
+	}
+	if got, want := strField(wf.body, "content_binary"), base64.StdEncoding.EncodeToString(data); got != want {
+		t.Fatalf("content_binary = %q, want %q", got, want)
+	}
+	if _, ok := wf.body["content_text"]; ok {
+		t.Fatalf("write_file body unexpectedly included content_text: %+v", wf.body)
+	}
+	if !boolField(wf.body, "overwrite") {
+		t.Fatalf("write_file body = %+v, want overwrite=true", wf.body)
+	}
+}
+
 func TestRemoteReadRoundTrip(t *testing.T) {
 	mock := newVFSMock()
 	r := newTestRemote(t, "ws-1", mock)
@@ -482,7 +516,7 @@ func TestRemoteCrossWorkspaceIsolation(t *testing.T) {
 func TestRemoteNeverAddressesOutsideWorkspacePrefix(t *testing.T) {
 	mock := newVFSMock()
 	r := newTestRemote(t, "ws-42", mock)
-	for _, p := range []string{MemoryPath, WikiDir + "/a.md", SkillsDir + "/b.md", "/"} {
+	for _, p := range []string{MemoryPath, WikiDir + "/a.md", SkillsDir + "/b.md", ArtifactDir + "/c.bin", "/"} {
 		_ = r.Write(testCtx, p, []byte("x"))
 		_, _ = r.Read(testCtx, p)
 		_, _ = r.Stat(testCtx, p)
@@ -531,11 +565,11 @@ func TestRemoteWriteBootstrapsWorkspaceRoot(t *testing.T) {
 }
 
 // TestRemoteEnsureWorkspace proves EnsureWorkspace provisions the
-// workspace root and the canonical state directories (/wiki, /skills) on
-// the vfs, which never creates them implicitly. After provisioning the
-// root lists both directories immediately (the ENOENT regression this
-// method fixes), and a second call is a no-op (mkdir parents:true is
-// idempotent).
+// workspace root and the canonical state directories (/wiki, /skills,
+// /artifact) on the vfs, which never creates them implicitly. After
+// provisioning the root lists all directories immediately (the ENOENT
+// regression this method fixes), and a second call is a no-op (mkdir
+// parents:true is idempotent).
 func TestRemoteEnsureWorkspace(t *testing.T) {
 	mock := newVFSMock()
 	r := newTestRemote(t, "ws-1", mock)
@@ -547,6 +581,7 @@ func TestRemoteEnsureWorkspace(t *testing.T) {
 		"/workspaces/ws-1",
 		"/workspaces/ws-1/wiki",
 		"/workspaces/ws-1/skills",
+		"/workspaces/ws-1/artifact",
 	} {
 		if !mock.isDir(dir) {
 			t.Errorf("EnsureWorkspace did not create %s", dir)
@@ -561,6 +596,7 @@ func TestRemoteEnsureWorkspace(t *testing.T) {
 		t.Fatalf("List root after EnsureWorkspace: %v", err)
 	}
 	want := []Entry{
+		{Name: "artifact", IsDir: true},
 		{Name: "skills", IsDir: true},
 		{Name: "wiki", IsDir: true},
 	}
@@ -573,6 +609,9 @@ func TestRemoteEnsureWorkspace(t *testing.T) {
 	if _, err := r.List(testCtx, SkillsDir); err != nil {
 		t.Fatalf("List skills after EnsureWorkspace: %v", err)
 	}
+	if _, err := r.List(testCtx, ArtifactDir); err != nil {
+		t.Fatalf("List artifact after EnsureWorkspace: %v", err)
+	}
 
 	// Idempotent: re-provisioning succeeds and issues only mkdir calls
 	// that the vfs answers with ok.
@@ -581,8 +620,8 @@ func TestRemoteEnsureWorkspace(t *testing.T) {
 		t.Fatalf("second EnsureWorkspace: %v", err)
 	}
 	delta := mock.snapshotCalls()[len(callsBefore):]
-	if len(delta) != 3 {
-		t.Fatalf("second EnsureWorkspace issued %d calls, want 3 mkdirs: %+v", len(delta), delta)
+	if len(delta) != 4 {
+		t.Fatalf("second EnsureWorkspace issued %d calls, want 4 mkdirs: %+v", len(delta), delta)
 	}
 	for _, c := range delta {
 		if c.command != commandMkdir || !boolField(c.body, "parents") {

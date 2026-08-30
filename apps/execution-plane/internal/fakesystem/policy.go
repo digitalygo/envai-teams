@@ -35,6 +35,7 @@ type Actor struct {
 //     only for generated summaries, never for /wiki/index* or /wiki/log*
 //     (managed exclusively by the wiki_updater);
 //   - /MEMORY.md is writable by every actor;
+//   - /artifact and /artifact/** are writable by every actor;
 //   - any other path is denied, failing closed on the canonical layout.
 type KnowledgePolicy struct {
 	// ReservedWikiPrefixes lists wiki paths never writable under the
@@ -63,6 +64,8 @@ func (p *KnowledgePolicy) AuthorizeWrite(actor Actor, path string) error {
 			return nil
 		}
 		return fmt.Errorf("%w: writing skills requires an actor with CanWriteKnowledge", ErrPermissionDenied)
+	case np == ArtifactDir || strings.HasPrefix(np, ArtifactDir+"/"):
+		return nil
 	default:
 		return fmt.Errorf("%w: %q is outside the canonical knowledge layout", ErrPermissionDenied, np)
 	}
@@ -92,8 +95,9 @@ func (p *KnowledgePolicy) reservedWikiPrefixes() []string {
 }
 
 // PolicyFS wraps a Filesystem with a fixed Actor and applies the M7
-// knowledge policy to Write; read operations pass through unchanged. It
-// fails closed: a denied write never reaches the underlying filesystem.
+// knowledge policy to Write and WriteBinary; read operations pass through
+// unchanged. It fails closed: a denied write never reaches the underlying
+// filesystem.
 type PolicyFS struct {
 	fs     Filesystem
 	actor  Actor
@@ -116,6 +120,14 @@ func (w *PolicyFS) Write(ctx context.Context, p string, data []byte) error {
 		return err
 	}
 	return w.fs.Write(ctx, p, data)
+}
+
+// WriteBinary authorizes the write before reaching the underlying filesystem.
+func (w *PolicyFS) WriteBinary(ctx context.Context, p string, data []byte) error {
+	if err := w.policy.AuthorizeWrite(w.actor, p); err != nil {
+		return err
+	}
+	return w.fs.WriteBinary(ctx, p, data)
 }
 
 func (w *PolicyFS) List(ctx context.Context, dir string) ([]Entry, error) {
