@@ -29,7 +29,11 @@ Versioning model:
 - The tag is claimed by creating the git ref server side. When the ref
   already exists at the head commit the run is idempotent, when it exists
   elsewhere the stable patch or the matching prerelease counter advances
-  until a free tag is claimed. Authorization, validation and network
+  until a free tag is claimed. Tag-only recovery only proceeds when the
+  remote ref verifiably points at the requested commit; a mismatch or a
+  missing ref falls back to the claim path and advances safely. Concurrent
+  release creation is resolved by re-reading the existing release and
+  reporting an idempotent result. Authorization, validation and network
   failures remain fatal.
 """
 
@@ -63,7 +67,7 @@ BUMP_RANK = {"patch": 1, "minor": 2, "major": 3}
 CHANNEL_RANK = {"alpha": 0, "beta": 1}
 SKIP_MARKERS = ("[skip ci]", "[ci skip]", "[no ci]", "[skip actions]", "[actions skip]")
 
-VERSION_RE = re.compile(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(alpha|beta)\.([1-9]\d*))?$")
+VERSION_RE = re.compile(r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(alpha|beta)\.([1-9][0-9]*))?\Z")
 COMMIT_RE = re.compile(r"^(?P<type>[a-z][a-z0-9-]*)(?:\((?P<scope>[^()]*)\))?(?P<bang>!)?:\s(?P<desc>\S.*)$")
 BREAKING_FOOTER_RE = re.compile(r"^\s*BREAKING[ -]CHANGE:")
 REPOSITORY_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -343,6 +347,25 @@ def _urllib_transport(request: urllib.request.Request) -> tuple[int, bytes]:
         raise NetworkError(f"github request failed: {reason}") from exc
 
 
+def _is_already_exists_response(status: int, raw: bytes) -> bool:
+    if status != 422:
+        return False
+    try:
+        parsed = json.loads(raw) if raw else None
+    except ValueError:
+        return False
+    if not isinstance(parsed, dict):
+        return False
+    if "already exist" in str(parsed.get("message", "")).lower():
+        return True
+    errors = parsed.get("errors")
+    if isinstance(errors, list):
+        for error in errors:
+            if isinstance(error, dict) and "already_exist" in str(error.get("code", "")).lower():
+                return True
+    return False
+
+
 def _api_error(method: str, path: str, status: int, raw: bytes) -> Exception:
     message = ""
     if raw:
@@ -350,12 +373,12 @@ def _api_error(method: str, path: str, status: int, raw: bytes) -> Exception:
             message = str((json.loads(raw) or {}).get("message", ""))
         except ValueError:
             message = raw.decode("utf-8", "replace")[:200]
+    if _is_already_exists_response(status, raw):
+        return RefAlreadyExists(f"already exists on {path}")
     if status in (401, 403):
         return AuthorizationError(f"github {method} {path} rejected with http {status}")
     if status == 404:
         return NotFoundError(f"github {method} {path} not found (http 404)")
-    if status == 422 and "already exist" in message.lower():
-        return RefAlreadyExists(f"tag ref already exists on {path}")
     if status >= 500 or status == 429:
         return ApiError(f"github {method} {path} failed with http {status}")
     return ValidationError(f"github {method} {path} rejected (http {status}): {message}")
@@ -453,12 +476,23 @@ def _advance_version(version: Version) -> Version:
     return Version(version.major, version.minor, version.patch + 1)
 
 
-def _publish_to_existing_tag(tag: str, version: Version, notes: str, github: GitHubClient) -> PublishOutputs:
+def _ensure_release(
+    tag: str, version: Version, notes: str, sha: str, github: GitHubClient, *, recovery_reason: str
+) -> PublishOutputs:
     release = github.get_release(tag)
     if release is not None:
         return PublishOutputs(False, True, format_version(version), tag, release.get("html_url", ""), "already_released")
-    created = github.create_release(tag=tag, name=tag, body=notes, prerelease=version.is_prerelease)
-    return PublishOutputs(True, False, format_version(version), tag, created.get("html_url", ""), "tag_only_recovery")
+    try:
+        created = github.create_release(tag=tag, name=tag, body=notes, prerelease=version.is_prerelease)
+    except RefAlreadyExists:
+        release = github.get_release(tag)
+        if release is not None:
+            return PublishOutputs(False, True, format_version(version), tag, release.get("html_url", ""), "already_released")
+        existing = github.get_ref_commit(tag)
+        if existing != sha:
+            raise
+        return PublishOutputs(True, True, format_version(version), tag, "", "concurrent_release_recovered")
+    return PublishOutputs(True, False, format_version(version), tag, created.get("html_url", ""), recovery_reason)
 
 
 def _replay_or_recover(
@@ -476,35 +510,40 @@ def _replay_or_recover(
     remaining = [tag for tag in tags if tag not in head_tags]
     boundary = select_boundary(remaining)
     commits = git.commits_since(sha, list(boundary.stop_shas))
-    notes = build_release_notes(top.version, tuple(commit for commit in commits if commit_is_eligible(commit)))
-    created = github.create_release(tag=top.name, name=top.name, body=notes, prerelease=top.version.is_prerelease)
-    return PublishOutputs(True, False, format_version(top.version), top.name, created.get("html_url", ""), "tag_only_recovery")
+    eligible = tuple(commit for commit in commits if commit_is_eligible(commit))
+    try:
+        claimed = github.get_ref_commit(top.name)
+    except NotFoundError:
+        claimed = None
+    if claimed != sha:
+        return _claim_and_release(sha, top.version, eligible, github, created_reason="release_created")
+    try:
+        return _ensure_release(top.name, top.version, build_release_notes(top.version, eligible), sha, github, recovery_reason="tag_only_recovery")
+    except RefAlreadyExists:
+        return _claim_and_release(sha, top.version, eligible, github, created_reason="release_created")
 
 
 def _claim_and_release(
-    sha: str, plan: ReleasePlan, notes: str, channel: Optional[str], github: GitHubClient
+    sha: str, version: Version, eligible: tuple[Commit, ...], github: GitHubClient, *, created_reason: str
 ) -> PublishOutputs:
-    version = plan.version
-    tag = tag_name(version)
+    start_tag = tag_name(version)
+    tag = start_tag
     for _ in range(MAX_CLAIM_ATTEMPTS):
         try:
             github.create_ref(tag, sha)
         except RefAlreadyExists:
             existing = github.get_ref_commit(tag)
             if existing == sha:
-                return _publish_to_existing_tag(tag, version, notes, github)
+                return _ensure_release(tag, version, build_release_notes(version, eligible), sha, github, recovery_reason="tag_only_recovery")
             version = _advance_version(version)
             tag = tag_name(version)
             continue
-        break
-    else:
-        raise FatalError(f"exhausted {MAX_CLAIM_ATTEMPTS} tag claim attempts starting at {tag_name(plan.version)}")
-    release = github.get_release(tag)
-    if release is not None:
-        return PublishOutputs(False, True, format_version(version), tag, release.get("html_url", ""), "already_released")
-    created = github.create_release(tag=tag, name=tag, body=notes, prerelease=version.is_prerelease)
-    reason = "promotion_release_created" if plan.mode == "inflight" and channel is None else "release_created"
-    return PublishOutputs(True, False, format_version(version), tag, created.get("html_url", ""), reason)
+        try:
+            return _ensure_release(tag, version, build_release_notes(version, eligible), sha, github, recovery_reason=created_reason)
+        except RefAlreadyExists:
+            version = _advance_version(version)
+            tag = tag_name(version)
+    raise FatalError(f"exhausted {MAX_CLAIM_ATTEMPTS} tag claim attempts starting at {start_tag}")
 
 
 def publish(repository: str, branch: str, sha: str, *, git: GitClient, github: GitHubClient) -> PublishOutputs:
@@ -525,8 +564,8 @@ def publish(repository: str, branch: str, sha: str, *, git: GitClient, github: G
     plan = finalize_release(boundary, commits, channel, tags)
     if plan.version is None:
         return no_release_outputs("no_eligible_commits")
-    notes = build_release_notes(plan.version, plan.eligible)
-    return _claim_and_release(sha, plan, notes, channel, github)
+    created_reason = "promotion_release_created" if plan.mode == "inflight" and channel is None else "release_created"
+    return _claim_and_release(sha, plan.version, plan.eligible, github, created_reason=created_reason)
 
 
 def write_outputs(path: str, outputs: PublishOutputs) -> None:

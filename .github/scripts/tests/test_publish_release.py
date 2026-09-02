@@ -127,6 +127,33 @@ class FakeGitHubApi:
         return [payload for method, path, payload in self.calls if method == "POST" and path.endswith("/releases")]
 
 
+class RacingReleaseTransport:
+    """Simulates a concurrent run creating the release between our planning
+    and our own create_release call, answering with the realistic GitHub 422
+    payload that carries an already_exists error code."""
+
+    def __init__(self, api, *, insert=True):
+        self.api = api
+        self.insert = insert
+        self.raced = False
+
+    def __call__(self, request):
+        method = request.get_method()
+        path = urllib.parse.urlparse(request.full_url).path
+        if method == "POST" and path.endswith("/releases") and not self.raced:
+            self.raced = True
+            tag = json.loads(request.data)["tag_name"]
+            if self.insert:
+                self.api.releases.setdefault(
+                    tag, {"tag_name": tag, "html_url": f"{self.api.base_url}/releases/tag/{tag}"}
+                )
+            return 422, (
+                b'{"message": "Validation Failed", "errors": [{"resource": "Release",'
+                b' "field": "tag_name", "code": "already_exists"}]}'
+            )
+        return self.api.transport(request)
+
+
 class TestModuleLoading(unittest.TestCase):
     def test_engine_loaded_from_script(self):
         self.assertEqual(_SPEC.name, "publish_release")
@@ -168,6 +195,26 @@ class TestVersionParsing(unittest.TestCase):
             "",
             "main",
         ]
+        for name in invalid:
+            with self.subTest(name=name):
+                self.assertIsNone(engine.parse_version_tag(name))
+
+    def test_rejects_unicode_decimal_digits(self):
+        invalid = [
+            "v10\u0663.2.3",
+            "v1.20\u0663.3",
+            "v1.2.3-alpha.1\u0662",
+            "v1.2.\uff13",
+            "v1.\uff12.3",
+            "v\u0967.2.3",
+            "v1.2.3\u0968",
+        ]
+        for name in invalid:
+            with self.subTest(name=name):
+                self.assertIsNone(engine.parse_version_tag(name))
+
+    def test_rejects_trailing_newlines(self):
+        invalid = ["v1.2.3\n", "v1.2.3\r\n", "v1.2.3-alpha.1\n", "v0.0.0\n", "v1.2.3\n\n"]
         for name in invalid:
             with self.subTest(name=name):
                 self.assertIsNone(engine.parse_version_tag(name))
@@ -526,6 +573,27 @@ class TestCollisionAdvancement(unittest.TestCase):
         self.assertEqual(outputs.tag, "v1.1.1")
         self.assertEqual(outputs.reason, "release_created")
 
+    def test_collision_notes_reflect_final_claimed_version(self):
+        h = commit("h", "feat: first", "")
+        api = FakeGitHubApi(refs={"v1.0.0": "other"})
+        github = make_github(api.transport)
+        outputs = engine.publish(OWNER_REPO, "main", "h", git=engine.GitClient(FakeGitRunner([h], [])), github=github)
+        self.assertEqual(outputs.tag, "v1.0.1")
+        body = api.release_posts()[0]["body"]
+        self.assertIn("Release 1.0.1", body)
+        self.assertNotIn("Release 1.0.0", body)
+
+    def test_collision_prerelease_notes_reflect_final_counter(self):
+        c1, h = commit("c1", "feat: initial", ""), commit("h2", "fix: bug", "")
+        tags = [tag_ref("v1.0.0-alpha.1", "c1")]
+        api = FakeGitHubApi(refs={"v1.0.0-alpha.2": "other"})
+        github = make_github(api.transport)
+        outputs = engine.publish(OWNER_REPO, "alpha", "h2", git=engine.GitClient(FakeGitRunner([h, c1], tags)), github=github)
+        self.assertEqual(outputs.tag, "v1.0.0-alpha.3")
+        body = api.release_posts()[0]["body"]
+        self.assertIn("Release 1.0.0-alpha.3", body)
+        self.assertNotIn("Release 1.0.0-alpha.2", body)
+
     def test_exhaustion_raises_fatal(self):
         h = commit("h", "feat: first", "")
         refs = {f"v1.0.{i}": "other" for i in range(engine.MAX_CLAIM_ATTEMPTS)}
@@ -572,7 +640,7 @@ class TestSameShaReplay(unittest.TestCase):
     def test_head_tag_replay_recovers_tag_only(self):
         h = commit("h", "feat: shipped", "")
         tags = [tag_ref("v1.0.0", "h")]
-        api = FakeGitHubApi()
+        api = FakeGitHubApi(refs={"v1.0.0": "h"})
         github = make_github(api.transport)
         outputs = engine.publish(OWNER_REPO, "main", "h", git=engine.GitClient(FakeGitRunner([h], tags)), github=github)
         self.assertTrue(outputs.released)
@@ -583,7 +651,7 @@ class TestSameShaReplay(unittest.TestCase):
     def test_head_tag_replay_prerelease_channel(self):
         h = commit("h", "feat: shipped", "")
         tags = [tag_ref("v1.0.0-alpha.1", "h")]
-        api = FakeGitHubApi()
+        api = FakeGitHubApi(refs={"v1.0.0-alpha.1": "h"})
         github = make_github(api.transport)
         outputs = engine.publish(OWNER_REPO, "alpha", "h", git=engine.GitClient(FakeGitRunner([h], tags)), github=github)
         self.assertTrue(outputs.released)
@@ -594,7 +662,7 @@ class TestSameShaReplay(unittest.TestCase):
     def test_second_publish_is_idempotent(self):
         h = commit("h", "feat: shipped", "")
         tags = [tag_ref("v1.0.0", "h")]
-        api = FakeGitHubApi()
+        api = FakeGitHubApi(refs={"v1.0.0": "h"})
         runner = FakeGitRunner([h], tags)
         github = make_github(api.transport)
         first = engine.publish(OWNER_REPO, "main", "h", git=engine.GitClient(runner), github=github)
@@ -602,6 +670,129 @@ class TestSameShaReplay(unittest.TestCase):
         self.assertEqual(first.reason, "tag_only_recovery")
         self.assertEqual(second.reason, "already_released")
         self.assertTrue(second.idempotent)
+
+    def test_head_tag_recovery_remote_ref_mismatch_advances(self):
+        h = commit("h", "feat: shipped", "")
+        tags = [tag_ref("v1.0.0", "h")]
+        api = FakeGitHubApi(refs={"v1.0.0": "other"})
+        github = make_github(api.transport)
+        outputs = engine.publish(OWNER_REPO, "main", "h", git=engine.GitClient(FakeGitRunner([h], tags)), github=github)
+        self.assertTrue(outputs.released)
+        self.assertEqual(outputs.tag, "v1.0.1")
+        self.assertEqual(outputs.version, "1.0.1")
+        self.assertEqual(outputs.reason, "release_created")
+        self.assertIn("Release 1.0.1", api.release_posts()[0]["body"])
+
+    def test_head_tag_recovery_prerelease_remote_ref_mismatch_advances_counter(self):
+        h = commit("h", "feat: shipped", "")
+        tags = [tag_ref("v1.0.0-alpha.2", "h")]
+        api = FakeGitHubApi(refs={"v1.0.0-alpha.2": "other"})
+        github = make_github(api.transport)
+        outputs = engine.publish(OWNER_REPO, "alpha", "h", git=engine.GitClient(FakeGitRunner([h], tags)), github=github)
+        self.assertEqual(outputs.tag, "v1.0.0-alpha.3")
+        self.assertEqual(outputs.reason, "release_created")
+
+    def test_head_tag_recovery_missing_remote_ref_claims_fresh(self):
+        h = commit("h", "feat: shipped", "")
+        tags = [tag_ref("v1.0.0", "h")]
+        api = FakeGitHubApi()
+        github = make_github(api.transport)
+        outputs = engine.publish(OWNER_REPO, "main", "h", git=engine.GitClient(FakeGitRunner([h], tags)), github=github)
+        self.assertTrue(outputs.released)
+        self.assertEqual(outputs.tag, "v1.0.0")
+        self.assertEqual(outputs.reason, "release_created")
+        self.assertIn("Release 1.0.0", api.release_posts()[0]["body"])
+
+    def test_head_tag_recovery_ref_moved_mid_flight_advances(self):
+        h = commit("h", "feat: shipped", "")
+        tags = [tag_ref("v1.0.0", "h")]
+        api = FakeGitHubApi(refs={"v1.0.0": "h"})
+
+        class MovingRefTransport:
+            def __init__(self):
+                self.raced = False
+
+            def __call__(self, request):
+                method = request.get_method()
+                path = urllib.parse.urlparse(request.full_url).path
+                if method == "POST" and path.endswith("/releases") and not self.raced:
+                    self.raced = True
+                    api.refs["v1.0.0"] = "other"
+                    return 422, b'{"message": "Reference already exists"}'
+                return api.transport(request)
+
+        github = make_github(MovingRefTransport())
+        outputs = engine.publish(OWNER_REPO, "main", "h", git=engine.GitClient(FakeGitRunner([h], tags)), github=github)
+        self.assertTrue(outputs.released)
+        self.assertEqual(outputs.tag, "v1.0.1")
+        self.assertEqual(outputs.reason, "release_created")
+
+
+class TestConcurrentReleaseCreation(unittest.TestCase):
+    def test_create_release_race_is_idempotent(self):
+        h = commit("h", "feat: first", "")
+        api = FakeGitHubApi()
+        github = make_github(RacingReleaseTransport(api))
+        outputs = engine.publish(OWNER_REPO, "main", "h", git=engine.GitClient(FakeGitRunner([h], [])), github=github)
+        self.assertFalse(outputs.released)
+        self.assertTrue(outputs.idempotent)
+        self.assertEqual(outputs.tag, "v1.0.0")
+        self.assertEqual(outputs.reason, "already_released")
+        self.assertEqual(outputs.release_url, f"{API_BASE}/releases/tag/v1.0.0")
+
+    def test_create_release_race_in_recovery_is_idempotent(self):
+        h = commit("h", "feat: shipped", "")
+        tags = [tag_ref("v1.0.0", "h")]
+        api = FakeGitHubApi(refs={"v1.0.0": "h"})
+        github = make_github(RacingReleaseTransport(api))
+        outputs = engine.publish(OWNER_REPO, "main", "h", git=engine.GitClient(FakeGitRunner([h], tags)), github=github)
+        self.assertFalse(outputs.released)
+        self.assertTrue(outputs.idempotent)
+        self.assertEqual(outputs.tag, "v1.0.0")
+        self.assertEqual(outputs.reason, "already_released")
+
+    def test_create_release_race_without_readable_release_recovers_not_fatal(self):
+        h = commit("h", "feat: first", "")
+        api = FakeGitHubApi()
+        github = make_github(RacingReleaseTransport(api, insert=False))
+        outputs = engine.publish(OWNER_REPO, "main", "h", git=engine.GitClient(FakeGitRunner([h], [])), github=github)
+        self.assertTrue(outputs.released)
+        self.assertTrue(outputs.idempotent)
+        self.assertEqual(outputs.tag, "v1.0.0")
+        self.assertEqual(outputs.reason, "concurrent_release_recovered")
+
+
+class TestErrorClassification(unittest.TestCase):
+    def _publish(self, transport):
+        h = commit("h", "feat: x", "")
+        return engine.publish(OWNER_REPO, "main", "h", git=engine.GitClient(FakeGitRunner([h], [])), github=make_github(transport))
+
+    def test_auth_error_is_fatal_not_collision(self):
+        with self.assertRaises(engine.AuthorizationError):
+            self._publish(lambda request: (401, b""))
+
+    def test_forbidden_error_is_fatal_not_collision(self):
+        with self.assertRaises(engine.AuthorizationError):
+            self._publish(lambda request: (403, b""))
+
+    def test_validation_error_is_fatal_not_collision(self):
+        with self.assertRaises(engine.ValidationError):
+            self._publish(lambda request: (422, b'{"message": "Validation Failed"}'))
+
+    def test_network_error_is_fatal_not_collision(self):
+        def transport(request):
+            raise engine.NetworkError("boom")
+
+        with self.assertRaises(engine.NetworkError):
+            self._publish(transport)
+
+    def test_authorization_error_does_not_leak_token(self):
+        token = "sekrit-release-token"
+        h = commit("h", "feat: x", "")
+        github = engine.GitHubClient(token, OWNER_REPO, transport=lambda request: (401, b""))
+        with self.assertRaises(engine.AuthorizationError) as ctx:
+            engine.publish(OWNER_REPO, "main", "h", git=engine.GitClient(FakeGitRunner([h], [])), github=github)
+        self.assertNotIn(token, str(ctx.exception))
 
 
 class TestReleaseNotesAndOutputs(unittest.TestCase):
@@ -739,6 +930,12 @@ class TestGitHubClient(unittest.TestCase):
             (403, b"", engine.AuthorizationError),
             (404, b"", engine.NotFoundError),
             (422, b'{"message": "Reference already exists"}', engine.RefAlreadyExists),
+            (
+                422,
+                b'{"message": "Validation Failed", "errors": [{"resource": "Release",'
+                b' "field": "tag_name", "code": "already_exists"}]}',
+                engine.RefAlreadyExists,
+            ),
             (422, b'{"message": "Validation Failed"}', engine.ValidationError),
             (500, b"", engine.ApiError),
             (429, b"", engine.ApiError),
