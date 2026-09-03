@@ -1,0 +1,16 @@
+* @lorenzocamporesi
+
+*.md @lucanori @lorenzocamporesi
+
+.github/** @lucanori
+
+/compose.yaml @lucanori
+
+**/Dockerfile* @lucanori
+
+**/.env.example @lucanori
+
+docs/** @lucanori
+
+apps/control-plane/substrate/directives/** @lucanori
+apps/control-plane/substrate/expectations/** @lucanori

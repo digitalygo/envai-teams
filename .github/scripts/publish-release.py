@@ -1,43 +1,4 @@
 #!/usr/bin/env python3
-"""Standalone collision-safe release engine for the envai release trains.
-
-The engine runs after a push to one of the release branches (alpha, beta,
-main), plans the next semantic version from the reachable conventional
-commits, claims the release tag atomically through the GitHub git refs API
-and creates the matching GitHub release.
-
-Usage:
-
-    RELEASE_TOKEN=... python3 publish-release.py publish \
-        --repository owner/name --branch main --sha <commit> \
-        --github-output "$GITHUB_OUTPUT"
-
-Outputs written to the github output file: released, idempotent, version,
-tag, release_url, reason.
-
-Versioning model:
-
-- Only alpha, beta and main release. main produces stable vX.Y.Z tags while
-  alpha and beta produce vX.Y.Z-alpha.N and vX.Y.Z-beta.N tags with N >= 1.
-- The first release on a repository starts at 1.0.0, or 1.0.0-channel.1 for
-  a prerelease channel, regardless of the commit bumps found.
-- The next version is derived from the highest canonical tag reachable from
-  the head commit. A stable top tag bumps forward from that tag. A
-  prerelease top tag computes the target core from the highest eligible bump
-  since the last stable tag; an unchanged core advances the prerelease
-  counter, a changed core opens a new line with a fresh counter, and on main
-  the line is promoted to a stable release. Without any stable tag on the
-  branch history the prerelease line itself defines the target core.
-- The tag is claimed by creating the git ref server side. When the ref
-  already exists at the head commit the run is idempotent, when it exists
-  elsewhere the stable patch or the matching prerelease counter advances
-  until a free tag is claimed. Tag-only recovery only proceeds when the
-  remote ref verifiably points at the requested commit; a mismatch or a
-  missing ref falls back to the claim path and advances safely. Concurrent
-  release creation is resolved by re-reading the existing release and
-  reporting an idempotent result. Authorization, validation and network
-  failures remain fatal.
-"""
 
 from __future__ import annotations
 
@@ -79,39 +40,39 @@ RECORD_SEPARATOR = "\x1e"
 
 
 class FatalError(Exception):
-    """Base class for failures that must fail the workflow step."""
+    pass
 
 
 class InputError(FatalError):
-    """Invalid invocation input."""
+    pass
 
 
 class GitError(FatalError):
-    """Local git inspection failed."""
+    pass
 
 
 class ApiError(FatalError):
-    """GitHub API failure that cannot be recovered by retrying the claim."""
+    pass
 
 
 class AuthorizationError(ApiError):
-    """The token was rejected or lacks permission."""
+    pass
 
 
 class NetworkError(ApiError):
-    """The request could not reach the API."""
+    pass
 
 
 class ValidationError(ApiError):
-    """The API rejected the request payload."""
+    pass
 
 
 class NotFoundError(ApiError):
-    """The requested resource does not exist."""
+    pass
 
 
 class RefAlreadyExists(Exception):
-    """The tag ref is already taken; the caller decides how to advance."""
+    pass
 
 
 @dataclass(frozen=True)
@@ -533,6 +494,15 @@ def _ensure_release(
     return PublishOutputs(True, False, format_version(version), tag, created.get("html_url", ""), recovery_reason)
 
 
+def _eligible_commits(
+    sha: str, tags: list[TagRef], head_tags: list[TagRef], channel: Optional[str], git: GitClient
+) -> tuple[Commit, ...]:
+    remaining = [tag for tag in tags if tag not in head_tags]
+    boundary = select_boundary(remaining, channel)
+    commits = git.commits_since(sha, list(boundary.stop_shas))
+    return tuple(commit for commit in commits if commit_is_eligible(commit))
+
+
 def _replay_or_recover(
     channel: Optional[str], sha: str, tags: list[TagRef], git: GitClient, github: GitHubClient
 ) -> Optional[PublishOutputs]:
@@ -540,21 +510,20 @@ def _replay_or_recover(
     if not head_tags:
         return None
     top = max(head_tags, key=lambda tag: tag.version.precedence)
-    release = github.get_release(top.name)
-    if release is not None:
-        return PublishOutputs(
-            False, True, format_version(top.version), top.name, release.get("html_url", ""), "already_released"
-        )
-    remaining = [tag for tag in tags if tag not in head_tags]
-    boundary = select_boundary(remaining, channel)
-    commits = git.commits_since(sha, list(boundary.stop_shas))
-    eligible = tuple(commit for commit in commits if commit_is_eligible(commit))
     try:
         claimed = github.get_ref_commit(top.name)
     except NotFoundError:
         claimed = None
     if claimed != sha:
-        return _claim_and_release(sha, top.version, eligible, github, created_reason="release_created")
+        return _claim_and_release(
+            sha, top.version, _eligible_commits(sha, tags, head_tags, channel, git), github, created_reason="release_created"
+        )
+    release = github.get_release(top.name)
+    if release is not None:
+        return PublishOutputs(
+            False, True, format_version(top.version), top.name, release.get("html_url", ""), "already_released"
+        )
+    eligible = _eligible_commits(sha, tags, head_tags, channel, git)
     try:
         return _ensure_release(top.name, top.version, build_release_notes(top.version, eligible), sha, github, recovery_reason="tag_only_recovery")
     except RefAlreadyExists:
