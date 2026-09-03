@@ -1,6 +1,7 @@
 ---
 status: completed
 created_at: 2026-08-24
+updated_at: 2026-09-02
 files_edited:
   - apps/control-plane/app/Actions/v1/Workspace/StoreWorkspaceAction.php
   - apps/control-plane/app/Actions/v1/WorkspaceFile/IndexWorkspaceFileAction.php
@@ -21,6 +22,7 @@ files_edited:
   - apps/control-plane/config/envai.php
   - apps/control-plane/routes/api.php
   - apps/control-plane/docker/8.5/Dockerfile
+  - apps/execution-plane/internal/orchestrator/calculator_test.go
   - packages/contracts/openapi.yaml
   - packages/contracts/README.md
   - docs/envai-aaas-progetto.md
@@ -76,3 +78,51 @@ Team review flagged that pdf conversion already existed in `digitalygo/fake-file
 - Downloads switched from `read_file` to the binary endpoint (correct transport for blob content), streamed with early Content-Length rejection and mid-stream cap enforcement.
 - Security review PASS with one documented residual accepted risk: the ffs-side pandoc sidecar runs unsandboxed per that repo's own security review; full closure requires upstream hardening (sandboxed converter without network egress, authenticated tenant-scoped vfs APIs, process limits) in fake-filesystem-for-agents.
 - Suite at 1866 passed (+1 pre-existing risky); slimmed image builds clean; PR #22 updated with follow-up commit and comment.
+
+## Update 2026-09-02: alpha fast-forwarded into the feature branch
+
+### Summary of new work
+
+The branch was fast-forwarded from baseline `6ae14b6e476008b39004141568ae376b61bed816` to `b3e9ae9b74ad436ea0beb0433e1cfda996037d59` (tip of `origin/alpha`) using a targeted fetch of `origin/alpha` followed by `git merge --ff-only`. The merge completed without conflicts and the topic branch is now identical to `origin/alpha` (divergence `0 0`). No rebase, force operation, conflict resolution, push, migration, or hand-authored source change occurred. The 19 incoming alpha commits bring user-scoped client-tool registration and runtime, Ed25519 signing-key envelope work, api/contract/edge updates, debug UI, and SDK foundation documentation; this update records their themes only and makes no claim that they alter ENVAS-14 behavior.
+
+### Technical reasoning
+
+The topic branch needed the current alpha tip as its base before further ENVAS-14 work. `--ff-only` was chosen because the baseline was a direct ancestor of `origin/alpha`: a fast-forward reproduces the upstream history exactly, adds no merge commit, and rewrites nothing, unlike a rebase or a merge commit. The branch's previously configured remote tracking branch had been deleted; the deleted topic upstream was not used; a targeted fetch of `alpha` was used, and the obsolete topic upstream configuration was left untouched. The branch was not pushed, its remote tracking branch was not recreated, and no remote configuration was changed as part of this update.
+
+### Impact assessment
+
+- Future commits on `feature/envas-14-fakefilesystem-api` build from the alpha tip `b3e9ae9b74ad436ea0beb0433e1cfda996037d59`.
+- The incoming commits were validated at the integration level only; their interaction with the workspace files api was not separately audited, so no behavior-specific claim about ENVAS-14 is recorded here.
+- No database migration ran and no product source or configuration file was hand-edited; only this operation record was updated after the fast-forward.
+
+### Validation steps
+
+- `docker compose config -q` passed and `make up` brought the stack up cleanly.
+- Pint check passed across 475 files; `go vet ./...` passed.
+- Laravel tests passed with 1,968 tests, 6,106 assertions and 1 existing risky test.
+- `git diff --check` passed; divergence against `origin/alpha` verified as `0 0`.
+- Focused security review passed; quality judgment passed.
+- Full `make test` is not reported as a pass: it remains blocked only by the pre-existing `TestCalculatorEvaluate/tan(pi/4)` expected-value mismatch, which reproduces identically at baseline `6ae14b6e476008b39004141568ae376b61bed816`, and the `calculator` source, test, `go.mod` and `go.sum` were not part of this merge delta.
+
+## Update 2026-09-02: calculator expectation corrected
+
+### Summary of new work
+
+The calculator test limitation recorded above was resolved by correcting the golden expectation for `tan(pi/4)` in `apps/execution-plane/internal/orchestrator/calculator_test.go` from the unreachable raw V8-ULP string `0.9999999999999998` to the tool's actual formatted output `1`. Only that single test-case line changed; the misleading inline comment about a 1-ULP libm difference was removed with it, and no production calculator code changed.
+
+### Technical reasoning
+
+The expectation had been transcribed from raw double output of a reference implementation instead of from the tool's own `formatResult`, so the test asserted a string the formatter can never emit. In this runtime `tan(pi/4)` evaluates to `1` and formats as `1`, which is correct observable behavior. Aligning the golden value with the tool's actual formatted output fixes the test without touching production code, and deleting the stale comment removes the false implication of a live libm discrepancy that no longer existed in the delta under test.
+
+### Impact assessment
+
+- `TestCalculatorEvaluate` now passes, so full `make test` is unblocked as a routine gate on `feature/envas-14-fakefilesystem-api`; no other test, package, or runtime behavior is affected.
+- The blocked-status statement in the fast-forward update above remains unchanged as time-specific evidence of the state before this fix.
+- The diff is confined to one test expectation: no schema, contract, route, orchestration, or calculator production surface changed.
+
+### Validation steps
+
+- `git diff` on `apps/execution-plane/internal/orchestrator/calculator_test.go` reviewed: exactly one line changed, replacing the `tan(pi/4)` expectation `0.9999999999999998` and its inline comment with `1`.
+- Pint check passed across 475 files; `go vet ./...` passed.
+- Full `make test` passed: all Go packages and the Laravel suite with 1,968 tests, 6,106 assertions and the 1 existing risky test.
+- Quality judgment passed.

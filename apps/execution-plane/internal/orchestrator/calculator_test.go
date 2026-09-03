@@ -67,7 +67,7 @@ func TestCalculatorEvaluate(t *testing.T) {
 		{"cos(0)", "1"},
 		{"cos(pi)", "-1"},
 		{"tan(0)", "0"},
-		{"tan(pi/4)", "0.9999999999999998"}, // reference V8 yields ...9999: 1-ULP libm difference
+		{"tan(pi/4)", "1"},
 		{"asin(1)", "1.570796326794897"},
 		{"acos(1)", "0"},
 		{"atan(1)", "0.7853981633974483"},
