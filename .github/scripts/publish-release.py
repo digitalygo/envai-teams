@@ -230,8 +230,14 @@ class Boundary:
     base: Optional[Version]
 
 
-def select_boundary(tags: list[TagRef]) -> Boundary:
+def select_boundary(tags: list[TagRef], channel: Optional[str] = None) -> Boundary:
     canonical = [tag for tag in tags if tag.version is not None]
+    if channel is not None:
+        canonical = [
+            tag
+            for tag in canonical
+            if not tag.version.is_prerelease or tag.version.channel == channel
+        ]
     if not canonical:
         return Boundary("first", (), None)
     top = max(canonical, key=lambda tag: tag.version.precedence)
@@ -540,7 +546,7 @@ def _replay_or_recover(
             False, True, format_version(top.version), top.name, release.get("html_url", ""), "already_released"
         )
     remaining = [tag for tag in tags if tag not in head_tags]
-    boundary = select_boundary(remaining)
+    boundary = select_boundary(remaining, channel)
     commits = git.commits_since(sha, list(boundary.stop_shas))
     eligible = tuple(commit for commit in commits if commit_is_eligible(commit))
     try:
@@ -591,7 +597,7 @@ def publish(repository: str, branch: str, sha: str, *, git: GitClient, github: G
     replay = _replay_or_recover(channel, sha, tags, git, github)
     if replay is not None:
         return replay
-    boundary = select_boundary(tags)
+    boundary = select_boundary(tags, channel)
     commits = git.commits_since(sha, list(boundary.stop_shas))
     bump_since_stable: Optional[str] = None
     if boundary.mode == "inflight":

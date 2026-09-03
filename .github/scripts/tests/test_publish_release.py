@@ -354,6 +354,13 @@ class TestBoundarySelection(unittest.TestCase):
         self.assertEqual(boundary.stop_shas, ("c1",))
         self.assertEqual(boundary.base, engine.Version(1, 0, 0))
 
+    def test_beta_boundary_ignores_alpha_tags(self):
+        tags = [tag_ref("v1.0.0", "c0"), tag_ref("v1.1.0-alpha.1", "c1")]
+        boundary = engine.select_boundary(tags, "beta")
+        self.assertEqual(boundary.mode, "stable")
+        self.assertEqual(boundary.stop_shas, ("c0",))
+        self.assertEqual(boundary.base, engine.Version(1, 0, 0))
+
     def test_inflight_boundary(self):
         boundary = engine.select_boundary([tag_ref("v1.0.0-alpha.2", "c1")])
         self.assertEqual(boundary.mode, "inflight")
@@ -809,6 +816,25 @@ class TestCumulativeReleaseSequencing(unittest.TestCase):
         self.assertTrue(outputs.released)
         self.assertEqual(outputs.version, "1.1.0-alpha.2")
         self.assertEqual(outputs.tag, "v1.1.0-alpha.2")
+
+    def test_alpha_to_beta_sequence_starts_beta_train_from_stable_history(self):
+        c0 = commit("c0", "feat: first stable release", "")
+        h = commit("h", "feat: new capability", "")
+        tags = [tag_ref("v1.0.0", "c0")]
+        runner = FakeGitRunner([h, c0], tags)
+        api = FakeGitHubApi()
+        github = make_github(api.transport)
+
+        alpha = engine.publish(OWNER_REPO, "alpha", "h", git=engine.GitClient(runner), github=github)
+        self.assertTrue(alpha.released)
+        self.assertEqual(alpha.tag, "v1.1.0-alpha.1")
+        runner.tags.append(tag_ref(alpha.tag, "h"))
+
+        beta = engine.publish(OWNER_REPO, "beta", "h", git=engine.GitClient(runner), github=github)
+        self.assertTrue(beta.released)
+        self.assertEqual(beta.version, "1.1.0-beta.1")
+        self.assertEqual(beta.tag, "v1.1.0-beta.1")
+        self.assertEqual(beta.reason, "release_created")
 
 
 class TestAlreadyExistsClassification(unittest.TestCase):
