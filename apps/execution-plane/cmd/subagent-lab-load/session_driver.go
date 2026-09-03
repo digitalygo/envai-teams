@@ -50,7 +50,7 @@ func doJSON(ctx context.Context, client *http.Client, method, url string, body i
 	if err != nil {
 		return nil, 0, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxLocalResponseBytes+1))
 	if err != nil {
 		return nil, resp.StatusCode, err

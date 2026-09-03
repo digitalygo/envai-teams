@@ -662,15 +662,6 @@ func execTimeout(args map[string]any) time.Duration {
 	return time.Duration(v) * time.Second
 }
 
-// listEntries renders directory entries, returning a clear marker when the
-// directory is empty so the model does not retry the listing forever.
-func listEntries(entries []fakesystem.Entry) string {
-	if s := joinEntries(entries); s != "" {
-		return s
-	}
-	return "no entries found"
-}
-
 // joinEntries renders a directory listing as newline-joined names with a
 // trailing "/" on directories; an empty listing yields "".
 func joinEntries(entries []fakesystem.Entry) string {

@@ -32,7 +32,7 @@ func (s *Store) Events(ctx context.Context, sessionID string, after int64) ([]Ev
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []Event
 	for rows.Next() {
 		var e Event

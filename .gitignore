@@ -42,3 +42,5 @@ tmp/
 
 # subagent-lab-load atomic JSON reports
 /apps/execution-plane/tmp/lab-reports/
+
+__pycache__/

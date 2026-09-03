@@ -207,7 +207,7 @@ func (c *JWKSClient) fetch(ctx context.Context) (*jwkDocument, error) {
 	if err != nil {
 		return nil, fmt.Errorf("jwks fetch: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("jwks fetch: status %d", resp.StatusCode)
 	}

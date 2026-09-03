@@ -213,7 +213,7 @@ func TestExecuteSubagentToolKnowledge(t *testing.T) {
 	}
 
 	// stat.
-	content, kind, isError, _ = rt.executeSubagentTool(ctx, fs, nil, ToolCall{
+	content, _, isError, _ = rt.executeSubagentTool(ctx, fs, nil, ToolCall{
 		Name: "stat", Arguments: `{"path":"/wiki/a.md"}`,
 	})
 	if isError {

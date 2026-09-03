@@ -65,7 +65,7 @@ func (c *OpenRouterClient) Chat(ctx context.Context, model string, messages []Me
 		}
 		return ProviderResponse{}, fmt.Errorf("provider: request: %w", err)
 	}
-	defer httpResp.Body.Close()
+	defer func() { _ = httpResp.Body.Close() }()
 
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		return ProviderResponse{}, c.statusError(httpResp.StatusCode, httpResp.Body)
@@ -105,7 +105,7 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 		}
 		return ProviderResponse{}, fmt.Errorf("provider: request: %w", err)
 	}
-	defer httpResp.Body.Close()
+	defer func() { _ = httpResp.Body.Close() }()
 
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		return ProviderResponse{}, c.statusError(httpResp.StatusCode, httpResp.Body)

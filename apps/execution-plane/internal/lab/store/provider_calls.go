@@ -47,7 +47,7 @@ func (s *Store) ProviderCalls(ctx context.Context, sessionID string) ([]Provider
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []ProviderCall
 	for rows.Next() {
 		var p ProviderCall
@@ -81,7 +81,7 @@ func (s *Store) TaskProviderCalls(ctx context.Context, taskID string) ([]Provide
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []ProviderCall
 	for rows.Next() {
 		var p ProviderCall

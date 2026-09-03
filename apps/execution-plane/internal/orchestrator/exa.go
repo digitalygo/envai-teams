@@ -131,7 +131,7 @@ func requestExa(ctx context.Context, path string, body map[string]any) (map[stri
 			return nil, toolErr("exa_error", "Could not reach the Exa API: "+err.Error())
 		}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	responseText, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, toolErr("exa_error", "Could not read the Exa API response: "+err.Error())

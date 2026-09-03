@@ -155,24 +155,6 @@ func waitForEventType(t *testing.T, c *Chat, typ string) orchestrator.Event {
 	return orchestrator.Event{}
 }
 
-func payloadHas(payload map[string]any, want map[string]string) bool {
-	for k, v := range want {
-		if payload[k] != v {
-			return false
-		}
-	}
-	return true
-}
-
-func indexOf(types []string, want string) int {
-	for i, s := range types {
-		if s == want {
-			return i
-		}
-	}
-	return -1
-}
-
 // messagesEqual compares two orchestrator messages field by field
 // (Message now carries slices, so == is unavailable).
 func messagesEqual(a, b orchestrator.Message) bool {

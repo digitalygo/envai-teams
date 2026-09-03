@@ -20,9 +20,6 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-func workspaceID() string { return "wsp_" + testULID }
-func chatID() string      { return "cht_" + testULID }
-
 const requestBody = `{"message":"ciao"}`
 
 type fixture struct {
@@ -287,7 +284,9 @@ func TestMiddlewareRevokedViaRedisDenylist(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t, nil)
-	f.redis.SAdd("envai-auth:denied-jti", testKeyID())
+	if _, err := f.redis.SAdd("envai-auth:denied-jti", testKeyID()); err != nil {
+		t.Fatalf("seed redis denied-jti denylist: %v", err)
+	}
 
 	rec := f.post(f.token(), requestBody)
 

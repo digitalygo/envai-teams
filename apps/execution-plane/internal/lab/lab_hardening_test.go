@@ -86,7 +86,7 @@ func TestCreateSessionRejectedDuringShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("POST session: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Errorf("create-session during shutdown = %d, want 503", resp.StatusCode)
 	}
@@ -275,7 +275,9 @@ func TestBgSchedulerShutdownTerminalizesQueued(t *testing.T) {
 			childCtx:  context.Background(),
 			cancel:    func() { called.Store(true) },
 		}
-		job.admit(true) // persist queued, increment queue gauge + session bgActive
+		if err := job.admit(true); err != nil {
+			t.Fatalf("admit queued job %d: %v", i, err)
+		}
 		l.bg.queue = append(l.bg.queue, job)
 		jobs = append(jobs, &jobInfo{job: job, cancelled: &called})
 	}
@@ -364,7 +366,9 @@ func TestBgShutdownNoneBlockingHoldingMutex(t *testing.T) {
 		childCtx:  context.Background(),
 		cancel:    func() {},
 	}
-	job.admit(true)
+	if err := job.admit(true); err != nil {
+		t.Fatalf("admit queued job: %v", err)
+	}
 	l.bg.queue = append(l.bg.queue, job)
 
 	// Hold the scheduler mutex, then start shutdown in a goroutine: it must block

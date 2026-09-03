@@ -194,8 +194,8 @@ func run() int {
 	// config/model/session-budget preflight check has passed and immediately before
 	// lab.New, so no early preflight return can leak an auto-created path.
 	autoDB := false
-	switch {
-	case *dbPath == "":
+	switch *dbPath {
+	case "":
 		// Unique auto path under the git-ignored tmp/ dir, unique even for concurrent
 		// runs (os.CreateTemp guarantees a fresh unused name). We create AND close
 		// the file so SQLite opens this exact existing path; only this auto path

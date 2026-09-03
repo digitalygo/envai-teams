@@ -231,8 +231,12 @@ func (s *session) abortOnPersistence(err error) {
 func (s *session) doCancel() {
 	s.cancelled.Store(true)
 	s.cancel()
+	s.drainInFlightEnqueues()
+}
+
+func (s *session) drainInFlightEnqueues() {
 	s.lifecycleMu.Lock()
-	s.lifecycleMu.Unlock()
+	defer s.lifecycleMu.Unlock()
 }
 
 func (s *session) isCancelled() bool { return s.cancelled.Load() }

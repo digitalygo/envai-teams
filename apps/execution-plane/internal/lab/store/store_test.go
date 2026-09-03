@@ -449,7 +449,7 @@ func TestPragmasConfigured(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open(:memory:): %v", err)
 	}
-	defer mem.Close()
+	defer func() { _ = mem.Close() }()
 	assertPragma(t, mem, "busy_timeout", func(n int64) bool { return n == 5000 })
 	assertPragma(t, mem, "foreign_keys", func(n int64) bool { return n == 1 })
 
@@ -459,7 +459,7 @@ func TestPragmasConfigured(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open(disk): %v", err)
 	}
-	defer disk.Close()
+	defer func() { _ = disk.Close() }()
 	assertPragma(t, disk, "busy_timeout", func(n int64) bool { return n == 5000 })
 	assertPragma(t, disk, "foreign_keys", func(n int64) bool { return n == 1 })
 	// The on-disk database must actually be in WAL journal mode (multi-reader

@@ -1,0 +1,56 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "baseBranchPatterns": ["alpha"],
+  "timezone": "Europe/Rome",
+  "schedule": ["* 11-12 * * 3"],
+  "automerge": false,
+  "reviewersFromCodeOwners": true,
+  "semanticCommits": "enabled",
+  "enabledManagers": [
+    "bun",
+    "composer",
+    "gomod",
+    "docker-compose",
+    "dockerfile",
+    "github-actions"
+  ],
+  "separateMinorPatch": true,
+  "packageRules": [
+    {
+      "matchManagers": ["bun"],
+      "matchUpdateTypes": ["patch"],
+      "groupName": "bun patch dependencies",
+      "semanticCommitType": "build"
+    },
+    {
+      "matchManagers": ["composer"],
+      "matchUpdateTypes": ["patch"],
+      "groupName": "composer patch dependencies",
+      "semanticCommitType": "build"
+    },
+    {
+      "matchManagers": ["gomod"],
+      "matchUpdateTypes": ["patch"],
+      "groupName": "gomod patch dependencies",
+      "semanticCommitType": "build"
+    },
+    {
+      "matchManagers": ["docker-compose"],
+      "matchUpdateTypes": ["patch"],
+      "groupName": "docker-compose patch dependencies",
+      "semanticCommitType": "build"
+    },
+    {
+      "matchManagers": ["dockerfile"],
+      "matchUpdateTypes": ["patch"],
+      "groupName": "dockerfile patch dependencies",
+      "semanticCommitType": "build"
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["patch"],
+      "groupName": "github-actions patch dependencies",
+      "semanticCommitType": "ci"
+    }
+  ]
+}

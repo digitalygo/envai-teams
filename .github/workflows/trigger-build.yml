@@ -1,0 +1,72 @@
+name: Trigger release build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trigger-build-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  trigger:
+    name: Trigger release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Validate release branch
+        run: |
+          case "${GITHUB_REF_NAME}" in
+            alpha|beta|main) ;;
+            *)
+              echo "::error::Branch '${GITHUB_REF_NAME}' is not a release branch; run this workflow only on alpha, beta or main"
+              exit 1
+              ;;
+          esac
+
+      - name: Preflight release token
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          echo "::add-mask::${RELEASE_TOKEN}"
+          if [ -z "${RELEASE_TOKEN}" ]; then
+            echo "::error::Required secret RELEASE_TOKEN is not configured for this repository; the trigger commit will not be pushed with GITHUB_TOKEN"
+            exit 1
+          fi
+
+      - name: Check out release branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Push empty trigger commit
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          echo "::add-mask::${RELEASE_TOKEN}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --allow-empty -m "chore: trigger release and build pipeline"
+          export GIT_TERMINAL_PROMPT=0
+          remote_url="https://github.com/${GITHUB_REPOSITORY}.git"
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${RELEASE_TOKEN}" | base64 | tr -d '\n')"
+          echo "::add-mask::${auth_header}"
+          for attempt in 1 2 3; do
+            if git -c "http.extraheader=${auth_header}" push "${remote_url}" "HEAD:refs/heads/${GITHUB_REF_NAME}"; then
+              echo "Trigger commit pushed to ${GITHUB_REF_NAME}"
+              exit 0
+            fi
+            if [ "${attempt}" = "3" ]; then
+              break
+            fi
+            git -c "http.extraheader=${auth_header}" fetch "${remote_url}" "refs/heads/${GITHUB_REF_NAME}"
+            git rebase "FETCH_HEAD"
+          done
+          echo "::error::Failed to push the trigger commit to ${GITHUB_REF_NAME} after 3 attempts"
+          exit 1

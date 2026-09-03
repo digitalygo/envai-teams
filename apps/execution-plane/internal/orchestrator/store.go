@@ -197,5 +197,5 @@ type memberRow struct {
 }
 
 func (r memberRow) member() Member {
-	return Member{Agent: r.agentRow.definition(), Position: r.Position, Role: r.Role.String}
+	return Member{Agent: r.definition(), Position: r.Position, Role: r.Role.String}
 }

@@ -142,10 +142,7 @@ func TestBackgroundAdmissionBlocksPromotionUntilDurable(t *testing.T) {
 	// durable CreateTask). Admission in flight with the mutex held is the
 	// deterministic signal that no finishing worker can promote the candidate.
 	deadline := time.Now().Add(3 * time.Second)
-	for {
-		if !s.mu.TryLock() {
-			break // submit holds the mutex
-		}
+	for s.mu.TryLock() {
 		s.mu.Unlock()
 		if time.Now().After(deadline) {
 			t.Fatal("submit did not acquire the scheduler mutex while blocked on admission")
@@ -340,7 +337,7 @@ func TestBackgroundRunErrorUnreconciledRetained(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen store: %v", err)
 	}
-	defer ro.Close()
+	defer func() { _ = ro.Close() }()
 	for _, typ := range eventTypes(t, ro, sid) {
 		if typ == "task.failed" {
 			t.Errorf("task.failed event persisted despite unreconciled failure: %v", eventTypes(t, ro, sid))

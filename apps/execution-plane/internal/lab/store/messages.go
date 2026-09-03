@@ -34,7 +34,7 @@ func (s *Store) ListMessages(ctx context.Context, sessionID string) ([]Message, 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []Message
 	for rows.Next() {
 		var m Message

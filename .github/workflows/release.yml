@@ -1,0 +1,83 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - alpha
+      - beta
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-automation:
+    name: Release automation CI
+    uses: ./.github/workflows/release-automation-ci.yml
+    permissions:
+      contents: read
+
+  control-plane:
+    name: Control plane CI
+    uses: ./.github/workflows/control-plane-ci.yml
+    permissions:
+      contents: read
+
+  execution-plane:
+    name: Execution plane CI
+    uses: ./.github/workflows/execution-plane-ci.yml
+    permissions:
+      contents: read
+
+  publish:
+    name: Publish release
+    needs:
+      - release-automation
+      - control-plane
+      - execution-plane
+    if: ${{ !contains(github.event.head_commit.message, '[skip ci]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Preflight release token
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          echo "::add-mask::${RELEASE_TOKEN}"
+          if [ -z "${RELEASE_TOKEN}" ]; then
+            echo "::error::Required secret RELEASE_TOKEN is not configured for this repository; publication will not fall back to GITHUB_TOKEN"
+            exit 1
+          fi
+
+      - name: Check out full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Publish release
+        id: publish
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          echo "::add-mask::${RELEASE_TOKEN}"
+          python3 .github/scripts/publish-release.py publish \
+            --repository "${GITHUB_REPOSITORY}" \
+            --branch "${GITHUB_REF_NAME}" \
+            --sha "${GITHUB_SHA}" \
+            --github-output "${GITHUB_OUTPUT}"
+
+      - name: Report release result
+        env:
+          RELEASED: ${{ steps.publish.outputs.released }}
+          VERSION: ${{ steps.publish.outputs.version }}
+          TAG: ${{ steps.publish.outputs.tag }}
+          REASON: ${{ steps.publish.outputs.reason }}
+        run: |
+          echo "Release result: released=${RELEASED} version=${VERSION} tag=${TAG} reason=${REASON}"

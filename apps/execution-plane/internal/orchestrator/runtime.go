@@ -460,15 +460,15 @@ func (rt *Runtime) finish(st *turnState, turnErr error) (Completion, error) {
 		CostUSD:          out.Usage.CostUSD,
 	})
 	finishReason := out.FinishReason
-	switch {
-	case out.Status == StatusCanceled:
+	switch out.Status {
+	case StatusCanceled:
 		_ = st.emit(EventTurnCancelled, nil, map[string]any{
 			"turn_id": st.turnID,
 			"reason":  "user_cancelled",
 			"usage":   usageMap(&out, out.Usage),
 			"cost":    out.CostUSD,
 		})
-	case out.Status == StatusFailed:
+	case StatusFailed:
 		code := "provider_error"
 		switch {
 		case errors.Is(turnErr, errMaxIterations):
