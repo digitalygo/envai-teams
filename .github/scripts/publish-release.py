@@ -23,9 +23,11 @@ Versioning model:
   a prerelease channel, regardless of the commit bumps found.
 - The next version is derived from the highest canonical tag reachable from
   the head commit. A stable top tag bumps forward from that tag. A
-  prerelease top tag continues its line: minor and patch bumps advance the
-  prerelease counter, a major bump opens a new line, and on main the line is
-  promoted to a stable release.
+  prerelease top tag computes the target core from the highest eligible bump
+  since the last stable tag; an unchanged core advances the prerelease
+  counter, a changed core opens a new line with a fresh counter, and on main
+  the line is promoted to a stable release. Without any stable tag on the
+  branch history the prerelease line itself defines the target core.
 - The tag is claimed by creating the git ref server side. When the ref
   already exists at the head commit the run is idempotent, when it exists
   elsewhere the stable patch or the matching prerelease counter advances
@@ -238,6 +240,13 @@ def select_boundary(tags: list[TagRef]) -> Boundary:
     return Boundary("stable", (top.commit,), top.version)
 
 
+def _top_stable_tag(tags: list[TagRef]) -> Optional[TagRef]:
+    stables = [tag for tag in tags if tag.version is not None and not tag.version.is_prerelease]
+    if not stables:
+        return None
+    return max(stables, key=lambda tag: tag.version.precedence)
+
+
 @dataclass(frozen=True)
 class ReleasePlan:
     mode: str
@@ -245,7 +254,14 @@ class ReleasePlan:
     eligible: tuple[Commit, ...]
 
 
-def finalize_release(boundary: Boundary, commits: list[Commit], channel: Optional[str], tags: list[TagRef]) -> ReleasePlan:
+def finalize_release(
+    boundary: Boundary,
+    commits: list[Commit],
+    channel: Optional[str],
+    tags: list[TagRef],
+    *,
+    bump_since_stable: Optional[str] = None,
+) -> ReleasePlan:
     eligible = tuple(commit for commit in commits if commit_is_eligible(commit))
     bump = max_bump([commit_bump(commit.subject, commit.body) for commit in eligible])
     if boundary.mode == "first":
@@ -259,13 +275,23 @@ def finalize_release(boundary: Boundary, commits: list[Commit], channel: Optiona
         target = apply_bump(boundary.base, bump)
         version = next_prerelease(target, channel, tags) if channel else target
         return ReleasePlan("stable", version, eligible)
-    if channel is None:
-        line = apply_bump(boundary.base, "major") if bump == "major" else boundary.base
-        return ReleasePlan("inflight", line, eligible)
-    if not eligible:
+    if channel is not None and not eligible:
         return ReleasePlan("none", None, ())
-    line = apply_bump(boundary.base, "major") if bump == "major" else boundary.base
-    return ReleasePlan("inflight", next_prerelease(line, channel, tags), eligible)
+    stable_tag = _top_stable_tag(tags)
+    if stable_tag is None:
+        line = apply_bump(boundary.base, "major") if bump == "major" else boundary.base
+    else:
+        cumulative = bump_since_stable if bump_since_stable is not None else bump
+        if cumulative is None:
+            line = boundary.base
+        else:
+            line = max(
+                apply_bump(stable_tag.version, cumulative),
+                boundary.base,
+                key=lambda version: version.precedence,
+            )
+    version = line if channel is None else next_prerelease(line, channel, tags)
+    return ReleasePlan("inflight", version, eligible)
 
 
 def build_release_notes(version: Version, commits: tuple[Commit, ...]) -> str:
@@ -356,13 +382,19 @@ def _is_already_exists_response(status: int, raw: bytes) -> bool:
         return False
     if not isinstance(parsed, dict):
         return False
-    if "already exist" in str(parsed.get("message", "")).lower():
+    if str(parsed.get("message", "")).strip().lower() == "reference already exists":
         return True
     errors = parsed.get("errors")
-    if isinstance(errors, list):
-        for error in errors:
-            if isinstance(error, dict) and "already_exist" in str(error.get("code", "")).lower():
-                return True
+    if not isinstance(errors, list):
+        return False
+    for error in errors:
+        if not isinstance(error, dict):
+            continue
+        if error.get("resource") != "Release" or error.get("field") != "tag_name":
+            continue
+        if str(error.get("code", "")).lower() != "already_exists":
+            continue
+        return True
     return False
 
 
@@ -561,7 +593,14 @@ def publish(repository: str, branch: str, sha: str, *, git: GitClient, github: G
         return replay
     boundary = select_boundary(tags)
     commits = git.commits_since(sha, list(boundary.stop_shas))
-    plan = finalize_release(boundary, commits, channel, tags)
+    bump_since_stable: Optional[str] = None
+    if boundary.mode == "inflight":
+        stable_tag = _top_stable_tag(tags)
+        if stable_tag is not None:
+            since_stable = git.commits_since(sha, [stable_tag.commit])
+            bumps = [commit_bump(commit.subject, commit.body) for commit in since_stable if commit_is_eligible(commit)]
+            bump_since_stable = max_bump(bumps)
+    plan = finalize_release(boundary, commits, channel, tags, bump_since_stable=bump_since_stable)
     if plan.version is None:
         return no_release_outputs("no_eligible_commits")
     created_reason = "promotion_release_created" if plan.mode == "inflight" and channel is None else "release_created"

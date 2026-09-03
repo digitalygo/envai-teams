@@ -762,6 +762,131 @@ class TestConcurrentReleaseCreation(unittest.TestCase):
         self.assertEqual(outputs.reason, "concurrent_release_recovered")
 
 
+class TestCumulativeReleaseSequencing(unittest.TestCase):
+    """Cumulative sequencing pins the target core to the highest eligible bump
+    since the last stable tag; the open prerelease core only continues when it
+    already matches that core."""
+
+    def _stable_then_prerelease_history(self):
+        c0 = commit("c0", "feat: first stable release", "")
+        c1 = commit("c1", "fix: bug", "")
+        h = commit("h", "feat: new capability", "")
+        tags = [tag_ref("v1.0.0", "c0"), tag_ref("v1.0.1-alpha.1", "c1")]
+        return [h, c1, c0], tags
+
+    def test_alpha_plans_new_line_from_stable_bump(self):
+        history, tags = self._stable_then_prerelease_history()
+        runner = FakeGitRunner(history, tags)
+        api = FakeGitHubApi()
+        github = make_github(api.transport)
+        outputs = engine.publish(OWNER_REPO, "alpha", "h", git=engine.GitClient(runner), github=github)
+        self.assertTrue(outputs.released)
+        self.assertEqual(outputs.version, "1.1.0-alpha.1")
+        self.assertEqual(outputs.tag, "v1.1.0-alpha.1")
+        self.assertEqual(outputs.reason, "release_created")
+
+    def test_main_promotes_cumulative_core(self):
+        history, tags = self._stable_then_prerelease_history()
+        runner = FakeGitRunner(history, tags)
+        api = FakeGitHubApi()
+        github = make_github(api.transport)
+        outputs = engine.publish(OWNER_REPO, "main", "h", git=engine.GitClient(runner), github=github)
+        self.assertTrue(outputs.released)
+        self.assertEqual(outputs.version, "1.1.0")
+        self.assertEqual(outputs.tag, "v1.1.0")
+        self.assertEqual(outputs.reason, "promotion_release_created")
+        self.assertFalse(api.release_posts()[0]["prerelease"])
+
+    def test_alpha_retains_counter_when_cumulative_core_unchanged(self):
+        c0 = commit("c0", "feat: first stable release", "")
+        c1 = commit("c1", "feat: new capability", "")
+        h = commit("h", "fix: bug", "")
+        tags = [tag_ref("v1.0.0", "c0"), tag_ref("v1.1.0-alpha.1", "c1")]
+        runner = FakeGitRunner([h, c1, c0], tags)
+        api = FakeGitHubApi()
+        github = make_github(api.transport)
+        outputs = engine.publish(OWNER_REPO, "alpha", "h", git=engine.GitClient(runner), github=github)
+        self.assertTrue(outputs.released)
+        self.assertEqual(outputs.version, "1.1.0-alpha.2")
+        self.assertEqual(outputs.tag, "v1.1.0-alpha.2")
+
+
+class TestAlreadyExistsClassification(unittest.TestCase):
+    """Only recognized GitHub tag-conflict evidence counts as a safe collision;
+    every unrelated 422 with already_exists wording stays a validation error."""
+
+    RELEASE_CONFLICT = (
+        b'{"message": "Validation Failed", "errors": [{"resource": "Release",'
+        b' "field": "tag_name", "code": "already_exists"}]}'
+    )
+    REF_CONFLICT = b'{"message": "Reference already exists"}'
+
+    def test_release_tag_name_conflict_is_collision(self):
+        self.assertTrue(engine._is_already_exists_response(422, self.RELEASE_CONFLICT))
+        self.assertIsInstance(
+            engine._api_error("POST", "/repos/owner/repo/releases", 422, self.RELEASE_CONFLICT),
+            engine.RefAlreadyExists,
+        )
+
+    def test_documented_ref_conflict_message_is_collision(self):
+        self.assertTrue(engine._is_already_exists_response(422, self.REF_CONFLICT))
+        self.assertIsInstance(
+            engine._api_error("POST", "/repos/owner/repo/git/refs", 422, self.REF_CONFLICT),
+            engine.RefAlreadyExists,
+        )
+
+    def test_other_resource_or_field_conflicts_are_not_collisions(self):
+        payloads = [
+            b'{"message": "Validation Failed", "errors": [{"resource": "Repository", "field": "name", "code": "already_exists"}]}',
+            b'{"message": "Validation Failed", "errors": [{"resource": "Release", "field": "target_commitish", "code": "already_exists"}]}',
+            b'{"message": "Validation Failed", "errors": [{"resource": "Issue", "field": "title", "code": "already_exists"}]}',
+        ]
+        for payload in payloads:
+            with self.subTest(payload=payload):
+                self.assertFalse(engine._is_already_exists_response(422, payload))
+                self.assertIsInstance(
+                    engine._api_error("POST", "/repos/owner/repo/releases", 422, payload),
+                    engine.ValidationError,
+                )
+
+    def test_message_mentioning_already_exists_is_not_a_collision(self):
+        payloads = [
+            b'{"message": "already exists"}',
+            b'{"message": "This resource already exists and cannot be replaced."}',
+            b'{"message": "Validation Failed", "errors": [{"message": "tag already exists"}]}',
+        ]
+        for payload in payloads:
+            with self.subTest(payload=payload):
+                self.assertFalse(engine._is_already_exists_response(422, payload))
+                self.assertIsInstance(
+                    engine._api_error("POST", "/repos/owner/repo/releases", 422, payload),
+                    engine.ValidationError,
+                )
+
+    def test_unrelated_422_on_release_creation_is_fatal(self):
+        h = commit("h", "feat: first", "")
+        api = FakeGitHubApi()
+
+        class UnrelatedValidationTransport:
+            def __init__(self):
+                self.raced = False
+
+            def __call__(self, request):
+                method = request.get_method()
+                path = urllib.parse.urlparse(request.full_url).path
+                if method == "POST" and path.endswith("/releases") and not self.raced:
+                    self.raced = True
+                    return 422, (
+                        b'{"message": "Validation Failed", "errors": [{"resource": "Milestone",'
+                        b' "field": "title", "code": "already_exists"}]}'
+                    )
+                return api.transport(request)
+
+        github = make_github(UnrelatedValidationTransport())
+        with self.assertRaises(engine.ValidationError):
+            engine.publish(OWNER_REPO, "main", "h", git=engine.GitClient(FakeGitRunner([h], [])), github=github)
+
+
 class TestErrorClassification(unittest.TestCase):
     def _publish(self, transport):
         h = commit("h", "feat: x", "")
