@@ -39,6 +39,13 @@ func countLoader(calls *atomic.Int32) loadFunc {
 	}
 }
 
+func mustForUser(t *testing.T, reg Registry, userID string) {
+	t.Helper()
+	if _, err := reg.ForUser(context.Background(), userID); err != nil {
+		t.Fatalf("ForUser(%q): %v", userID, err)
+	}
+}
+
 func TestDBRegistryLoadsAndCaches(t *testing.T) {
 	t.Parallel()
 
@@ -371,13 +378,13 @@ func TestDBRegistryMaxEntriesEvictsLRU(t *testing.T) {
 	// Fill a and b, refresh a (its last-access moves forward), then insert c:
 	// the eviction must drop b (least recently used), not a. Timestamps are
 	// advanced between steps so the LRU ordering is never ambiguous.
-	reg.ForUser(context.Background(), "usr_a")
+	mustForUser(t, reg, "usr_a")
 	advance(time.Second)
-	reg.ForUser(context.Background(), "usr_b")
+	mustForUser(t, reg, "usr_b")
 	advance(time.Second)
-	reg.ForUser(context.Background(), "usr_a")
+	mustForUser(t, reg, "usr_a")
 	advance(time.Second)
-	reg.ForUser(context.Background(), "usr_c")
+	mustForUser(t, reg, "usr_c")
 
 	present, size := cacheState(reg, userKey("usr_a"), userKey("usr_b"), userKey("usr_c"))
 	if size != 2 || !present[userKey("usr_a")] || !present[userKey("usr_c")] || present[userKey("usr_b")] {
@@ -387,9 +394,9 @@ func TestDBRegistryMaxEntriesEvictsLRU(t *testing.T) {
 	// The survivors keep hitting the cache; the evicted entry reloads from
 	// the source on its next access.
 	before := calls.Load()
-	reg.ForUser(context.Background(), "usr_a")
-	reg.ForUser(context.Background(), "usr_c")
-	reg.ForUser(context.Background(), "usr_b")
+	mustForUser(t, reg, "usr_a")
+	mustForUser(t, reg, "usr_c")
+	mustForUser(t, reg, "usr_b")
 	if got := calls.Load(); got != before+1 {
 		t.Errorf("loads = %d, want %d (only the evicted user reloads)", got, before+1)
 	}
@@ -405,13 +412,13 @@ func TestDBRegistryMaxEntriesSweepsExpired(t *testing.T) {
 	var calls atomic.Int32
 	reg := NewRegistry(nil, WithClock(now), WithLoader(countLoader(&calls)), WithCacheTTL(60*time.Second), WithMaxEntries(2)).(*dbRegistry)
 
-	reg.ForUser(context.Background(), "usr_a")
-	reg.ForUser(context.Background(), "usr_b")
+	mustForUser(t, reg, "usr_a")
+	mustForUser(t, reg, "usr_b")
 	advance(61 * time.Second)
 
 	// Inserting c sweeps the two expired entries first, so no eviction is
 	// needed and the cache holds only c.
-	reg.ForUser(context.Background(), "usr_c")
+	mustForUser(t, reg, "usr_c")
 
 	present, size := cacheState(reg, userKey("usr_a"), userKey("usr_b"), userKey("usr_c"))
 	if size != 1 || !present[userKey("usr_c")] || present[userKey("usr_a")] || present[userKey("usr_b")] {
@@ -421,8 +428,8 @@ func TestDBRegistryMaxEntriesSweepsExpired(t *testing.T) {
 	// The swept entries reload from the source on the next access; the fresh
 	// one keeps hitting the cache.
 	before := calls.Load()
-	reg.ForUser(context.Background(), "usr_a")
-	reg.ForUser(context.Background(), "usr_c")
+	mustForUser(t, reg, "usr_a")
+	mustForUser(t, reg, "usr_c")
 	if got := calls.Load(); got != before+1 {
 		t.Errorf("loads = %d, want %d (only the swept user reloads)", got, before+1)
 	}
@@ -436,13 +443,13 @@ func TestDBRegistryHitRefreshesLRU(t *testing.T) {
 	var calls atomic.Int32
 	reg := NewRegistry(nil, WithClock(now), WithLoader(countLoader(&calls)), WithMaxEntries(2)).(*dbRegistry)
 
-	reg.ForUser(context.Background(), "usr_a")
-	reg.ForUser(context.Background(), "usr_b")
+	mustForUser(t, reg, "usr_a")
+	mustForUser(t, reg, "usr_b")
 	for i := 0; i < 5; i++ {
 		advance(time.Second)
-		reg.ForUser(context.Background(), "usr_b")
+		mustForUser(t, reg, "usr_b")
 		advance(time.Second)
-		reg.ForUser(context.Background(), fmt.Sprintf("usr_new_%d", i))
+		mustForUser(t, reg, fmt.Sprintf("usr_new_%d", i))
 	}
 
 	present, size := cacheState(reg, userKey("usr_a"), userKey("usr_b"))

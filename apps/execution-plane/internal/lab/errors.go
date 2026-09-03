@@ -19,12 +19,12 @@ func structuredToolError(code, message string) string {
 // fileToolError maps a store/vfs error to its structured tool error text and
 // stable code (file_exists / file_not_found / invalid_path).
 func fileToolError(err error) (string, string) {
-	switch {
-	case err == nil:
+	switch err {
+	case nil:
 		return "ok", ""
-	case err == store.ErrFileExists:
+	case store.ErrFileExists:
 		return structuredToolError("file_exists", "file already exists"), "file_exists"
-	case err == store.ErrFileNotFound:
+	case store.ErrFileNotFound:
 		return structuredToolError("file_not_found", "file not found"), "file_not_found"
 	default:
 		return structuredToolError("invalid_path", err.Error()), "invalid_path"

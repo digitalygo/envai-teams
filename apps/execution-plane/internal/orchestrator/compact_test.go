@@ -88,7 +88,7 @@ func TestCompactionTriggersAndEmitsEvents(t *testing.T) {
 			ti = i
 		}
 	}
-	if ci < 0 || di < 0 || ti < 0 || !(ci < di && di < ti) {
+	if ci < 0 || di < 0 || ti < 0 || ci >= di || di >= ti {
 		t.Errorf("event order compacting=%d compacted=%d completed=%d, want increasing", ci, di, ti)
 	}
 

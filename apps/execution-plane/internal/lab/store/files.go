@@ -140,7 +140,7 @@ func (s *Store) ListFiles(ctx context.Context, sessionID string) ([]File, error)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var files []File
 	for rows.Next() {
 		var f File

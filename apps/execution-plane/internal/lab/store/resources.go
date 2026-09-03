@@ -25,7 +25,7 @@ func (s *Store) ResourceSamples(ctx context.Context, sessionID string) ([]Resour
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []ResourceSample
 	for rows.Next() {
 		var rs ResourceSample

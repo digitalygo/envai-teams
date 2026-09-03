@@ -129,7 +129,7 @@ func TestTransitionCASFailurePreservesMemoryMetricsRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen store: %v", err)
 	}
-	defer ro.Close()
+	defer func() { _ = ro.Close() }()
 	types := eventTypes(t, ro, "ses_fail")
 	for _, typ := range types {
 		if typ == "task.completed" {

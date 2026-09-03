@@ -375,7 +375,7 @@ func TestLoadFromEnvProviderOrderUnset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadFromEnv() error: %v", err)
 	}
-	if c.ProviderOrder != nil && len(c.ProviderOrder) != 0 {
+	if len(c.ProviderOrder) != 0 {
 		t.Errorf("ProviderOrder = %v, want empty/nil", c.ProviderOrder)
 	}
 	if !c.ProviderAllowFallbacks {

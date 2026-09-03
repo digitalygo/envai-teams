@@ -2,12 +2,18 @@ package subagent
 
 import "fmt"
 
+type depthLimitError struct{ limit int }
+
+func (e depthLimitError) Error() string {
+	return fmt.Sprintf("Subagent depth limit reached (%d). Increase subagent_depth to allow nested subagents.", e.limit)
+}
+
 // CheckDepth fails when depth has reached the limit (DRC orchestration §7);
 // the error message is exactly "Subagent depth limit reached (N). Increase
 // subagent_depth to allow nested subagents."
 func CheckDepth(depth, limit int) error {
 	if depth >= limit {
-		return fmt.Errorf("Subagent depth limit reached (%d). Increase subagent_depth to allow nested subagents.", limit)
+		return depthLimitError{limit: limit}
 	}
 	return nil
 }

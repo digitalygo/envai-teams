@@ -136,7 +136,7 @@ func (s *Store) ListContextUpdates(ctx context.Context, taskID string) ([]task.C
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []task.ContextUpdate
 	for rows.Next() {
 		var cu task.ContextUpdate
@@ -162,7 +162,7 @@ func (s *Store) TasksBySession(ctx context.Context, sessionID string) ([]string,
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []string
 	for rows.Next() {
 		var id string

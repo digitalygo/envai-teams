@@ -301,7 +301,7 @@ func (c *OpenRouterClient) doOnce(ctx context.Context, body []byte) (*ChatRespon
 	if err != nil {
 		return nil, fmt.Errorf("provider: request: %w", err)
 	}
-	defer httpResp.Body.Close()
+	defer func() { _ = httpResp.Body.Close() }()
 
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		// Reject non-2xx consistently with a sanitized, bounded rendering of the
@@ -403,7 +403,7 @@ func (c *OpenRouterClient) ModelsMetadata(ctx context.Context) ([]ModelInfo, err
 	if err != nil {
 		return nil, fmt.Errorf("provider: models metadata request: %w", err)
 	}
-	defer httpResp.Body.Close()
+	defer func() { _ = httpResp.Body.Close() }()
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		// Same consistent rejection as chat: a sanitized, bounded rendering of the
 		// non-2xx body rather than decoding arbitrary error JSON, so a hostile or
@@ -529,11 +529,18 @@ func IsTransient(err error) bool {
 	// A wrapped transport-level timeout or temporary network failure is transient.
 	var netErr net.Error
 	if errors.As(err, &netErr) {
-		if netErr.Timeout() || netErr.Temporary() {
+		if netErr.Timeout() {
+			return true
+		}
+		if temporary, ok := netErr.(temporaryNetError); ok && temporary.Temporary() {
 			return true
 		}
 	}
 	return false
+}
+
+type temporaryNetError interface {
+	Temporary() bool
 }
 
 // shouldRetry reports whether another attempt should be made given the number of

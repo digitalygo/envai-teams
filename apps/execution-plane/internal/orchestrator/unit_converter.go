@@ -343,7 +343,7 @@ func executeConvertUnits(args map[string]any) (string, error) {
 	}
 
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("%s %s = %s %s", formatNumber(value), from.unit.display, formatNumber(result), to.unit.display))
+	_, _ = fmt.Fprintf(&sb, "%s %s = %s %s", formatNumber(value), from.unit.display, formatNumber(result), to.unit.display)
 	sb.WriteString("\nFormula: " + formula)
 	sb.WriteString("\nSteps:")
 	for _, step := range steps {

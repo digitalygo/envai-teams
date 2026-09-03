@@ -205,7 +205,7 @@ func dropAuditTable(t *testing.T, dbPath string) {
 	if err != nil {
 		t.Fatalf("open audit db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	if _, err := db.Exec("DROP TABLE provider_calls"); err != nil {
 		t.Fatalf("drop provider_calls: %v", err)
 	}

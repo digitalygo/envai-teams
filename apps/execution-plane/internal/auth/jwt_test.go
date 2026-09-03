@@ -136,14 +136,13 @@ func TestParseTokenWrongAlg(t *testing.T) {
 	raw := strings.TrimPrefix(token, TokenPrefix)[len(testULID):]
 
 	parts := strings.Split(raw, ".")
-	header, err := base64.RawURLEncoding.DecodeString(parts[0])
-	if err != nil {
+	if _, err := base64.RawURLEncoding.DecodeString(parts[0]); err != nil {
 		t.Fatalf("decode header: %v", err)
 	}
-	header = []byte(`{"alg":"RS256","kid":"` + testSigningKeyID() + `"}`)
+	header := []byte(`{"alg":"RS256","kid":"` + testSigningKeyID() + `"}`)
 	parts[0] = base64.RawURLEncoding.EncodeToString(header)
 
-	_, err = ParseToken(strings.Join(parts, "."))
+	_, err := ParseToken(strings.Join(parts, "."))
 	if !errors.Is(err, ErrInvalidHeader) {
 		t.Fatalf("ParseToken() error = %v, want ErrInvalidHeader", err)
 	}

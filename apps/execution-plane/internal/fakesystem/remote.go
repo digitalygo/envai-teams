@@ -221,7 +221,7 @@ func (r *Remote) doCommand(ctx context.Context, command string, body any) (envel
 	if err != nil {
 		return env, fmt.Errorf("fakesystem: %s: vfs call failed: %w", command, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		snippet := strings.TrimSpace(readLimited(bufio.NewReader(resp.Body), 200))
 		if snippet != "" {

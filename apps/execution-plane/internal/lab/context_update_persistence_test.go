@@ -73,7 +73,7 @@ func TestContextUpdatePersistedBeforeCommit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen store: %v", err)
 	}
-	defer ro.Close()
+	defer func() { _ = ro.Close() }()
 	ups, err := ro.ListContextUpdates(context.Background(), tr.taskID())
 	if err != nil {
 		t.Fatalf("ListContextUpdates: %v", err)

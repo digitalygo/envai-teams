@@ -208,14 +208,3 @@ func assertMessageRoles(t *testing.T, out []Message, wantCsv string) {
 		}
 	}
 }
-
-// userMessagesOf returns the role=user messages of out.
-func userMessagesOf(msgs []Message) []Message {
-	out := make([]Message, 0)
-	for _, m := range msgs {
-		if m.Role == "user" {
-			out = append(out, m)
-		}
-	}
-	return out
-}

@@ -99,7 +99,8 @@ func TestRuntimeRetryPolicy(t *testing.T) {
 		}
 	}
 	// nil context is never retried.
-	if shouldRetryRuntime(nil, 0, errProviderProtocol) {
+	var nilCtx context.Context
+	if shouldRetryRuntime(nilCtx, 0, errProviderProtocol) {
 		t.Error("nil context must never trigger a retry")
 	}
 	// The allowance is scoped to each call-site invocation: every invocation

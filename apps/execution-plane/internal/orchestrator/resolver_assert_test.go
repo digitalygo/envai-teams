@@ -13,9 +13,5 @@ var _ TeamResolver = (*Store)(nil)
 func TestStoreSatisfiesTeamResolver(t *testing.T) {
 	t.Parallel()
 
-	store := NewStore(newStoreMock(t))
-	var resolver TeamResolver = store
-	if resolver == nil {
-		t.Fatal("Store does not satisfy TeamResolver")
-	}
+	var _ TeamResolver = NewStore(newStoreMock(t))
 }

@@ -18,7 +18,7 @@ func TestProviderCallsTaskIndex(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PRAGMA index_list: %v", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	foundTask := false
 	for rows.Next() {

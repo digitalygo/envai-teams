@@ -48,7 +48,7 @@ func createViaHTTP(t *testing.T, srv *httptest.Server, chatID string) {
 	if err != nil {
 		t.Fatalf("POST create session: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create session = %d, want 201", resp.StatusCode)
 	}
@@ -64,7 +64,7 @@ func httpDelete(t *testing.T, srv *httptest.Server, path string) (int, string) {
 	if err != nil {
 		t.Fatalf("DELETE %s req: %v", path, err)
 	}
-	defer r.Body.Close()
+	defer func() { _ = r.Body.Close() }()
 	buf := make([]byte, 256)
 	n, _ := r.Body.Read(buf)
 	return r.StatusCode, string(buf[:n])
@@ -199,7 +199,7 @@ func beginImmediate(t *testing.T, dbPath string) func() {
 		t.Fatalf("pinned second connection: %v", err)
 	}
 	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
-		conn.Close()
+		_ = conn.Close()
 		t.Fatalf("begin immediate on second connection: %v", err)
 	}
 	var released bool
@@ -209,7 +209,7 @@ func beginImmediate(t *testing.T, dbPath string) func() {
 		}
 		released = true
 		_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
-		conn.Close()
+		_ = conn.Close()
 		_ = db.Close()
 	}
 }
@@ -391,7 +391,7 @@ func TestConcurrentDeleteThenPostRejected(t *testing.T) {
 			postCode <- -1
 			return
 		}
-		pr.Body.Close()
+		_ = pr.Body.Close()
 		postCode <- pr.StatusCode
 	}()
 
@@ -505,7 +505,7 @@ func TestCreateSessionRollbackDeleteFailureReturns500(t *testing.T) {
 	if err != nil {
 		t.Fatalf("POST create session: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Errorf("create-session rollback delete failure = %d, want 500 (not 503)", resp.StatusCode)
 	}
@@ -687,7 +687,7 @@ func TestToCompletedStatusClosedStoreNoCommit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen store: %v", err)
 	}
-	defer ro.Close()
+	defer func() { _ = ro.Close() }()
 	for _, typ := range eventTypes(t, ro, "ses_co_closed") {
 		if typ == "session.completed" {
 			t.Errorf("session.completed event persisted despite failed status write")
