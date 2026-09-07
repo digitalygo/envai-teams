@@ -87,6 +87,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+    env:
+      APP_KEY: "base64:u7tgI3tC3vPM0KpILeqVAG9ArTffeaGQUKJJIo/Z0m8="
     defaults:
       run:
         working-directory: apps/control-plane
