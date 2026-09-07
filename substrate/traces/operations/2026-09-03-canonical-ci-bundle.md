@@ -1,15 +1,17 @@
 ---
 status: completed
 created_at: 2026-09-03
-updated_at: 2026-09-03
+updated_at: 2026-09-07
 files_edited:
   - .github/CODEOWNERS
   - .github/renovate.json
+  - .github/scripts/docker-publish.py
   - .github/scripts/publish-release.py
   - .github/scripts/tests/support.py
   - .github/scripts/tests/test_clients.py
   - .github/scripts/tests/test_collision_handling.py
   - .github/scripts/tests/test_commit_classification.py
+  - .github/scripts/tests/test_docker_publish.py
   - .github/scripts/tests/test_entrypoint.py
   - .github/scripts/tests/test_error_classification.py
   - .github/scripts/tests/test_release_planning.py
@@ -63,7 +65,7 @@ files_edited:
   - apps/execution-plane/internal/orchestrator/tools_test.go
   - apps/execution-plane/internal/orchestrator/unit_converter.go
   - apps/execution-plane/internal/subagent/depth.go
-rationale: Implement the canonical Digitalygo CI bundle adapted to the existing alpha/beta/main branches, with separated plane CI pipelines, a collision-safe standalone release engine and its behavior-split tests, a fail-closed docker publish guard, manual trigger, Renovate and CODEOWNERS, validated locally without live automation; follow-up work on 2026-09-03 resolved every uncapped execution-plane golangci-lint finding in code and removed the lint base mechanism so the pinned CI job blocks on full-tree linting
+rationale: Implement the canonical Digitalygo CI bundle adapted to the existing alpha/beta/main branches, with separated plane CI pipelines, a collision-safe standalone release engine and its behavior-split tests, a fail-closed docker publish guard, manual trigger, Renovate and CODEOWNERS, validated locally without live automation; follow-up work on 2026-09-03 resolved every uncapped execution-plane golangci-lint finding in code and removed the lint base mechanism so the pinned CI job blocks on full-tree linting; follow-up work on 2026-09-07 implemented the docker publish scan gate with a digest-only build, two blocking Trivy scans on the remote digest and crane promotion of the scanned digest, keeping the fail-closed root Dockerfile prerequisite, the no-dev adaptation, Renovate and the manual trigger unchanged
 supporting_docs:
   - /var/home/luca/.hermes/skills/software-development/digitalygo-ci-templates/SKILL.md
   - .github/CONTRIBUTING.md
@@ -155,3 +157,32 @@ No migrations, schemas, prompts, API contracts, DRC, or EXP files changed; the c
 - Modified production executable-statement coverage is 90.7% (39/43), within the required 80-100% range.
 - actionlint passes all workflows, `git diff --check` passes, the quality gate returns PASS and the focused security review returns PASS.
 - `make up` built and started the stack successfully; `make down` ran afterwards and no containers remain.
+
+## Update 2026-09-07: docker publish scan gate
+
+### Summary of changes
+
+Implemented the docker publish scan gate specified by `digitalygo-ci-templates` v2.0.0 (`/var/home/luca/.hermes/skills/software-development/digitalygo-ci-templates/SKILL.md`): the `publish` job builds the exact release commit image and pushes it by digest only, verifies the pushed digest against the registry, runs two blocking Trivy scans (vulnerabilities and secrets) against the remote digest reference, then promotes the scanned digest to its version, immutable pin and channel tags with `crane tag`, and dispatches the swarm `renovate-run` event only after promotion succeeded. Digest verification, alias eligibility and promotion live in the new standalone helper `.github/scripts/docker-publish.py` with its behavior-split test module `.github/scripts/tests/test_docker_publish.py`, wired into `release-automation-ci.yml` by adding the helper to the compile list. The deliberate variations stand: no root `./Dockerfile` was invented, the no-`dev` adaptation is untouched, and `.github/renovate.json`, `trigger-build.yml` and `release.yml` are unchanged.
+
+### Technical reasoning
+
+- The scan must attest the exact artifact this run produced, so the build pushes no tag and the image stays addressable only as `ghcr.io/<owner>/<repository>@sha256:<digest>`; the two Trivy invocations read that digest reference from the registry with `TRIVY_IMAGE_SRC=remote`, never a local rebuild and never a tag, and both run with `exit-code: 1` so an unfinished scan fails the run instead of passing it.
+- Promotion uses `crane tag` on the already pushed digest instead of a second build-push with tags because tagging never rebuilds or repushes; every tag can only ever point at the digest that passed both scans, and a scan failure stops the run before any tag exists to pull.
+- The immutable pin is only `<version>-<12hex>` because it means exactly this build: the helper rejects re-tagging a pin that already resolves elsewhere while rolling aliases may move, and re-resolves every tag after tagging, failing if it points anywhere but the scanned digest.
+- Verification and promotion are stateful logic (canonical digest regex, manifest media type and shape checks, JSON parsing, tag deduplication, idempotent re-promotion, `promoted=` output), so they live in a tested Python helper instead of inline shell; this follows the release engine pattern of one behavior-split test module per semantic area and gives CI coverage of the helper through the existing unittest job.
+- `crane` is installed before the build so a broken or unpinned toolchain fails fast before the expensive build step runs, and it is immediately available for digest verification after the push; the install is pinned to a full commit SHA of `go-containerregistry`.
+- The swarm dispatch skips silently when `SWARM_REPOSITORY_DISPATCH_TOKEN` is missing or the capability probe does not return HTTP 422: organization membership is optional by specification, a missing dispatch capability is a normal configuration state rather than a failure, and the empty `event_type` probe validates the token without creating a real event.
+
+### Impact assessment
+
+- Every release without a root `./Dockerfile` still fails closed in `validate` with the exact prerequisite error, so the positive build, scan and promote path remains unverifiable live; all evidence for it is local and deterministic, consistent with this record's original limitations.
+- Promotion is not atomic across the tag set because each `crane tag` is a separate registry call, but every tag points only at the scanned digest and a mid-set failure leaves a partially promoted, fully scanned image; the version and pin tags are written before channel aliases, and idempotent re-runs skip tags already pointing at the digest.
+- No other workflow changed behavior: besides `docker-publish.yml` itself, only `release-automation-ci.yml` was touched, and only to add the new helper to its `py_compile` list; `release.yml`, `trigger-build.yml` and `.github/renovate.json` are untouched, so the release chain, trigger and dependency-update behavior stay exactly as documented above.
+
+### Validation steps
+
+- actionlint passes all workflows and YAML parsing of every workflow file succeeds; `py_compile` passes on the new helper.
+- The full publisher test suite passes 140 unittest cases, 28 of them new in `test_docker_publish.py`; the 112 pre-existing cases are unchanged.
+- Helper coverage is 99% (166 statements, 1 missed, the `__main__` guard), within the required 80-100% delta range.
+- `git diff --check` is clean, and the quality gate returns PASS with one advisory on the shell-implemented alias-eligibility step.
+- Re-verified on 2026-09-07 while writing this update: no root `./Dockerfile` exists, the suite still reports 140 passing cases with 28 new ones, coverage reports 166 statements with 1 miss, and `git status` shows only `docker-publish.yml`, `release-automation-ci.yml` and the two new files.
