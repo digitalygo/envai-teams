@@ -17,12 +17,12 @@ last_updated_at: 2026-09-09
 - **Status:** In progress.
 - **Baseline identity:** `2026-09-08-dual-image-production-publishing`, baseline version 2, planner handoff on 2026-09-08.
 - **Execution baseline:** Commit `8360b2b7e4178fc6b538aab5b248ed3082c169d3` on `alpha`; only the planner-authored living plan was untracked.
-- **Active phase:** Phase 2: reconcile production dependencies and image contracts.
-- **Last verified checkpoint:** Composer lock metadata and the accepted Laravel Boost dependency passed the phase 2 partial quality gate on 2026-09-09 at 13:31:08Z.
-- **Last successful checks:** Canonical identity checks and phase 1 quality gate passed; `composer validate --check-lock --strict`, production dependency dry-run, exact lock diff inspection, and `git diff --check` passed; phase 2 partial quality-gate verdict PASS.
-- **Open blockers:** Production image base and action digests remain to be resolved before phase 2 can close.
-- **Required approvals and gates:** Implementation and canonical name `1-1-5-envai-aaas` approved; Laravel Boost accepted for production; separate explicit approval is required before modifying `digitalygo/swarm`; deterministic tests, hybrid quality gates, focused security review, and successful live alpha publication remain required.
-- **Next action:** Reconcile the Composer lockfile and finalize production image contracts.
+- **Active phase:** Phase 4: implement pair-gated publication.
+- **Last verified checkpoint:** Production-image race winner passed real build and runtime verification, quality gate, and focused security review on 2026-09-09 at 19:43:41Z.
+- **Last successful checks:** Both root Dockerfiles built for `linux/amd64`; development Compose and Go tests passed; migration, app, worker, scheduler, and gateway smokes passed; image content and labels passed inspection; quality-gate verdict PASS; focused security verdict PASS.
+- **Open blockers:** The single-image Docker publish workflow must be replaced with pair-gated parallel build and scan behavior before remote publication.
+- **Required approvals and gates:** Implementation and canonical name `1-1-5-envai-aaas` approved; Laravel Boost accepted for production; separate explicit approval is required before modifying `digitalygo/swarm`; workflow deterministic tests, quality gate, focused security review, and successful live alpha publication remain required.
+- **Next action:** Implement and test pair-wide digest evidence, scan gating, serial promotion, notification, and dispatch.
 
 ## Planner baseline
 
@@ -222,7 +222,27 @@ The orchestrator appends only independently verified material checkpoints. Plann
 - **Decision and impact:** Accept Laravel Boost as requested and retain it in the production dependency graph. Carry base-image and action digest resolution into the production-image implementation before phase 2 closure.
 - **Next action:** Create the implementation branch and build both root production Dockerfiles with reviewed immutable base pins.
 
+#### Checkpoint 2026-09-09T19:43:41Z: image contracts and immutable pins completed
+
+- **Event:** Phase 2 completed when the production Dockerfiles resolved all base images and fetched extension sources to immutable digests or hashes.
+- **Planner prediction:** Production builds use reviewed, readable tag-plus-digest bases and frozen application dependency locks.
+- **Subagent claims:** PHP 8.5 CLI and Apache, Composer 2.10.3, Bun 1.4.2 Alpine, Go 1.26.6 Alpine, Alpine 3.24, and Redis 6.3.0 source were pinned; both image builds succeeded.
+- **Orchestrator finding:** Both Dockerfiles contain immutable base digests, the Redis source archive is hash-verified, Composer and Bun use frozen lockfiles, and no permissive platform bypass exists.
+- **Independently verified facts:** Both final production images and the Go development target built successfully for `linux/amd64`; image labels expose the expected source, revision, version, title, and description.
+- **Decision and impact:** Close phase 2 and retain these pins as the build baseline for remote Trivy evaluation. Base updates remain Renovate-managed follow-up work.
+- **Next action:** Complete phase 3 runtime verification and gates.
+
 ### Phase 3 execution checkpoints
+
+#### Checkpoint 2026-09-09T19:43:41Z: production image pair completed
+
+- **Event:** Phase 3 completed through a three-member backend race, independent verification, quality gate, and focused security review.
+- **Planner prediction:** Root `Dockerfile.control-plane` and `Dockerfile.execution-plane` build from app-local contexts, keep Sail unchanged, preserve the Go dev target, and produce non-root production runtimes.
+- **Subagent claims:** Candidate B produced two working images with role-aware control-plane startup and health, immutable supply-chain pins, and context hygiene; candidate A changed the Go context and control port; candidate C produced no implementation.
+- **Orchestrator finding:** Candidate A was eliminated for violating the app-local Go context and port 80 contract; candidate C failed cleanly; solution-architect selected B after queue, migration, Composer-script, OCI-label, and execution-health corrections. The winner was merged as `2ca0ee3`, and all race worktrees, branches, containers, networks, and volumes were removed.
+- **Independently verified facts:** `docker compose config`, shell syntax, three Buildx builds, Compose gateway builds, Go tests in the dev image, image metadata and content inspection, migration, `/up`, `/health`, worker, scheduler, healthcheck, extension, GD format, and secret/toolchain absence checks passed. Control image runs as `www-data` on port 80 and is 234,091,570 bytes; execution image runs as `gateway` on port 8081 and is 18,216,982 bytes. Quality-gate verdict PASS and focused security verdict PASS.
+- **Decision and impact:** Adopt candidate B. Queue defaults guarantee retry-after 240 exceeds worker timeout 180; migration is explicit and non-interactive; no normal role migrates or seeds. Image publication can now target the two root Dockerfiles.
+- **Next action:** Implement pair-gated publication without changing the verified image contracts.
 
 ### Phase 4 execution checkpoints
 
