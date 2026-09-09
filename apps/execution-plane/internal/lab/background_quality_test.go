@@ -187,11 +187,12 @@ func TestBackgroundAdmissionBlocksPromotionUntilDurable(t *testing.T) {
 	if q, _ := s.visible(cand.taskID); q != 0 {
 		t.Errorf("candidate duplicated in queue after promotion: %d occurrences, want 0", q)
 	}
-	// Wait for the promoted candidate to run to a terminal state and leave the
-	// running slot (promoted exactly once, then finalized once).
+	// Wait for the promoted candidate to run to a terminal state, leave the
+	// running slot, and drain session accounting (promoted exactly once, then
+	// finalized once).
 	waitForState(t, 3*time.Second, func() bool {
 		_, running := s.visible(cand.taskID)
-		return !running
+		return !running && sess.bgActive.Load() == 0
 	}, "candidate to leave the running slot after promotion")
 	tv, err := l.store.GetTask(context.Background(), cand.taskID)
 	if err != nil {

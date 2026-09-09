@@ -1,7 +1,7 @@
 ---
 document_type: mycelium-plan
 plan_id: 2026-09-08-dual-image-production-publishing
-status: blocked
+status: in-progress
 created_at: 2026-09-08
 planner: planner
 baseline_version: 2
@@ -18,9 +18,9 @@ last_updated_at: 2026-09-09
 - **Baseline identity:** `2026-09-08-dual-image-production-publishing`, baseline version 2, planner handoff on 2026-09-08.
 - **Execution baseline:** Commit `8360b2b7e4178fc6b538aab5b248ed3082c169d3` on `alpha`; only the planner-authored living plan was untracked.
 - **Active phase:** Phase 6: publish and verify the alpha image pair.
-- **Last verified checkpoint:** Pull request #30 passed all five required CI checks on 2026-09-09 at 20:42:49Z.
-- **Last successful checks:** Control-plane PHPUnit and Pint, execution-plane Go test and golangci-lint, and release-automation Python checks all completed successfully on the topic branch.
-- **Open blockers:** Pull request #30 is blocked by the required human review from `LorenzoCamporesi`; live release and GHCR publication cannot start before merge.
+- **Last verified checkpoint:** A CI-only scheduler-test race was corrected and passed 200 race-enabled repetitions plus the full Go suite on 2026-09-09 at 20:54:37Z.
+- **Last successful checks:** The initial pull-request revision passed all five checks; the flaky test correction passed targeted and full race-enabled Go verification plus quality-gate verdict PASS.
+- **Open blockers:** The corrected topic branch must pass GitHub CI, then pull request #30 still requires human review from `LorenzoCamporesi` before merge and live publication.
 - **Required approvals and gates:** Implementation and canonical name `1-1-5-envai-aaas` approved; Laravel Boost accepted for production; pull-request review remains required; separate explicit approval remains required before modifying `digitalygo/swarm`; the post-merge Release and Docker publish workflows must complete successfully.
 - **Next action:** Obtain the required review on pull request #30, merge without bypassing branch protection, and monitor the release and both image publications.
 
@@ -279,6 +279,16 @@ The orchestrator appends only independently verified material checkpoints. Plann
 - **Independently verified facts:** Control plane Pint and PHPUnit, execution plane golangci-lint and Go test, and release automation Python checks are all `SUCCESS` and terminal. The PR URL is `https://github.com/digitalygo/1-1-5-envai-aaas/pull/30`.
 - **Decision and impact:** Do not bypass branch protection. Pause before merge and release until the required human review is recorded.
 - **Next action:** A reviewer approves pull request #30; orchestrator then merges and watches Release plus Docker publish to completion.
+
+#### Checkpoint 2026-09-09T20:54:37Z: CI-only test race corrected
+
+- **Event:** A documentation-only follow-up reran CI and exposed the same pre-existing scheduler test race twice; a narrow test synchronization correction was completed.
+- **Planner prediction:** The full Go race suite must remain green before release.
+- **Subagent claims:** `TestBackgroundAdmissionBlocksPromotionUntilDurable` observed the intentional gap between removal from the running map and the later `bgActive` decrement. Waiting for both conditions removes the race without changing production code.
+- **Orchestrator finding:** `bgScheduler.execute` deletes the running entry, unlocks, enqueues the terminal background outcome, and only then decrements `bgActive`; the prior test predicate could therefore finish too early under CI load.
+- **Independently verified facts:** The first PR revision passed all checks; the subsequent revision and one failed-job rerun both failed only at `background_quality_test.go:206` with `bgActive=1`. After the correction, the target test passed 200 race-enabled repetitions, the full `go test -race ./...` suite passed, `gofmt` and `git diff --check` passed, and quality-gate verdict was PASS.
+- **Decision and impact:** Accept the stricter test wait because it preserves and strengthens the accounting assertion without changing runtime behavior. Push the correction, rerun PR checks, and retain the separate human-review gate.
+- **Next action:** Commit and push the test correction, then wait for all five PR checks and required review.
 
 ### Phase 7 execution checkpoints
 
