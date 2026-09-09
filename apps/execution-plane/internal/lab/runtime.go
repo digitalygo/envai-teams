@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/provider"
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/store"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/provider"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/store"
 )
 
 // errProviderProtocol is returned when a provider response violates the expected

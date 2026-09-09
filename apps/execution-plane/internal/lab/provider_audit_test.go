@@ -16,8 +16,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/config"
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/provider"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/config"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/provider"
 )
 
 const (

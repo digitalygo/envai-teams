@@ -23,5 +23,5 @@
 // All runtime settings come from the environment via ConfigFromEnv: the API
 // base URL, the bearer token, the organization, and the HTTP timeout.
 //
-// Monorepo: github.com/digitalygo/envai-api/apps/execution-plane/internal/sprites
+// Monorepo: github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/sprites
 package sprites

@@ -7,9 +7,9 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/msg"
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/provider"
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/store"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/msg"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/provider"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/store"
 )
 
 // errSessionPersistence is the stable wrapped sentinel for a session-level

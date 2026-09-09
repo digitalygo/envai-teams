@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/completions"
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/sprites"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/completions"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/sprites"
 )
 
 // fakeWriter captures the last written record for assertions. It implements

@@ -15,9 +15,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/clienttools"
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/fakesystem"
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/clienttools"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/fakesystem"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/orchestrator"
 )
 
 // Sentinel errors returned by the chat package. The gateway maps them to

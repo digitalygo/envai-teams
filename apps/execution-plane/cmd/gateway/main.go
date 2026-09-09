@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/gateway"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/gateway"
 )
 
 func main() {

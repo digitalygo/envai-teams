@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/fakesystem"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/fakesystem"
 )
 
 // provisionRecorder is a minimal fake-filesystem command server for the

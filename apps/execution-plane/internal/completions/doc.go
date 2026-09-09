@@ -20,5 +20,5 @@
 // The gateway installs the writer on the Runtime at router construction, so
 // completion metadata persists for every turn; nothing here depends on HTTP.
 //
-// Monorepo: github.com/digitalygo/envai-api/apps/execution-plane/internal/completions
+// Monorepo: github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/completions
 package completions

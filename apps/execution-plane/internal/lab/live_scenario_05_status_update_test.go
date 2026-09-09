@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/config"
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/task"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/config"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/task"
 )
 
 // Scenario 5 — status and same-task_id context delivery under a REAL mid-run

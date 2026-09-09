@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/provider"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/provider"
 )
 
 // TestParentToolExecutionPreservesFileCallOrder drives a sequence of dependent real

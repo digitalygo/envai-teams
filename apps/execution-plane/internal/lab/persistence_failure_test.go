@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/config"
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/store"
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/task"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/config"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/store"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/task"
 )
 
 // onDiskLab builds a real Lab on a temp-file SQLite store so the store can be

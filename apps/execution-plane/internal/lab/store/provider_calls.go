@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/provider"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/provider"
 )
 
 // RecordProviderCall persists a provider call with usage, reported cost and its

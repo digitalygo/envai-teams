@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/msg"
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/provider"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/msg"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/provider"
 	"golang.org/x/sync/errgroup"
 )
 

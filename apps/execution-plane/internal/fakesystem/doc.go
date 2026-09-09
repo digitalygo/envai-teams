@@ -16,5 +16,5 @@
 // (KnowledgePolicy, PolicyFS); and the MEMORY.md cap manager
 // (MemoryManager).
 //
-// Monorepo: github.com/digitalygo/envai-api/apps/execution-plane/internal/fakesystem
+// Monorepo: github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/fakesystem
 package fakesystem

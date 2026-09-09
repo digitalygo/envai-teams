@@ -35,9 +35,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab"
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/config"
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/loadreport"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/config"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/loadreport"
 )
 
 // defaultReportDir is the git-ignored directory (under apps/execution-plane/tmp)

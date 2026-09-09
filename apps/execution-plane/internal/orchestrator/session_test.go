@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/sprites"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/sprites"
 )
 
 // sessionCapableExecutor is a CodeExecutor that also implements
