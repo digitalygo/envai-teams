@@ -37,7 +37,8 @@ LABEL org.opencontainers.image.source="https://github.com/digitalygo/1-1-5-envai
     org.opencontainers.image.title="Envai AaaS execution plane" \
     org.opencontainers.image.description="Envai AaaS execution plane: Go gateway for agent team protocol streaming, team orchestration and tool dispatch."
 
-RUN apk add --no-cache ca-certificates \
+RUN apk upgrade --no-cache \
+    && apk add --no-cache ca-certificates \
     && addgroup -S gateway \
     && adduser -S -G gateway gateway
 
