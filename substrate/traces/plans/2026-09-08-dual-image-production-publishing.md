@@ -1,7 +1,7 @@
 ---
 document_type: mycelium-plan
 plan_id: 2026-09-08-dual-image-production-publishing
-status: in-progress
+status: blocked
 created_at: 2026-09-08
 planner: planner
 baseline_version: 2
@@ -18,11 +18,11 @@ last_updated_at: 2026-09-09
 - **Baseline identity:** `2026-09-08-dual-image-production-publishing`, baseline version 2, planner handoff on 2026-09-08.
 - **Execution baseline:** Commit `8360b2b7e4178fc6b538aab5b248ed3082c169d3` on `alpha`; only the planner-authored living plan was untracked.
 - **Active phase:** Phase 6: publish and verify the alpha image pair.
-- **Last verified checkpoint:** Full monorepo tests, production builds, runtime smokes, quality gates, and focused security reviews passed by 2026-09-09 at 20:37:52Z.
-- **Last successful checks:** `make test` passed Go and 1,968 Laravel tests with 6,106 assertions and one non-blocking risky signal; Pint passed; production image and role smokes passed; Actionlint, YAML, Python tests, and 97% helper coverage passed.
-- **Open blockers:** None before branch publication. Live GHCR build, Trivy scans, pair promotion, notification, and dispatch remain unverified until the alpha release runs.
-- **Required approvals and gates:** Implementation and canonical name `1-1-5-envai-aaas` approved; Laravel Boost accepted for production; separate explicit approval remains required before modifying `digitalygo/swarm`; the topic branch must pass GitHub CI and the resulting alpha image publication must complete successfully.
-- **Next action:** Commit this checkpoint, push the topic branch, open and validate a pull request to `alpha`, merge through the repository process, and monitor release plus dual-image publication to completion.
+- **Last verified checkpoint:** Pull request #30 passed all five required CI checks on 2026-09-09 at 20:42:49Z.
+- **Last successful checks:** Control-plane PHPUnit and Pint, execution-plane Go test and golangci-lint, and release-automation Python checks all completed successfully on the topic branch.
+- **Open blockers:** Pull request #30 is blocked by the required human review from `LorenzoCamporesi`; live release and GHCR publication cannot start before merge.
+- **Required approvals and gates:** Implementation and canonical name `1-1-5-envai-aaas` approved; Laravel Boost accepted for production; pull-request review remains required; separate explicit approval remains required before modifying `digitalygo/swarm`; the post-merge Release and Docker publish workflows must complete successfully.
+- **Next action:** Obtain the required review on pull request #30, merge without bypassing branch protection, and monitor the release and both image publications.
 
 ## Planner baseline
 
@@ -269,6 +269,16 @@ The orchestrator appends only independently verified material checkpoints. Plann
 - **Next action:** Publish the topic branch and use the pull-request path required by repository policy.
 
 ### Phase 6 execution checkpoints
+
+#### Checkpoint 2026-09-09T20:42:49Z: pull request green and awaiting review
+
+- **Event:** Topic branch publication and pull-request CI completed, but protected-branch review blocks merge.
+- **Planner prediction:** The topic branch follows the pull-request process and must pass all repository CI before release creation.
+- **Subagent claims:** All five checks passed; merge state is blocked only by required review.
+- **Orchestrator finding:** Pull request #30 targets `alpha`, requests review from `LorenzoCamporesi`, and has no review yet. The merge state is `BLOCKED` with `REVIEW_REQUIRED`.
+- **Independently verified facts:** Control plane Pint and PHPUnit, execution plane golangci-lint and Go test, and release automation Python checks are all `SUCCESS` and terminal. The PR URL is `https://github.com/digitalygo/1-1-5-envai-aaas/pull/30`.
+- **Decision and impact:** Do not bypass branch protection. Pause before merge and release until the required human review is recorded.
+- **Next action:** A reviewer approves pull request #30; orchestrator then merges and watches Release plus Docker publish to completion.
 
 ### Phase 7 execution checkpoints
 
