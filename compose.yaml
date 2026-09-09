@@ -174,7 +174,7 @@ services:
     gateway:
         build:
             context: ./apps/execution-plane
-            dockerfile: Dockerfile
+            dockerfile: ../../Dockerfile.execution-plane
         image: envai-gateway:local
         extra_hosts:
             - "host.docker.internal:host-gateway"
@@ -215,7 +215,7 @@ services:
     gateway-dev:
         build:
             context: ./apps/execution-plane
-            dockerfile: Dockerfile
+            dockerfile: ../../Dockerfile.execution-plane
             target: dev
         image: envai-gateway-dev:local
         extra_hosts:
