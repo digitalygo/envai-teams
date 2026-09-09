@@ -4,5 +4,5 @@
 // PHP. The chat is the only execution entity: messages open turns, replay and
 // steer apply per chat, and there is no run or session lifecycle. See
 // docs/envai-aaas-orchestrazione.md for design.
-// Monorepo: github.com/digitalygo/envai-api/apps/execution-plane/internal/gateway
+// Monorepo: github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/gateway
 package gateway

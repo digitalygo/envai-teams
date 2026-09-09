@@ -7,8 +7,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/clienttools"
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/fakesystem"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/clienttools"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/fakesystem"
 )
 
 type turnState struct {

@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/provider"
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/task"
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/vfs"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/provider"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/task"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/vfs"
 )
 
 // store_test verifies SQLite file semantics and task/event persistence strictly

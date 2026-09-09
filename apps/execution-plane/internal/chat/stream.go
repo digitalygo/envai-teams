@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/orchestrator"
 )
 
 // Stream serves the Agent Team Protocol SSE stream of the chat: it replays

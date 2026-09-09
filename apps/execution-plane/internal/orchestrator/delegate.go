@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/clienttools"
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/subagent"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/clienttools"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/subagent"
 	"golang.org/x/sync/errgroup"
 )
 

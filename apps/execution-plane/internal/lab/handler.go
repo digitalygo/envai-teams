@@ -11,8 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/msg"
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/store"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/msg"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/store"
 	"github.com/go-chi/chi/v5"
 )
 

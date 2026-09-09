@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/auth"
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/chat"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/auth"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/chat"
 	"github.com/go-chi/chi/v5"
 )
 

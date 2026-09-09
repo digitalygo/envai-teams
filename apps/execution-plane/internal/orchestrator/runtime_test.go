@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/subagent"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/subagent"
 )
 
 // TestRunHappyPath covers the no-delegation run: the events sequence starts

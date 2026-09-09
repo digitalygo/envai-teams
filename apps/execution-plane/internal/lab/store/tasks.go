@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/task"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/task"
 )
 
 // CreateTask persists a new task.

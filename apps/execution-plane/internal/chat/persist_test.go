@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/chatcontext"
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/orchestrator"
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/subagent"
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/trace"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/chatcontext"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/subagent"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/trace"
 )
 
 // contextUpsert records one chat_contexts write for assertions.

@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/digitalygo/envai-api/apps/execution-plane/internal/lab/store"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/store"
 )
 
 // structuredToolError renders a machine-readable tool error string that is fed
