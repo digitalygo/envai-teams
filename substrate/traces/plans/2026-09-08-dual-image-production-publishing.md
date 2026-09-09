@@ -18,9 +18,9 @@ last_updated_at: 2026-09-09
 - **Baseline identity:** `2026-09-08-dual-image-production-publishing`, baseline version 2, planner handoff on 2026-09-08.
 - **Execution baseline:** Commit `8360b2b7e4178fc6b538aab5b248ed3082c169d3` on `alpha`; only the planner-authored living plan was untracked.
 - **Active phase:** Phase 6: publish and verify the alpha image pair.
-- **Last verified checkpoint:** A CI-only scheduler-test race was corrected and passed 200 race-enabled repetitions plus the full Go suite on 2026-09-09 at 20:54:37Z.
-- **Last successful checks:** The initial pull-request revision passed all five checks; the flaky test correction passed targeted and full race-enabled Go verification plus quality-gate verdict PASS.
-- **Open blockers:** The corrected topic branch must pass GitHub CI, then pull request #30 still requires human review from `LorenzoCamporesi` before merge and live publication.
+- **Last verified checkpoint:** Live Trivy blockers from `v1.0.0-alpha.2` were remediated and both rebuilt images scanned clean locally on 2026-09-09 at 22:39:00Z.
+- **Last successful checks:** Composer and Go dependency integrity passed; full `make test` and Pint passed; both images rebuilt; local Trivy 0.69.3 reported zero HIGH or CRITICAL fixable findings; remediation quality-gate and focused security-review verdicts were PASS.
+- **Open blockers:** The security-update branch must pass pull-request CI and merge before `v1.0.0-alpha.3` can verify the complete remote build, both Trivy scan types, pair promotion, dispatch, and notification.
 - **Required approvals and gates:** Implementation and canonical name `1-1-5-envai-aaas` approved; Laravel Boost accepted for production; pull-request review remains required; separate explicit approval remains required before modifying `digitalygo/swarm`; the post-merge Release and Docker publish workflows must complete successfully.
 - **Next action:** Obtain the required review on pull request #30, merge without bypassing branch protection, and monitor the release and both image publications.
 
@@ -289,6 +289,26 @@ The orchestrator appends only independently verified material checkpoints. Plann
 - **Independently verified facts:** The first PR revision passed all checks; the subsequent revision and one failed-job rerun both failed only at `background_quality_test.go:206` with `bgActive=1`. After the correction, the target test passed 200 race-enabled repetitions, the full `go test -race ./...` suite passed, `gofmt` and `git diff --check` passed, and quality-gate verdict was PASS.
 - **Decision and impact:** Accept the stricter test wait because it preserves and strengthens the accounting assertion without changing runtime behavior. Push the correction, rerun PR checks, and retain the separate human-review gate.
 - **Next action:** Commit and push the test correction, then wait for all five PR checks and required review.
+
+#### Checkpoint 2026-09-09T22:39:00Z: live scan gate blocked vulnerable images safely
+
+- **Event:** Pull request #30 merged, Release run `34405022734` succeeded and created `v1.0.0-alpha.2`, then Docker publish run `34405278874` blocked both images during vulnerability scanning.
+- **Planner prediction:** Both untagged digests are scanned before pair promotion, and any component failure prevents all image tags and deployment dispatch.
+- **Subagent claims:** Control plane contained fixable Guzzle and CommonMark advisories; execution plane contained fixable OpenSSL, pgx, x/crypto, and x/text advisories. Promote and dispatch were skipped.
+- **Orchestrator finding:** The gate behaved as designed. No release tag was attached to either package, no partial pair was promoted, and no Swarm dispatch occurred. KChat notification completed.
+- **Independently verified facts:** Release run `34405022734` passed all jobs and published `v1.0.0-alpha.2`. Docker publish run `34405278874` validated and built both components, failed both vulnerability scans, skipped secret scans, evidence promotion, and dispatch, and finished with failure notification.
+- **Decision and impact:** Keep the blocking security policy and update vulnerable runtime dependencies rather than weakening Trivy. A new release is required because the immutable source commit for `v1.0.0-alpha.2` must remain unchanged.
+- **Next action:** Apply targeted dependency and runtime-package fixes, verify clean images locally, and publish through a follow-up pull request.
+
+#### Checkpoint 2026-09-09T22:39:00Z: vulnerability remediation verified locally
+
+- **Event:** All fixable HIGH and CRITICAL findings reported by the live run were remediated without broad application changes.
+- **Planner prediction:** A blocked alpha is corrected through a release-eligible follow-up commit and a new immutable prerelease.
+- **Subagent claims:** Composer updated four related packages; Go updated pgx and required transitive modules while eliminating x/crypto from the binary; Alpine upgraded OpenSSL to 3.5.8-r0.
+- **Orchestrator finding:** The Composer lock changes are limited to Guzzle, Promises, PSR-7, and CommonMark. Go module changes are limited to pgx and the required `golang.org/x` graph. The execution Dockerfile adds only fail-closed Alpine package upgrade behavior.
+- **Independently verified facts:** Composer validation, production audit, and install dry-run passed; Go module verification, vet, formatting, and full race tests passed; production images rebuilt; binary build information contains pgx 5.9.0 and no x/crypto; Alpine contains libcrypto3 and libssl3 3.5.8-r0; local Trivy 0.69.3 reports zero findings for both OS and language targets; `make test` passed Go and 1,968 Laravel tests with 6,106 assertions and one non-blocking risky signal; Pint passed; quality-gate verdict PASS; focused security verdict PASS; all ephemeral verification resources were removed.
+- **Decision and impact:** Proceed with a new `v1.0.0-alpha.3` candidate. Do not reuse or mutate the failed alpha.2 release.
+- **Next action:** Commit the security remediation and ledger, open the follow-up pull request, and monitor CI before merge.
 
 ### Phase 7 execution checkpoints
 
