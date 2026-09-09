@@ -17,12 +17,12 @@ last_updated_at: 2026-09-09
 - **Status:** In progress.
 - **Baseline identity:** `2026-09-08-dual-image-production-publishing`, baseline version 2, planner handoff on 2026-09-08.
 - **Execution baseline:** Commit `8360b2b7e4178fc6b538aab5b248ed3082c169d3` on `alpha`; only the planner-authored living plan was untracked.
-- **Active phase:** Phase 4: implement pair-gated publication.
-- **Last verified checkpoint:** Production-image race winner passed real build and runtime verification, quality gate, and focused security review on 2026-09-09 at 19:43:41Z.
-- **Last successful checks:** Both root Dockerfiles built for `linux/amd64`; development Compose and Go tests passed; migration, app, worker, scheduler, and gateway smokes passed; image content and labels passed inspection; quality-gate verdict PASS; focused security verdict PASS.
-- **Open blockers:** The single-image Docker publish workflow must be replaced with pair-gated parallel build and scan behavior before remote publication.
-- **Required approvals and gates:** Implementation and canonical name `1-1-5-envai-aaas` approved; Laravel Boost accepted for production; separate explicit approval is required before modifying `digitalygo/swarm`; workflow deterministic tests, quality gate, focused security review, and successful live alpha publication remain required.
-- **Next action:** Implement and test pair-wide digest evidence, scan gating, serial promotion, notification, and dispatch.
+- **Active phase:** Phase 6: publish and verify the alpha image pair.
+- **Last verified checkpoint:** Full monorepo tests, production builds, runtime smokes, quality gates, and focused security reviews passed by 2026-09-09 at 20:37:52Z.
+- **Last successful checks:** `make test` passed Go and 1,968 Laravel tests with 6,106 assertions and one non-blocking risky signal; Pint passed; production image and role smokes passed; Actionlint, YAML, Python tests, and 97% helper coverage passed.
+- **Open blockers:** None before branch publication. Live GHCR build, Trivy scans, pair promotion, notification, and dispatch remain unverified until the alpha release runs.
+- **Required approvals and gates:** Implementation and canonical name `1-1-5-envai-aaas` approved; Laravel Boost accepted for production; separate explicit approval remains required before modifying `digitalygo/swarm`; the topic branch must pass GitHub CI and the resulting alpha image publication must complete successfully.
+- **Next action:** Commit this checkpoint, push the topic branch, open and validate a pull request to `alpha`, merge through the repository process, and monitor release plus dual-image publication to completion.
 
 ## Planner baseline
 
@@ -246,7 +246,27 @@ The orchestrator appends only independently verified material checkpoints. Plann
 
 ### Phase 4 execution checkpoints
 
+#### Checkpoint 2026-09-09T20:25:29Z: pair-gated publication completed
+
+- **Event:** Phase 4 completed through a three-member backend race, correction cycle, independent verification, quality gate, and focused security review.
+- **Planner prediction:** Two build and scan legs run in parallel, while one serial promotion validates both evidence artifacts and creates no tags unless both scans pass.
+- **Subagent claims:** Candidate A and candidate C implemented the workflow and helper; candidate B failed without changes. Both completed candidates reported passing tests and near-complete helper coverage.
+- **Orchestrator finding:** Candidate A was eliminated because checkout followed artifact download and could delete promotion evidence, and because it retained a dead single-image CLI. Solution-architect selected candidate C after requiring stricter registry error parsing, complete coordinate validation before registry access, stateful registry tests, truthful dispatch failure, component status evidence, canonical artifact pins, and workflow regression tests. All corrections were applied before merge as `5c2b333`.
+- **Independently verified facts:** Actionlint and YAML parsing passed; Python compilation passed; 181 tests passed; focused Docker-publish tests passed; helper coverage reached 97% over 346 statements; `git diff --check` passed. Tests prove pair validation, explicit registry absence versus auth and network failure, no mutation on second-component pin collision, deterministic promotion order, idempotent retry, partial failure reporting, workflow checkout and artifact order, matrix gating, correct digest exporter, component status reporting, dispatch gating, and always-run notification. Quality-gate verdict PASS and focused security verdict PASS.
+- **Decision and impact:** Adopt the corrected candidate C. GHCR cannot provide cross-package transactional tagging, but both images are built and scanned before any tag, immutable pins are preflighted across the pair, successful build evidence is retained for failed-job retry, and no deployment dispatch occurs from partial promotion.
+- **Next action:** Run cumulative repository and production-image verification before publishing the alpha pair.
+
 ### Phase 5 execution checkpoints
+
+#### Checkpoint 2026-09-09T20:37:52Z: cumulative local verification completed
+
+- **Event:** Phase 5 completed with the repository's declared test commands and production runtime smokes.
+- **Planner prediction:** Both immutable images and all application planes remain healthy after the packaging and publication changes, and temporary resources are removed.
+- **Subagent claims:** The selected image candidate passed app, worker, scheduler, migrate, and gateway behavior before merge.
+- **Orchestrator finding:** The cumulative delta contains only the canonical identity migration, lock metadata alignment, root production images, pair-gated workflow and helper, tests, directive identity, Compose Dockerfile references, and living plan.
+- **Independently verified facts:** `make up`, `make test`, and `make pint` completed successfully; Go tests passed; Laravel reported 1,968 passing tests and 6,106 assertions with one non-blocking risky signal; Pint passed. The full production Buildx and disposable Postgres, Redis, migration, HTTP, worker, scheduler, extension, image-content, and non-root checks passed earlier on the same image implementation. `make down` stopped all services, and no test container or network remains running.
+- **Decision and impact:** Local verification is sufficient to advance to remote CI and GHCR validation. Existing named development volumes were preserved because their pre-task ownership could not be proven ephemeral.
+- **Next action:** Publish the topic branch and use the pull-request path required by repository policy.
 
 ### Phase 6 execution checkpoints
 
