@@ -1,0 +1,243 @@
+---
+document_type: mycelium-plan
+plan_id: 2026-09-08-dual-image-production-publishing
+status: in-progress
+created_at: 2026-09-08
+planner: planner
+baseline_version: 2
+execution_owner: orchestrator
+execution_started_at: 2026-09-09T12:16:05Z
+last_updated_at: 2026-09-09
+---
+
+# Repository rename and dual-image production publishing
+
+## Current execution snapshot
+
+- **Status:** In progress.
+- **Baseline identity:** `2026-09-08-dual-image-production-publishing`, baseline version 2, planner handoff on 2026-09-08.
+- **Execution baseline:** Commit `8360b2b7e4178fc6b538aab5b248ed3082c169d3` on `alpha`; only the planner-authored living plan was untracked.
+- **Active phase:** Phase 2: reconcile production dependencies and image contracts.
+- **Last verified checkpoint:** Composer lock metadata and the accepted Laravel Boost dependency passed the phase 2 partial quality gate on 2026-09-09 at 13:31:08Z.
+- **Last successful checks:** Canonical identity checks and phase 1 quality gate passed; `composer validate --check-lock --strict`, production dependency dry-run, exact lock diff inspection, and `git diff --check` passed; phase 2 partial quality-gate verdict PASS.
+- **Open blockers:** Production image base and action digests remain to be resolved before phase 2 can close.
+- **Required approvals and gates:** Implementation and canonical name `1-1-5-envai-aaas` approved; Laravel Boost accepted for production; separate explicit approval is required before modifying `digitalygo/swarm`; deterministic tests, hybrid quality gates, focused security review, and successful live alpha publication remain required.
+- **Next action:** Reconcile the Composer lockfile and finalize production image contracts.
+
+## Planner baseline
+
+### Baseline revision history
+
+- **Baseline version 1:** Proposed dual-image publication for the repository under its current `envai-api` identity, with production Dockerfiles colocated with their applications and a possible later Swarm integration.
+- **Baseline version 2:** Incorporates the commissioning clarification that Envai API is a new platform layer, not a replacement for the existing Envai backend. Repository rename now precedes implementation, both production Dockerfiles live at repository root, package names derive from the final repository name, and any future deployment is isolated from the existing Envai product stacks.
+
+### Problem statement
+
+The repository implements a new API and agent-runtime layer that can serve the Envai end-user product and unrelated external products. It does not replace `1-1-1-envai-be`, and it must not inherit or overwrite that product's deployment topology merely because both names contain Envai.
+
+The new layer has two independently deployable application planes, while the current Docker release workflow expects one nonexistent root Dockerfile and one GHCR package. Production needs two images built from the same release commit and carrying the same semantic version: a Laravel control-plane image and a Go execution-plane image. The workflow must build and scan both before adding any release tag to either package.
+
+The repository must be renamed before image implementation and publication. This prevents the old repository identity from leaking into the Go module path, OCI metadata, GHCR packages, dispatch payloads, documentation, and future deployment names.
+
+Publishing images is not deployment. The current `digitalygo/swarm` stacks `envai-alpha`, `envai-beta`, and `envai-main` belong to the existing Envai product and must remain untouched unless a later explicit integration decision says otherwise. This platform layer requires a distinct stack and service namespace.
+
+### Research and evidence
+
+- The commissioner explicitly confirmed that Envai API is a new provider layer for Envai and external projects, not a replacement for the existing Envai backend.
+- `docs/envai-aaas-infra.md` defines Laravel and Go as separate deploys behind a separate edge while sharing Postgres and Redis.
+- `apps/control-plane/substrate/directives/infrastructure/DRC-envai-aaas-control-execution-plane.md` keeps development Compose on the Sail image and requires Laravel to own migrations while Go connects through PgBouncer and never performs DDL.
+- `apps/control-plane/docker/8.5/Dockerfile` is development-only: it does not copy application code, depends on bind mounts, contains development tooling, and runs `artisan serve`.
+- `apps/execution-plane/Dockerfile` has a production final stage with a statically linked binary, a non-root user, port 8081, and no Go toolchain. Its production logic can move to a root production Dockerfile while its build context remains `apps/execution-plane`.
+- Repository identity is hardcoded across the Go module and internal imports. A read-only search found 92 files containing `digitalygo/envai-api`, `github.com/digitalygo/envai-api`, or the current GHCR identity. Renaming is therefore a real codebase-wide identity migration, not only a GitHub setting change.
+- `.github/workflows/docker-publish.yml` currently targets one root `./Dockerfile`. The live release `v1.0.0-alpha.1` reached this workflow and failed before build because that file does not exist.
+- The current publish helper verifies and promotes one arbitrary image reference, but it does not implement pair-wide evidence validation or pair-wide preflight.
+- Official `docker/build-push-action` inputs do not include top-level `push-by-digest`. Digest-only publishing must use the image exporter through `outputs`, as specified by the [Docker image and registry exporter documentation](https://docs.docker.com/build/exporters/image-registry/).
+- GitHub job dependency semantics skip a dependent job if any required matrix leg fails, as specified by the [GitHub Actions workflow syntax documentation](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax).
+- `composer validate --check-lock --strict` exits 2 because `apps/control-plane/composer.lock` is not synchronized with `composer.json`.
+- `digitalygo/laravel-action-request` currently makes `laravel/boost` a production dependency. Its treatment is awaiting colleague clarification.
+- No client expectation under `apps/control-plane/substrate/expectations/` defines deployment or container requirements.
+
+### Hypotheses, decisions, and rationale
+
+- **Planner prediction:** Rename the repository before Docker work. GitHub's redirect is useful for transition, but the local remote, Go module path, imports, docs, OCI metadata, workflow references, and future deployment identifiers should use the final canonical identity.
+- **Planner prediction:** The final name must describe a reusable platform or agent API rather than an Envai frontend backend replacement. The exact name remains a human decision.
+- **Planner prediction:** Derive flat package names from the final repository name: `ghcr.io/digitalygo/<final-repository-name>-control-plane` and `ghcr.io/digitalygo/<final-repository-name>-execution-plane`.
+- **Planner prediction:** Two images are the correct unit because the planes have different runtimes, scaling models, permissions, ports, and failure domains. A combined image would weaken those boundaries.
+- **Planner prediction:** Both packages receive exactly the same release version and source revision labels but different digests. The immutable deployment references are the component digest or `<version>-<12hex>` tag.
+- **Planner prediction:** Put both production Dockerfiles at repository root as `Dockerfile.control-plane` and `Dockerfile.execution-plane`.
+- **Planner prediction:** Move the production and development stages from `apps/execution-plane/Dockerfile` into root `Dockerfile.execution-plane`, then update development Compose to reference it while preserving build context `apps/execution-plane` and target `dev`. Do not duplicate the Go build logic in two Dockerfiles.
+- **Planner prediction:** Keep `apps/control-plane/docker/8.5/Dockerfile` unchanged as the development Sail image. `Dockerfile.control-plane` is the separate production image.
+- **Planner prediction:** Keep one `.dockerignore` in each application build context even though the Dockerfiles are at root. Never send `.env`, `.git`, local dependencies, tests, caches, or generated artifacts to BuildKit.
+- **Planner prediction:** Caddy remains a separate stock image and is not published by this repository.
+- **Planner prediction:** Build and scan the two components in parallel, then promote both serially in one job. Serial promotion reduces mutation races and permits a complete two-package preflight. GHCR has no cross-package transaction, so a registry error during promotion can still leave a partial but fully scanned tag set.
+- **Planner prediction:** Never roll back tags automatically after partial promotion. Record component state and retry promotion against the same verified digest artifacts.
+- **Planner prediction:** The Laravel image uses a reviewed digest-pinned official PHP 8.5 Apache base, serves only `public/` on port 80, runs as `www-data`, includes only required PHP extensions, enables OPcache, and uses `tini` for signal handling. This preserves the documented `control-plane:80` contract.
+- **Planner prediction:** Composer dependencies and Vite assets are built in separate stages with lockfile-frozen installs. No build credential, `.env`, application key, or provider token is persisted in any layer.
+- **Planner prediction:** One control-plane image supports `app`, `queue-worker`, `scheduler`, and one-shot `migrate` services through explicit deployment commands. It never migrates or seeds automatically during normal startup.
+- **Planner prediction:** Do not copy sibling-only Passport, Horizon, Reverb, Nightwatch, Deno, LibreOffice, FFmpeg, Java, MySQL, editor, Xdebug, PCOV, or permissive `--ignore-platform-reqs` behavior.
+- **Planner prediction:** A release-eligible `build:` commit after `v1.0.0-alpha.1` should produce `v1.0.0-alpha.2` under the current in-flight prerelease algorithm. The old release remains untouched because its source commit cannot contain the new Dockerfiles.
+- **Planner prediction:** Any future Swarm work creates a distinct stack for this platform layer. It does not replace or rename `envai-alpha`, `envai-beta`, `envai-main`, or their `1-1-1-envai-be` services.
+
+### Planned phases
+
+#### Phase 1: rename the repository and stabilize its identity
+
+- **Objective:** Establish the final canonical identity before Docker packages, source labels, and deployment references exist.
+- **Planner predictions:** GitHub repository rename preserves repository history, branches, releases, and redirects, but the codebase must intentionally update the Go module and hardcoded references. The existing release `v1.0.0-alpha.1` remains part of release history under the renamed repository.
+- **Proposed steps:**
+  1. Select and approve the final repository name and corresponding package base names.
+  2. Inventory GitHub Actions secrets, environments, branch protections, package permissions, webhooks, app installations, fine-grained token access, and external links before rename.
+  3. Rename the GitHub repository, update the local `origin` to the canonical URL, and verify fetch and push without relying on redirects.
+  4. Change `apps/execution-plane/go.mod` and every internal Go import from the old module path to the final path in one mechanical identity change.
+  5. Update authoritative repository documentation, badges, source links, CI references, dispatch payload expectations, and repository catalog entries. Preserve historical trace text where rewriting it would falsify past evidence.
+  6. Search for the old identity again and classify every remaining occurrence as historical evidence, intentional compatibility reference, or defect.
+  7. Run all Go, Laravel, Python release, and workflow validation before beginning Docker implementation.
+- **Predicted verification:** GitHub repository metadata inspection, canonical remote check, old-name search, `go list ./...`, `go test -race ./...`, golangci-lint, Laravel tests, Pint, Python release tests, Actionlint, and a no-release verification for the identity-only commit when its Conventional Commit type is non-releasing.
+- **Completion criterion:** The final repository name is canonical across GitHub, local Git, Go module imports, active docs, workflows, and integration payloads; CI passes; remaining old-name references are only explicit historical evidence.
+
+#### Phase 2: reconcile production dependencies and image contracts
+
+- **Objective:** Remove known dependency ambiguity before baking production artifacts.
+- **Planner predictions:** `composer.lock` requires a metadata update caused by the `ext-gd` change. The resulting lock diff should be narrow. The transitive `laravel/boost` production dependency requires explicit acceptance or a separately approved upstream correction.
+- **Proposed steps:**
+  1. Reconcile `composer.lock` using Composer without broad dependency upgrades and inspect the full lock diff.
+  2. Run strict Composer validation and a production `composer install --no-dev` dry build on the target PHP platform without `--ignore-platform-reqs`.
+  3. Incorporate the colleague's decision about Laravel Boost and verify that the resulting production dependency graph is intentional.
+  4. Resolve and record digest pins for PHP, Composer, Bun, Go, Alpine, and any new actions used by the workflow.
+  5. Freeze final component names, contexts, root Dockerfile paths, ports, runtime users, OCI labels, and supported architecture as `linux/amd64`.
+- **Predicted verification:** `composer validate --check-lock --strict`, `composer install --no-dev --dry-run`, lock diff inspection, production package audit, and registry manifest inspection for each proposed base digest.
+- **Completion criterion:** Composer validation passes, no unexplained dependency drift exists, Boost production treatment is resolved, and all image contracts and supply-chain pins are recorded.
+
+#### Phase 3: build production images from root Dockerfiles
+
+- **Objective:** Produce two immutable, secret-free images from clearly named root Dockerfiles without changing the development architecture.
+- **Planner predictions:** New root files are `Dockerfile.control-plane` and `Dockerfile.execution-plane`. New context filters are `apps/control-plane/.dockerignore` and `apps/execution-plane/.dockerignore`. Production support files may live under `apps/control-plane/docker/production/`. `apps/execution-plane/Dockerfile` is removed after its stages move to the root file, and `compose.yaml` is updated to reference `../../Dockerfile.execution-plane` while retaining `apps/execution-plane` as build context.
+- **Proposed steps:**
+  1. Move the existing Go builder, development, and runtime stages into root `Dockerfile.execution-plane` without changing their observable behavior.
+  2. Update both `gateway` and `gateway-dev` Compose definitions to use the root execution-plane Dockerfile while preserving contexts, targets, commands, and caches.
+  3. Implement root `Dockerfile.control-plane` with separate vendor, asset, extension, and runtime stages.
+  4. Install the minimum extensions required by Composer and exercised behavior, including PostgreSQL PDO, GD with required formats, Redis, mbstring, intl, zip, pcntl, and OPcache.
+  5. Configure Apache to serve only `public/`, preserve authorization headers, emit logs to stdout and stderr, and run under the non-root runtime user on port 80.
+  6. Create writable runtime directories with least privilege while keeping application and vendor code root-owned and read-only.
+  7. Define explicit app, worker, scheduler, and migration commands without automatic migrations or seeding.
+  8. Add OCI source, revision, version, title, and description labels to both images.
+  9. Add context-specific ignore files and prove `.env`, auth files, caches, local dependencies, and repository metadata are excluded.
+- **Predicted verification:** `docker compose config`; development gateway and gateway-dev builds; production builds with `docker buildx build --file Dockerfile.control-plane apps/control-plane` and `docker buildx build --file Dockerfile.execution-plane apps/execution-plane`; image history, label, user, entrypoint, file, and installed-tool inspection.
+- **Completion criterion:** Both root Dockerfiles build from their app-local contexts, existing development workflows remain valid, final images run as non-root, and no secret or development artifact is embedded.
+
+#### Phase 4: implement pair-gated publication
+
+- **Objective:** Publish untagged digests in parallel and add tags only after both image scans pass.
+- **Planner predictions:** `.github/workflows/docker-publish.yml`, `.github/scripts/docker-publish.py`, and `.github/scripts/tests/test_docker_publish.py` change. Existing release, trigger-build, Renovate, and per-plane CI workflows remain unchanged except where script compilation wiring is strictly necessary.
+- **Proposed steps:**
+  1. Replace the single root Dockerfile gate with validation of `Dockerfile.control-plane`, `Dockerfile.execution-plane`, and the fixed package mapping derived from the final repository name.
+  2. Add a `build-scan` matrix with `fail-fast: false` for control plane and execution plane. Each leg checks out the exact release SHA, uses its app-local context, root Dockerfile, component-specific cache scope, and `outputs: type=image,name=<package>,push-by-digest=true,name-canonical=true,push=true`.
+  3. Verify each remote digest as a single `linux/amd64` image, run independent blocking Trivy vulnerability and secret scans, and upload a short-lived evidence artifact containing component, package, release, full SHA, and digest.
+  4. Make one serial `promote` job depend on the complete matrix. Reject missing, duplicate, malformed, or cross-release evidence before any tag mutation.
+  5. Compute release alias eligibility once inside a repository-wide promotion concurrency boundary.
+  6. Preflight immutable pins on both packages. Promote version and immutable tags for both packages, followed by eligible rolling aliases, verifying every remote tag against its scanned digest.
+  7. Dispatch to Swarm once only after both promotions complete, including both package and digest references. Keep KChat notification on `always()` with component-specific outcome data.
+  8. Preserve idempotent retry against the same digests and make partial promotion visible without destructive rollback.
+- **Predicted verification:** Actionlint, YAML parsing, Python compilation, and tests covering both evidence records, either-leg failure, missing artifact, mismatched SHA or release, authorization or network lookup failure, immutable-pin conflict, partial promotion, idempotent retry, and alias eligibility. Executable Python delta coverage remains between 80% and 100%.
+- **Completion criterion:** Tests prove that neither package is tagged if either build or scan fails, both packages receive identical tag sets after success, dispatch happens once after complete promotion, and failure notification identifies the affected component.
+
+#### Phase 5: run local production smokes
+
+- **Objective:** Prove the final images perform their production roles without development mounts or toolchains.
+- **Planner predictions:** Ephemeral Postgres, PgBouncer, and Redis resources are required for meaningful smokes and must be removed when testing completes.
+- **Proposed steps:**
+  1. Start disposable dependencies with isolated names and ports.
+  2. Run the control-plane migration as a one-shot command, then start the app with runtime-only secrets and verify `/up` plus representative authenticated and image-format paths.
+  3. Start queue-worker and scheduler commands separately, verify readiness and SIGTERM behavior, and enforce worker timeout below queue `retry_after` with sufficient shutdown grace.
+  4. Start the execution plane as its non-root user with PgBouncer, Redis, and JWKS connectivity; verify `/health`, database role restrictions, cancellation, and SIGTERM shutdown.
+  5. Verify there are no automatic migrations or seeds on app or gateway startup.
+  6. Stop and remove all disposable resources.
+- **Predicted verification:** HTTP probes, process and user inspection, migration exit status, queue test job, scheduler process check, gateway health and integration tests, log inspection, and cleanup verification.
+- **Completion criterion:** Both images run their intended roles from immutable content, pass health and shutdown checks, respect migration ownership, and leave no test resource running.
+
+#### Phase 6: publish and verify the alpha image pair
+
+- **Objective:** Exercise the complete remote build, scan, promotion, notification, and dispatch chain under the final repository identity.
+- **Planner predictions:** A release-eligible `build:` commit on `alpha` creates `v1.0.0-alpha.2`. Both final-name packages receive matching version and pin tags only after both remote scans pass.
+- **Proposed steps:**
+  1. Run repository tests, Actionlint, Dockerfile linting, both local image builds, differential coverage, the hybrid quality gate, and a focused security review.
+  2. Commit with a release-eligible Conventional Commit, push through the approved branch process, and monitor every Release and Docker publish job to completion.
+  3. Verify both GHCR package associations, visibility, digest ownership, OCI labels, tag sets, and equality with the digests scanned in the run.
+  4. Verify a single successful Swarm dispatch and KChat outcome without claiming that deployment occurred.
+  5. Record live evidence and limitations in the execution ledger and final operation record.
+- **Predicted verification:** Green GitHub Actions runs, two remote digest inspections through Crane, Trivy step results, exact tag-to-digest checks, notification result, dispatch result, and clean local worktree.
+- **Completion criterion:** `v1.0.0-alpha.2` publishes a fully verified control-plane and execution-plane image pair with no pre-scan tags and no unresolved blocking quality or security finding.
+
+#### Phase 7: prepare a distinct production deployment
+
+- **Objective:** Convert the published pair into a safe rollout for the new platform layer without altering the existing Envai backend product.
+- **Planner predictions:** This phase changes `digitalygo/swarm`, not this repository, and cannot start without explicit cross-repository approval. It creates a new stack and service namespace derived from the final repository or platform name. Existing Envai product stacks and `1-1-1-envai-be` services remain intact.
+- **Proposed steps:**
+  1. Design a separate stack for control plane, queue worker, scheduler, migration job, execution gateway, edge routing, PgBouncer, Redis, and Postgres roles.
+  2. Consume immutable component digests or version-SHA tags as one release pair.
+  3. Run migration once before application rollout, then deploy Laravel and Go independently behind the edge.
+  4. Configure secrets, healthchecks, resource limits, logging rotation, capability drops, read-only filesystems where compatible, update order, rollback, and gateway drain behavior.
+  5. Expose the platform to Envai and external consumers through an explicit integration boundary rather than treating it as the existing Envai backend.
+  6. Validate edge routes so streaming never traverses PHP.
+- **Predicted verification:** Swarm config validation, Renovate ownership, isolated staging deployment, migration and rollback rehearsal, edge route probes, SSE tests, auth and JWKS tests, healthchecks, and observed service stability before production promotion.
+- **Completion criterion:** A separately approved, distinctly named deployment consumes both verified image digests as one coordinated platform release and passes production readiness checks without changing the existing Envai application stack.
+
+## Execution ledger
+
+### Ledger rules
+
+The orchestrator appends only independently verified material checkpoints. Planner predictions remain frozen at baseline version 2. Any scope, behavior, or file-set deviation is recorded in the plan-variation ledger and follows the applicable approval gate.
+
+### Phase 1 execution checkpoints
+
+#### Checkpoint 2026-09-09T12:16:05Z: execution baseline blocked on repository name
+
+- **Event:** Execution started for phase 1 but cannot perform the repository rename until the final name is provided.
+- **Planner prediction:** Repository rename precedes Docker and GHCR work, and package names derive from the final canonical repository name.
+- **Subagent claims:** None.
+- **Orchestrator finding:** The user approved execution and explicitly accepted Laravel Boost for production but did not provide the final repository name.
+- **Independently verified facts:** `chezmoi update --force` exited 0; local and remote default branch are both `alpha`; `HEAD` is `8360b2b7e4178fc6b538aab5b248ed3082c169d3`; the only untracked task artifact is this living plan; a workspace status record was written under the gitignored status directory.
+- **Decision and impact:** Accept Laravel Boost as an intentional production dependency. Preserve the phase order and block before any repository, code, workflow, or remote change because package and module identities depend on the missing name.
+- **Next action:** Human provides the final repository name.
+
+#### Checkpoint 2026-09-09T13:25:08Z: canonical identity migration completed
+
+- **Event:** Phase 1 completed after the remote rename and active-code identity migration.
+- **Planner prediction:** The canonical remote, Go module path, active imports, documentation, and future package identity use the final repository name before Docker work starts.
+- **Subagent claims:** The remote was updated and synchronized; 91 tracked files changed only for module, import, package-documentation, and directive identity references; all Go checks passed.
+- **Orchestrator finding:** Local `origin` now targets `https://github.com/digitalygo/1-1-5-envai-aaas.git`; active Go code and the infrastructure directive use the new canonical identity; historical traces remain unchanged; the local repository catalog now distinguishes EnvAI AaaS from the existing EnvAI product.
+- **Independently verified facts:** Local `alpha` matched `origin/alpha` at baseline `8360b2b7e4178fc6b538aab5b248ed3082c169d3`; `go list ./...`, `gofmt -l`, `go vet ./...`, and `go test -race ./...` passed; no old identity remains outside historical traces and ignored scratch files; `git diff --check` passed; quality-gate verdict PASS.
+- **Decision and impact:** Accept canonical repository name `1-1-5-envai-aaas` and package bases `1-1-5-envai-aaas-control-plane` and `1-1-5-envai-aaas-execution-plane`. Advance to dependency and image-contract reconciliation without pushing an intermediate release-triggering commit.
+- **Next action:** Reconcile `composer.lock`, retain the accepted Laravel Boost dependency, and resolve production build pins.
+
+### Phase 2 execution checkpoints
+
+#### Checkpoint 2026-09-09T13:31:08Z: dependency decisions reconciled
+
+- **Event:** Composer lock metadata was synchronized and Laravel Boost was accepted; supply-chain pin selection remains open.
+- **Planner prediction:** The stale lock resulted from the existing `ext-gd` platform requirement and should require no package-version drift.
+- **Subagent claims:** `composer update --lock --no-install --no-scripts` changed only the content hash and added `ext-gd` to the lock platform section; Laravel Boost remains v2.4.5.
+- **Orchestrator finding:** Exact diff inspection confirmed no dependency version or package metadata change.
+- **Independently verified facts:** `composer validate --check-lock --strict` passed; `composer install --no-dev --dry-run --no-scripts` passed; `git diff --check` passed; quality-gate verdict PASS with no blocking finding.
+- **Decision and impact:** Accept Laravel Boost as requested and retain it in the production dependency graph. Carry base-image and action digest resolution into the production-image implementation before phase 2 closure.
+- **Next action:** Create the implementation branch and build both root production Dockerfiles with reviewed immutable base pins.
+
+### Phase 3 execution checkpoints
+
+### Phase 4 execution checkpoints
+
+### Phase 5 execution checkpoints
+
+### Phase 6 execution checkpoints
+
+### Phase 7 execution checkpoints
+
+## Plan-variation ledger
+
+## Closure evidence
+
+### Final outcome
+
+### Quality and security evidence
+
+### Operation record
