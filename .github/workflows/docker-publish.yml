@@ -87,6 +87,10 @@ jobs:
             echo "::error::Required production Dockerfile not found at repository root: ./Dockerfile.execution-plane"
             exit 1
           fi
+          if [ ! -f ./Dockerfile.edge ]; then
+            echo "::error::Required production Dockerfile not found at repository root: ./Dockerfile.edge"
+            exit 1
+          fi
 
   build-scan:
     name: Build and scan (${{ matrix.component }})
@@ -106,6 +110,9 @@ jobs:
           - component: execution-plane
             context: ./apps/execution-plane
             file: ./Dockerfile.execution-plane
+          - component: edge
+            context: ./infra/edge
+            file: ./Dockerfile.edge
     env:
       COMPONENT: ${{ matrix.component }}
       IMAGE: ${{ needs.validate.outputs.image_base }}-${{ matrix.component }}
@@ -263,8 +270,10 @@ jobs:
     outputs:
       control_plane_reference: ${{ steps.promote.outputs.control_plane_reference }}
       execution_plane_reference: ${{ steps.promote.outputs.execution_plane_reference }}
+      edge_reference: ${{ steps.promote.outputs.edge_reference }}
       control_plane_digest: ${{ steps.promote.outputs.control_plane_digest }}
       execution_plane_digest: ${{ steps.promote.outputs.execution_plane_digest }}
+      edge_digest: ${{ steps.promote.outputs.edge_digest }}
       release_tag: ${{ steps.promote.outputs.release_tag }}
       sha: ${{ steps.promote.outputs.sha }}
       promoted: ${{ steps.promote.outputs.promoted }}
@@ -293,6 +302,12 @@ jobs:
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: evidence-execution-plane
+          path: evidence
+
+      - name: Download edge evidence
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: evidence-edge
           path: evidence
 
       - name: Log in to GHCR
@@ -340,7 +355,7 @@ jobs:
             echo "::notice::Channel alias '${CHANNEL}' will not be moved: release ${RELEASE_TAG} is not the newest release in its channel (newest v${latest})"
           fi
 
-      - name: Promote scanned image pair
+      - name: Promote scanned images
         id: promote
         env:
           IMAGE_BASE: ${{ env.IMAGE_BASE }}
@@ -356,7 +371,7 @@ jobs:
             alias_flag="--no-alias-eligible"
           fi
           python3 .github/scripts/docker-publish.py promote \
-            --evidence evidence/evidence-control-plane.json evidence/evidence-execution-plane.json \
+            --evidence evidence/evidence-control-plane.json evidence/evidence-execution-plane.json evidence/evidence-edge.json \
             --expected-image-base "${IMAGE_BASE}" \
             --release-tag "${RELEASE_TAG}" \
             --channel "${CHANNEL}" \
@@ -376,12 +391,13 @@ jobs:
       SWARM_REPOSITORY_DISPATCH_TOKEN: ${{ secrets.SWARM_REPOSITORY_DISPATCH_TOKEN }}
       CONTROL_PLANE_REF: ${{ needs.promote.outputs.control_plane_reference }}
       EXECUTION_PLANE_REF: ${{ needs.promote.outputs.execution_plane_reference }}
+      EDGE_REF: ${{ needs.promote.outputs.edge_reference }}
       RELEASE_TAG: ${{ needs.promote.outputs.release_tag }}
       COMMIT_SHA: ${{ needs.promote.outputs.sha }}
     steps:
       - name: Dispatch swarm renovate run
         run: |
-          if [ -z "${RELEASE_TAG}" ] || [ -z "${COMMIT_SHA}" ] || [ -z "${CONTROL_PLANE_REF}" ] || [ -z "${EXECUTION_PLANE_REF}" ]; then
+          if [ -z "${RELEASE_TAG}" ] || [ -z "${COMMIT_SHA}" ] || [ -z "${CONTROL_PLANE_REF}" ] || [ -z "${EXECUTION_PLANE_REF}" ] || [ -z "${EDGE_REF}" ]; then
             echo "::error::Required promote outputs missing for swarm dispatch"
             exit 1
           fi
@@ -408,7 +424,8 @@ jobs:
             --arg run_id "${GITHUB_RUN_ID}" \
             --arg cp_ref "${CONTROL_PLANE_REF}" \
             --arg ep_ref "${EXECUTION_PLANE_REF}" \
-            '{event_type: "renovate-run", client_payload: {source_repository: $repository, release_tag: $tag, commit: $sha, run_id: $run_id, control_plane_reference: $cp_ref, execution_plane_reference: $ep_ref}}')"
+            --arg edge_ref "${EDGE_REF}" \
+            '{event_type: "renovate-run", client_payload: {source_repository: $repository, release_tag: $tag, commit: $sha, run_id: $run_id, control_plane_reference: $cp_ref, execution_plane_reference: $ep_ref, edge_reference: $edge_ref}}')"
           status="$(curl -s -o /dev/null -w '%{http_code}' -X POST "${dispatch_url}" \
             -H "Authorization: Bearer ${SWARM_REPOSITORY_DISPATCH_TOKEN}" \
             -H "Accept: application/vnd.github+json" \
@@ -449,6 +466,13 @@ jobs:
           name: status-execution-plane
           path: status
 
+      - name: Download edge status
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        continue-on-error: true
+        with:
+          name: status-edge
+          path: status
+
       - name: Send KChat notification
         env:
           KCHAT_WEBHOOK_URL: ${{ secrets.KCHAT_WEBHOOK_URL }}
@@ -461,6 +485,7 @@ jobs:
           DISPATCH_RESULT: ${{ needs.dispatch.result }}
           CONTROL_PLANE_REF: ${{ needs.promote.outputs.control_plane_reference }}
           EXECUTION_PLANE_REF: ${{ needs.promote.outputs.execution_plane_reference }}
+          EDGE_REF: ${{ needs.promote.outputs.edge_reference }}
         run: |
           if [ -z "${KCHAT_WEBHOOK_URL}" ]; then
             echo "KChat notification skipped: KCHAT_WEBHOOK_URL is not configured"
@@ -471,37 +496,31 @@ jobs:
           if [ "${VALIDATE_RESULT}" = "success" ] && [ "${BUILD_SCAN_RESULT}" = "success" ] && [ "${PROMOTE_RESULT}" = "success" ] && [ "${DISPATCH_RESULT}" = "success" ]; then
             outcome="success"
           fi
-          cp_status="not run"
-          if [ -f status/status-control-plane.json ]; then
-            cp_outcome="$(jq -r .status status/status-control-plane.json 2>/dev/null || echo 'unknown')"
-            if [ "${cp_outcome}" = "success" ]; then
-              cp_status="success (${CONTROL_PLANE_REF:-scanned})"
-            else
-              failed_step="$(jq -r 'to_entries[] | select(.key != "component" and .key != "status" and .value == "failure") | .key' status/status-control-plane.json 2>/dev/null | tr '\n' ',' | sed 's/,$//')"
-              cp_status="failed (${failed_step:-${cp_outcome}})"
+          status_text=""
+          for component in control-plane execution-plane edge; do
+            case "${component}" in
+              control-plane) component_ref="${CONTROL_PLANE_REF}" ;;
+              execution-plane) component_ref="${EXECUTION_PLANE_REF}" ;;
+              edge) component_ref="${EDGE_REF}" ;;
+            esac
+            component_status="not run"
+            if [ -f "status/status-${component}.json" ]; then
+              component_outcome="$(jq -r .status "status/status-${component}.json" 2>/dev/null || echo 'unknown')"
+              if [ "${component_outcome}" = "success" ]; then
+                component_status="success (${component_ref:-scanned})"
+              else
+                failed_step="$(jq -r 'to_entries[] | select(.key != "component" and .key != "status" and .value == "failure") | .key' "status/status-${component}.json" 2>/dev/null | tr '\n' ',' | sed 's/,$//')"
+                component_status="failed (${failed_step:-${component_outcome}})"
+              fi
+            elif [ -n "${component_ref}" ]; then
+              component_status="success (${component_ref})"
+            elif [ "${BUILD_SCAN_RESULT}" != "success" ]; then
+              component_status="failed or missing"
             fi
-          elif [ -n "${CONTROL_PLANE_REF}" ]; then
-            cp_status="success (${CONTROL_PLANE_REF})"
-          elif [ "${BUILD_SCAN_RESULT}" != "success" ]; then
-            cp_status="failed or missing"
-          fi
+            status_text="${status_text}${status_text:+; }${component}: ${component_status}"
+          done
 
-          ep_status="not run"
-          if [ -f status/status-execution-plane.json ]; then
-            ep_outcome="$(jq -r .status status/status-execution-plane.json 2>/dev/null || echo 'unknown')"
-            if [ "${ep_outcome}" = "success" ]; then
-              ep_status="success (${EXECUTION_PLANE_REF:-scanned})"
-            else
-              failed_step="$(jq -r 'to_entries[] | select(.key != "component" and .key != "status" and .value == "failure") | .key' status/status-execution-plane.json 2>/dev/null | tr '\n' ',' | sed 's/,$//')"
-              ep_status="failed (${failed_step:-${ep_outcome}})"
-            fi
-          elif [ -n "${EXECUTION_PLANE_REF}" ]; then
-            ep_status="success (${EXECUTION_PLANE_REF})"
-          elif [ "${BUILD_SCAN_RESULT}" != "success" ]; then
-            ep_status="failed or missing"
-          fi
-
-          text="Docker publish ${outcome} for ${GITHUB_REPOSITORY} ${RELEASE_TAG} (${BRANCH}) at ${COMMIT_SHA}: validate=${VALIDATE_RESULT} build-scan=${BUILD_SCAN_RESULT} promote=${PROMOTE_RESULT} dispatch=${DISPATCH_RESULT}; control-plane: ${cp_status}; execution-plane: ${ep_status}"
+          text="Docker publish ${outcome} for ${GITHUB_REPOSITORY} ${RELEASE_TAG} (${BRANCH}) at ${COMMIT_SHA}: validate=${VALIDATE_RESULT} build-scan=${BUILD_SCAN_RESULT} promote=${PROMOTE_RESULT} dispatch=${DISPATCH_RESULT}; ${status_text}"
           payload="$(jq -n --arg text "${text}" '{text: $text}')"
           code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 \
             -H "Content-Type: application/json" \

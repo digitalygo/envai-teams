@@ -15,7 +15,7 @@ PLATFORM = "linux/amd64"
 IMMUTABLE_PIN_RE = re.compile(
     r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:alpha|beta)\.[1-9][0-9]*)?-[0-9a-f]{12}\Z"
 )
-EXPECTED_COMPONENTS = ("control-plane", "execution-plane")
+EXPECTED_COMPONENTS = ("control-plane", "execution-plane", "edge")
 SHA_RE = re.compile(r"^[0-9a-f]{40}\Z")
 SHORT_SHA_RE = re.compile(r"^[0-9a-f]{12}\Z")
 RELEASE_TAG_RE = re.compile(
@@ -295,15 +295,17 @@ def load_evidence(path: str) -> BuildEvidence:
     )
 
 
-def validate_evidence_pair(
+def validate_evidence_set(
     evidence_items: list[BuildEvidence],
     *,
     expected_image_base: str,
     expected_release: str,
     expected_sha: str,
 ) -> dict[str, BuildEvidence]:
-    if len(evidence_items) != 2:
-        raise DockerPublishError(f"expected exactly two evidence items, got {len(evidence_items)}")
+    if len(evidence_items) != len(EXPECTED_COMPONENTS):
+        raise DockerPublishError(
+            f"expected exactly {len(EXPECTED_COMPONENTS)} evidence items, got {len(evidence_items)}"
+        )
     base = (expected_image_base or "").strip().lower()
     if IMAGE_RE.match(base) is None:
         raise DockerPublishError(f"expected image base {expected_image_base!r} is not a valid registry repository")
@@ -352,7 +354,7 @@ def preflight_immutable_pins(
                 )
 
 
-def plan_pair_promotion(
+def plan_promotion(
     by_component: dict[str, BuildEvidence],
     *,
     release_tag: str,
@@ -408,7 +410,7 @@ def promote_tag(check: DigestCheck, target: PromotionTarget, runner=None) -> str
     return ref
 
 
-def promote_pair(
+def promote_images(
     by_component: dict[str, BuildEvidence],
     *,
     release_tag: str,
@@ -428,6 +430,10 @@ def promote_pair(
         sha=target_sha,
         short_sha=short_sha,
     )
+    if len(by_component) != len(EXPECTED_COMPONENTS):
+        raise DockerPublishError(
+            f"expected exactly {len(EXPECTED_COMPONENTS)} components, got {len(by_component)}"
+        )
     for comp in EXPECTED_COMPONENTS:
         if comp not in by_component:
             raise DockerPublishError(f"missing evidence for component {comp!r}")
@@ -436,7 +442,7 @@ def promote_pair(
                 f"component {comp!r} sha {by_component[comp].sha!r} does not match expected sha {target_sha!r}"
             )
 
-    plan = plan_pair_promotion(
+    plan = plan_promotion(
         by_component,
         release_tag=release_tag,
         channel=channel,
@@ -466,17 +472,21 @@ def promote_pair(
             ) from exc
 
     if output_path:
-        cp = by_component["control-plane"]
-        ep = by_component["execution-plane"]
+        outputs = {
+            "control_plane_reference": by_component["control-plane"].image + "@" + by_component["control-plane"].digest,
+            "control_plane_digest": by_component["control-plane"].digest,
+            "execution_plane_reference": by_component["execution-plane"].image + "@" + by_component["execution-plane"].digest,
+            "execution_plane_digest": by_component["execution-plane"].digest,
+            "edge_reference": by_component["edge"].image + "@" + by_component["edge"].digest,
+            "edge_digest": by_component["edge"].digest,
+            "release_tag": release_tag,
+            "sha": by_component["control-plane"].sha,
+            "promoted": ",".join(pushed),
+        }
         try:
             with open(output_path, "a", encoding="utf-8") as handle:
-                handle.write(f"control_plane_reference={cp.image}@{cp.digest}\n")
-                handle.write(f"control_plane_digest={cp.digest}\n")
-                handle.write(f"execution_plane_reference={ep.image}@{ep.digest}\n")
-                handle.write(f"execution_plane_digest={ep.digest}\n")
-                handle.write(f"release_tag={release_tag}\n")
-                handle.write(f"sha={cp.sha}\n")
-                handle.write("promoted=" + ",".join(pushed) + "\n")
+                for key, value in outputs.items():
+                    handle.write(f"{key}={value}\n")
         except OSError as exc:
             raise DockerPublishError(f"failed to write output file {output_path!r}: {exc}") from exc
 
@@ -510,13 +520,13 @@ def _promote_command(args: argparse.Namespace) -> int:
         else:
             evidence_paths.append(entry)
     evidence_items = [load_evidence(path) for path in evidence_paths]
-    by_component = validate_evidence_pair(
+    by_component = validate_evidence_set(
         evidence_items,
         expected_image_base=args.expected_image_base,
         expected_release=args.release_tag,
         expected_sha=args.sha,
     )
-    pushed = promote_pair(
+    pushed = promote_images(
         by_component,
         release_tag=args.release_tag,
         channel=args.channel,
@@ -548,7 +558,7 @@ def build_parser() -> argparse.ArgumentParser:
     evidence.add_argument("--output", required=True)
     evidence.set_defaults(handler=_write_evidence_command)
 
-    promote = subparsers.add_parser("promote", help="Tag approved pair without rebuilding")
+    promote = subparsers.add_parser("promote", help="Tag approved images without rebuilding")
     promote.add_argument("--evidence", nargs="+", action="append", required=True)
     promote.add_argument("--expected-image-base", required=True)
     promote.add_argument("--release-tag", required=True)

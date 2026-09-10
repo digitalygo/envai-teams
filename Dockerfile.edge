@@ -1,0 +1,29 @@
+ARG VERSION=dev
+ARG REVISION=local
+
+FROM caddy:2.11.4-alpine@sha256:5f5c8640aae01df9654968d946d8f1a56c497f1dd5c5cda4cf95ab7c14d58648
+
+ARG VERSION=dev
+ARG REVISION=local
+
+LABEL org.opencontainers.image.source="https://github.com/digitalygo/1-1-5-envai-aaas" \
+    org.opencontainers.image.revision="${REVISION}" \
+    org.opencontainers.image.version="${VERSION}" \
+    org.opencontainers.image.title="Envai AaaS edge" \
+    org.opencontainers.image.description="Envai AaaS edge: Caddy routing for control plane api, execution plane streaming and legacy path rejection."
+
+RUN apk upgrade --no-cache
+
+COPY --chown=0:0 --chmod=0444 Caddyfile /etc/caddy/Caddyfile
+
+RUN mkdir -p /data/caddy /config/caddy \
+    && chown 65534:65534 /data /data/caddy /config /config/caddy \
+    && chmod 0700 /data /data/caddy /config /config/caddy
+
+USER 65534:65534
+
+EXPOSE 80
+
+STOPSIGNAL SIGTERM
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD wget -q -O /dev/null "http://127.0.0.1${EDGE_ADDRESS:-:80}/healthz" || exit 1
