@@ -1,16 +1,39 @@
-# Edge routing — stream never goes through PHP.
-# Caddy uses explicit handle blocks so the fallback cannot capture Go routes.
-# See docs/envai-aaas-infra.md §4.
+{
+	admin off
+	auto_https off
+	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					replace signature REDACTED
+					replace callback_token REDACTED
+				}
+			}
+		}
+	}
+}
 
-:80 {
-	@go_chat path /api/v1/chats* /api/v1/capabilities
-	handle @go_chat {
-		reverse_proxy gateway:8081
+{$EDGE_ADDRESS::80} {
+	log
+
+	@healthz path /healthz
+	handle @healthz {
+		respond "OK" 200
+	}
+
+	@execution path /api/v1/chats* /api/v1/capabilities
+	handle @execution {
+		reverse_proxy {$EXECUTION_UPSTREAM:gateway:8081} {
+			flush_interval -1
+			stream_timeout 0
+		}
 	}
 
 	@control_plane path /api/v1/api-keys* /api/v1/agents* /api/v1/teams* /api/v1/workspaces* /api/v1/tools* /api/v1/models* /api/v1/memory* /api/v1/wiki* /api/v1/skills* /api/v1/images* /.well-known/jwks.json
 	handle @control_plane {
-		reverse_proxy control-plane:80
+		reverse_proxy {$CONTROL_UPSTREAM:control-plane:80}
 	}
 
 	@legacy_v1 path /v1 /v1/*
@@ -18,8 +41,7 @@
 		respond "Not Found" 404
 	}
 
-	# Health, documentation and all remaining Laravel routes.
 	handle {
-		reverse_proxy control-plane:80
+		reverse_proxy {$CONTROL_UPSTREAM:control-plane:80}
 	}
 }

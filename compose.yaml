@@ -244,11 +244,16 @@ services:
     # In local dev you can call control-plane:80 and gateway:8081 directly.
     # Enable this service when you want single entrypoint :80 -> path routing.
     edge:
-        image: caddy:2-alpine
+        build:
+            context: ./infra/edge
+            dockerfile: ../../Dockerfile.edge
+        image: envai-edge:local
+        environment:
+            EDGE_ADDRESS: ":80"
+            CONTROL_UPSTREAM: "control-plane:80"
+            EXECUTION_UPSTREAM: "gateway:8081"
         ports:
             - "${EDGE_PORT:-8111}:80"
-        volumes:
-            - ./infra/edge/Caddyfile:/etc/caddy/Caddyfile:ro
         networks:
             - sail
         depends_on:
