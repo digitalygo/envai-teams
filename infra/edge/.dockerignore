@@ -1,2 +1,5 @@
 *
 !Caddyfile
+!main.go
+!go.mod
+!go.sum

@@ -47,6 +47,19 @@ require_contains() {
     esac
 }
 
+version_ge() {
+    [ "$1" = "$2" ] && return 0
+    [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]
+}
+
+require_ge() {
+    if version_ge "$1" "$2"; then
+        pass "$3"
+    else
+        fail "$3 (expected >= '$2', got '$1')"
+    fi
+}
+
 edge_body() {
     local port="$1" method="$2" path="$3"
     curl -s --max-time 15 -X "${method}" "http://127.0.0.1:${port}${path}" || true
@@ -115,6 +128,8 @@ docker build --file "${REPO_ROOT}/Dockerfile.edge" --tag "${IMAGE}" "${CONTEXT_D
 log "image metadata"
 require_eq "$(docker image inspect --format '{{.Config.User}}' "${IMAGE}")" "65534:65534" "runtime user is 65534:65534"
 require_eq "$(docker image inspect --format '{{.Config.StopSignal}}' "${IMAGE}")" "SIGTERM" "stop signal is SIGTERM"
+cmd="$(docker image inspect --format '{{json .Config.Cmd}}' "${IMAGE}")"
+require_eq "${cmd}" '["caddy","run","--config","/etc/caddy/Caddyfile","--adapter","caddyfile"]' "explicit caddy run command"
 require_eq "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.title"}}' "${IMAGE}")" "Envai AaaS edge" "title label"
 require_eq "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.source"}}' "${IMAGE}")" "https://github.com/digitalygo/1-1-5-envai-aaas" "source label"
 require_eq "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "${IMAGE}")" "dev" "version label"
@@ -133,10 +148,21 @@ docker run --rm \
     --entrypoint caddy "${IMAGE}" validate --config /etc/caddy/Caddyfile --adapter caddyfile
 pass "caddy validates with default and swarm settings"
 
+log "first-party caddy build provenance"
+build_info="$(docker run --rm --entrypoint caddy "${IMAGE}" build-info)"
+require_eq "$(printf '%s\n' "${build_info}" | awk '$1=="go"{print $2}')" "go1.26.6" "caddy build-info go toolchain is go1.26.6"
+module_version() { printf '%s\n' "${build_info}" | awk -v m="$1" '$1=="dep" && $2==m {print $3; exit}'; }
+require_eq "$(module_version github.com/caddyserver/caddy/v2)" "v2.11.4" "caddy module version is v2.11.4"
+require_ge "$(module_version golang.org/x/crypto)" "v0.55.0" "x/crypto is not older than v0.55.0"
+require_ge "$(module_version golang.org/x/net)" "v0.56.0" "x/net is not older than v0.56.0"
+require_ge "$(module_version golang.org/x/text)" "v0.39.0" "x/text is not older than v0.39.0"
+require_ge "$(module_version google.golang.org/grpc)" "v1.83.2" "grpc is not older than v1.83.2"
+
 log "runtime metadata and context hygiene"
 require_eq "$(docker run --rm --entrypoint sh "${IMAGE}" -c 'id -u')" "65534" "container uid"
 require_eq "$(docker run --rm --entrypoint sh "${IMAGE}" -c 'id -g')" "65534" "container gid"
 require_eq "$(docker run --rm --entrypoint sh "${IMAGE}" -c 'stat -c "%a %u:%g" /etc/caddy/Caddyfile')" "444 0:0" "caddyfile root-owned mode 0444"
+require_eq "$(docker run --rm --entrypoint sh "${IMAGE}" -c 'stat -c "%a %u:%g" /etc/caddy')" "755 0:0" "caddy config directory root-owned mode 0755"
 for dir in /data /data/caddy /config /config/caddy; do
     require_eq "$(docker run --rm --entrypoint sh "${IMAGE}" -c "stat -c '%a %u:%g' ${dir}")" "700 65534:65534" "${dir} owned by 65534 mode 0700"
 done
@@ -146,7 +172,15 @@ require_eq "$(docker run --rm --entrypoint sh "${IMAGE}" -c 'test -e /infra && e
 host_hash="$(sha256sum "${CONTEXT_DIR}/Caddyfile" | awk '{print $1}')"
 image_hash="$(docker run --rm --entrypoint sha256sum "${IMAGE}" /etc/caddy/Caddyfile | awk '{print $1}')"
 require_eq "${image_hash}" "${host_hash}" "baked caddyfile matches canonical source"
-require_eq "$(cat "${CONTEXT_DIR}/.dockerignore")" $'*\n!Caddyfile' "dockerignore is deny-all with caddyfile allowlist"
+require_eq "$(cat "${CONTEXT_DIR}/.dockerignore")" $'*\n!Caddyfile\n!main.go\n!go.mod\n!go.sum' "dockerignore allowlists caddyfile and edge go module only"
+for manifest in main.go go.mod go.sum; do
+    if [ -f "${CONTEXT_DIR}/${manifest}" ]; then
+        pass "edge build context provides ${manifest}"
+    else
+        fail "edge build context missing ${manifest}"
+    fi
+done
+require_eq "$(docker run --rm --entrypoint sh "${IMAGE}" -c 'find / \( -name main.go -o -name go.mod -o -name go.sum \) -type f 2>/dev/null | wc -l' | tr -d ' ')" "0" "no go manifest or source files in runtime image"
 
 log "prepare disposable upstream mocks"
 mkdir -p "${WORKDIR}/mock"
