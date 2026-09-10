@@ -18,11 +18,11 @@ last_updated_at: 2026-09-10
 - **Baseline identity:** `2026-09-08-dual-image-production-publishing`, baseline version 2, planner handoff on 2026-09-08.
 - **Execution baseline:** Commit `8360b2b7e4178fc6b538aab5b248ed3082c169d3` on `alpha`; post-closure extension starts from `be89332964978db8c738e84ba585df6fc93872d9`.
 - **Active phase:** Post-closure correction: publish the first-party edge as the third coordinated image.
-- **Last verified checkpoint:** First-party edge packaging and three-component publication passed local deterministic, quality, and focused security gates on 2026-09-10 at 17:58:27Z.
-- **Last successful checks:** Edge integration passed routing, SSE, health, hardened runtime, credential-log redaction, patched build information, and cleanup checks; 195 Python tests passed with 97% helper coverage; local edge vulnerability and secret scans passed; quality and security verdicts were PASS.
-- **Open blockers:** Pull-request CI and live alpha release must prove all three remote image scans and coordinated promotion before the Swarm template can reference the edge image.
-- **Required approvals and gates:** The user approved moving all first-party Caddy ownership into this repository and reducing Swarm to image references and deployment settings. Three-image deterministic tests, production edge runtime checks, quality gate, focused security review, pull-request CI, and live alpha publication are required before Swarm can reference the edge image.
-- **Next action:** Add `Dockerfile.edge`, parameterize the canonical Caddyfile, and extend the release gate to three components.
+- **Last verified checkpoint:** Release `v1.0.0-alpha.4` published all three scanned images, then exact Swarm-envelope smoke testing identified and locally corrected missing Caddy XDG runtime paths on 2026-09-10 at 18:55:41Z.
+- **Last successful checks:** Release and three-component Docker publish completed after one transient Docker Hub retry; all remote vulnerability and secret scans, complete-set promotion, notification, dispatch, and tag verification passed. The XDG correction passed edge integration, quality, and focused security gates.
+- **Open blockers:** The XDG image-contract fix requires a new immutable alpha release before the Swarm template can advance from alpha.4.
+- **Required approvals and gates:** The ownership correction is approved. The XDG follow-up must pass pull-request CI and publish a clean three-image release; Swarm must reference that verified release and remove its duplicate Caddyfile before merge.
+- **Next action:** Publish the XDG correction, verify the next three-image alpha release, then finalize Swarm PR #69.
 
 ## Planner baseline
 
@@ -353,6 +353,16 @@ The orchestrator appends only independently verified material checkpoints. Plann
 - **Independently verified facts:** `make test-edge` passed default and Swarm listeners, route ownership, early SSE flushing, upstream outage health, GET and POST legacy rejection, non-root read-only capability constraints, query redaction with unchanged upstream forwarding, listener closure, JSON logs, health and SIGTERM. Edge Go module verification, vet, test, build and formatting passed. Actionlint, YAML, Python compilation and Compose config passed. All 195 Python tests passed and `docker-publish.py` coverage reached 97%. The patched edge scan reported zero blocking vulnerability and secret findings. Quality-gate verdict PASS and focused security verdict PASS.
 - **Decision and impact:** Use the custom Caddy build and preserve fail-closed scans. The release unit is now control-plane, execution-plane and edge, with complete-set evidence validation and immutable-pin preflight before serial promotion.
 - **Next action:** Push the implementation PR, pass reusable edge CI, merge through review, and verify the next alpha release remotely before changing Swarm image references.
+
+#### Checkpoint 2026-09-10T18:55:41Z: alpha.4 published and XDG runtime follow-up verified
+
+- **Event:** The first three-image release completed, and downstream Swarm-envelope testing found a non-fatal image runtime-path omission that requires a follow-up release.
+- **Planner prediction:** The next alpha release publishes all three images under one verified component set before Swarm references the edge image.
+- **Subagent claims:** Release `v1.0.0-alpha.4` succeeded after rerunning a transient Docker Hub failure. Exact edge runtime testing then observed Caddy attempting `/.config/caddy` and `/.local/share/caddy` on a read-only root.
+- **Orchestrator finding:** Docker publish attempt 1 failed only while Docker Hub returned HTTP 500 for control-plane base authentication; attempt 2 succeeded without code changes. The custom Alpine edge runtime did not inherit the official image's XDG environment, so writable `/config` and `/data` mounts were unused.
+- **Independently verified facts:** Release run `34504155721` passed and created alpha.4. Docker publish run `34504468512` attempt 2 passed all three build and scan legs, promotion, dispatch, and notification. GHCR tags were verified for control digest `sha256:adcd4cc1053b8ffa90faa1929fc4f6a195ac51122b3d508a3c5534e82f0276f1`, execution digest `sha256:1bdfe49544e5d846f7b60beee73a555eb1ea5c8c1ed36d0f24fa0ee58588e9bd`, and edge digest `sha256:be8476b194bb25b579386aa983aebc021db500ffa2ae23ae5ec870b8e8fbec81`. The image fix sets `HOME=/tmp`, `XDG_CONFIG_HOME=/config`, and `XDG_DATA_HOME=/data`; default and Swarm hardened integration tests report no fallback or read-only warnings. Quality-gate verdict PASS and focused security verdict PASS.
+- **Decision and impact:** Do not patch deployment environment to compensate for an image contract defect. Publish a new release with self-contained Caddy runtime defaults, then point Swarm at that release.
+- **Next action:** Open and merge the XDG follow-up PR, monitor the three-image publication, and update Swarm only after remote verification.
 
 ## Plan-variation ledger
 
