@@ -18,9 +18,9 @@ last_updated_at: 2026-09-10
 - **Baseline identity:** `2026-09-08-dual-image-production-publishing`, baseline version 2, planner handoff on 2026-09-08.
 - **Execution baseline:** Commit `8360b2b7e4178fc6b538aab5b248ed3082c169d3` on `alpha`; post-closure extension starts from `be89332964978db8c738e84ba585df6fc93872d9`.
 - **Active phase:** Post-closure correction: publish the first-party edge as the third coordinated image.
-- **Last verified checkpoint:** Release `v1.0.0-alpha.3` and Docker publish run `34418141096` completed successfully and both remote tag sets were verified on 2026-09-10 at 08:22:22Z.
-- **Last successful checks:** All alpha.3 release jobs passed; both application images passed remote vulnerability and secret scans; serial promotion, notification, dispatch, and remote tag verification passed.
-- **Open blockers:** The canonical Caddyfile is not baked into a first-party image, and the release gate currently validates only two components.
+- **Last verified checkpoint:** First-party edge packaging and three-component publication passed local deterministic, quality, and focused security gates on 2026-09-10 at 17:58:27Z.
+- **Last successful checks:** Edge integration passed routing, SSE, health, hardened runtime, credential-log redaction, patched build information, and cleanup checks; 195 Python tests passed with 97% helper coverage; local edge vulnerability and secret scans passed; quality and security verdicts were PASS.
+- **Open blockers:** Pull-request CI and live alpha release must prove all three remote image scans and coordinated promotion before the Swarm template can reference the edge image.
 - **Required approvals and gates:** The user approved moving all first-party Caddy ownership into this repository and reducing Swarm to image references and deployment settings. Three-image deterministic tests, production edge runtime checks, quality gate, focused security review, pull-request CI, and live alpha publication are required before Swarm can reference the edge image.
 - **Next action:** Add `Dockerfile.edge`, parameterize the canonical Caddyfile, and extend the release gate to three components.
 
@@ -343,6 +343,16 @@ The orchestrator appends only independently verified material checkpoints. Plann
 - **Independently verified facts:** The Envai AaaS directive names `infra/edge/Caddyfile` as the source of truth; the unmerged Swarm PR contains a duplicate Caddyfile with different listener and upstream literals; the existing release helper and workflow are fixed to exactly two components.
 - **Decision and impact:** Publish a third `1-1-5-envai-aaas-edge` image under the same version and complete-set gate. Parameterize the canonical Caddyfile for local and Swarm runtime values. Swarm retains only the compose image reference and environment-specific values.
 - **Next action:** Implement and verify the edge image, three-component publication, and Swarm ownership correction in that order.
+
+#### Checkpoint 2026-09-10T17:58:27Z: first-party edge and three-image gate completed locally
+
+- **Event:** Edge ownership implementation completed after a backend race, architecture adjudication, security correction, deterministic verification, quality gate, and focused security review.
+- **Planner prediction:** The canonical Caddyfile becomes a parameterized first-party image and the fixed release component set expands to three without weakening scan or promotion guarantees.
+- **Subagent claims:** Candidate A completed packaging, integration tests, and three-component workflow behavior. Candidate B remained incomplete and candidate C retained integration failures. The initial official Caddy binary carried 17 fixable HIGH or CRITICAL findings.
+- **Orchestrator finding:** Candidate A was selected and corrected to redact signed URL query credentials from JSON logs and test the exact hardened default and Swarm runtime envelopes. Local Trivy evidence then required replacing the upstream Caddy binary with a source build using Go 1.26.6 and patched module floors.
+- **Independently verified facts:** `make test-edge` passed default and Swarm listeners, route ownership, early SSE flushing, upstream outage health, GET and POST legacy rejection, non-root read-only capability constraints, query redaction with unchanged upstream forwarding, listener closure, JSON logs, health and SIGTERM. Edge Go module verification, vet, test, build and formatting passed. Actionlint, YAML, Python compilation and Compose config passed. All 195 Python tests passed and `docker-publish.py` coverage reached 97%. The patched edge scan reported zero blocking vulnerability and secret findings. Quality-gate verdict PASS and focused security verdict PASS.
+- **Decision and impact:** Use the custom Caddy build and preserve fail-closed scans. The release unit is now control-plane, execution-plane and edge, with complete-set evidence validation and immutable-pin preflight before serial promotion.
+- **Next action:** Push the implementation PR, pass reusable edge CI, merge through review, and verify the next alpha release remotely before changing Swarm image references.
 
 ## Plan-variation ledger
 
