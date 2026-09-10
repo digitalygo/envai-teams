@@ -97,6 +97,23 @@ wait_for_health() {
     fail "edge ${name} healthz never became ready"
 }
 
+assert_clean_runtime_logs() {
+    local name="$1" logs sentinel
+    logs="$(docker logs "${name}" 2>&1)"
+    for sentinel in "unable to create folder" "read-only file system"; do
+        case "${logs}" in
+            *"${sentinel}"*) fail "${name} logs contain '${sentinel}'" ;;
+            *) pass "${name} logs clean of '${sentinel}'" ;;
+        esac
+    done
+    for sentinel in "/.config/caddy" "/.local/share/caddy"; do
+        case "${logs}" in
+            *"${sentinel}"*) fail "${name} logs reference HOME/XDG fallback path ${sentinel}" ;;
+            *) pass "${name} logs clean of fallback ${sentinel}" ;;
+        esac
+    done
+}
+
 wait_for_upstream() {
     local port="$1" path="$2" expected="$3" attempt body
     for attempt in $(seq 1 40); do
@@ -138,6 +155,10 @@ require_contains "$(docker image inspect --format '{{index .Config.Labels "org.o
 healthcheck="$(docker image inspect --format '{{json .Config.Healthcheck}}' "${IMAGE}")"
 require_contains "${healthcheck}" "/healthz" "healthcheck probes healthz"
 require_contains "${healthcheck}" '${EDGE_ADDRESS:-:80}' "healthcheck honors EDGE_ADDRESS"
+image_env() { docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "${IMAGE}" | awk -v key="$1" -F= '$1==key{sub(/^[^=]*=/,""); print; exit}'; }
+require_eq "$(image_env HOME)" "/tmp" "runtime HOME is /tmp"
+require_eq "$(image_env XDG_CONFIG_HOME)" "/config" "runtime XDG_CONFIG_HOME is /config"
+require_eq "$(image_env XDG_DATA_HOME)" "/data" "runtime XDG_DATA_HOME is /data"
 
 log "validate caddy configuration"
 docker run --rm --entrypoint caddy "${IMAGE}" validate --config /etc/caddy/Caddyfile --adapter caddyfile
@@ -243,6 +264,7 @@ docker run -d --name "${EDGE_DEFAULT}" \
     "${IMAGE}" >/dev/null
 DEFAULT_PORT="$(docker port "${EDGE_DEFAULT}" 80/tcp | head -n 1 | awk -F: '{print $NF}')"
 wait_for_health "${EDGE_DEFAULT}" "${DEFAULT_PORT}"
+assert_clean_runtime_logs "${EDGE_DEFAULT}"
 require_contains "$(docker inspect --format '{{json .HostConfig.SecurityOpt}}' "${EDGE_DEFAULT}")" "no-new-privileges" "default edge runs with no-new-privileges"
 require_eq "$(edge_status "${DEFAULT_PORT}" "GET" "/healthz")" "200" "healthz 200 with upstreams down"
 require_eq "$(edge_body "${DEFAULT_PORT}" "GET" "/healthz")" "OK" "healthz body while upstreams down"
@@ -308,6 +330,7 @@ docker run -d --name "${EDGE_SWARM}" \
     "${IMAGE}" >/dev/null
 SWARM_PORT="$(docker port "${EDGE_SWARM}" 8080/tcp | head -n 1 | awk -F: '{print $NF}')"
 wait_for_health "${EDGE_SWARM}" "${SWARM_PORT}"
+assert_clean_runtime_logs "${EDGE_SWARM}"
 require_contains "$(docker inspect --format '{{json .HostConfig.SecurityOpt}}' "${EDGE_SWARM}")" "no-new-privileges" "swarm edge runs with no-new-privileges"
 require_eq "$(edge_body "${SWARM_PORT}" "GET" "/healthz")" "OK" "swarm healthz on :8080"
 assert_routed "${SWARM_PORT}" "/api/v1/capabilities" "execution"
