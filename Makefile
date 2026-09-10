@@ -22,7 +22,7 @@ WWWGROUP ?= $(shell id -g)
 export WWWUSER WWWGROUP
 
 .PHONY: help up down restart ps logs
-.PHONY: php artisan tinker migrate migrate-fresh fresh test test-laravel test-php test-go test-go-live test-go-live-compile test-go-live-m7 test-all pint install
+.PHONY: php artisan tinker migrate migrate-fresh fresh test test-edge test-laravel test-php test-go test-go-live test-go-live-compile test-go-live-m7 test-all pint install
 .PHONY: go gateway gateway-logs subagent-lab subagent-lab-load
 .PHONY: build rebuild clean
 
@@ -114,6 +114,9 @@ test-go-live-compile: ## Compile the live suite only (no execution / no network)
 test-go-live-m7: ## Run M7 LIVE integration tests (real VFS + Fly.io Sprites)
 	$(COMPOSE) run --rm -e ENVAI_VFS_TEST=1 -e ENVAI_SPRITES_TEST=1 $(GWDEV) \
 		go test -count=1 -v -timeout 15m ./internal/fakesystem/ ./internal/sprites/ $(ARGS)
+
+test-edge: ## Run edge image integration tests (builds envai-edge locally)
+	./infra/edge/edge-integration-test.sh
 
 test: ## Run all tests (Go + Laravel)
 	@echo "==> Go tests"

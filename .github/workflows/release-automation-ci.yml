@@ -34,3 +34,18 @@ jobs:
 
       - name: Run release engine tests
         run: python3 -m unittest discover -s .github/scripts/tests -v
+
+  edge-image:
+    name: Edge image integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Verify edge image
+        run: make test-edge

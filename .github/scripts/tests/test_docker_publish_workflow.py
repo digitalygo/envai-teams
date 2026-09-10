@@ -81,7 +81,10 @@ class TestDockerPublishWorkflowRegression(unittest.TestCase):
                 match = re.search(r"with:[\s\S]*?\bname:\s*([^\s\n]+)", step)
                 if match:
                     downloaded_names.append(match.group(1))
-        self.assertEqual(downloaded_names, ["evidence-control-plane", "evidence-execution-plane"])
+        self.assertEqual(
+            downloaded_names,
+            ["evidence-control-plane", "evidence-execution-plane", "evidence-edge"],
+        )
 
     def test_promote_needs_full_build_scan(self):
         needs_match = re.search(r"needs:\s*\n((?:\s+-\s+[^\n]+\n)+)", self.promote_block)
@@ -135,6 +138,35 @@ class TestDockerPublishWorkflowRegression(unittest.TestCase):
         self.assertIn('"evidence_upload": "${{ steps.evidence_upload.outcome }}"', status_write_step)
         self.assertIn("actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a", status_upload_step)
 
+    def test_build_scan_matrix_covers_exact_components(self):
+        matrix_match = re.search(r"matrix:\s*\n\s+include:\s*\n([\s\S]*?)\n    env:", self.build_scan_block)
+        self.assertIsNotNone(matrix_match)
+        matrix_text = matrix_match.group(1)
+        components = re.findall(r"- component:\s*([a-z0-9-]+)", matrix_text)
+        self.assertEqual(components, ["control-plane", "execution-plane", "edge"])
+        self.assertIn("context: ./infra/edge", matrix_text)
+        self.assertIn("file: ./Dockerfile.edge", matrix_text)
+        self.assertIn("file: ./Dockerfile.control-plane", matrix_text)
+        self.assertIn("file: ./Dockerfile.execution-plane", matrix_text)
+
+    def test_validate_requires_all_three_dockerfiles(self):
+        validate_block = extract_job_block(self.workflow_text, "validate")
+        for dockerfile in ("./Dockerfile.control-plane", "./Dockerfile.execution-plane", "./Dockerfile.edge"):
+            self.assertIn(dockerfile, validate_block)
+
+    def test_promote_declares_edge_outputs(self):
+        outputs_part = self.promote_block.split("    steps:")[0]
+        self.assertIn("edge_reference:", outputs_part)
+        self.assertIn("edge_digest:", outputs_part)
+        self.assertIn("control_plane_reference:", outputs_part)
+        self.assertIn("execution_plane_reference:", outputs_part)
+
+    def test_promote_passes_three_evidence_files(self):
+        self.assertIn(
+            "--evidence evidence/evidence-control-plane.json evidence/evidence-execution-plane.json evidence/evidence-edge.json",
+            self.promote_block,
+        )
+
     def test_dispatch_needs_promote_and_post_failure_exits_nonzero(self):
         self.assertIn("needs: promote", self.dispatch_block)
         steps = extract_steps(self.dispatch_block)
@@ -156,13 +188,14 @@ class TestDockerPublishWorkflowRegression(unittest.TestCase):
             "run_id",
             "control_plane_reference",
             "execution_plane_reference",
+            "edge_reference",
         ]
         self.assertEqual(keys, expected_keys)
         self.assertNotIn("repository", keys)
         self.assertNotIn("tag", keys)
         self.assertNotIn("sha", keys)
 
-    def test_notify_always_and_includes_both_component_statuses(self):
+    def test_notify_always_and_includes_all_component_statuses(self):
         job_header = self.notify_block.split("    steps:")[0]
         self.assertIn("if: always()", job_header)
         steps = extract_steps(self.notify_block)
@@ -174,12 +207,16 @@ class TestDockerPublishWorkflowRegression(unittest.TestCase):
                 match = re.search(r"with:[\s\S]*?\bname:\s*([^\s\n]+)", step)
                 if match:
                     downloaded_names.append(match.group(1))
-        self.assertEqual(downloaded_names, ["status-control-plane", "status-execution-plane"])
+        self.assertEqual(
+            downloaded_names,
+            ["status-control-plane", "status-execution-plane", "status-edge"],
+        )
         notification_step = steps[-1]
-        self.assertIn("control-plane:", notification_step)
-        self.assertIn("execution-plane:", notification_step)
-        self.assertIn("cp_status", notification_step)
-        self.assertIn("ep_status", notification_step)
+        self.assertIn("for component in control-plane execution-plane edge", notification_step)
+        self.assertIn('control-plane) component_ref="${CONTROL_PLANE_REF}"', notification_step)
+        self.assertIn('execution-plane) component_ref="${EXECUTION_PLANE_REF}"', notification_step)
+        self.assertIn('edge) component_ref="${EDGE_REF}"', notification_step)
+        self.assertIn('${component}: ${component_status}', notification_step)
 
     def test_notification_details_names_evidence_upload_failure(self):
         steps = extract_steps(self.notify_block)
@@ -216,6 +253,7 @@ class TestDockerPublishWorkflowRegression(unittest.TestCase):
         self.assertEqual(env_dict["COMMIT_SHA"], "${{ needs.promote.outputs.sha }}")
         self.assertEqual(env_dict["CONTROL_PLANE_REF"], "${{ needs.promote.outputs.control_plane_reference }}")
         self.assertEqual(env_dict["EXECUTION_PLANE_REF"], "${{ needs.promote.outputs.execution_plane_reference }}")
+        self.assertEqual(env_dict["EDGE_REF"], "${{ needs.promote.outputs.edge_reference }}")
         self.assertNotIn("|| github", self.dispatch_block)
         self.assertNotIn("||", env_match.group(1))
         self.assertNotIn("github", env_match.group(1))

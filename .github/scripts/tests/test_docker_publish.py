@@ -19,8 +19,10 @@ HELPER_SPEC.loader.exec_module(helper)
 BASE_IMAGE = "ghcr.io/example/1-1-5-envai-aaas"
 CP_IMAGE = f"{BASE_IMAGE}-control-plane"
 EP_IMAGE = f"{BASE_IMAGE}-execution-plane"
+EDGE_IMAGE = f"{BASE_IMAGE}-edge"
 CP_DIGEST = "sha256:" + "ab12" * 16
 EP_DIGEST = "sha256:" + "cd34" * 16
+EDGE_DIGEST = "sha256:" + "12ab" * 16
 OTHER_DIGEST = "sha256:" + "ef56" * 16
 RELEASE = "v1.2.3"
 SHA = "8360b2b7e4178fc6b538aab5b248ed3082c169d3"
@@ -61,12 +63,13 @@ def digest_runner(image=CP_IMAGE, digest=CP_DIGEST, manifest=MANIFEST):
     )
 
 
-def make_evidence_pair(
+def make_evidence_set(
     base_image=BASE_IMAGE,
     release=RELEASE,
     sha=SHA,
     cp_digest=CP_DIGEST,
     ep_digest=EP_DIGEST,
+    edge_digest=EDGE_DIGEST,
 ):
     return {
         "control-plane": helper.BuildEvidence(
@@ -80,6 +83,13 @@ def make_evidence_pair(
             component="execution-plane",
             image=f"{base_image}-execution-plane",
             digest=ep_digest,
+            release=release,
+            sha=sha,
+        ),
+        "edge": helper.BuildEvidence(
+            component="edge",
+            image=f"{base_image}-edge",
+            digest=edge_digest,
             release=release,
             sha=sha,
         ),
@@ -141,8 +151,8 @@ class StatefulRegistryRunner:
         return SimpleNamespace(returncode=1, stdout="", stderr=f"unsupported command: {cmd}")
 
 
-def pair_runner_builder(
-    pair,
+def set_runner_builder(
+    components,
     release_tag=RELEASE,
     channel="stable",
     short_sha=SHORT_SHA,
@@ -556,11 +566,11 @@ class TestEvidenceHandling(unittest.TestCase):
             )
 
     def test_promote_output_oserror_normalized(self):
-        pair = make_evidence_pair()
+        components = make_evidence_set()
         fake = StatefulRegistryRunner()
         with self.assertRaises(helper.DockerPublishError):
-            helper.promote_pair(
-                pair,
+            helper.promote_images(
+                components,
                 release_tag=RELEASE,
                 channel="stable",
                 sha=SHA,
@@ -570,101 +580,102 @@ class TestEvidenceHandling(unittest.TestCase):
                 output_path="/nonexistent-dir/out.txt",
             )
 
-    def test_validate_pair_success(self):
-        pair = make_evidence_pair()
-        validated = helper.validate_evidence_pair(
-            list(pair.values()),
+    def test_validate_set_success(self):
+        components = make_evidence_set()
+        validated = helper.validate_evidence_set(
+            list(components.values()),
             expected_image_base=BASE_IMAGE,
             expected_release=RELEASE,
             expected_sha=SHA,
         )
-        self.assertEqual(validated["control-plane"], pair["control-plane"])
-        self.assertEqual(validated["execution-plane"], pair["execution-plane"])
+        self.assertEqual(validated["control-plane"], components["control-plane"])
+        self.assertEqual(validated["execution-plane"], components["execution-plane"])
+        self.assertEqual(validated["edge"], components["edge"])
 
-    def test_validate_pair_wrong_count(self):
-        pair = make_evidence_pair()
+    def test_validate_set_wrong_count(self):
+        components = make_evidence_set()
         with self.assertRaises(helper.DockerPublishError):
-            helper.validate_evidence_pair(
-                [pair["control-plane"]],
+            helper.validate_evidence_set(
+                [components["control-plane"]],
                 expected_image_base=BASE_IMAGE,
                 expected_release=RELEASE,
                 expected_sha=SHA,
             )
         with self.assertRaises(helper.DockerPublishError):
-            helper.validate_evidence_pair(
-                [pair["control-plane"], pair["execution-plane"], pair["control-plane"]],
+            helper.validate_evidence_set(
+                [components["control-plane"], components["execution-plane"], components["edge"], components["control-plane"]],
                 expected_image_base=BASE_IMAGE,
                 expected_release=RELEASE,
                 expected_sha=SHA,
             )
 
-    def test_validate_pair_duplicate_component(self):
-        pair = make_evidence_pair()
+    def test_validate_set_duplicate_component(self):
+        components = make_evidence_set()
         with self.assertRaises(helper.DockerPublishError):
-            helper.validate_evidence_pair(
-                [pair["control-plane"], pair["control-plane"]],
+            helper.validate_evidence_set(
+                [components["control-plane"], components["control-plane"], components["edge"]],
                 expected_image_base=BASE_IMAGE,
                 expected_release=RELEASE,
                 expected_sha=SHA,
             )
 
-    def test_validate_pair_unexpected_component(self):
-        pair = make_evidence_pair()
+    def test_validate_set_unexpected_component(self):
+        components = make_evidence_set()
         rogue = helper.BuildEvidence("router", CP_IMAGE, CP_DIGEST, RELEASE, SHA)
         with self.assertRaises(helper.DockerPublishError):
-            helper.validate_evidence_pair(
-                [pair["control-plane"], rogue],
+            helper.validate_evidence_set(
+                [components["control-plane"], components["execution-plane"], rogue],
                 expected_image_base=BASE_IMAGE,
                 expected_release=RELEASE,
                 expected_sha=SHA,
             )
 
-    def test_validate_pair_mismatch(self):
-        pair = make_evidence_pair()
+    def test_validate_set_mismatch(self):
+        components = make_evidence_set()
         wrong_image = helper.BuildEvidence("execution-plane", CP_IMAGE, EP_DIGEST, RELEASE, SHA)
         with self.assertRaises(helper.DockerPublishError):
-            helper.validate_evidence_pair(
-                [pair["control-plane"], wrong_image],
+            helper.validate_evidence_set(
+                [components["control-plane"], wrong_image, components["edge"]],
                 expected_image_base=BASE_IMAGE,
                 expected_release=RELEASE,
                 expected_sha=SHA,
             )
         wrong_release = helper.BuildEvidence("execution-plane", EP_IMAGE, EP_DIGEST, "v2.0.0", SHA)
         with self.assertRaises(helper.DockerPublishError):
-            helper.validate_evidence_pair(
-                [pair["control-plane"], wrong_release],
+            helper.validate_evidence_set(
+                [components["control-plane"], wrong_release, components["edge"]],
                 expected_image_base=BASE_IMAGE,
                 expected_release=RELEASE,
                 expected_sha=SHA,
             )
         wrong_sha = helper.BuildEvidence("execution-plane", EP_IMAGE, EP_DIGEST, RELEASE, "00" * 20)
         with self.assertRaises(helper.DockerPublishError):
-            helper.validate_evidence_pair(
-                [pair["control-plane"], wrong_sha],
+            helper.validate_evidence_set(
+                [components["control-plane"], wrong_sha, components["edge"]],
                 expected_image_base=BASE_IMAGE,
                 expected_release=RELEASE,
                 expected_sha=SHA,
             )
 
-    def test_validate_pair_invalid_expected_parameters(self):
-        pair = make_evidence_pair()
+    def test_validate_set_invalid_expected_parameters(self):
+        components = make_evidence_set()
         with self.assertRaises(helper.DockerPublishError):
-            helper.validate_evidence_pair(
-                list(pair.values()),
+            helper.validate_evidence_set(
+                list(components.values()),
                 expected_image_base="bad image base",
                 expected_release=RELEASE,
                 expected_sha=SHA,
             )
         with self.assertRaises(helper.DockerPublishError):
-            helper.validate_evidence_pair(
-                list(pair.values()),
+            helper.validate_evidence_set(
+                list(components.values()),
                 expected_image_base=BASE_IMAGE,
                 expected_release="bad-release",
                 expected_sha=SHA,
             )
         with self.assertRaises(helper.DockerPublishError):
-            helper.validate_evidence_pair(
-                list(pair.values()),
+            helper.validate_evidence_set(
+                list(components.values()),
                 expected_image_base=BASE_IMAGE,
                 expected_release=RELEASE,
                 expected_sha="bad-sha",
@@ -753,11 +764,11 @@ class TestExistingTagDigest(unittest.TestCase):
             helper._existing_tag_digest(CP_IMAGE, "v1", fake)
 
 
-class TestPairPromotion(unittest.TestCase):
+class TestSetPromotion(unittest.TestCase):
     def test_deterministic_promotion_order_stable_with_aliases(self):
-        pair = make_evidence_pair()
-        plan = helper.plan_pair_promotion(
-            pair,
+        components = make_evidence_set()
+        plan = helper.plan_promotion(
+            components,
             release_tag="v1.2.3",
             channel="stable",
             short_sha="a1b2c3d4e5f6",
@@ -768,20 +779,25 @@ class TestPairPromotion(unittest.TestCase):
             (CP_IMAGE, "1.2.3-a1b2c3d4e5f6"),
             (EP_IMAGE, "1.2.3"),
             (EP_IMAGE, "1.2.3-a1b2c3d4e5f6"),
+            (EDGE_IMAGE, "1.2.3"),
+            (EDGE_IMAGE, "1.2.3-a1b2c3d4e5f6"),
             (CP_IMAGE, "1.2"),
             (EP_IMAGE, "1.2"),
+            (EDGE_IMAGE, "1.2"),
             (CP_IMAGE, "1"),
             (EP_IMAGE, "1"),
+            (EDGE_IMAGE, "1"),
             (CP_IMAGE, "latest"),
             (EP_IMAGE, "latest"),
+            (EDGE_IMAGE, "latest"),
         ]
         actual_tags = [(target.name, target.tag) for _, target in plan]
         self.assertEqual(actual_tags, expected_tags)
 
     def test_deterministic_promotion_order_stable_without_aliases(self):
-        pair = make_evidence_pair()
-        plan = helper.plan_pair_promotion(
-            pair,
+        components = make_evidence_set()
+        plan = helper.plan_promotion(
+            components,
             release_tag="v1.2.3",
             channel="stable",
             short_sha="a1b2c3d4e5f6",
@@ -792,14 +808,16 @@ class TestPairPromotion(unittest.TestCase):
             (CP_IMAGE, "1.2.3-a1b2c3d4e5f6"),
             (EP_IMAGE, "1.2.3"),
             (EP_IMAGE, "1.2.3-a1b2c3d4e5f6"),
+            (EDGE_IMAGE, "1.2.3"),
+            (EDGE_IMAGE, "1.2.3-a1b2c3d4e5f6"),
         ]
         actual_tags = [(target.name, target.tag) for _, target in plan]
         self.assertEqual(actual_tags, expected_tags)
 
     def test_deterministic_promotion_order_prerelease_with_aliases(self):
-        pair = make_evidence_pair()
-        plan = helper.plan_pair_promotion(
-            pair,
+        components = make_evidence_set()
+        plan = helper.plan_promotion(
+            components,
             release_tag="v1.0.0-alpha.1",
             channel="alpha",
             short_sha="a1b2c3d4e5f6",
@@ -810,14 +828,17 @@ class TestPairPromotion(unittest.TestCase):
             (CP_IMAGE, "1.0.0-alpha.1-a1b2c3d4e5f6"),
             (EP_IMAGE, "1.0.0-alpha.1"),
             (EP_IMAGE, "1.0.0-alpha.1-a1b2c3d4e5f6"),
+            (EDGE_IMAGE, "1.0.0-alpha.1"),
+            (EDGE_IMAGE, "1.0.0-alpha.1-a1b2c3d4e5f6"),
             (CP_IMAGE, "alpha"),
             (EP_IMAGE, "alpha"),
+            (EDGE_IMAGE, "alpha"),
         ]
         actual_tags = [(target.name, target.tag) for _, target in plan]
         self.assertEqual(actual_tags, expected_tags)
 
     def test_regression_uppercase_or_mismatched_short_sha_causes_zero_crane_calls(self):
-        pair = make_evidence_pair()
+        components = make_evidence_set()
         cases = [
             (SHA, "A1B2C3D4E5F6"),
             (SHA, "000000000000"),
@@ -827,8 +848,8 @@ class TestPairPromotion(unittest.TestCase):
             with self.subTest(full_sha=full_sha, short_sha=short_sha):
                 fake = StatefulRegistryRunner()
                 with self.assertRaises(helper.DockerPublishError):
-                    helper.promote_pair(
-                        pair,
+                    helper.promote_images(
+                        components,
                         release_tag=RELEASE,
                         channel="stable",
                         sha=full_sha,
@@ -838,31 +859,33 @@ class TestPairPromotion(unittest.TestCase):
                     )
                 self.assertEqual(len(fake.calls), 0)
 
-    def test_pair_preflight_collision_on_second_image_causes_zero_mutations(self):
-        pair = make_evidence_pair()
+    def test_set_preflight_collision_on_any_image_causes_zero_mutations(self):
+        components = make_evidence_set()
         pin = f"1.2.3-{SHORT_SHA}"
-        fake = StatefulRegistryRunner(initial_tags={f"{EP_IMAGE}:{pin}": OTHER_DIGEST})
-        with self.assertRaises(helper.DockerPublishError) as ctx:
-            helper.promote_pair(
-                pair,
-                release_tag="v1.2.3",
-                channel="stable",
-                sha=SHA,
-                short_sha=SHORT_SHA,
-                alias_eligible=True,
-                runner=fake,
-            )
-        self.assertIn("already exists", str(ctx.exception))
-        tag_calls = [cmd for cmd in fake.calls if cmd[1] == "tag"]
-        self.assertEqual(len(tag_calls), 0)
+        for colliding_image in (EP_IMAGE, EDGE_IMAGE):
+            with self.subTest(image=colliding_image):
+                fake = StatefulRegistryRunner(initial_tags={f"{colliding_image}:{pin}": OTHER_DIGEST})
+                with self.assertRaises(helper.DockerPublishError) as ctx:
+                    helper.promote_images(
+                        components,
+                        release_tag="v1.2.3",
+                        channel="stable",
+                        sha=SHA,
+                        short_sha=SHORT_SHA,
+                        alias_eligible=True,
+                        runner=fake,
+                    )
+                self.assertIn("already exists", str(ctx.exception))
+                tag_calls = [cmd for cmd in fake.calls if cmd[1] == "tag"]
+                self.assertEqual(len(tag_calls), 0)
 
-    def test_pair_promotion_success_and_output(self):
-        pair = make_evidence_pair()
+    def test_set_promotion_success_and_output(self):
+        components = make_evidence_set()
         fake = StatefulRegistryRunner()
         with tempfile.TemporaryDirectory() as tmp:
             out_file = os.path.join(tmp, "out.txt")
-            pushed = helper.promote_pair(
-                pair,
+            pushed = helper.promote_images(
+                components,
                 release_tag=RELEASE,
                 channel="stable",
                 sha=SHA,
@@ -871,47 +894,51 @@ class TestPairPromotion(unittest.TestCase):
                 runner=fake,
                 output_path=out_file,
             )
-            self.assertEqual(len(pushed), 10)
+            self.assertEqual(len(pushed), 15)
             tag_calls = [cmd for cmd in fake.calls if cmd[1] == "tag"]
-            self.assertEqual(len(tag_calls), 10)
+            self.assertEqual(len(tag_calls), 15)
             for cmd in tag_calls:
                 self.assertEqual(cmd[0], "crane")
                 self.assertTrue("@" in cmd[2])
             content = Path(out_file).read_text(encoding="utf-8")
             self.assertIn(f"control_plane_reference={CP_IMAGE}@{CP_DIGEST}\n", content)
             self.assertIn(f"execution_plane_reference={EP_IMAGE}@{EP_DIGEST}\n", content)
+            self.assertIn(f"edge_reference={EDGE_IMAGE}@{EDGE_DIGEST}\n", content)
+            self.assertIn(f"edge_digest={EDGE_DIGEST}\n", content)
             self.assertIn(f"release_tag={RELEASE}\n", content)
             self.assertIn(f"sha={SHA}\n", content)
             self.assertIn("promoted=", content)
 
     def test_idempotent_retry_all_exist(self):
-        pair = make_evidence_pair()
+        components = make_evidence_set()
         pin = f"1.2.3-{SHORT_SHA}"
         existing = {
             f"{CP_IMAGE}:{pin}": CP_DIGEST,
             f"{EP_IMAGE}:{pin}": EP_DIGEST,
+            f"{EDGE_IMAGE}:{pin}": EDGE_DIGEST,
             f"{CP_IMAGE}:1.2.3": CP_DIGEST,
             f"{EP_IMAGE}:1.2.3": EP_DIGEST,
+            f"{EDGE_IMAGE}:1.2.3": EDGE_DIGEST,
         }
-        fake = pair_runner_builder(pair, alias_eligible=False, existing_tags=existing)
-        pushed = helper.promote_pair(
-            pair,
+        fake = set_runner_builder(components, alias_eligible=False, existing_tags=existing)
+        pushed = helper.promote_images(
+            components,
             release_tag=RELEASE,
             channel="stable",
             short_sha=SHORT_SHA,
             alias_eligible=False,
             runner=fake,
         )
-        self.assertEqual(len(pushed), 4)
+        self.assertEqual(len(pushed), 6)
         tag_calls = [cmd for cmd in fake.calls if cmd[1] == "tag"]
         self.assertEqual(len(tag_calls), 0)
 
     def test_partial_promotion_error_visibility(self):
-        pair = make_evidence_pair()
+        components = make_evidence_set()
         fake = StatefulRegistryRunner(tag_errors={f"{EP_IMAGE}:1.2.3": (1, "permission denied")})
         with self.assertRaises(helper.DockerPublishError) as ctx:
-            helper.promote_pair(
-                pair,
+            helper.promote_images(
+                components,
                 release_tag=RELEASE,
                 channel="stable",
                 sha=SHA,
@@ -927,11 +954,12 @@ class TestPairPromotion(unittest.TestCase):
         self.assertIn(f"{CP_IMAGE}:1.2.3", fake.tags)
         self.assertIn(f"{CP_IMAGE}:1.2.3-{SHORT_SHA}", fake.tags)
         self.assertNotIn(f"{EP_IMAGE}:1.2.3", fake.tags)
+        self.assertNotIn(f"{EDGE_IMAGE}:1.2.3", fake.tags)
 
     def test_duplicate_promotion_tag_in_plan_rejected(self):
         from unittest import mock
 
-        pair = make_evidence_pair()
+        components = make_evidence_set()
         pin = f"1.2.3-{SHORT_SHA}"
         fake = runner_for(
             {
@@ -943,10 +971,10 @@ class TestPairPromotion(unittest.TestCase):
             (helper.DigestCheck(CP_IMAGE, CP_DIGEST), helper.PromotionTarget(CP_IMAGE, "dup")),
             (helper.DigestCheck(CP_IMAGE, CP_DIGEST), helper.PromotionTarget(CP_IMAGE, "dup")),
         ]
-        with mock.patch.object(helper, "plan_pair_promotion", return_value=dup_plan):
+        with mock.patch.object(helper, "plan_promotion", return_value=dup_plan):
             with self.assertRaises(helper.DockerPublishError) as ctx:
-                helper.promote_pair(
-                    pair,
+                helper.promote_images(
+                    components,
                     release_tag=RELEASE,
                     channel="stable",
                     short_sha=SHORT_SHA,
@@ -1011,10 +1039,11 @@ class TestCli(unittest.TestCase):
     def test_promote_command_success(self):
         from unittest import mock
 
-        pair = make_evidence_pair()
+        components = make_evidence_set()
         with tempfile.TemporaryDirectory() as tmp:
             cp_file = os.path.join(tmp, "cp.json")
             ep_file = os.path.join(tmp, "ep.json")
+            edge_file = os.path.join(tmp, "edge.json")
             out_file = os.path.join(tmp, "gh_out.txt")
             helper.write_evidence(
                 component="control-plane",
@@ -1032,14 +1061,26 @@ class TestCli(unittest.TestCase):
                 sha=SHA,
                 output_path=ep_file,
             )
+            helper.write_evidence(
+                component="edge",
+                image=EDGE_IMAGE,
+                digest=EDGE_DIGEST,
+                release=RELEASE,
+                sha=SHA,
+                output_path=edge_file,
+            )
 
             out = io.StringIO()
-            with mock.patch.object(helper, "promote_pair", return_value=[f"{CP_IMAGE}:1.2.3", f"{EP_IMAGE}:1.2.3"]):
+            with mock.patch.object(
+                helper,
+                "promote_images",
+                return_value=[f"{CP_IMAGE}:1.2.3", f"{EP_IMAGE}:1.2.3", f"{EDGE_IMAGE}:1.2.3"],
+            ):
                 with contextlib.redirect_stdout(out):
                     status = helper.main(
                         [
                             "promote",
-                            "--evidence", cp_file, ep_file,
+                            "--evidence", cp_file, ep_file, edge_file,
                             "--expected-image-base", BASE_IMAGE,
                             "--release-tag", RELEASE,
                             "--channel", "stable",
@@ -1052,6 +1093,7 @@ class TestCli(unittest.TestCase):
             self.assertEqual(status, 0)
             self.assertIn(f"{CP_IMAGE}:1.2.3", out.getvalue())
             self.assertIn(f"{EP_IMAGE}:1.2.3", out.getvalue())
+            self.assertIn(f"{EDGE_IMAGE}:1.2.3", out.getvalue())
 
     def test_promote_command_failure(self):
         err = io.StringIO()
