@@ -1,28 +1,28 @@
 ---
 document_type: mycelium-plan
 plan_id: 2026-09-08-dual-image-production-publishing
-status: in-progress
+status: completed
 created_at: 2026-09-08
 planner: planner
 baseline_version: 2
 execution_owner: orchestrator
 execution_started_at: 2026-09-09T12:16:05Z
-last_updated_at: 2026-09-09
+last_updated_at: 2026-09-10
 ---
 
 # Repository rename and dual-image production publishing
 
 ## Current execution snapshot
 
-- **Status:** In progress.
+- **Status:** Completed.
 - **Baseline identity:** `2026-09-08-dual-image-production-publishing`, baseline version 2, planner handoff on 2026-09-08.
 - **Execution baseline:** Commit `8360b2b7e4178fc6b538aab5b248ed3082c169d3` on `alpha`; only the planner-authored living plan was untracked.
-- **Active phase:** Phase 6: publish and verify the alpha image pair.
-- **Last verified checkpoint:** Live Trivy blockers from `v1.0.0-alpha.2` were remediated and both rebuilt images scanned clean locally on 2026-09-09 at 22:39:00Z.
-- **Last successful checks:** Composer and Go dependency integrity passed; full `make test` and Pint passed; both images rebuilt; local Trivy 0.69.3 reported zero HIGH or CRITICAL fixable findings; remediation quality-gate and focused security-review verdicts were PASS.
-- **Open blockers:** The security-update branch must pass pull-request CI and merge before `v1.0.0-alpha.3` can verify the complete remote build, both Trivy scan types, pair promotion, dispatch, and notification.
-- **Required approvals and gates:** Implementation and canonical name `1-1-5-envai-aaas` approved; Laravel Boost accepted for production; pull-request review remains required; separate explicit approval remains required before modifying `digitalygo/swarm`; the post-merge Release and Docker publish workflows must complete successfully.
-- **Next action:** Obtain the required review on pull request #30, merge without bypassing branch protection, and monitor the release and both image publications.
+- **Active phase:** None. Dual-image production publishing is complete; the separately approved deployment phase is deferred.
+- **Last verified checkpoint:** Release `v1.0.0-alpha.3` and Docker publish run `34418141096` completed successfully and both remote tag sets were verified on 2026-09-10 at 08:22:22Z.
+- **Last successful checks:** All release jobs passed; both digest-only image builds passed vulnerability and secret scans; serial pair promotion, KChat notification, and Swarm dispatch passed; GHCR API verification matched every promoted tag to its scanned digest; downstream Swarm Renovate run `34418644751` passed.
+- **Open blockers:** None for image publication. Production deployment remains a separate cross-repository task requiring explicit approval and a distinct stack from the existing Envai product.
+- **Required approvals and gates:** All approvals and gates for repository rename, image construction, publication, and security remediation are resolved. No approval to modify `digitalygo/swarm` deployment definitions was granted or used.
+- **Next action:** Plan the separately named production deployment when explicitly commissioned.
 
 ## Planner baseline
 
@@ -310,14 +310,65 @@ The orchestrator appends only independently verified material checkpoints. Plann
 - **Decision and impact:** Proceed with a new `v1.0.0-alpha.3` candidate. Do not reuse or mutate the failed alpha.2 release.
 - **Next action:** Commit the security remediation and ledger, open the follow-up pull request, and monitor CI before merge.
 
+#### Checkpoint 2026-09-10T08:22:22Z: alpha image pair published and verified
+
+- **Event:** Phase 6 completed after pull request #31, release creation, dual-image remote scans, serial promotion, notification, dispatch, and tag verification all succeeded.
+- **Planner prediction:** The remediated follow-up produces `v1.0.0-alpha.3` and promotes matching tag sets only after both image scan pairs pass.
+- **Subagent claims:** Release and Docker publish workflows completed successfully with both matrix components, promotion, dispatch, and notification green.
+- **Orchestrator finding:** The release pair is complete and remotely addressable by exact version, immutable version-SHA pin, channel alias, and digest. The dispatch triggered a successful Renovate run in `digitalygo/swarm` but did not deploy or alter an existing stack.
+- **Independently verified facts:** Release run `34417961516` passed all six jobs and created `v1.0.0-alpha.3` at commit `7e33c86f7dd2e58b54e779322c1c62f47336f013`. Docker publish run `34418141096` passed validation, both parallel build-and-scan legs, serial promotion, dispatch, and KChat notification. Control-plane vulnerability and secret scans passed for `sha256:02c07aa595fdd2020e0d0c4110791b004b2a3330194d3a47ee91e5ddcd125960`; execution-plane scans passed for `sha256:fb93f20a1758e5c2d025766cb76c70e13644ee0a461769c6c27e6eb6d8622658`. GHCR API inspection verified each digest owns tags `1.0.0-alpha.3`, `1.0.0-alpha.3-7e33c86f7dd2`, and `alpha`. Swarm dispatch logged success and downstream run `34418644751` completed successfully.
+- **Decision and impact:** Close image-publication execution as successful. Retain alpha.2 as an intentionally failed security-gate release and consume alpha.3 or its immutable digests for deployment.
+- **Next action:** Close the living plan and update the canonical CI operation record.
+
 ### Phase 7 execution checkpoints
 
+#### Checkpoint 2026-09-10T08:22:22Z: deployment phase deferred by scope boundary
+
+- **Event:** Phase 7 was not started because it requires separate cross-repository approval.
+- **Planner prediction:** Envai AaaS receives a distinct deployment stack and never replaces the existing Envai backend or its `envai-alpha`, `envai-beta`, and `envai-main` stacks.
+- **Subagent claims:** None.
+- **Orchestrator finding:** Image publication dispatched Renovate successfully, but the current Swarm repository contains no Envai AaaS service definitions and no deployment change was authorized in this task.
+- **Independently verified facts:** No file in `digitalygo/swarm` was modified by this execution. The downstream repository-dispatch run completed successfully without constituting deployment evidence.
+- **Decision and impact:** Defer production deployment to a new explicitly approved task and treat phase 7 as out of scope for this completed publication plan.
+- **Next action:** None within this plan.
+
 ## Plan-variation ledger
+
+### Variation V-001: preserve app-local contexts with root Dockerfiles
+
+- **Baseline reference:** Phase 3 predicted root Dockerfiles with application-local build contexts.
+- **Discovered evidence:** One race candidate changed the Go context to repository root; the selected candidate proved Compose and Buildx support the root file through `../../Dockerfile.execution-plane` while retaining `apps/execution-plane` as context.
+- **Decision:** Reject the root-context variant and preserve the baseline contract.
+- **Scope and downstream impact:** `compose.yaml` changes only Dockerfile paths; application contexts and ignore boundaries remain local.
+- **Approval:** Covered by the user's explicit root-Dockerfile requirement and existing infrastructure directive.
+- **Resolution:** Phase 3 checkpoint at 2026-09-09T19:43:41Z.
+
+### Variation V-002: security gate required a follow-up alpha
+
+- **Baseline reference:** Phase 6 predicted the first complete pair at `v1.0.0-alpha.2`.
+- **Discovered evidence:** Remote Trivy scans found fixable HIGH and CRITICAL vulnerabilities in both images after digest publication and before tagging.
+- **Decision:** Preserve fail-closed scanning, leave alpha.2 unpromoted, remediate dependencies, and publish alpha.3.
+- **Scope and downstream impact:** Targeted Composer and Go locks plus Alpine runtime package refresh; no API, schema, or deployment change.
+- **Approval:** Existing security policy required remediation and did not change agreed behavior.
+- **Resolution:** Phase 6 checkpoints at 2026-09-09T22:39:00Z and 2026-09-10T08:22:22Z.
 
 ## Closure evidence
 
 ### Final outcome
 
+Repository `digitalygo/1-1-5-envai-aaas` now publishes separate Laravel control-plane and Go execution-plane production images from root Dockerfiles. Release `v1.0.0-alpha.3` is the first fully scanned and promoted image pair. Existing Envai application stacks and backend remain independent and unchanged.
+
 ### Quality and security evidence
 
+- Phase 1 quality gate: PASS after canonical Go module and import migration.
+- Phase 2 quality gate: PASS after Composer lock reconciliation and explicit Laravel Boost acceptance.
+- Phase 3 quality and focused security gates: PASS after production builds, role smokes, non-root and secret-content inspection.
+- Phase 4 quality and focused security gates: PASS with 181 Python tests and 97% helper coverage.
+- Flaky-test correction quality gate: PASS after 200 race-enabled repetitions and full Go race suite.
+- Vulnerability-remediation quality and focused security gates: PASS; Composer audit and local Trivy returned zero findings under the release policy.
+- Pull-request CI: all control-plane, execution-plane, and release-automation checks passed for both implementation and remediation merges.
+- Live security gate: vulnerability and secret scans passed remotely for both alpha.3 digests before any tag was attached.
+
 ### Operation record
+
+The canonical CI history and this completion are recorded in `substrate/traces/operations/2026-09-03-canonical-ci-bundle.md`.
