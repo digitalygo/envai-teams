@@ -1,7 +1,7 @@
 ---
 document_type: mycelium-plan
 plan_id: 2026-09-08-dual-image-production-publishing
-status: completed
+status: in-progress
 created_at: 2026-09-08
 planner: planner
 baseline_version: 2
@@ -14,15 +14,15 @@ last_updated_at: 2026-09-10
 
 ## Current execution snapshot
 
-- **Status:** Completed.
+- **Status:** In progress after an approved post-closure ownership correction.
 - **Baseline identity:** `2026-09-08-dual-image-production-publishing`, baseline version 2, planner handoff on 2026-09-08.
-- **Execution baseline:** Commit `8360b2b7e4178fc6b538aab5b248ed3082c169d3` on `alpha`; only the planner-authored living plan was untracked.
-- **Active phase:** None. Dual-image production publishing is complete; the separately approved deployment phase is deferred.
+- **Execution baseline:** Commit `8360b2b7e4178fc6b538aab5b248ed3082c169d3` on `alpha`; post-closure extension starts from `be89332964978db8c738e84ba585df6fc93872d9`.
+- **Active phase:** Post-closure correction: publish the first-party edge as the third coordinated image.
 - **Last verified checkpoint:** Release `v1.0.0-alpha.3` and Docker publish run `34418141096` completed successfully and both remote tag sets were verified on 2026-09-10 at 08:22:22Z.
-- **Last successful checks:** All release jobs passed; both digest-only image builds passed vulnerability and secret scans; serial pair promotion, KChat notification, and Swarm dispatch passed; GHCR API verification matched every promoted tag to its scanned digest; downstream Swarm Renovate run `34418644751` passed.
-- **Open blockers:** None for image publication. Production deployment remains a separate cross-repository task requiring explicit approval and a distinct stack from the existing Envai product.
-- **Required approvals and gates:** All approvals and gates for repository rename, image construction, publication, and security remediation are resolved. No approval to modify `digitalygo/swarm` deployment definitions was granted or used.
-- **Next action:** Plan the separately named production deployment when explicitly commissioned.
+- **Last successful checks:** All alpha.3 release jobs passed; both application images passed remote vulnerability and secret scans; serial promotion, notification, dispatch, and remote tag verification passed.
+- **Open blockers:** The canonical Caddyfile is not baked into a first-party image, and the release gate currently validates only two components.
+- **Required approvals and gates:** The user approved moving all first-party Caddy ownership into this repository and reducing Swarm to image references and deployment settings. Three-image deterministic tests, production edge runtime checks, quality gate, focused security review, pull-request CI, and live alpha publication are required before Swarm can reference the edge image.
+- **Next action:** Add `Dockerfile.edge`, parameterize the canonical Caddyfile, and extend the release gate to three components.
 
 ## Planner baseline
 
@@ -332,6 +332,18 @@ The orchestrator appends only independently verified material checkpoints. Plann
 - **Decision and impact:** Defer production deployment to a new explicitly approved task and treat phase 7 as out of scope for this completed publication plan.
 - **Next action:** None within this plan.
 
+### Post-closure edge ownership checkpoints
+
+#### Checkpoint 2026-09-10T16:41:11Z: first-party edge ownership correction approved
+
+- **Event:** The completed two-image plan was reopened for a related ownership correction before the Swarm stack was merged.
+- **Planner prediction:** The original baseline treated Caddy as a stock deployment image and kept its configuration outside the application images.
+- **Subagent claims:** None.
+- **Orchestrator finding:** `infra/edge/Caddyfile` is already the directive-owned routing source of truth. Copying it into Swarm would create a second first-party routing implementation with independent release history.
+- **Independently verified facts:** The Envai AaaS directive names `infra/edge/Caddyfile` as the source of truth; the unmerged Swarm PR contains a duplicate Caddyfile with different listener and upstream literals; the existing release helper and workflow are fixed to exactly two components.
+- **Decision and impact:** Publish a third `1-1-5-envai-aaas-edge` image under the same version and complete-set gate. Parameterize the canonical Caddyfile for local and Swarm runtime values. Swarm retains only the compose image reference and environment-specific values.
+- **Next action:** Implement and verify the edge image, three-component publication, and Swarm ownership correction in that order.
+
 ## Plan-variation ledger
 
 ### Variation V-001: preserve app-local contexts with root Dockerfiles
@@ -351,6 +363,15 @@ The orchestrator appends only independently verified material checkpoints. Plann
 - **Scope and downstream impact:** Targeted Composer and Go locks plus Alpine runtime package refresh; no API, schema, or deployment change.
 - **Approval:** Existing security policy required remediation and did not change agreed behavior.
 - **Resolution:** Phase 6 checkpoints at 2026-09-09T22:39:00Z and 2026-09-10T08:22:22Z.
+
+### Variation V-003: edge becomes a first-party release artifact
+
+- **Baseline reference:** The baseline predicted that Caddy would remain a separate stock image and would not be published by this repository.
+- **Discovered evidence:** The Swarm implementation required duplicating the directive-owned routing Caddyfile to configure a stock image, creating two sources of truth for first-party API behavior.
+- **Decision:** Supersede the stock-image prediction. Build the canonical Caddyfile into a third first-party edge image and gate all three images under one release.
+- **Scope and downstream impact:** Adds edge packaging and tests, generalizes image evidence and promotion from two to three fixed components, adds edge status to dispatch and notification, and removes Caddy configuration ownership from Swarm.
+- **Approval:** Explicitly approved by the user on 2026-09-10.
+- **Resolution:** In progress under the post-closure edge ownership checkpoints.
 
 ## Closure evidence
 
