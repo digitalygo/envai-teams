@@ -41,6 +41,10 @@ RUN mkdir -p /data/caddy /config/caddy \
     && chmod 0700 /data /data/caddy /config /config/caddy \
     && chmod 0755 /etc/caddy
 
+ENV HOME=/tmp \
+    XDG_CONFIG_HOME=/config \
+    XDG_DATA_HOME=/data
+
 USER 65534:65534
 
 EXPOSE 80
