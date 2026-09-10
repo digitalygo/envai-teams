@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-09-03
-updated_at: 2026-09-07
+updated_at: 2026-09-10
 files_edited:
   - .github/CODEOWNERS
   - .github/renovate.json
@@ -12,6 +12,7 @@ files_edited:
   - .github/scripts/tests/test_collision_handling.py
   - .github/scripts/tests/test_commit_classification.py
   - .github/scripts/tests/test_docker_publish.py
+  - .github/scripts/tests/test_docker_publish_workflow.py
   - .github/scripts/tests/test_entrypoint.py
   - .github/scripts/tests/test_error_classification.py
   - .github/scripts/tests/test_release_planning.py
@@ -25,6 +26,18 @@ files_edited:
   - .github/workflows/trigger-build.yml
   - .github/workflows/.gitkeep
   - .gitignore
+  - Dockerfile.control-plane
+  - Dockerfile.execution-plane
+  - apps/control-plane/.dockerignore
+  - apps/control-plane/composer.lock
+  - apps/control-plane/docker/production/apache-global.conf
+  - apps/control-plane/docker/production/apache-laravel.conf
+  - apps/control-plane/docker/production/docker-entrypoint.sh
+  - apps/control-plane/docker/production/healthcheck.sh
+  - apps/control-plane/docker/production/php-production.ini
+  - apps/execution-plane/.dockerignore
+  - apps/execution-plane/go.mod
+  - apps/execution-plane/go.sum
   - apps/execution-plane/internal/orchestrator/background_update_test.go
   - apps/execution-plane/cmd/subagent-lab-load/main.go
   - apps/execution-plane/cmd/subagent-lab-load/session_driver.go
@@ -65,7 +78,9 @@ files_edited:
   - apps/execution-plane/internal/orchestrator/tools_test.go
   - apps/execution-plane/internal/orchestrator/unit_converter.go
   - apps/execution-plane/internal/subagent/depth.go
-rationale: Implement the canonical Digitalygo CI bundle adapted to the existing alpha/beta/main branches, with separated plane CI pipelines, a collision-safe standalone release engine and its behavior-split tests, a fail-closed docker publish guard, manual trigger, Renovate and CODEOWNERS, validated locally without live automation; follow-up work on 2026-09-03 resolved every uncapped execution-plane golangci-lint finding in code and removed the lint base mechanism so the pinned CI job blocks on full-tree linting; follow-up work on 2026-09-07 implemented the docker publish scan gate with a digest-only build, two blocking Trivy scans on the remote digest and crane promotion of the scanned digest, keeping the fail-closed root Dockerfile prerequisite, the no-dev adaptation, Renovate and the manual trigger unchanged
+  - compose.yaml
+  - substrate/traces/plans/2026-09-08-dual-image-production-publishing.md
+rationale: Implement the canonical Digitalygo CI bundle adapted to the existing alpha/beta/main branches, with separated plane CI pipelines, a collision-safe standalone release engine and its behavior-split tests, a fail-closed docker publish guard, manual trigger, Renovate and CODEOWNERS, validated locally without live automation; follow-up work on 2026-09-03 resolved every uncapped execution-plane golangci-lint finding in code and removed the lint base mechanism so the pinned CI job blocks on full-tree linting; follow-up work on 2026-09-07 implemented the docker publish scan gate with a digest-only build, two blocking Trivy scans on the remote digest and crane promotion of the scanned digest, keeping the fail-closed root Dockerfile prerequisite, the no-dev adaptation, Renovate and the manual trigger unchanged; follow-up work on 2026-09-10 delivered dual-image production publication after the repository rename to digitalygo/1-1-5-envai-aaas, with root Dockerfile.control-plane and Dockerfile.execution-plane built from app-local contexts, parallel digest-only build and scan legs, pair-wide pin preflight and serial promotion, exact version, pin and channel tags, one swarm dispatch and KChat notification, recording v1.0.0-alpha.3 as the first fully scanned and promoted pair while alpha.2 stayed blocked by vulnerability scans before any tag or dispatch
 supporting_docs:
   - /var/home/luca/.hermes/skills/software-development/digitalygo-ci-templates/SKILL.md
   - .github/CONTRIBUTING.md
@@ -75,6 +90,7 @@ supporting_docs:
   - apps/control-plane/substrate/directives/orchestration/DRC-envai-aaas-team-orchestration.md
   - apps/control-plane/substrate/directives/streaming/DRC-envai-aaas-client-tools.md
   - apps/control-plane/substrate/expectations/orchestration/EXP-one-chat-one-history-many-turns.md
+  - substrate/traces/plans/2026-09-08-dual-image-production-publishing.md
 ---
 
 # Canonical CI bundle for the monorepo
@@ -186,3 +202,31 @@ Implemented the docker publish scan gate specified by `digitalygo-ci-templates` 
 - Helper coverage is 99% (166 statements, 1 missed, the `__main__` guard), within the required 80-100% delta range.
 - `git diff --check` is clean, and the quality gate returns PASS with one advisory on the shell-implemented alias-eligibility step.
 - Re-verified on 2026-09-07 while writing this update: no root `./Dockerfile` exists, the suite still reports 140 passing cases with 28 new ones, coverage reports 166 statements with 1 miss, and `git status` shows only `docker-publish.yml`, `release-automation-ci.yml` and the two new files.
+
+## Update 2026-09-10: dual-image production publication
+
+### Summary of changes
+
+The repository was renamed to `digitalygo/1-1-5-envai-aaas`, keeping Envai AaaS as a separate provider layer beside the existing Envai backend and stacks rather than a replacement, and the docker publish path above moved from its fail-closed root `./Dockerfile` prerequisite to working dual-image production publication. Root `Dockerfile.control-plane` and `Dockerfile.execution-plane` build from app-local contexts through `.dockerignore` hygiene into non-root runtimes, supported by the control-plane production files under `apps/control-plane/docker/production/` (entrypoint, healthcheck, Apache configs, PHP ini) and mirrored by `compose.yaml` wiring. `.github/workflows/docker-publish.yml` now builds both images in parallel by digest only, verifies and scans each remote digest, writes per-component evidence, and promotes the pair serially after a pair-wide pin preflight; `.github/scripts/tests/test_docker_publish_workflow.py` regression-tests the workflow; `apps/control-plane/composer.lock`, `apps/execution-plane/go.mod` and `apps/execution-plane/go.sum` carry dependency remediation. Release `v1.0.0-alpha.2` was built but blocked by remote vulnerability scans before any tag or dispatch; targeted Composer, Go and Alpine remediation produced `v1.0.0-alpha.3`, the first fully scanned, promoted and dispatched pair. The full execution history lives in `substrate/traces/plans/2026-09-08-dual-image-production-publishing.md`.
+
+### Technical reasoning
+
+- Envai AaaS is a separate provider layer, not a replacement of the existing Envai backend and stacks; the rename to `digitalygo/1-1-5-envai-aaas` names the repository for the AaaS product, and because the workflow derives the image base from `GITHUB_REPOSITORY`, the packages are `ghcr.io/digitalygo/1-1-5-envai-aaas-control-plane` and `ghcr.io/digitalygo/1-1-5-envai-aaas-execution-plane`.
+- Two root images instead of one because the planes have different runtimes: the control plane is Laravel under Apache as non-root `www-data` with tini and a healthcheck, role-aware through `CONTAINER_ROLE` (`app` default, `queue-worker`, `scheduler`, `migrate`), where migration runs only through the explicit `migrate` role and no role migrates or seeds automatically; the execution plane runs the Go gateway as the `gateway` user on port 8081. The Caddy edge remains a separate deployment concern and is not baked into either image.
+- The parallel build-scan matrix preserves the 2026-09-07 attestation property per component: push by digest only, digest verification, then blocking remote Trivy vulnerability and secret scans with `exit-code: 1`, and per-component evidence artifacts. One serial promotion consumes both evidence artifacts, preflights the immutable pins across the pair, and writes exact tags only when both images are scanned: the version tag, the `<version>-<12hex>` pin and a channel alias only when the release is the newest in its channel.
+- Exactly one swarm `renovate-run` dispatch follows both promotions, and the KChat notification runs on `always()` with component-specific outcomes. GHCR cannot provide cross-package transactional tagging, so the pair-wide preflight, the deterministic serial promotion order and idempotent retry with retained build evidence are the compensating controls.
+
+### Impact assessment
+
+- The fail-closed root `./Dockerfile` prerequisite described in the original sections is historical: publication now requires the two root production Dockerfiles and completes on releases, while the no-`dev` adaptation, Renovate and the manual trigger stand unchanged.
+- Downstream consumers must target the renamed packages `ghcr.io/digitalygo/1-1-5-envai-aaas-control-plane` and `ghcr.io/digitalygo/1-1-5-envai-aaas-execution-plane`; `v1.0.0-alpha.2` stays an intentionally failed security-gate release with no tags and must never be promoted retroactively.
+- Pair promotion is not transactional across the two GHCR packages; a mid-set failure would leave one package tagged, mitigated by the pair-wide pin preflight, serial promotion order and idempotent retry.
+- One non-blocking risky Laravel signal remains the only suite warning. No deployment stack changed: the dispatch only triggers Renovate in `digitalygo/swarm`, and production deployment stays a separate cross-repository task requiring explicit approval.
+
+### Validation steps
+
+- Release run `34417961516` passed all six jobs and created `v1.0.0-alpha.3` at commit `7e33c86f7dd2e58b54e779322c1c62f47336f013`; docker publish run `34418141096` succeeded through validation, both parallel build-and-scan legs, serial promotion, dispatch and KChat notification.
+- Control-plane vulnerability and secret scans passed for `sha256:02c07aa595fdd2020e0d0c4110791b004b2a3330194d3a47ee91e5ddcd125960` and execution-plane scans for `sha256:fb93f20a1758e5c2d025766cb76c70e13644ee0a461769c6c27e6eb6d8622658`; GHCR API verification matched each digest to tags `1.0.0-alpha.3`, `1.0.0-alpha.3-7e33c86f7dd2` and `alpha`.
+- Downstream Swarm Renovate run `34418644751` completed successfully; no deployment stack changed.
+- Deterministic local evidence: full `make test` passes with 1,968 Laravel tests, 6,106 assertions, the one non-blocking risky signal and all Go packages; Pint passes; 181 Python tests pass with 97% helper coverage; image builds and smokes pass; Composer audit and local Trivy report clean; all quality and security gates return PASS; remote vulnerability and secret scans passed before any tag was attached.
+- alpha.2 evidence: release run `34405022734` published the release, and docker publish run `34405278874` failed both vulnerability scans before tags, secret scans, promotion and dispatch, confirming the gate blocks an unscanned pair.
