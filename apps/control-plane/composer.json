@@ -61,6 +61,7 @@
         ],
         "post-autoload-dump": [
             "Illuminate\\Foundation\\ComposerScripts::postAutoloadDump",
+            "@putenv APP_ENV=build",
             "@php artisan package:discover --ansi"
         ],
         "post-update-cmd": [
