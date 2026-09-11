@@ -31,8 +31,6 @@ return [
         'private_artifact_disk' => env('ENVAI_IMAGE_PRIVATE_ARTIFACT_DISK', 'local'),
     ],
 
-    'container_role' => env('CONTAINER_ROLE'),
-
     'chats' => [
         'event_retention_days' => (int) env('ENVAI_CHAT_EVENT_RETENTION_DAYS', 30),
         'context_retention_days' => (int) env('ENVAI_CHAT_CONTEXT_RETENTION_DAYS', 14),

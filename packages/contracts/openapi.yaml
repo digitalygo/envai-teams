@@ -2176,7 +2176,7 @@ components:
         with 400. The value is covered by the signature.
       schema:
         type: string
-        example: public
+        example: s3
     ArtifactExpires:
       name: expires
       in: query

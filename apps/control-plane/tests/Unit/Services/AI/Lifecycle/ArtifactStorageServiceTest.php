@@ -253,7 +253,7 @@ it('deletes the current and earlier objects when the second signed url creation 
     Storage::disk('public')->assertMissing("{$prefix}_1.png");
 });
 
-it('stores raster artifacts on s3 with explicit private visibility', function (): void {
+it('stores raster artifacts on the configured s3 disk without per-write visibility options', function (): void {
     config()->set('envai.images.artifact_disk', 's3');
 
     $record = ($this->makeRecord)();
@@ -261,7 +261,7 @@ it('stores raster artifacts on s3 with explicit private visibility', function ()
     $disk = Mockery::mock(Filesystem::class);
     $disk->shouldReceive('put')
         ->once()
-        ->with(Mockery::on(fn (string $path): bool => str_ends_with($path, '_0.png')), Mockery::any(), ['visibility' => 'private'])
+        ->with(Mockery::on(fn (string $path): bool => str_ends_with($path, '_0.png')), Mockery::any())
         ->andReturnTrue();
     $disk->shouldReceive('size')->once()->andReturn(12);
 

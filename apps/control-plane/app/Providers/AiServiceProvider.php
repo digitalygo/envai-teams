@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Providers;
 
 use App\Services\AI\Base\AbstractProviderDriver;
+use App\Services\AI\Filesystem\S3PrivateAclMiddleware;
 use App\Services\AI\Helpers\BinaryImageConverter;
 use App\Services\AI\Helpers\DnsPinner;
 use App\Services\AI\Helpers\DtoRehydrationHelper;
@@ -31,6 +32,9 @@ use App\Services\AI\Routing\ImageRouter;
 use App\Services\AI\Routing\ProviderScorer;
 use App\Services\AI\Routing\RoutingSnapshotService;
 use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Filesystem\AwsS3V3Adapter;
+use Illuminate\Filesystem\FilesystemAdapter;
+use Illuminate\Filesystem\FilesystemManager;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Support\ServiceProvider;
 
@@ -38,6 +42,8 @@ final class AiServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
+        $this->registerPrivateS3Driver();
+
         $this->app->bind(DnsPinner::class, HostDnsPinner::class);
 
         $this->app->singleton(Factory::class, Factory::class);
@@ -96,11 +102,24 @@ final class AiServiceProvider extends ServiceProvider
         $registry = $this->app[ProviderRegistry::class];
         $registry->assertUniqueModelCodes();
 
-        $role = config('envai.container_role');
-
-        if (is_string($role) && $role !== '') {
+        if ($this->app->environment('production')) {
             (new ImageStorageDiskResolver)->assertConfiguredDisks();
         }
+    }
+
+    private function registerPrivateS3Driver(): void
+    {
+        $filesystem = $this->app->make('filesystem');
+        assert($filesystem instanceof FilesystemManager);
+
+        $filesystem->extend('s3', function (Application $app, array $config) use ($filesystem): FilesystemAdapter {
+            $disk = $filesystem->createS3Driver($config);
+            assert($disk instanceof AwsS3V3Adapter);
+
+            $disk->getClient()->getHandlerList()->appendInit(new S3PrivateAclMiddleware, 'envai-s3-private-object');
+
+            return $disk;
+        });
     }
 
     /**

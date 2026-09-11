@@ -5,6 +5,16 @@ role="${CONTAINER_ROLE:-app}"
 
 export CONTAINER_ROLE="$role"
 
+mkdir -p \
+    storage/app/private \
+    storage/app/public \
+    storage/framework/cache/data \
+    storage/framework/sessions \
+    storage/framework/testing \
+    storage/framework/views \
+    storage/logs \
+    bootstrap/cache
+
 case "$role" in
     app)
         exec apache2-foreground

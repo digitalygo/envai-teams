@@ -208,26 +208,9 @@ final class ArtifactStorageService
 
     private function putArtifact(string $disk, string $path, string $binary): void
     {
-        $storage = Storage::disk($disk);
-        $options = $this->privateVisibilityOptions($disk);
-
-        $stored = $options === []
-            ? $storage->put($path, $binary)
-            : $storage->put($path, $binary, $options);
-
-        if ($stored === false) {
+        if (Storage::disk($disk)->put($path, $binary) === false) {
             throw new RuntimeException("Failed to store generated artifact [{$path}] on disk [{$disk}].");
         }
-    }
-
-    /**
-     * @return array<string, string>
-     */
-    private function privateVisibilityOptions(string $disk): array
-    {
-        $driver = config("filesystems.disks.{$disk}.driver");
-
-        return $driver === 's3' ? ['visibility' => 'private'] : [];
     }
 
     private function hasBinaryPayload(GeneratedImageData $image): bool

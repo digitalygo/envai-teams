@@ -258,13 +258,13 @@ describe('Image Upload configured disk', function (): void {
         Storage::disk('public')->assertExists($record->file_path);
     });
 
-    it('stores s3 uploads with explicit private visibility', function (): void {
+    it('stores s3 uploads without per-write visibility options', function (): void {
         config(['envai.images.upload_disk' => 's3']);
 
         $mockDisk = Mockery::mock(Filesystem::class);
         $mockDisk->shouldReceive('putFileAs')
             ->once()
-            ->with('uploads', Mockery::type(UploadedFile::class), Mockery::type('string'), ['visibility' => 'private'])
+            ->with('uploads', Mockery::type(UploadedFile::class), Mockery::type('string'))
             ->andReturn('uploads/s3-private.png');
 
         Storage::shouldReceive('disk')->with('s3')->andReturn($mockDisk);
