@@ -8,6 +8,7 @@ use App\Http\Requests\v1\Image\UploadRequest;
 use App\Http\Resources\v1\Image\ImageUploadResource;
 use App\Models\ImageUploadRecord;
 use App\Models\User;
+use App\Services\AI\Lifecycle\ImageStorageDiskResolver;
 use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\UploadedFile;
@@ -15,11 +16,16 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use Lorisleiva\Actions\Concerns\AsAction;
+use RuntimeException;
 use Throwable;
 
 final class Upload
 {
     use AsAction;
+
+    public function __construct(
+        private readonly ImageStorageDiskResolver $diskResolver,
+    ) {}
 
     public function handle(UploadedFile $file, ?User $user = null): ImageUploadRecord
     {
@@ -75,12 +81,16 @@ final class Upload
 
     private function store(UploadedFile $file, ?string $userId): ImageUploadRecord
     {
-        $disk = 'local';
+        $disk = $this->diskResolver->uploadDisk();
         $filename = $file->hashName();
         $path = "uploads/{$filename}";
 
         try {
-            Storage::disk($disk)->putFileAs('uploads', $file, $filename);
+            $stored = Storage::disk($disk)->putFileAs('uploads', $file, $filename);
+
+            if ($stored === false) {
+                throw new RuntimeException("Failed to store image upload [{$path}] on disk [{$disk}].");
+            }
 
             return ImageUploadRecord::query()->create([
                 'user_id' => $userId,
@@ -92,9 +102,17 @@ final class Upload
                 'expires_at' => now()->addDay(),
             ]);
         } catch (Throwable $e) {
-            Storage::disk($disk)->delete($path);
+            $this->deleteQuietly($disk, $path);
 
             throw $e;
+        }
+    }
+
+    private function deleteQuietly(string $disk, string $path): void
+    {
+        try {
+            Storage::disk($disk)->delete($path);
+        } catch (Throwable) {
         }
     }
 }

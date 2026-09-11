@@ -7,10 +7,11 @@
     "license": "MIT",
     "require": {
         "php": "^8.4",
+        "ext-gd": "*",
+        "digitalygo/laravel-action-request": "dev-alpha",
         "laravel/framework": "^13.0",
         "laravel/tinker": "^3.0",
-        "digitalygo/laravel-action-request": "dev-alpha",
-        "ext-gd": "*"
+        "league/flysystem-aws-s3-v3": "^3.35.3"
     },
     "require-dev": {
         "fakerphp/faker": "^1.23",

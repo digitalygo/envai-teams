@@ -6,19 +6,23 @@ namespace App\Services\AI\Lifecycle;
 
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
+use App\Services\AI\Data\Responses\GeneratedImageData;
 use App\Services\AI\Data\Responses\ImageGenerationResponseData;
 use App\Services\AI\Data\Responses\StoredArtifactData;
 use App\Services\AI\Helpers\BinaryImageConverter;
 use App\Services\AI\ProviderRegistry;
+use DateTimeInterface;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
 use RuntimeException;
+use Throwable;
 
 final class ArtifactStorageService
 {
     public function __construct(
         private readonly ProviderRegistry $providerRegistry,
         private readonly BinaryImageConverter $binaryImageConverter,
+        private readonly ImageStorageDiskResolver $diskResolver,
     ) {}
 
     /**
@@ -27,28 +31,35 @@ final class ArtifactStorageService
     public function persistGeneratedImagesForAttempt(
         ImageGenerationAttemptRecord $attempt,
         ImageGenerationResponseData $response,
-        ?string $targetFormat = null,
+        ?string $targetFormat,
+        DateTimeInterface $expiresAt,
     ): array {
         $stored = [];
 
-        foreach ($response->images as $index => $image) {
-            if ($image->binaryPayload !== null && $image->binaryPayload !== '' && $image->binaryPayload !== '0') {
-                $stored[] = $this->storeBinaryPayload(
-                    $image->binaryPayload,
-                    $targetFormat,
-                    $image->mimeType ?? 'image/png',
-                    $attempt->getKey(),
-                    $index,
-                );
-            } elseif ($image->sourceUrl !== null && $image->sourceUrl !== '' && $image->sourceUrl !== '0') {
-                $stored[] = $this->downloadAndStoreForAttempt(
-                    $attempt,
-                    $image->sourceUrl,
-                    $image->mimeType ?? 'image/png',
-                    $index,
-                    $targetFormat,
-                );
+        try {
+            foreach ($response->images as $index => $image) {
+                if ($this->hasBinaryPayload($image)) {
+                    $stored[] = $this->storeBinaryPayload(
+                        $image->binaryPayload,
+                        $targetFormat,
+                        $attempt->getKey(),
+                        $index,
+                        $expiresAt,
+                    );
+                } elseif ($this->hasSourceUrl($image)) {
+                    $stored[] = $this->downloadAndStoreForAttempt(
+                        $attempt,
+                        $image->sourceUrl,
+                        $targetFormat,
+                        $index,
+                        $expiresAt,
+                    );
+                }
             }
+        } catch (Throwable $e) {
+            $this->deleteStored($stored);
+
+            throw $e;
         }
 
         return $stored;
@@ -60,28 +71,35 @@ final class ArtifactStorageService
     public function persistGeneratedImages(
         ImageGenerationRequestRecord $record,
         ImageGenerationResponseData $response,
-        ?string $targetFormat = null,
+        ?string $targetFormat,
+        DateTimeInterface $expiresAt,
     ): array {
         $stored = [];
 
-        foreach ($response->images as $index => $image) {
-            if ($image->binaryPayload !== null && $image->binaryPayload !== '' && $image->binaryPayload !== '0') {
-                $stored[] = $this->storeBinaryPayload(
-                    $image->binaryPayload,
-                    $targetFormat,
-                    $image->mimeType ?? 'image/png',
-                    $record->getKey(),
-                    $index,
-                );
-            } elseif ($image->sourceUrl !== null && $image->sourceUrl !== '' && $image->sourceUrl !== '0') {
-                $stored[] = $this->downloadAndStore(
-                    $record,
-                    $image->sourceUrl,
-                    $image->mimeType ?? 'image/png',
-                    $index,
-                    $targetFormat,
-                );
+        try {
+            foreach ($response->images as $index => $image) {
+                if ($this->hasBinaryPayload($image)) {
+                    $stored[] = $this->storeBinaryPayload(
+                        $image->binaryPayload,
+                        $targetFormat,
+                        $record->getKey(),
+                        $index,
+                        $expiresAt,
+                    );
+                } elseif ($this->hasSourceUrl($image)) {
+                    $stored[] = $this->downloadAndStore(
+                        $record,
+                        $image->sourceUrl,
+                        $targetFormat,
+                        $index,
+                        $expiresAt,
+                    );
+                }
             }
+        } catch (Throwable $e) {
+            $this->deleteStored($stored);
+
+            throw $e;
         }
 
         return $stored;
@@ -90,9 +108,9 @@ final class ArtifactStorageService
     private function downloadAndStore(
         ImageGenerationRequestRecord $record,
         string $sourceUrl,
-        string $mimeType,
+        ?string $targetFormat,
         int $index,
-        ?string $targetFormat = null,
+        DateTimeInterface $expiresAt,
     ): StoredArtifactData {
         $provider = $record->provider;
         if ($provider === null || $provider === '' || $provider === '0') {
@@ -102,15 +120,15 @@ final class ArtifactStorageService
         $providerDriver = $this->providerRegistry->provider($provider);
         $binary = $providerDriver->downloadOutput($sourceUrl);
 
-        return $this->storeBinaryPayload($binary, $targetFormat, $mimeType, $record->getKey(), $index);
+        return $this->storeBinaryPayload($binary, $targetFormat, $record->getKey(), $index, $expiresAt);
     }
 
     private function downloadAndStoreForAttempt(
         ImageGenerationAttemptRecord $attempt,
         string $sourceUrl,
-        string $mimeType,
+        ?string $targetFormat,
         int $index,
-        ?string $targetFormat = null,
+        DateTimeInterface $expiresAt,
     ): StoredArtifactData {
         $provider = $attempt->provider;
         if ($provider === null || $provider === '' || $provider === '0') {
@@ -120,15 +138,15 @@ final class ArtifactStorageService
         $providerDriver = $this->providerRegistry->provider($provider);
         $binary = $providerDriver->downloadOutput($sourceUrl);
 
-        return $this->storeBinaryPayload($binary, $targetFormat, $mimeType, $attempt->getKey(), $index);
+        return $this->storeBinaryPayload($binary, $targetFormat, $attempt->getKey(), $index, $expiresAt);
     }
 
     private function storeBinaryPayload(
         string $binary,
         ?string $targetFormat,
-        string $fallbackMimeType,
         mixed $recordKey,
         int $index,
+        DateTimeInterface $expiresAt,
     ): StoredArtifactData {
         $sourceFormat = $this->binaryImageConverter->detectFormat($binary);
         $effectiveTarget = $targetFormat ?? $sourceFormat;
@@ -144,32 +162,27 @@ final class ArtifactStorageService
         $actualMime = $this->binaryImageConverter->detectMimeType($binary)
             ?? $this->binaryImageConverter->mimeTypeForFormat($effectiveTarget);
 
-        $isSvg = $actualMime === 'image/svg+xml' || $effectiveTarget === 'svg';
-        $disk = $isSvg ? 'local' : 'public';
-        $filename = sprintf(
-            '%s/%s_%d.%s',
+        $disk = $this->diskResolver->artifactDisk();
+        $path = sprintf(
+            'generated/%s/%s_%d.%s',
             $recordKey,
             $recordKey,
             $index,
             $effectiveTarget,
         );
-        $path = "generated/{$filename}";
 
-        Storage::disk($disk)->put($path, $binary);
-        $size = Storage::disk($disk)->size($path);
+        try {
+            $result = Storage::disk($disk)->put($path, $binary);
 
-        $publicUrl = null;
-        $downloadUrl = null;
+            if ($result === false) {
+                throw new RuntimeException("Failed to store generated artifact [{$path}] on disk [{$disk}].");
+            }
 
-        if ($isSvg) {
-            $downloadUrl = URL::temporarySignedRoute(
-                'artifacts.download',
-                now()->addDay(),
-                ['path' => $path],
-                absolute: false,
-            );
-        } else {
-            $publicUrl = Storage::disk($disk)->url($path);
+            $size = Storage::disk($disk)->size($path);
+        } catch (Throwable $e) {
+            $this->deleteQuietly($disk, $path);
+
+            throw $e;
         }
 
         return new StoredArtifactData(
@@ -177,8 +190,44 @@ final class ArtifactStorageService
             path: $path,
             mimeType: $actualMime,
             size: $size,
-            publicUrl: $publicUrl,
-            downloadUrl: $downloadUrl,
+            downloadUrl: URL::temporarySignedRoute(
+                'artifacts.download',
+                $expiresAt,
+                ['disk' => $disk, 'path' => $path],
+                absolute: false,
+            ),
         );
+    }
+
+    private function hasBinaryPayload(GeneratedImageData $image): bool
+    {
+        return $image->binaryPayload !== null
+            && $image->binaryPayload !== ''
+            && $image->binaryPayload !== '0';
+    }
+
+    private function hasSourceUrl(GeneratedImageData $image): bool
+    {
+        return $image->sourceUrl !== null
+            && $image->sourceUrl !== ''
+            && $image->sourceUrl !== '0';
+    }
+
+    /**
+     * @param  StoredArtifactData[]  $stored
+     */
+    private function deleteStored(array $stored): void
+    {
+        foreach ($stored as $file) {
+            $this->deleteQuietly($file->disk, $file->path);
+        }
+    }
+
+    private function deleteQuietly(string $disk, string $path): void
+    {
+        try {
+            Storage::disk($disk)->delete($path);
+        } catch (Throwable) {
+        }
     }
 }

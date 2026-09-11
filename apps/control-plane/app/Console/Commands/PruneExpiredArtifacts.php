@@ -9,6 +9,7 @@ use App\Models\ImageUploadRecord;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
+use Throwable;
 
 final class PruneExpiredArtifacts extends Command
 {
@@ -61,20 +62,45 @@ final class PruneExpiredArtifacts extends Command
                     continue;
                 }
 
-                $disk = Storage::disk($diskName);
+                try {
+                    $disk = Storage::disk($diskName);
+                    $exists = $disk->exists($path);
+                } catch (Throwable) {
+                    $failedCount++;
+                    $remainingFiles[] = $file;
+                    $anyFileRemaining = true;
 
-                if (! $disk->exists($path)) {
+                    Log::warning('Failed to reach expired artifact, will retry on next run.', [
+                        'record_id' => (string) $record->getKey(),
+                        'disk' => $diskName,
+                        'path' => $path,
+                    ]);
+
                     continue;
                 }
 
-                $deleted = $disk->delete($path);
+                if (! $exists) {
+                    continue;
+                }
+
+                try {
+                    $deleted = $disk->delete($path);
+                } catch (Throwable) {
+                    $deleted = false;
+                }
 
                 if ($deleted) {
                     $deletedCount++;
                 } else {
                     $failedCount++;
 
-                    if (! $disk->exists($path)) {
+                    try {
+                        $stillExists = $disk->exists($path);
+                    } catch (Throwable) {
+                        $stillExists = true;
+                    }
+
+                    if (! $stillExists) {
                         continue;
                     }
 
@@ -120,15 +146,32 @@ final class PruneExpiredArtifacts extends Command
             ->get();
 
         foreach ($uploads as $upload) {
-            $disk = Storage::disk($upload->disk);
+            try {
+                $disk = Storage::disk($upload->disk);
+                $exists = $disk->exists($upload->file_path);
+            } catch (Throwable) {
+                $failedCount++;
 
-            if (! $disk->exists($upload->file_path)) {
+                Log::warning('Failed to reach expired upload file.', [
+                    'upload_id' => (string) $upload->getKey(),
+                    'disk' => $upload->disk,
+                    'path' => $upload->file_path,
+                ]);
+
+                continue;
+            }
+
+            if (! $exists) {
                 $upload->delete();
 
                 continue;
             }
 
-            $deleted = $disk->delete($upload->file_path);
+            try {
+                $deleted = $disk->delete($upload->file_path);
+            } catch (Throwable) {
+                $deleted = false;
+            }
 
             if ($deleted) {
                 $deletedCount++;

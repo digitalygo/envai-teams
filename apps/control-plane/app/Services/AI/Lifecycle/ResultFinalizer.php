@@ -35,7 +35,10 @@ final class ResultFinalizer
             return $attempt;
         }
 
-        DB::transaction(function () use ($attempt, $update): void {
+        $completedAt = now();
+        $expiresAt = $completedAt->copy()->addDay();
+
+        DB::transaction(function () use ($attempt, $update, $completedAt, $expiresAt): void {
             $locked = ImageGenerationAttemptRecord::query()
                 ->whereKey($attempt->getKey())
                 ->lockForUpdate()
@@ -53,7 +56,7 @@ final class ResultFinalizer
 
             if ($update->response !== null) {
                 $targetFormat = $locked->request_payload['format'] ?? null;
-                $files = $this->artifactStorageService->persistGeneratedImagesForAttempt($locked, $update->response, $targetFormat);
+                $files = $this->artifactStorageService->persistGeneratedImagesForAttempt($locked, $update->response, $targetFormat, $expiresAt);
                 $effectiveFormat = $targetFormat
                     ?? ($files !== [] ? $this->binaryImageConverter->formatFromMimeType($files[0]->mimeType) : null);
 
@@ -73,7 +76,6 @@ final class ResultFinalizer
                     'path' => $f->path,
                     'mime_type' => $f->mimeType,
                     'size' => $f->size,
-                    'public_url' => $f->publicUrl,
                     'download_url' => $f->downloadUrl,
                 ], fn ($v): bool => $v !== null), $files);
 
@@ -94,11 +96,11 @@ final class ResultFinalizer
             }
 
             $payload['status'] = $update->status->value;
-            $payload['completed_at'] = now();
+            $payload['completed_at'] = $completedAt;
             $payload['next_poll_at'] = null;
 
             if ($attempt->submitted_at !== null) {
-                $payload['latency_ms'] = (int) $attempt->submitted_at->diffInMilliseconds(now());
+                $payload['latency_ms'] = (int) $attempt->submitted_at->diffInMilliseconds($completedAt);
             }
 
             $locked->update($payload);
@@ -145,7 +147,7 @@ final class ResultFinalizer
             if ($attempt->result_payload !== null) {
                 $payload['result_payload'] = $attempt->result_payload;
                 $payload['result_files'] = $attempt->result_files;
-                $payload['expires_at'] = now()->addDay();
+                $payload['expires_at'] = $attempt->completed_at?->copy()->addDay() ?? now()->addDay();
             }
 
             if ($attempt->error_payload !== null) {
@@ -228,7 +230,10 @@ final class ResultFinalizer
             return $record;
         }
 
-        $didFinalize = DB::transaction(function () use ($record, $update): bool {
+        $completedAt = now();
+        $expiresAt = $completedAt->copy()->addDay();
+
+        $didFinalize = DB::transaction(function () use ($record, $update, $completedAt, $expiresAt): bool {
             $locked = ImageGenerationRequestRecord::query()
                 ->whereKey($record->getKey())
                 ->lockForUpdate()
@@ -246,7 +251,7 @@ final class ResultFinalizer
 
             if ($update->response !== null) {
                 $targetFormat = $locked->request_payload['format'] ?? null;
-                $files = $this->artifactStorageService->persistGeneratedImages($locked, $update->response, $targetFormat);
+                $files = $this->artifactStorageService->persistGeneratedImages($locked, $update->response, $targetFormat, $expiresAt);
                 $effectiveFormat = $targetFormat
                     ?? ($files !== [] ? $this->binaryImageConverter->formatFromMimeType($files[0]->mimeType) : null);
 
@@ -266,7 +271,6 @@ final class ResultFinalizer
                     'path' => $f->path,
                     'mime_type' => $f->mimeType,
                     'size' => $f->size,
-                    'public_url' => $f->publicUrl,
                     'download_url' => $f->downloadUrl,
                 ], fn ($v): bool => $v !== null), $files);
 
@@ -287,11 +291,11 @@ final class ResultFinalizer
             }
 
             $payload['status'] = $update->status->value;
-            $payload['completed_at'] = now();
+            $payload['completed_at'] = $completedAt;
             $payload['next_poll_at'] = null;
 
             if ($update->response !== null && $files !== []) {
-                $payload['expires_at'] = now()->addDay();
+                $payload['expires_at'] = $expiresAt;
             }
 
             $locked->update($payload);
@@ -324,7 +328,7 @@ final class ResultFinalizer
             $file = $files[$index] ?? null;
             $actualMimeType = $file?->mimeType ?? $img->mimeType;
             $actualFormat = $this->binaryImageConverter->formatFromMimeType($actualMimeType);
-            $localUrl = $file?->downloadUrl ?? $file?->publicUrl ?? null;
+            $localUrl = $file?->downloadUrl;
 
             return [
                 'provider_asset_id' => $img->providerAssetId,

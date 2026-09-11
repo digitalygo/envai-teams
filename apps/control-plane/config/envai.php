@@ -25,6 +25,8 @@ return [
 
     'images' => [
         'upload_quota_bytes' => 200 * 1024 * 1024,
+        'upload_disk' => env('ENVAI_IMAGE_UPLOAD_DISK', 'local'),
+        'artifact_disk' => env('ENVAI_IMAGE_ARTIFACT_DISK', 'public'),
     ],
 
     'chats' => [

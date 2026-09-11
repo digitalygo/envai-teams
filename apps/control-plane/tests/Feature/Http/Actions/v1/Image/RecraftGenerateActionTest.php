@@ -329,7 +329,7 @@ describe('Recraft Image Generate endpoint', function (): void {
 });
 
 describe('Recraft vector SVG security: no public disk exposure', function (): void {
-    it('stores SVG on local disk with signed download URL, not public URL', function (): void {
+    it('stores SVG on the private artifact disk with a signed download URL', function (): void {
         $svgContent = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="100" height="100"/></svg>';
 
         Http::fake([
@@ -357,7 +357,7 @@ describe('Recraft vector SVG security: no public disk exposure', function (): vo
 
         if ($record->status instanceof GenerationStatus && $record->status->isTerminal()) {
             $firstFile = $record->result_files[0];
-            expect($firstFile['disk'])->toBe('local');
+            expect($firstFile['disk'])->toBe('public');
             expect($firstFile)->not->toHaveKey('public_url');
             expect($firstFile['download_url'])->toContain('signature=');
 
@@ -367,7 +367,7 @@ describe('Recraft vector SVG security: no public disk exposure', function (): vo
         }
     });
 
-    it('raster artifacts still use public disk with public_url', function (): void {
+    it('raster artifacts use the private disk with a signed download URL', function (): void {
         fakeRecraftRasterSuccess();
 
         $this->postJson('/api/v1/images/generations', [
@@ -387,8 +387,10 @@ describe('Recraft vector SVG security: no public disk exposure', function (): vo
         if ($record->status instanceof GenerationStatus && $record->status->isTerminal()) {
             $firstFile = $record->result_files[0];
             expect($firstFile['disk'])->toBe('public');
-            expect($firstFile)->toHaveKey('public_url');
-            expect($firstFile)->not->toHaveKey('download_url');
+            expect($firstFile)->not->toHaveKey('public_url');
+            expect($firstFile)->toHaveKey('download_url');
+            expect($firstFile['download_url'])->toContain('artifacts/download');
+            expect($firstFile['download_url'])->toContain('signature=');
         }
     });
 });
@@ -428,7 +430,7 @@ describe('Recraft vector SVG artifact handling', function (): void {
             expect($record->result_files)->toBeArray()->not->toBeEmpty();
             $firstFile = $record->result_files[0];
             expect($firstFile['mime_type'])->toBe('image/svg+xml');
-            expect($firstFile['disk'])->toBe('local');
+            expect($firstFile['disk'])->toBe('public');
             expect($firstFile)->not->toHaveKey('public_url');
             expect($firstFile)->toHaveKey('download_url');
             expect($firstFile['download_url'])->toContain('artifacts/download');
@@ -471,7 +473,7 @@ describe('Recraft vector SVG artifact handling', function (): void {
             expect($record->result_files)->toBeArray()->not->toBeEmpty();
             $firstFile = $record->result_files[0];
             expect($firstFile['mime_type'])->toBe('image/svg+xml');
-            expect($firstFile['disk'])->toBe('local');
+            expect($firstFile['disk'])->toBe('public');
             expect($firstFile)->not->toHaveKey('public_url');
             expect($firstFile)->toHaveKey('download_url');
             expect($firstFile['download_url'])->toContain('artifacts/download');

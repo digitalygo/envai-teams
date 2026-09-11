@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Events\AI\ImageGenerationFinalized;
+use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Base\AbstractModelDriver;
 use App\Services\AI\Base\AbstractProviderDriver;
@@ -17,12 +18,14 @@ use App\Services\AI\Exceptions\ProviderTransportException;
 use App\Services\AI\Helpers\BinaryImageConverter;
 use App\Services\AI\Helpers\ImageFormatConverter;
 use App\Services\AI\Lifecycle\ArtifactStorageService;
+use App\Services\AI\Lifecycle\ImageStorageDiskResolver;
 use App\Services\AI\Lifecycle\ResultFinalizer;
 use App\Services\AI\Lifecycle\StateTransitionService;
 use App\Services\AI\ProviderRegistry;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
@@ -89,9 +92,13 @@ describe('ResultFinalizer', function (): void {
 
         app()->instance(ProviderRegistry::class, $registry);
         $binaryImageConverter = new BinaryImageConverter(new ImageFormatConverter);
-        app()->instance(ArtifactStorageService::class, new ArtifactStorageService($registry, $binaryImageConverter));
+        app()->instance(ArtifactStorageService::class, new ArtifactStorageService($registry, $binaryImageConverter, new ImageStorageDiskResolver));
 
         $this->finalizer = app(ResultFinalizer::class);
+    });
+
+    afterEach(function (): void {
+        Carbon::setTestNow();
     });
 
     it('sets completed_at and result_payload on terminal succeeded update', function (): void {
@@ -131,7 +138,7 @@ describe('ResultFinalizer', function (): void {
         Event::assertDispatched(ImageGenerationFinalized::class);
     });
 
-    it('downloaded remote URL is stored locally and source_url updated to local public URL', function (): void {
+    it('downloaded remote URL is stored locally and source_url updated to the signed download URL', function (): void {
         $this->providerDriver->shouldDownload = 'downloaded-image-bytes';
 
         $record = new ImageGenerationRequestRecord;
@@ -168,8 +175,11 @@ describe('ResultFinalizer', function (): void {
         expect($result->result_files[0]['disk'])->not->toBe('remote');
         expect($result->result_files[0]['disk'])->toBe('public');
         expect($result->result_files[0]['path'])->toContain((string) $record->getKey());
-        expect($result->result_files[0]['public_url'])->not->toBeNull();
-        expect($result->result_files[0]['public_url'])->toContain('/storage/');
+        expect($result->result_files[0])->not->toHaveKey('public_url');
+        expect($result->result_files[0]['download_url'])->not->toBeNull();
+        expect($result->result_files[0]['download_url'])->toContain('artifacts/download');
+        expect($result->result_files[0]['download_url'])->toContain('signature=');
+        expect($result->result_payload['images'][0]['source_url'])->toBe($result->result_files[0]['download_url']);
 
         Storage::disk('public')->assertExists($result->result_files[0]['path']);
     });
@@ -606,5 +616,143 @@ describe('ResultFinalizer', function (): void {
         expect(str_ends_with($result->result_files[0]['path'], '.webp'))->toBeTrue();
 
         Storage::disk('public')->assertExists($result->result_files[0]['path']);
+    });
+
+    it('does not finalize or dispatch when artifact storage fails', function (): void {
+        config()->set('envai.images.artifact_disk', 'missing-artifact-disk');
+
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'test/model';
+        $record->provider = 'replicate';
+        $record->status = GenerationStatus::Processing;
+        $record->submitted_at = now();
+        $record->save();
+
+        $update = new LifecycleUpdateData(
+            status: GenerationStatus::Succeeded,
+            response: new ImageGenerationResponseData(
+                model: 'test/model',
+                provider: 'replicate',
+                prompt: 'test prompt',
+                images: [
+                    new GeneratedImageData(
+                        providerAssetId: 'asset-1',
+                        mimeType: 'image/png',
+                        binaryPayload: 'binary-content',
+                        sourceUrl: null,
+                        format: 'png',
+                    ),
+                ],
+            ),
+        );
+
+        expect(fn () => $this->finalizer->finalize($record, $update))
+            ->toThrow(RuntimeException::class, 'not defined');
+
+        $record->refresh();
+
+        expect($record->status)->toBe(GenerationStatus::Processing);
+        expect($record->completed_at)->toBeNull();
+        expect($record->result_payload)->toBeNull();
+        expect($record->result_files)->toBeNull();
+
+        Event::assertNotDispatched(ImageGenerationFinalized::class);
+    });
+
+    it('aligns signed download expiry with the attempt completion window', function (): void {
+        Carbon::setTestNow('2026-09-11 12:00:00');
+
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'test/model';
+        $record->provider = 'replicate';
+        $record->status = GenerationStatus::Processing;
+        $record->submitted_at = now();
+        $record->save();
+
+        $attempt = new ImageGenerationAttemptRecord;
+        $attempt->request_id = $record->getKey();
+        $attempt->attempt_number = 1;
+        $attempt->provider = 'replicate';
+        $attempt->model = 'test/model';
+        $attempt->canonical_model = 'test/model';
+        $attempt->provider_driver = 'replicate';
+        $attempt->model_driver = 'test/model';
+        $attempt->status = GenerationStatus::Processing;
+        $attempt->request_payload = ['format' => 'png'];
+        $attempt->submitted_at = now();
+        $attempt->save();
+
+        $record->current_attempt_id = $attempt->getKey();
+        $record->save();
+
+        $update = new LifecycleUpdateData(
+            status: GenerationStatus::Succeeded,
+            response: new ImageGenerationResponseData(
+                model: 'test/model',
+                provider: 'replicate',
+                prompt: 'test prompt',
+                images: [
+                    new GeneratedImageData(
+                        providerAssetId: 'asset-1',
+                        mimeType: 'image/png',
+                        binaryPayload: 'binary-content',
+                        sourceUrl: null,
+                        format: 'png',
+                    ),
+                ],
+            ),
+        );
+
+        $attempt = $this->finalizer->finalizeAttempt($attempt, $update);
+        $record = $this->finalizer->finalizeRequestFromAttempt($record, $attempt);
+
+        expect($attempt->completed_at)->not->toBeNull();
+        expect($record->expires_at)->not->toBeNull();
+
+        $expected = $attempt->completed_at->copy()->addDay();
+        expect($record->expires_at->timestamp)->toBe($expected->timestamp);
+
+        parse_str((string) parse_url($attempt->result_files[0]['download_url'], PHP_URL_QUERY), $query);
+        expect((int) $query['expires'])->toBe($expected->timestamp);
+    });
+
+    it('aligns signed download expiry with the legacy completion window', function (): void {
+        Carbon::setTestNow('2026-09-11 12:00:00');
+
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'test/model';
+        $record->provider = 'replicate';
+        $record->status = GenerationStatus::Processing;
+        $record->submitted_at = now();
+        $record->save();
+
+        $update = new LifecycleUpdateData(
+            status: GenerationStatus::Succeeded,
+            response: new ImageGenerationResponseData(
+                model: 'test/model',
+                provider: 'replicate',
+                prompt: 'test prompt',
+                images: [
+                    new GeneratedImageData(
+                        providerAssetId: 'asset-1',
+                        mimeType: 'image/png',
+                        binaryPayload: 'binary-content',
+                        sourceUrl: null,
+                        format: 'png',
+                    ),
+                ],
+            ),
+        );
+
+        $result = $this->finalizer->finalize($record, $update);
+
+        expect($result->completed_at)->not->toBeNull();
+        expect($result->expires_at)->not->toBeNull();
+
+        $expected = $result->completed_at->copy()->addDay();
+        expect($result->expires_at->timestamp)->toBe($expected->timestamp);
+
+        parse_str((string) parse_url($result->result_files[0]['download_url'], PHP_URL_QUERY), $query);
+        expect((int) $query['expires'])->toBe($expected->timestamp);
     });
 });

@@ -13,6 +13,7 @@ use App\Services\AI\Helpers\ImageFormatConverter;
 use App\Services\AI\Helpers\ProviderEventRecorder;
 use App\Services\AI\Lifecycle\ArtifactStorageService;
 use App\Services\AI\Lifecycle\FallbackOrchestrator;
+use App\Services\AI\Lifecycle\ImageStorageDiskResolver;
 use App\Services\AI\Lifecycle\OutboundWebhookPayloadFactory;
 use App\Services\AI\Lifecycle\ResultFinalizer;
 use App\Services\AI\Lifecycle\StateTransitionService;
@@ -63,6 +64,7 @@ final class AiServiceProvider extends ServiceProvider
         $this->app->singleton(ArtifactStorageService::class, fn (Application $app): ArtifactStorageService => new ArtifactStorageService(
             $app[ProviderRegistry::class],
             new BinaryImageConverter(new ImageFormatConverter),
+            new ImageStorageDiskResolver,
         ));
 
         $this->app->singleton(ResultFinalizer::class, fn (Application $app): ResultFinalizer => new ResultFinalizer(

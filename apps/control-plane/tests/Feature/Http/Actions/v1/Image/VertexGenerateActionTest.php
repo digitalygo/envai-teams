@@ -114,7 +114,8 @@ describe('Vertex generate endpoint', function (): void {
         expect($record->result_files)->toHaveCount(1);
         expect($record->result_files[0]['disk'])->toBe('public');
         expect(str_ends_with($record->result_files[0]['path'], '.png'))->toBeTrue();
-        expect($record->result_files[0]['public_url'])->not->toBeNull();
+        expect($record->result_files[0])->not->toHaveKey('public_url');
+        expect($record->result_files[0]['download_url'])->not->toBeNull();
     });
 
     it('returns 422 for unsupported model_settings on vertex models', function (): void {
