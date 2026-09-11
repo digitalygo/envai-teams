@@ -3,6 +3,8 @@ set -e
 
 role="${CONTAINER_ROLE:-app}"
 
+export CONTAINER_ROLE="$role"
+
 case "$role" in
     app)
         exec apache2-foreground

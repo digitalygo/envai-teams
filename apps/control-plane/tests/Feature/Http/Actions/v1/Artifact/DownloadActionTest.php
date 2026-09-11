@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
@@ -225,5 +226,39 @@ describe('Artifact Download disk resolution', function (): void {
         $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['disk' => 's3', 'path' => 'generated/missing-on-s3/missing_0.svg'], absolute: false);
 
         $this->get($signedUrl)->assertNotFound();
+    });
+
+    it('serves the configured private artifact disk when the signed url carries its name', function (): void {
+        config()->set('envai.images.private_artifact_disk', 'private-artifacts');
+        Storage::fake('private-artifacts');
+
+        $content = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="5"/></svg>';
+        $path = 'generated/private-artifact/private-artifact_0.svg';
+        Storage::disk('private-artifacts')->put($path, $content);
+
+        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['disk' => 'private-artifacts', 'path' => $path], absolute: false);
+
+        $response = $this->get($signedUrl);
+
+        $response->assertSuccessful();
+        expect($response->content())->toBe($content);
+    });
+
+    it('returns 404 without exposing storage read errors', function (): void {
+        Storage::fake('s3');
+        config()->set('envai.images.artifact_disk', 's3');
+
+        $mockDisk = Mockery::mock(Filesystem::class);
+        $mockDisk->shouldReceive('get')->once()->andThrow(new RuntimeException('s3 read failed'));
+
+        Storage::shouldReceive('disk')->with('s3')->andReturn($mockDisk);
+
+        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['disk' => 's3', 'path' => 'generated/throwing/throwing_0.svg'], absolute: false);
+
+        $response = $this->get($signedUrl);
+
+        $response->assertNotFound();
+        expect($response->json('error.message'))->toBe('Artifact not found.');
+        expect($response->json('error'))->not->toHaveKey('exception');
     });
 });

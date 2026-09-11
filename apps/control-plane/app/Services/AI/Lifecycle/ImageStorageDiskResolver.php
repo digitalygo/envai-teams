@@ -18,6 +18,18 @@ final class ImageStorageDiskResolver
         return $this->resolve((string) config('envai.images.artifact_disk'), 'artifact');
     }
 
+    public function privateArtifactDisk(): string
+    {
+        return $this->resolve((string) config('envai.images.private_artifact_disk'), 'private artifact');
+    }
+
+    public function assertConfiguredDisks(): void
+    {
+        $this->uploadDisk();
+        $this->artifactDisk();
+        $this->privateArtifactDisk();
+    }
+
     private function resolve(string $disk, string $role): string
     {
         $disks = config('filesystems.disks');

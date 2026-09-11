@@ -11,6 +11,7 @@ final readonly class StoredArtifactData
         public string $path,
         public string $mimeType,
         public int $size,
-        public string $downloadUrl,
+        public ?string $publicUrl = null,
+        public ?string $downloadUrl = null,
     ) {}
 }

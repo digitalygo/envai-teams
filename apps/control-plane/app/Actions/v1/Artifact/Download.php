@@ -55,7 +55,8 @@ final class Download
 
         try {
             $content = $this->handle($path, $disk);
-        } catch (Throwable) {
+        } catch (Throwable $e) {
+            report($e);
             $content = null;
         }
 
@@ -84,13 +85,17 @@ final class Download
 
     private function isAllowedDisk(string $disk): bool
     {
-        if (in_array($disk, ['local', 'public'], true)) {
-            return true;
+        $allowed = ['local', 'public'];
+
+        foreach (['artifact_disk', 'private_artifact_disk'] as $key) {
+            $configured = config("envai.images.{$key}");
+
+            if (is_string($configured) && $configured !== '') {
+                $allowed[] = $configured;
+            }
         }
 
-        $artifactDisk = config('envai.images.artifact_disk');
-
-        return is_string($artifactDisk) && $disk === $artifactDisk;
+        return in_array($disk, $allowed, true);
     }
 
     private function isValidArtifactPath(string $path): bool

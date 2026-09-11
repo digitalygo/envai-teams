@@ -95,6 +95,12 @@ final class AiServiceProvider extends ServiceProvider
     {
         $registry = $this->app[ProviderRegistry::class];
         $registry->assertUniqueModelCodes();
+
+        $role = config('envai.container_role');
+
+        if (is_string($role) && $role !== '') {
+            (new ImageStorageDiskResolver)->assertConfiguredDisks();
+        }
     }
 
     /**

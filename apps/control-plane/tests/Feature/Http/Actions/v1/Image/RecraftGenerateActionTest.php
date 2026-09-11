@@ -357,7 +357,7 @@ describe('Recraft vector SVG security: no public disk exposure', function (): vo
 
         if ($record->status instanceof GenerationStatus && $record->status->isTerminal()) {
             $firstFile = $record->result_files[0];
-            expect($firstFile['disk'])->toBe('public');
+            expect($firstFile['disk'])->toBe('local');
             expect($firstFile)->not->toHaveKey('public_url');
             expect($firstFile['download_url'])->toContain('signature=');
 
@@ -367,7 +367,7 @@ describe('Recraft vector SVG security: no public disk exposure', function (): vo
         }
     });
 
-    it('raster artifacts use the private disk with a signed download URL', function (): void {
+    it('raster artifacts use the public raster disk with a signed download URL', function (): void {
         fakeRecraftRasterSuccess();
 
         $this->postJson('/api/v1/images/generations', [
@@ -430,7 +430,7 @@ describe('Recraft vector SVG artifact handling', function (): void {
             expect($record->result_files)->toBeArray()->not->toBeEmpty();
             $firstFile = $record->result_files[0];
             expect($firstFile['mime_type'])->toBe('image/svg+xml');
-            expect($firstFile['disk'])->toBe('public');
+            expect($firstFile['disk'])->toBe('local');
             expect($firstFile)->not->toHaveKey('public_url');
             expect($firstFile)->toHaveKey('download_url');
             expect($firstFile['download_url'])->toContain('artifacts/download');
@@ -473,7 +473,7 @@ describe('Recraft vector SVG artifact handling', function (): void {
             expect($record->result_files)->toBeArray()->not->toBeEmpty();
             $firstFile = $record->result_files[0];
             expect($firstFile['mime_type'])->toBe('image/svg+xml');
-            expect($firstFile['disk'])->toBe('public');
+            expect($firstFile['disk'])->toBe('local');
             expect($firstFile)->not->toHaveKey('public_url');
             expect($firstFile)->toHaveKey('download_url');
             expect($firstFile['download_url'])->toContain('artifacts/download');

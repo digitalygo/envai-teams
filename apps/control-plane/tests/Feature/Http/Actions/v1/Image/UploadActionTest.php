@@ -172,6 +172,30 @@ describe('Image Upload storage quota', function (): void {
             ->assertJsonPath('error.details.file.0', 'Upload temporarily unavailable, retry.');
     });
 
+    it('acquires the quota lock with the configured lease seconds', function (): void {
+        config(['envai.images.upload_quota_lock_seconds' => 120]);
+
+        $store = app('cache.store');
+        $captured = [];
+
+        $lock = Mockery::mock(Lock::class);
+        $lock->shouldReceive('block')->once()->with(5)->andReturnTrue();
+        $lock->shouldReceive('release')->once()->andReturnNull();
+
+        Cache::shouldReceive('lock')->once()->withArgs(function (string $name, int $seconds) use (&$captured): bool {
+            $captured = [$name, $seconds];
+
+            return true;
+        })->andReturn($lock);
+        Cache::shouldReceive('driver')->andReturn($store);
+
+        $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('lease.png', 100, 100),
+        ])->assertStatus(201);
+
+        expect($captured[1])->toBe(120);
+    });
+
     it('counts a freshly created record toward the quota on the next upload', function (): void {
         config(['envai.images.upload_quota_bytes' => 2000]);
 
@@ -232,6 +256,27 @@ describe('Image Upload configured disk', function (): void {
         expect($record->file_path)->toStartWith('uploads/');
 
         Storage::disk('public')->assertExists($record->file_path);
+    });
+
+    it('stores s3 uploads with explicit private visibility', function (): void {
+        config(['envai.images.upload_disk' => 's3']);
+
+        $mockDisk = Mockery::mock(Filesystem::class);
+        $mockDisk->shouldReceive('putFileAs')
+            ->once()
+            ->with('uploads', Mockery::type(UploadedFile::class), Mockery::type('string'), ['visibility' => 'private'])
+            ->andReturn('uploads/s3-private.png');
+
+        Storage::shouldReceive('disk')->with('s3')->andReturn($mockDisk);
+
+        $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('s3-private.png', 50, 50),
+        ])->assertStatus(201);
+
+        $record = ImageUploadRecord::query()->latest('created_at')->first();
+
+        expect($record)->not->toBeNull();
+        expect($record->disk)->toBe('s3');
     });
 
     it('deletes the partial upload and fails when the configured disk returns false', function (): void {

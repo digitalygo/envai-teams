@@ -36,7 +36,7 @@ final class Upload
         $userId = (string) $user->getAuthIdentifier();
         $quotaBytes = (int) config('envai.images.upload_quota_bytes');
 
-        $lock = Cache::lock("image-upload-quota:{$userId}", 10);
+        $lock = Cache::lock("image-upload-quota:{$userId}", (int) config('envai.images.upload_quota_lock_seconds'));
 
         try {
             $this->acquireQuotaLock($lock);
@@ -86,7 +86,12 @@ final class Upload
         $path = "uploads/{$filename}";
 
         try {
-            $stored = Storage::disk($disk)->putFileAs('uploads', $file, $filename);
+            $storage = Storage::disk($disk);
+            $options = $this->privateVisibilityOptions($disk);
+
+            $stored = $options === []
+                ? $storage->putFileAs('uploads', $file, $filename)
+                : $storage->putFileAs('uploads', $file, $filename, $options);
 
             if ($stored === false) {
                 throw new RuntimeException("Failed to store image upload [{$path}] on disk [{$disk}].");
@@ -114,5 +119,15 @@ final class Upload
             Storage::disk($disk)->delete($path);
         } catch (Throwable) {
         }
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private function privateVisibilityOptions(string $disk): array
+    {
+        $driver = config("filesystems.disks.{$disk}.driver");
+
+        return $driver === 's3' ? ['visibility' => 'private'] : [];
     }
 }

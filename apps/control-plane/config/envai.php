@@ -25,9 +25,13 @@ return [
 
     'images' => [
         'upload_quota_bytes' => 200 * 1024 * 1024,
+        'upload_quota_lock_seconds' => (int) env('ENVAI_IMAGE_UPLOAD_QUOTA_LOCK_SECONDS', 60),
         'upload_disk' => env('ENVAI_IMAGE_UPLOAD_DISK', 'local'),
         'artifact_disk' => env('ENVAI_IMAGE_ARTIFACT_DISK', 'public'),
+        'private_artifact_disk' => env('ENVAI_IMAGE_PRIVATE_ARTIFACT_DISK', 'local'),
     ],
+
+    'container_role' => env('CONTAINER_ROLE'),
 
     'chats' => [
         'event_retention_days' => (int) env('ENVAI_CHAT_EVENT_RETENTION_DAYS', 30),

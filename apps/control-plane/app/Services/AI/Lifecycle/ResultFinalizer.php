@@ -14,6 +14,7 @@ use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Helpers\BinaryImageConverter;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Support\Facades\DB;
+use Throwable;
 
 final class ResultFinalizer
 {
@@ -35,76 +36,85 @@ final class ResultFinalizer
             return $attempt;
         }
 
-        $completedAt = now();
-        $expiresAt = $completedAt->copy()->addDay();
+        $files = [];
 
-        DB::transaction(function () use ($attempt, $update, $completedAt, $expiresAt): void {
-            $locked = ImageGenerationAttemptRecord::query()
-                ->whereKey($attempt->getKey())
-                ->lockForUpdate()
-                ->first();
+        try {
+            DB::transaction(function () use ($attempt, $update, &$files): void {
+                $locked = ImageGenerationAttemptRecord::query()
+                    ->whereKey($attempt->getKey())
+                    ->lockForUpdate()
+                    ->first();
 
-            if ($locked === null) {
-                return;
-            }
-
-            if ($locked->status instanceof GenerationStatus && $locked->status->isTerminal()) {
-                return;
-            }
-
-            $payload = [];
-
-            if ($update->response !== null) {
-                $targetFormat = $locked->request_payload['format'] ?? null;
-                $files = $this->artifactStorageService->persistGeneratedImagesForAttempt($locked, $update->response, $targetFormat, $expiresAt);
-                $effectiveFormat = $targetFormat
-                    ?? ($files !== [] ? $this->binaryImageConverter->formatFromMimeType($files[0]->mimeType) : null);
-
-                $payload['result_payload'] = [
-                    'model' => $locked->canonical_model,
-                    'provider' => $update->response->provider,
-                    'prompt' => $update->response->prompt,
-                    'images' => $this->buildResultImages($update->response->images, $files),
-                    'dimensions' => $update->response->dimensions?->toArray(),
-                    'aspect_ratio' => $update->response->aspectRatio,
-                    'format' => $effectiveFormat,
-                    'quality' => $update->response->quality,
-                    'warnings' => $update->response->warnings,
-                ];
-                $payload['result_files'] = array_map(fn ($f) => array_filter([
-                    'disk' => $f->disk,
-                    'path' => $f->path,
-                    'mime_type' => $f->mimeType,
-                    'size' => $f->size,
-                    'download_url' => $f->downloadUrl,
-                ], fn ($v): bool => $v !== null), $files);
-
-                if ($update->price !== null) {
-                    $payload['price_amount_micros'] = $update->price->amountMicros;
-                    $payload['price_currency'] = $update->price->currency;
-                    $payload['price_source'] = $update->price->source;
-                    $payload['price_breakdown'] = $update->price->breakdown;
+                if ($locked === null) {
+                    return;
                 }
-            }
 
-            if ($update->failure !== null) {
-                $payload['error_payload'] = [
-                    'code' => $update->failure->code,
-                    'message' => $update->failure->message,
-                    'meta' => $update->failure->meta,
-                ];
-            }
+                if ($locked->status instanceof GenerationStatus && $locked->status->isTerminal()) {
+                    return;
+                }
 
-            $payload['status'] = $update->status->value;
-            $payload['completed_at'] = $completedAt;
-            $payload['next_poll_at'] = null;
+                $completedAt = now();
+                $expiresAt = $completedAt->copy()->addDay();
 
-            if ($attempt->submitted_at !== null) {
-                $payload['latency_ms'] = (int) $attempt->submitted_at->diffInMilliseconds($completedAt);
-            }
+                $payload = [];
 
-            $locked->update($payload);
-        });
+                if ($update->response !== null) {
+                    $targetFormat = $locked->request_payload['format'] ?? null;
+                    $files = $this->artifactStorageService->persistGeneratedImagesForAttempt($locked, $update->response, $targetFormat, $expiresAt);
+                    $effectiveFormat = $targetFormat
+                        ?? ($files !== [] ? $this->binaryImageConverter->formatFromMimeType($files[0]->mimeType) : null);
+
+                    $payload['result_payload'] = [
+                        'model' => $locked->canonical_model,
+                        'provider' => $update->response->provider,
+                        'prompt' => $update->response->prompt,
+                        'images' => $this->buildResultImages($update->response->images, $files),
+                        'dimensions' => $update->response->dimensions?->toArray(),
+                        'aspect_ratio' => $update->response->aspectRatio,
+                        'format' => $effectiveFormat,
+                        'quality' => $update->response->quality,
+                        'warnings' => $update->response->warnings,
+                    ];
+                    $payload['result_files'] = array_map(fn ($f) => array_filter([
+                        'disk' => $f->disk,
+                        'path' => $f->path,
+                        'mime_type' => $f->mimeType,
+                        'size' => $f->size,
+                        'public_url' => $f->publicUrl,
+                        'download_url' => $f->downloadUrl,
+                    ], fn ($v): bool => $v !== null), $files);
+
+                    if ($update->price !== null) {
+                        $payload['price_amount_micros'] = $update->price->amountMicros;
+                        $payload['price_currency'] = $update->price->currency;
+                        $payload['price_source'] = $update->price->source;
+                        $payload['price_breakdown'] = $update->price->breakdown;
+                    }
+                }
+
+                if ($update->failure !== null) {
+                    $payload['error_payload'] = [
+                        'code' => $update->failure->code,
+                        'message' => $update->failure->message,
+                        'meta' => $update->failure->meta,
+                    ];
+                }
+
+                $payload['status'] = $update->status->value;
+                $payload['completed_at'] = $completedAt;
+                $payload['next_poll_at'] = null;
+
+                if ($attempt->submitted_at !== null) {
+                    $payload['latency_ms'] = (int) $attempt->submitted_at->diffInMilliseconds($completedAt);
+                }
+
+                $locked->update($payload);
+            });
+        } catch (Throwable $e) {
+            $this->artifactStorageService->deleteStored($files);
+
+            throw $e;
+        }
 
         return $attempt->fresh() ?? $attempt;
     }
@@ -230,78 +240,87 @@ final class ResultFinalizer
             return $record;
         }
 
-        $completedAt = now();
-        $expiresAt = $completedAt->copy()->addDay();
+        $files = [];
 
-        $didFinalize = DB::transaction(function () use ($record, $update, $completedAt, $expiresAt): bool {
-            $locked = ImageGenerationRequestRecord::query()
-                ->whereKey($record->getKey())
-                ->lockForUpdate()
-                ->first();
+        try {
+            $didFinalize = DB::transaction(function () use ($record, $update, &$files): bool {
+                $locked = ImageGenerationRequestRecord::query()
+                    ->whereKey($record->getKey())
+                    ->lockForUpdate()
+                    ->first();
 
-            if ($locked === null) {
-                return false;
-            }
-
-            if ($locked->status instanceof GenerationStatus && $locked->status->isTerminal()) {
-                return false;
-            }
-
-            $payload = [];
-
-            if ($update->response !== null) {
-                $targetFormat = $locked->request_payload['format'] ?? null;
-                $files = $this->artifactStorageService->persistGeneratedImages($locked, $update->response, $targetFormat, $expiresAt);
-                $effectiveFormat = $targetFormat
-                    ?? ($files !== [] ? $this->binaryImageConverter->formatFromMimeType($files[0]->mimeType) : null);
-
-                $payload['result_payload'] = [
-                    'model' => $update->response->model,
-                    'provider' => $update->response->provider,
-                    'prompt' => $update->response->prompt,
-                    'images' => $this->buildResultImages($update->response->images, $files),
-                    'dimensions' => $update->response->dimensions?->toArray(),
-                    'aspect_ratio' => $update->response->aspectRatio,
-                    'format' => $effectiveFormat,
-                    'quality' => $update->response->quality,
-                    'warnings' => $update->response->warnings,
-                ];
-                $payload['result_files'] = array_map(fn ($f) => array_filter([
-                    'disk' => $f->disk,
-                    'path' => $f->path,
-                    'mime_type' => $f->mimeType,
-                    'size' => $f->size,
-                    'download_url' => $f->downloadUrl,
-                ], fn ($v): bool => $v !== null), $files);
-
-                if ($update->price !== null) {
-                    $payload['price_amount_micros'] = $update->price->amountMicros;
-                    $payload['price_currency'] = $update->price->currency;
-                    $payload['price_source'] = $update->price->source;
-                    $payload['price_breakdown'] = $update->price->breakdown;
+                if ($locked === null) {
+                    return false;
                 }
-            }
 
-            if ($update->failure !== null) {
-                $payload['error_payload'] = [
-                    'code' => $update->failure->code,
-                    'message' => $update->failure->message,
-                    'meta' => $update->failure->meta,
-                ];
-            }
+                if ($locked->status instanceof GenerationStatus && $locked->status->isTerminal()) {
+                    return false;
+                }
 
-            $payload['status'] = $update->status->value;
-            $payload['completed_at'] = $completedAt;
-            $payload['next_poll_at'] = null;
+                $completedAt = now();
+                $expiresAt = $completedAt->copy()->addDay();
 
-            if ($update->response !== null && $files !== []) {
-                $payload['expires_at'] = $expiresAt;
-            }
+                $payload = [];
 
-            $locked->update($payload);
+                if ($update->response !== null) {
+                    $targetFormat = $locked->request_payload['format'] ?? null;
+                    $files = $this->artifactStorageService->persistGeneratedImages($locked, $update->response, $targetFormat, $expiresAt);
+                    $effectiveFormat = $targetFormat
+                        ?? ($files !== [] ? $this->binaryImageConverter->formatFromMimeType($files[0]->mimeType) : null);
 
-            return true;
-        });
+                    $payload['result_payload'] = [
+                        'model' => $update->response->model,
+                        'provider' => $update->response->provider,
+                        'prompt' => $update->response->prompt,
+                        'images' => $this->buildResultImages($update->response->images, $files),
+                        'dimensions' => $update->response->dimensions?->toArray(),
+                        'aspect_ratio' => $update->response->aspectRatio,
+                        'format' => $effectiveFormat,
+                        'quality' => $update->response->quality,
+                        'warnings' => $update->response->warnings,
+                    ];
+                    $payload['result_files'] = array_map(fn ($f) => array_filter([
+                        'disk' => $f->disk,
+                        'path' => $f->path,
+                        'mime_type' => $f->mimeType,
+                        'size' => $f->size,
+                        'public_url' => $f->publicUrl,
+                        'download_url' => $f->downloadUrl,
+                    ], fn ($v): bool => $v !== null), $files);
+
+                    if ($update->price !== null) {
+                        $payload['price_amount_micros'] = $update->price->amountMicros;
+                        $payload['price_currency'] = $update->price->currency;
+                        $payload['price_source'] = $update->price->source;
+                        $payload['price_breakdown'] = $update->price->breakdown;
+                    }
+                }
+
+                if ($update->failure !== null) {
+                    $payload['error_payload'] = [
+                        'code' => $update->failure->code,
+                        'message' => $update->failure->message,
+                        'meta' => $update->failure->meta,
+                    ];
+                }
+
+                $payload['status'] = $update->status->value;
+                $payload['completed_at'] = $completedAt;
+                $payload['next_poll_at'] = null;
+
+                if ($update->response !== null && $files !== []) {
+                    $payload['expires_at'] = $expiresAt;
+                }
+
+                $locked->update($payload);
+
+                return true;
+            });
+        } catch (Throwable $e) {
+            $this->artifactStorageService->deleteStored($files);
+
+            throw $e;
+        }
 
         $record->refresh();
 
@@ -328,7 +347,7 @@ final class ResultFinalizer
             $file = $files[$index] ?? null;
             $actualMimeType = $file?->mimeType ?? $img->mimeType;
             $actualFormat = $this->binaryImageConverter->formatFromMimeType($actualMimeType);
-            $localUrl = $file?->downloadUrl;
+            $localUrl = $file?->downloadUrl ?? $file?->publicUrl ?? null;
 
             return [
                 'provider_asset_id' => $img->providerAssetId,

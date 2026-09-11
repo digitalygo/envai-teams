@@ -1825,22 +1825,27 @@ paths:
       operationId: downloadArtifact
       summary: Download a generated artifact
       description: >
-        Serves a generated artifact from the local disk through a relative
-        signed URL. The `path` and `signature` query parameters are required
-        and the signature must be valid (`signed:relative` middleware),
-        otherwise the request is rejected with 403. The optional `expires`
+        Serves a generated artifact through a relative signed URL. The
+        configured raster and private artifact disks plus the legacy `local`
+        and `public` disks are accepted; any other disk is rejected with 400.
+        The `path`, optional `disk` and `signature` query parameters are
+        covered by the signature (`signed:relative` middleware), so tampering
+        with either value is rejected with 403. The optional `expires`
         parameter is included in every temporary signed URL emitted by the
-        application; a permanent signed URL may omit it. The path must start
-        with `generated/` and must not contain traversal sequences or repeated
+        application; a permanent signed URL may omit it. When `disk` is
+        omitted the legacy `local` disk is used. The path must start with
+        `generated/` and must not contain traversal sequences or repeated
         slashes, otherwise the request is rejected with 400. The body is the
         raw artifact with the detected content type (png, jpeg, webp, svg or
         octet-stream), `Content-Disposition: attachment`,
-        `X-Content-Type-Options: nosniff` and a restrictive
-        `Content-Security-Policy`. No authentication.
+        `X-Content-Type-Options: nosniff`, a restrictive
+        `Content-Security-Policy` and `Cache-Control: no-store`. No
+        authentication.
       tags:
         - Artifacts
       parameters:
         - $ref: '#/components/parameters/ArtifactPath'
+        - $ref: '#/components/parameters/ArtifactDisk'
         - $ref: '#/components/parameters/ArtifactExpires'
         - $ref: '#/components/parameters/ArtifactSignature'
       security: []
@@ -1884,6 +1889,11 @@ paths:
               schema:
                 type: string
                 example: "default-src 'none'; style-src 'unsafe-inline'"
+            Cache-Control:
+              description: Always `no-store`
+              schema:
+                type: string
+                example: no-store
         '400':
           $ref: '#/components/responses/InvalidRequestError'
         '403':
@@ -2149,11 +2159,24 @@ components:
       in: query
       required: true
       description: >
-        Artifact path on the local disk. Must start with `generated/` and must
-        not contain traversal sequences or repeated slashes.
+        Artifact path on the selected disk. Must start with `generated/` and
+        must not contain traversal sequences or repeated slashes. The value is
+        covered by the signature.
       schema:
         type: string
         example: generated/01ARZ3NDEK/01ARZ3NDEK_0.jpeg
+    ArtifactDisk:
+      name: disk
+      in: query
+      required: false
+      description: >
+        Signed storage disk selector. Omit it to use the legacy `local` disk.
+        The configured raster and private artifact disks plus the legacy
+        `local` and `public` disks are accepted; any other value is rejected
+        with 400. The value is covered by the signature.
+      schema:
+        type: string
+        example: public
     ArtifactExpires:
       name: expires
       in: query
@@ -4446,18 +4469,16 @@ components:
                   - string
                   - 'null'
                 description: >
-                  Public URL of the file. Raster images are exposed through
-                  `public_url`; absent or null when the file is only available
-                  through a signed download URL.
+                  Legacy public URL field. Absent or null when the artifact is
+                  served only through the signed `download_url`.
               download_url:
                 type:
                   - string
                   - 'null'
                 description: >
-                  Signed download URL of the file. SVG files are exposed
-                  through `download_url`; absent or null when the file has a
-                  public URL. Either `public_url` or `download_url` (or both)
-                  can be absent.
+                  Signed download URL of the file, with the storage disk and
+                  path covered by the signature. Absent or null when the
+                  artifact is not available for signed download.
         price:
           $ref: '#/components/schemas/ImagePrice'
         usage:
