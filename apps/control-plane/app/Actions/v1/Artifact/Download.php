@@ -10,25 +10,36 @@ use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Storage;
 use Lorisleiva\Actions\Concerns\AsAction;
 use Symfony\Component\HttpFoundation\ResponseHeaderBag;
+use Throwable;
 
 final class Download
 {
     use AsAction;
 
-    public function handle(string $path): ?string
+    public function handle(string $path, string $disk = 'local'): ?string
     {
-        return Storage::disk('local')->get($path);
+        return Storage::disk($disk)->get($path);
     }
 
     public function asController(Request $request): Response|JsonResponse
     {
         $path = $request->query('path', '');
+        $disk = $request->query('disk', 'local');
 
-        if ($path === '' || $path === '0') {
+        if (! is_string($path) || $path === '' || $path === '0') {
             return response()->json([
                 'error' => [
                     'type' => 'invalid_request',
                     'message' => 'Missing path parameter.',
+                ],
+            ], 400);
+        }
+
+        if (! is_string($disk) || ! $this->isAllowedDisk($disk)) {
+            return response()->json([
+                'error' => [
+                    'type' => 'invalid_request',
+                    'message' => 'Invalid disk parameter.',
                 ],
             ], 400);
         }
@@ -42,7 +53,12 @@ final class Download
             ], 400);
         }
 
-        $content = $this->handle($path);
+        try {
+            $content = $this->handle($path, $disk);
+        } catch (Throwable $e) {
+            report($e);
+            $content = null;
+        }
 
         if ($content === null) {
             return response()->json([
@@ -63,7 +79,23 @@ final class Download
                 : ResponseHeaderBag::DISPOSITION_ATTACHMENT,
             'X-Content-Type-Options' => 'nosniff',
             'Content-Security-Policy' => "default-src 'none'; style-src 'unsafe-inline'",
+            'Cache-Control' => 'no-store',
         ]);
+    }
+
+    private function isAllowedDisk(string $disk): bool
+    {
+        $allowed = ['local', 'public'];
+
+        foreach (['artifact_disk', 'private_artifact_disk'] as $key) {
+            $configured = config("envai.images.{$key}");
+
+            if (is_string($configured) && $configured !== '') {
+                $allowed[] = $configured;
+            }
+        }
+
+        return in_array($disk, $allowed, true);
     }
 
     private function isValidArtifactPath(string $path): bool

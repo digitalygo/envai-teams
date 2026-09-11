@@ -6,6 +6,7 @@ use App\Models\ImageUploadRecord;
 use App\Models\User;
 use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
@@ -171,6 +172,30 @@ describe('Image Upload storage quota', function (): void {
             ->assertJsonPath('error.details.file.0', 'Upload temporarily unavailable, retry.');
     });
 
+    it('acquires the quota lock with the configured lease seconds', function (): void {
+        config(['envai.images.upload_quota_lock_seconds' => 120]);
+
+        $store = app('cache.store');
+        $captured = [];
+
+        $lock = Mockery::mock(Lock::class);
+        $lock->shouldReceive('block')->once()->with(5)->andReturnTrue();
+        $lock->shouldReceive('release')->once()->andReturnNull();
+
+        Cache::shouldReceive('lock')->once()->withArgs(function (string $name, int $seconds) use (&$captured): bool {
+            $captured = [$name, $seconds];
+
+            return true;
+        })->andReturn($lock);
+        Cache::shouldReceive('driver')->andReturn($store);
+
+        $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('lease.png', 100, 100),
+        ])->assertStatus(201);
+
+        expect($captured[1])->toBe(120);
+    });
+
     it('counts a freshly created record toward the quota on the next upload', function (): void {
         config(['envai.images.upload_quota_bytes' => 2000]);
 
@@ -210,5 +235,96 @@ describe('Image Upload rate limiting', function (): void {
         $limited
             ->assertStatus(429)
             ->assertJsonPath('error.type', 'too_many_requests');
+    });
+});
+
+describe('Image Upload configured disk', function (): void {
+    it('stores the upload on the configured disk and persists its name', function (): void {
+        Storage::fake('public');
+        config(['envai.images.upload_disk' => 'public']);
+
+        $response = $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('configured.png', 50, 50),
+        ]);
+
+        $response->assertStatus(201);
+
+        $record = ImageUploadRecord::query()->find($response->json('data.id'));
+
+        expect($record)->not->toBeNull();
+        expect($record->disk)->toBe('public');
+        expect($record->file_path)->toStartWith('uploads/');
+
+        Storage::disk('public')->assertExists($record->file_path);
+    });
+
+    it('stores s3 uploads with explicit private visibility', function (): void {
+        config(['envai.images.upload_disk' => 's3']);
+
+        $mockDisk = Mockery::mock(Filesystem::class);
+        $mockDisk->shouldReceive('putFileAs')
+            ->once()
+            ->with('uploads', Mockery::type(UploadedFile::class), Mockery::type('string'), ['visibility' => 'private'])
+            ->andReturn('uploads/s3-private.png');
+
+        Storage::shouldReceive('disk')->with('s3')->andReturn($mockDisk);
+
+        $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('s3-private.png', 50, 50),
+        ])->assertStatus(201);
+
+        $record = ImageUploadRecord::query()->latest('created_at')->first();
+
+        expect($record)->not->toBeNull();
+        expect($record->disk)->toBe('s3');
+    });
+
+    it('deletes the partial upload and fails when the configured disk returns false', function (): void {
+        config(['envai.images.upload_disk' => 'public']);
+
+        $deleted = [];
+        $mockDisk = Mockery::mock(Filesystem::class);
+        $mockDisk->shouldReceive('putFileAs')->once()->andReturn(false);
+        $mockDisk->shouldReceive('delete')->once()->andReturnUsing(function (string $path) use (&$deleted): bool {
+            $deleted[] = $path;
+
+            return true;
+        });
+
+        Storage::shouldReceive('disk')->with('public')->andReturn($mockDisk);
+
+        $response = $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('partial.png', 50, 50),
+        ]);
+
+        $response->assertStatus(500);
+
+        expect(ImageUploadRecord::query()->count())->toBe(0);
+        expect($deleted)->toHaveCount(1);
+        expect($deleted[0])->toStartWith('uploads/');
+    });
+
+    it('deletes the partial upload and fails when the configured disk throws', function (): void {
+        config(['envai.images.upload_disk' => 'public']);
+
+        $deleted = [];
+        $mockDisk = Mockery::mock(Filesystem::class);
+        $mockDisk->shouldReceive('putFileAs')->once()->andThrow(new RuntimeException('disk unavailable'));
+        $mockDisk->shouldReceive('delete')->once()->andReturnUsing(function (string $path) use (&$deleted): bool {
+            $deleted[] = $path;
+
+            return true;
+        });
+
+        Storage::shouldReceive('disk')->with('public')->andReturn($mockDisk);
+
+        $response = $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('throwing.png', 50, 50),
+        ]);
+
+        $response->assertStatus(500);
+
+        expect(ImageUploadRecord::query()->count())->toBe(0);
+        expect($deleted)->toHaveCount(1);
     });
 });
