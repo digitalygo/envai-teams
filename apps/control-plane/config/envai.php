@@ -26,9 +26,22 @@ return [
     'images' => [
         'upload_quota_bytes' => 200 * 1024 * 1024,
         'upload_quota_lock_seconds' => (int) env('ENVAI_IMAGE_UPLOAD_QUOTA_LOCK_SECONDS', 60),
-        'upload_disk' => env('ENVAI_IMAGE_UPLOAD_DISK', 'local'),
-        'artifact_disk' => env('ENVAI_IMAGE_ARTIFACT_DISK', 'public'),
-        'private_artifact_disk' => env('ENVAI_IMAGE_PRIVATE_ARTIFACT_DISK', 'local'),
+    ],
+
+    'media' => [
+        'max_object_bytes' => 50 * 1024 * 1024,
+        'retention_seconds' => 7200,
+        'staging_seconds' => 7200,
+        'encryption_enabled' => env('ENVAI_MEDIA_ENCRYPTION_ENABLED', false),
+        'key_connection' => env('ENVAI_MEDIA_KEY_CONNECTION', 'media_keyring'),
+        'key_prefix' => env('ENVAI_MEDIA_KEY_PREFIX', 'envai:media:key:'),
+        'identifier_lookup_secret' => env('ENVAI_MEDIA_LOOKUP_SECRET'),
+        'storage_prefix' => env('ENVAI_MEDIA_STORAGE_PREFIX', 'media/v1/local'),
+        'journal_write_lease_seconds' => (int) env('ENVAI_MEDIA_JOURNAL_WRITE_LEASE_SECONDS', 300),
+        'journal_reclaim_lease_seconds' => (int) env('ENVAI_MEDIA_JOURNAL_RECLAIM_LEASE_SECONDS', 120),
+        'journal_pending_grace_seconds' => (int) env('ENVAI_MEDIA_JOURNAL_PENDING_GRACE_SECONDS', 900),
+        'journal_reclaim_batch' => (int) env('ENVAI_MEDIA_JOURNAL_RECLAIM_BATCH', 50),
+        'journal_reclaim_overlap_minutes' => (int) env('ENVAI_MEDIA_JOURNAL_RECLAIM_OVERLAP_MINUTES', 30),
     ],
 
     'chats' => [

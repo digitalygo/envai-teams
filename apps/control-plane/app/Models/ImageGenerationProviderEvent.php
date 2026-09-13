@@ -5,9 +5,12 @@ declare(strict_types=1);
 namespace App\Models;
 
 use App\Models\Concerns\HasPrefixedUlid;
+use App\Services\Media\Casts\EncryptedGenerationIdentifier;
+use App\Services\Media\Casts\EncryptedGenerationJson;
+use App\Services\Media\Contracts\HasGenerationScope;
 use Illuminate\Database\Eloquent\Model;
 
-final class ImageGenerationProviderEvent extends Model
+final class ImageGenerationProviderEvent extends Model implements HasGenerationScope
 {
     use HasPrefixedUlid;
 
@@ -17,6 +20,11 @@ final class ImageGenerationProviderEvent extends Model
     }
 
     protected $table = 'image_generation_provider_events';
+
+    protected $hidden = [
+        'provider_event_id_lookup',
+        'provider_job_id_lookup',
+    ];
 
     protected $fillable = [
         'request_id',
@@ -37,8 +45,15 @@ final class ImageGenerationProviderEvent extends Model
     protected function casts(): array
     {
         return [
-            'payload' => 'array',
+            'payload' => EncryptedGenerationJson::class,
+            'provider_event_id' => EncryptedGenerationIdentifier::class,
+            'provider_job_id' => EncryptedGenerationIdentifier::class,
             'processed_at' => 'datetime',
         ];
+    }
+
+    public function generationScope(): string
+    {
+        return (string) $this->request_id;
     }
 }

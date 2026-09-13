@@ -2,263 +2,373 @@
 
 declare(strict_types=1);
 
+use App\Models\ImageGenerationAttemptRecord;
+use App\Models\ImageGenerationRequestRecord;
+use App\Services\AI\Data\Responses\GeneratedImageData;
+use App\Services\AI\Data\Responses\ImageGenerationResponseData;
+use App\Services\AI\Enums\GenerationStatus;
+use App\Services\AI\Lifecycle\ArtifactStorageService;
+use App\Services\Media\Contracts\MediaKeyStore;
+use App\Services\Media\StagedUploadService;
 use Illuminate\Contracts\Filesystem\Filesystem;
-use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
+use Tests\Support\InMemoryMediaKeyStore;
 
 beforeEach(function (): void {
     Storage::fake('local');
+    config()->set('filesystems.default', 'local');
+    config()->set('envai.media.storage_prefix', 'media/v1/local');
+    config()->set('envai.media.encryption_enabled', false);
+
+    $this->keys = new InMemoryMediaKeyStore;
+    app()->instance(MediaKeyStore::class, $this->keys);
 });
 
+function downloadArtifact(string $binary, bool $encrypted = false, ?DateTimeInterface $recordDeadline = null): array
+{
+    $record = $recordDeadline === null
+        ? ImageGenerationRequestRecord::factory()->create()
+        : ImageGenerationRequestRecord::factory()->expiringAt($recordDeadline)->create();
+
+    $attempt = new ImageGenerationAttemptRecord;
+    $attempt->request_id = (string) $record->getKey();
+    $attempt->attempt_number = 1;
+    $attempt->status = GenerationStatus::Processing;
+    $attempt->save();
+
+    if ($encrypted) {
+        config()->set('envai.media.encryption_enabled', true);
+        test()->keys->put(
+            StagedUploadService::generationKeyId((string) $record->getKey()),
+            random_bytes(32),
+            $record->expires_at,
+        );
+    }
+
+    $response = new ImageGenerationResponseData(
+        model: 'test/model',
+        provider: 'replicate',
+        prompt: 'test',
+        images: [
+            new GeneratedImageData('asset-1', 'image/png', $binary, null, format: 'png'),
+        ],
+    );
+
+    $files = app(ArtifactStorageService::class)->persistGeneratedImagesForAttempt(
+        $attempt,
+        $response,
+        null,
+        $recordDeadline ?? now()->addHour(),
+    );
+
+    $descriptor = array_filter([
+        'artifact_id' => $files[0]->artifactId,
+        'disk' => $files[0]->disk,
+        'object_key' => $files[0]->objectKey,
+        'mime_type' => $files[0]->mimeType,
+        'size' => $files[0]->size,
+        'envelope' => $files[0]->envelope,
+        'wrapped_key' => $files[0]->wrappedKey,
+        'download_url' => $files[0]->downloadUrl,
+    ], fn ($value): bool => $value !== null);
+
+    ImageGenerationRequestRecord::query()->findOrFail($record->getKey())->update([
+        'result_files' => [$descriptor],
+    ]);
+
+    return [$record->fresh(), $files[0]];
+}
+
 describe('Artifact Download signed route', function (): void {
-    it('serves SVG artifact with Content-Disposition attachment', function (): void {
-        $svgContent = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="100" height="100"/></svg>';
-        $path = 'generated/test-key/test-key_0.svg';
-        Storage::disk('local')->put($path, $svgContent);
+    it('serves the artifact with attachment, nosniff, csp and no-store headers', function (): void {
+        $binary = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>';
+        [, $file] = downloadArtifact($binary);
 
-        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['path' => $path], absolute: false);
-
-        $response = $this->get($signedUrl);
+        $response = $this->get($file->downloadUrl);
 
         $response->assertSuccessful();
-        $response->assertHeader('Content-Type', 'image/svg+xml');
-        $response->assertHeader('Content-Disposition');
         $response->assertHeader('X-Content-Type-Options', 'nosniff');
+        $response->assertHeader('Content-Security-Policy');
         expect($response->headers->get('Content-Disposition'))->toContain('attachment');
-        expect($response->content())->toBe($svgContent);
+        expect($response->headers->get('Cache-Control'))->toContain('no-store');
+        expect($response->content())->toBe($binary);
     });
 
     it('rejects unsigned requests with 403', function (): void {
-        $response = $this->get('/api/v1/artifacts/download?path=generated/test/test_0.svg');
+        $response = $this->get('/api/v1/artifacts/download?generation=igr_01ARZ3NDEKTSV4RRFFQ69G5FAV&artifact=art_01ARZ3NDEKTSV4RRFFQ69G5FAV');
 
         $response->assertStatus(403);
     });
 
-    it('rejects tampered signature', function (): void {
-        $path = 'generated/test-key/test-key_0.svg';
-        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['path' => $path], absolute: false);
-        $tamperedUrl = $signedUrl.'&signature=tampered-hash';
+    it('rejects a tampered signature with 403', function (): void {
+        $binary = 'artifact-bytes';
+        [, $file] = downloadArtifact($binary);
 
-        $response = $this->get($tamperedUrl);
+        $response = $this->get($file->downloadUrl.'&signature=tampered');
 
         $response->assertStatus(403);
     });
 
-    it('rejects path traversal attempts via signed URL', function (): void {
-        $path = '../.env';
-        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['path' => $path], absolute: false);
+    it('rejects a tampered artifact identifier with 403', function (): void {
+        $binary = 'artifact-bytes';
+        [, $file] = downloadArtifact($binary);
 
-        $response = $this->get($signedUrl);
+        $tampered = str_replace($file->artifactId, 'art_01ARZ3NDEKTSV4RRFFQ69G5FAV', $file->downloadUrl);
 
-        $response->assertStatus(400);
+        $this->get($tampered)->assertStatus(403);
     });
 
-    it('rejects a generated path that still contains traversal segments', function (): void {
-        $path = 'generated/../secret.svg';
-        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['path' => $path], absolute: false);
+    it('returns a generic 404 for a malformed generation identifier', function (): void {
+        $url = URL::temporarySignedRoute('artifacts.download', now()->addHour(), [
+            'generation' => 'not-a-generation',
+            'artifact' => 'art_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+        ], absolute: false);
 
-        $response = $this->get($signedUrl);
+        $response = $this->get($url);
 
-        $response->assertStatus(400);
+        $response->assertNotFound();
+        expect($response->json('error.message'))->toBe('Artifact not found.');
     });
 
-    it('rejects a signed request without a path parameter', function (): void {
-        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), [], absolute: false);
+    it('returns a generic 404 for an artifact that is not in the winning result files', function (): void {
+        $binary = 'artifact-bytes';
+        [$record, $file] = downloadArtifact($binary);
 
-        $response = $this->get($signedUrl);
+        $other = URL::temporarySignedRoute('artifacts.download', now()->addHour(), [
+            'generation' => (string) $record->getKey(),
+            'artifact' => 'art_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+        ], absolute: false);
 
-        $response->assertStatus(400);
-    });
-
-    it('rejects path not under generated/ prefix', function (): void {
-        $path = 'other/secret.txt';
-        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['path' => $path], absolute: false);
-
-        $response = $this->get($signedUrl);
-
-        $response->assertStatus(400);
-    });
-
-    it('returns 404 for non-existent file with valid signature', function (): void {
-        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['path' => 'generated/missing/file.svg'], absolute: false);
-
-        $response = $this->get($signedUrl);
+        $response = $this->get($other);
 
         $response->assertNotFound();
     });
 
-    it('sets restrictive CSP header on SVG responses', function (): void {
-        $svgContent = '<svg xmlns="http://www.w3.org/2000/svg"><circle cx="50" cy="50" r="40"/></svg>';
-        $path = 'generated/csp-test/csp-test_0.svg';
-        Storage::disk('local')->put($path, $svgContent);
+    it('returns a generic 404 when the descriptor has no usable disk or object key', function (): void {
+        $binary = 'artifact-bytes';
+        [$record, $file] = downloadArtifact($binary);
 
-        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['path' => $path], absolute: false);
+        $descriptor = $record->result_files[0];
+        $descriptor['disk'] = '';
+        $record->update(['result_files' => [$descriptor]]);
 
-        $response = $this->get($signedUrl);
-
-        $response->assertSuccessful();
-        $csp = $response->headers->get('Content-Security-Policy');
-        expect($csp)->toContain("default-src 'none'");
+        $this->get($file->downloadUrl)->assertNotFound();
     });
 
-    it('relative signed URL validates when requested through a different host', function (): void {
-        Config::set('app.url', 'https://original.example.com');
+    it('returns a generic 404 for an expired signed url instead of a 403', function (): void {
+        $url = URL::temporarySignedRoute('artifacts.download', now()->subMinute(), [
+            'generation' => 'igr_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+            'artifact' => 'art_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+        ], absolute: false);
 
-        $svgContent = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>';
-        $path = 'generated/proxy-test/proxy-test_0.svg';
-        Storage::disk('local')->put($path, $svgContent);
+        $response = $this->get($url);
 
-        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['path' => $path], absolute: false);
-
-        expect($signedUrl)->not->toContain('http');
-        expect($signedUrl)->toStartWith('/');
-
-        $response = $this->get($signedUrl, ['Host' => 'ngrok-proxy.example.com']);
-
-        $response->assertSuccessful();
-        expect($response->content())->toBe($svgContent);
+        $response->assertNotFound();
+        expect($response->json('error.message'))->toBe('Artifact not found.');
     });
 
-    it('generated relative signed URL does not embed host or scheme', function (): void {
-        Config::set('app.url', 'https://original.example.com');
+    it('returns a generic 404 when the stored disk is not the configured disk', function (): void {
+        $binary = 'artifact-bytes';
+        [$record, $file] = downloadArtifact($binary);
 
-        $signedUrl = URL::temporarySignedRoute(
-            'artifacts.download',
-            now()->addHour(),
-            ['path' => 'generated/test/test_0.svg'],
-            absolute: false,
-        );
+        $descriptor = $record->result_files[0];
+        $descriptor['disk'] = 'public';
+        $record->update(['result_files' => [$descriptor]]);
 
-        expect($signedUrl)->not->toContain('http');
-        expect($signedUrl)->not->toContain('original.example.com');
-        expect($signedUrl)->toContain('signature=');
-        expect($signedUrl)->toContain('expires=');
-        expect($signedUrl)->toContain('path=');
+        $this->get($file->downloadUrl)->assertNotFound();
     });
 
-    it('sets a no-store cache control header on download responses', function (): void {
-        $path = 'generated/no-store/no-store_0.svg';
-        Storage::disk('local')->put($path, '<svg xmlns="http://www.w3.org/2000/svg"/>');
+    it('returns a generic 404 when the stored object key is outside the managed prefix', function (): void {
+        $binary = 'artifact-bytes';
+        [$record, $file] = downloadArtifact($binary);
 
-        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['path' => $path], absolute: false);
+        $descriptor = $record->result_files[0];
+        $descriptor['object_key'] = 'unmanaged/output.enc';
+        $record->update(['result_files' => [$descriptor]]);
 
-        $response = $this->get($signedUrl);
-        $response->assertSuccessful();
-        expect($response->headers->get('Cache-Control'))->toContain('no-store');
-    });
-});
-
-describe('Artifact Download disk resolution', function (): void {
-    it('serves a legacy public disk artifact when the signed url carries disk public', function (): void {
-        Storage::fake('public');
-
-        $content = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="5" height="5"/></svg>';
-        $path = 'generated/legacy/legacy_0.svg';
-        Storage::disk('public')->put($path, $content);
-
-        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['disk' => 'public', 'path' => $path], absolute: false);
-
-        $response = $this->get($signedUrl);
-
-        $response->assertSuccessful();
-        expect($response->content())->toBe($content);
+        $this->get($file->downloadUrl)->assertNotFound();
     });
 
-    it('serves the configured artifact disk when the signed url carries its name', function (): void {
-        Storage::fake('s3');
-        config()->set('envai.images.artifact_disk', 's3');
+    it('returns a generic 404 when encryption is enabled but the descriptor has no envelope', function (): void {
+        $binary = 'artifact-bytes';
+        [, $file] = downloadArtifact($binary);
 
-        $content = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="5"/></svg>';
-        $path = 'generated/s3-artifact/s3-artifact_0.svg';
-        Storage::disk('s3')->put($path, $content);
+        config()->set('envai.media.encryption_enabled', true);
 
-        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['disk' => 's3', 'path' => $path], absolute: false);
-
-        $response = $this->get($signedUrl);
-
-        $response->assertSuccessful();
-        expect($response->content())->toBe($content);
+        $this->get($file->downloadUrl)->assertNotFound();
     });
 
-    it('rejects a signed url whose disk is outside the allowlist', function (): void {
-        $path = 'generated/not-allowed/not-allowed_0.svg';
+    it('returns a generic 404 when the configured disk resolver throws', function (): void {
+        $binary = 'artifact-bytes';
+        [, $file] = downloadArtifact($binary);
 
-        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['disk' => 'attacker', 'path' => $path], absolute: false);
+        config()->set('filesystems.default', 'undefined-disk');
 
-        $this->get($signedUrl)->assertStatus(400);
+        $this->get($file->downloadUrl)->assertNotFound();
     });
 
-    it('falls back to the legacy local disk when the signed url omits disk', function (): void {
-        $content = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4"/></svg>';
-        $path = 'generated/default-disk/default-disk_0.svg';
-        Storage::disk('local')->put($path, $content);
+    it('returns a generic 404 when the stored object read returns a non-string', function (): void {
+        $binary = 'artifact-bytes';
+        [, $file] = downloadArtifact($binary);
 
-        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['path' => $path], absolute: false);
+        $mockDisk = Mockery::mock(Filesystem::class);
+        $mockDisk->shouldReceive('get')->once()->andReturn(null);
 
-        $response = $this->get($signedUrl);
+        Storage::shouldReceive('disk')->with($file->disk)->andReturn($mockDisk);
 
-        $response->assertSuccessful();
-        expect($response->content())->toBe($content);
+        $this->get($file->downloadUrl)->assertNotFound();
     });
 
-    it('rejects an array disk parameter with 400', function (): void {
-        $path = 'generated/array-disk/array-disk_0.svg';
+    it('returns a generic 404 when the stored result files are not an array', function (): void {
+        $binary = 'artifact-bytes';
+        [$record, $file] = downloadArtifact($binary);
 
-        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['disk' => ['local'], 'path' => $path], absolute: false);
+        DB::table('image_generation_requests')
+            ->where('id', (string) $record->getKey())
+            ->update(['result_files' => null]);
 
-        $this->get($signedUrl)->assertStatus(400);
+        $this->get($file->downloadUrl)->assertNotFound();
     });
 
-    it('rejects a tampered disk parameter with 403', function (): void {
-        $path = 'generated/tampered-disk/tampered-disk_0.svg';
+    it('returns a generic 404 once the generation deadline has passed', function (): void {
+        $binary = 'artifact-bytes';
+        [$record, $file] = downloadArtifact($binary, recordDeadline: now()->addSecond());
 
-        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['disk' => 'local', 'path' => $path], absolute: false);
-        $tamperedUrl = str_replace('disk=local', 'disk=public', $signedUrl);
+        usleep(1_500_000);
 
-        $this->get($tamperedUrl)->assertStatus(403);
+        $response = $this->get($file->downloadUrl);
+
+        $response->assertNotFound();
+        expect($response->json('error.message'))->toBe('Artifact not found.');
     });
 
-    it('returns 404 when the artifact is missing on the signed disk', function (): void {
-        Storage::fake('s3');
-        config()->set('envai.images.artifact_disk', 's3');
+    it('returns a generic 404 for a malformed artifact identifier', function (): void {
+        $url = URL::temporarySignedRoute('artifacts.download', now()->addHour(), [
+            'generation' => 'igr_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+            'artifact' => 'not-an-artifact',
+        ], absolute: false);
 
-        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['disk' => 's3', 'path' => 'generated/missing-on-s3/missing_0.svg'], absolute: false);
+        $response = $this->get($url);
 
-        $this->get($signedUrl)->assertNotFound();
+        $response->assertNotFound();
+        expect($response->json('error.message'))->toBe('Artifact not found.');
     });
 
-    it('serves the configured private artifact disk when the signed url carries its name', function (): void {
-        config()->set('envai.images.private_artifact_disk', 'private-artifacts');
-        Storage::fake('private-artifacts');
-
-        $content = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="5"/></svg>';
-        $path = 'generated/private-artifact/private-artifact_0.svg';
-        Storage::disk('private-artifacts')->put($path, $content);
-
-        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['disk' => 'private-artifacts', 'path' => $path], absolute: false);
-
-        $response = $this->get($signedUrl);
-
-        $response->assertSuccessful();
-        expect($response->content())->toBe($content);
-    });
-
-    it('returns 404 without exposing storage read errors', function (): void {
-        Storage::fake('s3');
-        config()->set('envai.images.artifact_disk', 's3');
+    it('returns a generic 404 when the storage read throws', function (): void {
+        $binary = 'artifact-bytes';
+        [, $file] = downloadArtifact($binary);
 
         $mockDisk = Mockery::mock(Filesystem::class);
         $mockDisk->shouldReceive('get')->once()->andThrow(new RuntimeException('s3 read failed'));
 
-        Storage::shouldReceive('disk')->with('s3')->andReturn($mockDisk);
+        Storage::shouldReceive('disk')->with($file->disk)->andReturn($mockDisk);
 
-        $signedUrl = URL::temporarySignedRoute('artifacts.download', now()->addHour(), ['disk' => 's3', 'path' => 'generated/throwing/throwing_0.svg'], absolute: false);
+        $this->get($file->downloadUrl)->assertNotFound();
+    });
 
-        $response = $this->get($signedUrl);
+    it('returns a generic 404 when the stored object is missing', function (): void {
+        $binary = 'artifact-bytes';
+        [, $file] = downloadArtifact($binary);
+
+        Storage::disk($file->disk)->delete($file->objectKey);
+
+        $response = $this->get($file->downloadUrl);
+
+        $response->assertNotFound();
+    });
+
+    it('returns a generic 404 when the generation disappears after the active check', function (): void {
+        [$record, $file] = downloadArtifact('artifact-bytes');
+
+        $deleted = false;
+
+        DB::listen(function ($query) use (&$deleted, $record): void {
+            if ($deleted) {
+                return;
+            }
+
+            if (str_contains($query->sql, 'image_generation_requests') && str_contains($query->sql, 'expires_at')) {
+                $deleted = true;
+                DB::table('image_generation_requests')->where('id', $record->getKey())->delete();
+            }
+        });
+
+        $this->get($file->downloadUrl)->assertNotFound();
+    });
+
+    it('returns a generic 404 when the generation disappears during the object read', function (): void {
+        [$record, $file] = downloadArtifact('artifact-bytes');
+
+        $disk = Mockery::mock(Filesystem::class);
+        $disk->shouldReceive('get')->once()->andReturnUsing(function () use ($record): string {
+            DB::table('image_generation_requests')->where('id', $record->getKey())->delete();
+
+            return 'artifact-bytes';
+        });
+
+        Storage::shouldReceive('disk')->with($file->disk)->andReturn($disk);
+
+        $this->get($file->downloadUrl)->assertNotFound();
+    });
+
+    it('returns a generic 404 when the ciphertext cannot be decrypted', function (): void {
+        [, $file] = downloadArtifact('artifact-bytes', encrypted: true);
+
+        Storage::disk($file->disk)->put($file->objectKey, 'not-a-valid-ciphertext');
+
+        $this->get($file->downloadUrl)->assertNotFound();
+    });
+
+    it('returns a generic 404 when the generation disappears during decryption', function (): void {
+        [$record, $file] = downloadArtifact('artifact-bytes', encrypted: true);
+
+        $requestId = (string) $record->getKey();
+
+        $keys = new class($requestId) extends InMemoryMediaKeyStore
+        {
+            public function __construct(private readonly string $requestId) {}
+
+            public function get(string $keyId): string
+            {
+                DB::table('image_generation_requests')->where('id', $this->requestId)->delete();
+
+                return parent::get($keyId);
+            }
+        };
+
+        app()->instance(MediaKeyStore::class, $keys);
+        $keys->put(StagedUploadService::generationKeyId($requestId), random_bytes(32), $record->expires_at);
+
+        $this->get($file->downloadUrl)->assertNotFound();
+    });
+});
+
+describe('Artifact Download encryption', function (): void {
+    it('stores ciphertext and serves the decrypted artifact only through the live signed url', function (): void {
+        $binary = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="5"/></svg>';
+        [, $file] = downloadArtifact($binary, encrypted: true);
+
+        expect(Storage::disk($file->disk)->get($file->objectKey))->not->toBe($binary);
+        expect($file->envelope)->toBeArray();
+        expect($file->wrappedKey)->toBeString();
+
+        $response = $this->get($file->downloadUrl);
+
+        $response->assertSuccessful();
+        expect($response->content())->toBe($binary);
+    });
+
+    it('returns a generic 404 when the generation key is unavailable', function (): void {
+        $binary = 'artifact-bytes';
+        [$record, $file] = downloadArtifact($binary, encrypted: true);
+
+        $this->keys->delete(StagedUploadService::generationKeyId((string) $record->getKey()));
+
+        $response = $this->get($file->downloadUrl);
 
         $response->assertNotFound();
         expect($response->json('error.message'))->toBe('Artifact not found.');
-        expect($response->json('error'))->not->toHaveKey('exception');
     });
 });

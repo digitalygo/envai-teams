@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Jobs\AI;
 
+use App\Exceptions\MediaPipelineException;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Enums\GenerationStatus;
@@ -11,12 +12,17 @@ use App\Services\AI\Exceptions\ProviderResponseException;
 use App\Services\AI\Exceptions\ProviderTransportException;
 use App\Services\AI\Helpers\ProviderEventRecorder;
 use App\Services\AI\Lifecycle\FallbackOrchestrator;
+use App\Services\AI\Lifecycle\GenerationRetentionGuard;
 use App\Services\AI\Lifecycle\ResultFinalizer;
 use App\Services\AI\Lifecycle\StateTransitionService;
 use App\Services\AI\ProviderDispatcher;
 use App\Services\AI\ProviderRegistry;
+use App\Services\Media\Exceptions\MediaEncryptionException;
+use App\Services\Media\Exceptions\MediaKeyStoreException;
+use App\Services\Media\Exceptions\RetentionWindowClosedException;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
+use Throwable;
 
 final class PollImageGenerationRequest implements ShouldQueue
 {
@@ -33,7 +39,32 @@ final class PollImageGenerationRequest implements ShouldQueue
         ResultFinalizer $resultFinalizer,
         FallbackOrchestrator $fallbackOrchestrator,
         ProviderEventRecorder $eventRecorder,
+        ?GenerationRetentionGuard $guard = null,
     ): void {
+        try {
+            $this->execute($providerRegistry, $providerDispatcher, $stateTransitionService, $resultFinalizer, $fallbackOrchestrator, $eventRecorder, $guard);
+        } catch (MediaPipelineException $e) {
+            throw $e;
+        } catch (Throwable) {
+            throw MediaPipelineException::retryable();
+        }
+    }
+
+    private function execute(
+        ProviderRegistry $providerRegistry,
+        ProviderDispatcher $providerDispatcher,
+        StateTransitionService $stateTransitionService,
+        ResultFinalizer $resultFinalizer,
+        FallbackOrchestrator $fallbackOrchestrator,
+        ProviderEventRecorder $eventRecorder,
+        ?GenerationRetentionGuard $guard = null,
+    ): void {
+        $guard ??= app(GenerationRetentionGuard::class);
+
+        if ($guard->activeRequest($this->requestId) === null) {
+            return;
+        }
+
         $record = ImageGenerationRequestRecord::query()->find($this->requestId);
         if ($record === null) {
             return;
@@ -54,6 +85,8 @@ final class PollImageGenerationRequest implements ShouldQueue
         }
 
         if ($attempt->status instanceof GenerationStatus && $attempt->status->isTerminal()) {
+            $this->recoverTerminalAttempt($record, $attempt, $resultFinalizer, $fallbackOrchestrator);
+
             return;
         }
 
@@ -63,9 +96,19 @@ final class PollImageGenerationRequest implements ShouldQueue
 
         $pair = $providerRegistry->resolveConcrete($attempt->model);
 
+        if (! $guard->isActive($record->expires_at)) {
+            return;
+        }
+
         try {
             $envelope = $pair->providerDriver->poll($record);
+        } catch (RetentionWindowClosedException) {
+            return;
         } catch (ProviderResponseException $e) {
+            if (! $guard->isActive($record->expires_at)) {
+                return;
+            }
+
             $eventRecorder->recordPollingError(
                 requestId: (string) $attempt->request_id,
                 attemptId: (string) $attempt->getKey(),
@@ -78,6 +121,10 @@ final class PollImageGenerationRequest implements ShouldQueue
 
             throw $e;
         } catch (ProviderTransportException $e) {
+            if (! $guard->isActive($record->expires_at)) {
+                return;
+            }
+
             $eventRecorder->recordPollingError(
                 requestId: (string) $attempt->request_id,
                 attemptId: (string) $attempt->getKey(),
@@ -91,6 +138,10 @@ final class PollImageGenerationRequest implements ShouldQueue
             throw $e;
         }
 
+        if (! $guard->isActive($record->expires_at)) {
+            return;
+        }
+
         $eventRecorder->recordPolling(
             requestId: (string) $attempt->request_id,
             attemptId: (string) $attempt->getKey(),
@@ -100,13 +151,23 @@ final class PollImageGenerationRequest implements ShouldQueue
             payload: $envelope->payload,
         );
 
+        if (! $guard->isActive($record->expires_at)) {
+            return;
+        }
+
         $freshAttempt = ImageGenerationAttemptRecord::query()->find($currentAttemptId);
         if ($freshAttempt === null || $freshAttempt->superseded_at !== null) {
             return;
         }
         $attempt = $freshAttempt;
 
-        $lifecycleUpdate = $pair->modelDriver->interpretLifecyclePayload($envelope->payload, $attempt->request);
+        $lifecycleUpdate = null;
+
+        try {
+            $lifecycleUpdate = $pair->modelDriver->interpretLifecyclePayload($envelope->payload, $attempt->request);
+        } catch (MediaKeyStoreException|MediaEncryptionException) {
+            return;
+        }
 
         $attempt = $stateTransitionService->applyAttemptLifecycleUpdate($attempt, $lifecycleUpdate, 'polling');
 
@@ -125,5 +186,35 @@ final class PollImageGenerationRequest implements ShouldQueue
                 }
             }
         }
+    }
+
+    private function recoverTerminalAttempt(
+        ImageGenerationRequestRecord $record,
+        ImageGenerationAttemptRecord $attempt,
+        ResultFinalizer $resultFinalizer,
+        FallbackOrchestrator $fallbackOrchestrator,
+    ): void {
+        if ($record->status instanceof GenerationStatus && $record->status->isTerminal()) {
+            return;
+        }
+
+        if ($attempt->superseded_at !== null) {
+            return;
+        }
+
+        if ((string) $record->current_attempt_id !== (string) $attempt->getKey()) {
+            return;
+        }
+
+        if ($attempt->status === GenerationStatus::Failed) {
+            $fallbackAttempt = $fallbackOrchestrator->executeFallback($attempt->fresh() ?? $attempt);
+            if ($fallbackAttempt === null) {
+                $resultFinalizer->finalizeRequestFromAttempt($record->fresh() ?? $record, $attempt->fresh() ?? $attempt);
+            }
+
+            return;
+        }
+
+        $resultFinalizer->finalizeRequestFromAttempt($record->fresh() ?? $record, $attempt->fresh() ?? $attempt);
     }
 }

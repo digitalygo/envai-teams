@@ -25,6 +25,7 @@ beforeEach(function (): void {
     Event::fake();
     Storage::fake('public');
     Storage::fake('local');
+    config()->set('filesystems.default', 'public');
     Config::set('services.vertex.api_key', 'test-vertex-key');
     Config::set('services.recraft.api_key', 'test-recraft-key');
     Config::set('services.recraft.base_url', 'https://external.api.recraft.ai');
@@ -54,6 +55,7 @@ function makeVertexAttemptAndRequest(): array
     $record->status = GenerationStatus::Accepted;
     $record->request_payload = ['prompt' => 'A sunset', 'webhook_url' => 'https://example.com/webhook'];
     $record->effective_payload = ['prompt' => 'A sunset'];
+    $record->expires_at = now()->addHours(2);
     $record->save();
 
     $attempt = new ImageGenerationAttemptRecord;
@@ -87,6 +89,7 @@ function makeRecraftAttemptAndRequest(string $canonicalModel, string $concreteMo
     $record->status = GenerationStatus::Accepted;
     $record->request_payload = array_merge(['prompt' => 'Test prompt', 'webhook_url' => 'https://example.com/webhook'], $effectivePayload);
     $record->effective_payload = array_merge(['prompt' => 'Test prompt'], $effectivePayload);
+    $record->expires_at = now()->addHours(2);
     $record->save();
 
     $attempt = new ImageGenerationAttemptRecord;
@@ -124,6 +127,7 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
         $record->provider = 'vertex';
         $record->status = GenerationStatus::Succeeded;
         $record->completed_at = now();
+        assignGenerationDeadline($record);
         $record->save();
 
         $attempt = new ImageGenerationAttemptRecord;
@@ -170,6 +174,7 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'vertex';
         $record->status = GenerationStatus::Accepted;
+        assignGenerationDeadline($record);
         $record->save();
 
         $attempt = new ImageGenerationAttemptRecord;
@@ -392,7 +397,10 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
                 ['type' => 'upload_id', 'payload' => (string) $upload->getKey(), 'mime_type' => 'image/png'],
             ],
         ];
+        $record->expires_at = now()->addHours(2);
         $record->save();
+
+        $upload->update(['request_id' => (string) $record->getKey(), 'bound_at' => now()]);
 
         $attempt = new ImageGenerationAttemptRecord;
         $attempt->request_id = (string) $record->getKey();
@@ -516,6 +524,7 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
                 ['type' => 'upload_id', 'payload' => (string) $upload->getKey(), 'mime_type' => 'image/png'],
             ],
         ];
+        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $attempt = new ImageGenerationAttemptRecord;

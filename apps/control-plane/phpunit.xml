@@ -28,6 +28,8 @@
         <env name="DB_DATABASE" value="testing"/>
         <env name="FAKESYSTEM_API_URL" value="" force="true"/>
         <server name="FAKESYSTEM_API_URL" value=""/>
+        <env name="ENVAI_MEDIA_LOOKUP_SECRET" value="testing-media-identifier-lookup-secret" force="true"/>
+        <server name="ENVAI_MEDIA_LOOKUP_SECRET" value="testing-media-identifier-lookup-secret"/>
         <env name="MAIL_MAILER" value="array"/>
         <env name="QUEUE_CONNECTION" value="sync"/>
         <env name="SESSION_DRIVER" value="array"/>

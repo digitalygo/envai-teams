@@ -1720,8 +1720,8 @@ paths:
         `igr_<ulid>`. Requires an authenticated api key or web session: a
         missing or invalid token is rejected with 401. Access is scoped to the
         authenticated user: a record owned by another user, a legacy record
-        without an owner or an unknown id all answer the same 404. Timestamps
-        `submitted_at`, `completed_at` and `expires_at` are null until the
+        without an owner or an unknown id all answer the same 404. `expires_at` is always present and is exactly two hours after
+        creation; `submitted_at` and `completed_at` are null until the
         corresponding lifecycle phase happens; `result`, `error`, `files`,
         `price`, `usage`, `cost_usd` and `duration_ms` appear only when
         available.
@@ -1756,8 +1756,9 @@ paths:
         missing or invalid token is rejected with 401, and the route is
         throttled to 20 requests per minute per user (429 when exceeded). The
         file must be an image of type png, jpeg, webp or gif and at most 10240
-        kilobytes. The uploaded record is retained for 24 hours and returns id
-        `upl_<ulid>`. A per user disk quota applies: the summed `size` of the
+        kilobytes. The record is staged for two hours and binds to exactly one
+        generation; a bound upload cannot be reused by another generation. It
+        returns id `upl_<ulid>`. A per user disk quota applies: the summed `size` of the
         user's unexpired uploads cannot exceed the configurable
         `envai.images.upload_quota_bytes` cap (default 200 MiB), and crossing
         it answers 422 `The upload storage quota has been exceeded.`. When the
@@ -1826,17 +1827,15 @@ paths:
       summary: Download a generated artifact
       description: >
         Serves a generated artifact through a relative signed URL. The
-        configured raster and private artifact disks plus the legacy `local`
-        and `public` disks are accepted; any other disk is rejected with 400.
-        The `path`, optional `disk` and `signature` query parameters are
-        covered by the signature (`signed:relative` middleware), so tampering
-        with either value is rejected with 403. The optional `expires`
-        parameter is included in every temporary signed URL emitted by the
-        application; a permanent signed URL may omit it. When `disk` is
-        omitted the legacy `local` disk is used. The path must start with
-        `generated/` and must not contain traversal sequences or repeated
-        slashes, otherwise the request is rejected with 400. The body is the
-        raw artifact with the detected content type (png, jpeg, webp, svg or
+        `generation` (`igr_<ulid>`) and `artifact` (`art_<ulid>`) query
+        parameters are opaque identifiers covered by the signature, so
+        tampering with either value or with the signature is rejected with
+        403, and the caller can never select a disk or an object path. The
+        optional `expires` parameter is included in every temporary signed URL
+        and never exceeds the generation deadline. An expired signature, or an
+        unknown, expired, foreign, keyless or malformed generation, returns a
+        generic 404. The body is the decrypted
+        artifact with the recorded content type (png, jpeg, webp, svg or
         octet-stream), `Content-Disposition: attachment`,
         `X-Content-Type-Options: nosniff`, a restrictive
         `Content-Security-Policy` and `Cache-Control: no-store`. No
@@ -1844,8 +1843,8 @@ paths:
       tags:
         - Artifacts
       parameters:
-        - $ref: '#/components/parameters/ArtifactPath'
-        - $ref: '#/components/parameters/ArtifactDisk'
+        - $ref: '#/components/parameters/ArtifactGeneration'
+        - $ref: '#/components/parameters/ArtifactArtifact'
         - $ref: '#/components/parameters/ArtifactExpires'
         - $ref: '#/components/parameters/ArtifactSignature'
       security: []
@@ -1894,8 +1893,6 @@ paths:
               schema:
                 type: string
                 example: no-store
-        '400':
-          $ref: '#/components/responses/InvalidRequestError'
         '403':
           $ref: '#/components/responses/AccessDeniedError'
         '404':
@@ -1913,10 +1910,12 @@ paths:
         provider specific JSON object; an empty body is tolerated by the
         parsers. The optional `callback_token` query
         parameter matches the attempt callback token, with fallback to
-        provider job and request id lookup. Webhooks that match an attempt are
-        applied to the lifecycle, unmatched webhooks are recorded as orphan
-        events and duplicates are ignored; all three cases answer 200 with
-        `{status: ok}` without a data wrapper. Signature headers are optional
+        provider job and request id lookup. A webhook is processed only when it matches an
+        active request and attempt. Unknown, unmatched, expired and late
+        callbacks return the same generic 200 `{status: ok}` without a data
+        wrapper and persist no row, hash or payload; matched duplicates are
+        dropped idempotently. Every callback passes through one uniform
+        provider webhook rate limit applied before matching. Signature headers are optional
         per provider: replicate uses Svix style `webhook-id`,
         `webhook-timestamp` and `webhook-signature`, fal uses
         `X-Fal-Webhook-Request-Id`, `X-Fal-Webhook-User-Id`,
@@ -1958,6 +1957,8 @@ paths:
           $ref: '#/components/responses/ProviderMethodNotAllowedError'
         '422':
           $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequestsError'
         '500':
           $ref: '#/components/responses/ServerError'
 
@@ -2154,36 +2155,34 @@ components:
       schema:
         type: string
         example: abc123def456
-    ArtifactPath:
-      name: path
+    ArtifactGeneration:
+      name: generation
       in: query
       required: true
       description: >
-        Artifact path on the selected disk. Must start with `generated/` and
-        must not contain traversal sequences or repeated slashes. The value is
-        covered by the signature.
+        Opaque generation id `igr_<ulid>`. The value is covered by the
+        signature.
       schema:
         type: string
-        example: generated/01ARZ3NDEK/01ARZ3NDEK_0.jpeg
-    ArtifactDisk:
-      name: disk
+        pattern: '^igr_[0-9A-Za-z]{26}$'
+        example: igr_01ARZ3NDEKTSV4RRFFQ69G5FAV
+    ArtifactArtifact:
+      name: artifact
       in: query
-      required: false
+      required: true
       description: >
-        Signed storage disk selector. Omit it to use the legacy `local` disk.
-        The configured raster and private artifact disks plus the legacy
-        `local` and `public` disks are accepted; any other value is rejected
-        with 400. The value is covered by the signature.
+        Opaque artifact id `art_<ulid>`. The value is covered by the
+        signature.
       schema:
         type: string
-        example: s3
+        pattern: '^art_[0-9A-Za-z]{26}$'
+        example: art_01ARZ3NDEKTSV4RRFFQ69G5FAV
     ArtifactExpires:
       name: expires
       in: query
       required: false
       description: >
-        Signed URL expiration timestamp. All temporary signed URLs emitted by
-        the application include it, but a permanent signed URL may omit it.
+        Signed URL expiration timestamp, never beyond the generation deadline.
       schema:
         type: integer
         format: int64
@@ -4226,6 +4225,7 @@ components:
         - webhook_url
         - status_url
         - created_at
+        - expires_at
       properties:
         id:
           type: string
@@ -4265,6 +4265,11 @@ components:
           format: date-time
           description: ISO 8601 creation timestamp
           example: '2026-08-11T10:00:00+00:00'
+        expires_at:
+          type: string
+          format: date-time
+          description: ISO 8601 deadline, exactly two hours after creation and never null
+          example: '2026-08-11T12:00:00+00:00'
 
     ImageGenerationLifecycleStatus:
       type: string
@@ -4347,11 +4352,9 @@ components:
           format: date-time
           description: ISO 8601 completion timestamp, null until a terminal state
         expires_at:
-          type:
-            - string
-            - 'null'
+          type: string
           format: date-time
-          description: ISO 8601 result retention expiry, null when not set
+          description: ISO 8601 deadline, exactly two hours after creation and never null
         result:
           type: object
           description: Normalized result payload persisted at finalization, present when available
@@ -4442,43 +4445,32 @@ components:
               additionalProperties: true
         files:
           type: array
-          description: Result files, present when the generation produced files
+          description: Public result files, present when the generation produced files
           items:
             type: object
             required:
-              - disk
-              - path
+              - artifact_id
               - mime_type
               - size
+              - download_url
             properties:
-              disk:
+              artifact_id:
                 type: string
-                description: Storage disk holding the file
-              path:
-                type: string
-                description: File path on the disk
+                description: Opaque artifact identifier `art_<ulid>`
               mime_type:
                 type: string
                 description: Detected mime type
               size:
                 type: integer
                 format: int64
-                description: File size in bytes
-              public_url:
-                type:
-                  - string
-                  - 'null'
-                description: >
-                  Legacy public URL field. Absent or null when the artifact is
-                  served only through the signed `download_url`.
+                description: Plaintext file size in bytes
               download_url:
                 type:
                   - string
                   - 'null'
                 description: >
-                  Signed download URL of the file, with the storage disk and
-                  path covered by the signature. Absent or null when the
-                  artifact is not available for signed download.
+                  Relative signed download URL carrying the opaque generation
+                  and artifact identifiers.
         price:
           $ref: '#/components/schemas/ImagePrice'
         usage:
@@ -4553,7 +4545,7 @@ components:
 
     ImageUploadRecord:
       type: object
-      description: Uploaded input image record retained for 24 hours
+      description: Uploaded input image record staged for two hours and bindable to one generation
       required:
         - id
         - mime_type
@@ -4583,7 +4575,7 @@ components:
         expires_at:
           type: string
           format: date-time
-          description: ISO 8601 retention expiry, 24 hours after creation
+          description: ISO 8601 staging expiry, exactly two hours after upload; one upload binds to exactly one generation, after which the parent generation deadline is authoritative
           example: '2026-08-12T10:00:00+00:00'
         created_at:
           type: string

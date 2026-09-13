@@ -272,6 +272,7 @@ describe('Image generation ownership', function (): void {
             'original_filename' => 'own-valid.png',
             'expires_at' => now()->addDay(),
         ]);
+        stagedUploadJournal($ownedUpload);
 
         $response = $this->actingAs($user)->postJson('/api/v1/images/generations', [
             'model' => 'prunaai/p-image-edit',

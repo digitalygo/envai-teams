@@ -503,7 +503,7 @@ abstract class AbstractReplicateImageModelDriver extends AbstractImageModelDrive
             'request_id' => (string) $record->getKey(),
             'model' => static::model(),
             'replicate_status' => $status,
-            'replicate_error' => $error,
+            'error_hash' => hash('sha256', $rawMessage),
         ]);
 
         return new NormalizedFailureData(

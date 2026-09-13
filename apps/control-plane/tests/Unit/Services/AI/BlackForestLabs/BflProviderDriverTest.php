@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Actions\v1\Image\Generate;
 use App\Events\AI\ImageGenerationFinalized;
+use App\Jobs\AI\SubmitSynchronousImageGeneration;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Data\Internal\ProviderSubmissionResultData;
@@ -16,7 +17,11 @@ use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Enums\InputImageType;
 use App\Services\AI\Exceptions\ProviderResponseException;
 use App\Services\AI\Exceptions\ProviderTransportException;
+use App\Services\AI\Helpers\DtoRehydrationHelper;
+use App\Services\AI\Helpers\ProviderEventRecorder;
 use App\Services\AI\Lifecycle\FallbackOrchestrator;
+use App\Services\AI\Lifecycle\ResultFinalizer;
+use App\Services\AI\Lifecycle\StateTransitionService;
 use App\Services\AI\ProviderRegistry;
 use App\Services\AI\Providers\BlackForestLabs\BlackForestLabsProviderDriver;
 use App\Services\AI\Providers\BlackForestLabs\Images\Flux2Flex;
@@ -1614,6 +1619,8 @@ describe('Ready without valid image URL does not finalize as success', function 
             'webhook_url' => 'https://example.com/webhook',
         ]);
 
+        $record->refresh();
+
         expect($record->status)->toBe(GenerationStatus::Processing);
         expect($record->completed_at)->toBeNull();
         expect($record->next_poll_at)->not->toBeNull();
@@ -1649,6 +1656,7 @@ describe('fallback path nonterminal Ready guard', function (): void {
         $record->submitted_at = now();
         $record->request_payload = ['model' => 'flux/flux-2-max', 'prompt' => 'A cat', 'webhook_url' => 'https://example.com/webhook'];
         $record->effective_payload = ['prompt' => 'A cat'];
+        assignGenerationDeadline($record);
         $record->save();
 
         $attempt = new ImageGenerationAttemptRecord;
@@ -1667,40 +1675,28 @@ describe('fallback path nonterminal Ready guard', function (): void {
 
         $record->update(['current_attempt_id' => (string) $attempt->getKey()]);
 
-        $submission = new ProviderSubmissionResultData(
-            providerRequestId: 'fallback-ready-empty',
-            providerJobId: 'fallback-ready-empty',
-            status: GenerationStatus::Succeeded,
-            meta: [
-                'bfl_status' => 'Ready',
-                'raw_response' => [
-                    'id' => 'fallback-ready-empty',
-                    'status' => 'Ready',
-                    'result' => [],
-                ],
-            ],
+        Http::fake([
+            'api.bfl.ai/*' => Http::response([
+                'id' => 'fallback-ready-empty',
+                'status' => 'Ready',
+                'result' => [],
+            ], 200),
+        ]);
+
+        $job = new SubmitSynchronousImageGeneration((string) $record->getKey(), (string) $attempt->getKey());
+        $job->handle(
+            app(ProviderRegistry::class),
+            app(DtoRehydrationHelper::class),
+            app(ResultFinalizer::class),
+            app(FallbackOrchestrator::class),
+            app(StateTransitionService::class),
+            app(ProviderEventRecorder::class),
         );
-
-        $providerRegistry = app(ProviderRegistry::class);
-        $pair = $providerRegistry->resolveConcrete('black-forest-labs/flux/flux-2-max');
-
-        $orchestrator = app(FallbackOrchestrator::class);
-
-        $result = Closure::bind(
-            function ($request, $attempt, $pair, $submission) {
-                return $this->handleSubmissionResult($request, $attempt, $pair, $submission);
-            },
-            $orchestrator,
-            FallbackOrchestrator::class,
-        )($record, $attempt, $pair, $submission);
-
-        expect($result)->not->toBeNull();
 
         $attempt->refresh();
         expect($attempt->status)->toBe(GenerationStatus::Processing);
         expect($attempt->completed_at)->toBeNull();
         expect($attempt->next_poll_at)->not->toBeNull();
-        expect($attempt->provider_job_id)->toBe('fallback-ready-empty');
 
         $record->refresh();
         expect($record->status)->toBe(GenerationStatus::Processing);

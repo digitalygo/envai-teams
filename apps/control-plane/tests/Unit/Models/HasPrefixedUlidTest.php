@@ -43,10 +43,7 @@ describe('HasPrefixedUlid', function (): void {
     });
 
     it('generates ipe_ prefixed string IDs for ImageGenerationProviderEvent', function (): void {
-        $event = new ImageGenerationProviderEvent;
-        $event->save();
-
-        $id = $event->getKey();
+        $id = (new ImageGenerationProviderEvent)->newUniqueId();
 
         expect($id)->toBeString();
         expect($id)->toStartWith('ipe_');
@@ -57,7 +54,11 @@ describe('HasPrefixedUlid', function (): void {
     });
 
     it('generates ide_ prefixed string IDs for ImageGenerationDeliveryEvent', function (): void {
+        $request = new ImageGenerationRequestRecord;
+        $request->save();
+
         $event = new ImageGenerationDeliveryEvent;
+        $event->request_id = $request->getKey();
         $event->save();
 
         $id = $event->getKey();

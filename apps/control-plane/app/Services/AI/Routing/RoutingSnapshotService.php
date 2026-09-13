@@ -57,9 +57,7 @@ final class RoutingSnapshotService
     {
         $oneHourAgo = now()->subHour();
         $healthCodes = ProviderHealthFailureCodes::PROVIDER_HEALTH_CODES;
-        $healthPlaceholders = implode(',', array_fill(0, count($healthCodes), '?'));
         $fourXxCodes = ProviderHealthFailureCodes::PROVIDER_4XX_CODES;
-        $fourXxPlaceholders = implode(',', array_fill(0, count($fourXxCodes), '?'));
 
         $recentSuccesses = ImageGenerationAttemptRecord::query()
             ->selectRaw('provider, COUNT(*) as count, AVG(latency_ms) as avg_latency_ms, MAX(completed_at) as last_completed')
@@ -75,7 +73,7 @@ final class RoutingSnapshotService
             ->where('canonical_model', $canonicalModel)
             ->where('completed_at', '>=', $oneHourAgo)
             ->where('status', GenerationStatus::Failed->value)
-            ->whereRaw("error_payload->>'code' IN ({$healthPlaceholders})", $healthCodes)
+            ->whereIn('error_code', $healthCodes)
             ->groupBy('provider')
             ->get()
             ->keyBy('provider');
@@ -85,7 +83,7 @@ final class RoutingSnapshotService
             ->where('canonical_model', $canonicalModel)
             ->where('completed_at', '>=', $oneHourAgo)
             ->where('status', GenerationStatus::Failed->value)
-            ->whereRaw("error_payload->>'code' IN ({$fourXxPlaceholders})", $fourXxCodes)
+            ->whereIn('error_code', $fourXxCodes)
             ->groupBy('provider')
             ->get()
             ->keyBy('provider');
@@ -110,7 +108,7 @@ final class RoutingSnapshotService
             ->where('canonical_model', $canonicalModel)
             ->where('status', GenerationStatus::Failed->value)
             ->whereNotNull('completed_at')
-            ->whereRaw("error_payload->>'code' IN ({$healthPlaceholders})", $healthCodes)
+            ->whereIn('error_code', $healthCodes)
             ->groupBy('provider')
             ->pluck('count', 'provider');
 
@@ -119,7 +117,7 @@ final class RoutingSnapshotService
             ->where('canonical_model', $canonicalModel)
             ->where('status', GenerationStatus::Failed->value)
             ->whereNotNull('completed_at')
-            ->whereRaw("error_payload->>'code' IN ({$fourXxPlaceholders})", $fourXxCodes)
+            ->whereIn('error_code', $fourXxCodes)
             ->groupBy('provider')
             ->pluck('count', 'provider');
 
@@ -231,7 +229,7 @@ final class RoutingSnapshotService
                 break;
             }
 
-            $code = $attempt->error_payload['code'] ?? null;
+            $code = $attempt->error_code;
             if (! ProviderHealthFailureCodes::isProviderHealthFailure($code)) {
                 continue;
             }

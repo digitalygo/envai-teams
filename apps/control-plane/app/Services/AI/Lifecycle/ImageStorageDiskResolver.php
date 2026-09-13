@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\AI\Lifecycle;
 
+use App\Services\Media\ManagedMediaObjectKey;
 use RuntimeException;
 
 final class ImageStorageDiskResolver
@@ -17,35 +18,18 @@ final class ImageStorageDiskResolver
         'grantfullcontrol',
     ];
 
-    public function uploadDisk(): string
+    public function disk(): string
     {
-        return $this->resolve((string) config('envai.images.upload_disk'), 'upload');
-    }
+        $disk = config('filesystems.default');
 
-    public function artifactDisk(): string
-    {
-        return $this->resolve((string) config('envai.images.artifact_disk'), 'artifact');
-    }
+        if (! is_string($disk) || $disk === '') {
+            throw new RuntimeException('The default filesystem disk is not configured.');
+        }
 
-    public function privateArtifactDisk(): string
-    {
-        return $this->resolve((string) config('envai.images.private_artifact_disk'), 'private artifact');
-    }
-
-    public function assertConfiguredDisks(): void
-    {
-        $this->uploadDisk();
-        $this->artifactDisk();
-        $this->privateArtifactDisk();
-    }
-
-    private function resolve(string $disk, string $role): string
-    {
-        $disks = config('filesystems.disks');
-        $configuration = is_array($disks) ? ($disks[$disk] ?? null) : null;
+        $configuration = config("filesystems.disks.{$disk}");
 
         if (! is_array($configuration)) {
-            throw new RuntimeException("The configured image {$role} disk [{$disk}] is not defined.");
+            throw new RuntimeException("The default filesystem disk [{$disk}] is not defined.");
         }
 
         if (! app()->environment('production')) {
@@ -53,39 +37,57 @@ final class ImageStorageDiskResolver
         }
 
         if (($configuration['driver'] ?? null) !== 's3') {
-            throw new RuntimeException("The image {$role} disk [{$disk}] must use the s3 driver in production.");
+            throw new RuntimeException("The default filesystem disk [{$disk}] must use the s3 driver in production.");
         }
 
         if (empty($configuration['bucket']) || empty($configuration['region'])) {
-            throw new RuntimeException("The image {$role} disk [{$disk}] requires a bucket and region in production.");
+            throw new RuntimeException("The default filesystem disk [{$disk}] requires a bucket and region in production.");
         }
 
         if (($configuration['visibility'] ?? null) !== 'private') {
-            throw new RuntimeException("The image {$role} disk [{$disk}] must use private visibility in production.");
+            throw new RuntimeException("The default filesystem disk [{$disk}] must use private visibility in production.");
         }
 
         if (($configuration['throw'] ?? null) !== true) {
-            throw new RuntimeException("The image {$role} disk [{$disk}] must throw storage failures in production.");
+            throw new RuntimeException("The default filesystem disk [{$disk}] must throw storage failures in production.");
         }
 
         if (($configuration['retain_visibility'] ?? null) !== false) {
-            throw new RuntimeException("The image {$role} disk [{$disk}] must set retain_visibility to false in production.");
+            throw new RuntimeException("The default filesystem disk [{$disk}] must set retain_visibility to false in production.");
         }
 
-        $this->assertNoAclOptions($configuration, $disk, $role);
+        $this->assertNoAclOptions($configuration, $disk);
+        $this->assertMultipartThreshold($configuration, $disk);
 
         return $disk;
     }
 
-    private function assertNoAclOptions(array $configuration, string $disk, string $role): void
+    public function assertConfigured(): void
+    {
+        $this->disk();
+        ManagedMediaObjectKey::assertSafePrefix();
+    }
+
+    private function assertMultipartThreshold(array $configuration, string $disk): void
+    {
+        $options = $configuration['options'] ?? null;
+        $threshold = is_array($options) ? ($options['mup_threshold'] ?? null) : null;
+        $maxObjectBytes = (int) config('envai.media.max_object_bytes');
+
+        if (! is_int($threshold) || $threshold <= $maxObjectBytes) {
+            throw new RuntimeException("The default filesystem disk [{$disk}] must set options.mup_threshold above the media object maximum in production.");
+        }
+    }
+
+    private function assertNoAclOptions(array $configuration, string $disk): void
     {
         foreach ($configuration as $key => $value) {
             if (is_string($key) && in_array(strtolower($key), self::FORBIDDEN_OPTION_KEYS, true)) {
-                throw new RuntimeException("The image {$role} disk [{$disk}] must not configure ACL or grant options in production.");
+                throw new RuntimeException("The default filesystem disk [{$disk}] must not configure ACL or grant options in production.");
             }
 
             if (is_array($value)) {
-                $this->assertNoAclOptions($value, $disk, $role);
+                $this->assertNoAclOptions($value, $disk);
             }
         }
     }

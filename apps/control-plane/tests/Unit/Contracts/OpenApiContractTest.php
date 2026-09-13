@@ -1,0 +1,114 @@
+<?php
+
+declare(strict_types=1);
+
+use Symfony\Component\Yaml\Yaml;
+
+function openApiDocument(string $copy): array
+{
+    $path = $copy === 'docs'
+        ? '/opt/envai/docs/openapi.yaml'
+        : '/opt/envai/contracts/openapi.yaml';
+
+    return Yaml::parseFile($path);
+}
+
+function openApiLocalRefs(mixed $node, array &$refs = []): array
+{
+    if (is_array($node)) {
+        foreach ($node as $key => $value) {
+            if ($key === '$ref' && is_string($value) && str_starts_with($value, '#/')) {
+                $refs[] = $value;
+            }
+
+            openApiLocalRefs($value, $refs);
+        }
+    }
+
+    return $refs;
+}
+
+function openApiResolve(array $document, string $ref): bool
+{
+    $segments = explode('/', substr($ref, 2));
+    $current = $document;
+
+    foreach ($segments as $segment) {
+        $segment = str_replace(['~1', '~0'], ['/', '~'], $segment);
+
+        if (! is_array($current) || ! array_key_exists($segment, $current)) {
+            return false;
+        }
+
+        $current = $current[$segment];
+    }
+
+    return true;
+}
+
+describe('OpenAPI contract', function (): void {
+    it('parses both copies and resolves every local reference', function (): void {
+        foreach (['docs', 'contracts'] as $copy) {
+            $document = openApiDocument($copy);
+
+            expect($document)->toBeArray();
+
+            $refs = openApiLocalRefs($document);
+
+            expect($refs)->not->toBeEmpty();
+
+            foreach (array_unique($refs) as $ref) {
+                expect(openApiResolve($document, $ref))->toBeTrue("Unresolved reference {$ref} in {$copy}");
+            }
+        }
+    });
+
+    it('requires a non-null expiry on generation acceptance and status records', function (): void {
+        foreach (['docs', 'contracts'] as $copy) {
+            $document = openApiDocument($copy);
+
+            $accepted = $document['components']['schemas']['ImageGenerationAcceptedRecord'];
+            $status = $document['components']['schemas']['ImageGenerationStatusRecord'];
+
+            expect($accepted['required'])->toContain('expires_at');
+            expect($accepted['properties']['expires_at']['type'])->toBe('string');
+
+            expect($status['required'])->toContain('expires_at');
+            expect($status['properties']['expires_at']['type'])->toBe('string');
+        }
+    });
+
+    it('keeps the acceptance and status records aligned across copies', function (): void {
+        $docs = openApiDocument('docs');
+        $contracts = openApiDocument('contracts');
+
+        expect($contracts['components']['schemas']['ImageGenerationAcceptedRecord'])
+            ->toEqual($docs['components']['schemas']['ImageGenerationAcceptedRecord']);
+
+        foreach (['ImageGenerationAcceptedRecord', 'ImageGenerationStatusRecord'] as $schema) {
+            expect($contracts['components']['schemas'][$schema]['properties']['expires_at'])
+                ->toEqual($docs['components']['schemas'][$schema]['properties']['expires_at']);
+        }
+    });
+
+    it('documents the uniform webhook rate limit', function (): void {
+        foreach (['docs', 'contracts'] as $copy) {
+            $document = openApiDocument($copy);
+
+            $responses = $document['paths']['/webhooks/providers/{provider}']['post']['responses'];
+
+            expect($responses)->toHaveKey('429');
+            expect($responses['429']['$ref'])->toBe('#/components/responses/TooManyRequestsError');
+        }
+    });
+
+    it('never exposes internal storage descriptors in the file schema', function (): void {
+        foreach (['docs', 'contracts'] as $copy) {
+            $document = openApiDocument($copy);
+
+            $properties = $document['components']['schemas']['ImageGenerationStatusRecord']['properties']['files']['items']['properties'];
+
+            expect(array_keys($properties))->toBe(['artifact_id', 'mime_type', 'size', 'download_url']);
+        }
+    });
+});

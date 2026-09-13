@@ -14,30 +14,36 @@ final class StateTransitionService
 {
     private const array TERMINAL_STATUSES = ['succeeded', 'failed', 'cancelled'];
 
+    public function __construct(
+        private readonly GenerationRetentionGuard $guard,
+    ) {}
+
     public function applyAttemptSubmission(
         ImageGenerationAttemptRecord $attempt,
         ProviderSubmissionResultData $submission,
     ): ImageGenerationAttemptRecord {
-        $providerPayload = [
-            'provider_request_id' => $submission->providerRequestId,
-            'provider_job_id' => $submission->providerJobId,
-        ];
-
-        $affected = ImageGenerationAttemptRecord::query()
-            ->whereKey($attempt->getKey())
-            ->whereNotIn('status', self::TERMINAL_STATUSES)
-            ->update([
-                ...$providerPayload,
-                'status' => $submission->status->value,
-                'submitted_at' => now(),
-                'next_poll_at' => now()->addSeconds(30),
-            ]);
-
-        if ($affected === 0) {
-            ImageGenerationAttemptRecord::query()
+        $this->guard->transactionally((string) $attempt->request_id, function () use ($attempt, $submission): void {
+            $locked = ImageGenerationAttemptRecord::query()
                 ->whereKey($attempt->getKey())
-                ->update($providerPayload);
-        }
+                ->lockForUpdate()
+                ->first();
+
+            if ($locked === null) {
+                return;
+            }
+
+            $locked->provider_request_id = $submission->providerRequestId;
+            $locked->provider_job_id = $submission->providerJobId;
+
+            if (! ($locked->status instanceof GenerationStatus && $locked->status->isTerminal())
+                && $submission->status->isNonTerminal()) {
+                $locked->status = $submission->status;
+                $locked->submitted_at = now();
+                $locked->next_poll_at = now()->addSeconds(30);
+            }
+
+            $locked->save();
+        });
 
         return $attempt->fresh() ?? $attempt;
     }
@@ -50,24 +56,39 @@ final class StateTransitionService
             return $record->fresh() ?? $record;
         }
 
-        $affected = ImageGenerationRequestRecord::query()
-            ->whereKey($record->getKey())
-            ->where('current_attempt_id', (string) $attempt->getKey())
-            ->whereNotIn('status', self::TERMINAL_STATUSES)
-            ->update([
-                'status' => $attempt->status->value,
-                'provider' => $attempt->provider,
-                'provider_driver' => $attempt->provider_driver,
-                'model_driver' => $attempt->model_driver,
-                'provider_request_id' => $attempt->provider_request_id,
-                'provider_job_id' => $attempt->provider_job_id,
-                'submitted_at' => $attempt->submitted_at,
-                'next_poll_at' => $attempt->next_poll_at,
-            ]);
-
-        if ($affected === 0) {
+        if ($attempt->status instanceof GenerationStatus && $attempt->status->isTerminal()) {
             return $record->fresh() ?? $record;
         }
+
+        $this->guard->transactionally((string) $record->getKey(), function () use ($record, $attempt): void {
+            $locked = ImageGenerationRequestRecord::query()
+                ->whereKey($record->getKey())
+                ->lockForUpdate()
+                ->first();
+
+            if ($locked === null) {
+                return;
+            }
+
+            if ((string) $locked->current_attempt_id !== (string) $attempt->getKey()) {
+                return;
+            }
+
+            if ($locked->status instanceof GenerationStatus && $locked->status->isTerminal()) {
+                return;
+            }
+
+            $locked->status = $attempt->status;
+            $locked->provider = $attempt->provider;
+            $locked->provider_driver = $attempt->provider_driver;
+            $locked->model_driver = $attempt->model_driver;
+            $locked->provider_request_id = $attempt->provider_request_id;
+            $locked->provider_job_id = $attempt->provider_job_id;
+            $locked->submitted_at = $attempt->submitted_at;
+            $locked->next_poll_at = $attempt->next_poll_at;
+
+            $locked->save();
+        });
 
         return $record->fresh() ?? $record;
     }
@@ -79,26 +100,28 @@ final class StateTransitionService
         ImageGenerationRequestRecord $record,
         ProviderSubmissionResultData $submission,
     ): ImageGenerationRequestRecord {
-        $providerPayload = [
-            'provider_request_id' => $submission->providerRequestId,
-            'provider_job_id' => $submission->providerJobId,
-        ];
-
-        $affected = ImageGenerationRequestRecord::query()
-            ->whereKey($record->getKey())
-            ->whereNotIn('status', self::TERMINAL_STATUSES)
-            ->update([
-                ...$providerPayload,
-                'status' => $submission->status->value,
-                'submitted_at' => now(),
-                'next_poll_at' => now()->addSeconds(30),
-            ]);
-
-        if ($affected === 0) {
-            ImageGenerationRequestRecord::query()
+        $this->guard->transactionally((string) $record->getKey(), function () use ($record, $submission): void {
+            $locked = ImageGenerationRequestRecord::query()
                 ->whereKey($record->getKey())
-                ->update($providerPayload);
-        }
+                ->lockForUpdate()
+                ->first();
+
+            if ($locked === null) {
+                return;
+            }
+
+            $locked->provider_request_id = $submission->providerRequestId;
+            $locked->provider_job_id = $submission->providerJobId;
+
+            if (! ($locked->status instanceof GenerationStatus && $locked->status->isTerminal())
+                && $submission->status->isNonTerminal()) {
+                $locked->status = $submission->status;
+                $locked->submitted_at = now();
+                $locked->next_poll_at = now()->addSeconds(30);
+            }
+
+            $locked->save();
+        });
 
         return $record->fresh() ?? $record;
     }
@@ -130,18 +153,18 @@ final class StateTransitionService
             return $attempt;
         }
 
-        if (! $update->status->isTerminal()) {
-            $affected = ImageGenerationAttemptRecord::query()
-                ->whereKey($attempt->getKey())
-                ->whereNotIn('status', self::TERMINAL_STATUSES)
-                ->update($data);
+        $this->guard->transactionally((string) $attempt->request_id, function () use ($attempt, $update, $data): void {
+            if (! $update->status->isTerminal()) {
+                ImageGenerationAttemptRecord::query()
+                    ->whereKey($attempt->getKey())
+                    ->whereNotIn('status', self::TERMINAL_STATUSES)
+                    ->update($data);
 
-            if ($affected === 0) {
-                return $attempt->fresh() ?? $attempt;
+                return;
             }
-        } else {
+
             $attempt->update($data);
-        }
+        });
 
         return $attempt->fresh() ?? $attempt;
     }
@@ -176,18 +199,18 @@ final class StateTransitionService
             return $record;
         }
 
-        if (! $update->status->isTerminal()) {
-            $affected = ImageGenerationRequestRecord::query()
-                ->whereKey($record->getKey())
-                ->whereNotIn('status', self::TERMINAL_STATUSES)
-                ->update($data);
+        $this->guard->transactionally((string) $record->getKey(), function () use ($record, $update, $data): void {
+            if (! $update->status->isTerminal()) {
+                ImageGenerationRequestRecord::query()
+                    ->whereKey($record->getKey())
+                    ->whereNotIn('status', self::TERMINAL_STATUSES)
+                    ->update($data);
 
-            if ($affected === 0) {
-                return $record->fresh() ?? $record;
+                return;
             }
-        } else {
+
             $record->update($data);
-        }
+        });
 
         return $record->fresh() ?? $record;
     }

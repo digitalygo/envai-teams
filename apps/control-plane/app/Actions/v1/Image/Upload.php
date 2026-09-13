@@ -4,15 +4,19 @@ declare(strict_types=1);
 
 namespace App\Actions\v1\Image;
 
+use App\Exceptions\MediaPipelineException;
 use App\Http\Requests\v1\Image\UploadRequest;
 use App\Http\Resources\v1\Image\ImageUploadResource;
 use App\Models\ImageUploadRecord;
+use App\Models\MediaStorageObject;
 use App\Models\User;
 use App\Services\AI\Lifecycle\ImageStorageDiskResolver;
-use Illuminate\Contracts\Cache\Lock;
-use Illuminate\Contracts\Cache\LockTimeoutException;
+use App\Services\Media\ManagedMediaObjectKey;
+use App\Services\Media\MediaClock;
+use App\Services\Media\MediaObjectJournal;
+use App\Services\Media\StagedUploadService;
 use Illuminate\Http\UploadedFile;
-use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use Lorisleiva\Actions\Concerns\AsAction;
@@ -23,39 +27,23 @@ final class Upload
 {
     use AsAction;
 
+    private const OBJECT_KIND = 'staged_upload';
+
     public function __construct(
         private readonly ImageStorageDiskResolver $diskResolver,
+        private readonly StagedUploadService $stagedUploads,
+        private readonly MediaObjectJournal $journal,
+        private readonly MediaClock $clock,
     ) {}
 
     public function handle(UploadedFile $file, ?User $user = null): ImageUploadRecord
     {
-        if ($user === null) {
-            return $this->store($file, null);
-        }
+        $userId = $user?->getAuthIdentifier();
+        $userId = $userId !== null ? (string) $userId : null;
 
-        $userId = (string) $user->getAuthIdentifier();
-        $quotaBytes = (int) config('envai.images.upload_quota_bytes');
+        [$record, $journal] = $this->reserve($file, $userId);
 
-        $lock = Cache::lock("image-upload-quota:{$userId}", (int) config('envai.images.upload_quota_lock_seconds'));
-
-        try {
-            $this->acquireQuotaLock($lock);
-
-            $usedBytes = (int) ImageUploadRecord::query()
-                ->where('user_id', $userId)
-                ->where('expires_at', '>', now())
-                ->sum('size');
-
-            if ($usedBytes + $file->getSize() > $quotaBytes) {
-                throw ValidationException::withMessages([
-                    'file' => ['The upload storage quota has been exceeded.'],
-                ]);
-            }
-
-            return $this->store($file, $userId);
-        } finally {
-            $lock->release();
-        }
+        return $this->persist($file, $record, $journal);
     }
 
     public function asController(UploadRequest $request): ImageUploadResource
@@ -68,52 +56,214 @@ final class Upload
         return new ImageUploadResource($record);
     }
 
-    private function acquireQuotaLock(Lock $lock): void
+    private function reserve(UploadedFile $file, ?string $userId): array
     {
+        $size = (int) $file->getSize();
+        $quotaBytes = (int) config('envai.images.upload_quota_bytes');
+        $encrypted = $this->stagedUploads->enabled();
+        $disk = $this->diskResolver->disk();
+        $uploadId = (new ImageUploadRecord)->newUniqueId();
+        $objectKey = $encrypted
+            ? ManagedMediaObjectKey::upload($uploadId)
+            : ManagedMediaObjectKey::uploadPlain($uploadId);
+        $mimeType = $file->getMimeType() ?? 'application/octet-stream';
+        $filename = $file->getClientOriginalName();
+
+        return DB::transaction(function () use ($userId, $size, $quotaBytes, $encrypted, $disk, $uploadId, $objectKey, $mimeType, $filename): array {
+            if ($userId !== null) {
+                DB::select('select pg_advisory_xact_lock(hashtext(?)::bigint)', [$userId]);
+
+                if ($this->activeQuotaBytes($userId) + $size > $quotaBytes) {
+                    throw ValidationException::withMessages([
+                        'file' => ['The upload storage quota has been exceeded.'],
+                    ]);
+                }
+            }
+
+            [$t0, $expiresAt] = $this->clock->deadline((int) config('envai.media.staging_seconds'));
+
+            $record = new ImageUploadRecord;
+            $record->id = $uploadId;
+            $record->user_id = $userId;
+            $record->disk = $disk;
+            $record->file_path = $objectKey;
+            $record->mime_type = $mimeType;
+            $record->size = $size;
+            $record->original_filename = $encrypted ? '' : $filename;
+            $record->status = ImageUploadRecord::STATUS_UPLOADING;
+            $record->expires_at = $expiresAt;
+            $record->created_at = $t0;
+            $record->save();
+
+            $journal = $this->journal->reserve(self::OBJECT_KIND, $uploadId, null, $disk, $objectKey);
+
+            return [$record, $journal];
+        });
+    }
+
+    private function activeQuotaBytes(string $userId): int
+    {
+        $now = $this->clock->now();
+
+        return (int) ImageUploadRecord::query()
+            ->where('user_id', $userId)
+            ->whereIn('status', [ImageUploadRecord::STATUS_UPLOADING, ImageUploadRecord::STATUS_READY])
+            ->where(function ($query) use ($now): void {
+                $query->where(function ($query) use ($now): void {
+                    $query->whereNull('request_id')->where('expires_at', '>', $now);
+                })->orWhereHas('request', function ($query) use ($now): void {
+                    $query->where('expires_at', '>', $now);
+                });
+            })
+            ->sum('size');
+    }
+
+    private function persist(UploadedFile $file, ImageUploadRecord $record, MediaStorageObject $journal): ImageUploadRecord
+    {
+        $stagingKey = null;
+        $objectStored = false;
+
         try {
-            $lock->block(5);
-        } catch (LockTimeoutException) {
-            throw ValidationException::withMessages([
-                'file' => ['Upload temporarily unavailable, retry.'],
-            ]);
+            $content = file_get_contents($file->getRealPath());
+
+            if ($content === false) {
+                throw new RuntimeException("Failed to read uploaded image [{$record->file_path}].");
+            }
+
+            $storage = Storage::disk($record->disk);
+            $update = [];
+
+            if ($this->stagedUploads->enabled()) {
+                $stagingKey = $this->stagedUploads->newDataKey();
+                $this->stagedUploads->putStagingKey((string) $record->getKey(), $stagingKey, $record->expires_at);
+
+                $encrypted = $this->stagedUploads->encrypt(
+                    $content,
+                    (string) $record->getKey(),
+                    $record->file_path,
+                    $file->getClientOriginalName(),
+                    $stagingKey,
+                );
+
+                $objectStored = true;
+
+                if ($storage->put($record->file_path, $encrypted['content']) === false) {
+                    throw new RuntimeException("Failed to store encrypted image upload [{$record->file_path}].");
+                }
+
+                $update = [
+                    'status' => ImageUploadRecord::STATUS_READY,
+                    'encryption_envelope' => $encrypted['envelope'],
+                ];
+            } else {
+                $objectStored = true;
+
+                if ($storage->put($record->file_path, $content) === false) {
+                    throw new RuntimeException("Failed to store image upload [{$record->file_path}].");
+                }
+
+                $update = ['status' => ImageUploadRecord::STATUS_READY];
+            }
+
+            if (! $this->publish($record, $journal, $update)) {
+                throw new RuntimeException("Upload reservation [{$record->getKey()}] is no longer active.");
+            }
+
+            return $record->fresh() ?? $record;
+        } catch (Throwable) {
+            if ($stagingKey !== null) {
+                $this->deleteKeyQuietly((string) $record->getKey());
+            }
+
+            $this->compensate($record, $journal, $objectStored);
+
+            throw MediaPipelineException::unexpected();
         }
     }
 
-    private function store(UploadedFile $file, ?string $userId): ImageUploadRecord
+    private function publish(ImageUploadRecord $record, MediaStorageObject $journal, array $update): bool
     {
-        $disk = $this->diskResolver->uploadDisk();
-        $filename = $file->hashName();
-        $path = "uploads/{$filename}";
+        return (bool) DB::transaction(function () use ($record, $journal, $update): bool {
+            $now = $this->clock->now();
 
+            $updated = ImageUploadRecord::query()
+                ->whereKey($record->getKey())
+                ->where('status', ImageUploadRecord::STATUS_UPLOADING)
+                ->whereNull('request_id')
+                ->where('expires_at', '>', $now)
+                ->update($update + ['updated_at' => $now]);
+
+            if ($updated === 0) {
+                return false;
+            }
+
+            $writeToken = (string) $journal->write_token;
+
+            if ($writeToken === '' || ! $this->journal->markWritten($journal, $writeToken, $now)) {
+                throw new RuntimeException("Upload journal entry for [{$record->getKey()}] lost its write lease.");
+            }
+
+            return true;
+        });
+    }
+
+    private function compensate(ImageUploadRecord $record, MediaStorageObject $journal, bool $objectStored): void
+    {
+        try {
+            ImageUploadRecord::query()->whereKey($record->getKey())->delete();
+        } catch (Throwable) {
+        }
+
+        if (! $objectStored) {
+            try {
+                MediaStorageObject::query()->whereKey($journal->getKey())->delete();
+            } catch (Throwable) {
+            }
+
+            return;
+        }
+
+        if ($this->deleteObjectIfConfirmed($record->disk, $record->file_path)) {
+            try {
+                MediaStorageObject::query()->whereKey($journal->getKey())->delete();
+            } catch (Throwable) {
+            }
+
+            return;
+        }
+
+        try {
+            $this->journal->retainDeleteIntent(
+                self::OBJECT_KIND,
+                (string) $record->getKey(),
+                null,
+                $record->disk,
+                $record->file_path,
+                'upload_compensation_failed',
+            );
+        } catch (Throwable) {
+        }
+    }
+
+    private function deleteObjectIfConfirmed(string $disk, string $path): bool
+    {
         try {
             $storage = Storage::disk($disk);
 
-            $stored = $storage->putFileAs('uploads', $file, $filename);
-
-            if ($stored === false) {
-                throw new RuntimeException("Failed to store image upload [{$path}] on disk [{$disk}].");
+            if ($storage->delete($path) === true) {
+                return true;
             }
 
-            return ImageUploadRecord::query()->create([
-                'user_id' => $userId,
-                'disk' => $disk,
-                'file_path' => $path,
-                'mime_type' => $file->getMimeType(),
-                'size' => $file->getSize(),
-                'original_filename' => $file->getClientOriginalName(),
-                'expires_at' => now()->addDay(),
-            ]);
-        } catch (Throwable $e) {
-            $this->deleteQuietly($disk, $path);
-
-            throw $e;
+            return $storage->exists($path) === false;
+        } catch (Throwable) {
+            return false;
         }
     }
 
-    private function deleteQuietly(string $disk, string $path): void
+    private function deleteKeyQuietly(string $uploadId): void
     {
         try {
-            Storage::disk($disk)->delete($path);
+            $this->stagedUploads->deleteStagingKey($uploadId);
         } catch (Throwable) {
         }
     }

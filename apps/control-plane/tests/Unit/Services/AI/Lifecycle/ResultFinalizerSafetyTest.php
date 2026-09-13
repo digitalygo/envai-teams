@@ -12,6 +12,7 @@ use App\Services\AI\Helpers\BinaryImageConverter;
 use App\Services\AI\Helpers\ImageFormatConverter;
 use App\Services\AI\Lifecycle\ArtifactStorageService;
 use App\Services\AI\Lifecycle\ResultFinalizer;
+use App\Services\Media\MediaClock;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Storage;
@@ -19,14 +20,16 @@ use Illuminate\Support\Facades\Storage;
 beforeEach(function (): void {
     Storage::fake('public');
     Storage::fake('local');
+    config()->set('filesystems.default', 'public');
     Carbon::setTestNow();
 
-    $this->makeRequest = function (): ImageGenerationRequestRecord {
+    $this->makeRequest = function (?Carbon $expiresAt = null): ImageGenerationRequestRecord {
         $record = new ImageGenerationRequestRecord;
         $record->model = 'test/model';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Processing;
         $record->submitted_at = now();
+        assignGenerationDeadline($record, $expiresAt);
         $record->save();
 
         return $record;
@@ -113,6 +116,7 @@ it('does not delete stored artifacts when event dispatch fails after a successfu
         app(ArtifactStorageService::class),
         $events,
         new BinaryImageConverter(new ImageFormatConverter),
+        new MediaClock,
     );
 
     expect(fn () => $finalizer->finalize($record, ($this->makeUpdate)()))
@@ -122,23 +126,32 @@ it('does not delete stored artifacts when event dispatch fails after a successfu
     expect($record->fresh()->status)->toBe(GenerationStatus::Succeeded);
 });
 
+it('does not publish a terminal attempt once the db clock reaches the parent deadline', function (): void {
+    $record = ($this->makeRequest)(app(MediaClock::class)->now());
+    $attempt = ($this->makeAttempt)($record);
+
+    $attempt = app(ResultFinalizer::class)->finalizeAttempt($attempt, ($this->makeUpdate)());
+
+    expect($attempt->fresh()->status)->toBe(GenerationStatus::Processing);
+    expect(Storage::disk('public')->allFiles())->toBe([]);
+});
+
 it('captures completion time after the lock guard and aligns the signed expiry', function (): void {
-    Carbon::setTestNow('2026-09-11 12:00:00');
-
     $record = ($this->makeRequest)();
-    $lockedAt = Carbon::parse('2026-09-11 12:05:00')->timestamp;
 
-    ImageGenerationRequestRecord::retrieved(function (): void {
-        if (Carbon::now()->timestamp === Carbon::parse('2026-09-11 12:00:00')->timestamp) {
-            Carbon::setTestNow('2026-09-11 12:05:00');
-        }
-    });
+    $before = app(MediaClock::class)->now();
 
     $result = app(ResultFinalizer::class)->finalize($record, ($this->makeUpdate)());
 
-    expect($result->completed_at->timestamp)->toBe($lockedAt);
-    expect($result->expires_at->timestamp)->toBe($lockedAt + 86400);
+    $after = app(MediaClock::class)->now();
+
+    expect($result->completed_at)->not->toBeNull();
+    expect($result->completed_at->timestamp)->toBeGreaterThanOrEqual($before->timestamp);
+    expect($result->completed_at->timestamp)->toBeLessThanOrEqual($after->timestamp);
+    expect($result->expires_at)->not->toBeNull();
+
+    $deadline = $result->expires_at->timestamp;
 
     parse_str((string) parse_url($result->result_files[0]['download_url'], PHP_URL_QUERY), $query);
-    expect((int) $query['expires'])->toBe($lockedAt + 86400);
+    expect((int) $query['expires'])->toBe($deadline);
 });

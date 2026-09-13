@@ -19,6 +19,8 @@ use App\Services\AI\Providers\Fal\Images\FluxSchnell;
 use App\Services\AI\Providers\Fal\Images\NanoBanana2;
 use App\Services\AI\Providers\Fal\Images\NanoBanana2Edit;
 use App\Services\AI\Providers\Fal\Images\NanoBananaPro;
+use App\Services\Media\Exceptions\RetentionWindowClosedException;
+use App\Services\Media\MediaClock;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Request;
@@ -332,6 +334,10 @@ final class FalProviderDriver extends AbstractProviderDriver
         ];
 
         if ($falStatus === 'COMPLETED') {
+            if (! app(MediaClock::class)->isActive($record->expires_at)) {
+                throw new RetentionWindowClosedException('The generation window is closed.');
+            }
+
             $resultUrl = "/{$endpointId}/requests/{$providerJobId}";
 
             try {
@@ -369,7 +375,7 @@ final class FalProviderDriver extends AbstractProviderDriver
 
             if (! $this->hasValidImageUrls($resultData)) {
                 logger()->warning('Fal completed result has no valid image URLs', [
-                    'request_id' => $payload['request_id'] ?? null,
+                    'request_id' => (string) $record->getKey(),
                 ]);
 
                 return new ProviderWebhookEnvelopeData(

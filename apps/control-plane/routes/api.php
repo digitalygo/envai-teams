@@ -65,10 +65,9 @@ Route::group(['prefix' => 'v1'], function () {
     });
 
     Route::get('/artifacts/download', ArtifactDownload::class)
-        ->name('artifacts.download')
-        ->middleware('signed:relative');
+        ->name('artifacts.download');
 
-    Route::group(['prefix' => 'webhooks/providers'], function () {
+    Route::group(['prefix' => 'webhooks/providers', 'middleware' => 'throttle:120,1'], function () {
         Route::post('/{provider}', ProviderWebhookHandle::class);
     });
 

@@ -13,6 +13,7 @@ use League\Flysystem\Filesystem;
 use League\Flysystem\UnableToSetVisibility;
 use League\Flysystem\UnableToWriteFile;
 use Psr\Http\Message\RequestInterface;
+use Psr\Http\Message\StreamInterface;
 
 function privateS3TestDisk(array $overrides = []): array
 {
@@ -40,6 +41,23 @@ function privateS3TestDisk(array $overrides = []): array
     ], $overrides));
 
     return ['disk' => $disk, 'mock' => $handler, 'captured' => $captured];
+}
+
+function productionS3TestDisk(array $overrides = []): array
+{
+    return privateS3TestDisk(array_merge([
+        'options' => config('filesystems.disks.s3.options'),
+    ], $overrides));
+}
+
+function maximumMediaStream(): StreamInterface
+{
+    $resource = fopen('php://temp/maxmemory:1048576', 'r+');
+    fseek($resource, 50 * 1024 * 1024 - 1);
+    fwrite($resource, 'a');
+    rewind($resource);
+
+    return Utils::streamFor($resource);
 }
 
 it('wires the AWS S3 Flysystem adapter for an s3 disk without contacting the network', function (): void {
@@ -74,7 +92,19 @@ it('sends an ordinary string write without an ACL header', function (): void {
         ->and($context['captured']['PutObject']->getHeaderLine('x-amz-acl'))->toBe('');
 });
 
-it('sends a multipart initiation without an ACL header', function (): void {
+it('uploads a payload at the media maximum with a single PutObject under the production threshold', function (): void {
+    $context = productionS3TestDisk();
+    $context['mock']->append(new Result([]));
+
+    $context['disk']->put('generated/maximum.bin', maximumMediaStream());
+
+    expect(config('filesystems.disks.s3.options.mup_threshold'))->toBeGreaterThan((int) config('envai.media.max_object_bytes'));
+    expect($context['captured']->count())->toBe(1);
+    expect(isset($context['captured']['PutObject']))->toBeTrue();
+    expect(isset($context['captured']['CreateMultipartUpload']))->toBeFalse();
+});
+
+it('strips the ACL header from a deliberately low multipart threshold kept only for ACL coverage', function (): void {
     $context = privateS3TestDisk(['options' => ['mup_threshold' => 1]]);
     $context['mock']->append(new Result(['UploadId' => 'test-upload-id']));
     $context['mock']->append(new Result(['ETag' => '"part-etag"']));

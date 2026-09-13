@@ -78,9 +78,7 @@ final class BytePlusProviderDriver extends AbstractProviderDriver
 
             logger()->warning('BytePlus image upstream error', [
                 'http_status' => $response->status(),
-                'upstream_code' => $upstreamCode,
-                'message' => $upstreamMessage,
-                'error_hash' => is_string($upstreamMessage) ? hash('sha256', $upstreamMessage) : null,
+                'error_hash' => is_string($upstreamMessage) ? hash('sha256', $upstreamMessage) : (is_string($upstreamCode) ? hash('sha256', $upstreamCode) : null),
             ]);
 
             throw new ProviderResponseException(

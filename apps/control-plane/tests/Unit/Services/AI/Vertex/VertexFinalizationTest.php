@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\Storage;
 beforeEach(function (): void {
     Event::fake();
     Storage::fake('public');
+    config()->set('filesystems.default', 'public');
 });
 
 describe('Vertex result finalization', function (): void {
@@ -22,6 +23,7 @@ describe('Vertex result finalization', function (): void {
         $record->model = 'vertex/google/nano-banana-2';
         $record->status = GenerationStatus::Accepted;
         $record->request_payload = ['prompt' => 'test prompt'];
+        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $modelDriver = app(NanoBanana2::class);
@@ -63,8 +65,8 @@ describe('Vertex result finalization', function (): void {
         expect($result->result_files)->toHaveCount(1);
         expect($result->completed_at)->not->toBeNull();
 
-        Storage::disk('public')->assertExists($result->result_files[0]['path']);
-        expect(Storage::disk('public')->get($result->result_files[0]['path']))->toBe('binary-image-content');
+        Storage::disk('public')->assertExists($result->result_files[0]['object_key']);
+        expect(Storage::disk('public')->get($result->result_files[0]['object_key']))->toBe('binary-image-content');
 
         Event::assertDispatched(ImageGenerationFinalized::class);
     });

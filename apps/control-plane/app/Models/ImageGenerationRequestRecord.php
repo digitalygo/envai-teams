@@ -6,11 +6,16 @@ namespace App\Models;
 
 use App\Models\Concerns\HasPrefixedUlid;
 use App\Services\AI\Enums\GenerationStatus;
+use App\Services\Media\Casts\EncryptedCallbackToken;
+use App\Services\Media\Casts\EncryptedGenerationIdentifier;
+use App\Services\Media\Casts\EncryptedGenerationJson;
+use App\Services\Media\Casts\EncryptedGenerationString;
+use App\Services\Media\Contracts\HasGenerationScope;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
-final class ImageGenerationRequestRecord extends Model
+final class ImageGenerationRequestRecord extends Model implements HasGenerationScope
 {
     use HasFactory, HasPrefixedUlid;
 
@@ -20,6 +25,12 @@ final class ImageGenerationRequestRecord extends Model
     }
 
     protected $table = 'image_generation_requests';
+
+    protected $hidden = [
+        'provider_request_id_lookup',
+        'provider_job_id_lookup',
+        'callback_token_lookup',
+    ];
 
     protected $fillable = [
         'user_id',
@@ -42,6 +53,7 @@ final class ImageGenerationRequestRecord extends Model
         'result_payload',
         'result_files',
         'error_payload',
+        'error_code',
         'submitted_at',
         'completed_at',
         'expires_at',
@@ -64,13 +76,17 @@ final class ImageGenerationRequestRecord extends Model
     {
         return [
             'status' => GenerationStatus::class,
-            'request_payload' => 'array',
-            'effective_payload' => 'array',
-            'result_payload' => 'array',
-            'result_files' => 'array',
-            'error_payload' => 'array',
+            'webhook_url' => EncryptedGenerationString::class,
+            'callback_token' => EncryptedCallbackToken::class,
+            'provider_request_id' => EncryptedGenerationIdentifier::class,
+            'provider_job_id' => EncryptedGenerationIdentifier::class,
+            'request_payload' => EncryptedGenerationJson::class,
+            'effective_payload' => EncryptedGenerationJson::class,
+            'result_payload' => EncryptedGenerationJson::class,
+            'result_files' => EncryptedGenerationJson::class,
+            'error_payload' => EncryptedGenerationJson::class,
             'allowed_providers' => 'array',
-            'routing_snapshot' => 'array',
+            'routing_snapshot' => EncryptedGenerationJson::class,
             'submitted_at' => 'datetime',
             'completed_at' => 'datetime',
             'expires_at' => 'datetime',
@@ -90,9 +106,29 @@ final class ImageGenerationRequestRecord extends Model
         return $this->hasMany(ImageGenerationAttemptRecord::class, 'request_id');
     }
 
+    public function generationScope(): string
+    {
+        return (string) $this->getKey();
+    }
+
     public function providerEvents(): HasMany
     {
         return $this->hasMany(ImageGenerationProviderEvent::class, 'request_id');
+    }
+
+    public function deliveryEvents(): HasMany
+    {
+        return $this->hasMany(ImageGenerationDeliveryEvent::class, 'request_id');
+    }
+
+    public function uploads(): HasMany
+    {
+        return $this->hasMany(ImageUploadRecord::class, 'request_id');
+    }
+
+    public function storageObjects(): HasMany
+    {
+        return $this->hasMany(MediaStorageObject::class, 'request_id');
     }
 
     public function getInitialProviderAttribute(): ?string

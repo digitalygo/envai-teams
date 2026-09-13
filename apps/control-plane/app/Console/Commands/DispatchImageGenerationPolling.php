@@ -27,6 +27,7 @@ final class DispatchImageGenerationPolling extends Command
             ->whereNotNull('next_poll_at')
             ->where('next_poll_at', '<=', now())
             ->whereNull('superseded_at')
+            ->whereHas('request', fn ($query) => $query->whereRaw('image_generation_requests.expires_at > clock_timestamp()'))
             ->limit(50)
             ->get();
 
@@ -39,6 +40,7 @@ final class DispatchImageGenerationPolling extends Command
             ->whereNotNull('next_poll_at')
             ->where('next_poll_at', '<=', now())
             ->whereNull('superseded_at')
+            ->whereHas('request', fn ($query) => $query->whereRaw('image_generation_requests.expires_at > clock_timestamp()'))
             ->limit(50)
             ->get();
 
