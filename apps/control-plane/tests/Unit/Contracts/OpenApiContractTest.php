@@ -3,14 +3,11 @@
 declare(strict_types=1);
 
 use Symfony\Component\Yaml\Yaml;
+use Tests\Support\OpenApiContractPath;
 
 function openApiDocument(string $copy): array
 {
-    $path = $copy === 'docs'
-        ? '/opt/envai/docs/openapi.yaml'
-        : '/opt/envai/contracts/openapi.yaml';
-
-    return Yaml::parseFile($path);
+    return Yaml::parseFile(OpenApiContractPath::resolve($copy));
 }
 
 function openApiLocalRefs(mixed $node, array &$refs = []): array
