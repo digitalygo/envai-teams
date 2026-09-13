@@ -7,7 +7,7 @@ planner: solution-architect
 baseline_version: 1
 execution_owner: orchestrator
 execution_started_at: 2026-09-11T16:18:13Z
-last_updated_at: 2026-09-11
+last_updated_at: 2026-09-13
 ---
 
 # Stateless artifact storage on private S3
@@ -17,12 +17,12 @@ last_updated_at: 2026-09-11
 - **Status:** In progress.
 - **Baseline identity:** `2026-09-11-stateless-s3-artifact-storage`, baseline version 1, planner handoff on 2026-09-11.
 - **Execution baseline:** AaaS repository `5fa8838e5e292fcd746add70f566af626883ae5f` on `alpha`; Swarm repository `eef4c6a8c9b10f710f6a643fbe77b50a2d5ddc94` on `main`, with unrelated pre-existing work protected by an ignored status record.
-- **Active phase:** Phase 3: publish the verified application release.
-- **Last verified checkpoint:** Application gates passed at `2026-09-11T20:20:07Z`.
-- **Last successful checks:** Laravel 2048 passed with one pre-existing risky test; Go passed; Pint, Composer validation and audit, OpenAPI checks, production image build, hardened runtime smoke, ACL-free AWS command tests, and delta coverage passed.
-- **Open blockers:** The application branch must merge and publish a complete scanned release before the Swarm template can change.
-- **Required approvals and gates:** The cross-repository scope is user-approved. Application quality and security gates passed. Release scans, image promotion, and the Swarm quality gate remain required. No deployment or secret creation is authorized.
-- **Next action:** Commit and publish the application branch for review, then verify the release before changing Swarm.
+- **Active phase:** Phase 3: publish the cryptographic-retention release.
+- **Last verified checkpoint:** The generation-scoped encrypted lifecycle passed deterministic and security verification on 2026-09-13.
+- **Last successful checks:** Laravel 2342 passed; the 13 conditional skips passed separately; Go, Pint, Composer audit, OpenAPI, Docker build/runtime and 92.11% changed-line coverage passed. Security returned PASS and architecture returned READY.
+- **Open blockers:** The dedicated final quality-gate subagent repeatedly failed to consume a complete input package and returned no verdict; retry remains required before closure.
+- **Required approvals and gates:** Product and cross-repository approvals are complete. Security passed. Final quality judgment, PR CI, scanned image promotion, Swarm stateless-template verification and Swarm quality review remain required. No deployment or secret creation is authorized.
+- **Next action:** Push the verified application commits to PR #35, use CI as an additional deterministic gate, and retry the final quality judgment.
 
 ## Planner baseline
 
@@ -172,6 +172,46 @@ Append-only. The orchestrator records material events only, using the checkpoint
 - **Decision and impact:** Phase 2 is complete. The app-proxied signed download path remains accepted; no persistent local artifact path is needed in production.
 - **Next action:** Record application quality and security outcomes and publish a release.
 
+#### Checkpoint 2026-09-12T09:31:15Z: two-hour generation privacy policy superseded prior retention
+
+- **Event:** The user replaced the 24-hour upload and artifact policy; Phase 2 and its gates are reopened.
+- **Planner prediction:** Uploads remained reusable for 24 hours and generated artifacts expired 24 hours after completion, with three logical disk selectors.
+- **Subagent claims:** Directive and codebase analysis found no generation-to-upload relation, no hard-delete path for request content, missing cascade constraints for provider and delivery events, indefinite orphan-webhook retention, and unpruned losing-attempt artifacts. The solution architect found that hard deletion alone cannot make backup, WAL, versioned-object, or failed-delete remnants cryptographically unrecoverable.
+- **Orchestrator finding:** The clarified deletion unit is one media generation, not an individual upload or output. Its prompt, bound inputs, attempts, provider and delivery payloads, and generated outputs share one deadline. Chat history remains outside scope. Current PR behavior does not satisfy this policy.
+- **Independently verified facts:** Current image uploads expire 24 hours after upload and may be reused across requests; generated artifacts expire 24 hours after completion; pruning clears artifact references but retains request, attempt, provider-event and delivery content; only attempts cascade from a request; the current product implements images only.
+- **Decision and impact:** Do not merge or release PR #35 until the privacy guarantee and staging semantics are resolved, the conflicting image directives are amended, and the implementation is rebuilt and re-gated. One production disk selector will replace the three logical selectors, all targeting one Contabo bucket partitioned by managed prefixes.
+- **Next action:** Obtain the first product decision on cryptographic inaccessibility versus live-store hard deletion.
+
+#### Checkpoint 2026-09-12T12:20:46Z: volatile Redis selected for expiring keys
+
+- **Event:** The cryptographic guarantee and key-loss trade-off were approved; one staging decision remains open.
+- **Planner prediction:** The original baseline relied on physical S3 and database deletion without ephemeral cryptographic key custody.
+- **Subagent claims:** Architecture and current best-practice research concluded that durable KMS, Vault or database-wrapped keys remain recoverable through backups, while a dedicated Redis instance with persistence and backups disabled can enforce an absolute two-hour key TTL.
+- **Orchestrator finding:** Per-generation keys must not be stored in PostgreSQL, S3, SOPS or the shared queue/cache Redis. Persistent stores may hold only ciphertext, nonce, authenticated metadata and wrapped data keys. The key store becomes availability-critical by design.
+- **Independently verified facts:** The current Swarm template has no Redis service and consumes an external shared Redis. The existing Redis carries queues, cache and denylist state, so it cannot satisfy the no-persistence key-custody contract without coupling unrelated availability and backup policies.
+- **Decision and impact:** Add a dedicated volatile Redis key service with no RDB, AOF, volume, snapshot or backup. Redis key reads never extend TTL. Complete loss of the key service may make active generations unrecoverable early; the user accepted Redis as pure cache. Physical S3 and database deletion still run for reclamation, but key expiry is the recoverability boundary.
+- **Next action:** Decide how long a staged upload may exist before it is bound to a generation and whether binding grants a fresh two-hour generation window.
+
+#### Checkpoint 2026-09-12T12:36:00Z: shared Redis and staging semantics approved
+
+- **Event:** The remaining product decisions were resolved and implementation is unblocked.
+- **Planner prediction:** The prior checkpoint proposed a dedicated volatile Redis and left staged-upload lifetime open.
+- **Subagent claims:** None.
+- **Orchestrator finding:** The existing Redis is intentionally cache-only and has no persistence or backups, so it can own expiring generation keys without a second datastore. Staged uploads need a bounded pre-generation key and immutable single-generation binding to prevent indefinite storage or conflicting deadlines.
+- **Independently verified facts:** The current application already uses the shared Redis for cache, locks, queues and denylist state; no generation content is stored there. Upload rows currently have no request relation or consumption state, so migration and atomic binding are required.
+- **Decision and impact:** Reuse the shared volatile Redis with a separate key namespace and logical connection. Accept that Redis loss can make active generations unrecoverable before two hours. Unbound uploads expire two hours after upload; successful generation acceptance binds each upload once and gives all generation data a fresh two-hour deadline. Duplicate references inside the same generation share one binding; another generation must upload again.
+- **Next action:** Align image directives and implement the schema and lifecycle changes.
+
+#### Checkpoint 2026-09-13T12:05:49Z: generation-scoped cryptographic retention implemented
+
+- **Event:** Reopened Phase 2 completed after repeated architecture challenge and correction loops.
+- **Planner prediction:** The baseline expected a backend switch from local disks to S3 while preserving independent 24-hour upload and artifact windows.
+- **Subagent claims:** The migration writer implemented a single request deadline, single-use upload binding, encrypted database and S3 content, shared Redis key custody, identifier lookup tokens, exact expiry guards, hard graph purge, fenced object reclamation and durable delivery recovery. Multiple architect reviews identified and closed deadline, journal, webhook, log, multipart and concurrency races.
+- **Orchestrator finding:** The implemented policy is generation-scoped rather than file-scoped. PostgreSQL stores ciphertext and operational metadata; S3 stores ciphertext under one managed prefix; Redis alone holds expiring unwrapping keys. Expired requests cannot be served or mutated, and their content graph is deleted independently of physical object retries.
+- **Independently verified facts:** `make test-laravel` passed 2342 tests and 7780 assertions. Twelve Redis tests passed separately against the no-RDB/no-AOF service and the host compose test passed. `make test-go`, full Pint, Composer validation/audit, OpenAPI contract tests and the production image build passed. Five PCOV groups covered all 67 changed application files: 92.11% on added or modified executable lines, 86.04% across whole changed files and 92.05% on changed Actions. A production runtime returned 200 with valid S3/media configuration and 500 for a local production disk; Apache omitted a distinctive query marker. No live S3 was used.
+- **Decision and impact:** Phase 2 is complete. Architecture returned READY and focused security returned PASS. Bucket versioning/object-lock policy, Redis no-persistence operation, lookup secret, S3 credentials and scheduler availability remain deployment prerequisites rather than source-code claims.
+- **Next action:** Obtain the final quality judgment, update PR #35, and publish a scanned release before changing Swarm.
+
 ### Phase 3 execution checkpoints
 
 #### Checkpoint 2026-09-11T20:20:07Z: application quality and security gates passed
@@ -205,6 +245,42 @@ Append-only. The orchestrator records material events only, using the checkpoint
 - **Scope and downstream impact:** The S3 driver registration, resolver checks, middleware, adapter tests, and Docker build environment joined the application delta. Deployment must use ACL-disabled private bucket policy rather than per-object ACLs.
 - **Approval:** This is a compatibility and security correction within the approved private-S3 requirement; no new approval was required.
 - **Resolution:** Verified in the Phase 1 checkpoint through real SDK command capture with no network.
+
+### Variation V-003: generation-scoped two-hour privacy boundary
+
+- **Baseline reference:** The baseline preserved 24-hour upload reuse and 24-hour artifact fetchability, treated upload and output expiry independently, and retained content-bearing generation rows after file pruning.
+- **Discovered evidence:** The user requires one timer starting at generation acceptance for prompt, bound uploads, provider lifecycle content and generated output, followed by removal from S3 and the database with no recovery path. Inputs belong to one generation and must be supplied again after expiry. The user also confirmed one Contabo S3-compatible bucket partitioned by path rather than multiple storage destinations.
+- **Decision:** Accept the product requirement and invalidate the prior retention implementation and gate package. Scope remains media generation only; chat persistence and future audio/video codecs are excluded. Exact erasure semantics remain blocked on the documented guarantee decision.
+- **Scope and downstream impact:** Incremental schema changes, upload admission and binding, all lifecycle guards, hard deletion, late webhook handling, downloads, OpenAPI, directives, tests, release sequencing and the Swarm template must change. No backfill is needed because the stack has not been deployed.
+- **Approval:** The product change and cross-repository scope are user-approved. Cryptographic-erasure, staging and key-loss trade-offs still require explicit approval.
+- **Resolution:** Open; see the `2026-09-12T09:31:15Z` checkpoint and current snapshot.
+
+### Variation V-004: ephemeral Redis owns cryptographic recoverability
+
+- **Baseline reference:** The baseline stored plaintext application payloads and relied on database and S3 deletion at the retention boundary.
+- **Discovered evidence:** PostgreSQL WAL/backups and S3 remnants can outlive a normal delete. A permanent wrapping key in the database, SOPS, Vault or standard KMS would preserve decryption capability beyond two hours.
+- **Decision:** Encrypt durable generation content before storage and keep the only generation-level unwrapping key in dedicated volatile Redis with an absolute TTL, no persistence and no backups. Redis loss fails closed and may shorten active availability.
+- **Scope and downstream impact:** Encryption envelopes, key-store configuration, generation guards, staged-upload rewrapping, runtime topology, failure tests and operational monitoring join the scope. Redis credentials remain deployment secrets, while generation keys never enter durable storage or logs.
+- **Approval:** The user selected cryptographic inaccessibility and approved Redis as pure cache without persistence or backups.
+- **Resolution:** Approved; staged-upload deadline semantics remain open.
+
+### Variation V-005: reuse shared volatile Redis and approve staged-upload lifecycle
+
+- **Baseline reference:** Variation V-004 proposed a dedicated volatile Redis and left staged uploads unresolved.
+- **Discovered evidence:** The user confirmed the existing Redis is deliberately pure cache with no persistence or backups and accepted early active-data loss if keys disappear. The user approved a two-hour staging window followed by one-time binding and a fresh two-hour generation deadline.
+- **Decision:** Reuse the shared Redis through an isolated key namespace or logical connection; do not add another Redis service. Store no media plaintext or durable key material there, and never refresh key TTL on read. Bind each staged upload to one generation only.
+- **Scope and downstream impact:** Swarm needs Redis keyring configuration and an operational no-persistence prerequisite, not a new service. Application schema, admission, encryption and purge work remain unchanged in principle.
+- **Approval:** Explicitly approved by the user on 2026-09-12.
+- **Resolution:** Approved; implementation is unblocked.
+
+### Variation V-006: one encrypted generation graph replaces file-level retention
+
+- **Baseline reference:** The baseline used three image disk selectors, retained plaintext generation metadata, allowed upload reuse, signed storage disk/path parameters and pruned only file references.
+- **Discovered evidence:** Those mechanics could not enforce the approved two-hour breach boundary across PostgreSQL backups, S3 remnants, losing attempts, provider events, delivery payloads or concurrent writers.
+- **Decision:** Use one default private S3 disk and managed prefix; one immutable database deadline; staged upload keys rewrapped once under a generation key; encrypted content casts and object envelopes; HMAC lookup projections; opaque signed generation/artifact downloads; cascade hard deletion; and a content-free fenced object journal. Redis key expiry is the cryptographic boundary and physical deletion is reclamation.
+- **Scope and downstream impact:** The final application delta adds one incremental migration, media crypto/key/journal services, lifecycle guards, recovery commands, log redaction, OpenAPI updates and extensive concurrency/security tests. No Go runtime behavior or future audio/video codec support changed. Swarm must later supply one S3 disk, the media prefix, lookup secret and shared volatile Redis while removing persistent artifact volumes.
+- **Approval:** The user explicitly approved the two-hour generation policy, cryptographic inaccessibility, same shared volatile Redis, early key-loss risk, single-use staging and one Contabo bucket.
+- **Resolution:** Implemented and independently verified in the 2026-09-13 Phase 2 checkpoint; final publication and Swarm adaptation remain open.
 
 ## Closure evidence
 
