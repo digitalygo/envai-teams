@@ -18,11 +18,11 @@ last_updated_at: 2026-09-13
 - **Baseline identity:** `2026-09-11-stateless-s3-artifact-storage`, baseline version 1, planner handoff on 2026-09-11.
 - **Execution baseline:** AaaS repository `5fa8838e5e292fcd746add70f566af626883ae5f` on `alpha`; Swarm repository `eef4c6a8c9b10f710f6a643fbe77b50a2d5ddc94` on `main`, with unrelated pre-existing work protected by an ignored status record.
 - **Active phase:** Phase 3: publish the cryptographic-retention release.
-- **Last verified checkpoint:** The generation-scoped encrypted lifecycle passed deterministic and security verification on 2026-09-13.
-- **Last successful checks:** Laravel 2342 passed; the 13 conditional skips passed separately; Go, Pint, Composer audit, OpenAPI, Docker build/runtime and 92.11% changed-line coverage passed. Security returned PASS and architecture returned READY.
-- **Open blockers:** The dedicated final quality-gate subagent repeatedly failed to consume a complete input package and returned no verdict; retry remains required before closure.
-- **Required approvals and gates:** Product and cross-repository approvals are complete. Security passed. Final quality judgment, PR CI, scanned image promotion, Swarm stateless-template verification and Swarm quality review remain required. No deployment or secret creation is authorized.
-- **Next action:** Push the verified application commits to PR #35, use CI as an additional deterministic gate, and retry the final quality judgment.
+- **Last verified checkpoint:** Application PR #35 and final quality/security gates passed at `2026-09-13T12:29:53Z`.
+- **Last successful checks:** Local deterministic checks passed; architecture returned READY; security and quality returned PASS; all six PR checks passed at commit `433099998459260dce9dee498b111d44fc47f4ba`.
+- **Open blockers:** PR #35 requires the requested human review and merge before release automation can publish the scanned image set.
+- **Required approvals and gates:** Product and cross-repository approvals are complete. Application quality, security and CI gates passed. Human review, release scans/promotion, Swarm stateless-template verification and Swarm quality review remain required. No deployment or secret creation is authorized.
+- **Next action:** Obtain the required PR #35 review and merge, then verify the release before changing Swarm.
 
 ## Planner baseline
 
@@ -223,6 +223,16 @@ Append-only. The orchestrator records material events only, using the checkpoint
 - **Independently verified facts:** Final package `930d587766e22f33290a05b1658cfcfb0517c62f7a3d134344f14cf07f87b260` passed deterministic verification and both judgment gates. Full Pint passed, both OpenAPI copies parsed with all local references resolved, Go tests passed earlier with no Go delta, and all ephemeral runtime resources were removed.
 - **Decision and impact:** Application code is eligible for review and release. Swarm changes remain blocked until the newly published control-plane image passes the complete-set scan and promotion gate.
 - **Next action:** Commit, push, merge, and monitor the application release.
+
+#### Checkpoint 2026-09-13T12:29:53Z: application PR gates passed
+
+- **Event:** Phase 3 implementation and pre-merge verification completed; release publication waits on human review.
+- **Planner prediction:** A complete scanned application release must precede the Swarm volume removal.
+- **Subagent claims:** Final architecture returned READY, focused security returned PASS, final quality judgment returned PASS, and PR #35 completed all six checks successfully.
+- **Orchestrator finding:** The clean application delta is committed through `433099998459260dce9dee498b111d44fc47f4ba`. The initial CI failure was limited to a Docker-only OpenAPI test path and was corrected with a portable monorepo/container resolver; the rerun passed.
+- **Independently verified facts:** Local Laravel, Go, Pint, Composer, OpenAPI, coverage and production-image checks passed as recorded in the Phase 2 checkpoint. Remote PR checks passed for PHPUnit, Pint, Go test, golangci-lint, edge integration and release automation. The branch is mergeable but review remains required.
+- **Decision and impact:** Application code is eligible for merge and release. No Swarm storage removal begins until the new three-image release passes build, vulnerability/secret scans, promotion and tag verification.
+- **Next action:** Human review and merge of PR #35.
 
 ### Phase 4 execution checkpoints
 
