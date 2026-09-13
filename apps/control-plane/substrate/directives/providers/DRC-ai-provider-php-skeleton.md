@@ -676,8 +676,11 @@ final class DispatchImageGenerationPolling extends \Illuminate\Console\Command
 
 Rules:
 
-- `ResultFinalizer` must persist artifacts before dispatching `ImageGenerationFinalized`.
-- `DeliverImageGenerationWebhook` must read the persisted `webhook_url` from `ImageGenerationRequestRecord`.
+- `ResultFinalizer` must persist artifacts before dispatching `ImageGenerationFinalized`, and only while the generation is active.
+- `ImageGenerationRequestData` and every persisted payload carry the generation `expires_at`; no content is retained past it. The deadline, encryption envelope, and deletion mechanics are owned by `substrate/directives/images/DRC-generation-scoped-media-retention.md`.
+- `ArtifactStorageService::persistGeneratedImages()` must register every written object, including losing-attempt and intermediate objects, in the content-free object journal so the purge can delete it at expiry.
+- `StoredArtifactData::publicUrl` must stay null for private S3 delivery. Artifacts are served through the application signed route and remain available only inside the generation window.
+- `DeliverImageGenerationWebhook` must read the persisted `webhook_url` from `ImageGenerationRequestRecord` and must no-op at or after `expires_at`.
 - Outbound webhook delivery must stay asynchronous through queues.
 
 ### Service provider registration
@@ -732,6 +735,7 @@ Rules:
 - **Duplicate terminal updates**: webhook and polling may race; only one path may finalize and emit events.
 - **Artifact storage failure**: `ResultFinalizer` must stop before dispatching finalization events.
 - **Outdated resource shape**: accepted and status Resources must stay aligned with the async lifecycle directive, not invent their own payload shapes.
+- **Finalization or delivery after expiry**: `ResultFinalizer` and `DeliverImageGenerationWebhook` must no-op once `now >= expires_at` and must never recreate rows, artifacts, or journal entries.
 
 ## Acceptance Criteria
 

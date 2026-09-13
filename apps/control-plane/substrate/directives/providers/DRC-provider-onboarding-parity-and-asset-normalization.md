@@ -44,6 +44,7 @@ It makes provider parity mandatory and defines how canonical file or asset input
 ### Asset normalization belongs to the model driver
 
 - Canonical asset inputs such as `input_images` may arrive as `url`, `base64`, or `upload_id`.
+- A canonical `upload_id` reference is valid only inside the staged upload window or the bound generation window. The model driver must resolve it while the generation is active. At or after `expires_at` the reference fails closed and the client must upload the asset again, per `substrate/directives/images/DRC-generation-scoped-media-retention.md`.
 - The resolved concrete model driver must decide which provider-native asset form is required by the exact upstream surface it wraps.
 - If the upstream surface accepts remote URIs or provider file references, the model driver may map the canonical asset into that form after canonical validation.
 - If the upstream surface requires inline bytes, base64, multipart uploads, or another non-URL representation, the model driver must perform the conversion before the transport call.
@@ -136,7 +137,7 @@ It makes provider parity mandatory and defines how canonical file or asset input
 
 - **Provider rejects remote URLs**: if the canonical source is a `url` but the chosen upstream surface requires inline bytes or base64, the model driver must resolve and convert the asset before transport instead of forwarding the URL.
 - **Remote asset cannot be fetched**: if Envai cannot retrieve bytes from the canonical `url`, fail with a stable transformation or asset-resolution error before the upstream request is sent.
-- **`upload_id` cannot be resolved**: if the referenced stored asset is missing or unreadable, fail before transport with a stable application or validation-style error.
+- **`upload_id` cannot be resolved**: if the referenced stored asset is missing, expired, bound to another generation, or unreadable, fail before transport with a stable application or validation-style error.
 - **Unknown or incompatible MIME type**: if the provider requires a supported image format and the canonical asset cannot be validated or converted safely, fail before transport instead of sending ambiguous bytes.
 - **Inline payload size limits**: if a provider surface only supports inline bytes up to a specific size and the canonical asset exceeds that limit, fail with a stable error unless another approved provider-native upload flow exists for that exact surface.
 - **Format outside the product-supported set**: reject before transport with a clear validation-style failure rather than relying on provider-native validation errors.
@@ -159,7 +160,7 @@ It makes provider parity mandatory and defines how canonical file or asset input
 - [ ] Shared helpers are reused for byte retrieval, MIME detection, transcoding, and encoding instead of duplicating low-level conversion logic across model drivers.
 - [ ] When the provider returns a different supported output format than the user requested, the returned bytes are transcoded before the canonical response DTO, persisted artifact, and API response are finalized.
 - [ ] Canonical metadata exposes the effective post-conversion format rather than leaking provider-native aliases or pre-conversion file details.
-- [ ] Tests cover the canonical `url`, `base64`, and `upload_id` asset paths when supported, plus at least one failing asset-resolution or conversion path.
+- [ ] Tests cover the canonical `url`, `base64`, and `upload_id` asset paths when supported, plus at least one failing asset-resolution or conversion path, including an expired or already-bound `upload_id`.
 - [ ] Equivalent supported requests across different providers still normalize into the same canonical response structure and the same stable failure families.
 
 ## Constraints / Non-goals
