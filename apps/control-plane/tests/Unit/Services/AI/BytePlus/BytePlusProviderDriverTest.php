@@ -18,6 +18,7 @@ use App\Services\AI\Providers\BytePlus\Images\Seedream45;
 use App\Services\AI\Providers\BytePlus\Images\Seedream50Lite;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 
 function makeBytePlusRequest(array $overrides = []): ImageGenerationRequestData
 {
@@ -138,6 +139,40 @@ describe('BytePlusProviderDriver registration', function (): void {
         expect($sanitizedItem['b64_json']['_estimated_bytes'])->toBeInt()->toBeGreaterThan(0);
         expect($sanitizedItem['b64_json']['_b64_length'])->toBeInt()->toBeGreaterThan(0);
         expect($preservedItem['b64_json'])->toBeString()->toStartWith(base64_encode('aaa'));
+    });
+
+    it('logs only a static code and an error hash for upstream failures', function (): void {
+        $provider = new BytePlusProviderDriver(app(Factory::class));
+        config()->set('services.byteplus.api_key', 'test-key');
+
+        Log::spy();
+
+        Http::fake([
+            'ark.ap-southeast.bytepluses.com/*' => Http::response([
+                'error' => [
+                    'code' => 'InvalidParameter',
+                    'message' => 'MARKER-BYTEPLUS-UPSTREAM-MESSAGE',
+                ],
+            ], 400),
+        ]);
+
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'seedream/seedream-5-0-lite';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->callback_token = 'test-token';
+        $record->save();
+
+        $driver = app(Seedream50Lite::class);
+
+        expect(fn () => $provider->submit($record, $driver, []))->toThrow(ProviderResponseException::class);
+
+        Log::shouldHaveReceived('warning', ['BytePlus image upstream error', Mockery::on(function (array $context): bool {
+            $encoded = json_encode($context);
+
+            return $encoded !== false
+                && ! str_contains($encoded, 'MARKER-BYTEPLUS-UPSTREAM-MESSAGE')
+                && array_keys($context) === ['http_status', 'error_hash'];
+        })]);
     });
 });
 

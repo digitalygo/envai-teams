@@ -32,7 +32,7 @@ COPY . .
 RUN mkdir -p bootstrap/cache \
     && export APP_KEY="base64:$(php -r 'echo base64_encode(random_bytes(32));')" \
     && composer dump-autoload --optimize --no-dev --no-scripts \
-    && php artisan package:discover --ansi
+    && APP_ENV=build php artisan package:discover --ansi
 
 FROM oven/bun:1.4.2-alpine@sha256:d888c0ae6c86d7866ff10c5aafdd9077b36aee6455b33dd270fb93c0dd5cef6f AS assets
 

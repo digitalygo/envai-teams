@@ -24,6 +24,7 @@ final class ImageGenerationAcceptedResource extends JsonResource
             'webhook_url' => $this->resource->webhook_url,
             'status_url' => url("/api/v1/images/generations/{$this->resource->getKey()}"),
             'created_at' => $this->resource->created_at?->toIso8601String(),
+            'expires_at' => $this->resource->expires_at?->toIso8601String(),
         ];
     }
 

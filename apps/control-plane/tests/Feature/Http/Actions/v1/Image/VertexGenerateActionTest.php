@@ -112,9 +112,10 @@ describe('Vertex generate endpoint', function (): void {
 
         expect($record->result_files)->not->toBeNull();
         expect($record->result_files)->toHaveCount(1);
-        expect($record->result_files[0]['disk'])->toBe('public');
-        expect(str_ends_with($record->result_files[0]['path'], '.png'))->toBeTrue();
-        expect($record->result_files[0]['public_url'])->not->toBeNull();
+        expect($record->result_files[0]['disk'])->toBe(config('filesystems.default'));
+        expect(str_ends_with($record->result_files[0]['object_key'], '.enc'))->toBeTrue();
+        expect($record->result_files[0])->not->toHaveKey('public_url');
+        expect($record->result_files[0]['download_url'])->not->toBeNull();
     });
 
     it('returns 422 for unsupported model_settings on vertex models', function (): void {
@@ -231,6 +232,7 @@ describe('Vertex generate endpoint', function (): void {
             'original_filename' => 'vertex-test.png',
             'expires_at' => now()->addDay(),
         ]);
+        stagedUploadJournal($upload);
 
         Http::fake([
             'aiplatform.googleapis.com/v1/publishers/google/models/*' => Http::response([
@@ -290,6 +292,7 @@ describe('Vertex generate endpoint', function (): void {
             'original_filename' => 'vertex-job-upload.png',
             'expires_at' => now()->addDay(),
         ]);
+        stagedUploadJournal($upload);
 
         $expectedBase64 = base64_encode($fakeImageBytes);
 
@@ -657,7 +660,7 @@ describe('Vertex generate endpoint', function (): void {
         expect($record->result_files)->not->toBeNull();
         expect($record->result_files)->toHaveCount(1);
         expect($record->result_files[0]['mime_type'])->toBe('image/webp');
-        expect(str_ends_with($record->result_files[0]['path'], '.webp'))->toBeTrue();
+        expect(str_ends_with($record->result_files[0]['object_key'], '.enc'))->toBeTrue();
 
         Http::assertSent(function (Request $request): bool {
             $body = json_decode($request->body(), true);

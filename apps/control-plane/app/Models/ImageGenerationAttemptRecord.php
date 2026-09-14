@@ -6,10 +6,14 @@ namespace App\Models;
 
 use App\Models\Concerns\HasPrefixedUlid;
 use App\Services\AI\Enums\GenerationStatus;
+use App\Services\Media\Casts\EncryptedCallbackToken;
+use App\Services\Media\Casts\EncryptedGenerationIdentifier;
+use App\Services\Media\Casts\EncryptedGenerationJson;
+use App\Services\Media\Contracts\HasGenerationScope;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
-final class ImageGenerationAttemptRecord extends Model
+final class ImageGenerationAttemptRecord extends Model implements HasGenerationScope
 {
     use HasPrefixedUlid;
 
@@ -19,6 +23,12 @@ final class ImageGenerationAttemptRecord extends Model
     }
 
     protected $table = 'image_generation_attempts';
+
+    protected $hidden = [
+        'provider_request_id_lookup',
+        'provider_job_id_lookup',
+        'callback_token_lookup',
+    ];
 
     protected $fillable = [
         'request_id',
@@ -37,6 +47,7 @@ final class ImageGenerationAttemptRecord extends Model
         'result_payload',
         'result_files',
         'error_payload',
+        'error_code',
         'submitted_at',
         'completed_at',
         'last_webhook_at',
@@ -59,13 +70,16 @@ final class ImageGenerationAttemptRecord extends Model
     {
         return [
             'status' => GenerationStatus::class,
+            'callback_token' => EncryptedCallbackToken::class,
+            'provider_request_id' => EncryptedGenerationIdentifier::class,
+            'provider_job_id' => EncryptedGenerationIdentifier::class,
             'attempt_number' => 'int',
-            'request_payload' => 'array',
-            'effective_payload' => 'array',
-            'result_payload' => 'array',
-            'result_files' => 'array',
-            'error_payload' => 'array',
-            'routing_snapshot' => 'array',
+            'request_payload' => EncryptedGenerationJson::class,
+            'effective_payload' => EncryptedGenerationJson::class,
+            'result_payload' => EncryptedGenerationJson::class,
+            'result_files' => EncryptedGenerationJson::class,
+            'error_payload' => EncryptedGenerationJson::class,
+            'routing_snapshot' => EncryptedGenerationJson::class,
             'submitted_at' => 'datetime',
             'completed_at' => 'datetime',
             'last_webhook_at' => 'datetime',
@@ -81,5 +95,10 @@ final class ImageGenerationAttemptRecord extends Model
     public function request(): BelongsTo
     {
         return $this->belongsTo(ImageGenerationRequestRecord::class, 'request_id');
+    }
+
+    public function generationScope(): string
+    {
+        return (string) $this->request_id;
     }
 }

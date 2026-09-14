@@ -2,10 +2,36 @@
 
 declare(strict_types=1);
 
+use App\Models\ImageGenerationRequestRecord;
+use App\Models\ImageUploadRecord;
+use App\Models\MediaStorageObject;
 use App\Services\FakeFilesystem\Exceptions\FakeFilesystemException;
+use App\Services\Media\MediaObjectJournal;
 use Tests\TestCase;
 
 pest()->extend(TestCase::class);
+
+function assignGenerationDeadline(ImageGenerationRequestRecord $record, ?DateTimeInterface $expiresAt = null): void
+{
+    $expiresAt ??= now()->addHours(2);
+    $record->created_at = $expiresAt->copy()->subHours(2);
+    $record->expires_at = $expiresAt;
+}
+
+function stagedUploadJournal(ImageUploadRecord $upload, array $overrides = []): MediaStorageObject
+{
+    return MediaStorageObject::query()->create(array_merge([
+        'object_kind' => 'staged_upload',
+        'scope_id' => (string) $upload->getKey(),
+        'request_id' => null,
+        'disk' => $upload->disk,
+        'object_key' => $upload->file_path,
+        'delete_state' => MediaObjectJournal::STATE_WRITTEN,
+        'write_token' => null,
+        'write_expires_at' => null,
+        'written_at' => now(),
+    ], $overrides));
+}
 
 function expectFakeFilesystemFailure(callable $callback): FakeFilesystemException
 {

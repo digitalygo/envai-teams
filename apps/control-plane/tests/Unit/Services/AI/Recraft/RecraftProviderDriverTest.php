@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationProviderEvent;
 use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Data\Requests\ImageDimensionsData;
@@ -162,6 +163,13 @@ describe('RecraftProviderDriver registration', function (): void {
         $record->effective_payload = ['prompt' => 'test', 'aspect_ratio' => '1:1'];
         $record->save();
 
+        $attempt = new ImageGenerationAttemptRecord;
+        $attempt->request_id = (string) $record->getKey();
+        $attempt->attempt_number = 1;
+        $attempt->provider = 'recraft';
+        $attempt->status = GenerationStatus::Accepted;
+        $attempt->save();
+
         $provider = new RecraftProviderDriver(app(Factory::class));
         $modelDriver = app(RecraftV41ProVector::class);
 
@@ -172,7 +180,7 @@ describe('RecraftProviderDriver registration', function (): void {
         } catch (ProviderResponseException $e) {
             $eventRecorder->recordSubmitError(
                 requestId: (string) $record->getKey(),
-                attemptId: null,
+                attemptId: (string) $attempt->getKey(),
                 provider: 'recraft',
                 providerRequestId: null,
                 providerJobId: null,

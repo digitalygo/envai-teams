@@ -21,6 +21,7 @@ function createUsageRequestRecord(): ImageGenerationRequestRecord
     $record->provider = 'replicate';
     $record->status = GenerationStatus::Submitted;
     $record->submitted_at = now()->subSeconds(5);
+    $record->expires_at = now()->addHours(2);
     $record->save();
 
     return $record;
@@ -147,6 +148,7 @@ describe('ResultFinalizer usage aggregation', function (): void {
         $record->callback_token = 'usage-no-submitted-at';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Submitted;
+        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $attempt = createUsageAttempt($record, 1, GenerationStatus::Succeeded, 67_000, 'USD');

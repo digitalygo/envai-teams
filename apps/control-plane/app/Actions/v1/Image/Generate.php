@@ -4,34 +4,33 @@ declare(strict_types=1);
 
 namespace App\Actions\v1\Image;
 
+use App\Exceptions\MediaPipelineException;
 use App\Http\Requests\v1\Image\GenerateRequest;
 use App\Http\Resources\v1\Image\ImageGenerationAcceptedResource;
 use App\Jobs\AI\SubmitSynchronousImageGeneration;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
+use App\Models\MediaStorageObject;
 use App\Models\User;
-use App\Services\AI\Data\Internal\LifecycleUpdateData;
 use App\Services\AI\Data\Requests\ImageDimensionsData;
 use App\Services\AI\Data\Requests\ImageGenerationRequestData;
 use App\Services\AI\Data\Requests\InputImageData;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Enums\InputImageType;
-use App\Services\AI\Exceptions\ProviderResponseException;
-use App\Services\AI\Exceptions\ProviderTransportException;
-use App\Services\AI\Helpers\ErrorNormalizer;
-use App\Services\AI\Helpers\ProviderEventRecorder;
-use App\Services\AI\Lifecycle\FallbackOrchestrator;
-use App\Services\AI\Lifecycle\ResultFinalizer;
-use App\Services\AI\Lifecycle\StateTransitionService;
-use App\Services\AI\ProviderDispatcher;
 use App\Services\AI\ProviderRegistry;
 use App\Services\AI\Routing\ImageRouter;
+use App\Services\Media\MediaClock;
+use App\Services\Media\MediaObjectJournal;
+use App\Services\Media\MediaObjectLockOrder;
+use App\Services\Media\StagedUploadService;
+use App\Services\Media\UploadContentReader;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Lorisleiva\Actions\Concerns\AsAction;
+use Throwable;
 
 final class Generate
 {
@@ -41,169 +40,131 @@ final class Generate
 
     public function __construct(
         private readonly ProviderRegistry $providerRegistry,
-        private readonly ProviderDispatcher $providerDispatcher,
         private readonly ImageRouter $imageRouter,
-        private readonly StateTransitionService $stateTransitionService,
-        private readonly ResultFinalizer $resultFinalizer,
-        private readonly FallbackOrchestrator $fallbackOrchestrator,
-        private readonly ProviderEventRecorder $eventRecorder,
+        private readonly StagedUploadService $stagedUploads,
+        private readonly MediaClock $clock,
+        private readonly UploadContentReader $uploadReader,
+        private readonly MediaObjectLockOrder $lockOrder,
     ) {}
 
-    /**
-     * @param  array<string, mixed>  $requestPayload
-     */
     public function handle(ImageGenerationRequestData $data, array $requestPayload, ?User $user = null): ImageGenerationRequestRecord
     {
         $routingDecision = $this->imageRouter->route($data->model, $data->providers, $data);
 
         $pair = $this->providerRegistry->resolveConcrete($routingDecision->concreteModel);
+        $normalized = $pair->modelDriver->normalizeRequest($data)->toArray();
 
-        $normalized = $pair->modelDriver->normalizeRequest($data);
+        $userKey = $user?->getAuthIdentifier();
+        $userKey = $userKey !== null ? (string) $userKey : null;
 
-        $record = new ImageGenerationRequestRecord;
-        $record->model = $data->model;
-        $record->webhook_url = $data->webhookUrl;
-        $record->request_payload = $requestPayload;
-        $record->status = GenerationStatus::Accepted;
-        $record->provider = $routingDecision->provider;
-        $record->provider_driver = $routingDecision->providerDriverClass;
-        $record->model_driver = $routingDecision->modelDriverClass;
-        $record->allowed_providers = $data->providers;
-        $record->routing_strategy = $routingDecision->strategy;
-        $record->routing_score = $routingDecision->score;
-        $record->routing_snapshot = $routingDecision->snapshot;
-        $record->effective_payload = $normalized->toArray();
-        if ($user !== null) {
-            $record->user_id = $user->getAuthIdentifier();
-        }
-        $record->save();
+        $encryptionEnabled = $this->stagedUploads->enabled();
+        $uploadIds = array_values(array_unique($this->collectUploadIds($requestPayload)));
 
-        $attempt = new ImageGenerationAttemptRecord;
-        $attempt->request_id = (string) $record->getKey();
-        $attempt->attempt_number = 1;
-        $attempt->provider = $routingDecision->provider;
-        $attempt->model = $routingDecision->concreteModel;
-        $attempt->canonical_model = $routingDecision->canonicalModel;
-        $attempt->provider_driver = $routingDecision->providerDriverClass;
-        $attempt->model_driver = $routingDecision->modelDriverClass;
-        $attempt->callback_token = (string) Str::uuid();
-        $attempt->request_payload = $requestPayload;
-        $attempt->effective_payload = $normalized->toArray();
-        $attempt->status = GenerationStatus::Accepted;
-        $attempt->routing_score = $routingDecision->score;
-        $attempt->routing_snapshot = $routingDecision->snapshot;
+        $requestId = (new ImageGenerationRequestRecord)->newUniqueId();
 
-        $synchronous = $pair->providerDriver->submitsSynchronously();
-        if ($synchronous) {
-            $attempt->next_poll_at = now()->addSeconds(130);
-        }
-
-        DB::transaction(function () use ($record, $attempt): void {
-            $attempt->save();
-
-            $record->update([
-                'current_attempt_id' => (string) $attempt->getKey(),
-                'callback_token' => $attempt->callback_token,
-            ]);
-        });
-
-        if ($synchronous) {
-            SubmitSynchronousImageGeneration::dispatch((string) $record->getKey(), (string) $attempt->getKey());
-
-            return $record;
-        }
-
-        $payload = $pair->modelDriver->buildProviderPayload($normalized);
+        $record = null;
+        $attempt = null;
+        $generationKey = null;
 
         try {
-            $submission = $pair->providerDriver->submit($record, $pair->modelDriver, $payload);
+            DB::transaction(function () use ($data, $requestPayload, $normalized, $routingDecision, $userKey, $encryptionEnabled, $uploadIds, $requestId, &$record, &$attempt, &$generationKey): void {
+                $uploads = $uploadIds === [] ? [] : $this->lockUploads($uploadIds);
+                $journals = collect();
 
-            $this->eventRecorder->recordSubmitAck(
-                requestId: (string) $record->getKey(),
-                attemptId: (string) $attempt->getKey(),
-                provider: $routingDecision->provider,
-                providerRequestId: $submission->providerRequestId,
-                providerJobId: $submission->providerJobId,
-                payload: $submission->meta,
-            );
-        } catch (ProviderResponseException $e) {
-            $this->eventRecorder->recordSubmitError(
-                requestId: (string) $record->getKey(),
-                attemptId: (string) $attempt->getKey(),
-                provider: $routingDecision->provider,
-                providerRequestId: null,
-                providerJobId: null,
-                httpStatus: $e->statusCode,
-                payload: $e->meta,
-            );
-
-            $record = $this->finalizeProviderException($record, $attempt, $e);
-
-            return $record;
-        } catch (ProviderTransportException $e) {
-            $this->eventRecorder->recordSubmitError(
-                requestId: (string) $record->getKey(),
-                attemptId: (string) $attempt->getKey(),
-                provider: $routingDecision->provider,
-                providerRequestId: null,
-                providerJobId: null,
-                httpStatus: 0,
-                payload: $e->meta,
-            );
-
-            $record = $this->finalizeProviderException($record, $attempt, $e);
-
-            return $record;
-        }
-
-        if ($submission->status === GenerationStatus::Succeeded) {
-            $rawResponse = $submission->meta['raw_response'] ?? null;
-            if (is_array($rawResponse)) {
-                $lifecycle = $pair->modelDriver->interpretLifecyclePayload($rawResponse, $record);
-
-                if ($lifecycle->status->isTerminal()) {
-                    $attempt = $this->resultFinalizer->finalizeAttempt($attempt, $lifecycle);
-                    $record = $this->resultFinalizer->finalizeRequestFromAttempt($record, $attempt);
-                } else {
-                    ImageGenerationAttemptRecord::query()
-                        ->whereKey($attempt->getKey())
-                        ->whereNotIn('status', ['succeeded', 'failed', 'cancelled'])
-                        ->update([
-                            'provider_request_id' => $submission->providerRequestId,
-                            'provider_job_id' => $submission->providerJobId,
-                            'submitted_at' => now(),
-                            'status' => $lifecycle->status->value,
-                            'next_poll_at' => now()->addSeconds(60),
-                        ]);
-                    $attempt = $attempt->fresh() ?? $attempt;
-                    $record = $this->stateTransitionService->projectAttemptToRequest($record, $attempt);
+                if ($uploadIds !== []) {
+                    $this->assertBindable($uploads, $uploadIds, $userKey);
+                    $journals = $this->lockOrder->lockStagedUploadJournalsForUploads($uploadIds);
+                    $this->assertJournalsBindable($uploads, $journals);
                 }
+
+                [$t0, $expiresAt] = $this->clock->deadline((int) config('envai.media.retention_seconds'));
+
+                if ($encryptionEnabled) {
+                    $generationKey = $this->stagedUploads->newDataKey();
+                    $this->stagedUploads->putGenerationKey($requestId, $generationKey, $expiresAt);
+                }
+
+                $record = new ImageGenerationRequestRecord;
+                $record->id = $requestId;
+                $record->model = $data->model;
+                $record->webhook_url = $data->webhookUrl;
+                $record->request_payload = $requestPayload;
+                $record->status = GenerationStatus::Accepted;
+                $record->provider = $routingDecision->provider;
+                $record->provider_driver = $routingDecision->providerDriverClass;
+                $record->model_driver = $routingDecision->modelDriverClass;
+                $record->allowed_providers = $data->providers;
+                $record->routing_strategy = $routingDecision->strategy;
+                $record->routing_score = $routingDecision->score;
+                $record->routing_snapshot = $routingDecision->snapshot;
+                $record->effective_payload = $normalized;
+                $record->created_at = $t0;
+                $record->expires_at = $expiresAt;
+                if ($userKey !== null) {
+                    $record->user_id = $userKey;
+                }
+
+                $attempt = new ImageGenerationAttemptRecord;
+                $attempt->request_id = $requestId;
+                $attempt->attempt_number = 1;
+                $attempt->provider = $routingDecision->provider;
+                $attempt->model = $routingDecision->concreteModel;
+                $attempt->canonical_model = $routingDecision->canonicalModel;
+                $attempt->provider_driver = $routingDecision->providerDriverClass;
+                $attempt->model_driver = $routingDecision->modelDriverClass;
+                $attempt->callback_token = (string) Str::uuid();
+                $attempt->request_payload = $requestPayload;
+                $attempt->effective_payload = $normalized;
+                $attempt->status = GenerationStatus::Accepted;
+                $attempt->routing_score = $routingDecision->score;
+                $attempt->routing_snapshot = $routingDecision->snapshot;
+                $attempt->next_poll_at = $t0->copy()->addSeconds(130);
+
+                $record->save();
+                $attempt->save();
+
+                $record->update([
+                    'current_attempt_id' => (string) $attempt->getKey(),
+                    'callback_token' => $attempt->callback_token,
+                ]);
+
+                if ($uploadIds !== []) {
+                    $this->bindUploads($uploads, $journals, $record, $generationKey);
+                }
+            });
+        } catch (ValidationException $e) {
+            if ($generationKey !== null) {
+                $this->deleteGenerationKeyQuietly($requestId);
             }
 
-            return $record;
-        }
-
-        if ($submission->status === GenerationStatus::Failed) {
-            $failure = ErrorNormalizer::fromFailedSubmission($submission);
-
-            $lifecycle = new LifecycleUpdateData(
-                status: GenerationStatus::Failed,
-                failure: $failure,
-            );
-            $attempt = $this->resultFinalizer->finalizeAttempt($attempt, $lifecycle);
-
-            $fallbackAttempt = $this->fallbackOrchestrator->executeFallback($attempt->fresh() ?? $attempt);
-            if ($fallbackAttempt !== null) {
-                return $record->fresh() ?? $record;
+            throw $e;
+        } catch (Throwable) {
+            if ($generationKey !== null) {
+                $this->deleteGenerationKeyQuietly($requestId);
             }
 
-            $record = $this->resultFinalizer->finalizeRequestFromAttempt($record->fresh() ?? $record, $attempt->fresh() ?? $attempt);
-
-            return $record;
+            throw MediaPipelineException::unexpected();
         }
 
-        $attempt = $this->stateTransitionService->applyAttemptSubmission($attempt, $submission);
-        $record = $this->stateTransitionService->projectAttemptToRequest($record, $attempt);
+        assert($record instanceof ImageGenerationRequestRecord);
+        assert($attempt instanceof ImageGenerationAttemptRecord);
+
+        $attemptId = (string) $attempt->getKey();
+
+        if ($encryptionEnabled && $uploadIds !== []) {
+            DB::afterCommit(function () use ($uploadIds): void {
+                foreach ($uploadIds as $uploadId) {
+                    try {
+                        $this->stagedUploads->deleteStagingKey((string) $uploadId);
+                    } catch (Throwable) {
+                    }
+                }
+            });
+        }
+
+        DB::afterCommit(function () use ($requestId, $attemptId): void {
+            SubmitSynchronousImageGeneration::dispatch($requestId, $attemptId);
+        });
 
         return $record;
     }
@@ -215,22 +176,25 @@ final class Generate
         $uploadLookup = [];
         $uploadBudget = 0;
 
-        $uploadIds = $this->collectUploadIds($validated);
+        $uploadIdOccurrences = $this->collectUploadIds($validated);
+        $uploadIds = array_values(array_unique($uploadIdOccurrences));
 
         $user = $request->user();
 
         if ($uploadIds !== []) {
             $uploadLookup = ImageUploadRecord::query()
                 ->whereIn('id', $uploadIds)
+                ->where('status', ImageUploadRecord::STATUS_READY)
+                ->whereNull('request_id')
                 ->when($user !== null, fn ($query) => $query->where('user_id', $user->getAuthIdentifier()))
                 ->where(function ($query): void {
-                    $query->whereNull('expires_at')->orWhere('expires_at', '>', now());
+                    $query->whereNull('expires_at')->orWhere('expires_at', '>', $this->clock->now());
                 })
                 ->get()
                 ->keyBy(fn (ImageUploadRecord $r): string => (string) $r->getKey())
                 ->all();
 
-            foreach ($uploadIds as $uploadId) {
+            foreach ($uploadIdOccurrences as $uploadId) {
                 $upload = $uploadLookup[$uploadId] ?? null;
                 if ($upload !== null) {
                     $uploadBudget += $upload->size;
@@ -329,6 +293,112 @@ final class Generate
         return array_values($ids);
     }
 
+    private function lockUploads(array $uploadIds): array
+    {
+        $ids = $uploadIds;
+        sort($ids, SORT_STRING);
+
+        return ImageUploadRecord::query()
+            ->whereIn('id', $ids)
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get()
+            ->all();
+    }
+
+    private function assertBindable(array $uploads, array $uploadIds, ?string $userId): void
+    {
+        if (count($uploads) !== count($uploadIds)) {
+            throw ValidationException::withMessages([
+                'input_images' => ['Upload record not found.'],
+            ]);
+        }
+
+        $clockNow = $this->clock->now();
+
+        foreach ($uploads as $upload) {
+            $ownedByUser = $userId === null || (string) $upload->user_id === $userId;
+            $stagingActive = $upload->expires_at !== null && $upload->expires_at->greaterThan($clockNow);
+
+            if (! $ownedByUser || ! $upload->isReady() || $upload->isBound() || ! $stagingActive) {
+                throw ValidationException::withMessages([
+                    'input_images' => ['Upload record is not available for this generation.'],
+                ]);
+            }
+        }
+    }
+
+    private function bindUploads(array $uploads, Collection $journals, ImageGenerationRequestRecord $record, ?string $generationKey): void
+    {
+        foreach ($uploads as $upload) {
+            $uploadId = (string) $upload->getKey();
+            $journal = $journals->get($uploadId)?->first();
+
+            if ($journal === null) {
+                throw ValidationException::withMessages([
+                    'input_images' => ['Upload record is not available for this generation.'],
+                ]);
+            }
+
+            $update = [
+                'request_id' => (string) $record->getKey(),
+                'bound_at' => now(),
+            ];
+
+            if ($this->stagedUploads->enabled() && $generationKey !== null) {
+                $dataKey = $this->stagedUploads->getStagingKey($uploadId);
+                $wrapped = $this->stagedUploads->wrapForGeneration($upload, $dataKey, $generationKey, (string) $record->getKey());
+                $update['encryption_envelope'] = $this->stagedUploads->withWrappedKey($upload->encryption_envelope, $wrapped);
+            }
+
+            ImageUploadRecord::query()->whereKey($uploadId)->update($update);
+
+            MediaStorageObject::query()
+                ->whereKey($journal->getKey())
+                ->update(['request_id' => (string) $record->getKey()]);
+        }
+    }
+
+    private function assertJournalsBindable(array $uploads, Collection $journals): void
+    {
+        $now = $this->clock->now();
+
+        foreach ($uploads as $upload) {
+            $uploadId = (string) $upload->getKey();
+            $entries = $journals->get($uploadId);
+            $journal = $entries?->first();
+
+            if ($journal === null || $entries->count() !== 1) {
+                throw ValidationException::withMessages([
+                    'input_images' => ['Upload record is not available for this generation.'],
+                ]);
+            }
+
+            $reclaimActive = $journal->reclaim_token !== null
+                && $journal->reclaim_expires_at !== null
+                && $journal->reclaim_expires_at->greaterThan($now);
+
+            if (
+                $journal->delete_state !== MediaObjectJournal::STATE_WRITTEN
+                || $reclaimActive
+                || (string) $journal->disk !== (string) $upload->disk
+                || (string) $journal->object_key !== (string) $upload->file_path
+            ) {
+                throw ValidationException::withMessages([
+                    'input_images' => ['Upload record is not available for this generation.'],
+                ]);
+            }
+        }
+    }
+
+    private function deleteGenerationKeyQuietly(string $requestId): void
+    {
+        try {
+            $this->stagedUploads->deleteGenerationKey($requestId);
+        } catch (Throwable) {
+        }
+    }
+
     /**
      * @param  array<int, array<string, mixed>>  $images
      * @param  array<string, ImageUploadRecord>  $uploadLookup
@@ -399,10 +469,9 @@ final class Generate
             ]);
         }
 
-        $disk = Storage::disk($upload->disk);
-        $content = $disk->get($upload->file_path);
-
-        if ($content === null) {
+        try {
+            $content = $this->uploadReader->read($upload);
+        } catch (Throwable) {
             $errorKey = $i !== null ? "{$fieldName}.{$i}.payload" : "{$fieldName}.payload";
             throw ValidationException::withMessages([
                 $errorKey => ['Upload record file is no longer available.'],
@@ -416,27 +485,5 @@ final class Generate
             mimeType: $img['mime_type'] ?? $upload->mime_type,
             uploadId: (string) $upload->getKey(),
         );
-    }
-
-    private function finalizeProviderException(
-        ImageGenerationRequestRecord $record,
-        ImageGenerationAttemptRecord $attempt,
-        ProviderResponseException|ProviderTransportException $e,
-    ): ImageGenerationRequestRecord {
-        $failure = ErrorNormalizer::fromException($e);
-
-        $lifecycle = new LifecycleUpdateData(
-            status: GenerationStatus::Failed,
-            failure: $failure,
-        );
-
-        $attempt = $this->resultFinalizer->finalizeAttempt($attempt, $lifecycle);
-        $fallbackAttempt = $this->fallbackOrchestrator->executeFallback($attempt->fresh() ?? $attempt);
-
-        if ($fallbackAttempt !== null) {
-            return $record->fresh() ?? $record;
-        }
-
-        return $this->resultFinalizer->finalizeRequestFromAttempt($record->fresh() ?? $record, $attempt->fresh() ?? $attempt);
     }
 }

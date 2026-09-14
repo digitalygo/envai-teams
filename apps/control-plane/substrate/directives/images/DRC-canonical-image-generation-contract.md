@@ -8,7 +8,7 @@ area: images
 
 ## Purpose & Context
 
-Envai needs one stable public contract for image generation regardless of the upstream provider or model driver selected behind the gateway. This directive defines the concrete day-one canonical request shape for image-generation endpoints and depends on `substrate/directives/providers/DRC-ai-provider-driver-architecture.md` for the underlying provider-registration, driver, mapping, and response-normalization architecture.
+Envai needs one stable public contract for image generation regardless of the upstream provider or model driver selected behind the gateway. This directive defines the concrete day-one canonical request shape for image-generation endpoints and depends on `substrate/directives/providers/DRC-ai-provider-driver-architecture.md` for the underlying provider-registration, driver, mapping, and response-normalization architecture. Staged upload lifetime, single-generation binding, and the generation retention boundary follow `substrate/directives/images/DRC-generation-scoped-media-retention.md`.
 
 The current bootstrap code in `app/Http/Requests/v1/Tests/Images/GenerateImageRequest.php` and `app/Actions/v1/Tests/Images/GenerateImageAction.php` still uses `model_code` and `files`. That is temporary bootstrap naming only. Any real provider-backed image endpoint must expose the canonical field set defined here: `model`, `prompt`, `webhook_url`, `input_image`, `input_images`, `mask_image`, `objects_image`, `resolution`, `dimensions`, `aspect_ratio`, `format`, `quality`, `model_settings`, and `providers`. `model`, `prompt`, and `webhook_url` are required.
 
@@ -100,7 +100,7 @@ Rules:
 - For day one, product-supported input image formats are `png`, `jpeg`, and `webp`.
 - `url` values must be publicly reachable by the upstream provider. Private network URLs, localhost URLs, or filesystem-only paths are not valid canonical image inputs.
 - `base64` values are allowed canonically, but model drivers and shared helpers must convert them into the provider-accepted transport form before submission.
-- `upload_id` values must be Envai-generated identifiers obtained from a prior call to the dedicated image upload endpoint. Each uploaded image is retained for 24 hours; after expiry the `upload_id` becomes invalid and the generation request must be rejected before transport.
+- `upload_id` values must be Envai-generated identifiers obtained from a prior call to the dedicated image upload endpoint. A staged upload is valid for two hours from upload acceptance. A generation binds each upload at most once during acceptance, and the bind grants a fresh two-hour generation deadline measured from generation acceptance. An unbound upload that reaches two hours is deleted and the `upload_id` becomes invalid, so the generation request must be rejected before transport. A different generation must upload the asset again.
 - Model drivers may transform canonical image-source objects into provider payload semantics, but the canonical contract must not expose multipart upload files as a first-class `input_images[*].type`.
 - Shared media helpers must normalize and convert file payloads whenever the same transformation is reusable across more than one model driver, including mime-aware conversion such as jpeg to webp.
 - If a resolved input image uses one product-supported format and the selected model surface requires another product-supported format, the model driver must transcode the asset before transport instead of rejecting the request.
@@ -222,7 +222,10 @@ Envai must expose a dedicated image upload endpoint that produces the canonical 
 
 - The endpoint accepts a single multipart image file per request.
 - On success, it returns an Envai-generated identifier whose value is used as the `upload_id` payload with `type: upload_id` in subsequent image-generation requests.
-- Uploaded images are retained for 24 hours from time of upload. After this retention window, the `upload_id` expires and is no longer valid as a canonical image source.
+- An unbound uploaded image expires two hours after upload acceptance. After this staging window, the `upload_id` expires and is no longer valid as a canonical image source.
+- A generation accepted before the staging window closes binds each referenced upload once and gives the bound input the generation deadline defined by `substrate/directives/images/DRC-generation-scoped-media-retention.md`. Binding is idempotent, and duplicate references to the same upload inside one generation deduplicate to one binding.
+- A bound upload cannot be reused by another generation. The other generation must upload the asset again.
+- Envai keeps no server-side prompt drafts; prompt content enters durable storage only inside an accepted generation with its own deadline.
 - The endpoint must return 422 for unsupported file types and oversized payloads.
 - The upload endpoint is not part of the image-generation request contract itself and must have its own dedicated route, Form Request, and Action.
 - Generation requests referencing an `upload_id` must verify the stored upload exists and has not expired before dispatch. Expired or missing uploads return 422.
@@ -372,7 +375,7 @@ The canonical image response DTO and Resource must be consistent with the reques
 - **Unsupported input image type**: any `input_images[*].type` different from `url`, `base64`, or `upload_id` returns 422.
 - **Unsupported singular companion image type**: any `input_image.type`, `mask_image.type`, or `objects_image.type` different from `url`, `base64`, or `upload_id` returns 422.
 - **Unsupported input image binary format**: if the resolved source image is not `png`, `jpeg`, or `webp`, return 422 before transport.
-- **Expired upload_id**: an `input_images[*].upload_id`, `input_image.upload_id`, `mask_image.upload_id`, or `objects_image.upload_id` whose 24-hour retention window has elapsed returns 422 before transport.
+- **Expired upload_id**: an `input_images[*].upload_id`, `input_image.upload_id`, `mask_image.upload_id`, or `objects_image.upload_id` whose two-hour staging window has elapsed without a generation binding returns 422 before transport.
 - **Invalid or missing upload_id**: an `input_images[*].upload_id`, `input_image.upload_id`, `mask_image.upload_id`, or `objects_image.upload_id` that does not reference a stored upload record returns 422 before transport.
 - **Missing or invalid input image reference**: `reference` may be null on `input_image`, `input_images[*]`, `mask_image`, or `objects_image`, but if present with a non-string value it returns 422.
 - **Invalid resolution token**: malformed or non-canonical values such as missing lowercase `k` suffix return 422.
@@ -406,7 +409,8 @@ The canonical image response DTO and Resource must be consistent with the reques
 - [ ] Every `input_images` item uses only `url`, `base64`, or `upload_id` as the canonical source type, and multipart upload files are not sent directly inside the image-generation request body.
 - [ ] `input_image`, `mask_image`, and `objects_image` use the same canonical source-object shape and the same canonical source types as `input_images[*]`.
 - [ ] `mask_image` and `objects_image` require `input_image` and are rejected when sent with `input_images`.
-- [ ] `upload_id` values are Envai-generated identifiers from a dedicated image upload endpoint with 24-hour retention.
+- [ ] `upload_id` values are Envai-generated identifiers from a dedicated image upload endpoint that expire two hours after upload acceptance when unbound, bind at most once to a generation, and grant the bound generation a fresh two-hour deadline.
+- [ ] Duplicate references to the same upload inside one generation deduplicate to a single binding, and another generation must upload the asset again.
 - [ ] Expired or invalid `upload_id` references are rejected before provider transport.
 - [ ] Every `input_images` item may carry a nullable `reference` string for caller-side image identification.
 - [ ] `input_image`, `mask_image`, and `objects_image` may each carry a nullable `reference` string for caller-side image identification.

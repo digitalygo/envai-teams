@@ -6,9 +6,19 @@ namespace App\Services\AI\Helpers;
 
 use App\Models\ImageGenerationProviderEvent;
 use App\Services\AI\Enums\ProviderEventStatus;
+use App\Services\AI\Lifecycle\GenerationRetentionGuard;
+use App\Services\Media\StagedUploadService;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\DB;
+use Throwable;
 
 final readonly class ProviderEventRecorder
 {
+    public function __construct(
+        private GenerationRetentionGuard $guard,
+        private StagedUploadService $stagedUploads,
+    ) {}
+
     /**
      * Keys considered sensitive and always redacted from stored payloads.
      */
@@ -394,6 +404,38 @@ final readonly class ProviderEventRecorder
         return null;
     }
 
+    public function payloadHash(?string $requestId, array $payload): ?string
+    {
+        $sanitized = $this->sanitize($payload);
+
+        try {
+            $encoded = json_encode($sanitized, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
+        } catch (\JsonException) {
+            $encoded = 'encoding-failure:'.gettype($payload);
+        }
+
+        $hashKey = $this->resolveHashKey($requestId);
+
+        if ($hashKey === null) {
+            return null;
+        }
+
+        return hash_hmac('sha256', $encoded, $hashKey);
+    }
+
+    private function resolveHashKey(?string $requestId): ?string
+    {
+        if ($requestId === null || $requestId === '' || config('envai.media.encryption_enabled') !== true) {
+            return (string) config('app.key');
+        }
+
+        try {
+            return $this->stagedUploads->getGenerationKey($requestId);
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
     private function store(
         ?string $requestId,
         ?string $attemptId,
@@ -404,27 +446,58 @@ final readonly class ProviderEventRecorder
         array $payload,
         ProviderEventStatus $status,
     ): void {
+        if ($requestId === null || $requestId === '' || $attemptId === null || $attemptId === '') {
+            return;
+        }
+
         $sanitizedPayload = $this->sanitize($payload);
 
         try {
             $encoded = json_encode($sanitizedPayload, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
-            $payloadHash = hash('sha256', $encoded);
         } catch (\JsonException) {
-            $payloadHash = hash('sha256', 'encoding-failure:'.gettype($payload));
-            $sanitizedPayload = ['_encoding_error' => 'Provider event payload could not be encoded.', '_hash' => $payloadHash];
+            $encoded = 'encoding-failure:'.gettype($payload);
         }
 
-        $event = new ImageGenerationProviderEvent;
-        $event->request_id = $requestId;
-        $event->attempt_id = $attemptId;
-        $event->provider = $provider;
-        $event->provider_event_id = $providerEventId;
-        $event->provider_job_id = $providerJobId;
-        $event->event_kind = $eventKind;
-        $event->payload_hash = $payloadHash;
-        $event->payload = $sanitizedPayload;
-        $event->processed_at = now();
-        $event->status = $status->value;
-        $event->save();
+        $hashKey = $this->resolveHashKey($requestId);
+
+        if ($hashKey === null) {
+            return;
+        }
+
+        if (config('envai.media.encryption_enabled') === true) {
+            try {
+                $this->stagedUploads->getGenerationKey($requestId);
+            } catch (Throwable) {
+                return;
+            }
+        }
+
+        $payloadHash = hash_hmac('sha256', $encoded, $hashKey);
+
+        try {
+            DB::transaction(function () use ($requestId, $attemptId, $provider, $providerEventId, $providerJobId, $eventKind, $sanitizedPayload, $payloadHash, $status): void {
+                if ($this->guard->activeRequest($requestId, null, true) === null) {
+                    return;
+                }
+
+                if ($this->guard->activeAttemptForRequest($requestId, $attemptId, true) === null) {
+                    return;
+                }
+
+                $event = new ImageGenerationProviderEvent;
+                $event->request_id = $requestId;
+                $event->attempt_id = $attemptId;
+                $event->provider = $provider;
+                $event->provider_event_id = $providerEventId;
+                $event->provider_job_id = $providerJobId;
+                $event->event_kind = $eventKind;
+                $event->payload_hash = $payloadHash;
+                $event->payload = $sanitizedPayload;
+                $event->processed_at = now();
+                $event->status = $status->value;
+                $event->save();
+            });
+        } catch (UniqueConstraintViolationException) {
+        }
     }
 }

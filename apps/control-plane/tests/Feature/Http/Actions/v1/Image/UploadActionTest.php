@@ -2,12 +2,14 @@
 
 declare(strict_types=1);
 
+use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
+use App\Models\MediaStorageObject;
 use App\Models\User;
-use Illuminate\Contracts\Cache\Lock;
-use Illuminate\Contracts\Cache\LockTimeoutException;
+use App\Services\AI\Enums\GenerationStatus;
+use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Http\UploadedFile;
-use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 
 beforeEach(function (): void {
@@ -44,6 +46,7 @@ describe('Image Upload endpoint', function (): void {
         expect($record)->not->toBeNull();
         expect($record->mime_type)->toBe('image/png');
         expect($record->disk)->toBe('local');
+        expect($record->status)->toBe(ImageUploadRecord::STATUS_READY);
         expect($record->expires_at)->not->toBeNull();
 
         Storage::disk('local')->assertExists($record->file_path);
@@ -82,7 +85,7 @@ describe('Image Upload endpoint', function (): void {
             ->assertJsonPath('error.type', 'validation_error');
     });
 
-    it('sets expires_at to 24 hours from now', function (): void {
+    it('sets expires_at to the two hour staging deadline', function (): void {
         $file = UploadedFile::fake()->image('test.jpg', 100, 100);
 
         $response = $this->postJson('/api/v1/images/uploads', [
@@ -93,8 +96,8 @@ describe('Image Upload endpoint', function (): void {
         $record = ImageUploadRecord::query()->find($id);
 
         expect($record->expires_at->timestamp)
-            ->toBeGreaterThanOrEqual(now()->addDay()->subMinute()->timestamp)
-            ->toBeLessThanOrEqual(now()->addDay()->addMinute()->timestamp);
+            ->toBeGreaterThanOrEqual(now()->addHours(2)->subMinute()->timestamp)
+            ->toBeLessThanOrEqual(now()->addHours(2)->addMinute()->timestamp);
     });
 });
 
@@ -151,24 +154,70 @@ describe('Image Upload storage quota', function (): void {
         $response->assertStatus(201);
     });
 
-    it('returns 422 when the quota lock cannot be acquired', function (): void {
-        $store = app('cache.store');
+    it('counts uploading reservations toward the quota', function (): void {
+        config(['envai.images.upload_quota_bytes' => 1000]);
 
-        $lock = Mockery::mock(Lock::class);
-        $lock->shouldReceive('block')->andThrow(LockTimeoutException::class);
-        $lock->shouldReceive('release')->andReturnNull();
-
-        Cache::shouldReceive('lock')->once()->andReturn($lock);
-        Cache::shouldReceive('driver')->andReturn($store);
+        ImageUploadRecord::factory()->create([
+            'user_id' => $this->user->getKey(),
+            'size' => 900,
+            'status' => ImageUploadRecord::STATUS_UPLOADING,
+            'expires_at' => now()->addMinutes(30),
+        ]);
 
         $response = $this->postJson('/api/v1/images/uploads', [
-            'file' => UploadedFile::fake()->image('locked.png', 100, 100),
+            'file' => UploadedFile::fake()->image('reserved.png', 100, 100),
         ]);
 
         $response
             ->assertStatus(422)
-            ->assertJsonPath('error.type', 'validation_error')
-            ->assertJsonPath('error.details.file.0', 'Upload temporarily unavailable, retry.');
+            ->assertJsonPath('error.type', 'validation_error');
+    });
+
+    it('locks quota aggregation with a postgres advisory transaction lock', function (): void {
+        $queries = [];
+        DB::listen(function ($query) use (&$queries): void {
+            $queries[] = $query->sql;
+        });
+
+        $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('advisory.png', 100, 100),
+        ])->assertStatus(201);
+
+        expect(collect($queries)->contains(fn (string $sql): bool => str_contains($sql, 'pg_advisory_xact_lock')))->toBeTrue();
+    });
+
+    it('counts bound uploads by the parent generation deadline after staging expiry', function (): void {
+        config(['envai.images.upload_quota_bytes' => 1500]);
+
+        $request = new ImageGenerationRequestRecord;
+        $request->model = 'test/model';
+        $request->status = GenerationStatus::Accepted;
+        assignGenerationDeadline($request, now()->addHour());
+        $request->save();
+
+        $upload = ImageUploadRecord::factory()->create([
+            'user_id' => $this->user->getKey(),
+            'request_id' => $request->getKey(),
+            'size' => 900,
+            'status' => ImageUploadRecord::STATUS_READY,
+            'expires_at' => now()->subHour(),
+        ]);
+
+        $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('bound.png', 100, 100)->size(1),
+        ])->assertStatus(422);
+
+        $expired = new ImageGenerationRequestRecord;
+        $expired->model = 'test/model';
+        $expired->status = GenerationStatus::Accepted;
+        assignGenerationDeadline($expired, now()->subMinute());
+        $expired->save();
+
+        $upload->update(['request_id' => $expired->getKey()]);
+
+        $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('bound.png', 100, 100)->size(1),
+        ])->assertStatus(201);
     });
 
     it('counts a freshly created record toward the quota on the next upload', function (): void {
@@ -210,5 +259,130 @@ describe('Image Upload rate limiting', function (): void {
         $limited
             ->assertStatus(429)
             ->assertJsonPath('error.type', 'too_many_requests');
+    });
+});
+
+describe('Image Upload single disk', function (): void {
+    it('stores the upload on the default filesystem disk and persists its name', function (): void {
+        Storage::fake('public');
+        config(['filesystems.default' => 'public']);
+
+        $response = $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('configured.png', 50, 50),
+        ]);
+
+        $response->assertStatus(201);
+
+        $record = ImageUploadRecord::query()->find($response->json('data.id'));
+
+        expect($record)->not->toBeNull();
+        expect($record->disk)->toBe('public');
+        expect($record->file_path)->toStartWith('media/v1/local/uploads/');
+
+        Storage::disk('public')->assertExists($record->file_path);
+    });
+
+    it('writes the journal before the object and marks it written on success', function (): void {
+        $response = $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('journal.png', 50, 50),
+        ]);
+
+        $record = ImageUploadRecord::query()->find($response->json('data.id'));
+
+        $journal = MediaStorageObject::query()
+            ->where('object_kind', 'staged_upload')
+            ->where('scope_id', $record->getKey())
+            ->first();
+
+        expect($journal)->not->toBeNull();
+        expect($journal->request_id)->toBeNull();
+        expect($journal->disk)->toBe('local');
+        expect($journal->object_key)->toBe($record->file_path);
+        expect($journal->delete_state)->toBe('written');
+        expect($journal->written_at)->not->toBeNull();
+    });
+
+    it('removes the journal when a failed write is confirmed absent', function (): void {
+        $deleted = [];
+        $mockDisk = Mockery::mock(Filesystem::class);
+        $mockDisk->shouldReceive('put')->once()->andReturn(false);
+        $mockDisk->shouldReceive('delete')->once()->andReturnUsing(function (string $path) use (&$deleted): bool {
+            $deleted[] = $path;
+
+            return true;
+        });
+
+        Storage::shouldReceive('disk')->with('local')->andReturn($mockDisk);
+
+        $response = $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('partial.png', 50, 50),
+        ]);
+
+        $response->assertStatus(500);
+
+        expect(ImageUploadRecord::query()->count())->toBe(0);
+        expect($deleted)->toHaveCount(1);
+        expect(MediaStorageObject::query()->count())->toBe(0);
+    });
+
+    it('retains the journal when a failed write cannot be confirmed deleted', function (): void {
+        $mockDisk = Mockery::mock(Filesystem::class);
+        $mockDisk->shouldReceive('put')->once()->andReturn(false);
+        $mockDisk->shouldReceive('delete')->once()->andThrow(new RuntimeException('delete uncertain'));
+
+        Storage::shouldReceive('disk')->with('local')->andReturn($mockDisk);
+
+        $response = $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('uncertain.png', 50, 50),
+        ]);
+
+        $response->assertStatus(500);
+
+        expect(ImageUploadRecord::query()->count())->toBe(0);
+        expect(MediaStorageObject::query()->count())->toBe(1);
+    });
+
+    it('removes the journal when the disk throws and the delete is confirmed', function (): void {
+        $deleted = [];
+        $mockDisk = Mockery::mock(Filesystem::class);
+        $mockDisk->shouldReceive('put')->once()->andThrow(new RuntimeException('disk unavailable'));
+        $mockDisk->shouldReceive('delete')->once()->andReturnUsing(function (string $path) use (&$deleted): bool {
+            $deleted[] = $path;
+
+            return true;
+        });
+
+        Storage::shouldReceive('disk')->with('local')->andReturn($mockDisk);
+
+        $response = $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('throwing.png', 50, 50),
+        ]);
+
+        $response->assertStatus(500);
+
+        expect(ImageUploadRecord::query()->count())->toBe(0);
+        expect($deleted)->toHaveCount(1);
+        expect(MediaStorageObject::query()->count())->toBe(0);
+    });
+
+    it('fails closed when the reservation disappears during the object write', function (): void {
+        $mockDisk = Mockery::mock(Filesystem::class);
+        $mockDisk->shouldReceive('put')->once()->andReturnUsing(function (string $path, string $content): bool {
+            ImageUploadRecord::query()->delete();
+
+            return true;
+        });
+        $mockDisk->shouldReceive('delete')->andReturnTrue();
+
+        Storage::shouldReceive('disk')->with('local')->andReturn($mockDisk);
+
+        $response = $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('purged.png', 50, 50),
+        ]);
+
+        $response->assertStatus(500);
+
+        expect(ImageUploadRecord::query()->count())->toBe(0);
+        expect(MediaStorageObject::query()->count())->toBe(0);
     });
 });

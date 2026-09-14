@@ -282,10 +282,34 @@ final class GenerateRequest extends FormRequest
                     $raw = $parts[1] ?? $raw;
                 }
 
-                if (base64_decode($raw, true) === false) {
+                $decoded = base64_decode($raw, true);
+
+                if ($decoded === false) {
                     $validator->errors()->add(
                         "{$errorPrefix}.{$i}.payload",
                         'Input image payload is not valid base64.',
+                    );
+
+                    continue;
+                }
+
+                $format = $this->detectSupportedImageFormat($decoded);
+
+                if ($format === null) {
+                    $validator->errors()->add(
+                        "{$errorPrefix}.{$i}.payload",
+                        'Input image payload is not a supported PNG, JPEG, or WebP image.',
+                    );
+
+                    continue;
+                }
+
+                $declared = $image['mime_type'] ?? null;
+
+                if (is_string($declared) && $declared !== '' && $declared !== $this->mimeTypeForFormat($format)) {
+                    $validator->errors()->add(
+                        "{$errorPrefix}.{$i}.mime_type",
+                        'Input image mime type does not match the decoded payload.',
                     );
                 }
             }
@@ -385,13 +409,63 @@ final class GenerateRequest extends FormRequest
                 $raw = $parts[1] ?? $raw;
             }
 
-            if (base64_decode($raw, true) === false) {
+            $decoded = base64_decode($raw, true);
+
+            if ($decoded === false) {
                 $validator->errors()->add(
                     "{$fieldName}.payload",
                     'Input image payload is not valid base64.',
                 );
+
+                return;
+            }
+
+            $format = $this->detectSupportedImageFormat($decoded);
+
+            if ($format === null) {
+                $validator->errors()->add(
+                    "{$fieldName}.payload",
+                    'Input image payload is not a supported PNG, JPEG, or WebP image.',
+                );
+
+                return;
+            }
+
+            $declared = $image['mime_type'] ?? null;
+
+            if (is_string($declared) && $declared !== '' && $declared !== $this->mimeTypeForFormat($format)) {
+                $validator->errors()->add(
+                    "{$fieldName}.mime_type",
+                    'Input image mime type does not match the decoded payload.',
+                );
             }
         }
+    }
+
+    private function detectSupportedImageFormat(string $binary): ?string
+    {
+        if (str_starts_with($binary, "\x89PNG\r\n\x1a\n")) {
+            return 'png';
+        }
+
+        if (str_starts_with($binary, "\xFF\xD8\xFF")) {
+            return 'jpeg';
+        }
+
+        if (str_starts_with($binary, 'RIFF') && substr($binary, 8, 4) === 'WEBP') {
+            return 'webp';
+        }
+
+        return null;
+    }
+
+    private function mimeTypeForFormat(string $format): string
+    {
+        return match ($format) {
+            'jpeg' => 'image/jpeg',
+            'webp' => 'image/webp',
+            default => 'image/png',
+        };
     }
 
     private function findOwnedUpload(string $uploadId): ?ImageUploadRecord
@@ -403,6 +477,8 @@ final class GenerateRequest extends FormRequest
 
         return ImageUploadRecord::query()
             ->where('id', $uploadId)
+            ->where('status', ImageUploadRecord::STATUS_READY)
+            ->whereNull('request_id')
             ->where('user_id', $user->getAuthIdentifier())
             ->first();
     }

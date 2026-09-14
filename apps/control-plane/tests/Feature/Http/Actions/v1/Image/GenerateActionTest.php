@@ -341,6 +341,7 @@ describe('Image Generate endpoint', function (): void {
             'original_filename' => 'test.png',
             'expires_at' => now()->addDay(),
         ]);
+        stagedUploadJournal($upload);
 
         Http::fake([
             'api.replicate.com/*' => Http::response([
@@ -534,7 +535,7 @@ describe('Image Generate endpoint', function (): void {
 
         $uploads = [];
         foreach (['a', 'b'] as $letter) {
-            $uploads[] = ImageUploadRecord::query()->create([
+            $upload = ImageUploadRecord::query()->create([
                 'user_id' => $this->user->getKey(),
                 'disk' => 'local',
                 'file_path' => "uploads/small_{$letter}.png",
@@ -543,6 +544,8 @@ describe('Image Generate endpoint', function (): void {
                 'original_filename' => "small_{$letter}.png",
                 'expires_at' => now()->addDay(),
             ]);
+            stagedUploadJournal($upload);
+            $uploads[] = $upload;
         }
 
         Http::fake([
@@ -793,7 +796,7 @@ describe('Image Generate endpoint', function (): void {
         $unsupportedBase64 = 'R0lGODlhAQABAIAAAP///wAAACH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==';
         $validPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12Ng+M8AAAACAUEBizaJKwAAAABJRU5ErkJggg==';
 
-        it('rejects base64 input with unsupported binary format (GIF) before provider dispatch', function () use ($unsupportedBase64): void {
+        it('rejects base64 input with unsupported binary format (GIF) before admission', function () use ($unsupportedBase64): void {
             Http::fake();
 
             $response = $this->postJson('/api/v1/images/generations', [
@@ -808,13 +811,12 @@ describe('Image Generate endpoint', function (): void {
                 ],
             ]);
 
-            $response
-                ->assertStatus(422)
-                ->assertJsonPath('error.type', 'validation_error')
-                ->assertJsonPath('error.message', "Input image has unsupported format. Detected: 'image/gif'. Supported formats: png, jpeg, webp.");
+            $response->assertStatus(422);
+            expect($response->json('error.details')['input_images.0.payload'])->toBe(['Input image payload is not a supported PNG, JPEG, or WebP image.']);
+            expect(ImageGenerationRequestRecord::query()->count())->toBe(0);
         });
 
-        it('rejects upload_id input with unsupported binary format (GIF) before provider dispatch', function () use ($unsupportedBase64): void {
+        it('finalizes asynchronously for upload_id input with unsupported binary format (GIF)', function () use ($unsupportedBase64): void {
             $gifBinary = base64_decode($unsupportedBase64, true);
 
             $upload = ImageUploadRecord::create([
@@ -826,6 +828,7 @@ describe('Image Generate endpoint', function (): void {
                 'size' => strlen($gifBinary),
                 'expires_at' => now()->addDay(),
             ]);
+            stagedUploadJournal($upload);
 
             Storage::fake('local');
             Storage::disk('local')->put('test-gif.gif', $gifBinary);
@@ -844,13 +847,17 @@ describe('Image Generate endpoint', function (): void {
                 ],
             ]);
 
-            $response
-                ->assertStatus(422)
-                ->assertJsonPath('error.type', 'validation_error')
-                ->assertJsonPath('error.message', "Input image has unsupported format. Detected: 'image/gif'. Supported formats: png, jpeg, webp.");
+            $response->assertStatus(202);
+
+            $record = ImageGenerationRequestRecord::query()->latest('created_at')->firstOrFail();
+
+            expect($record->status)->toBe(GenerationStatus::Failed);
+            expect($record->error_payload['code'])->toBe('provider_validation_error');
+            expect($record->error_payload['message'])->toBe("Input image has unsupported format. Detected: 'image/gif'. Supported formats: png, jpeg, webp.");
+
         });
 
-        it('rejects URL input with unsupported binary format before provider dispatch', function () use ($unsupportedBase64): void {
+        it('finalizes asynchronously for URL input with unsupported binary format', function () use ($unsupportedBase64): void {
             $gifBinary = base64_decode($unsupportedBase64, true);
 
             Http::fake(function (Request $request) use ($gifBinary) {
@@ -873,11 +880,15 @@ describe('Image Generate endpoint', function (): void {
                 ],
             ]);
 
-            $response->assertStatus(422);
-            expect($response->json('error.type'))->toBe('validation_error');
+            $response->assertStatus(202);
+
+            $record = ImageGenerationRequestRecord::query()->latest('created_at')->firstOrFail();
+
+            expect($record->status)->toBe(GenerationStatus::Failed);
+            expect($record->error_payload['code'])->toBe('provider_validation_error');
         });
 
-        it('rejects URL input when header says png but actual bytes are gif before provider dispatch', function () use ($unsupportedBase64): void {
+        it('finalizes asynchronously for URL input when header says png but actual bytes are gif', function () use ($unsupportedBase64): void {
             $gifBinary = base64_decode($unsupportedBase64, true);
 
             $factory = app(Factory::class);
@@ -901,12 +912,16 @@ describe('Image Generate endpoint', function (): void {
                 ],
             ]);
 
-            $response->assertStatus(422);
-            expect($response->json('error.type'))->toBe('validation_error');
-            expect($response->json('error.message'))->toContain('unsupported binary format');
+            $response->assertStatus(202);
+
+            $record = ImageGenerationRequestRecord::query()->latest('created_at')->firstOrFail();
+
+            expect($record->status)->toBe(GenerationStatus::Failed);
+            expect($record->error_payload['code'])->toBe('provider_validation_error');
+            expect($record->error_payload['message'])->toContain('unsupported binary format');
         });
 
-        it('rejects prefixed data URI with unsupported actual binary (GIF disguised as PNG) before provider dispatch', function () use ($unsupportedBase64): void {
+        it('rejects prefixed data URI with unsupported actual binary (GIF disguised as PNG) before admission', function () use ($unsupportedBase64): void {
             $prefixedGifAsPng = 'data:image/png;base64,'.$unsupportedBase64;
 
             Http::fake();
@@ -923,10 +938,9 @@ describe('Image Generate endpoint', function (): void {
                 ],
             ]);
 
-            $response
-                ->assertStatus(422)
-                ->assertJsonPath('error.type', 'validation_error')
-                ->assertJsonPath('error.message', "Input image has unsupported format. Detected: 'image/gif'. Supported formats: png, jpeg, webp.");
+            $response->assertStatus(422);
+            expect($response->json('error.details')['input_images.0.payload'])->toBe(['Input image payload is not a supported PNG, JPEG, or WebP image.']);
+            expect(ImageGenerationRequestRecord::query()->count())->toBe(0);
         });
 
         it('accepts prefixed data URI when actual binary is valid PNG', function () use ($validPngBase64): void {
@@ -1129,6 +1143,7 @@ describe('Image Generate endpoint', function (): void {
                 'original_filename' => 'test.png',
                 'expires_at' => now()->addDay(),
             ]);
+            stagedUploadJournal($upload);
 
             Http::fake([
                 'api.replicate.com/*' => Http::response([
@@ -1294,5 +1309,169 @@ describe('Image Generate endpoint', function (): void {
                 ->assertStatus(422)
                 ->assertJsonPath('error.type', 'validation_error');
         });
+    });
+});
+
+describe('input image binary validation branches', function (): void {
+    $validPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12Ng+M8AAAACAUEBizaJKwAAAABJRU5ErkJggg==';
+    $jpegBinary = "\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01";
+    $webpBinary = "RIFF\x24\x00\x00\x00WEBPVP8 ";
+
+    it('rejects an input image payload that is not valid base64', function (): void {
+        Http::fake();
+
+        $response = $this->postJson('/api/v1/images/generations', [
+            'model' => 'prunaai/p-image-edit',
+            'prompt' => 'Edit this image',
+            'webhook_url' => 'https://example.com/webhook',
+            'input_images' => [
+                ['type' => 'base64', 'payload' => 'not-valid-base64!!!'],
+            ],
+        ]);
+
+        $response->assertStatus(422);
+        expect($response->json('error.details')['input_images.0.payload'])->toBe(['Input image payload is not valid base64.']);
+    });
+
+    it('rejects a PNG payload whose declared mime type does not match', function () use ($validPngBase64): void {
+        Http::fake();
+
+        $response = $this->postJson('/api/v1/images/generations', [
+            'model' => 'prunaai/p-image-edit',
+            'prompt' => 'Edit this image',
+            'webhook_url' => 'https://example.com/webhook',
+            'input_images' => [
+                ['type' => 'base64', 'payload' => $validPngBase64, 'mime_type' => 'image/jpeg'],
+            ],
+        ]);
+
+        $response->assertStatus(422);
+        expect($response->json('error.details')['input_images.0.mime_type'])->toBe(['Input image mime type does not match the decoded payload.']);
+    });
+
+    it('detects a JPEG payload and rejects a mismatched declared mime type', function () use ($jpegBinary): void {
+        Http::fake();
+
+        $response = $this->postJson('/api/v1/images/generations', [
+            'model' => 'prunaai/p-image-edit',
+            'prompt' => 'Edit this image',
+            'webhook_url' => 'https://example.com/webhook',
+            'input_images' => [
+                ['type' => 'base64', 'payload' => base64_encode($jpegBinary), 'mime_type' => 'image/png'],
+            ],
+        ]);
+
+        $response->assertStatus(422);
+        expect($response->json('error.details')['input_images.0.mime_type'])->toBe(['Input image mime type does not match the decoded payload.']);
+    });
+
+    it('detects a WebP payload and rejects a mismatched declared mime type', function () use ($webpBinary): void {
+        Http::fake();
+
+        $response = $this->postJson('/api/v1/images/generations', [
+            'model' => 'prunaai/p-image-edit',
+            'prompt' => 'Edit this image',
+            'webhook_url' => 'https://example.com/webhook',
+            'input_images' => [
+                ['type' => 'base64', 'payload' => base64_encode($webpBinary), 'mime_type' => 'image/png'],
+            ],
+        ]);
+
+        $response->assertStatus(422);
+        expect($response->json('error.details')['input_images.0.mime_type'])->toBe(['Input image mime type does not match the decoded payload.']);
+    });
+
+    it('accepts JPEG and WebP payloads with matching mime types', function () use ($jpegBinary, $webpBinary): void {
+        Http::fake([
+            'api.replicate.com/*' => Http::response([
+                'id' => 'pred_'.Str::random(16),
+                'status' => 'starting',
+                'version' => 'prunaai/p-image-edit',
+            ], 201),
+        ]);
+
+        foreach ([['image/jpeg', $jpegBinary], ['image/webp', $webpBinary]] as [$mime, $binary]) {
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'prunaai/p-image-edit',
+                'prompt' => 'Edit this image',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_images' => [
+                    ['type' => 'base64', 'payload' => base64_encode($binary), 'mime_type' => $mime],
+                ],
+            ]);
+
+            $response->assertStatus(202);
+        }
+    });
+});
+
+describe('singular input_image binary validation', function (): void {
+    $validPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12Ng+M8AAAACAUEBizaJKwAAAABJRU5ErkJggg==';
+    $gifBase64 = 'R0lGODlhAQABAIAAAP///wAAACH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==';
+
+    it('rejects invalid base64 for the singular input_image field', function (): void {
+        Http::fake();
+
+        $response = $this->postJson('/api/v1/images/generations', [
+            'model' => 'flux/flux-kontext',
+            'prompt' => 'Edit this image',
+            'webhook_url' => 'https://example.com/webhook',
+            'input_image' => ['type' => 'base64', 'payload' => 'not-valid-base64!!!'],
+        ]);
+
+        $response->assertStatus(422);
+        expect($response->json('error.details')['input_image.payload'])->toBe(['Input image payload is not valid base64.']);
+    });
+
+    it('rejects an unsupported binary format for the singular input_image field', function () use ($gifBase64): void {
+        Http::fake();
+
+        $response = $this->postJson('/api/v1/images/generations', [
+            'model' => 'flux/flux-kontext',
+            'prompt' => 'Edit this image',
+            'webhook_url' => 'https://example.com/webhook',
+            'input_image' => ['type' => 'base64', 'payload' => $gifBase64],
+        ]);
+
+        $response->assertStatus(422);
+        expect($response->json('error.details')['input_image.payload'])->toBe(['Input image payload is not a supported PNG, JPEG, or WebP image.']);
+    });
+
+    it('rejects a mismatched declared mime type for the singular input_image field', function () use ($validPngBase64): void {
+        Http::fake();
+
+        $response = $this->postJson('/api/v1/images/generations', [
+            'model' => 'flux/flux-kontext',
+            'prompt' => 'Edit this image',
+            'webhook_url' => 'https://example.com/webhook',
+            'input_image' => ['type' => 'base64', 'payload' => $validPngBase64, 'mime_type' => 'image/webp'],
+        ]);
+
+        $response->assertStatus(422);
+        expect($response->json('error.details')['input_image.mime_type'])->toBe(['Input image mime type does not match the decoded payload.']);
+    });
+
+    it('accepts a valid singular input_image payload with a matching mime type', function () use ($validPngBase64): void {
+        $factory = app(Factory::class);
+        $ref = new ReflectionProperty($factory, 'stubCallbacks');
+        $ref->setAccessible(true);
+        $ref->setValue($factory, new Collection);
+
+        Http::fake([
+            'api.replicate.com/*' => Http::response([
+                'id' => 'pred_'.Str::random(16),
+                'status' => 'starting',
+                'version' => 'black-forest-labs/flux-kontext-max',
+            ], 201),
+        ]);
+
+        $response = $this->postJson('/api/v1/images/generations', [
+            'model' => 'flux/flux-kontext',
+            'prompt' => 'Edit this image',
+            'webhook_url' => 'https://example.com/webhook',
+            'input_image' => ['type' => 'base64', 'payload' => $validPngBase64, 'mime_type' => 'image/png'],
+        ]);
+
+        $response->assertStatus(202);
     });
 });

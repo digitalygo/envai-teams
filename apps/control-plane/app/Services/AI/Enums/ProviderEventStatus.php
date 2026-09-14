@@ -6,6 +6,7 @@ namespace App\Services\AI\Enums;
 
 enum ProviderEventStatus: string
 {
+    case Processing = 'processing';
     case Accepted = 'accepted';
     case IgnoredDuplicate = 'ignored-duplicate';
     case Unmatched = 'unmatched';

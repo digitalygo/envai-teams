@@ -10,10 +10,17 @@ use App\Services\AI\Data\Requests\ImageGenerationRequestData;
 use App\Services\AI\Data\Requests\InputImageData;
 use App\Services\AI\Enums\InputImageType;
 use App\Services\AI\Exceptions\UploadRehydrationException;
-use Illuminate\Support\Facades\Storage;
+use App\Services\Media\StagedUploadService;
+use App\Services\Media\UploadContentReader;
+use Throwable;
 
 final readonly class DtoRehydrationHelper
 {
+    public function __construct(
+        private UploadContentReader $uploadReader,
+        private StagedUploadService $stagedUploads,
+    ) {}
+
     /**
      * @param  array<string, mixed>  $requestPayload
      * @param  array<string, mixed>  $effectivePayload
@@ -24,6 +31,7 @@ final readonly class DtoRehydrationHelper
         array $requestPayload,
         array $effectivePayload,
         ?array $providers,
+        string $requestId,
     ): ImageGenerationRequestData {
         $dimensions = null;
         if (isset($effectivePayload['dimensions']) && is_array($effectivePayload['dimensions'])) {
@@ -47,7 +55,7 @@ final readonly class DtoRehydrationHelper
                 $payload = (string) ($img['payload'] ?? '');
 
                 if ($type === InputImageType::UploadId && $payload !== '') {
-                    $inputImages[] = $this->resolveUploadImage($payload, $img);
+                    $inputImages[] = $this->resolveUploadImage($payload, $img, $requestId);
 
                     continue;
                 }
@@ -61,9 +69,9 @@ final readonly class DtoRehydrationHelper
             }
         }
 
-        $inputImage = $this->rehydrateSingularImageField($requestPayload, $effectivePayload, 'input_image');
-        $maskImage = $this->rehydrateSingularImageField($requestPayload, $effectivePayload, 'mask_image');
-        $objectsImage = $this->rehydrateSingularImageField($requestPayload, $effectivePayload, 'objects_image');
+        $inputImage = $this->rehydrateSingularImageField($requestPayload, $effectivePayload, 'input_image', $requestId);
+        $maskImage = $this->rehydrateSingularImageField($requestPayload, $effectivePayload, 'mask_image', $requestId);
+        $objectsImage = $this->rehydrateSingularImageField($requestPayload, $effectivePayload, 'objects_image', $requestId);
 
         return new ImageGenerationRequestData(
             model: $canonicalModel,
@@ -87,7 +95,7 @@ final readonly class DtoRehydrationHelper
      * @param  array<string, mixed>  $requestPayload
      * @param  array<string, mixed>  $effectivePayload
      */
-    private function rehydrateSingularImageField(array $requestPayload, array $effectivePayload, string $fieldName): ?InputImageData
+    private function rehydrateSingularImageField(array $requestPayload, array $effectivePayload, string $fieldName, string $requestId): ?InputImageData
     {
         $img = $effectivePayload[$fieldName] ?? $requestPayload[$fieldName] ?? null;
         if (! is_array($img) || $img === []) {
@@ -99,7 +107,7 @@ final readonly class DtoRehydrationHelper
         $payload = (string) ($img['payload'] ?? '');
 
         if ($type === InputImageType::UploadId && $payload !== '') {
-            return $this->resolveUploadImage($payload, $img);
+            return $this->resolveUploadImage($payload, $img, $requestId);
         }
 
         return new InputImageData(
@@ -113,7 +121,7 @@ final readonly class DtoRehydrationHelper
     /**
      * @param  array<string, mixed>  $img
      */
-    private function resolveUploadImage(string $uploadId, array $img): InputImageData
+    private function resolveUploadImage(string $uploadId, array $img, string $requestId): InputImageData
     {
         $upload = ImageUploadRecord::query()->find($uploadId);
         if ($upload === null) {
@@ -132,10 +140,22 @@ final readonly class DtoRehydrationHelper
             );
         }
 
-        $disk = Storage::disk($upload->disk);
-        $content = $disk->get($upload->file_path);
+        if ((string) $upload->request_id !== $requestId) {
+            throw new UploadRehydrationException(
+                "Upload record {$uploadId} is not bound to this generation.",
+                uploadId: $uploadId,
+                reasonCode: 'upload_unavailable',
+            );
+        }
 
-        if ($content === null) {
+        try {
+            $generationKey = is_array($upload->encryption_envelope)
+                ? $this->stagedUploads->getGenerationKey($requestId)
+                : null;
+            $content = $this->uploadReader->read($upload, $requestId, $generationKey);
+        } catch (UploadRehydrationException $e) {
+            throw $e;
+        } catch (Throwable $e) {
             throw new UploadRehydrationException(
                 "Upload file for {$uploadId} is no longer available.",
                 uploadId: $uploadId,

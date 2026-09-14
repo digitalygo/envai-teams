@@ -22,6 +22,7 @@ use App\Services\AI\Providers\Replicate\Images\QwenImage;
 use App\Services\AI\Providers\Replicate\Images\RecraftV4Pro;
 use App\Services\AI\Providers\Replicate\Images\Seedream5Lite;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 
 function makeRequestData(array $overrides = []): ImageGenerationRequestData
 {
@@ -68,7 +69,20 @@ describe('NanoBanana2', function (): void {
             'error' => 'NSFW content detected: prompt contained "forbidden terms here"',
         ];
 
+        Log::spy();
+
         $failure = $this->driver->normalizeFailure($payload, $record);
+
+        Log::shouldHaveReceived('warning', ['Replicate prediction failure', Mockery::on(function (array $context): bool {
+            $encoded = json_encode($context);
+
+            return $encoded !== false
+                && ! str_contains($encoded, 'NSFW')
+                && ! str_contains($encoded, 'forbidden terms here')
+                && ! array_key_exists('replicate_error', $context)
+                && ! array_key_exists('message', $context)
+                && ($context['error_hash'] ?? null) === hash('sha256', 'NSFW content detected: prompt contained "forbidden terms here"');
+        })]);
 
         expect($failure->code)->toBe('replicate_error');
         expect($failure->message)->toBe('Image generation failed');

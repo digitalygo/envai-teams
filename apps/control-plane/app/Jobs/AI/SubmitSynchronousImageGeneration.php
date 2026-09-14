@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Jobs\AI;
 
+use App\Exceptions\MediaPipelineException;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Data\Internal\LifecycleUpdateData;
@@ -16,9 +17,11 @@ use App\Services\AI\Helpers\DtoRehydrationHelper;
 use App\Services\AI\Helpers\ErrorNormalizer;
 use App\Services\AI\Helpers\ProviderEventRecorder;
 use App\Services\AI\Lifecycle\FallbackOrchestrator;
+use App\Services\AI\Lifecycle\GenerationRetentionGuard;
 use App\Services\AI\Lifecycle\ResultFinalizer;
 use App\Services\AI\Lifecycle\StateTransitionService;
 use App\Services\AI\ProviderRegistry;
+use App\Services\Media\Exceptions\MediaKeyStoreException;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Support\Facades\DB;
@@ -40,7 +43,32 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
         FallbackOrchestrator $fallbackOrchestrator,
         StateTransitionService $stateTransitionService,
         ProviderEventRecorder $eventRecorder,
+        ?GenerationRetentionGuard $guard = null,
     ): void {
+        try {
+            $this->execute($providerRegistry, $dtoRehydrationHelper, $resultFinalizer, $fallbackOrchestrator, $stateTransitionService, $eventRecorder, $guard);
+        } catch (MediaPipelineException $e) {
+            throw $e;
+        } catch (Throwable) {
+            throw MediaPipelineException::unexpected();
+        }
+    }
+
+    private function execute(
+        ProviderRegistry $providerRegistry,
+        DtoRehydrationHelper $dtoRehydrationHelper,
+        ResultFinalizer $resultFinalizer,
+        FallbackOrchestrator $fallbackOrchestrator,
+        StateTransitionService $stateTransitionService,
+        ProviderEventRecorder $eventRecorder,
+        ?GenerationRetentionGuard $guard = null,
+    ): void {
+        $guard ??= app(GenerationRetentionGuard::class);
+
+        if ($guard->activeRequest($this->requestId) === null) {
+            return;
+        }
+
         $record = ImageGenerationRequestRecord::query()->find($this->requestId);
         if ($record === null) {
             return;
@@ -74,13 +102,17 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
             return;
         }
 
-        $claimed = DB::transaction(function () use ($record): bool {
+        $claimed = DB::transaction(function () use ($record, $guard): bool {
             $lockedRequest = ImageGenerationRequestRecord::query()
                 ->whereKey($record->getKey())
                 ->lockForUpdate()
                 ->first();
 
             if ($lockedRequest === null) {
+                return false;
+            }
+
+            if (! $guard->isActive($lockedRequest->expires_at)) {
                 return false;
             }
 
@@ -140,12 +172,15 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
             $dto = $dtoRehydrationHelper->buildDto(
                 $attempt->canonical_model,
                 $attempt->request_payload ?? [],
-                $attempt->effective_payload ?? [],
+                $attempt->request_payload ?? [],
                 $record->allowed_providers,
+                (string) $attempt->request_id,
             );
 
             $normalized = $pair->modelDriver->normalizeRequest($dto);
             $payload = $pair->modelDriver->buildProviderPayload($normalized);
+        } catch (MediaKeyStoreException) {
+            return;
         } catch (UploadRehydrationException $e) {
             $this->finalizeRehydrationFailure($record, $attempt, $e, $resultFinalizer);
 
@@ -161,7 +196,15 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
         }
 
         try {
+            if (! $guard->isActive($record->expires_at)) {
+                return;
+            }
+
             $submission = $pair->providerDriver->submit($record, $pair->modelDriver, $payload);
+
+            if (! $guard->isActive($record->expires_at)) {
+                return;
+            }
 
             $eventPayload = $submission->meta;
             unset($eventPayload['_raw_response_preserved']);
@@ -175,6 +218,10 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
                 payload: $eventPayload,
             );
         } catch (ProviderResponseException $e) {
+            if (! $guard->isActive($record->expires_at)) {
+                return;
+            }
+
             $eventRecorder->recordSubmitError(
                 requestId: (string) $record->getKey(),
                 attemptId: (string) $attempt->getKey(),
@@ -189,6 +236,10 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
 
             return;
         } catch (ProviderTransportException $e) {
+            if (! $guard->isActive($record->expires_at)) {
+                return;
+            }
+
             $eventRecorder->recordSubmitError(
                 requestId: (string) $record->getKey(),
                 attemptId: (string) $attempt->getKey(),
@@ -204,6 +255,10 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
             return;
         }
 
+        if (! $guard->isActive($record->expires_at)) {
+            return;
+        }
+
         if ($submission->status === GenerationStatus::Succeeded) {
             $rawResponse = $submission->meta['_raw_response_preserved'] ?? $submission->meta['raw_response'] ?? null;
             if (is_array($rawResponse)) {
@@ -213,16 +268,17 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
                     $attempt = $resultFinalizer->finalizeAttempt($attempt, $lifecycle);
                     $resultFinalizer->finalizeRequestFromAttempt($record->fresh() ?? $record, $attempt->fresh() ?? $attempt);
                 } else {
-                    ImageGenerationAttemptRecord::query()
-                        ->whereKey($attempt->getKey())
-                        ->whereNotIn('status', ['succeeded', 'failed', 'cancelled'])
-                        ->update([
-                            'provider_request_id' => $submission->providerRequestId,
-                            'provider_job_id' => $submission->providerJobId,
-                            'submitted_at' => now(),
-                            'status' => $lifecycle->status->value,
-                            'next_poll_at' => now()->addSeconds(60),
-                        ]);
+                    $attempt->refresh();
+
+                    if (! ($attempt->status instanceof GenerationStatus && $attempt->status->isTerminal())) {
+                        $attempt->provider_request_id = $submission->providerRequestId;
+                        $attempt->provider_job_id = $submission->providerJobId;
+                        $attempt->submitted_at = now();
+                        $attempt->status = $lifecycle->status;
+                        $attempt->next_poll_at = now()->addSeconds(60);
+                        $attempt->save();
+                    }
+
                     $stateTransitionService->projectAttemptToRequest(
                         $record->fresh() ?? $record,
                         $attempt->fresh() ?? $attempt,
@@ -246,6 +302,17 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
             if ($fallbackAttempt === null) {
                 $resultFinalizer->finalizeRequestFromAttempt($record->fresh() ?? $record, $attempt->fresh() ?? $attempt);
             }
+
+            return;
+        }
+
+        if ($submission->status->isTerminal()) {
+            $attempt = $stateTransitionService->applyAttemptSubmission($attempt, $submission);
+            $attempt = $resultFinalizer->finalizeAttempt(
+                $attempt->fresh() ?? $attempt,
+                new LifecycleUpdateData(status: $submission->status),
+            );
+            $resultFinalizer->finalizeRequestFromAttempt($record->fresh() ?? $record, $attempt->fresh() ?? $attempt);
 
             return;
         }

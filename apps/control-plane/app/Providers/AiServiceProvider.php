@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Providers;
 
 use App\Services\AI\Base\AbstractProviderDriver;
+use App\Services\AI\Filesystem\S3PrivateAclMiddleware;
 use App\Services\AI\Helpers\BinaryImageConverter;
 use App\Services\AI\Helpers\DnsPinner;
 use App\Services\AI\Helpers\DtoRehydrationHelper;
@@ -13,6 +14,8 @@ use App\Services\AI\Helpers\ImageFormatConverter;
 use App\Services\AI\Helpers\ProviderEventRecorder;
 use App\Services\AI\Lifecycle\ArtifactStorageService;
 use App\Services\AI\Lifecycle\FallbackOrchestrator;
+use App\Services\AI\Lifecycle\GenerationRetentionGuard;
+use App\Services\AI\Lifecycle\ImageStorageDiskResolver;
 use App\Services\AI\Lifecycle\OutboundWebhookPayloadFactory;
 use App\Services\AI\Lifecycle\ResultFinalizer;
 use App\Services\AI\Lifecycle\StateTransitionService;
@@ -29,7 +32,15 @@ use App\Services\AI\Providers\Vertex\VertexProviderDriver;
 use App\Services\AI\Routing\ImageRouter;
 use App\Services\AI\Routing\ProviderScorer;
 use App\Services\AI\Routing\RoutingSnapshotService;
+use App\Services\Media\MediaClock;
+use App\Services\Media\MediaEncryptionService;
+use App\Services\Media\MediaObjectJournal;
+use App\Services\Media\StagedUploadService;
+use App\Services\Media\UploadContentReader;
 use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Filesystem\AwsS3V3Adapter;
+use Illuminate\Filesystem\FilesystemAdapter;
+use Illuminate\Filesystem\FilesystemManager;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Support\ServiceProvider;
 
@@ -37,6 +48,8 @@ final class AiServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
+        $this->registerPrivateS3Driver();
+
         $this->app->bind(DnsPinner::class, HostDnsPinner::class);
 
         $this->app->singleton(Factory::class, Factory::class);
@@ -59,29 +72,44 @@ final class AiServiceProvider extends ServiceProvider
             $app[ProviderScorer::class],
         ));
 
-        $this->app->singleton(StateTransitionService::class, fn (): StateTransitionService => new StateTransitionService);
+        $this->app->singleton(StateTransitionService::class, fn (Application $app): StateTransitionService => new StateTransitionService(
+            $app[GenerationRetentionGuard::class],
+        ));
         $this->app->singleton(ArtifactStorageService::class, fn (Application $app): ArtifactStorageService => new ArtifactStorageService(
             $app[ProviderRegistry::class],
             new BinaryImageConverter(new ImageFormatConverter),
+            new ImageStorageDiskResolver,
+            $app[MediaEncryptionService::class],
+            $app[MediaObjectJournal::class],
+            $app[StagedUploadService::class],
+            $app[GenerationRetentionGuard::class],
+            new MediaClock,
         ));
 
         $this->app->singleton(ResultFinalizer::class, fn (Application $app): ResultFinalizer => new ResultFinalizer(
             $app[ArtifactStorageService::class],
             $app['events'],
             new BinaryImageConverter(new ImageFormatConverter),
+            new MediaClock,
+        ));
+
+        $this->app->singleton(DtoRehydrationHelper::class, fn (Application $app): DtoRehydrationHelper => new DtoRehydrationHelper(
+            $app[UploadContentReader::class],
+            $app[StagedUploadService::class],
         ));
 
         $this->app->singleton(FallbackOrchestrator::class, fn (Application $app): FallbackOrchestrator => new FallbackOrchestrator(
-            $app[ProviderRegistry::class],
             $app[ImageRouter::class],
-            $app[StateTransitionService::class],
-            $app[ResultFinalizer::class],
-            new DtoRehydrationHelper,
-            new ProviderEventRecorder,
+            $app[DtoRehydrationHelper::class],
+            $app[GenerationRetentionGuard::class],
+            new MediaClock,
         ));
 
         $this->app->singleton(OutboundWebhookPayloadFactory::class, fn (): OutboundWebhookPayloadFactory => new OutboundWebhookPayloadFactory);
-        $this->app->singleton(ProviderEventRecorder::class, fn (): ProviderEventRecorder => new ProviderEventRecorder);
+        $this->app->singleton(ProviderEventRecorder::class, fn (Application $app): ProviderEventRecorder => new ProviderEventRecorder(
+            $app[GenerationRetentionGuard::class],
+            $app[StagedUploadService::class],
+        ));
 
         $this->app->singleton(ModelCatalogService::class, fn (Application $app): ModelCatalogService => new ModelCatalogService(
             $app[ProviderRegistry::class],
@@ -93,6 +121,25 @@ final class AiServiceProvider extends ServiceProvider
     {
         $registry = $this->app[ProviderRegistry::class];
         $registry->assertUniqueModelCodes();
+
+        if ($this->app->environment('production')) {
+            (new ImageStorageDiskResolver)->assertConfigured();
+        }
+    }
+
+    private function registerPrivateS3Driver(): void
+    {
+        $filesystem = $this->app->make('filesystem');
+        assert($filesystem instanceof FilesystemManager);
+
+        $filesystem->extend('s3', function (Application $app, array $config) use ($filesystem): FilesystemAdapter {
+            $disk = $filesystem->createS3Driver($config);
+            assert($disk instanceof AwsS3V3Adapter);
+
+            $disk->getClient()->getHandlerList()->appendInit(new S3PrivateAclMiddleware, 'envai-s3-private-object');
+
+            return $disk;
+        });
     }
 
     /**

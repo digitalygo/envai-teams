@@ -8,6 +8,14 @@ use Illuminate\Support\Facades\DB;
 
 const UNIQUE_INDEX_NAME = 'image_generation_delivery_events_request_id_event_name_unique';
 
+const DEDUP_REQUEST_IDS = [
+    'igr_dedup_test_1',
+    'igr_dedup_test_2',
+    'igr_dedup_test_3',
+    'igr_dedup_test_4',
+    'igr_dedup_test_5',
+];
+
 function hasUniqueConstraint(): bool
 {
     $indexes = DB::select("
@@ -35,17 +43,26 @@ function addUniqueConstraint(): void
 
 beforeEach(function (): void {
     dropUniqueConstraint();
+
+    foreach (DEDUP_REQUEST_IDS as $requestId) {
+        $createdAt = now()->startOfSecond();
+
+        DB::table('image_generation_requests')->insertOrIgnore([
+            'id' => $requestId,
+            'created_at' => $createdAt,
+            'updated_at' => $createdAt,
+            'expires_at' => $createdAt->copy()->addHours(2),
+        ]);
+    }
 });
 
 afterEach(function (): void {
     ImageGenerationDeliveryEvent::query()
-        ->whereIn('request_id', [
-            'igr_dedup_test_1',
-            'igr_dedup_test_2',
-            'igr_dedup_test_3',
-            'igr_dedup_test_4',
-            'igr_dedup_test_5',
-        ])
+        ->whereIn('request_id', DEDUP_REQUEST_IDS)
+        ->delete();
+
+    DB::table('image_generation_requests')
+        ->whereIn('id', DEDUP_REQUEST_IDS)
         ->delete();
 
     addUniqueConstraint();

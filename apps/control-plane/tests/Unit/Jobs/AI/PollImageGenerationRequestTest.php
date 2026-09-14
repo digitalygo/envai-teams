@@ -2,8 +2,10 @@
 
 declare(strict_types=1);
 
+use App\Exceptions\MediaPipelineException;
 use App\Jobs\AI\PollImageGenerationRequest;
 use App\Models\ImageGenerationAttemptRecord;
+use App\Models\ImageGenerationProviderEvent;
 use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Helpers\ProviderEventRecorder;
@@ -12,8 +14,10 @@ use App\Services\AI\Lifecycle\ResultFinalizer;
 use App\Services\AI\Lifecycle\StateTransitionService;
 use App\Services\AI\ProviderDispatcher;
 use App\Services\AI\ProviderRegistry;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 
 beforeEach(function (): void {
@@ -122,4 +126,290 @@ it('polls Fal provider with canonical request model, concrete attempt model, and
 
     expect($fresh->last_polled_at)->not->toBeNull();
     expect($fresh->status)->toBe(GenerationStatus::Processing);
+});
+
+it('no-ops without polling once the generation deadline has passed', function (): void {
+    Http::fake();
+
+    $record = new ImageGenerationRequestRecord;
+    $record->model = 'google/nano-banana-2';
+    $record->provider = 'fal';
+    $record->status = GenerationStatus::Submitted;
+    $record->expires_at = now()->subMinute();
+    $record->save();
+
+    $attempt = new ImageGenerationAttemptRecord;
+    $attempt->request_id = (string) $record->getKey();
+    $attempt->attempt_number = 1;
+    $attempt->provider = 'fal';
+    $attempt->model = 'fal/google/nano-banana-2';
+    $attempt->canonical_model = 'google/nano-banana-2';
+    $attempt->status = GenerationStatus::Submitted;
+    $attempt->submitted_at = now();
+    $attempt->save();
+
+    $record->update(['current_attempt_id' => (string) $attempt->getKey()]);
+
+    $job = new PollImageGenerationRequest((string) $record->getKey());
+    $job->handle(
+        app(ProviderRegistry::class),
+        app(ProviderDispatcher::class),
+        app(StateTransitionService::class),
+        app(ResultFinalizer::class),
+        app(FallbackOrchestrator::class),
+        app(ProviderEventRecorder::class),
+    );
+
+    Http::assertNothingSent();
+    expect($attempt->refresh()->last_polled_at)->toBeNull();
+});
+
+function pollRecordAndAttempt(array $recordOverrides = [], array $attemptOverrides = []): array
+{
+    $record = new ImageGenerationRequestRecord;
+    $record->model = 'google/nano-banana-2';
+    $record->webhook_url = 'https://example.com/webhook';
+    $record->provider = 'fal';
+    $record->provider_driver = 'App\\Services\\AI\\Fal\\FalProviderDriver';
+    $record->model_driver = 'App\\Services\\AI\\Fal\\Images\\NanoBanana2';
+    $record->provider_job_id = 'req-int-poll';
+    $record->callback_token = 'test-token';
+    $record->status = GenerationStatus::Submitted;
+    $record->submitted_at = now();
+    $record->request_payload = ['prompt' => 'A test prompt'];
+
+    foreach ($recordOverrides as $key => $value) {
+        $record->{$key} = $value;
+    }
+
+    assertGenerationDeadline($record);
+    $record->save();
+
+    $attempt = new ImageGenerationAttemptRecord;
+    $attempt->request_id = (string) $record->getKey();
+    $attempt->attempt_number = 1;
+    $attempt->provider = 'fal';
+    $attempt->model = 'fal/google/nano-banana-2';
+    $attempt->canonical_model = 'google/nano-banana-2';
+    $attempt->provider_driver = 'App\\Services\\AI\\Fal\\FalProviderDriver';
+    $attempt->model_driver = 'App\\Services\\AI\\Fal\\Images\\NanoBanana2';
+    $attempt->callback_token = 'test-token';
+    $attempt->status = GenerationStatus::Submitted;
+    $attempt->submitted_at = now();
+    $attempt->request_payload = ['prompt' => 'A test prompt'];
+
+    foreach ($attemptOverrides as $key => $value) {
+        $attempt->{$key} = $value;
+    }
+
+    $attempt->save();
+
+    $record->forceFill(['current_attempt_id' => (string) $attempt->getKey()])->save();
+
+    return [$record->refresh(), $attempt->refresh()];
+}
+
+function assertGenerationDeadline(ImageGenerationRequestRecord $record): void
+{
+    if ($record->expires_at === null) {
+        assignGenerationDeadline($record);
+    }
+}
+
+it('no-ops for a terminal request', function (): void {
+    Http::fake();
+
+    [$record] = pollRecordAndAttempt(['status' => GenerationStatus::Succeeded]);
+
+    $job = new PollImageGenerationRequest((string) $record->getKey());
+    $job->handle(
+        app(ProviderRegistry::class),
+        app(ProviderDispatcher::class),
+        app(StateTransitionService::class),
+        app(ResultFinalizer::class),
+        app(FallbackOrchestrator::class),
+        app(ProviderEventRecorder::class),
+    );
+
+    Http::assertNothingSent();
+});
+
+it('no-ops when the record has no current attempt', function (): void {
+    Http::fake();
+
+    [$record] = pollRecordAndAttempt();
+    $record->forceFill(['current_attempt_id' => null])->save();
+
+    $job = new PollImageGenerationRequest((string) $record->getKey());
+    $job->handle(
+        app(ProviderRegistry::class),
+        app(ProviderDispatcher::class),
+        app(StateTransitionService::class),
+        app(ResultFinalizer::class),
+        app(FallbackOrchestrator::class),
+        app(ProviderEventRecorder::class),
+    );
+
+    Http::assertNothingSent();
+});
+
+it('recovers the parent for a terminal current attempt', function (): void {
+    Http::fake();
+
+    [$record] = pollRecordAndAttempt([], ['status' => GenerationStatus::Succeeded]);
+
+    $job = new PollImageGenerationRequest((string) $record->getKey());
+    $job->handle(
+        app(ProviderRegistry::class),
+        app(ProviderDispatcher::class),
+        app(StateTransitionService::class),
+        app(ResultFinalizer::class),
+        app(FallbackOrchestrator::class),
+        app(ProviderEventRecorder::class),
+    );
+
+    expect($record->refresh()->status)->toBe(GenerationStatus::Succeeded);
+});
+
+it('no-ops for a superseded attempt', function (): void {
+    Http::fake();
+
+    [$record, $attempt] = pollRecordAndAttempt([], ['status' => GenerationStatus::Submitted]);
+    $attempt->forceFill(['superseded_at' => now()])->save();
+
+    $job = new PollImageGenerationRequest((string) $record->getKey());
+    $job->handle(
+        app(ProviderRegistry::class),
+        app(ProviderDispatcher::class),
+        app(StateTransitionService::class),
+        app(ResultFinalizer::class),
+        app(FallbackOrchestrator::class),
+        app(ProviderEventRecorder::class),
+    );
+
+    Http::assertNothingSent();
+});
+
+it('records a polling error and throws a generic retryable exception on provider failure', function (): void {
+    Http::fake(['queue.fal.run/*' => Http::response(['error' => 'boom'], 500)]);
+
+    [$record] = pollRecordAndAttempt();
+
+    $job = new PollImageGenerationRequest((string) $record->getKey());
+
+    expect(fn () => $job->handle(
+        app(ProviderRegistry::class),
+        app(ProviderDispatcher::class),
+        app(StateTransitionService::class),
+        app(ResultFinalizer::class),
+        app(FallbackOrchestrator::class),
+        app(ProviderEventRecorder::class),
+    ))->toThrow(MediaPipelineException::class);
+
+    expect(ImageGenerationProviderEvent::query()->where('event_kind', 'polling-error')->count())->toBeGreaterThanOrEqual(1);
+});
+
+it('records a polling error and throws a generic retryable exception on transport failure', function (): void {
+    Http::fake(fn () => throw new ConnectionException('down'));
+
+    [$record] = pollRecordAndAttempt();
+
+    $job = new PollImageGenerationRequest((string) $record->getKey());
+
+    expect(fn () => $job->handle(
+        app(ProviderRegistry::class),
+        app(ProviderDispatcher::class),
+        app(StateTransitionService::class),
+        app(ResultFinalizer::class),
+        app(FallbackOrchestrator::class),
+        app(ProviderEventRecorder::class),
+    ))->toThrow(MediaPipelineException::class);
+
+    expect(ImageGenerationProviderEvent::query()->where('event_kind', 'polling-error')->count())->toBeGreaterThanOrEqual(1);
+});
+
+it('stops after polling when the attempt was superseded by another connection', function (): void {
+    [$record, $attempt] = pollRecordAndAttempt();
+
+    Http::fake([
+        'queue.fal.run/*' => function () use ($attempt) {
+            DB::table('image_generation_attempts')
+                ->where('id', (string) $attempt->getKey())
+                ->update(['superseded_at' => now()]);
+
+            return Http::response(['request_id' => 'req-int-poll', 'status' => 'IN_PROGRESS'], 200);
+        },
+    ]);
+
+    $job = new PollImageGenerationRequest((string) $record->getKey());
+    $job->handle(
+        app(ProviderRegistry::class),
+        app(ProviderDispatcher::class),
+        app(StateTransitionService::class),
+        app(ResultFinalizer::class),
+        app(FallbackOrchestrator::class),
+        app(ProviderEventRecorder::class),
+    );
+
+    expect($attempt->refresh()->last_polled_at)->toBeNull();
+});
+
+it('finalizes the parent when a terminal failure has no fallback candidate', function (): void {
+    [$record, $attempt] = pollRecordAndAttempt();
+
+    Http::fake([
+        'queue.fal.run/*' => Http::response(['request_id' => 'req-int-poll', 'status' => 'ERROR', 'error' => 'boom'], 200),
+    ]);
+
+    $job = new PollImageGenerationRequest((string) $record->getKey());
+    $job->handle(
+        app(ProviderRegistry::class),
+        app(ProviderDispatcher::class),
+        app(StateTransitionService::class),
+        app(ResultFinalizer::class),
+        app(FallbackOrchestrator::class),
+        app(ProviderEventRecorder::class),
+    );
+
+    expect($attempt->refresh()->status)->toBe(GenerationStatus::Failed);
+    expect($record->refresh()->status)->toBe(GenerationStatus::Failed);
+});
+
+it('reaches the finalizer on a retried identical terminal polling payload', function (): void {
+    [$record, $attempt] = pollRecordAndAttempt();
+
+    Http::fake([
+        'queue.fal.run/*' => Http::response(['request_id' => 'req-int-poll', 'status' => 'ERROR', 'error' => 'boom'], 200),
+    ]);
+
+    $recorder = app(ProviderEventRecorder::class);
+    $payload = ['request_id' => 'req-int-poll', 'status' => 'ERROR'];
+    $payloadHash = $recorder->payloadHash((string) $record->getKey(), $payload);
+
+    DB::table('image_generation_provider_events')->insert([
+        'id' => (string) (new ImageGenerationProviderEvent)->newUniqueId(),
+        'request_id' => (string) $record->getKey(),
+        'attempt_id' => (string) $attempt->getKey(),
+        'provider' => 'fal',
+        'event_kind' => 'polling',
+        'payload_hash' => $payloadHash,
+        'payload' => json_encode($payload),
+        'status' => 'accepted',
+        'processed_at' => now(),
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+
+    $job = new PollImageGenerationRequest((string) $record->getKey());
+    $job->handle(
+        app(ProviderRegistry::class),
+        app(ProviderDispatcher::class),
+        app(StateTransitionService::class),
+        app(ResultFinalizer::class),
+        app(FallbackOrchestrator::class),
+        $recorder,
+    );
+
+    expect($record->refresh()->status)->toBe(GenerationStatus::Failed);
+    expect(ImageGenerationProviderEvent::query()->where('event_kind', 'polling')->count())->toBeGreaterThanOrEqual(2);
 });

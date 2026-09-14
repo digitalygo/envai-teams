@@ -7,7 +7,10 @@ use App\Models\ImageGenerationProviderEvent;
 use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Enums\ProviderEventStatus;
+use App\Services\Media\Contracts\MediaKeyStore;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Tests\Support\InMemoryMediaKeyStore;
 
 beforeEach(function (): void {
     Http::fake();
@@ -15,7 +18,7 @@ beforeEach(function (): void {
     app()->detectEnvironment(fn () => 'testing');
 });
 
-function makeTestRecordAndAttempt(string $callbackToken, string $providerJobId, bool $withProviderIds = true): array
+function makeTestRecordAndAttempt(string $callbackToken, string $providerJobId, bool $withProviderIds = true, ?DateTimeInterface $expiresAt = null): array
 {
     $record = new ImageGenerationRequestRecord;
     $record->model = 'google/nano-banana-2';
@@ -25,6 +28,7 @@ function makeTestRecordAndAttempt(string $callbackToken, string $providerJobId, 
     $record->model_driver = 'App\\Services\\AI\\Providers\\Replicate\\Images\\NanoBanana2';
     $record->status = GenerationStatus::Processing;
     $record->submitted_at = now();
+    assignGenerationDeadline($record, $expiresAt);
     $record->save();
 
     $attempt = new ImageGenerationAttemptRecord;
@@ -79,7 +83,46 @@ describe('ProviderWebhook Handle action', function (): void {
             ->assertJson(['status' => 'ok']);
     });
 
-    it('accepts unmatched webhook as orphan event', function (): void {
+    it('ignores a webhook for a superseded attempt', function (): void {
+        $setup = makeTestRecordAndAttempt('tok-superseded', 'job-superseded');
+
+        $setup['attempt']->update(['superseded_at' => now()]);
+
+        $this->postJson(
+            '/api/v1/webhooks/providers/replicate?callback_token=tok-superseded',
+            ['id' => 'job-superseded', 'status' => 'processing'],
+        )->assertStatus(200)->assertJson(['status' => 'ok']);
+
+        expect(ImageGenerationProviderEvent::query()->count())->toBe(0);
+    });
+
+    it('ignores a webhook for a terminal attempt', function (): void {
+        $setup = makeTestRecordAndAttempt('tok-terminal', 'job-terminal');
+
+        $setup['attempt']->update(['status' => GenerationStatus::Succeeded->value]);
+
+        $this->postJson(
+            '/api/v1/webhooks/providers/replicate?callback_token=tok-terminal',
+            ['id' => 'job-terminal', 'status' => 'processing'],
+        )->assertStatus(200)->assertJson(['status' => 'ok']);
+
+        expect(ImageGenerationProviderEvent::query()->count())->toBe(0);
+    });
+
+    it('ignores a webhook when the request points at another current attempt', function (): void {
+        $setup = makeTestRecordAndAttempt('tok-noncurrent', 'job-noncurrent');
+
+        $setup['record']->update(['current_attempt_id' => 'iga_01ARZ3NDEKTSV4RRFFQ69G5FAV']);
+
+        $this->postJson(
+            '/api/v1/webhooks/providers/replicate?callback_token=tok-noncurrent',
+            ['id' => 'job-noncurrent', 'status' => 'processing'],
+        )->assertStatus(200)->assertJson(['status' => 'ok']);
+
+        expect(ImageGenerationProviderEvent::query()->count())->toBe(0);
+    });
+
+    it('acknowledges an unmatched webhook with 200 and persists nothing', function (): void {
         $response = $this->postJson(
             '/api/v1/webhooks/providers/replicate?callback_token=tok-mismatch-job',
             ['id' => 'job-different', 'status' => 'processing'],
@@ -88,13 +131,44 @@ describe('ProviderWebhook Handle action', function (): void {
         $response->assertStatus(200)
             ->assertJson(['status' => 'ok']);
 
-        $event = ImageGenerationProviderEvent::query()
-            ->where('provider_event_id', 'job-different')
-            ->orderByDesc('processed_at')
-            ->first();
+        expect(ImageGenerationProviderEvent::query()->count())->toBe(0);
+    });
 
-        expect($event)->not->toBeNull();
-        expect($event->status)->toBe(ProviderEventStatus::Unmatched->value);
+    it('rejects a callback whose token matches but provider ids do not', function (): void {
+        makeTestRecordAndAttempt('tok-mismatch-ids', 'job-real');
+
+        $response = $this->postJson(
+            '/api/v1/webhooks/providers/replicate?callback_token=tok-mismatch-ids',
+            ['id' => 'job-other', 'status' => 'processing'],
+        );
+
+        $response->assertStatus(200)->assertJson(['status' => 'ok']);
+        expect(ImageGenerationProviderEvent::query()->count())->toBe(0);
+    });
+
+    it('acknowledges a webhook for an expired generation without persisting', function (): void {
+        makeTestRecordAndAttempt('tok-expired', 'job-expired', true, now()->subMinute());
+
+        $response = $this->postJson(
+            '/api/v1/webhooks/providers/replicate?callback_token=tok-expired',
+            ['id' => 'job-expired', 'status' => 'processing'],
+        );
+
+        $response->assertStatus(200)->assertJson(['status' => 'ok']);
+        expect(ImageGenerationProviderEvent::query()->count())->toBe(0);
+    });
+
+    it('finalizes a matched terminal failure webhook', function (): void {
+        $setup = makeTestRecordAndAttempt('tok-fail', 'job-fail');
+
+        $response = $this->postJson(
+            '/api/v1/webhooks/providers/replicate?callback_token=tok-fail',
+            ['id' => 'job-fail', 'status' => 'failed', 'error' => 'boom'],
+        );
+
+        $response->assertStatus(200)->assertJson(['status' => 'ok']);
+        expect($setup['record']->refresh()->status)->toBe(GenerationStatus::Failed);
+        expect(ImageGenerationProviderEvent::query()->count())->toBe(1);
     });
 
     it('falls back to provider job ID lookup on attempt row', function (): void {
@@ -123,6 +197,8 @@ describe('ProviderWebhook Handle action', function (): void {
         $attempt->status = GenerationStatus::Submitted;
         $attempt->submitted_at = now();
         $attempt->save();
+
+        $record->update(['current_attempt_id' => (string) $attempt->getKey()]);
 
         $response = $this->postJson(
             '/api/v1/webhooks/providers/replicate',
@@ -189,7 +265,7 @@ describe('ProviderWebhook Handle action', function (): void {
             ]);
     });
 
-    it('records duplicate webhook as ignored duplicate and still returns ok', function (): void {
+    it('drops a duplicate webhook and still returns ok', function (): void {
         $setup = makeTestRecordAndAttempt('tok-dup', 'job-dup');
 
         $this->postJson(
@@ -208,10 +284,105 @@ describe('ProviderWebhook Handle action', function (): void {
 
         $events = ImageGenerationProviderEvent::query()
             ->where('request_id', $setup['record']->getKey())
-            ->orderBy('id')
             ->get();
 
-        expect($events)->toHaveCount(2);
-        expect($events->last()->status)->toBe(ProviderEventStatus::IgnoredDuplicate->value);
+        expect($events)->toHaveCount(1);
+        expect($events->last()->status)->toBe(ProviderEventStatus::Accepted->value);
+    });
+
+    it('applies one uniform throttle to matched and unknown callbacks', function (): void {
+        makeTestRecordAndAttempt('tok-throttle', 'job-throttle');
+
+        for ($i = 0; $i < 60; $i++) {
+            $this->postJson(
+                '/api/v1/webhooks/providers/replicate?callback_token=tok-throttle',
+                ['id' => 'job-throttle', 'status' => 'processing'],
+            )->assertStatus(200);
+        }
+
+        for ($i = 0; $i < 60; $i++) {
+            $this->postJson(
+                '/api/v1/webhooks/providers/replicate?callback_token=unknown-'.$i,
+                ['id' => 'unknown-'.$i, 'status' => 'processing'],
+            )->assertStatus(200);
+        }
+
+        $this->postJson(
+            '/api/v1/webhooks/providers/replicate?callback_token=tok-throttle',
+            ['id' => 'job-throttle', 'status' => 'processing'],
+        )->assertStatus(429);
+    });
+});
+
+describe('ProviderWebhook event lifecycle', function (): void {
+    it('fails closed without recording when the generation key is missing', function (): void {
+        $setup = makeTestRecordAndAttempt('tok-keyless', 'job-keyless');
+
+        app()->instance(MediaKeyStore::class, new InMemoryMediaKeyStore);
+        config()->set('envai.media.encryption_enabled', true);
+
+        $response = $this->postJson(
+            '/api/v1/webhooks/providers/replicate?callback_token=tok-keyless',
+            ['id' => 'job-keyless', 'status' => 'processing'],
+        );
+
+        $response->assertStatus(200);
+
+        expect(ImageGenerationProviderEvent::query()->where('request_id', $setup['record']->getKey())->count())->toBe(0);
+    });
+
+    it('marks a live processing error as failed-processing and permits a retry with the same payload', function (): void {
+        $setup = makeTestRecordAndAttempt('tok-retry', 'job-retry');
+
+        DB::table('image_generation_attempts')
+            ->where('id', (string) $setup['attempt']->getKey())
+            ->update(['model' => 'unknown/model']);
+
+        $this->postJson(
+            '/api/v1/webhooks/providers/replicate?callback_token=tok-retry',
+            ['id' => 'job-retry', 'status' => 'processing'],
+        )->assertStatus(200);
+
+        $event = ImageGenerationProviderEvent::query()->where('request_id', $setup['record']->getKey())->firstOrFail();
+        expect($event->status)->toBe(ProviderEventStatus::FailedProcessing->value);
+
+        DB::table('image_generation_attempts')
+            ->where('id', (string) $setup['attempt']->getKey())
+            ->update(['model' => 'replicate/google/nano-banana-2']);
+
+        $this->postJson(
+            '/api/v1/webhooks/providers/replicate?callback_token=tok-retry',
+            ['id' => 'job-retry', 'status' => 'processing'],
+        )->assertStatus(200);
+
+        expect($event->refresh()->status)->toBe(ProviderEventStatus::Accepted->value);
+        expect(ImageGenerationProviderEvent::query()->where('request_id', $setup['record']->getKey())->count())->toBe(1);
+    });
+
+    it('retries a stale processing event instead of treating it as a live duplicate', function (): void {
+        $setup = makeTestRecordAndAttempt('tok-stale', 'job-stale');
+
+        $payload = ['id' => 'job-stale', 'status' => 'processing'];
+
+        $this->postJson(
+            '/api/v1/webhooks/providers/replicate?callback_token=tok-stale',
+            $payload,
+        )->assertStatus(200);
+
+        $event = ImageGenerationProviderEvent::query()->where('request_id', $setup['record']->getKey())->firstOrFail();
+
+        DB::table('image_generation_provider_events')->where('id', $event->getKey())->update([
+            'status' => ProviderEventStatus::Processing->value,
+            'processed_at' => null,
+            'updated_at' => now()->subMinutes(2),
+        ]);
+
+        $this->postJson(
+            '/api/v1/webhooks/providers/replicate?callback_token=tok-stale',
+            $payload,
+        )->assertStatus(200);
+
+        expect($event->refresh()->status)->toBe(ProviderEventStatus::Accepted->value);
+        expect(ImageGenerationProviderEvent::query()->where('request_id', $setup['record']->getKey())->count())->toBe(1);
     });
 });

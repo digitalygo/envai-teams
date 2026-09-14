@@ -6,14 +6,19 @@ namespace App\Services\AI\Lifecycle;
 
 use App\Events\AI\ImageGenerationFinalized;
 use App\Models\ImageGenerationAttemptRecord;
+use App\Models\ImageGenerationDeliveryEvent;
 use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Data\Internal\LifecycleUpdateData;
 use App\Services\AI\Data\Responses\GeneratedImageData;
 use App\Services\AI\Data\Responses\StoredArtifactData;
+use App\Services\AI\Enums\ClientWebhookDeliveryStatus;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Helpers\BinaryImageConverter;
+use App\Services\Media\MediaClock;
 use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Throwable;
 
 final class ResultFinalizer
 {
@@ -21,6 +26,7 @@ final class ResultFinalizer
         private readonly ArtifactStorageService $artifactStorageService,
         private readonly Dispatcher $events,
         private readonly BinaryImageConverter $binaryImageConverter,
+        private readonly MediaClock $clock,
     ) {}
 
     public function finalizeAttempt(
@@ -35,30 +41,25 @@ final class ResultFinalizer
             return $attempt;
         }
 
-        DB::transaction(function () use ($attempt, $update): void {
-            $locked = ImageGenerationAttemptRecord::query()
-                ->whereKey($attempt->getKey())
-                ->lockForUpdate()
-                ->first();
+        $claim = $this->claimAttempt($attempt);
 
-            if ($locked === null) {
-                return;
-            }
+        if ($claim === null) {
+            return $attempt->fresh() ?? $attempt;
+        }
 
-            if ($locked->status instanceof GenerationStatus && $locked->status->isTerminal()) {
-                return;
-            }
+        [$lockedAttempt, $expiresAt] = $claim;
+        $files = [];
+        $payload = [];
 
-            $payload = [];
-
+        try {
             if ($update->response !== null) {
-                $targetFormat = $locked->request_payload['format'] ?? null;
-                $files = $this->artifactStorageService->persistGeneratedImagesForAttempt($locked, $update->response, $targetFormat);
+                $targetFormat = $lockedAttempt->request_payload['format'] ?? null;
+                $files = $this->artifactStorageService->persistGeneratedImagesForAttempt($lockedAttempt, $update->response, $targetFormat, $expiresAt);
                 $effectiveFormat = $targetFormat
                     ?? ($files !== [] ? $this->binaryImageConverter->formatFromMimeType($files[0]->mimeType) : null);
 
                 $payload['result_payload'] = [
-                    'model' => $locked->canonical_model,
+                    'model' => $lockedAttempt->canonical_model,
                     'provider' => $update->response->provider,
                     'prompt' => $update->response->prompt,
                     'images' => $this->buildResultImages($update->response->images, $files),
@@ -68,14 +69,7 @@ final class ResultFinalizer
                     'quality' => $update->response->quality,
                     'warnings' => $update->response->warnings,
                 ];
-                $payload['result_files'] = array_map(fn ($f) => array_filter([
-                    'disk' => $f->disk,
-                    'path' => $f->path,
-                    'mime_type' => $f->mimeType,
-                    'size' => $f->size,
-                    'public_url' => $f->publicUrl,
-                    'download_url' => $f->downloadUrl,
-                ], fn ($v): bool => $v !== null), $files);
+                $payload['result_files'] = $this->resultFileDescriptors($files);
 
                 if ($update->price !== null) {
                     $payload['price_amount_micros'] = $update->price->amountMicros;
@@ -91,20 +85,120 @@ final class ResultFinalizer
                     'message' => $update->failure->message,
                     'meta' => $update->failure->meta,
                 ];
+                $payload['error_code'] = $update->failure->code;
+            }
+        } catch (Throwable $e) {
+            $this->artifactStorageService->deleteStored($files);
+
+            throw $e;
+        }
+
+        $published = false;
+
+        try {
+            $published = $this->publishAttempt($attempt, $update, $payload);
+        } catch (Throwable $e) {
+            $this->artifactStorageService->deleteStored($files);
+
+            throw $e;
+        }
+
+        if (! $published) {
+            $this->artifactStorageService->deleteStored($files);
+        }
+
+        return $attempt->fresh() ?? $attempt;
+    }
+
+    private function claimAttempt(ImageGenerationAttemptRecord $attempt): ?array
+    {
+        return DB::transaction(function () use ($attempt): ?array {
+            $lockedRequest = ImageGenerationRequestRecord::query()
+                ->whereKey($attempt->request_id)
+                ->lockForUpdate()
+                ->first();
+
+            if ($lockedRequest === null) {
+                return null;
             }
 
+            $expiresAt = $this->requestDeadline($lockedRequest->expires_at);
+
+            if ($expiresAt === null) {
+                return null;
+            }
+
+            $locked = ImageGenerationAttemptRecord::query()
+                ->whereKey($attempt->getKey())
+                ->lockForUpdate()
+                ->first();
+
+            if ($locked === null) {
+                return null;
+            }
+
+            if ($locked->status instanceof GenerationStatus && $locked->status->isTerminal()) {
+                return null;
+            }
+
+            if (! $this->clock->isActive($expiresAt)) {
+                return null;
+            }
+
+            return [$locked, $expiresAt];
+        });
+    }
+
+    private function publishAttempt(
+        ImageGenerationAttemptRecord $attempt,
+        LifecycleUpdateData $update,
+        array $payload,
+    ): bool {
+        return DB::transaction(function () use ($attempt, $update, $payload): bool {
+            $lockedRequest = ImageGenerationRequestRecord::query()
+                ->whereKey($attempt->request_id)
+                ->lockForUpdate()
+                ->first();
+
+            if ($lockedRequest === null) {
+                return false;
+            }
+
+            if ($this->requestDeadline($lockedRequest->expires_at) === null) {
+                return false;
+            }
+
+            $locked = ImageGenerationAttemptRecord::query()
+                ->whereKey($attempt->getKey())
+                ->lockForUpdate()
+                ->first();
+
+            if ($locked === null) {
+                return false;
+            }
+
+            if ($locked->status instanceof GenerationStatus && $locked->status->isTerminal()) {
+                return false;
+            }
+
+            $completedAt = $this->clock->now();
+
             $payload['status'] = $update->status->value;
-            $payload['completed_at'] = now();
+            $payload['completed_at'] = $completedAt;
             $payload['next_poll_at'] = null;
 
-            if ($attempt->submitted_at !== null) {
-                $payload['latency_ms'] = (int) $attempt->submitted_at->diffInMilliseconds(now());
+            if ($locked->submitted_at !== null) {
+                $payload['latency_ms'] = (int) $locked->submitted_at->diffInMilliseconds($completedAt);
+            }
+
+            if (! $this->clock->isActive($lockedRequest->expires_at)) {
+                return false;
             }
 
             $locked->update($payload);
-        });
 
-        return $attempt->fresh() ?? $attempt;
+            return true;
+        });
     }
 
     public function finalizeRequestFromAttempt(
@@ -131,6 +225,27 @@ final class ResultFinalizer
         $rowsUpdated = 0;
 
         DB::transaction(function () use ($record, $attempt, $attemptId, &$rowsUpdated): void {
+            $locked = ImageGenerationRequestRecord::query()
+                ->whereKey($record->getKey())
+                ->lockForUpdate()
+                ->first();
+
+            if ($locked === null) {
+                return;
+            }
+
+            if ($this->requestDeadline($locked->expires_at) === null) {
+                return;
+            }
+
+            if ($locked->current_attempt_id !== $attemptId) {
+                return;
+            }
+
+            if ($locked->status instanceof GenerationStatus && $locked->status->isTerminal()) {
+                return;
+            }
+
             $payload = [
                 'status' => $attempt->status->value,
                 'provider' => $attempt->provider,
@@ -145,11 +260,11 @@ final class ResultFinalizer
             if ($attempt->result_payload !== null) {
                 $payload['result_payload'] = $attempt->result_payload;
                 $payload['result_files'] = $attempt->result_files;
-                $payload['expires_at'] = now()->addDay();
             }
 
             if ($attempt->error_payload !== null) {
                 $payload['error_payload'] = $attempt->error_payload;
+                $payload['error_code'] = $attempt->error_code;
             }
 
             if ($attempt->price_amount_micros !== null) {
@@ -160,12 +275,12 @@ final class ResultFinalizer
             }
 
             $pricedAttempts = ImageGenerationAttemptRecord::query()
-                ->where('request_id', (string) $record->getKey())
+                ->where('request_id', (string) $locked->getKey())
                 ->whereNotNull('price_amount_micros')
                 ->get(['price_amount_micros', 'price_currency']);
 
             $attemptsTotal = ImageGenerationAttemptRecord::query()
-                ->where('request_id', (string) $record->getKey())
+                ->where('request_id', (string) $locked->getKey())
                 ->count();
 
             $totalMicros = 0;
@@ -186,19 +301,17 @@ final class ResultFinalizer
                 $payload['cost_usd'] = round($totalMicros / 1_000_000, 8);
             }
 
-            if ($record->submitted_at !== null) {
-                $payload['duration_ms'] = (int) $record->submitted_at->diffInMilliseconds(now());
+            if ($locked->submitted_at !== null) {
+                $payload['duration_ms'] = (int) $locked->submitted_at->diffInMilliseconds(now());
             }
 
-            $rowsUpdated = ImageGenerationRequestRecord::query()
-                ->whereKey($record->getKey())
-                ->where('current_attempt_id', $attemptId)
-                ->whereNotIn('status', [
-                    GenerationStatus::Succeeded->value,
-                    GenerationStatus::Failed->value,
-                    GenerationStatus::Cancelled->value,
-                ])
-                ->update($payload);
+            if (! $this->clock->isActive($locked->expires_at)) {
+                return;
+            }
+
+            $locked->update($payload);
+            $this->ensureDeliveryObligation($locked);
+            $rowsUpdated = 1;
         });
 
         $record->refresh();
@@ -228,25 +341,41 @@ final class ResultFinalizer
             return $record;
         }
 
-        $didFinalize = DB::transaction(function () use ($record, $update): bool {
+        $claim = DB::transaction(function () use ($record): ?array {
             $locked = ImageGenerationRequestRecord::query()
                 ->whereKey($record->getKey())
                 ->lockForUpdate()
                 ->first();
 
             if ($locked === null) {
-                return false;
+                return null;
             }
 
             if ($locked->status instanceof GenerationStatus && $locked->status->isTerminal()) {
-                return false;
+                return null;
             }
 
-            $payload = [];
+            $expiresAt = $this->requestDeadline($locked->expires_at);
 
+            if ($expiresAt === null) {
+                return null;
+            }
+
+            return [$locked, $expiresAt];
+        });
+
+        if ($claim === null) {
+            return $record->refresh();
+        }
+
+        [$locked, $expiresAt] = $claim;
+        $files = [];
+        $payload = [];
+
+        try {
             if ($update->response !== null) {
                 $targetFormat = $locked->request_payload['format'] ?? null;
-                $files = $this->artifactStorageService->persistGeneratedImages($locked, $update->response, $targetFormat);
+                $files = $this->artifactStorageService->persistGeneratedImages($locked, $update->response, $targetFormat, $expiresAt);
                 $effectiveFormat = $targetFormat
                     ?? ($files !== [] ? $this->binaryImageConverter->formatFromMimeType($files[0]->mimeType) : null);
 
@@ -261,14 +390,7 @@ final class ResultFinalizer
                     'quality' => $update->response->quality,
                     'warnings' => $update->response->warnings,
                 ];
-                $payload['result_files'] = array_map(fn ($f) => array_filter([
-                    'disk' => $f->disk,
-                    'path' => $f->path,
-                    'mime_type' => $f->mimeType,
-                    'size' => $f->size,
-                    'public_url' => $f->publicUrl,
-                    'download_url' => $f->downloadUrl,
-                ], fn ($v): bool => $v !== null), $files);
+                $payload['result_files'] = $this->resultFileDescriptors($files);
 
                 if ($update->price !== null) {
                     $payload['price_amount_micros'] = $update->price->amountMicros;
@@ -284,25 +406,28 @@ final class ResultFinalizer
                     'message' => $update->failure->message,
                     'meta' => $update->failure->meta,
                 ];
+                $payload['error_code'] = $update->failure->code;
             }
+        } catch (Throwable $e) {
+            $this->artifactStorageService->deleteStored($files);
 
-            $payload['status'] = $update->status->value;
-            $payload['completed_at'] = now();
-            $payload['next_poll_at'] = null;
+            throw $e;
+        }
 
-            if ($update->response !== null && $files !== []) {
-                $payload['expires_at'] = now()->addDay();
-            }
+        $didFinalize = false;
 
-            $locked->update($payload);
+        try {
+            $didFinalize = $this->publishRequest($record, $update, $payload);
+        } catch (Throwable $e) {
+            $this->artifactStorageService->deleteStored($files);
 
-            return true;
-        });
-
-        $record->refresh();
+            throw $e;
+        }
 
         if (! $didFinalize) {
-            return $record;
+            $this->artifactStorageService->deleteStored($files);
+
+            return $record->refresh();
         }
 
         $this->events->dispatch(new ImageGenerationFinalized(
@@ -310,7 +435,92 @@ final class ResultFinalizer
             status: $update->status,
         ));
 
-        return $record;
+        return $record->refresh();
+    }
+
+    private function publishRequest(
+        ImageGenerationRequestRecord $record,
+        LifecycleUpdateData $update,
+        array $payload,
+    ): bool {
+        return DB::transaction(function () use ($record, $update, $payload): bool {
+            $locked = ImageGenerationRequestRecord::query()
+                ->whereKey($record->getKey())
+                ->lockForUpdate()
+                ->first();
+
+            if ($locked === null) {
+                return false;
+            }
+
+            if ($locked->status instanceof GenerationStatus && $locked->status->isTerminal()) {
+                return false;
+            }
+
+            if ($this->requestDeadline($locked->expires_at) === null) {
+                return false;
+            }
+
+            $payload['status'] = $update->status->value;
+            $payload['completed_at'] = now();
+            $payload['next_poll_at'] = null;
+
+            if (! $this->clock->isActive($locked->expires_at)) {
+                return false;
+            }
+
+            $locked->update($payload);
+            $this->ensureDeliveryObligation($locked);
+
+            return true;
+        });
+    }
+
+    private function ensureDeliveryObligation(ImageGenerationRequestRecord $request): void
+    {
+        $webhookUrl = $request->webhook_url;
+
+        if ($webhookUrl === null || $webhookUrl === '' || $webhookUrl === '0') {
+            return;
+        }
+
+        ImageGenerationDeliveryEvent::query()->firstOrCreate(
+            [
+                'request_id' => (string) $request->getKey(),
+                'event_name' => 'image_generation_finalized',
+            ],
+            [
+                'target_url' => $webhookUrl,
+                'payload' => [],
+                'attempt_count' => 0,
+                'status' => ClientWebhookDeliveryStatus::Pending,
+            ],
+        );
+    }
+
+    private function resultFileDescriptors(array $files): array
+    {
+        return array_map(fn (StoredArtifactData $f): array => array_filter([
+            'artifact_id' => $f->artifactId,
+            'disk' => $f->disk,
+            'object_key' => $f->objectKey,
+            'mime_type' => $f->mimeType,
+            'size' => $f->size,
+            'envelope' => $f->envelope,
+            'wrapped_key' => $f->wrappedKey,
+            'download_url' => $f->downloadUrl,
+        ], fn ($v): bool => $v !== null), $files);
+    }
+
+    private function requestDeadline(?Carbon $expiresAt): ?Carbon
+    {
+        if (! $this->clock->isActive($expiresAt)) {
+            return null;
+        }
+
+        assert($expiresAt !== null);
+
+        return $expiresAt;
     }
 
     /**
@@ -324,7 +534,7 @@ final class ResultFinalizer
             $file = $files[$index] ?? null;
             $actualMimeType = $file?->mimeType ?? $img->mimeType;
             $actualFormat = $this->binaryImageConverter->formatFromMimeType($actualMimeType);
-            $localUrl = $file?->downloadUrl ?? $file?->publicUrl ?? null;
+            $localUrl = $file?->downloadUrl;
 
             return [
                 'provider_asset_id' => $img->providerAssetId,

@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Data\Internal\LifecycleUpdateData;
 use App\Services\AI\Data\Internal\ProviderSubmissionResultData;
@@ -145,5 +146,79 @@ describe('StateTransitionService', function (): void {
         expect($result->provider_job_id)->toBe('j-2');
         expect($result->submitted_at)->not->toBeNull();
         expect($result->next_poll_at)->not->toBeNull();
+    });
+
+    it('projectAttemptToRequest never projects a terminal attempt onto a non-terminal parent', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'test/model';
+        $record->status = GenerationStatus::Processing;
+        $record->current_attempt_id = 'iga_terminal';
+        $record->save();
+
+        $attempt = new ImageGenerationAttemptRecord;
+        $attempt->id = 'iga_terminal';
+        $attempt->request_id = (string) $record->getKey();
+        $attempt->attempt_number = 1;
+        $attempt->provider = 'replicate';
+        $attempt->model = 'google/nano-banana-2';
+        $attempt->status = GenerationStatus::Cancelled;
+        $attempt->save();
+
+        $result = $this->service->projectAttemptToRequest($record, $attempt);
+
+        expect($result->status)->toBe(GenerationStatus::Processing);
+    });
+
+    it('projectAttemptToRequest projects a non-terminal attempt onto the parent', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'test/model';
+        $record->status = GenerationStatus::Accepted;
+        $record->current_attempt_id = 'iga_running';
+        $record->save();
+
+        $attempt = new ImageGenerationAttemptRecord;
+        $attempt->id = 'iga_running';
+        $attempt->request_id = (string) $record->getKey();
+        $attempt->attempt_number = 1;
+        $attempt->provider = 'replicate';
+        $attempt->model = 'google/nano-banana-2';
+        $attempt->provider_driver = 'App\\Services\\AI\\Providers\\Replicate\\ReplicateProviderDriver';
+        $attempt->model_driver = 'App\\Services\\AI\\Providers\\Replicate\\Images\\NanoBanana2';
+        $attempt->status = GenerationStatus::Processing;
+        $attempt->submitted_at = now();
+        $attempt->save();
+
+        $result = $this->service->projectAttemptToRequest($record, $attempt);
+
+        expect($result->status)->toBe(GenerationStatus::Processing);
+    });
+
+    it('applyAttemptSubmission never writes a terminal submission status', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'test/model';
+        $record->status = GenerationStatus::Accepted;
+        $record->save();
+
+        $attempt = new ImageGenerationAttemptRecord;
+        $attempt->request_id = (string) $record->getKey();
+        $attempt->attempt_number = 1;
+        $attempt->provider = 'replicate';
+        $attempt->model = 'google/nano-banana-2';
+        $attempt->status = GenerationStatus::Accepted;
+        $attempt->save();
+
+        $submission = new ProviderSubmissionResultData(
+            providerRequestId: 'p-cancel',
+            providerJobId: 'j-cancel',
+            status: GenerationStatus::Cancelled,
+            meta: [],
+        );
+
+        $result = $this->service->applyAttemptSubmission($attempt, $submission);
+
+        expect($result->status)->toBe(GenerationStatus::Accepted);
+        expect($result->provider_request_id)->toBe('p-cancel');
+        expect($result->provider_job_id)->toBe('j-cancel');
+        expect($result->submitted_at)->toBeNull();
     });
 });

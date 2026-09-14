@@ -13,6 +13,7 @@ use App\Services\AI\ProviderRegistry;
 use App\Services\AI\Providers\Fal\FalProviderDriver;
 use App\Services\AI\Providers\Fal\Images\NanoBanana2;
 use App\Services\AI\Providers\Replicate\ReplicateProviderDriver;
+use App\Services\Media\Exceptions\RetentionWindowClosedException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Request;
@@ -36,15 +37,25 @@ function makeFalPollingFixture(
     array $requestOverrides = [],
     ?string $attemptModel = null,
 ): array {
-    $record = new ImageGenerationRequestRecord;
-    $record->model = $canonicalModel;
-    $record->provider = 'fal';
-    $record->provider_driver = $requestOverrides['provider_driver'] ?? FalProviderDriver::class;
-    $record->model_driver = $requestOverrides['model_driver'] ?? NanoBanana2::class;
-    $record->provider_job_id = $requestOverrides['provider_job_id'] ?? null;
-    $record->webhook_url = 'https://example.com/webhook';
-    $record->callback_token = 'test-token';
-    $record->save();
+    if (isset($requestOverrides['expires_at'])) {
+        $record = ImageGenerationRequestRecord::factory()->expiringAt($requestOverrides['expires_at'])->create([
+            'model' => $canonicalModel,
+            'provider' => 'fal',
+            'provider_driver' => $requestOverrides['provider_driver'] ?? FalProviderDriver::class,
+            'model_driver' => $requestOverrides['model_driver'] ?? NanoBanana2::class,
+            'provider_job_id' => $requestOverrides['provider_job_id'] ?? null,
+        ]);
+    } else {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = $canonicalModel;
+        $record->provider = 'fal';
+        $record->provider_driver = $requestOverrides['provider_driver'] ?? FalProviderDriver::class;
+        $record->model_driver = $requestOverrides['model_driver'] ?? NanoBanana2::class;
+        $record->provider_job_id = $requestOverrides['provider_job_id'] ?? null;
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->callback_token = 'test-token';
+        $record->save();
+    }
 
     $attempt = new ImageGenerationAttemptRecord;
     $attempt->request_id = (string) $record->getKey();
@@ -299,6 +310,25 @@ describe('FalProviderDriver polling', function (): void {
         expect($result)->toBeInstanceOf(ProviderWebhookEnvelopeData::class);
         expect($result->providerRequestId)->toBe('req-done');
         expect($result->payload['images'])->toBeArray()->toHaveCount(1);
+    });
+
+    it('throws when the generation window closed before a completed result is fetched', function (): void {
+        Http::fake([
+            'queue.fal.run/fal-ai/nano-banana-2/requests/req-expired/status' => Http::response([
+                'request_id' => 'req-expired',
+                'status' => 'COMPLETED',
+            ], 200),
+        ]);
+
+        ['record' => $record] = makeFalPollingFixture(
+            requestOverrides: [
+                'provider_job_id' => 'req-expired',
+                'expires_at' => now()->subMinute(),
+            ],
+        );
+
+        expect(fn () => resolveFalDriver()->poll($record))
+            ->toThrow(RetentionWindowClosedException::class);
     });
 
     it('returns ERROR when completed result fetch returns non-2xx', function (): void {

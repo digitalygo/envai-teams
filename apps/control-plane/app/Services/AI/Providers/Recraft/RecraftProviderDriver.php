@@ -103,7 +103,6 @@ final class RecraftProviderDriver extends AbstractProviderDriver
 
             logger()->warning('Recraft image upstream error', [
                 'http_status' => $response->status(),
-                'message' => $errorMessage,
                 'error_hash' => is_string($errorMessage) ? hash('sha256', $errorMessage) : null,
             ]);
 

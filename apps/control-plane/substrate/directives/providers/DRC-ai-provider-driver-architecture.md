@@ -63,7 +63,7 @@ Implementation must introduce one dedicated application subtree for AI integrati
 - `app/Services/AI/Lifecycle/`
   - `StateTransitionService.php` for idempotent lifecycle updates shared by webhook and polling flows
   - `ResultFinalizer.php` for persisting normalized result payloads and generated file artifacts
-  - `ArtifactStorageService.php` for writing generated files to the chosen storage backend and returning stable file references
+  - `ArtifactStorageService.php` for writing generated files to the chosen storage backend and returning file references scoped to the active generation window
 - `app/Services/AI/Routing/`
   - `ImageRouter.php` for canonical-to-concrete resolution, provider filtering, scoring, and fallback chain generation
   - `RoutingDecisionData.php` for the chosen concrete model and ordered fallback list
@@ -201,6 +201,7 @@ Every provider-driver implementation must:
   5. dispatch an internal domain event describing the terminal state,
   6. leave outbound client webhook delivery to listeners or queued jobs reacting to that event.
 - Driver classes must not write final records to storage directly and must not send client webhooks directly.
+- Finalization, artifact storage, and internal event dispatch happen only while `now < expires_at`. At or after that deadline the finalizer no-ops and never recreates artifacts. The deadline, encryption envelope, and physical deletion mechanics are owned by `substrate/directives/images/DRC-generation-scoped-media-retention.md`.
 
 ### Request execution flow
 
@@ -235,7 +236,7 @@ Every capability must own a canonical response DTO and Resource shape independen
 - Provider response identifiers, usage counters, warnings, and timing metadata should be normalized whenever the capability supports them.
 - If a provider returns more data than Envai currently exposes, the extra data must stay internal until a later directive expands the public contract.
 - If the provider returns a binary image format different from the effective canonical `format`, the model driver must use shared conversion helpers to transcode the payload before the canonical response DTO is emitted.
-- Before a terminal response is considered finalized, the application layer must persist any output artifacts and replace transient binary payloads with stable stored-file references where the persistence model requires it.
+- Before a terminal response is considered finalized, the application layer must persist any output artifacts and replace transient binary payloads with stored-file references that remain valid only inside the active generation window. `durable` never means indefinite retention.
 
 ### Error normalization
 
@@ -296,7 +297,7 @@ No production test may depend on live upstream network calls.
 | --- | --- | --- | --- |
 | canonical response DTO | typed object | No | Provider-agnostic result consumed by the Resource layer |
 | provider execution metadata | array or typed object | Yes | Sanitized diagnostics such as provider slug, latency, upstream request ID, and resolved driver classes |
-| persisted artifact references | array or typed object | Yes | Stable references to generated files stored by the application layer |
+| persisted artifact references | array or typed object | Yes | Generation-scoped references to generated files stored by the application layer for the active window only |
 | internal finalization event | object | Yes | Domain event emitted after terminal result persistence |
 | domain exception | throwable | Yes | Stable failure object when routing, mapping, transport, or normalization fails |
 
@@ -366,7 +367,7 @@ No production test may depend on live upstream network calls.
 - [ ] When the client requests a product-supported output format that differs from the resolved model native output format, the model driver converts the returned bytes before finalization and response emission.
 - [ ] Native model format limitations alone do not cause validation failures for product-supported formats.
 - [ ] Terminal canonical responses are finalized by an application-layer Action or dedicated service that persists normalized result data and generated files.
-- [ ] Internal domain events are emitted only after final result persistence succeeds, enabling Envai-owned outbound webhooks.
+- [ ] Internal domain events are emitted only after final result persistence succeeds, enabling Envai-owned outbound webhooks, and artifact storage plus event emission happen only inside the active generation window.
 - [ ] No config-array or database-backed model catalog is used as the source of truth for model definitions.
 - [ ] Provider transport and upstream errors are translated into stable domain exceptions and serialized through the shared API error envelope.
 - [ ] Pest coverage exists for registry resolution, duplicate model-code protection, provider-driver behavior, model-driver behavior, and endpoint-level success and failure paths using faked upstream calls.

@@ -2,6 +2,8 @@
 
 use App\Console\Commands\DispatchImageGenerationPolling;
 use App\Console\Commands\PruneExpiredArtifacts;
+use App\Console\Commands\ReclaimMediaStorageObjects;
+use App\Console\Commands\RecoverImageGenerationDeliveries;
 use App\Console\Commands\RefreshImageRoutingSnapshots;
 use App\Console\Commands\SyncApiKeyDenyList;
 use App\Jobs\PruneChatContexts;
@@ -14,7 +16,9 @@ Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');
 
-Schedule::command(PruneExpiredArtifacts::class)->hourly();
+Schedule::command(PruneExpiredArtifacts::class)->everyMinute()->withoutOverlapping(10);
+Schedule::command(ReclaimMediaStorageObjects::class)->everyMinute()->withoutOverlapping((int) config('envai.media.journal_reclaim_overlap_minutes', 30));
+Schedule::command(RecoverImageGenerationDeliveries::class)->everyMinute()->withoutOverlapping(10);
 Schedule::job(PruneChatEvents::class)->daily()->withoutOverlapping();
 Schedule::job(PruneChatContexts::class)->daily()->withoutOverlapping();
 Schedule::command(DispatchImageGenerationPolling::class)->everyMinute();

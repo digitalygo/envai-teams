@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace App\Jobs\AI;
 
+use App\Exceptions\MediaPipelineException;
 use App\Models\ImageGenerationDeliveryEvent;
 use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Enums\ClientWebhookDeliveryStatus;
+use App\Services\AI\Lifecycle\GenerationRetentionGuard;
 use App\Services\AI\Lifecycle\OutboundWebhookPayloadFactory;
+use App\Services\Media\MediaClock;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -25,13 +28,39 @@ final class DeliverImageGenerationWebhook implements ShouldQueue
     public function handle(
         OutboundWebhookPayloadFactory $payloadFactory,
         Factory $http,
+        ?GenerationRetentionGuard $guard = null,
     ): void {
+        try {
+            $this->execute($payloadFactory, $http, $guard);
+        } catch (MediaPipelineException $e) {
+            throw $e;
+        } catch (\Throwable) {
+            throw MediaPipelineException::retryable();
+        }
+    }
+
+    private function execute(
+        OutboundWebhookPayloadFactory $payloadFactory,
+        Factory $http,
+        ?GenerationRetentionGuard $guard = null,
+    ): void {
+        $guard ??= app(GenerationRetentionGuard::class);
+
+        if ($guard->activeRequest($this->requestId) === null) {
+            return;
+        }
+
         $record = ImageGenerationRequestRecord::query()->find($this->requestId);
         if ($record === null) {
             return;
         }
 
-        $webhookUrl = $record->webhook_url;
+        try {
+            $webhookUrl = $record->webhook_url;
+        } catch (\Throwable) {
+            return;
+        }
+
         if ($webhookUrl === null || $webhookUrl === '' || $webhookUrl === '0') {
             return;
         }
@@ -56,13 +85,32 @@ final class DeliverImageGenerationWebhook implements ShouldQueue
             return;
         }
 
-        $payload = $payloadFactory->make($record);
+        try {
+            $payload = $payloadFactory->make($record);
+        } catch (\Throwable) {
+            return;
+        }
+
+        $remaining = $this->remainingWholeSeconds($record);
+
+        if ($remaining <= 0) {
+            return;
+        }
+
+        if (! $guard->isActive($record->expires_at)) {
+            return;
+        }
+
         $deliveryEvent->target_url = $webhookUrl;
         $deliveryEvent->payload = $payload;
 
         try {
-            $response = $http->withOptions($this->buildHttpOptions($webhookUrl, $resolvedIp))
+            $response = $http->withOptions($this->buildHttpOptions($webhookUrl, $resolvedIp, $remaining))
                 ->post($webhookUrl, $payload);
+
+            if (! $guard->isActive($record->expires_at)) {
+                return;
+            }
 
             $deliveryEvent->response_status_code = $response->status();
             $deliveryEvent->status = $response->successful()
@@ -70,11 +118,30 @@ final class DeliverImageGenerationWebhook implements ShouldQueue
                 : ClientWebhookDeliveryStatus::Failed;
             $deliveryEvent->delivered_at = $response->successful() ? now() : null;
         } catch (\Throwable) {
+            if (! $guard->isActive($record->expires_at)) {
+                return;
+            }
+
             $deliveryEvent->status = ClientWebhookDeliveryStatus::Failed;
             $deliveryEvent->response_status_code = null;
         }
 
+        if (! $guard->isActive($record->expires_at)) {
+            return;
+        }
+
         $deliveryEvent->save();
+    }
+
+    private function remainingWholeSeconds(ImageGenerationRequestRecord $record): int
+    {
+        $expiresAt = $record->expires_at;
+
+        if ($expiresAt === null) {
+            return 0;
+        }
+
+        return max(0, (int) app(MediaClock::class)->now()->diffInSeconds($expiresAt, false));
     }
 
     private function acquireOrCreateDeliveryEvent(string $webhookUrl): ImageGenerationDeliveryEvent
@@ -143,10 +210,10 @@ final class DeliverImageGenerationWebhook implements ShouldQueue
     /**
      * @return array{timeout: int, allow_redirects: false, curl?: array<int, mixed>}
      */
-    private function buildHttpOptions(string $url, string $resolvedIp): array
+    private function buildHttpOptions(string $url, string $resolvedIp, int $remainingSeconds): array
     {
         $options = [
-            'timeout' => 15,
+            'timeout' => max(1, min(15, $remainingSeconds)),
             'allow_redirects' => false,
         ];
 

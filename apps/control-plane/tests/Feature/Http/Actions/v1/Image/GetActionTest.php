@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Actions\v1\Image\Get;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\User;
@@ -11,9 +12,16 @@ use App\Services\AI\Data\Responses\ImageGenerationResponseData;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Lifecycle\ResultFinalizer;
 use App\Services\AI\Lifecycle\StateTransitionService;
+use App\Services\Media\Contracts\MediaKeyStore;
+use App\Services\Media\Exceptions\MediaKeyNotFoundException;
+use App\Services\Media\StagedUploadService;
+use Illuminate\Auth\AuthenticationException;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
+use Tests\Support\InMemoryMediaKeyStore;
 
 beforeEach(function (): void {
     Http::fake();
@@ -30,6 +38,7 @@ describe('Image Status endpoint', function (): void {
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Accepted;
         $record->user_id = $this->user->getKey();
+        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
@@ -84,14 +93,16 @@ describe('Image Status endpoint', function (): void {
         ];
         $record->result_files = [
             [
+                'artifact_id' => 'art_01ARZ3NDEKTSV4RRFFQ69G5FAV',
                 'disk' => 'public',
-                'path' => 'generated/01ARZ3NDEK/01ARZ3NDEK_0.jpeg',
+                'object_key' => 'generated/01ARZ3NDEK/01ARZ3NDEK_0.jpeg',
                 'mime_type' => 'image/jpeg',
                 'size' => 12345,
-                'public_url' => '/storage/generated/01ARZ3NDEK/01ARZ3NDEK_0.jpeg',
+                'download_url' => '/api/v1/artifacts/download?generation=01ARZ3NDEK&artifact=art_01ARZ3NDEKTSV4RRFFQ69G5FAV',
             ],
         ];
         $record->user_id = $this->user->getKey();
+        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
@@ -101,8 +112,14 @@ describe('Image Status endpoint', function (): void {
             ->assertJsonPath('data.status', 'succeeded')
             ->assertJsonPath('data.result.model', 'google/nano-banana-2')
             ->assertJsonPath('data.result.images.0.source_url', '/storage/generated/01ARZ3NDEK/01ARZ3NDEK_0.jpeg')
-            ->assertJsonPath('data.files.0.public_url', '/storage/generated/01ARZ3NDEK/01ARZ3NDEK_0.jpeg')
-            ->assertJsonPath('data.files.0.disk', 'public');
+            ->assertJsonPath('data.files.0.artifact_id', 'art_01ARZ3NDEKTSV4RRFFQ69G5FAV')
+            ->assertJsonPath('data.files.0.mime_type', 'image/jpeg')
+            ->assertJsonPath('data.files.0.size', 12345)
+            ->assertJsonPath('data.files.0.download_url', '/api/v1/artifacts/download?generation=01ARZ3NDEK&artifact=art_01ARZ3NDEKTSV4RRFFQ69G5FAV')
+            ->assertJsonMissingPath('data.files.0.disk')
+            ->assertJsonMissingPath('data.files.0.object_key')
+            ->assertJsonMissingPath('data.files.0.envelope')
+            ->assertJsonMissingPath('data.files.0.wrapped_key');
     });
 
     it('returns status with error for a failed record', function (): void {
@@ -123,6 +140,7 @@ describe('Image Status endpoint', function (): void {
             ],
         ];
         $record->user_id = $this->user->getKey();
+        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
@@ -138,6 +156,7 @@ describe('Image Status endpoint', function (): void {
     it('returns status with completed_at and result after terminal lifecycle update', function (): void {
         Event::fake();
         Storage::fake('public');
+        config()->set('filesystems.default', 'public');
 
         $record = new ImageGenerationRequestRecord;
         $record->model = 'google/nano-banana-2';
@@ -149,6 +168,7 @@ describe('Image Status endpoint', function (): void {
         $record->status = GenerationStatus::Processing;
         $record->submitted_at = now();
         $record->user_id = $this->user->getKey();
+        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $transitionService = app(StateTransitionService::class);
@@ -194,6 +214,163 @@ describe('Image Status endpoint', function (): void {
             ->assertJsonPath('error.type', 'not_found');
     });
 
+    it('returns status one second before the generation deadline and 404 at and after it', function (): void {
+        $active = new ImageGenerationRequestRecord;
+        $active->model = 'google/nano-banana-2';
+        $active->user_id = $this->user->getKey();
+        $active->expires_at = now()->addSecond();
+        $active->save();
+
+        $this->getJson("/api/v1/images/generations/{$active->getKey()}")->assertStatus(200);
+
+        foreach ([now(), now()->subSecond()] as $deadline) {
+            $expired = new ImageGenerationRequestRecord;
+            $expired->model = 'google/nano-banana-2';
+            $expired->user_id = $this->user->getKey();
+            $expired->expires_at = $deadline;
+            $expired->save();
+
+            $this->getJson("/api/v1/images/generations/{$expired->getKey()}")->assertStatus(404);
+        }
+    });
+
+    it('returns 404 for a record owned by another user', function (): void {
+        $other = User::factory()->create();
+
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->user_id = $other->getKey();
+        $record->expires_at = now()->addHour();
+        $record->save();
+
+        $this->getJson("/api/v1/images/generations/{$record->getKey()}")->assertStatus(404);
+    });
+
+    it('returns 404 when the generation key is no longer available', function (): void {
+        config()->set('envai.media.encryption_enabled', true);
+        app()->instance(MediaKeyStore::class, new InMemoryMediaKeyStore);
+
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->user_id = $this->user->getKey();
+        $record->expires_at = now()->addHour();
+        $record->save();
+
+        $this->getJson("/api/v1/images/generations/{$record->getKey()}")->assertStatus(404);
+    });
+
+    it('returns 404 when the resource cannot materialize because the ciphertext is unreadable', function (): void {
+        config()->set('envai.media.encryption_enabled', true);
+
+        $keys = new InMemoryMediaKeyStore;
+        app()->instance(MediaKeyStore::class, $keys);
+
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->user_id = $this->user->getKey();
+        $record->expires_at = now()->addHour();
+        $record->save();
+
+        $keys->put(StagedUploadService::generationKeyId((string) $record->getKey()), random_bytes(32), now()->addHour());
+
+        DB::table('image_generation_requests')
+            ->where('id', $record->getKey())
+            ->update(['result_payload' => json_encode('not-a-valid-envelope')]);
+
+        $this->getJson("/api/v1/images/generations/{$record->getKey()}")
+            ->assertStatus(404)
+            ->assertJsonPath('error.type', 'not_found');
+    });
+
+    it('returns 404 when the record disappears before the post-materialization recheck', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->user_id = $this->user->getKey();
+        $record->expires_at = now()->addHour();
+        $record->save();
+
+        $deleted = false;
+
+        DB::listen(function ($query) use (&$deleted, $record): void {
+            if ($deleted) {
+                return;
+            }
+
+            if (str_contains($query->sql, 'image_generation_requests') && ! str_contains($query->sql, 'expires_at')) {
+                $deleted = true;
+                DB::table('image_generation_requests')->where('id', $record->getKey())->delete();
+            }
+        });
+
+        $this->getJson("/api/v1/images/generations/{$record->getKey()}")
+            ->assertStatus(404)
+            ->assertJsonPath('error.type', 'not_found');
+    });
+
+    it('returns 404 when the generation key disappears before the post-materialization key recheck', function (): void {
+        config()->set('envai.media.encryption_enabled', true);
+
+        $keys = new class extends InMemoryMediaKeyStore
+        {
+            public int $calls = 0;
+
+            public function get(string $keyId): string
+            {
+                $this->calls++;
+
+                if ($this->calls > 1) {
+                    throw new MediaKeyNotFoundException('Media key is missing or has expired.');
+                }
+
+                return parent::get($keyId);
+            }
+        };
+
+        app()->instance(MediaKeyStore::class, $keys);
+
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->user_id = $this->user->getKey();
+        $record->expires_at = now()->addHour();
+        $record->save();
+
+        $keys->put(StagedUploadService::generationKeyId((string) $record->getKey()), random_bytes(32), now()->addHour());
+
+        $this->getJson("/api/v1/images/generations/{$record->getKey()}")
+            ->assertStatus(404)
+            ->assertJsonPath('error.type', 'not_found');
+    });
+
+    it('returns 404 when the record is removed after the active check but before the load', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->user_id = $this->user->getKey();
+        $record->expires_at = now()->addHour();
+        $record->save();
+
+        $deleted = false;
+
+        DB::listen(function ($query) use (&$deleted, $record): void {
+            if ($deleted) {
+                return;
+            }
+
+            if (str_contains($query->sql, 'image_generation_requests') && str_contains($query->sql, 'expires_at')) {
+                $deleted = true;
+                DB::table('image_generation_requests')->where('id', $record->getKey())->delete();
+            }
+        });
+
+        $this->getJson("/api/v1/images/generations/{$record->getKey()}")
+            ->assertStatus(404)
+            ->assertJsonPath('error.type', 'not_found');
+    });
+
+    it('rejects an unauthenticated controller call', function (): void {
+        expect(fn () => (new Get)->asController(Request::create('/api/v1/images/generations/igr_missing')))
+            ->toThrow(AuthenticationException::class);
+    });
+
     it('includes price in response when price fields are set', function (): void {
         $record = new ImageGenerationRequestRecord;
         $record->model = 'google/nano-banana-2';
@@ -213,6 +390,7 @@ describe('Image Status endpoint', function (): void {
             'images' => [],
         ];
         $record->user_id = $this->user->getKey();
+        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
@@ -239,6 +417,7 @@ describe('Image Status endpoint', function (): void {
             'images' => [],
         ];
         $record->user_id = $this->user->getKey();
+        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
@@ -265,6 +444,7 @@ describe('Image Status endpoint', function (): void {
         $record->cost_usd = 0.067;
         $record->duration_ms = 4200;
         $record->user_id = $this->user->getKey();
+        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
@@ -288,6 +468,7 @@ describe('Image Status endpoint', function (): void {
         $record->submitted_at = now();
         $record->completed_at = now();
         $record->user_id = $this->user->getKey();
+        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
@@ -309,6 +490,7 @@ describe('Image Status endpoint', function (): void {
         $record->submitted_at = now();
         $record->completed_at = now();
         $record->user_id = $this->user->getKey();
+        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $attempt1 = new ImageGenerationAttemptRecord;
@@ -359,6 +541,7 @@ describe('Image Status endpoint', function (): void {
         $record->status = GenerationStatus::Processing;
         $record->submitted_at = now();
         $record->user_id = $this->user->getKey();
+        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $attempt1 = new ImageGenerationAttemptRecord;

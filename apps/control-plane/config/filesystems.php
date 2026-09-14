@@ -56,8 +56,18 @@ return [
             'url' => env('AWS_URL'),
             'endpoint' => env('AWS_ENDPOINT'),
             'use_path_style_endpoint' => env('AWS_USE_PATH_STYLE_ENDPOINT', false),
-            'throw' => false,
-            'report' => false,
+            'options' => [
+                'mup_threshold' => (int) env('AWS_MUP_THRESHOLD', 64 * 1024 * 1024),
+            ],
+            'visibility' => 'private',
+            'retain_visibility' => false,
+            'throw' => true,
+            'report' => true,
+            'retries' => (int) env('AWS_MAX_RETRIES', 2),
+            'http' => [
+                'connect_timeout' => (int) env('AWS_CONNECT_TIMEOUT', 5),
+                'timeout' => (int) env('AWS_REQUEST_TIMEOUT', 30),
+            ],
         ],
 
     ],

@@ -36,7 +36,12 @@ final class ImageGenerationStatusResource extends JsonResource
         }
 
         if ($this->resource->result_files !== null && $this->resource->result_files !== []) {
-            $data['files'] = $this->resource->result_files;
+            $data['files'] = array_values(array_map(fn (array $file): array => array_filter([
+                'artifact_id' => $file['artifact_id'] ?? null,
+                'mime_type' => $file['mime_type'] ?? null,
+                'size' => $file['size'] ?? null,
+                'download_url' => $file['download_url'] ?? null,
+            ], fn ($value): bool => $value !== null), $this->resource->result_files));
         }
 
         if ($this->resource->price_amount_micros !== null) {
