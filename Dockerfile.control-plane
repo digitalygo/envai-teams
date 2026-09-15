@@ -63,6 +63,7 @@ ENV QUEUE_WORKER_TIMEOUT=180 \
     REDIS_QUEUE_RETRY_AFTER=240
 
 RUN apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends \
         curl \
         libcap2-bin \

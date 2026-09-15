@@ -3,10 +3,29 @@ import unittest
 from pathlib import Path
 
 WORKFLOW_PATH = Path(__file__).resolve().parent.parent.parent / "workflows" / "docker-publish.yml"
+CONTROL_PLANE_DOCKERFILE_PATH = Path(__file__).resolve().parent.parent.parent.parent / "Dockerfile.control-plane"
+
+APT_STEPS = (
+    r"apt-get update\b",
+    r"apt-get\s+(?:dist-|full-)?upgrade\s+-y\b",
+    r"apt-get\s+install\s+-y\s+--no-install-recommends\b",
+    re.escape("rm -rf /var/lib/apt/lists/*"),
+)
 
 
 def load_workflow_text() -> str:
     return WORKFLOW_PATH.read_text(encoding="utf-8")
+
+
+def load_control_plane_final_stage() -> str:
+    text = CONTROL_PLANE_DOCKERFILE_PATH.read_text(encoding="utf-8")
+    return re.split(r"^FROM\s+", text, flags=re.MULTILINE)[-1]
+
+
+def extract_runtime_apt_block(stage: str) -> str:
+    start = stage.index("RUN apt-get update")
+    end = stage.find("\nRUN ", start + 1)
+    return stage[start:] if end == -1 else stage[start:end]
 
 
 def extract_job_block(text: str, job_name: str) -> str:
@@ -276,6 +295,17 @@ class TestDockerPublishWorkflowRegression(unittest.TestCase):
         resolve_step = steps[0]
         self.assertIn('echo "image_base=${image_base}"', resolve_step)
         self.assertNotIn('echo "image=${image_base}"', resolve_step)
+
+
+class TestControlPlaneRuntimeAptOrdering(unittest.TestCase):
+    def test_runtime_apt_block_orders_update_upgrade_install_cleanup(self):
+        block = extract_runtime_apt_block(load_control_plane_final_stage())
+        previous = -1
+        for pattern in APT_STEPS:
+            match = re.search(pattern, block)
+            self.assertIsNotNone(match, f"missing apt step: {pattern}")
+            self.assertGreater(match.start(), previous)
+            previous = match.start()
 
 
 if __name__ == "__main__":
