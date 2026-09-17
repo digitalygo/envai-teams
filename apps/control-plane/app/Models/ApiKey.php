@@ -6,6 +6,7 @@ namespace App\Models;
 
 use App\Models\Concerns\HasPrefixedUlid;
 use Database\Factories\ApiKeyFactory;
+use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -61,5 +62,20 @@ class ApiKey extends Model
     public function owner(): BelongsTo
     {
         return $this->belongsTo(User::class, 'user_id');
+    }
+
+    protected function status(): Attribute
+    {
+        return Attribute::get(function (): string {
+            if ($this->revoked_at !== null) {
+                return 'revoked';
+            }
+
+            if ($this->expires_at !== null && $this->expires_at->isPast()) {
+                return 'expired';
+            }
+
+            return 'active';
+        });
     }
 }
