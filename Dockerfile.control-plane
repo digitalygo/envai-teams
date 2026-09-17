@@ -29,7 +29,7 @@ RUN composer install --no-dev --no-progress --no-scripts --no-autoloader
 
 COPY . .
 
-RUN mkdir -p bootstrap/cache \
+RUN mkdir -p bootstrap/cache storage/framework/views \
     && export APP_KEY="base64:$(php -r 'echo base64_encode(random_bytes(32));')" \
     && composer dump-autoload --optimize --no-dev --no-scripts \
     && APP_ENV=build php artisan package:discover --ansi
