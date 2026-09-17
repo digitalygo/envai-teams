@@ -17,6 +17,7 @@ use App\Services\Media\Exceptions\MediaKeyNotFoundException;
 use App\Services\Media\StagedUploadService;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
@@ -215,22 +216,38 @@ describe('Image Status endpoint', function (): void {
     });
 
     it('returns status one second before the generation deadline and 404 at and after it', function (): void {
-        $active = new ImageGenerationRequestRecord;
-        $active->model = 'google/nano-banana-2';
-        $active->user_id = $this->user->getKey();
-        $active->expires_at = now()->addSecond();
-        $active->save();
+        $frozen = Carbon::parse('2026-09-17 12:00:00');
 
-        $this->getJson("/api/v1/images/generations/{$active->getKey()}")->assertStatus(200);
+        Carbon::setTestNow($frozen);
 
-        foreach ([now(), now()->subSecond()] as $deadline) {
-            $expired = new ImageGenerationRequestRecord;
-            $expired->model = 'google/nano-banana-2';
-            $expired->user_id = $this->user->getKey();
-            $expired->expires_at = $deadline;
-            $expired->save();
+        try {
+            DB::statement(sprintf(
+                <<<'SQL'
+                create or replace function public.clock_timestamp() returns timestamptz language sql immutable as $body$ select timestamptz '%s' $body$
+                SQL,
+                $frozen->toIso8601String(),
+            ));
+            DB::statement('set local search_path = public, pg_catalog');
 
-            $this->getJson("/api/v1/images/generations/{$expired->getKey()}")->assertStatus(404);
+            $active = new ImageGenerationRequestRecord;
+            $active->model = 'google/nano-banana-2';
+            $active->user_id = $this->user->getKey();
+            $active->expires_at = $frozen->copy()->addSecond();
+            $active->save();
+
+            $this->getJson("/api/v1/images/generations/{$active->getKey()}")->assertStatus(200);
+
+            foreach ([$frozen->copy(), $frozen->copy()->subSecond()] as $deadline) {
+                $expired = new ImageGenerationRequestRecord;
+                $expired->model = 'google/nano-banana-2';
+                $expired->user_id = $this->user->getKey();
+                $expired->expires_at = $deadline;
+                $expired->save();
+
+                $this->getJson("/api/v1/images/generations/{$expired->getKey()}")->assertStatus(404);
+            }
+        } finally {
+            Carbon::setTestNow();
         }
     });
 
