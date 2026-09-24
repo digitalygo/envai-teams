@@ -42,7 +42,7 @@ const (
 	agentQuery     = `SELECT id, name, description, system_prompt, model, mode, tools_enabled, external_tools_enabled, permissions, can_write_knowledge, can_write_skills, config FROM agent_definitions WHERE id=$1 AND user_id=$2`
 	membersQuery   = `SELECT ta.position, ta.role, ad.id, ad.name, ad.description, ad.system_prompt, ad.model, ad.mode, ad.tools_enabled, ad.external_tools_enabled, ad.permissions, ad.can_write_knowledge, ad.can_write_skills, ad.config FROM team_agents ta JOIN agent_definitions ad ON ad.id = ta.agent_definition_id AND ad.user_id = ta.user_id WHERE ta.team_id=$1 AND ta.user_id=$2 ORDER BY ta.position`
 	defaultsQuery  = `SELECT role, model_id FROM models_defaults`
-	availableQuery = `SELECT 1 FROM models WHERE id=$1 AND (sunset_at IS NULL OR sunset_at > now())`
+	availableQuery = `SELECT 1 FROM models WHERE id=$1 AND upstream_available = true AND (sunset_at IS NULL OR sunset_at > now())`
 )
 
 // ResolveTeam returns the TeamDefinition bound to the chat. A missing chat is

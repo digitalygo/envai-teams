@@ -108,4 +108,24 @@ describe('OpenAPI contract', function (): void {
             expect(array_keys($properties))->toBe(['artifact_id', 'mime_type', 'size', 'download_url']);
         }
     });
+
+    it('documents the openrouter model metadata on the combined llm entry', function (): void {
+        $document = openApiDocument('contracts');
+        $properties = $document['components']['schemas']['LlmModelEntry']['properties'];
+
+        foreach (['display_name', 'description', 'canonical_slug', 'hugging_face_id', 'context_length', 'max_completion_tokens', 'pricing', 'architecture', 'supported_parameters', 'default_parameters', 'reasoning', 'knowledge_cutoff', 'upstream_expiration_date', 'alias_target', 'is_moderated', 'synced_at'] as $property) {
+            expect($properties)->toHaveKey($property);
+        }
+
+        expect($properties)
+            ->not->toHaveKey('upstream_payload_hash')
+            ->not->toHaveKey('last_seen_at')
+            ->not->toHaveKey('upstream_available');
+
+        $pricing = $document['components']['schemas']['OpenRouterPricing'];
+
+        expect($pricing['additionalProperties']['oneOf'])
+            ->toContain(['type' => 'string'])
+            ->toContain(['type' => 'object']);
+    });
 });

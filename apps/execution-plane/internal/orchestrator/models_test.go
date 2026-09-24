@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"regexp"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -178,5 +179,26 @@ func TestModelAvailable(t *testing.T) {
 				t.Errorf("unexpected db queries: %v", err)
 			}
 		})
+	}
+}
+
+func TestModelAvailableQueryPredicate(t *testing.T) {
+	t.Parallel()
+
+	mock := newStoreMock(t)
+	store := NewStore(mock)
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM models WHERE id=$1 AND upstream_available = true AND (sunset_at IS NULL OR sunset_at > now())")).
+		WithArgs("model-x").
+		WillReturnRows(pgxmock.NewRows(availCols).AddRow(1))
+
+	got, err := store.ModelAvailable(context.Background(), "model-x")
+	if err != nil {
+		t.Fatalf("ModelAvailable() error = %v", err)
+	}
+	if !got {
+		t.Error("ModelAvailable() = false, want true for an available upstream model")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unexpected db queries: %v", err)
 	}
 }

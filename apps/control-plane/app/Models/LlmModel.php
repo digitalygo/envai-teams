@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Models;
 
 use Database\Factories\LlmModelFactory;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -30,6 +31,24 @@ class LlmModel extends Model
         'released_at',
         'deprecated_at',
         'sunset_at',
+        'canonical_slug',
+        'description',
+        'context_length',
+        'max_completion_tokens',
+        'pricing',
+        'architecture',
+        'supported_parameters',
+        'default_parameters',
+        'reasoning',
+        'knowledge_cutoff',
+        'upstream_expiration_date',
+        'alias_target',
+        'hugging_face_id',
+        'is_moderated',
+        'upstream_available',
+        'last_seen_at',
+        'synced_at',
+        'upstream_payload_hash',
     ];
 
     /**
@@ -41,7 +60,28 @@ class LlmModel extends Model
             'released_at' => 'datetime',
             'deprecated_at' => 'datetime',
             'sunset_at' => 'datetime',
+            'knowledge_cutoff' => 'date',
+            'upstream_expiration_date' => 'date',
+            'last_seen_at' => 'datetime',
+            'synced_at' => 'datetime',
+            'pricing' => 'array',
+            'architecture' => 'array',
+            'supported_parameters' => 'array',
+            'default_parameters' => 'array',
+            'reasoning' => 'array',
+            'alias_target' => 'array',
+            'is_moderated' => 'boolean',
+            'upstream_available' => 'boolean',
         ];
+    }
+
+    public function scopeUpstreamAvailable(Builder $query): Builder
+    {
+        return $query
+            ->where('upstream_available', true)
+            ->where(function (Builder $query): void {
+                $query->whereNull('sunset_at')->orWhere('sunset_at', '>', now());
+            });
     }
 
     public function isDeprecated(): bool
@@ -56,7 +96,8 @@ class LlmModel extends Model
 
     public function isAvailable(): bool
     {
-        return $this->sunset_at === null || $this->sunset_at->isFuture();
+        return $this->upstream_available === true
+            && ($this->sunset_at === null || $this->sunset_at->isFuture());
     }
 
     public function defaults(): HasMany

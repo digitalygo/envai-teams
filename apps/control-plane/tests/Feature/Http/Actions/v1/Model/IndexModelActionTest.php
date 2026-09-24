@@ -188,4 +188,68 @@ describe('Index Model endpoint', function (): void {
             ->assertStatus(401)
             ->assertJsonPath('error.type', 'unauthenticated');
     });
+
+    it('exposes the openrouter metadata on llm entries', function (): void {
+        $user = User::factory()->create();
+        $model = LlmModel::factory()->create([
+            'id' => 'vendor/model',
+            'display_name' => 'Vendor Model',
+            'description' => 'Catalog description',
+            'canonical_slug' => 'vendor/model-2026',
+            'hugging_face_id' => 'vendor/model',
+            'context_length' => 128_000,
+            'max_completion_tokens' => 4096,
+            'pricing' => ['prompt' => '0.000001', 'overrides' => [['prompt' => '0.0000005']]],
+            'architecture' => ['input_modalities' => ['text'], 'output_modalities' => ['text']],
+            'supported_parameters' => ['temperature', 'top_p'],
+            'default_parameters' => ['temperature' => 0.7],
+            'reasoning' => ['mandatory' => false],
+            'knowledge_cutoff' => '2024-06-30',
+            'upstream_expiration_date' => '2026-12-31',
+            'alias_target' => ['slug' => 'vendor/model-2026'],
+            'is_moderated' => false,
+            'last_seen_at' => now(),
+            'synced_at' => now(),
+        ]);
+
+        $response = $this->actingAs($user)->getJson('/api/v1/models');
+
+        $response
+            ->assertOk()
+            ->assertJsonPath('data.0.display_name', 'Vendor Model')
+            ->assertJsonPath('data.0.description', 'Catalog description')
+            ->assertJsonPath('data.0.canonical_slug', 'vendor/model-2026')
+            ->assertJsonPath('data.0.hugging_face_id', 'vendor/model')
+            ->assertJsonPath('data.0.context_length', 128_000)
+            ->assertJsonPath('data.0.max_completion_tokens', 4096)
+            ->assertJsonPath('data.0.pricing.prompt', '0.000001')
+            ->assertJsonPath('data.0.pricing.overrides.0.prompt', '0.0000005')
+            ->assertJsonPath('data.0.architecture.output_modalities', ['text'])
+            ->assertJsonPath('data.0.supported_parameters', ['temperature', 'top_p'])
+            ->assertJsonPath('data.0.default_parameters.temperature', 0.7)
+            ->assertJsonPath('data.0.reasoning.mandatory', false)
+            ->assertJsonPath('data.0.knowledge_cutoff', '2024-06-30')
+            ->assertJsonPath('data.0.upstream_expiration_date', '2026-12-31')
+            ->assertJsonPath('data.0.alias_target.slug', 'vendor/model-2026')
+            ->assertJsonPath('data.0.is_moderated', false)
+            ->assertJsonPath('data.0.synced_at', $model->fresh()->synced_at->toISOString())
+            ->assertJsonMissingPath('data.0.upstream_payload_hash')
+            ->assertJsonMissingPath('data.0.last_seen_at')
+            ->assertJsonMissingPath('data.0.upstream_available');
+    });
+
+    it('excludes models that are unavailable upstream', function (): void {
+        $user = User::factory()->create();
+        LlmModel::factory()->create([
+            'id' => 'vendor/hidden',
+            'upstream_available' => false,
+        ]);
+
+        $response = $this->actingAs($user)->getJson('/api/v1/models');
+
+        $response
+            ->assertOk()
+            ->assertJsonCount(0, 'data')
+            ->assertDontSee('vendor/hidden');
+    });
 });

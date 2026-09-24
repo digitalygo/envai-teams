@@ -1514,11 +1514,12 @@ paths:
       summary: List the LLM model catalog
       description: >
         Returns the LLM model catalog with team entries and the platform
-        defaults per role. LLM entries report `deprecated` and `sunset_at`;
-        removed models never appear, deprecated models appear with
-        `deprecated: true`. Team entries are the caller's teams. The response
-        is a top-level `{object, data, defaults}` object without a data
-        wrapper.
+        defaults per role. LLM entries report `deprecated` and `sunset_at` and
+        carry the informational OpenRouter metadata synchronized from the
+        upstream catalog; models unavailable upstream and models past sunset
+        never appear, deprecated models appear with `deprecated: true`. Team
+        entries are the caller's teams. The response is a top-level
+        `{object, data, defaults}` object without a data wrapper.
       tags:
         - Models
       security:
@@ -3828,8 +3829,11 @@ components:
       type: object
       description: >
         LLM entry of the catalog. `owned_by` is the model provider. Models
-        past sunset are removed from the catalog and never appear; deprecated
-        models appear with `deprecated: true` until sunset.
+        that are unavailable upstream or past sunset are removed from the
+        catalog and never appear; deprecated models appear with
+        `deprecated: true` until sunset. The OpenRouter metadata fields are
+        informational copies of the upstream catalog: `pricing` never drives
+        billing, which uses the provider `usage.cost`.
       required:
         - id
         - object
@@ -3870,6 +3874,149 @@ components:
           format: date-time
           description: ISO 8601 sunset date, null when the model is never removed
           example: '2027-05-21T00:00:00+00:00'
+        display_name:
+          type:
+            - string
+            - 'null'
+          description: Human readable model name from the upstream catalog
+          example: Claude Sonnet 4.5
+        description:
+          type:
+            - string
+            - 'null'
+          description: Model description from the upstream catalog
+        canonical_slug:
+          type:
+            - string
+            - 'null'
+          description: Permanent upstream slug for the model
+        hugging_face_id:
+          type:
+            - string
+            - 'null'
+          description: Hugging Face model id when the upstream catalog publishes one
+        context_length:
+          type:
+            - integer
+            - 'null'
+          description: Maximum context window size in tokens
+          example: 200000
+        max_completion_tokens:
+          type:
+            - integer
+            - 'null'
+          description: Maximum completion tokens reported by the top provider
+          example: 8192
+        pricing:
+          $ref: '#/components/schemas/OpenRouterPricing'
+        architecture:
+          $ref: '#/components/schemas/OpenRouterArchitecture'
+        supported_parameters:
+          type:
+            - array
+            - 'null'
+          description: Parameter names accepted by the model
+          items:
+            type: string
+        default_parameters:
+          type:
+            - object
+            - 'null'
+          description: Default parameter values published by the upstream catalog
+          additionalProperties: true
+        reasoning:
+          type:
+            - object
+            - 'null'
+          description: Reasoning capabilities published by the upstream catalog
+          additionalProperties: true
+        knowledge_cutoff:
+          type:
+            - string
+            - 'null'
+          format: date
+          description: Knowledge cutoff date published by the upstream catalog
+          example: '2024-06-30'
+        upstream_expiration_date:
+          type:
+            - string
+            - 'null'
+          format: date
+          description: >
+            Upstream deprecation date. It is informational and never sets the
+            local `sunset_at` lifecycle field.
+          example: '2026-12-31'
+        alias_target:
+          $ref: '#/components/schemas/OpenRouterAliasTarget'
+        is_moderated:
+          type:
+            - boolean
+            - 'null'
+          description: Whether the top provider moderates the model
+        synced_at:
+          type:
+            - string
+            - 'null'
+          format: date-time
+          description: When the entry was last synchronized from the upstream catalog
+
+    OpenRouterPricing:
+      type:
+        - object
+        - 'null'
+      description: >
+        Informational pricing copied verbatim from the upstream catalog.
+        Values are exact decimal strings and are never converted to floats;
+        nested provider overrides are preserved as published. Billing uses the
+        provider `usage.cost`, not this object.
+      additionalProperties:
+        oneOf:
+          - type: string
+          - type: number
+          - type: array
+          - type: object
+
+    OpenRouterArchitecture:
+      type:
+        - object
+        - 'null'
+      description: Technical capabilities published by the upstream catalog
+      properties:
+        modality:
+          type:
+            - string
+            - 'null'
+        input_modalities:
+          type: array
+          items:
+            type: string
+        output_modalities:
+          type: array
+          items:
+            type: string
+        tokenizer:
+          type:
+            - string
+            - 'null'
+        instruct_type:
+          type:
+            - string
+            - 'null'
+
+    OpenRouterAliasTarget:
+      type:
+        - object
+        - 'null'
+      description: Alias target published by the upstream catalog for router models
+      properties:
+        name:
+          type:
+            - string
+            - 'null'
+        slug:
+          type:
+            - string
+            - 'null'
 
     TeamModelEntry:
       type: object

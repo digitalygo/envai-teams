@@ -24,6 +24,7 @@ class LlmModelFactory extends Factory
             'released_at' => now()->subYear(),
             'deprecated_at' => null,
             'sunset_at' => null,
+            'upstream_available' => true,
         ];
     }
 

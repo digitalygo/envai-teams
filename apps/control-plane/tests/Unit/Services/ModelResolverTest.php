@@ -148,4 +148,29 @@ describe('ModelResolver', function (): void {
 
         expect($resolved)->toBe('anthropic/claude-sonnet-4-5');
     });
+
+    it('does not treat an upstream unavailable request model as available', function (): void {
+        $default = LlmModel::factory()->create(['id' => 'anthropic/claude-sonnet-4-5']);
+        LlmModel::factory()->create(['id' => 'openai/gpt-5-mini', 'upstream_available' => false]);
+        ModelDefault::factory()->create([
+            'role' => 'orchestrator',
+            'model_id' => $default->getKey(),
+        ]);
+
+        $resolved = (new ModelResolver)->resolve('orchestrator', 'openai/gpt-5-mini');
+
+        expect($resolved)->toBe('anthropic/claude-sonnet-4-5');
+    });
+
+    it('returns the default model id as-is when the default model is unavailable upstream', function (): void {
+        LlmModel::factory()->create(['id' => 'openai/gpt-4o', 'upstream_available' => false]);
+        ModelDefault::factory()->create([
+            'role' => 'orchestrator',
+            'model_id' => 'openai/gpt-4o',
+        ]);
+
+        $resolved = (new ModelResolver)->resolve('orchestrator');
+
+        expect($resolved)->toBe('openai/gpt-4o');
+    });
 });
