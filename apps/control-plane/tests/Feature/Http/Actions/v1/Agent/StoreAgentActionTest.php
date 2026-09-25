@@ -340,6 +340,27 @@ describe('Store Agent endpoint', function (): void {
             ->assertJsonPath('error.details.model', ['The selected model is not available in the catalog.']);
     });
 
+    it('rejects a model that is unavailable upstream', function (): void {
+        $user = User::factory()->create();
+        $model = LlmModel::factory()->create(['upstream_available' => false]);
+
+        $response = $this->actingAs($user)->postJson('/api/v1/agents', [
+            'name' => 'Upstream gone model agent',
+            'system_prompt' => 'You are an agent.',
+            'mode' => 'subagent',
+            'model' => $model->getKey(),
+            'tools_enabled' => [],
+            'external_tools_enabled' => [],
+            'permissions' => [],
+            'config' => [],
+        ]);
+
+        $response
+            ->assertStatus(422)
+            ->assertJsonPath('error.type', 'validation_error')
+            ->assertJsonPath('error.details.model', ['The selected model is not available in the catalog.']);
+    });
+
     it('rejects tools_enabled that is not an array', function (): void {
         $user = User::factory()->create();
 

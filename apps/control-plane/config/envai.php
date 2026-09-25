@@ -48,4 +48,17 @@ return [
         'event_retention_days' => (int) env('ENVAI_CHAT_EVENT_RETENTION_DAYS', 30),
         'context_retention_days' => (int) env('ENVAI_CHAT_CONTEXT_RETENTION_DAYS', 14),
     ],
+
+    'model_catalog' => [
+        'connect_timeout_seconds' => (int) env('ENVAI_MODEL_CATALOG_CONNECT_TIMEOUT', 5),
+        'timeout_seconds' => (int) env('ENVAI_MODEL_CATALOG_TIMEOUT', 30),
+        'max_attempts' => (int) env('ENVAI_MODEL_CATALOG_MAX_ATTEMPTS', 3),
+        'retry_delay_milliseconds' => (int) env('ENVAI_MODEL_CATALOG_RETRY_DELAY_MS', 250),
+        'max_retry_after_seconds' => (int) env('ENVAI_MODEL_CATALOG_MAX_RETRY_AFTER', 30),
+        'page_size' => (int) env('ENVAI_MODEL_CATALOG_PAGE_SIZE', 500),
+        'max_pages' => (int) env('ENVAI_MODEL_CATALOG_MAX_PAGES', 20),
+        'shrink_threshold_percent' => (int) env('ENVAI_MODEL_CATALOG_SHRINK_PERCENT', 20),
+        'lock_key' => env('ENVAI_MODEL_CATALOG_LOCK_KEY', 'envai:model-catalog:openrouter-sync'),
+        'lock_seconds' => (int) env('ENVAI_MODEL_CATALOG_LOCK_SECONDS', 900),
+    ],
 ];

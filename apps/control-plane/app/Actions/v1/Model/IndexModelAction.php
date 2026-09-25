@@ -23,8 +23,7 @@ final class IndexModelAction
     public function handle(User $user): array
     {
         $models = LlmModel::query()
-            ->whereNull('sunset_at')
-            ->orWhere('sunset_at', '>', now())
+            ->upstreamAvailable()
             ->orderBy('id')
             ->get();
 
@@ -39,6 +38,22 @@ final class IndexModelAction
                 'type' => 'llm',
                 'deprecated' => $model->isDeprecated(),
                 'sunset_at' => $model->sunset_at?->toISOString(),
+                'display_name' => $model->display_name,
+                'description' => $model->description,
+                'canonical_slug' => $model->canonical_slug,
+                'hugging_face_id' => $model->hugging_face_id,
+                'context_length' => $model->context_length,
+                'max_completion_tokens' => $model->max_completion_tokens,
+                'pricing' => $model->pricing,
+                'architecture' => $model->architecture,
+                'supported_parameters' => $model->supported_parameters,
+                'default_parameters' => $model->default_parameters,
+                'reasoning' => $model->reasoning,
+                'knowledge_cutoff' => $model->knowledge_cutoff?->toDateString(),
+                'upstream_expiration_date' => $model->upstream_expiration_date?->toDateString(),
+                'alias_target' => $model->alias_target,
+                'is_moderated' => $model->is_moderated,
+                'synced_at' => $model->synced_at?->toISOString(),
             ];
         }
 
