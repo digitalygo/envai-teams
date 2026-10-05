@@ -772,16 +772,33 @@ func TestChildKnowledgeToolEndToEnd(t *testing.T) {
 	if !strings.Contains(result, "memory content") {
 		t.Errorf("agent.tool.complete result = %q, want it to contain memory content", result)
 	}
-	if _, hasUsage := complete.Payload["usage"]; hasUsage {
-		t.Errorf("agent.tool.complete usage = %v, want absent for knowledge tools", complete.Payload["usage"])
+	if usage, hasUsage := complete.Payload["usage"].(map[string]any); !hasUsage {
+		t.Errorf("agent.tool.complete usage = %v, want the mandatory Usage object", complete.Payload["usage"])
+	} else {
+		for _, key := range []string{"input_tokens", "output_tokens", "cost_usd", "duration_ms"} {
+			if _, ok := usage[key]; !ok {
+				t.Errorf("agent.tool.complete usage missing mandatory %q: %v", key, usage)
+			}
+		}
 	}
 
-	done := eventsOfType(events, EventAgentDone)
-	if len(done) != 1 {
-		t.Fatalf("agent.done count = %d, want 1 (the child)", len(done))
+	dones := eventsOfType(events, EventAgentDone)
+	if len(dones) != 2 {
+		t.Fatalf("agent.done count = %d, want 2 (child + root)", len(dones))
 	}
-	if done[0].Payload["status"] != "completed" {
-		t.Errorf("agent.done status = %v, want completed", done[0].Payload["status"])
+	childDone, ok := agentDoneFor(events, start.Agent.InstanceID)
+	if !ok {
+		t.Fatalf("no child agent.done for instance %q", start.Agent.InstanceID)
+	}
+	if childDone.Payload["status"] != "completed" {
+		t.Errorf("child agent.done status = %v, want completed", childDone.Payload["status"])
+	}
+	rootDone, ok := agentDoneFor(events, completion.InstanceID)
+	if !ok {
+		t.Fatalf("no root agent.done for instance %q", completion.InstanceID)
+	}
+	if rootDone.Payload["status"] != "completed" {
+		t.Errorf("root agent.done status = %v, want completed", rootDone.Payload["status"])
 	}
 
 	// The child received the knowledge tools granted by its read

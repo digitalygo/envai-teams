@@ -540,8 +540,6 @@ func TestCancelClientToolPropagates(t *testing.T) {
 	}
 }
 
-// TestClientToolsResolutionFailure covers the fail-closed registry path: a
-// load error fails the turn with the dedicated code before any agent event.
 func TestClientToolsResolutionFailure(t *testing.T) {
 	t.Parallel()
 
@@ -557,11 +555,14 @@ func TestClientToolsResolutionFailure(t *testing.T) {
 		t.Fatal("ExecuteTurn() error = nil, want the registry failure")
 	}
 	events := buf.Events()
-	if len(events) != 1 || events[0].Type != EventTurnFailed {
-		t.Fatalf("events = %+v, want a single turn.failed", events)
+	if len(events) != 2 || events[0].Type != EventTurnStarted || events[1].Type != EventTurnFailed {
+		t.Fatalf("events = %+v, want [turn.started turn.failed]", events)
 	}
-	if events[0].Payload["code"] != "client_tools_resolution_failed" {
-		t.Errorf("turn.failed code = %v, want client_tools_resolution_failed", events[0].Payload["code"])
+	if events[1].Payload["code"] != "client_tools_resolution_failed" {
+		t.Errorf("turn.failed code = %v, want client_tools_resolution_failed", events[1].Payload["code"])
+	}
+	if got := len(eventsOfType(events, EventAgentStarted)); got != 0 {
+		t.Errorf("agent.started count = %d, want 0", got)
 	}
 }
 

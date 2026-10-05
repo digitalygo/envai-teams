@@ -80,27 +80,27 @@ Every event uses one envelope.
 }
 ```
 
-- `v` — protocol version. Clients must check it against the version they
+- `v`: protocol version. Clients must check it against the version they
   implement.
-- `id` — unique event identifier within the chat, useful for diagnostics and
+- `id`: unique event identifier within the chat, useful for diagnostics and
   deduplication alongside `seq`.
-- `seq` — positive monotonic integer, unique across the chat and continuous
+- `seq`: positive monotonic integer, unique across the chat and continuous
   across turns. The ordering authority for replayable events. Wire-only `ping`
   uses zero and is excluded from replay ordering.
-- `ts` — RFC 3339 timestamp.
-- `chat_id` — the chat this event belongs to.
-- `turn_id` — the orchestrator completion id of the turn; null for `ping`.
-- `agent` — the agent that produced the event. Null for `turn.*` events, `ping`,
+- `ts`: RFC 3339 timestamp.
+- `chat_id`: the chat this event belongs to.
+- `turn_id`: the orchestrator completion id of the turn; null for `ping`.
+- `agent`: the agent that produced the event. Null for `turn.*` events, `ping`,
   and `approval.response` (which echoes the user, not an agent).
-- `type` — dotted namespace, see section 7.
-- `data` — payload specific to the `type`.
+- `type`: dotted namespace, see section 7.
+- `data`: payload specific to the `type`.
 
 ## 5. Chat and turn lifecycle
 
 A chat is a persistent conversation entity owned by the control plane. The
 execution plane accepts messages on it and streams agent activity.
 
-```
+```text
 chat created (control plane) ──message──▶ turn in progress ──turn.completed──▶ idle ──message──▶ ...
                                        │
                                    cancel ──▶ turn.cancelled ──▶ idle
@@ -114,7 +114,14 @@ chat created (control plane) ──message──▶ turn in progress ──turn.
   `turn.failed`.
 - The turn is identified by the orchestrator completion id (`cmpl_<ulid>`).
   Events belonging to the turn carry this identifier so clients correlate
-  activity.
+  activity. Every turn starts a fresh root orchestrator instance (`ag_<ulid>`),
+  and every delegation starts a fresh child instance.
+- Each `agent.started` is closed by exactly one `agent.done` for the same
+  instance. A successful agent emits `agent.text.done` before its `agent.done`;
+  children close before the root, and the root closes before the turn terminal
+  event, which is always the last event of the turn. Failures on the caller or
+  provider path still close the turn with a coded `turn.failed`, and
+  cancellation closes it with `turn.cancelled`.
 - Cancel and steer apply to the active turn only and never mutate chat history.
 - Loop and iteration guards bound one turn's work and reset at every new turn.
   Usage is recorded per turn and aggregated over the chat lifetime
@@ -125,13 +132,15 @@ chat created (control plane) ──message──▶ turn in progress ──turn.
   persistence and can hydrate later when that context is present and readable.
   Write failures do not fail the turn; load/JSON failures degrade to empty
   history, and persisted entries do not retain full prior tool-call fidelity.
-- A graceful shutdown can emit a terminal event for turns still resident in
-  memory. A crash or restart does not rehydrate active-turn state and therefore
+- A graceful shutdown stops accepting new turns (`POST .../messages` answers
+  `503 server_error` with code `gateway_draining`), interrupts resident turns,
+  emits their terminal event and waits for finalization before the process
+  exits. A crash or restart does not rehydrate active-turn state and therefore
   cannot guarantee an interrupted terminal event.
 
 ## 6. Endpoints
 
-```
+```text
 POST /api/v1/chats/{chat_id}/messages        send a message (starts a turn)
 GET  /api/v1/chats/{chat_id}/events          SSE stream; ?after=<seq> for replay
 POST /api/v1/chats/{chat_id}/cancel          stop the active turn
@@ -151,7 +160,9 @@ POST /api/v1/chats/{chat_id}/messages
 ```
 
 The server emits `turn.started` with the message as the turn's input.
-Rejected with `409` when a turn is already in progress.
+Rejected with `409 turn_in_progress` when a turn is already in progress, and
+with `503 server_error` (code `gateway_draining`) while the gateway is
+draining for shutdown, in which case no turn starts.
 
 ### Stream events
 
@@ -165,9 +176,12 @@ not guaranteed by this snapshot.
 
 ### Cancel
 
-Stops the active turn, emits `turn.cancelled`. The chat stays idle; new
-messages are accepted. In-flight subagents are cancelled via context
-propagation.
+Stops the active turn and emits `turn.cancelled`. The chat stays idle; new
+messages are accepted. Cancellation propagates to the whole agent tree, and the
+gateway keeps a five-second finalization grace so every emitted `agent.started`
+still closes with `agent.done` and the turn reaches its terminal event even
+when a provider or dependency does not return. Late callbacks after
+finalization cannot mutate the closed turn.
 
 ### Resolve a client tool call
 
@@ -212,11 +226,14 @@ POST /api/v1/chats/{chat_id}/steer
 { "text": "...", "target_agent_id": "ag_..." }
 ```
 
-`target_agent_id` is optional; when omitted the guidance targets the
-orchestrator. ATP intends delivery at the next tool boundary. The Envai `alpha`
-implementation only validates the active turn and emits `turn.steered`; it does
-not inject the text into the running LLM loop, so clients must not present the
-event as proof that execution changed.
+`target_agent_id` is optional and must be a well-formed `ag_<ulid>` instance
+id. Omitted or `null` targets the orchestrator, and the emitted `turn.steered`
+payload then omits the field; an explicit malformed or empty value answers
+`422 validation_error`. ATP intends delivery at the next tool boundary. The
+Envai `alpha` implementation validates the active turn, records the guidance
+and emits `turn.steered`; it does not inject the text into the running LLM
+loop, so clients must not present the event as proof that execution changed.
+`turn.steered` is emitted, but `steer` is absent from `capabilities.features`.
 
 ### Restore
 
@@ -263,57 +280,67 @@ The two chats evolve independently afterwards.
 ### Capabilities
 
 Returns protocol metadata and positive feature discovery. The current Envai
-`alpha` response is not an exhaustive parser allowlist: `event_types` advertises
-approval events although approval resolution is unavailable, omits some valid
-schema events, and `families` contains only `turn` and `agent`. Clients must use
-`features` to enable optional behavior, continue parsing additive schema events,
-and never infer approval support from event names alone.
+`alpha` response advertises exactly the 17 event types the gateway emits:
+`ping`, `turn.started`, `turn.completed`, `turn.cancelled`, `turn.failed`,
+`turn.steered`, `agent.started`, `agent.text.delta`, `agent.text.done`,
+`agent.delegated`, `agent.tool.start`, `agent.tool.complete`,
+`agent.tool.request`, `agent.tool.result`, `agent.context.compacting`,
+`agent.context.compacted` and `agent.done`. `families` contains only `turn` and
+`agent`, and `features` lists `replay`, `fork`, `restore`, `ping`,
+`background_delegation` and `client_tools`; `steer` and `approval` are notably
+absent even though `turn.steered` and the `approval.*` shapes exist in the
+schema. Clients must use `features` to enable optional behavior, treat
+`event_types` as the current emitted union rather than a parser allowlist, and
+never infer approval support from event names alone.
 
 ## 7. Events
 
+`events.json` declares 28 event types. The current gateway emits and advertises
+17 of them; the other declared types are reserved and schema-valid but not
+emitted. The sections below describe the full taxonomy.
+
 ### Chat and turn
 
-- `turn.started` — `{ turn_id, input }`. The user message is the turn trigger.
-- `turn.completed` — `{ turn_id, usage, cost, chat_usage, chat_cost, finish_reason }`
-- `turn.cancelled` — `{ turn_id, reason, usage, cost, chat_usage, chat_cost }`
-- `turn.failed` — `{ turn_id, code, message, usage, cost, chat_usage, chat_cost }`
-- `turn.steered` — `{ turn_id, text, target_agent_id? }`
-- `ping` — `{}`
+- `turn.started`: `{ turn_id, input }`. The user message is the turn trigger.
+- `turn.completed`: `{ turn_id, usage, cost, chat_usage, chat_cost, finish_reason }`
+- `turn.cancelled`: `{ turn_id, reason, usage, cost, chat_usage, chat_cost }`
+- `turn.failed`: `{ turn_id, code, message, usage, cost, chat_usage, chat_cost }`
+- `turn.steered`: `{ turn_id, text, target_agent_id? }`
+- `ping`: `{}`
 
-`events.json` normatively requires complete `Usage` objects. The current Envai
-`alpha` runtime can emit `chat_usage` without `duration_ms` and an interrupted
-`turn.failed` with an empty `usage`; those are implementation defects and do
-not validate against the schema. Clients should surface the raw envelope as a
-protocol violation rather than fabricate missing usage values.
+Known payloads validate strictly; an unknown `type` still validates as a plain
+envelope. `Usage` is mandatory and complete on every event that carries it,
+with extra metric keys accepted; see section 8.
 
 ### Agent
 
-- `agent.started` — `{ name, role, model, parent_id }`
-- `agent.plan` — `{ plan }`
-- `agent.text.delta` — `{ delta }`
-- `agent.text.done` — `{ text }`
-- `agent.reasoning.delta` — `{ delta }`
-- `agent.reasoning.done` — `{ text }`
-- `agent.delegated` — `{ child_instance_id, child_name, mode, title, task }`
-- `agent.tool.start` — `{ call_id, tool_name, kind, args }`
-- `agent.tool.delta` — `{ call_id, delta }`
-- `agent.tool.complete` — `{ call_id, result, is_error, usage }`
-- `agent.tool.request` — `{ call_id, tool_name, kind, args, signature }`
-- `agent.tool.result` — `{ call_id, output, is_error }`
-- `agent.escalate` — `{ escalation_id, agent_id, reason, tool_name, args }`
-- `agent.escalation.result` — `{ escalation_id, approve, reason }`
-- `agent.artifact` — `{ artifact_id, name, media_type, size }`
-- `agent.context.compacting` — `{}`
-- `agent.context.compacted` — `{ new_context }`
-- `agent.done` — `{ status, summary, usage, duration_ms }`
-- `agent.failed` — `{ code, message }`
+- `agent.started`: `{ name, role, model, parent_id }`
+- `agent.plan`: `{ plan }`
+- `agent.text.delta`: `{ delta }`
+- `agent.text.done`: `{ text }`
+- `agent.reasoning.delta`: `{ delta }`
+- `agent.reasoning.done`: `{ text }`
+- `agent.delegated`: `{ child_instance_id, child_name, mode, title, task }`
+- `agent.tool.start`: `{ call_id, tool_name, kind, args }`
+- `agent.tool.delta`: `{ call_id, delta }`
+- `agent.tool.complete`: `{ call_id, result, is_error, usage }`
+- `agent.tool.request`: `{ call_id, tool_name, kind, args, signature }`
+- `agent.tool.result`: `{ call_id, output, is_error }`
+- `agent.escalate`: `{ escalation_id, agent_id, reason, tool_name, args }`
+- `agent.escalation.result`: `{ escalation_id, approve, reason }`
+- `agent.artifact`: `{ artifact_id, name, media_type, size }`
+- `agent.context.compacting`: optional `turn_id`, `reason`, `context_tokens`,
+  `threshold_tokens`, `window_tokens` and `threshold`; see section 13.
+- `agent.context.compacted`: `{ new_context, turn_id?, context_tokens? }`
+- `agent.done`: `{ status, summary, usage, duration_ms }`
+- `agent.failed`: `{ code, message }`
 
 ### Approval
 
-- `approval.request` — `{ approval_id, origin_agent_id, tool_name, args,
+- `approval.request`: `{ approval_id, origin_agent_id, tool_name, args,
   reason, deadline }`
-- `approval.response` — `{ approval_id, approve, reason }`
-- `approval.expire` — `{ approval_id }`
+- `approval.response`: `{ approval_id, approve, reason }`
+- `approval.expire`: `{ approval_id }`
 
 `approval.request` is emitted only by the orchestrator. `origin_agent_id` is
 the orchestrator itself for self-initiated approvals, or the escalating
@@ -321,7 +348,8 @@ subagent when the orchestrator escalates on its behalf.
 
 ## 8. Usage object
 
-Every `done` and terminal event carries a `usage` object.
+`agent.done`, `agent.tool.complete`, `turn.completed`, `turn.cancelled` and
+`turn.failed` all carry a complete `usage` object.
 
 ```json
 {
@@ -333,9 +361,17 @@ Every `done` and terminal event carries a `usage` object.
 }
 ```
 
-`agent.done`, `agent.tool.complete`, `turn.completed`, and
-`turn.cancelled` all carry it. `turn.completed` and
-`turn.cancelled` carry the turn total.
+`input_tokens`, `output_tokens`, `cost_usd` and `duration_ms` are mandatory;
+`sprite_ms`, `sprite_ram_gb_ms` and `tool_calls` are optional and extra metric
+keys are accepted. `agent.done` carries that instance's own usage (root direct
+usage, child own usage) and tool usage is normalized with its own duration. The
+terminal turn event carries the turn total with every agent's usage counted
+once. `turn.completed`, `turn.cancelled` and `turn.failed` also carry
+`chat_usage` and `chat_cost`: resident lifetime totals inclusive of the turn,
+informational only, with no cumulative budget. `chat_usage.duration_ms` is the
+sum of the terminal turn wall durations with idle time excluded, and the totals
+live in the resident chat runtime: hydration or eviction resets them, so they
+are not durable billing.
 
 ## 9. Agent model
 
@@ -355,22 +391,23 @@ agent, `name` identifies the role, and `parent_id` links the tree.
 
 The root orchestrator has `parent_id: null`. The tree is reconstructed from
 `parent_id`, and parallel instances of the same role are distinguished by
-`instance_id`.
+`instance_id`. A fresh root instance starts at every turn, and delegation
+creates fresh child instances; an instance does not survive its turn.
 
 ## 10. Tool model
 
 All tool activity uses one event family, `agent.tool.*`, with a `kind`
 discriminator.
 
-```
+```text
 kind ∈ { server, client, knowledge, code }
 ```
 
-- `server` — executed by the platform
-- `client` — executed by the client, which returns the result. Signed with
+- `server`: executed by the platform
+- `client`: executed by the client, which returns the result. Signed with
   EdDSA so the client verifies the request before executing.
-- `knowledge` — wiki, skills, and memory read and write
-- `code` — ephemeral sandbox execution (Sprite), with its own result fields
+- `knowledge`: wiki, skills, and memory read and write
+- `code`: ephemeral sandbox execution (Sprite), with its own result fields
 
 Server, knowledge, and code tools use `agent.tool.start`, optional
 `agent.tool.delta`, and `agent.tool.complete`. Client tools use
@@ -397,7 +434,7 @@ Every `agent.tool.request` with `kind: "client"` carries a `signature` block:
 
 The canonical payload for verification is:
 
-```
+```text
 call_id + "\n" + tool_name + "\n" + canonical_json(args)
 ```
 
@@ -407,18 +444,18 @@ strings). The client verifies with the public key from
 
 ### Client tool registration and permissions
 
-Client tools are **workspace-scoped resources** registered by the caller on the
-control plane (`POST /api/v1/workspaces/{workspace_id}/tools`). A tool carries a
-name, JSON Schema parameters, description, and an optional timeout (default
-120s). Once registered, the tool is assigned to agents through
-`agent_definition.external_tools_enabled`, an array of `AgentTool` objects.
-Each object requires at least `{ "name": "<tool_name>" }`; it is not a flat
-array of strings.
+Client tools are **user-scoped resources** registered by the caller on the
+control plane (`POST /api/v1/tools`) and shared across every workspace of the
+owner. A tool carries a name, JSON Schema parameters, description, and an
+optional timeout (default 120s). Once registered, the tool is assigned to
+agents through `agent_definition.external_tools_enabled`, an array of
+`AgentTool` objects. Each object requires at least
+`{ "name": "<tool_name>" }`; it is not a flat array of strings.
 
 An agent sees a client tool only when:
 
 1. An object in `agent_definition.external_tools_enabled` has the tool name, and
-2. The tool is registered on the workspace.
+2. The owning user has registered that tool in their `user_tools` registry.
 
 The external tools list is the sole authorization mechanism for client tools:
 if `coder` has `send_email`, instances of that agent definition can call it.
@@ -445,10 +482,10 @@ Delegation is not a distinct event type. The orchestrator spawning a member is
 `agent.delegated` on the parent side and `agent.started` on the child side,
 linked by `parent_id`.
 
-- `agent.delegated` — `{ child_instance_id, child_name, mode, title, task }`.
+- `agent.delegated`: `{ child_instance_id, child_name, mode, title, task }`.
   `mode` is `foreground` or `background`; `title` is the short task title and
   `task` is the full prompt sent to the child.
-- `agent.started` — the child begins streaming its own full lifecycle.
+- `agent.started`: the child begins streaming its own full lifecycle.
 
 The child streams with the same `agent.*` events as the orchestrator. Foreground
 mode means the parent emits no further events of its own until the child
@@ -458,7 +495,7 @@ completes; background mode means parent and child interleave.
 
 Approval is a two-hop model. Only the orchestrator talks to the user.
 
-```
+```text
 subagent ─agent.escalate─▶ orchestrator ─approval.request─▶ user
     ◀agent.escalation.result─       ◀approval.response─
 ```
@@ -475,14 +512,23 @@ subagent ─agent.escalate─▶ orchestrator ─approval.request─▶ user
 - An approval that reaches its `deadline` emits `approval.expire` and the
   branch fails closed.
 
+The current gateway emits none of these events: `POST .../approval` returns
+`409` and no `approval.*` type is advertised in `capabilities`.
+
 ## 13. Context compaction
 
 Compaction is surfaced as two events so clients retain exactly what fork needs.
 
-- `agent.context.compacting` — compaction begins.
-- `agent.context.compacted` — `{ new_context }`. The summarized context that
-  replaces the pruned history. This is the checkpoint from which a client
-  should retain orchestrator output for a later restore or fork.
+- `agent.context.compacting`: compaction begins. All fields are optional
+  telemetry: `turn_id`, `reason`, `context_tokens`, `threshold_tokens`,
+  `window_tokens` and `threshold`. `context_tokens` is the pre-compaction
+  estimate, `threshold_tokens` is `window_tokens × threshold`, and `threshold`
+  is a fraction in `(0, 1]`. Clients must not require any of them.
+- `agent.context.compacted`: `{ new_context, turn_id?, context_tokens? }`.
+  `new_context` is the summarized context that replaces the pruned history and
+  is the checkpoint a client should retain for a later restore or fork.
+  `context_tokens` repeats the pre-compaction estimate, not the size of the
+  summary.
 
 ## 14. Restore
 
@@ -505,7 +551,7 @@ POST /api/v1/chats/{chat_id}/restore
 
 The first element is the compacted context from the last
 `agent.context.compacted`. Subsequent elements are the orchestrator's assistant
-messages. Subagents are not restored — they are ephemeral and their synthesis
+messages. Subagents are not restored: they are ephemeral and their synthesis
 is already in the orchestrator output. After restore, the next message starts
 a turn from the reconstructed orchestrator state.
 
@@ -521,6 +567,7 @@ POST /api/v1/chats/{chat_id}/fork
 ```
 
 The gateway validates:
+
 - The destination chat exists, belongs to the same workspace and user.
 - The destination chat has no history and no active turn.
 
@@ -539,13 +586,20 @@ Three rules keep the protocol evolvable.
    deprecation window.
 
 `GET /api/v1/capabilities` tells a client which families and features a server
-emits, so it adapts without guessing.
+emits, so it adapts without guessing. The current response lists exactly the 17
+emitted event types and the features `replay`, `fork`, `restore`, `ping`,
+`background_delegation` and `client_tools`; declaration-only types in
+`events.json` are valid but not advertised.
 
 ## 17. Sequence examples
 
+The sequences below are normative protocol examples. The current gateway emits
+only the 17 types listed in section 7; for example it does not emit
+`agent.plan` or the approval family.
+
 ### Simple turn
 
-```
+```text
 turn.started { input: "..." }
 agent.started { role: "orchestrator" }
 agent.plan { plan: "..." }
@@ -558,7 +612,7 @@ turn.completed { usage: {...} }
 
 ### Delegation
 
-```
+```text
 agent.delegated { child_name: "researcher", mode: "foreground", title: "Gather traffic", task: "Gather last 7 days of traffic data" }
 agent.started { name: "researcher", role: "member", parent_id: "..." }
 agent.reasoning.delta { delta: "..." }
@@ -571,7 +625,7 @@ agent.text.delta { delta: "final synthesis" }   // orchestrator resumes
 
 ### Escalation to approval
 
-```
+```text
 agent.escalate { agent_id: "ag_researcher", reason: "write to wiki" }
 approval.request { origin_agent_id: "ag_researcher", tool_name: "write_wiki" }
 approval.response { approve: true }              // echoed from the endpoint
@@ -582,14 +636,14 @@ agent.tool.complete { result: "...", usage: {...} }
 
 ### Client tool
 
-```
+```text
 agent.tool.request { call_id: "...", tool_name: "lookup_order", kind: "client", signature: {...} }
 agent.tool.result { call_id: "...", output: "..." }   // echoed from tool-output
 ```
 
 ### Fork
 
-```
+```text
 POST /api/v1/chats/cht_src/fork { "destination_chat_id": "cht_dst" }
 → 200 OK
 

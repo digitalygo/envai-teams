@@ -1,8 +1,46 @@
 ---
 status: completed
 created_at: 2026-08-24
-updated_at: 2026-08-24
+updated_at: 2026-10-05
 files_edited:
+  - Makefile
+  - apps/execution-plane/cmd/gateway/main_test.go
+  - apps/execution-plane/go.mod
+  - apps/execution-plane/go.sum
+  - apps/execution-plane/internal/atp/lifecycle_test.go
+  - apps/execution-plane/internal/atp/scenario_test.go
+  - apps/execution-plane/internal/atp/schema_test.go
+  - apps/execution-plane/internal/chat/drain_test.go
+  - apps/execution-plane/internal/chat/evict_test.go
+  - apps/execution-plane/internal/chat/helpers_test.go
+  - apps/execution-plane/internal/clienttools/broker.go
+  - apps/execution-plane/internal/clienttools/broker_test.go
+  - apps/execution-plane/internal/gateway/capabilities.go
+  - apps/execution-plane/internal/gateway/handlers_test.go
+  - apps/execution-plane/internal/orchestrator/background_test.go
+  - apps/execution-plane/internal/orchestrator/background_update_test.go
+  - apps/execution-plane/internal/orchestrator/clienttools_test.go
+  - apps/execution-plane/internal/orchestrator/compact.go
+  - apps/execution-plane/internal/orchestrator/delegate_foreground_test.go
+  - apps/execution-plane/internal/orchestrator/helpers_test.go
+  - apps/execution-plane/internal/orchestrator/lifecycle.go
+  - apps/execution-plane/internal/orchestrator/lifecycle_gate_test.go
+  - apps/execution-plane/internal/orchestrator/lifecycle_test.go
+  - apps/execution-plane/internal/orchestrator/runtime_test.go
+  - apps/execution-plane/internal/orchestrator/tools_test.go
+  - compose.yaml
+  - debug-ui/README.md
+  - debug-ui/ack-controls.test.mjs
+  - debug-ui/coverage-cli.test.mjs
+  - debug-ui/coverage-mapping.test.mjs
+  - debug-ui/coverage-report.mjs
+  - debug-ui/event-logic.test.mjs
+  - debug-ui/index.html
+  - debug-ui/render-safety.test.mjs
+  - debug-ui/test-harness.mjs
+  - debug-ui/test-harness.test.mjs
+  - debug-ui/tool-calls.test.mjs
+  - docs/envai-api-sdk-foundation.md
   - apps/execution-plane/internal/chat/manager.go
   - apps/execution-plane/internal/chat/chat.go
   - apps/execution-plane/internal/chat/stream.go
@@ -37,10 +75,17 @@ files_edited:
   - AGENTS.md
 files_edited_extra:
   - apps/execution-plane/internal/run/ (rimosso)
-rationale: "Il concetto di run duplicava il chat nella surface pubblica; la direttiva DRC-envai-aaas-chat-execution-model lo rimuove prima che esista una UI client, rendendo il chat l'unica entita di esecuzione."
+rationale:
+  - "Il concetto di run duplicava il chat nella surface pubblica; la direttiva DRC-envai-aaas-chat-execution-model lo rimuove prima che esista una UI client, rendendo il chat l'unica entita di esecuzione."
+  - "Allineare gli eventi ATP emessi al contratto e chiudere coerentemente turni e agenti, con stati e consumi corretti nella debug UI."
 supporting_docs:
   - "DRC-envai-aaas-chat-execution-model.md"
   - "EXP-one-chat-one-history-many-turns.md"
+  - "substrate/traces/plans/2026-09-30-atp-event-conformance.md"
+  - "docs/agent-team-protocol.md"
+  - "docs/envai-api-sdk-foundation.md"
+  - "packages/contracts/events.json"
+  - "https://github.com/digitalygo/1-1-5-envai-aaas/pull/38"
 ---
 
 # Modello di esecuzione basato sul chat: rimozione del concetto di run
@@ -109,3 +154,61 @@ Il modello precedente teneva history ed eventi solo in RAM: su sistema distribui
 - `make pint`: PASS; test Pest nuovi 17 passed (schema, prune job, config); suite completa Laravel 1654 passed.
 - Grep accettazione `run_id|/api/v1/runs`: nessun match; contratti JSON/YAML validi.
 - Diff ispezionato: nessun file fuori ambito; unica modifica substrate e la direttiva commissionata.
+
+## Update 2026-09-30: conformità degli eventi ATP e lifecycle
+
+### Summary of new work
+
+Completato il punto 1 approvato dall'utente: payload ATP conformi, capabilities aderenti agli eventi emessi, lifecycle coerente e stati/consumi corretti nella debug UI. Il [piano di esecuzione](../plans/2026-09-30-atp-event-conformance.md) conserva baseline, decisioni, correzioni e prove indipendenti.
+
+### Technical reasoning specific to the update
+
+La conformità non era soltanto sintattica: start senza chiusura, callback tardivi e doppio conteggio rendevano lo stream ambiguo. Un coordinatore per turno serializza ammissione ed emissione, congela usage e metadata alla finalizzazione e chiude ogni istanza avviata prima del terminale del turno. La grace di cancellazione è di cinque secondi; i risultati osservati entro la chiusura vengono contabilizzati, quelli successivi non possono alterare il risultato. Il broker pubblica il risultato dopo l'evento e senza mantenere il proprio mutex durante callback esterni. Lo shutdown entra in drain, interrompe i turni e attende prima dell'uscita.
+
+La suite `internal/atp` valida replay serializzati e frame SSE reali contro `events.json#/$defs/Event`, con format assertions e dipendenza Go test-only. Le metriche di compaction diventano campi opzionali tipizzati, senza rendere permissivi i payload noti. La debug UI distingue esiti completed/failed/cancelled, risultati tool e timeout, rende autorevole il terminale SSE e separa dettagli agente dai totali turno/chat.
+
+### Impact assessment
+
+- Restano 28 tipi dichiarati; capabilities annuncia i 17 emessi. Nessun nuovo producer per plan, reasoning, artifact, escalation, approval, tool delta o `agent.failed`.
+- Root instance nuova per turno, `agent.done` anche per l'orchestratore e `agent.text.done` anche per i child completati. Ogni `agent.started` riceve una sola chiusura.
+- Usage completo ovunque; durata chat come somma delle durate dei turni, senza idle. I totali restano residenti, non billing durevole. Tariffe e accounting Sprite di sessione preservati.
+- `steer` resta recording-only e non viene più annunciato come feature semantica. Target espliciti malformati, incluso vuoto, ricevono 422; nuovi messaggi durante drain ricevono 503 `server_error` / `gateway_draining`.
+- Contratti montati read-only nel solo container `gateway-dev`; `make test-debug-ui` aggiunto a `make test`.
+- Replay durevole, epoch/cursor, attach atomico, idratazione fail-closed e consegna steer all'LLM restano fuori ambito. Nessuna migration, modifica ai permessi, deploy, commit o push.
+
+### Validation steps
+
+- Verifica indipendente `make test`: 25 package Go, 2476 test Laravel passati con 8388 assertion e 13 skip condizionali pre-esistenti, 80 test UI passati senza skip.
+- Suite Go nativa completa con `-race -count=1`, vet, build, formatting, Compose config e `git diff --check`: PASS. Race verificata su Go 1.27.1 host; suite canonica nel container Go 1.26.6.
+- Coverage del delta: Go 708/743 statement nei blocchi che intersecano righe modificate, 95,29%; UI inline 399/399, harness 171/171 e reporter 240/240, tutti 100%. Documentazione e configurazione non eseguibile: coverage N/A, con controlli strutturali e di integrazione.
+- Browser smoke deterministico senza chiavi o provider: esito child fallito, tool in errore, escaping come testo, compaction, dedupe e totali separati verificati.
+- Quality gate e security review focalizzata: PASS sul package congelato `/tmp/atp-priority1-review-r1`, 54 file, manifest SHA-256 `7f0cbfa0ddd8324ac9fc2b91ba357973f25dac3b0efc5092e2f1cced606337bf`.
+- Dopo i gate sono cambiati soltanto tre file Markdown: corretti gli identificatori/payload illustrativi in due file e una spaziatura strutturale nel documento ATP. Verificati indipendentemente 25/25 esempi SSE; il writer ha validato anche l'envelope e la sequenza smoke di 14 eventi. Nessuna deriva eseguibile rispetto al package revisionato.
+- Rimossa la risorsa server locale di smoke, le tab browser temporanee, gli artifact coverage dentro il repo e i due volumi cache Go creati dal task. I servizi utente pre-esistenti e `.ai-telemetry/` sono stati preservati.
+
+Le garanzie riguardano chiusura logica e snapshot osservati: dipendenze che ignorano la cancellazione possono sopravvivere alla grace e produrre costi esterni non ancora osservati. Non è stata effettuata una verifica live in produzione.
+
+## Update 2026-10-05: correzioni lint dei test ATP
+
+### Summary of new work
+
+Il delta ATP e i report di ricerca sono stati committati e pubblicati nella [PR 38 verso alpha](https://github.com/digitalygo/1-1-5-envai-aaas/pull/38). Su autorizzazione dell'utente sono stati corretti i tre finding CI nei test ATP, senza cambiare assert, fixture, skip o codice di produzione.
+
+### Technical reasoning specific to the update
+
+La negazione della congiunzione nel controllo di ordinamento usa ora i confronti inversi equivalenti. Due chiusure differite di risorse read-only dichiarano esplicitamente di ignorare l'errore di cleanup, seguendo la convenzione esistente. Non sono state introdotte soppressioni lint o nuove garanzie runtime.
+
+### Impact assessment
+
+La correzione interessa soltanto tre righe in `internal/atp/lifecycle_test.go`, `schema_test.go` e `scenario_test.go`. Coverage di produzione N/A: nessuna riga eseguibile di produzione modificata; i test di ordinamento, compilazione schema e SSE coprono i percorsi interessati. Nessuna nuova superficie applicativa richiede un gate di sicurezza.
+
+Il merge rimane soggetto alle protezioni del branch: `alpha` richiede una review CODEOWNER approvata, la PR richiede la review di `lucanori` e l'auto-merge è disabilitato. Questa registrazione documenta la verifica locale prima del push correttivo, non un merge già avvenuto.
+
+### Validation steps
+
+- Diff e contenuto dei tre file ispezionati indipendentemente: tre modifiche mirate, nessuna deriva di produzione o indebolimento dei test.
+- `make test-go`: tutti i 25 package passati, incluso il package ATP.
+- `golangci-lint v2.13.2 run --timeout 8m ./...` in container Podman rootless con checkout read-only: zero issue.
+- `gofmt -l` e `git diff --check`: PASS; `quality-gate-a`: PASS.
+- Le risorse temporanee di verifica non risultano più presenti; `.ai-telemetry/` e i servizi pre-esistenti sono preservati.
+- Il [piano ATP aggiornato](../plans/2026-09-30-atp-event-conformance.md) conserva il gate locale e il successivo handoff: commit correttivo `877327c` pushato, tutti i sei check CI passati, merge ancora `BLOCKED` per `REVIEW_REQUIRED` senza review presenti. La review di `lucanori` resta richiesta; `alpha` è ancora a `d952587`.

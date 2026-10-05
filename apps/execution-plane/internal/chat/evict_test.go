@@ -103,7 +103,7 @@ func TestActivityPostponesEviction(t *testing.T) {
 			case <-stop:
 				return
 			case <-ticker.C:
-				c.appendEvent(orchestrator.NewEvent(orchestrator.EventAgentTextDelta, nil, map[string]any{"delta": "x"}))
+				c.appendTestEvent(orchestrator.NewEvent(orchestrator.EventAgentTextDelta, nil, map[string]any{"delta": "x"}))
 			}
 		}
 	}()

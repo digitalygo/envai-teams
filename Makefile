@@ -22,7 +22,7 @@ WWWGROUP ?= $(shell id -g)
 export WWWUSER WWWGROUP
 
 .PHONY: help up down restart ps logs
-.PHONY: php artisan tinker migrate migrate-fresh fresh test test-edge test-laravel test-php test-go test-go-live test-go-live-compile test-go-live-m7 test-all pint install
+.PHONY: php artisan tinker migrate migrate-fresh fresh test test-edge test-debug-ui test-laravel test-php test-go test-go-live test-go-live-compile test-go-live-m7 test-all pint install
 .PHONY: go gateway gateway-logs subagent-lab subagent-lab-load
 .PHONY: build rebuild clean
 
@@ -118,11 +118,16 @@ test-go-live-m7: ## Run M7 LIVE integration tests (real VFS + Fly.io Sprites)
 test-edge: ## Run edge image integration tests (builds envai-edge locally)
 	./infra/edge/edge-integration-test.sh
 
-test: ## Run all tests (Go + Laravel)
+test-debug-ui: ## Run debug UI Node tests (node --test)
+	node --test debug-ui/*.test.mjs
+
+test: ## Run all tests (Go + Laravel + debug UI)
 	@echo "==> Go tests"
 	@$(MAKE) test-go || (echo "Go tests failed" && exit 1)
 	@echo "==> Laravel tests"
 	@$(MAKE) test-laravel || (echo "Laravel tests failed" && exit 1)
+	@echo "==> debug UI tests"
+	@$(MAKE) test-debug-ui || (echo "debug UI tests failed" && exit 1)
 
 test-all: ## Alias for test (all)
 	@$(MAKE) test $(if $(ARGS),ARGS="$(ARGS)",)

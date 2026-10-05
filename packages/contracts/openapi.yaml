@@ -46,8 +46,9 @@ paths:
         orchestrator loop, and the turn is identified by the orchestrator
         completion id `cmpl_<ulid>` returned as `turn_id`. The server emits
         `turn.started` with the message as the turn input. The request is
-        rejected with 409 when a turn is already in progress for the chat and
-        with 404 when the chat does not exist.
+        rejected with 409 when a turn is already in progress for the chat,
+        with 503 `server_error`/`gateway_draining` while the gateway is
+        draining, and with 404 when the chat does not exist.
       tags:
         - Chat execution
       parameters:
@@ -85,6 +86,8 @@ paths:
                   details: null
         '422':
           $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/GatewayDrainingError'
 
   /chats/{chat_id}/events:
     get:
@@ -2374,7 +2377,12 @@ components:
           type:
             - string
             - 'null'
-          description: Running agent instance id, null or absent targets the orchestrator
+          pattern: '^ag_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$'
+          description: >
+            Running agent instance id `ag_<ulid>`, null or absent targets the
+            orchestrator. A value that is present but does not match the agent
+            id shape, including the explicit empty string, is rejected with
+            422 validation_error and no event is recorded.
           example: ag_01j5abcdefghjkmnpqrstvwxyz
 
     ForkChatRequest:
@@ -2501,9 +2509,11 @@ components:
         is a positive discovery list rather than a parser allowlist, `tool_kinds`
         lists the supported tool kinds and `features` positively advertised
         protocol surfaces. A feature name does not by itself prove that every
-        intended semantic is implemented; for example alpha advertises `steer`
-        while only recording `turn.steered`. Clients remain forward compatible
-        with valid ATP events absent from this response.
+        intended semantic is implemented; for example the server advertises
+        `replay` while retention is an in-memory window. `steer` is not
+        advertised: the endpoint records `turn.steered` but does not inject the
+        text into the running LLM loop. Clients remain forward compatible with
+        valid ATP events absent from this response.
       required:
         - protocol_version
         - families
@@ -2525,7 +2535,7 @@ components:
               - agent
         event_types:
           type: array
-          description: Dotted event types currently advertised by the server; additive and not an exhaustive parser allowlist
+          description: Dotted event types the server actually emits; additive and not an exhaustive parser allowlist
           items:
             type: string
           example:
@@ -2536,22 +2546,16 @@ components:
             - turn.failed
             - turn.steered
             - agent.started
-            - agent.plan
             - agent.text.delta
             - agent.text.done
-            - agent.reasoning.delta
-            - agent.reasoning.done
             - agent.delegated
             - agent.tool.start
-            - agent.tool.delta
             - agent.tool.complete
             - agent.tool.request
             - agent.tool.result
+            - agent.context.compacting
+            - agent.context.compacted
             - agent.done
-            - agent.failed
-            - approval.request
-            - approval.response
-            - approval.expire
         tool_kinds:
           type: array
           description: Tool kinds supported by the server
@@ -2571,7 +2575,6 @@ components:
               - replay
               - fork
               - restore
-              - steer
               - ping
               - background_delegation
               - client_tools
@@ -5164,6 +5167,19 @@ components:
             error:
               type: server_error
               message: An unexpected error occurred.
+              details: null
+
+    GatewayDrainingError:
+      description: The gateway is draining and does not accept new turns
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              type: server_error
+              code: gateway_draining
+              message: The gateway is draining and does not accept new turns.
               details: null
 
     AccessDeniedError:

@@ -318,6 +318,15 @@ func eventsOfType(evs []Event, typ string) []Event {
 	return out
 }
 
+func agentDoneFor(evs []Event, instanceID string) (Event, bool) {
+	for _, e := range eventsOfType(evs, EventAgentDone) {
+		if e.Agent != nil && e.Agent.InstanceID == instanceID {
+			return e, true
+		}
+	}
+	return Event{}, false
+}
+
 // firstPayload returns the payload of the first event of typ, or nil.
 func firstPayload(evs []Event, typ string) map[string]any {
 	for _, e := range evs {

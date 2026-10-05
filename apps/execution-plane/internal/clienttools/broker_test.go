@@ -482,6 +482,58 @@ func TestResolveTimeoutRace(t *testing.T) {
 	}
 }
 
+func TestRequestWaitsForInFlightResolvePublish(t *testing.T) {
+	t.Parallel()
+	signer := &fakeSigner{sig: brokerTestSig, kid: brokerTestKID}
+	requestID := make(chan string, 1)
+	resultEntered := make(chan struct{})
+	resultRelease := make(chan struct{})
+	var once sync.Once
+	resultCount := 0
+	emit := func(typ string, payload map[string]any) error {
+		switch typ {
+		case EventToolRequest:
+			id, _ := payload["call_id"].(string)
+			requestID <- id
+		case EventToolResult:
+			resultCount++
+			once.Do(func() { close(resultEntered) })
+			<-resultRelease
+		}
+		return nil
+	}
+	b := newTestBroker(signer)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	resCh := runRequestCtx(t, ctx, b, testDefinition("send_email", time.Hour), json.RawMessage(`{}`), emit)
+	callID := <-requestID
+
+	resolved := make(chan error, 1)
+	go func() { resolved <- b.Resolve(callID, `{"ok":true}`, false) }()
+	<-resultEntered
+	<-ctx.Done()
+	close(resultRelease)
+
+	select {
+	case res := <-resCh:
+		if res.err != nil {
+			t.Fatalf("Request() err = %v, want the in-flight resolved output", res.err)
+		}
+		if res.out != `{"ok":true}` || res.isError {
+			t.Errorf("Request() = (%q, %v), want the client output", res.out, res.isError)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Request() never returned after the in-flight publication")
+	}
+	if err := <-resolved; err != nil {
+		t.Fatalf("Resolve() error = %v", err)
+	}
+	if resultCount != 1 {
+		t.Errorf("result emissions = %d, want exactly 1", resultCount)
+	}
+}
+
 // TestCancelTurnReleasesWaiterWithoutEvents covers the turn cancellation
 // path: CancelTurn drops the pending calls without emitting anything and the
 // waiter exits via its cancelled context (no result event, no timeout).

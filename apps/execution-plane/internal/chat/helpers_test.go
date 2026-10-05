@@ -155,6 +155,12 @@ func waitForEventType(t *testing.T, c *Chat, typ string) orchestrator.Event {
 	return orchestrator.Event{}
 }
 
+func (c *Chat) appendTestEvent(e orchestrator.Event) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.appendEventLocked(e, c.currentTurnID)
+}
+
 // messagesEqual compares two orchestrator messages field by field
 // (Message now carries slices, so == is unavailable).
 func messagesEqual(a, b orchestrator.Message) bool {

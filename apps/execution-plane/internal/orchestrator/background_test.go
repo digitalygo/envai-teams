@@ -99,14 +99,26 @@ func TestBackgroundDelegate(t *testing.T) {
 		t.Errorf("synthetic injection missing in next parent call;\nusers:\n%+v\nwant one user message:\n%s", users, wantInjected)
 	}
 
-	// agent.text.done is emitted exactly once, at the end (never for the
-	// intermediate turn that still had a background child pending).
 	dones := eventsOfType(events, EventAgentTextDone)
-	if len(dones) != 1 {
-		t.Fatalf("agent.text.done count = %d, want 1", len(dones))
+	var rootTextDone, childTextDone *Event
+	for i := range dones {
+		if dones[i].Agent != nil && dones[i].Agent.ParentID != "" {
+			childTextDone = &dones[i]
+		} else {
+			rootTextDone = &dones[i]
+		}
 	}
-	if dones[0].Payload["text"] != "Sintesi finale del task in background." {
-		t.Errorf("agent.text.done text = %v", dones[0].Payload["text"])
+	if rootTextDone == nil {
+		t.Fatalf("agent.text.done = %+v, want one root text.done", dones)
+	}
+	if rootTextDone.Payload["text"] != "Sintesi finale del task in background." {
+		t.Errorf("root agent.text.done text = %v", rootTextDone.Payload["text"])
+	}
+	if childTextDone == nil {
+		t.Fatalf("agent.text.done = %+v, want the child text.done", dones)
+	}
+	if childTextDone.Payload["text"] != "BG result" {
+		t.Errorf("child agent.text.done text = %v", childTextDone.Payload["text"])
 	}
 
 	// completion.done aggregates child usage: 10+30+50+70 prompt, 20+40+60+80
@@ -175,13 +187,46 @@ func TestRunBackgroundFailed(t *testing.T) {
 	if !found {
 		t.Errorf("failed synthetic injection missing;\nusers:\n%+v\nwant:\n%s", users, wantInjected)
 	}
-	// The failed child still delivered its agent.done.
-	dones := eventsOfType(buf.Events(), EventAgentDone)
-	if len(dones) != 1 || dones[0].Payload["summary"] != "boom" {
-		t.Errorf("agent.done = %+v, want summary boom", dones)
+	events := buf.Events()
+	dones := eventsOfType(events, EventAgentDone)
+	var childDone, rootDone *Event
+	for i := range dones {
+		if dones[i].Agent == nil {
+			continue
+		}
+		if dones[i].Agent.ParentID != "" {
+			childDone = &dones[i]
+		} else {
+			rootDone = &dones[i]
+		}
 	}
-	if dones[0].Payload["status"] != "failed" {
-		t.Errorf("agent.done status = %v, want failed", dones[0].Payload["status"])
+	if childDone == nil || childDone.Payload["summary"] != "boom" {
+		t.Errorf("agent.done = %+v, want a child summary boom", dones)
+	}
+	if childDone != nil && childDone.Payload["status"] != "failed" {
+		t.Errorf("child agent.done status = %v, want failed", childDone.Payload["status"])
+	}
+	if rootDone == nil {
+		t.Error("missing root agent.done")
+	}
+	if last := events[len(events)-1]; last.Type != EventTurnCompleted {
+		t.Errorf("last event = %q, want turn.completed", last.Type)
+	}
+	if childDone != nil && rootDone != nil {
+		childIndex, rootIndex := -1, -1
+		for i, e := range events {
+			if e.Type != EventAgentDone || e.Agent == nil {
+				continue
+			}
+			if e.Agent.ParentID != "" {
+				childIndex = i
+			} else {
+				rootIndex = i
+			}
+		}
+		if childIndex > rootIndex {
+			t.Errorf("child agent.done at %d after root agent.done at %d", childIndex, rootIndex)
+		}
 	}
 }
 

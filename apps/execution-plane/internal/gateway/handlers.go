@@ -9,6 +9,7 @@ import (
 
 	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/chat"
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/orchestrator"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -104,6 +105,8 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusUnprocessableEntity, "validation_error", "message is required")
 		case errors.Is(err, chat.ErrTurnInProgress):
 			writeErrorCode(w, http.StatusConflict, "conflict", "turn_in_progress", "turn already in progress")
+		case errors.Is(err, chat.ErrDraining):
+			writeErrorCode(w, http.StatusServiceUnavailable, "server_error", "gateway_draining", "gateway draining")
 		default:
 			writeError(w, http.StatusInternalServerError, "internal_error", "internal error")
 		}
@@ -156,8 +159,8 @@ func (a *api) steerChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Text          string `json:"text"`
-		TargetAgentID string `json:"target_agent_id"`
+		Text          string  `json:"text"`
+		TargetAgentID *string `json:"target_agent_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
@@ -167,8 +170,16 @@ func (a *api) steerChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "validation_error", "text is required")
 		return
 	}
+	targetAgentID := ""
+	if req.TargetAgentID != nil {
+		if !orchestrator.ValidInstanceID(*req.TargetAgentID) {
+			writeError(w, http.StatusUnprocessableEntity, "validation_error", "invalid target_agent_id")
+			return
+		}
+		targetAgentID = *req.TargetAgentID
+	}
 
-	if err := c.SteerTurn(req.Text, req.TargetAgentID); err != nil {
+	if err := c.SteerTurn(req.Text, targetAgentID); err != nil {
 		if errors.Is(err, chat.ErrNoTurnInProgress) {
 			writeErrorCode(w, http.StatusConflict, "conflict", "no_turn_in_progress", "no turn in progress")
 			return
@@ -346,35 +357,5 @@ func (a *api) restoreChat(w http.ResponseWriter, r *http.Request) {
 // gateway.
 func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"protocol_version": 2,
-		"families":         []string{"turn", "agent"},
-		"event_types": []string{
-			"ping",
-			"turn.started",
-			"turn.completed",
-			"turn.cancelled",
-			"turn.failed",
-			"turn.steered",
-			"agent.started",
-			"agent.plan",
-			"agent.text.delta",
-			"agent.text.done",
-			"agent.reasoning.delta",
-			"agent.reasoning.done",
-			"agent.delegated",
-			"agent.tool.start",
-			"agent.tool.delta",
-			"agent.tool.complete",
-			"agent.tool.request",
-			"agent.tool.result",
-			"agent.done",
-			"agent.failed",
-			"approval.request",
-			"approval.response",
-			"approval.expire",
-		},
-		"tool_kinds": []string{"server", "client", "knowledge", "code"},
-		"features":   []string{"replay", "fork", "steer", "restore", "ping", "background_delegation", "client_tools"},
-	})
+	_ = json.NewEncoder(w).Encode(Capabilities())
 }

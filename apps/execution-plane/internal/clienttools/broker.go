@@ -61,6 +61,7 @@ type pending struct {
 	deadline time.Time
 	status   status
 	result   chan toolResult
+	settled  chan struct{}
 	emit     EmitFunc
 }
 
@@ -119,6 +120,7 @@ func (b *Broker) Register(callID, turnID, toolName string, deadline time.Time) *
 		deadline: deadline,
 		status:   statusPending,
 		result:   make(chan toolResult, 1),
+		settled:  make(chan struct{}),
 	}
 	b.mu.Lock()
 	b.pending[callID] = e
@@ -232,30 +234,35 @@ func (b *Broker) Request(ctx context.Context, def Definition, args json.RawMessa
 // even when the timer callback is still in flight.
 func (b *Broker) Resolve(callID, output string, isError bool) error {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	e, ok := b.pending[callID]
 	if !ok {
+		b.mu.Unlock()
 		return ErrNotFound
 	}
-	switch e.status {
-	case statusResolved:
+	if e.status == statusResolved {
+		b.mu.Unlock()
 		return ErrAlreadyResolved
-	case statusTimedOut:
+	}
+	if e.status == statusTimedOut {
+		b.mu.Unlock()
 		return ErrTimedOut
 	}
+	var res toolResult
+	var timedOut bool
 	if !b.now().Before(e.deadline) {
-		// Late output: not accepted. Transition to timed_out and emit the
-		// timeout result (the timer callback, when it eventually fires,
-		// observes timed_out and stays silent).
 		e.status = statusTimedOut
-		res := timeoutResult()
-		e.result <- res
-		e.emitResult(res)
+		res = timeoutResult()
+		timedOut = true
+	} else {
+		e.status = statusResolved
+		res = toolResult{output: output, isError: isError}
+	}
+	b.mu.Unlock()
+
+	e.publish(res)
+	if timedOut {
 		return ErrTimedOut
 	}
-	e.status = statusResolved
-	e.result <- toolResult{output: output, isError: isError}
-	e.emitResult(toolResult{output: output, isError: isError})
 	return nil
 }
 
@@ -266,17 +273,19 @@ func (b *Broker) Resolve(callID, output string, isError bool) error {
 // and the waiter result is already on the channel.
 func (b *Broker) expire(e *pending) (toolResult, bool) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if e.status != statusPending {
+		b.mu.Unlock()
+		<-e.settled
 		return toolResult{}, false
 	}
 	if b.now().Before(e.deadline) {
+		b.mu.Unlock()
 		return toolResult{}, false
 	}
 	e.status = statusTimedOut
+	b.mu.Unlock()
 	res := timeoutResult()
-	e.result <- res
-	e.emitResult(res)
+	e.publish(res)
 	return res, true
 }
 
@@ -290,11 +299,6 @@ func (b *Broker) CancelTurn() {
 	b.mu.Unlock()
 }
 
-// emitResult emits the agent.tool.result event of a transition, best-effort:
-// an emission failure (broken stream) is dropped because the waiter is
-// already being released with the result and the turn fails on its next emit
-// anyway. Callers hold b.mu: the emit callback (injected by the parent/child
-// loop) never re-enters the broker, so holding the broker lock is safe.
 func (e *pending) emitResult(res toolResult) {
 	if e.emit == nil {
 		return
@@ -304,6 +308,12 @@ func (e *pending) emitResult(res toolResult) {
 		"output":   res.output,
 		"is_error": res.isError,
 	})
+}
+
+func (e *pending) publish(res toolResult) {
+	e.emitResult(res)
+	e.result <- res
+	close(e.settled)
 }
 
 // timeoutResult is the auto-emitted result of a timed-out client tool call

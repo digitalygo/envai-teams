@@ -13,6 +13,7 @@ import (
 	"log"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/clienttools"
@@ -49,6 +50,7 @@ var (
 	// ErrClientToolTimedOut reports a tool-output arriving after the
 	// caller-side deadline: the gateway answers 409 tool_timed_out.
 	ErrClientToolTimedOut = errors.New("chat: client tool call timed out")
+	ErrDraining           = errors.New("chat: gateway draining")
 )
 
 // Config tunes the chat manager. The zero value is normalized by NewManager
@@ -128,6 +130,7 @@ type Manager struct {
 	resolver orchestrator.TeamResolver
 	cfg      Config
 	trace    EventTracer
+	draining atomic.Bool
 
 	mu     sync.Mutex
 	chats  map[string]*Chat
@@ -154,6 +157,26 @@ func NewManager(rt *orchestrator.Runtime, resolver orchestrator.TeamResolver, cf
 func (m *Manager) Close() {
 	if m.trace != nil {
 		m.trace.Close()
+	}
+}
+
+func (m *Manager) BeginDrain() {
+	m.draining.Store(true)
+}
+
+func (m *Manager) isDraining() bool {
+	return m.draining.Load()
+}
+
+func (m *Manager) CloseStreams() {
+	m.mu.Lock()
+	chats := make([]*Chat, 0, len(m.chats))
+	for _, c := range m.chats {
+		chats = append(chats, c)
+	}
+	m.mu.Unlock()
+	for _, c := range chats {
+		c.closeSubscribers()
 	}
 }
 
@@ -338,11 +361,6 @@ func (m *Manager) newWorkspaceFS(workspaceID string) fakesystem.Filesystem {
 	return fakesystem.NewMemory(workspaceID)
 }
 
-// InterruptActiveTurns marks every active turn of every live chat as
-// interrupted: each chat emits its single terminal turn.failed with code
-// "interrupted" and clears the active turn state. It is called on graceful
-// gateway shutdown, before HTTP acceptance stops, so the stream reports the
-// interruption and no turn is left running half-way.
 func (m *Manager) InterruptActiveTurns() {
 	m.mu.Lock()
 	chats := make([]*Chat, 0, len(m.chats))
@@ -350,9 +368,15 @@ func (m *Manager) InterruptActiveTurns() {
 		chats = append(chats, c)
 	}
 	m.mu.Unlock()
+	var wg sync.WaitGroup
 	for _, c := range chats {
-		c.interruptActiveTurn()
+		wg.Add(1)
+		go func(c *Chat) {
+			defer wg.Done()
+			c.interruptActiveTurn()
+		}(c)
 	}
+	wg.Wait()
 }
 
 // evictIdle runs when a chat's idle timer expires: the chat is removed from

@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/chat"
 	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/gateway"
 )
 
@@ -30,24 +31,36 @@ func main() {
 
 	srv := &http.Server{Addr: addr, Handler: r}
 
-	go func() {
-		<-ctx.Done()
-		// Mark every active turn as interrupted BEFORE HTTP acceptance
-		// stops, so reconnecting clients see a terminal turn.failed
-		// {code: "interrupted"} and no turn is left running half-way.
-		mgr.InterruptActiveTurns()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := srv.Shutdown(shutdownCtx); err != nil {
-			log.Printf("graceful shutdown: %v", err)
-		}
-		// Flush the pending event trace records and stop the trace flusher.
-		mgr.Close()
-	}()
-
 	log.Printf("envai gateway listening on %s", addr)
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := run(ctx, mgr, srv); err != nil {
 		log.Fatalf("listen: %v", err)
 	}
 	log.Printf("envai gateway stopped")
+}
+
+func run(ctx context.Context, mgr *chat.Manager, srv *http.Server) error {
+	shutdownDone := make(chan struct{})
+	go func() {
+		defer close(shutdownDone)
+		<-ctx.Done()
+		coordinateShutdown(mgr, srv)
+	}()
+
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	<-shutdownDone
+	return nil
+}
+
+func coordinateShutdown(mgr *chat.Manager, srv *http.Server) {
+	mgr.BeginDrain()
+	mgr.InterruptActiveTurns()
+	mgr.CloseStreams()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Printf("graceful shutdown: %v", err)
+	}
+	mgr.Close()
 }

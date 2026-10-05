@@ -14,7 +14,7 @@ const (
 	bgRejected
 )
 
-const bgShutdownWait = 5 * time.Second
+const bgShutdownWait = FinalizationGrace
 
 type bgScheduler struct {
 	st         *turnState
@@ -63,6 +63,7 @@ func (s *bgScheduler) drainQueue() {
 	}
 	s.mu.Unlock()
 	for _, child := range queued {
+		s.st.lifecycle.finishChild(child, errChildCancelled, "task cancelled")
 		child.cancel()
 		s.st.rt.unregisterChild(child.id)
 	}
@@ -77,6 +78,8 @@ func (s *bgScheduler) wait() bool {
 	select {
 	case <-done:
 		return true
+	case <-s.st.lifecycle.done():
+		return false
 	case <-time.After(bgShutdownWait):
 		return false
 	}
@@ -115,10 +118,17 @@ func (s *bgScheduler) submit(child *childTask) bgOutcome {
 func (s *bgScheduler) execute(child *childTask) {
 	defer s.wg.Done()
 	st := s.st
-	out, taskErr := st.rt.executeChild(child.ctx, st.team, child.member, child.derived, child.prompt, st.model, child.completion)
+	out, taskErr := st.rt.executeChild(child.ctx, st.team, child.member, child.derived, child.prompt, st.model, child)
 	child.cancel()
-	st.completeChild(child, out, taskErr)
-	st.aggregateChild(child.completion)
+	summary := out
+	switch {
+	case taskErr == nil:
+	case errors.Is(taskErr, errChildCancelled):
+		summary = "task cancelled"
+	default:
+		summary = sanitizeError(taskErr)
+	}
+	st.lifecycle.finishChild(child, taskErr, summary)
 	st.rt.unregisterChild(child.id)
 
 	var next *childTask
@@ -144,30 +154,17 @@ func (s *bgScheduler) execute(child *childTask) {
 		go s.execute(next)
 	}
 	for _, q := range drained {
+		st.lifecycle.finishChild(q, errChildCancelled, "task cancelled")
 		q.cancel()
-		s.st.rt.unregisterChild(q.id)
+		st.rt.unregisterChild(q.id)
 	}
 
-	summary := out
-	switch {
-	case taskErr == nil:
-	case errors.Is(taskErr, errChildCancelled):
-		summary = "task cancelled"
-	default:
-		summary = sanitizeError(taskErr)
+	if st.ctx.Err() != nil || st.lifecycle.isClosed() {
+		return
 	}
-	_ = st.emit(EventAgentDone, child.agent, map[string]any{
-		"status":      statusFor(taskErr),
-		"summary":     summary,
-		"usage":       usageMapForChild(child),
-		"duration_ms": durationMsForChild(child),
-	})
-
-	if st.ctx.Err() == nil {
-		select {
-		case st.inject <- s.renderOutcome(child, out, taskErr):
-		case <-st.ctx.Done():
-		}
+	select {
+	case st.inject <- s.renderOutcome(child, out, taskErr):
+	case <-st.ctx.Done():
 	}
 }
 

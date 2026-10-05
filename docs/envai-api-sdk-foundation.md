@@ -205,9 +205,13 @@ Tutti i path di questa sezione sono relativi al `base_url` che termina con `/api
 | POST | `/chats/{chat_id}/restore` | `chats.restore` | `RestoreChatAccepted` |
 | GET | `/capabilities` | `capabilities.get` | versione protocollo, eventi e feature |
 
-Lo snapshot `alpha` annuncia in `features`: `replay`, `fork`, `steer`, `restore`, `ping`, `background_delegation` e `client_tools`. `steer` indica oggi la disponibilità dell'endpoint e dell'evento, non ancora l'iniezione nel loop LLM. I tipi evento approval sono elencati in `event_types`, ma la feature `approval` è assente: gli SDK devono usare `features`, non la sola tassonomia eventi, per abilitare una funzione opzionale.
+La risposta corrente di `capabilities` annuncia in `features`: `replay`, `fork`, `restore`, `ping`, `background_delegation` e `client_tools`; `steer` e `approval` sono assenti. `event_types` elenca esattamente i 17 tipi emessi dal gateway: `ping`, i cinque `turn.*` (incluso `turn.steered`), gli undici `agent.*` realmente emessi (`agent.started`, `agent.text.delta`, `agent.text.done`, `agent.delegated`, `agent.tool.start`, `agent.tool.complete`, `agent.tool.request`, `agent.tool.result`, `agent.context.compacting`, `agent.context.compacted`, `agent.done`) e nessun tipo approvazione. `families` contiene `turn` e `agent`.
 
-La risposta corrente di `capabilities` non è un allowlist completo: `families` omette `approval` nonostante i relativi tipi siano elencati, mentre `event_types` omette `agent.escalate`, `agent.escalation.result`, `agent.artifact`, `agent.context.compacting` e `agent.context.compacted`, che fanno parte di `events.json`. Lo SDK deve quindi usare `events.json` per il parsing tipizzato e trattare le capabilities soltanto come discovery positiva di feature, senza rifiutare un evento valido perché non annunciato.
+Restano quindi due cose distinte: `events.json` dichiara 28 tipi evento e `capabilities.event_types` è la discovery positiva dei 17 tipi emessi adesso. Gli altri tipi (`agent.plan`, `agent.reasoning.delta`, `agent.reasoning.done`, `agent.tool.delta`, `agent.escalate`, `agent.escalation.result`, `agent.artifact`, `agent.failed` e i tre `approval.*`) validano contro lo schema ma lo stream corrente non li emette. Lo SDK deve usare `events.json` per il parsing tipizzato e le capabilities per abilitare le feature opzionali, senza rifiutare un evento valido perché non annunciato.
+
+`POST /chats/{chat_id}/messages` risponde `503 server_error` con code `gateway_draining` mentre il gateway è in drain: nessun turno parte.
+
+`POST /chats/{chat_id}/steer` richiede `text` non vuoto; `target_agent_id` deve essere un `ag_<ulid>` valido quando presente. Ometterlo o passare `null` indirizza l'orchestratore e l'evento `turn.steered` non contiene `target_agent_id`; un valore esplicito malformato o vuoto risponde `422 validation_error`.
 
 ### 10.2 Workspace e user tool
 
@@ -402,6 +406,8 @@ Gli eventi approvazione sono:
 - `approval.response`
 - `approval.expire`
 
+La tassonomia sopra è quella dichiarata da `events.json`, 28 tipi in totale. Il gateway corrente ne emette 17: `ping`, `turn.started`, `turn.completed`, `turn.cancelled`, `turn.failed`, `turn.steered`, `agent.started`, `agent.text.delta`, `agent.text.done`, `agent.delegated`, `agent.tool.start`, `agent.tool.complete`, `agent.tool.request`, `agent.tool.result`, `agent.context.compacting`, `agent.context.compacted`, `agent.done`. Gli SDK devono accettare anche i tipi dichiarati ma non emessi, perché additive e già schema-validi.
+
 Un evento con `type` sconosciuto deve essere restituito come `UnknownEvent` con envelope e JSON `data` intatti. Non deve interrompere lo stream. Nuovi tipi sono additive; una rottura dell'envelope incrementa `v`.
 
 ### 11.4 Evento terminale di turno
@@ -412,7 +418,7 @@ Gli helper ad alto livello come `run_turn` o `send_and_wait` devono attendere l'
 
 `turn.completed`, `turn.cancelled` e `turn.failed` contengono usage e costo del turno, oltre ai totali informativi della chat (`chat_usage` e `chat_cost`). I totali della chat non sono un budget cumulativo e non devono essere usati dallo SDK per bloccare nuovi messaggi.
 
-Esiste una divergenza bloccante nello snapshot `alpha`: `events.json` richiede un `Usage` completo, incluso `duration_ms`, ma `chat_usage` costruito dal Go omette sempre `duration_ms` e il terminale generato dall'interruzione può contenere `usage` vuoto. Questi envelope non validano contro il contratto. Gli SDK devono mantenere il modello normativo tipizzato, ma il decoder runtime deve poter restituire un `ProtocolViolationEvent` con il JSON originale invece di perdere lo stream o inventare valori; gli helper terminali devono esporre chiaramente la violazione. La correzione definitiva appartiene al gateway e ai test di conformità schema-runtime.
+Lo snapshot iniziale registrava una divergenza oggi risolta: `chat_usage` poteva omettere `duration_ms` e il terminale generato dall'interruzione poteva contenere un `usage` vuoto. Nel runtime corrente ogni evento che porta usage (`agent.done`, `agent.tool.complete`, `turn.completed`, `turn.cancelled`, `turn.failed`) emette un `Usage` completo, con `duration_ms` sempre presente e l'usage dei tool normalizzato. Gli SDK devono comunque fallire chiuso su un payload noto non valido, restituendo il JSON originale invece di inventare valori; i test in `apps/execution-plane/internal/atp` validano gli eventi serializzati del gateway contro `events.json`.
 
 ### 11.5 Ricostruzione del testo
 
@@ -424,7 +430,7 @@ I delta di subagent, reasoning e tool non devono essere concatenati al testo fin
 
 ### 11.6 Delegazione
 
-`agent.delegated` è emesso dal parent e contiene `child_instance_id`, `child_name`, `mode`, `title` e `task`. Il corrispondente `agent.started` del figlio porta `parent_id` uguale all'istanza parent.
+`agent.delegated` è emesso dal parent e contiene `child_instance_id`, `child_name`, `mode`, `title` e `task`. Il corrispondente `agent.started` del figlio porta `parent_id` uguale all'istanza parent. Ogni `agent.started` è chiuso da un solo `agent.done` per quella istanza; un agente completato emette `agent.text.done` prima del proprio `agent.done`, i child chiudono prima del root e il root prima del terminale di turno.
 
 In modalità foreground il parent si sospende fino al completamento del figlio. In modalità background gli eventi parent e child possono interlecciarsi. Lo SDK non deve assumere che gli eventi di un agente siano contigui.
 
@@ -455,6 +461,8 @@ Il campo `kind` distingue il luogo di esecuzione. Gli SDK devono preservare i pa
 ```
 
 `cost_usd` è un numero decimale in USD. Nei linguaggi che distinguono `float` e decimal, il modello pubblico deve evitare arrotondamenti a centesimi. Lo SDK non deve ricalcolare il costo da tariffe locali: il valore autorevole arriva dal server.
+
+`input_tokens`, `output_tokens`, `cost_usd` e `duration_ms` sono obbligatori; `sprite_ms`, `sprite_ram_gb_ms` e `tool_calls` sono opzionali e le chiavi estensione restano ammesse. Il terminale di turno riporta il totale del turno con l'usage di ogni agente contato una volta; `agent.done` porta l'usage proprio dell'istanza, root e child separati. `chat_usage` e `chat_cost` sono i totali residenti della chat, informativi e senza budget cumulativo, e `chat_usage.duration_ms` somma le durate dei turni senza idle. I totali residenti si azzerano alla reidratazione o eviction della chat: non sono una base di billing durevole.
 
 ## 12. Replay, riconnessione e consumo concorrente
 
@@ -592,7 +600,7 @@ Le applicazioni devono fallire chiuso alla scadenza indicata da `deadline` e non
 
 ## 16. Steering, cancellazione, restore e fork
 
-`steer` è definito dal protocollo per inserire indicazioni nel turno attivo al prossimo tool boundary. Senza `target_agent_id` è diretto all'orchestratore. Se non esiste un turno attivo il server risponde `409 no_turn_in_progress`. Nello snapshot `alpha`, però, l'implementazione Go si limita a validare il turno ed emettere `turn.steered`: l'iniezione effettiva nel loop LLM è ancora fuori scope. Gli SDK devono esporre il primitive e l'evento, ma non promettere che il testo modifichi l'esecuzione finché il gateway non implementa la consegna.
+`steer` è definito dal protocollo per inserire indicazioni nel turno attivo al prossimo tool boundary. Senza `target_agent_id` (o con `null`) è diretto all'orchestratore e l'evento emesso non contiene il campo; un `target_agent_id` esplicito deve essere un `ag_<ulid>` valido e un valore malformato o vuoto produce `422 validation_error`. Se non esiste un turno attivo il server risponde `409 no_turn_in_progress`. Nello snapshot `alpha`, però, l'implementazione Go si limita a validare il turno ed emettere `turn.steered`: l'iniezione effettiva nel loop LLM è ancora fuori scope e `steer` non è annunciato in `capabilities.features`. Gli SDK devono esporre il primitive e l'evento, ma non promettere che il testo modifichi l'esecuzione finché il gateway non implementa la consegna.
 
 `cancel` annulla il turno attivo e propaga la cancellazione ai subagent. Il completamento osservabile è `turn.cancelled`, non la sola risposta HTTP `202`.
 
@@ -783,9 +791,11 @@ Sono già presenti:
 - turni multipli e un solo turno attivo per chat
 - SSE con replay `after`
 - sequenza continua tra turni soltanto mentre la chat runtime resta residente
-- cancel completo e steer disponibile come controllo/evento, con iniezione LLM ancora non implementata
+- cancel completo con grace di finalizzazione di cinque secondi e steer disponibile come controllo/evento, con iniezione LLM ancora non implementata e feature non annunciata
+- usage completo e obbligatorio su ogni evento che lo porta, con `duration_ms` sempre presente
+- graceful shutdown con drain (`503 gateway_draining` sui nuovi messaggi) e attesa della finalizzazione prima dell'uscita
 - persistenza del contesto, con idratazione corrente fail-open in caso di errore
-- compaction events
+- compaction events con metriche opzionali tipizzate
 - fork e restore
 - client tool registrati per utente, condivisi tra i workspace del proprietario
 - firma EdDSA e JWKS
@@ -793,7 +803,9 @@ Sono già presenti:
 - completion metadata-only con usage e costo
 - workspace files e conversione PDF
 
-La risoluzione approval è dichiarata dal protocollo ma l'endpoint Go è ancora uno stub `409`. Gli SDK devono modellarla come capacità opzionale. Anche `GET /capabilities` è attualmente incompleto come inventario degli eventi, perciò non deve essere usato come allowlist del parser. L'attach SSE presenta inoltre una finestra tra replay e registrazione della subscription live; il workaround basato su `ping` riduce la race per i nuovi turni ma non sostituisce una subscribe atomica. Replay, checkpoint e sequence non sopravvivono a eviction o restart.
+Lo snapshot iniziale analizzato registrava due divergenze oggi risolte: i terminali Go potevano omettere `duration_ms` in `chat_usage` e `GET /capabilities` non elencava in modo completo i tipi emessi. Il runtime corrente emette usage completo e la risposta di capabilities elenca esattamente i 17 tipi emessi, quindi va usata come discovery positiva e non come allowlist del parser: i tipi dichiarati ma non emessi (plan, reasoning, escalation, artifact, approval) restano validi in `events.json`.
+
+La risoluzione approval è dichiarata dal protocollo ma l'endpoint Go è ancora uno stub `409` e i tipi `approval.*` non sono annunciati. L'attach SSE presenta inoltre una finestra tra replay e registrazione della subscription live; il workaround basato su `ping` riduce la race per i nuovi turni ma non sostituisce una subscribe atomica. Replay, checkpoint e sequence non sopravvivono a eviction o restart.
 
 Durante l'analisi il documento ATP narrativo conteneva alcuni nomi legacy `chat.turn.*`, mentre schema, OpenAPI, codice e test usavano `turn.*`. La nomenclatura da implementare negli SDK è `turn.*`; il documento ATP è stato corretto nello stesso intervento per riallineare prefisso pubblico, versione dell'envelope, payload terminali, client tool, replay ed esempi agli schemi machine-readable. `events.json` è stato precisato affinché `ping` sia l'unico evento ammesso con `seq: 0`, `turn_id: null` e `agent: null`.
 
@@ -803,12 +815,12 @@ Sono state inoltre corrette nel contratto OpenAPI tre divergenze osservate nell'
 
 Prima di iniziare le implementazioni nei diversi linguaggi occorre stabilizzare questi artefatti:
 
-1. Correggere i terminal event Go affinché ogni envelope validi contro `events.json`.
+1. (risolto) I terminal event Go validano contro `events.json`; i test in `internal/atp` compilano lo schema e validano gli eventi serializzati di replay e SSE reali.
 2. Rendere durevoli epoch, cursore ed eventi oppure specificare e segnalare esplicitamente `cursor_expired` dopo retention, eviction e restart.
 3. Rendere atomici replay e subscribe nel gateway, aggiungendo un test concorrente che impedisca perdite durante l'attach SSE.
 4. Rendere l'idratazione fail-closed quando contesto persistito o JSON non sono leggibili.
-5. Allineare `GET /capabilities` alle feature e agli eventi realmente implementati.
-6. Validare entrambi i file machine-readable in CI, compresi gli external `$ref`, e validare fixture prodotte dal Go contro `events.json`.
+5. (risolto) `GET /capabilities` elenca esattamente i 17 tipi evento emessi e le sei feature disponibili; mantenerlo allineato quando cambia l'unione emessa.
+6. Validare entrambi i file machine-readable in CI, compresi gli external `$ref`; la suite `internal/atp` copre già il lato eventi (jsonschema v6 test-only e `AssertFormat` su `events.json#/$defs/Event`).
 7. Pubblicare fixture ATP e HTTP condivise.
 8. Definire il comportamento ufficiale della capability approval finché l'endpoint è uno stub.
 9. Scegliere il primo SDK di riferimento e usare i suoi test di conformità come modello, senza copiarne dettagli idiomatici negli altri linguaggi.

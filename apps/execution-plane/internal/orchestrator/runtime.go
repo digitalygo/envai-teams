@@ -56,6 +56,7 @@ var (
 	errMaxIterations    = errors.New("orchestrator: max parent iterations reached")
 	errUpdateBufferFull = errors.New("orchestrator: child context update buffer full")
 	errToolLoop         = errors.New("orchestrator: tool loop detected")
+	errChildSettled     = errors.New("orchestrator: child already settled")
 )
 
 // CompletionRequest is one production turn of the orchestration runtime: the
@@ -150,11 +151,15 @@ type Runtime struct {
 	children  map[string]*childTask
 	writer    completions.Writer
 	clientReg clienttools.Registry
+
+	finalizationGrace time.Duration
 }
 
 type activeTurn struct {
-	cancel context.CancelFunc
-	fg     chan struct{}
+	cancel    context.CancelFunc
+	fg        chan struct{}
+	turnID    string
+	lifecycle *turnLifecycle
 }
 
 // NewRuntime returns a Runtime driving resolver and provider under cfg;
@@ -253,10 +258,51 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 	if err := rt.validateTurn(req, sink); err != nil {
 		return Completion{}, err
 	}
+	parent := &Completion{
+		ID:          req.CompletionID,
+		InstanceID:  req.InstanceID,
+		WorkspaceID: req.WorkspaceID,
+		ChatID:      req.ChatID,
+		TeamID:      req.TeamID,
+		Status:      StatusRunning,
+		StartedAt:   time.Now().UTC(),
+	}
+	if parent.ID == "" {
+		parent.ID = NewCompletionID()
+	}
+	if parent.InstanceID == "" {
+		parent.InstanceID = NewInstanceID()
+	}
 	turnCtx, cancel := context.WithCancel(ctx)
+	st := &turnState{
+		rt:               rt,
+		ctx:              turnCtx,
+		req:              req,
+		sink:             sink,
+		parent:           parent,
+		turnID:           parent.ID,
+		parentInstanceID: parent.InstanceID,
+		inject:           make(chan string, maxRunningBackground+maxQueuedBackground),
+		clientTools:      req.ClientTools,
+	}
+	st.lifecycle = newTurnLifecycle(turnCtx, sink, parent)
+	if rt.finalizationGrace > 0 {
+		st.lifecycle.grace = rt.finalizationGrace
+	}
+	st.bg = newBGScheduler(st, maxRunningBackground, maxQueuedBackground)
+	st.lifecycle.onFinalized = func(frozen Completion) {
+		if st.bg != nil {
+			st.bg.drainQueue()
+		}
+		rt.revokeTurnChildren(st)
+		rt.writeCompletion(st, &frozen)
+	}
+	st.cancel = cancel
 	at := &activeTurn{
-		cancel: cancel,
-		fg:     make(chan struct{}, maxForegroundConcurrency),
+		cancel:    cancel,
+		fg:        make(chan struct{}, maxForegroundConcurrency),
+		turnID:    parent.ID,
+		lifecycle: st.lifecycle,
 	}
 	rt.mu.Lock()
 	rt.active[req.ChatID] = at
@@ -269,21 +315,36 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 		}
 		rt.mu.Unlock()
 	}()
+	st.lifecycle.watch()
 
-	st := &turnState{
-		rt:          rt,
-		ctx:         turnCtx,
-		req:         req,
-		sink:        sink,
-		inject:      make(chan string, maxRunningBackground+maxQueuedBackground),
-		clientTools: req.ClientTools,
-	}
 	if req.Filesystem != nil {
 		st.fs = req.Filesystem
 	} else {
 		st.fs = rt.Filesystem()
 	}
 	return rt.executeTurn(st)
+}
+
+func (rt *Runtime) InterruptTurn(chatID, turnID string) bool {
+	rt.mu.Lock()
+	at, ok := rt.active[chatID]
+	rt.mu.Unlock()
+	if !ok || at.turnID != turnID || at.lifecycle == nil {
+		return false
+	}
+	select {
+	case <-at.lifecycle.done():
+		return true
+	default:
+	}
+	at.lifecycle.requestInterrupt(interruptedOutcome())
+	at.cancel()
+	select {
+	case <-at.lifecycle.done():
+		return true
+	case <-time.After(at.lifecycle.grace + time.Second):
+		return at.lifecycle.isClosed()
+	}
 }
 
 func (rt *Runtime) validateTurn(req CompletionRequest, sink EventSink) error {
@@ -301,61 +362,35 @@ func (rt *Runtime) validateTurn(req CompletionRequest, sink EventSink) error {
 }
 
 func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
-	// The parent Completion is initialized before team/model resolution so
-	// the turn_id (req.CompletionID) exists even when resolution fails and
-	// finish() must emit a terminal turn.failed.
-	st.parent = &Completion{
-		ID:          st.req.CompletionID,
-		InstanceID:  st.req.InstanceID,
-		WorkspaceID: st.req.WorkspaceID,
-		ChatID:      st.req.ChatID,
-		TeamID:      st.req.TeamID,
-		Status:      StatusRunning,
-		StartedAt:   time.Now().UTC(),
+	if err := st.emit(EventTurnStarted, nil, map[string]any{
+		"turn_id": st.turnID,
+		"input":   lastUserMessage(st),
+	}); err != nil {
+		return rt.finish(st, err)
 	}
-	if st.parent.ID == "" {
-		st.parent.ID = NewCompletionID()
-	}
-	if st.parent.InstanceID == "" {
-		st.parent.InstanceID = NewInstanceID()
-	}
-	st.parentInstanceID = st.parent.InstanceID
-	st.turnID = st.parent.ID
 
 	team, err := rt.resolver.ResolveTeam(st.ctx, st.req.UserID, st.req.WorkspaceID, st.req.ChatID)
 	if err != nil {
-		st.parent.Status = StatusFailed
-		st.parent.FinishReason = FinishError
-		_ = st.emit(EventTurnFailed, nil, map[string]any{
-			"turn_id": st.turnID,
-			"code":    "team_resolution_failed",
-			"message": sanitizeError(err),
-			"usage":   usageMap(st.parent, st.parent.Usage),
-			"cost":    st.parent.CostUSD,
-		})
-		return Completion{}, err
+		return rt.finish(st, &codedError{code: "team_resolution_failed", err: err})
 	}
 	st.team = team
-	st.parent.TeamID = team.ID
-	st.parent.AgentID = team.Orchestrator.ID
-	st.parent.AgentName = team.Orchestrator.Name
-	st.parent.AgentRole = team.Orchestrator.Mode
+	if !st.lifecycle.updateParent(func(c *Completion) {
+		c.TeamID = team.ID
+		c.AgentID = team.Orchestrator.ID
+		c.AgentName = team.Orchestrator.Name
+		c.AgentRole = team.Orchestrator.Mode
+	}) {
+		return rt.finish(st, errTurnCancelled)
+	}
 
 	model, err := rt.resolver.ResolveOrchestratorModel(st.ctx, st.req.RequestedModel, team.Orchestrator)
 	if err != nil {
-		st.parent.Status = StatusFailed
-		st.parent.FinishReason = FinishError
-		_ = st.emit(EventTurnFailed, nil, map[string]any{
-			"turn_id": st.turnID,
-			"code":    "model_resolution_failed",
-			"message": sanitizeError(err),
-			"usage":   usageMap(st.parent, st.parent.Usage),
-			"cost":    st.parent.CostUSD,
-		})
-		return Completion{}, err
+		return rt.finish(st, &codedError{code: "model_resolution_failed", err: err})
 	}
 	st.model = model
-	st.parent.Model = model
+	if !st.lifecycle.updateParent(func(c *Completion) { c.Model = model }) {
+		return rt.finish(st, errTurnCancelled)
+	}
 	st.perms = team.Orchestrator.Permissions
 	st.history = append([]Message(nil), st.req.Messages...)
 	// The compaction estimate starts from the previous turn's provider-
@@ -363,7 +398,6 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 	// both fields with exact values.
 	st.lastPromptTokens = st.req.PromptTokensHint
 	st.lastHistoryLen = st.req.HintHistoryLen
-	st.bg = newBGScheduler(st, maxRunningBackground, maxQueuedBackground)
 
 	// Client tools: the user registry is loaded ONCE per turn (the db
 	// Registry caches per user with the directive-mandated 60s TTL) and the
@@ -372,33 +406,21 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 	// order (DRC client tools §runtime resolution and §permission model). A
 	// registry failure is fail-closed: the turn fails with a dedicated code.
 	if err := rt.loadTurnClientTools(st); err != nil {
-		st.parent.Status = StatusFailed
-		st.parent.FinishReason = FinishError
-		_ = st.emit(EventTurnFailed, nil, map[string]any{
-			"turn_id": st.turnID,
-			"code":    "client_tools_resolution_failed",
-			"message": sanitizeError(err),
-			"usage":   usageMap(st.parent, st.parent.Usage),
-			"cost":    st.parent.CostUSD,
-		})
-		return Completion{}, err
+		return rt.finish(st, &codedError{code: "client_tools_resolution_failed", err: err})
 	}
 
-	// The chat layer emits the first turn.started; the orchestrator opens
-	// the stream with its own agent.started envelope.
-	if err := st.emit(EventTurnStarted, nil, map[string]any{
-		"turn_id": st.turnID,
-		"input":   lastUserMessage(st),
-	}); err != nil {
-		return rt.finish(st, err)
-	}
-	if err := st.emit(EventAgentStarted, orchestratorRef(team, st.parentInstanceID), map[string]any{
+	rootRef := orchestratorRef(team, st.parentInstanceID)
+	admitted, err := st.lifecycle.startRoot(*rootRef, map[string]any{
 		"name":      team.Orchestrator.Name,
 		"role":      "orchestrator",
 		"model":     model,
 		"parent_id": nil,
-	}); err != nil {
+	})
+	if err != nil {
 		return rt.finish(st, err)
+	}
+	if !admitted {
+		return rt.finish(st, errTurnCancelled)
 	}
 
 	for {
@@ -422,75 +444,70 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 	return rt.finish(st, nil)
 }
 
-// finish terminates the turn with EXACTLY ONE terminal event: turn.completed
-// on success, turn.cancelled on user cancellation, turn.failed on any other
-// error (with the failure code and the partial usage/cost). No other event
-// type closes a turn. The completion record is written best-effort.
 func (rt *Runtime) finish(st *turnState, turnErr error) (Completion, error) {
-	p := st.parent
-	if p == nil {
-		return Completion{}, turnErr
+	if st.lifecycle.isClosed() {
+		select {
+		case <-st.lifecycle.done():
+		case <-time.After(st.lifecycle.grace):
+		}
+		return st.lifecycle.resultSnapshot(), normalizedTurnError(turnErr)
+	}
+	out := outcomeForTurnError(turnErr)
+	if turnErr != nil {
+		st.lifecycle.latchIntent(out)
 	}
 	if st.bg != nil {
+		if turnErr != nil {
+			st.cancel()
+		}
 		st.bg.drainQueue()
 		st.bg.wait()
 	}
-	p.FinishedAt = time.Now().UTC()
+	result := st.lifecycle.finalize(out, st.finalText)
+	return result, normalizedTurnError(turnErr)
+}
+
+func (rt *Runtime) revokeTurnChildren(st *turnState) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	for id, child := range rt.children {
+		if child.st == st {
+			delete(rt.children, id)
+		}
+	}
+}
+
+func normalizedTurnError(turnErr error) error {
+	if turnErr != nil && !errors.Is(turnErr, context.Canceled) {
+		return turnErr
+	}
+	return nil
+}
+
+func outcomeForTurnError(turnErr error) turnOutcome {
 	switch {
 	case turnErr == nil:
-		p.Status = StatusSucceeded
-		p.FinishReason = FinishStop
+		return completedOutcome()
 	case errors.Is(turnErr, context.Canceled):
-		p.Status = StatusCanceled
-		p.FinishReason = FinishCanceled
+		return cancelledOutcome()
 	default:
-		p.Status = StatusFailed
-		p.FinishReason = FinishError
-	}
-
-	st.usageMu.Lock()
-	out := *p
-	st.usageMu.Unlock()
-	out.CostUSD = completions.DefaultPricing().Cost(completions.Usage{
-		PromptTokens:     out.Usage.PromptTokens,
-		CompletionTokens: out.Usage.CompletionTokens,
-		ToolCalls:        out.Usage.ToolCalls,
-		SpriteCPUMs:      out.Usage.SpriteCPUMs,
-		SpriteRAMGBMs:    out.Usage.SpriteRAMGBMs,
-		CostUSD:          out.Usage.CostUSD,
-	})
-	finishReason := out.FinishReason
-	switch out.Status {
-	case StatusCanceled:
-		_ = st.emit(EventTurnCancelled, nil, map[string]any{
-			"turn_id": st.turnID,
-			"reason":  "user_cancelled",
-			"usage":   usageMap(&out, out.Usage),
-			"cost":    out.CostUSD,
-		})
-	case StatusFailed:
-		code := "provider_error"
-		switch {
-		case errors.Is(turnErr, errMaxIterations):
-			code = "max_iterations"
-		case errors.Is(turnErr, errToolLoop):
-			code = "tool_loop"
+		out := turnOutcome{
+			status:  StatusFailed,
+			reason:  FinishError,
+			code:    "provider_error",
+			message: sanitizeError(turnErr),
 		}
-		_ = st.emit(EventTurnFailed, nil, map[string]any{
-			"turn_id": st.turnID,
-			"code":    code,
-			"message": sanitizeError(turnErr),
-			"usage":   usageMap(&out, out.Usage),
-			"cost":    out.CostUSD,
-		})
-	default:
-		_ = st.emit(EventTurnCompleted, nil, turnCompletedPayload(st, &out, finishReason, out.Usage))
+		var coded *codedError
+		switch {
+		case errors.As(turnErr, &coded):
+			out.code = coded.code
+		case errors.Is(turnErr, errMaxIterations):
+			out.code = "max_iterations"
+		case errors.Is(turnErr, errToolLoop):
+			out.code = "tool_loop"
+		}
+		return out
 	}
-	rt.writeCompletion(st, &out)
-	if turnErr != nil && !errors.Is(turnErr, context.Canceled) {
-		return out, turnErr
-	}
-	return out, nil
 }
 
 // loadTurnClientTools loads the user client tool registry once per turn and
@@ -522,32 +539,28 @@ func (rt *Runtime) writeCompletion(st *turnState, c *Completion) {
 	if w == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(st.ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(st.ctx), 5*time.Second)
 	defer cancel()
 	_ = w.Write(ctx, RecordFromCompletion(*c, st.req.UserID))
-}
-
-// turnCompletedPayload builds the turn.completed data payload for the
-// terminal parent turn: the turn id, the aggregated usage and cost, and the
-// finish reason.
-func turnCompletedPayload(st *turnState, p *Completion, finish string, usage Usage) map[string]any {
-	return map[string]any{
-		"turn_id":       st.turnID,
-		"usage":         usageMap(p, usage),
-		"cost":          p.CostUSD,
-		"finish_reason": finish,
-	}
 }
 
 // usageMap builds the ATP usage object of one completion: token counts, the
 // cost in USD, the wall-clock duration and the Sprite CPU time and RAM, plus
 // the tool call count.
 func usageMap(p *Completion, usage Usage) map[string]any {
+	return usagePayload(usage, p.CostUSD, p.StartedAt, p.FinishedAt)
+}
+
+func usagePayload(usage Usage, costUSD float64, started, finished time.Time) map[string]any {
+	return UsageObject(usage, costUSD, durationMs(started, finished))
+}
+
+func UsageObject(usage Usage, costUSD float64, durationMS int64) map[string]any {
 	return map[string]any{
 		"input_tokens":     usage.PromptTokens,
 		"output_tokens":    usage.CompletionTokens,
-		"cost_usd":         p.CostUSD,
-		"duration_ms":      durationMs(p.StartedAt, p.FinishedAt),
+		"cost_usd":         costUSD,
+		"duration_ms":      durationMS,
 		"sprite_ms":        usage.SpriteCPUMs,
 		"sprite_ram_gb_ms": usage.SpriteRAMGBMs,
 		"tool_calls":       usage.ToolCalls,

@@ -10,11 +10,8 @@ import (
 	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/subagent"
 )
 
-func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member Member, derived subagent.PermissionSet, prompt, parentModel string, c *Completion) (string, error) {
-	child, ok := rt.lookupChild(c.ID)
-	if !ok {
-		return "", fmt.Errorf("orchestrator: child %s not registered", c.ID)
-	}
+func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member Member, derived subagent.PermissionSet, prompt, parentModel string, child *childTask) (string, error) {
+	c := child.completion
 	if c.Model == "" {
 		c.Model = parentModel
 	}
@@ -32,17 +29,12 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 			// must still be destroyed. Billing counts the session sandbox's
 			// powered-on wall time (create -> Close), so the powered-on ms
 			// are accumulated right after Close completes, exactly once.
-			var billed bool
 			defer func() {
 				closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
 				_ = sess.Close(closeCtx)
-				if !billed {
-					billed = true
-					powered := sess.PoweredMS()
-					c.Usage.SpriteCPUMs += powered
-					c.Usage.SpriteRAMGBMs += powered * 512 / 1024
-				}
+				powered := sess.PoweredMS()
+				child.addSpriteUsage(powered, powered*512/1024)
 			}()
 		}
 		// A StartSession error falls back to the shared executor: the child
@@ -101,9 +93,10 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 			}
 			return "", err
 		}
-		c.Usage.PromptTokens += res.PromptTokens
-		c.Usage.CompletionTokens += res.CompletionTokens
-		c.Usage.CostUSD += res.CostUSD
+		child.addProviderUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
+		if ctx.Err() != nil {
+			return "", errChildCancelled
+		}
 		content := res.Message.Content
 		if streamed != "" {
 			content = streamed
@@ -138,7 +131,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					if err != nil {
 						return "", err
 					}
-					c.Usage.ToolCalls++
+					child.addToolCall()
 					history = append(history, Message{Role: "tool", Content: output, ToolCallID: tc.ID})
 					continue
 				}
@@ -151,29 +144,30 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 				}); err != nil {
 					return "", err
 				}
+				toolStarted := time.Now()
 				content, _, isError, usage := rt.executeSubagentTool(ctx, child.st.fs, ce, tc)
-				c.Usage.ToolCalls++
+				child.addToolCall()
 				if usage != nil && !sessionActive {
 					// The per-exec sprite_ms/sprite_ram_gb_ms are informational
 					// per-call data and stay in the agent.tool.complete payload;
 					// in session mode billing instead counts the sandbox's
 					// powered-on wall time, accumulated once at Close above.
 					// The ephemeral fallback path keeps this per-exec summing.
+					var spriteMS, spriteRAMGBMs int64
 					if v, ok := usage["sprite_ms"].(int64); ok {
-						c.Usage.SpriteCPUMs += v
+						spriteMS = v
 					}
 					if v, ok := usage["sprite_ram_gb_ms"].(int64); ok {
-						c.Usage.SpriteRAMGBMs += v
+						spriteRAMGBMs = v
 					}
+					child.addSpriteUsage(spriteMS, spriteRAMGBMs)
 				}
 				history = append(history, Message{Role: "tool", Content: content, ToolCallID: tc.ID})
 				payload := map[string]any{
 					"call_id":  callID,
 					"result":   content,
 					"is_error": isError,
-				}
-				if usage != nil {
-					payload["usage"] = usage
+					"usage":    toolCompleteUsage(usage, time.Since(toolStarted)),
 				}
 				if err := child.st.emit(EventAgentToolComplete, child.agent, payload); err != nil {
 					return "", err
@@ -188,6 +182,9 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					return "", err
 				}
 			}
+			if err := child.st.emit(EventAgentTextDone, child.agent, map[string]any{"text": content}); err != nil {
+				return "", err
+			}
 			return content, nil
 		}
 	}
@@ -198,6 +195,16 @@ func appendContextUpdateMessages(history []Message, ups []string) []Message {
 		history = append(history, Message{Role: "user", Content: ContextUpdateData(u)})
 	}
 	return history
+}
+
+func toolCompleteUsage(extra map[string]any, elapsed time.Duration) map[string]any {
+	out := UsageObject(Usage{}, 0, elapsed.Milliseconds())
+	for _, key := range []string{"sprite_ms", "sprite_ram_gb_ms"} {
+		if v, ok := extra[key]; ok {
+			out[key] = v
+		}
+	}
+	return out
 }
 
 // executeChildClientTool runs one client tool call of a subagent through the
