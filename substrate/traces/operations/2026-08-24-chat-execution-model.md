@@ -211,4 +211,4 @@ Il merge rimane soggetto alle protezioni del branch: `alpha` richiede una review
 - `golangci-lint v2.13.2 run --timeout 8m ./...` in container Podman rootless con checkout read-only: zero issue.
 - `gofmt -l` e `git diff --check`: PASS; `quality-gate-a`: PASS.
 - Le risorse temporanee di verifica non risultano più presenti; `.ai-telemetry/` e i servizi pre-esistenti sono preservati.
-- Il [piano ATP aggiornato](../plans/2026-09-30-atp-event-conformance.md) distingue il gate locale completato dalla CI remota e dalla review ancora necessarie.
+- Il [piano ATP aggiornato](../plans/2026-09-30-atp-event-conformance.md) conserva il gate locale e il successivo handoff: commit correttivo `877327c` pushato, tutti i sei check CI passati, merge ancora `BLOCKED` per `REVIEW_REQUIRED` senza review presenti. La review di `lucanori` resta richiesta; `alpha` è ancora a `d952587`.

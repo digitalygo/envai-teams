@@ -14,15 +14,15 @@ last_updated_at: 2026-10-05
 
 ## Current execution snapshot
 
-- **Status:** Corrective implementation verified; publication blocked pending CI and CODEOWNER approval.
+- **Status:** Corrective implementation committed, pushed and verified in CI; merge blocked only on CODEOWNER approval.
 - **Baseline identity:** `2026-09-30-atp-event-conformance`, version 1, architect proposal accepted on 2026-09-30.
 - **Execution baseline:** Original implementation on `alpha` at `d952587a497542920ae39e8fa3fc0af60b183a19`; corrective slice on `fix/atp-event-conformance` at `fa805a033a505cadd81176e997569c6d64bbab06`. Pre-existing `.ai-telemetry/` remains excluded.
 - **Active phase:** Post-closure correction of three test-only lint findings in PR #38, then merge into `alpha` without bypassing protections.
-- **Last verified checkpoint:** The three-line corrective diff, independent Go tests, pinned lint and quality judgment passed on 2026-10-05. Active branch rules and review state were inspected independently.
-- **Last successful checks:** `make test-go` passed all 25 packages; `golangci-lint v2.13.2` reported zero issues; formatting and diff checks passed; delegated quality judgment PASS.
-- **Open blockers:** The corrected commit still requires remote CI. `alpha` also requires one approving CODEOWNER review; PR #38 has no reviews and requests `lucanori`. Automatic merging is disabled.
+- **Last verified checkpoint:** Corrective commit `877327c` is synchronized with its upstream and all six PR checks passed. PR #38 remains `BLOCKED` with `REVIEW_REQUIRED` and no reviews.
+- **Last successful checks:** `make test-go` passed all 25 packages; pinned lint reported zero issues; formatting and diff checks passed; delegated quality judgment PASS. Remote Go race tests, lint, Laravel, Pint, release automation and edge integration all passed on `877327c`.
+- **Open blockers:** `alpha` requires one approving CODEOWNER review; PR #38 requests `lucanori`. Automatic merging is disabled. The remote `alpha` tip remains `d952587`.
 - **Required approvals and gates:** User authorized correction, push and merge, and confirmed the current topic branch. Local deterministic and judgment gates passed. No application security review is triggered by the test-only slice; protected-branch approval remains mandatory.
-- **Next action:** Commit and push the verified corrections, wait for CI, and merge only when the required review permits it.
+- **Next action:** Obtain the requested CODEOWNER approval and merge PR #38 into `alpha` through the protected workflow. This follow-up handoff changes documentation only.
 
 ## Planner baseline
 
@@ -161,6 +161,16 @@ Only the orchestrator updates this ledger. Preserve the planner baseline. Distin
 - **Decision and impact:** Production delta coverage is N/A because only test sources changed; the mapped ordering, schema and SSE tests executed successfully. No application security surface changed, so no new security review is required. Branch rules require one CODEOWNER approval, PR review decision is `REVIEW_REQUIRED`, and automatic merge is disabled. Do not bypass these rules.
 - **Next action:** Push the corrective commit, observe all CI results, then merge only after the required review.
 
+#### Checkpoint 2026-10-05: corrective publication verified, review handoff
+
+- **Event:** Corrective commit `877327c` published; remote CI passed; merge remains blocked on review.
+- **Planner prediction:** No blocking verification finding may be ignored or hidden during publication.
+- **Subagent claims:** None; the original corrective diff remains unchanged after its passing judgment.
+- **Orchestrator finding:** All three lint findings are resolved. GitHub's review requirement is independent of the passing tests and cannot be satisfied by local user consent or by bypassing protections.
+- **Independently verified facts:** All six checks passed on `877327c` across execution-plane run `37312641684`, control-plane run `37312641715` and release-automation run `37312641690`. `HEAD...@{upstream}` is `0 0`; only telemetry is untracked. PR #38 is open, `BLOCKED`, `REVIEW_REQUIRED`, with no reviews and `lucanori` requested. Remote `alpha` remains at `d952587`.
+- **Decision and impact:** Handoff to the required CODEOWNER reviewer. Preserve the verified executable slice and all branch protections. This ledger update is documentation-only and does not require a new executable gate.
+- **Next action:** Merge only after the required approval; otherwise report the exact review blocker.
+
 ## Plan-variation ledger
 
 ### Variation V-001: correct illustrative contract specimens
@@ -178,7 +188,7 @@ Only the orchestrator updates this ledger. Preserve the planner baseline. Distin
 
 Priority 1 completed with local, uncommitted changes. All 28 declared types remain; capabilities advertises the 17 emitted types. Deferred features, durable replay, hydration guarantees and actual steer delivery remain unimplemented.
 
-Follow-up on 2026-10-05: the original delta and research reports were committed and published in PR #38. The three CI lint corrections passed independent local tests, pinned lint and quality judgment without changing production behavior. The original closure above remains historical evidence; current protected-branch integration still requires remote CI and an approving CODEOWNER review.
+Follow-up on 2026-10-05: the original delta and research reports were committed and published in PR #38. The three CI lint corrections passed independent local tests, pinned lint and quality judgment without changing production behavior. The original closure above remains historical evidence; remote CI subsequently passed on corrective commit `877327c`, while protected-branch integration remains blocked solely on an approving CODEOWNER review.
 
 ### Quality and security evidence
 
