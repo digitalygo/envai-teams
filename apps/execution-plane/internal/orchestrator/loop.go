@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"strings"
-	"sync"
 
 	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/fakesystem"
@@ -19,6 +18,8 @@ type turnState struct {
 	sink EventSink
 
 	parent           *Completion
+	lifecycle        *turnLifecycle
+	cancel           context.CancelFunc
 	history          []Message
 	model            string
 	perms            PermissionSet
@@ -27,6 +28,7 @@ type turnState struct {
 	turns            int
 	turnID           string
 	parentInstanceID string
+	finalText        string
 
 	// lastPromptTokens is the provider-reported prompt tokens of the last
 	// parent completion; lastHistoryLen is len(history) at that completion.
@@ -39,9 +41,8 @@ type turnState struct {
 	// messages arrive.
 	lastCompactTokens int
 
-	usageMu sync.Mutex
-	bg      *bgScheduler
-	inject  chan string
+	bg     *bgScheduler
+	inject chan string
 
 	// clientTools is the per-turn broker of pending client tool calls
 	// (CompletionRequest.ClientTools, created by the chat at StartTurn).
@@ -56,39 +57,16 @@ type turnState struct {
 }
 
 func (st *turnState) emit(t string, agent *AgentRef, payload map[string]any) error {
-	e := NewEvent(t, agent, payload)
-	if err := st.sink.Emit(st.ctx, e); err != nil {
+	if st.lifecycle != nil {
+		if err := st.lifecycle.event(t, agent, payload); err != nil {
+			return fmt.Errorf("orchestrator: emit %s: %w", t, err)
+		}
+		return nil
+	}
+	if err := st.sink.Emit(st.ctx, NewEvent(t, agent, payload)); err != nil {
 		return fmt.Errorf("orchestrator: emit %s: %w", t, err)
 	}
 	return nil
-}
-
-func (st *turnState) addUsage(promptTokens, completionTokens int, costUSD float64) {
-	st.usageMu.Lock()
-	defer st.usageMu.Unlock()
-	st.parent.Usage.PromptTokens += promptTokens
-	st.parent.Usage.CompletionTokens += completionTokens
-	st.parent.Usage.CostUSD += costUSD
-}
-
-func (st *turnState) aggregateChild(c *Completion) {
-	st.usageMu.Lock()
-	defer st.usageMu.Unlock()
-	st.parent.Usage.PromptTokens += c.Usage.PromptTokens
-	st.parent.Usage.CompletionTokens += c.Usage.CompletionTokens
-	st.parent.Usage.SpriteCPUMs += c.Usage.SpriteCPUMs
-	st.parent.Usage.SpriteRAMGBMs += c.Usage.SpriteRAMGBMs
-	st.parent.Usage.ToolCalls += c.Usage.ToolCalls
-	st.parent.Usage.CostUSD += c.Usage.CostUSD
-	if c.Model == "" {
-		return
-	}
-	for _, m := range st.parent.SubagentModels {
-		if m == c.Model {
-			return
-		}
-	}
-	st.parent.SubagentModels = append(st.parent.SubagentModels, c.Model)
 }
 
 func (rt *Runtime) executeParentLoop(st *turnState) error {
@@ -140,7 +118,10 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			}
 			return err
 		}
-		st.addUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
+		st.lifecycle.addUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
+		if st.ctx.Err() != nil {
+			return errTurnCancelled
+		}
 		st.lastPromptTokens = res.PromptTokens
 		st.lastHistoryLen = len(st.history)
 
@@ -191,6 +172,7 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			}
 		}
 		if st.bg.expected() == 0 {
+			st.finalText = content
 			if err := st.emit(EventAgentTextDone, orchestratorRef(st.team, st.parentInstanceID), map[string]any{"text": content}); err != nil {
 				return err
 			}

@@ -31,7 +31,6 @@ type Chat struct {
 	workspaceID string
 	teamID      string
 	model       string
-	instanceID  string
 	// fs is the workspace-scoped fake filesystem adapter of this chat,
 	// created by Manager.GetOrCreate and handed to every CompletionRequest.
 	fs fakesystem.Filesystem
@@ -43,12 +42,14 @@ type Chat struct {
 	subscribers    map[chan orchestrator.Event]struct{}
 	history        []orchestrator.Message
 	currentTurnID  string
+	turnStart      time.Time
 	turnCancel     context.CancelFunc
 	turnInProgress bool
 	// terminalDone guards exactly-one-terminal-event per turn: the runtime
 	// emits one terminal event and any duplicate (for example the runtime
 	// turn.cancelled racing a shutdown turn.failed) is dropped.
 	terminalDone bool
+	turnStarted  bool
 	// Cumulative turn usage/cost over the chat lifetime: the conversation
 	// totals injected into every terminal event as chat_usage/chat_cost.
 	chatInputTokens   int
@@ -56,6 +57,7 @@ type Chat struct {
 	chatToolCalls     int
 	chatSpriteMS      int64
 	chatSpriteRAMGBMs int64
+	chatDurationMS    int64
 	chatCostUSD       float64
 	forkInitialized   bool
 
@@ -102,7 +104,6 @@ func newChat(m *Manager, cfg Config, userID, workspaceID, chatID, teamID, model 
 		workspaceID:  workspaceID,
 		teamID:       teamID,
 		model:        model,
-		instanceID:   orchestrator.NewInstanceID(),
 		fs:           fs,
 		nextSeq:      1,
 		events:       make([]orchestrator.Event, 0, 64),
@@ -165,14 +166,21 @@ func (c *Chat) StartTurn(ctx context.Context, message string) error {
 		c.mu.Unlock()
 		return ErrTurnInProgress
 	}
+	if c.manager.isDraining() {
+		c.mu.Unlock()
+		return ErrDraining
+	}
 	if err := ctx.Err(); err != nil {
 		c.mu.Unlock()
 		return err
 	}
 	c.turnInProgress = true
 	c.terminalDone = false
+	c.turnStarted = false
 	c.currentTurnID = orchestrator.NewCompletionID()
+	c.turnStart = time.Now()
 	turnID := c.currentTurnID
+	turnInstanceID := orchestrator.NewInstanceID()
 	// A fresh broker per turn: pending client tool calls of the previous
 	// turn are dropped at its terminal event and can no longer be resolved.
 	c.broker = clienttools.NewBroker(c.signer, turnID)
@@ -186,7 +194,7 @@ func (c *Chat) StartTurn(ctx context.Context, message string) error {
 		ChatID:           c.chatID,
 		TeamID:           c.teamID,
 		CompletionID:     turnID,
-		InstanceID:       c.instanceID,
+		InstanceID:       turnInstanceID,
 		RequestedModel:   c.model,
 		Filesystem:       c.fs,
 		Messages:         append([]orchestrator.Message(nil), c.history...),
@@ -205,21 +213,21 @@ func (c *Chat) StartTurn(ctx context.Context, message string) error {
 		sink := orchestrator.EventSinkFunc(func(_ context.Context, e orchestrator.Event) error {
 			switch e.Type {
 			case orchestrator.EventTurnCompleted:
-				c.appendTerminalTurn(e, finalText, true)
+				c.appendTerminalTurn(e, finalText, true, turnID)
 			case orchestrator.EventTurnCancelled, orchestrator.EventTurnFailed:
 				// A cancelled or failed turn never commits text to the
 				// history; only a completed turn does.
-				c.appendTerminalEvent(e)
+				c.appendTerminalEvent(e, turnID)
 			case orchestrator.EventAgentContextCompacted:
 				// The runtime rewrote its working history to
 				// [system(compact)] + post-compact messages; mirror the rewrite
 				// in the chat history, record the compaction seq and replace
 				// the persisted context.
-				c.applyCompacted(e)
+				c.applyCompacted(e, turnID)
 			default:
-				c.appendEvent(e)
+				c.appendEventForTurn(e, turnID)
 			}
-			if e.Type == orchestrator.EventAgentTextDone && e.Agent != nil && e.Agent.InstanceID == c.instanceID {
+			if e.Type == orchestrator.EventAgentTextDone && e.Agent != nil && e.Agent.InstanceID == turnInstanceID {
 				if text, _ := e.Payload["text"].(string); text != "" {
 					finalText = text
 				}
@@ -228,20 +236,7 @@ func (c *Chat) StartTurn(ctx context.Context, message string) error {
 		})
 		_, _ = c.manager.rt.ExecuteTurn(turnCtx, req, sink)
 
-		// The terminal handler already cleared the active state; this cleanup
-		// only applies when the turn ended without a terminal event (runtime
-		// validation failure) and is scoped to THIS turn so a late goroutine
-		// can never clobber the state of a turn started afterwards.
-		c.mu.Lock()
-		if c.turnInProgress && c.currentTurnID == turnID {
-			c.turnInProgress = false
-			c.turnCancel = nil
-			broker := c.resetBrokerLocked()
-			c.mu.Unlock()
-			cancelBroker(broker)
-		} else {
-			c.mu.Unlock()
-		}
+		c.closeTurnWithoutRuntimeTerminal(turnID, "internal_error", "turn ended without a terminal event")
 		turnCancel()
 	}()
 
@@ -255,9 +250,9 @@ func (c *Chat) StartTurn(ctx context.Context, message string) error {
 // buffered and the active turn state is cleared at the terminal event: a turn
 // ends when the orchestrator emits its final event, so a message accepted
 // right after the terminal never races the goroutine cleanup.
-func (c *Chat) appendTerminalTurn(e orchestrator.Event, finalText string, completed bool) {
+func (c *Chat) appendTerminalTurn(e orchestrator.Event, finalText string, completed bool, turnID string) {
 	c.mu.Lock()
-	if !c.terminalForLocked(e) {
+	if !c.terminalForLocked(e, turnID) {
 		c.mu.Unlock()
 		return
 	}
@@ -266,9 +261,10 @@ func (c *Chat) appendTerminalTurn(e orchestrator.Event, finalText string, comple
 		c.history = append(c.history, orchestrator.Message{Role: "assistant", Content: finalText})
 	}
 	c.accumulateLocked(e)
-	c.appendEventLocked(e)
+	c.appendEventLocked(e, turnID)
 	c.turnInProgress = false
 	c.turnCancel = nil
+	c.turnStart = time.Time{}
 	broker := c.resetBrokerLocked()
 	c.lastActivity = time.Now()
 	// The completed turn's prompt tokens seed the compaction estimate of the
@@ -287,67 +283,95 @@ func (c *Chat) appendTerminalTurn(e orchestrator.Event, finalText string, comple
 
 // appendTerminalEvent buffers a terminal event without committing history:
 // used for turn.cancelled, turn.failed and the shutdown interruption event.
-func (c *Chat) appendTerminalEvent(e orchestrator.Event) {
+func (c *Chat) appendTerminalEvent(e orchestrator.Event, turnID string) {
 	c.mu.Lock()
-	if !c.terminalForLocked(e) {
+	if !c.terminalForLocked(e, turnID) {
 		c.mu.Unlock()
 		return
 	}
 	c.terminalDone = true
 	c.accumulateLocked(e)
-	c.appendEventLocked(e)
+	c.appendEventLocked(e, turnID)
 	c.turnInProgress = false
 	c.turnCancel = nil
+	c.turnStart = time.Time{}
 	broker := c.resetBrokerLocked()
 	c.lastActivity = time.Now()
 	c.mu.Unlock()
 	cancelBroker(broker)
 }
 
-// terminalForLocked reports whether e may be buffered as the terminal event
-// of the current turn: a turn must be active, no terminal must have been
-// buffered yet, and the event must belong to the active turn. The turn_id
-// match drops stale terminals of a previous turn whose goroutine is still
-// unwinding after a newer turn already started. Callers hold c.mu.
-func (c *Chat) terminalForLocked(e orchestrator.Event) bool {
-	if !c.turnInProgress || c.terminalDone {
+func (c *Chat) terminalForLocked(e orchestrator.Event, turnID string) bool {
+	if turnID != c.currentTurnID || !c.turnInProgress || c.terminalDone {
 		return false
 	}
-	turnID, _ := e.Payload["turn_id"].(string)
-	return turnID == "" || turnID == c.currentTurnID
+	payloadTurnID, _ := e.Payload["turn_id"].(string)
+	return payloadTurnID == "" || payloadTurnID == c.currentTurnID
 }
 
-// interruptActiveTurn marks the active turn (if any) as interrupted: it
-// buffers the single terminal turn.failed with code "interrupted", clears
-// the active turn state and cancels the running orchestrator so the work
-// stops promptly. The runtime's own terminal event for the cancelled context
-// is dropped by the exactly-one guard.
+func (c *Chat) closeTurnWithoutRuntimeTerminal(turnID, code, message string) {
+	c.mu.Lock()
+	if turnID != c.currentTurnID || !c.turnInProgress || c.terminalDone {
+		c.mu.Unlock()
+		return
+	}
+	if !c.turnStarted {
+		input := ""
+		if idx := lastUserMessageIndexLocked(c.history); idx >= 0 {
+			input = c.history[idx].Content
+		}
+		c.appendEventLocked(orchestrator.NewEvent(orchestrator.EventTurnStarted, nil, map[string]any{
+			"turn_id": turnID,
+			"input":   input,
+		}), turnID)
+	}
+	c.terminalDone = true
+	e := orchestrator.NewEvent(orchestrator.EventTurnFailed, nil, map[string]any{
+		"turn_id": turnID,
+		"code":    code,
+		"message": message,
+		"usage":   c.fallbackUsageLocked(),
+		"cost":    float64(0),
+	})
+	c.accumulateLocked(e)
+	c.appendEventLocked(e, turnID)
+	c.turnInProgress = false
+	c.turnCancel = nil
+	c.turnStart = time.Time{}
+	broker := c.resetBrokerLocked()
+	c.lastActivity = time.Now()
+	c.mu.Unlock()
+	cancelBroker(broker)
+}
+
+func (c *Chat) fallbackUsageLocked() map[string]any {
+	var elapsed int64
+	if !c.turnStart.IsZero() {
+		if d := time.Since(c.turnStart).Milliseconds(); d > 0 {
+			elapsed = d
+		}
+	}
+	return orchestrator.UsageObject(orchestrator.Usage{}, 0, elapsed)
+}
+
 func (c *Chat) interruptActiveTurn() {
 	c.mu.Lock()
 	if !c.turnInProgress || c.terminalDone {
 		c.mu.Unlock()
 		return
 	}
-	c.terminalDone = true
 	turnID := c.currentTurnID
 	cancel := c.turnCancel
-	e := orchestrator.NewEvent(orchestrator.EventTurnFailed, nil, map[string]any{
-		"turn_id": turnID,
-		"code":    "interrupted",
-		"message": "turn interrupted by gateway shutdown",
-		"usage":   map[string]any{},
-		"cost":    float64(0),
-	})
-	c.injectChatTotalsLocked(e)
-	// turnInProgress is still true here so appendEventLocked captures the
-	// envelope turn_id of the interrupted turn.
-	c.appendEventLocked(e)
-	c.turnInProgress = false
-	c.turnCancel = nil
-	broker := c.resetBrokerLocked()
-	c.lastActivity = time.Now()
 	c.mu.Unlock()
-	cancelBroker(broker)
+
+	if c.manager.rt != nil && c.manager.rt.InterruptTurn(c.chatID, turnID) {
+		if cancel != nil {
+			cancel()
+		}
+		return
+	}
+
+	c.closeTurnWithoutRuntimeTerminal(turnID, "interrupted", "turn interrupted by gateway shutdown")
 	if cancel != nil {
 		cancel()
 	}
@@ -355,7 +379,6 @@ func (c *Chat) interruptActiveTurn() {
 
 // accumulateLocked adds the turn usage/cost carried by a terminal event to
 // the chat totals and injects chat_usage/chat_cost into the event payload.
-// Callers hold c.mu.
 func (c *Chat) accumulateLocked(e orchestrator.Event) {
 	usage, _ := e.Payload["usage"].(map[string]any)
 	c.chatInputTokens += usageInt(usage, "input_tokens")
@@ -363,6 +386,7 @@ func (c *Chat) accumulateLocked(e orchestrator.Event) {
 	c.chatToolCalls += usageInt(usage, "tool_calls")
 	c.chatSpriteMS += usageInt64(usage, "sprite_ms")
 	c.chatSpriteRAMGBMs += usageInt64(usage, "sprite_ram_gb_ms")
+	c.chatDurationMS += usageInt64(usage, "duration_ms")
 	if cost, ok := e.Payload["cost"].(float64); ok {
 		c.chatCostUSD += cost
 	}
@@ -372,14 +396,13 @@ func (c *Chat) accumulateLocked(e orchestrator.Event) {
 // injectChatTotalsLocked writes the cumulative chat usage/cost into the
 // terminal event payload. Callers hold c.mu.
 func (c *Chat) injectChatTotalsLocked(e orchestrator.Event) {
-	e.Payload["chat_usage"] = map[string]any{
-		"input_tokens":     c.chatInputTokens,
-		"output_tokens":    c.chatOutputTokens,
-		"tool_calls":       c.chatToolCalls,
-		"sprite_ms":        c.chatSpriteMS,
-		"sprite_ram_gb_ms": c.chatSpriteRAMGBMs,
-		"cost_usd":         c.chatCostUSD,
-	}
+	e.Payload["chat_usage"] = orchestrator.UsageObject(orchestrator.Usage{
+		PromptTokens:     c.chatInputTokens,
+		CompletionTokens: c.chatOutputTokens,
+		ToolCalls:        c.chatToolCalls,
+		SpriteCPUMs:      c.chatSpriteMS,
+		SpriteRAMGBMs:    c.chatSpriteRAMGBMs,
+	}, c.chatCostUSD, c.chatDurationMS)
 	e.Payload["chat_cost"] = c.chatCostUSD
 }
 
@@ -484,7 +507,7 @@ func cancelBroker(b *clienttools.Broker) {
 // steering.
 func (c *Chat) SteerTurn(text, targetAgentID string) error {
 	c.mu.Lock()
-	if !c.turnInProgress {
+	if !c.turnInProgress || c.terminalDone {
 		c.mu.Unlock()
 		return ErrNoTurnInProgress
 	}
@@ -496,7 +519,7 @@ func (c *Chat) SteerTurn(text, targetAgentID string) error {
 		payload["target_agent_id"] = targetAgentID
 	}
 	e := orchestrator.NewEvent(orchestrator.EventTurnSteered, nil, payload)
-	c.appendEventLocked(e)
+	c.appendEventLocked(e, c.currentTurnID)
 	c.lastActivity = time.Now()
 	c.mu.Unlock()
 	return nil
@@ -538,22 +561,36 @@ func (c *Chat) Subscribe() (<-chan orchestrator.Event, func()) {
 	return ch, cancel
 }
 
-// appendEvent assigns the envelope chat_id/v/seq/turn_id, buffers the event
-// and fans it out to subscribers.
-func (c *Chat) appendEvent(e orchestrator.Event) {
+func (c *Chat) closeSubscribers() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.appendEventLocked(e)
+	subs := c.subscribers
+	c.subscribers = make(map[chan orchestrator.Event]struct{})
+	c.mu.Unlock()
+	for ch := range subs {
+		close(ch)
+	}
 }
 
-func (c *Chat) appendEventLocked(e orchestrator.Event) int64 {
+func (c *Chat) appendEventForTurn(e orchestrator.Event, turnID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if turnID != c.currentTurnID || !c.turnInProgress || c.terminalDone {
+		return
+	}
+	c.appendEventLocked(e, turnID)
+}
+
+func (c *Chat) appendEventLocked(e orchestrator.Event, turnID string) int64 {
 	e.V = 2
 	e.Seq = c.nextSeq
 	c.nextSeq++
 	e.ChatID = c.chatID
-	if c.turnInProgress {
-		turnID := c.currentTurnID
-		e.TurnID = &turnID
+	if turnID != "" {
+		id := turnID
+		e.TurnID = &id
+	}
+	if e.Type == orchestrator.EventTurnStarted && turnID == c.currentTurnID {
+		c.turnStarted = true
 	}
 	if len(c.events) >= c.cfg.MaxBufferedEvents {
 		// Drop the oldest event, in place, keeping the buffer bounded.
@@ -579,15 +616,14 @@ func (c *Chat) appendEventLocked(e orchestrator.Event) int64 {
 	return e.Seq
 }
 
-// applyCompacted mirrors the runtime compaction in the chat: the event is
-// buffered (and traced), the history becomes [system(compact)] plus the
-// messages from the last user message onward, the compaction seq is recorded
-// and the persisted context row is replaced. The compact text was already
-// validated non-blank by the runtime; a blank payload is defensive no-op.
-func (c *Chat) applyCompacted(e orchestrator.Event) {
+func (c *Chat) applyCompacted(e orchestrator.Event, turnID string) {
 	compact, _ := e.Payload["new_context"].(string)
 	c.mu.Lock()
-	seq := c.appendEventLocked(e)
+	if turnID != c.currentTurnID || !c.turnInProgress || c.terminalDone {
+		c.mu.Unlock()
+		return
+	}
+	seq := c.appendEventLocked(e, turnID)
 	if strings.TrimSpace(compact) == "" {
 		c.mu.Unlock()
 		return

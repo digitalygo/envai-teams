@@ -164,14 +164,11 @@ func TestSequentialTurnsShareHistory(t *testing.T) {
 	if evs[0].Type != orchestrator.EventTurnStarted {
 		t.Errorf("first buffered event = %q, want turn.started (no run.started)", evs[0].Type)
 	}
-	// Both turns emit 5 events each (turn.started, agent.started,
-	// agent.text.delta, agent.text.done, turn.completed), so the second
-	// terminal lands exactly 5 seqs after the first.
-	if len(evs) != 10 {
-		t.Errorf("buffered event count = %d, want 10", len(evs))
+	if len(evs) != 12 {
+		t.Errorf("buffered event count = %d, want 12", len(evs))
 	}
-	if done2.Seq != 10 {
-		t.Errorf("second terminal seq = %d, want 10", done2.Seq)
+	if done2.Seq != 12 {
+		t.Errorf("second terminal seq = %d, want 12", done2.Seq)
 	}
 
 	// The second turn's request must include the whole history: system

@@ -138,17 +138,31 @@ func TestDelegateForeground(t *testing.T) {
 	}
 
 	done := eventsOfType(events, EventAgentDone)
-	if len(done) != 1 {
-		t.Fatalf("agent.done count = %d, want 1", len(done))
+	if len(done) != 2 {
+		t.Fatalf("agent.done count = %d, want 2 (child + root)", len(done))
 	}
-	if done[0].Payload["status"] != "completed" {
-		t.Errorf("agent.done status = %v, want completed", done[0].Payload["status"])
+	childDone, ok := agentDoneFor(events, childStarted.Agent.InstanceID)
+	if !ok {
+		t.Fatalf("no agent.done for the child instance %q", childStarted.Agent.InstanceID)
 	}
-	if done[0].Payload["summary"] != "Risultato ricerca" {
-		t.Errorf("agent.done summary = %v, want Risultato ricerca", done[0].Payload["summary"])
+	if childDone.Payload["status"] != "completed" {
+		t.Errorf("child agent.done status = %v, want completed", childDone.Payload["status"])
 	}
-	if done[0].Agent == nil || done[0].Agent.InstanceID == "" || done[0].Agent.ParentID != completion.InstanceID {
-		t.Errorf("agent.done agent = %+v, want the child instance under %q", done[0].Agent, completion.InstanceID)
+	if childDone.Payload["summary"] != "Risultato ricerca" {
+		t.Errorf("child agent.done summary = %v, want Risultato ricerca", childDone.Payload["summary"])
+	}
+	if childDone.Agent == nil || childDone.Agent.InstanceID == "" || childDone.Agent.ParentID != completion.InstanceID {
+		t.Errorf("child agent.done agent = %+v, want the child instance under %q", childDone.Agent, completion.InstanceID)
+	}
+	rootDone, ok := agentDoneFor(events, completion.InstanceID)
+	if !ok {
+		t.Fatalf("no root agent.done for instance %q", completion.InstanceID)
+	}
+	if rootDone.Payload["status"] != "completed" {
+		t.Errorf("root agent.done status = %v, want completed", rootDone.Payload["status"])
+	}
+	if rootDone.Payload["summary"] != "Sintesi: ho trovato i dati." {
+		t.Errorf("root agent.done summary = %v, want Sintesi: ho trovato i dati.", rootDone.Payload["summary"])
 	}
 
 	// The orchestrator agent.started carries the resolved orchestrator model.

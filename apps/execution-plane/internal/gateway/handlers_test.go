@@ -18,9 +18,6 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-// TestCapabilitiesContract verifies the advertised protocol surface: version
-// 2, turn/agent families, the actual emitted event set (no run.* events, no
-// artifact/escalation leftovers) and the feature list.
 func TestCapabilitiesContract(t *testing.T) {
 	a := &api{}
 	rec := httptest.NewRecorder()
@@ -31,6 +28,7 @@ func TestCapabilitiesContract(t *testing.T) {
 		ProtocolVersion int      `json:"protocol_version"`
 		Families        []string `json:"families"`
 		EventTypes      []string `json:"event_types"`
+		ToolKinds       []string `json:"tool_kinds"`
 		Features        []string `json:"features"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
@@ -40,14 +38,8 @@ func TestCapabilitiesContract(t *testing.T) {
 		t.Errorf("protocol_version = %d, want 2", body.ProtocolVersion)
 	}
 
-	wantFamilies := map[string]bool{"turn": true, "agent": true}
-	if len(body.Families) != len(wantFamilies) {
+	if len(body.Families) != 2 || body.Families[0] != "turn" || body.Families[1] != "agent" {
 		t.Errorf("families = %v, want [turn agent]", body.Families)
-	}
-	for _, f := range body.Families {
-		if !wantFamilies[f] {
-			t.Errorf("unexpected family %q", f)
-		}
 	}
 
 	wantEvents := []string{
@@ -58,52 +50,171 @@ func TestCapabilitiesContract(t *testing.T) {
 		"turn.failed",
 		"turn.steered",
 		"agent.started",
-		"agent.plan",
 		"agent.text.delta",
 		"agent.text.done",
-		"agent.reasoning.delta",
-		"agent.reasoning.done",
 		"agent.delegated",
 		"agent.tool.start",
-		"agent.tool.delta",
 		"agent.tool.complete",
 		"agent.tool.request",
 		"agent.tool.result",
+		"agent.context.compacting",
+		"agent.context.compacted",
 		"agent.done",
-		"agent.failed",
-		"approval.request",
-		"approval.response",
-		"approval.expire",
-	}
-	gotEvents := make(map[string]bool, len(body.EventTypes))
-	for _, e := range body.EventTypes {
-		gotEvents[e] = true
-	}
-	for _, want := range wantEvents {
-		if !gotEvents[want] {
-			t.Errorf("event_types missing %q", want)
-		}
 	}
 	if len(body.EventTypes) != len(wantEvents) {
-		t.Errorf("event_types = %v, want exactly %v", body.EventTypes, wantEvents)
+		t.Fatalf("event_types = %v, want exactly %v", body.EventTypes, wantEvents)
 	}
-	for _, e := range body.EventTypes {
-		if len(e) >= 4 && e[:4] == "run." {
-			t.Errorf("event_types contains removed run.* event %q", e)
+	for i, want := range wantEvents {
+		if body.EventTypes[i] != want {
+			t.Errorf("event_types[%d] = %q, want %q", i, body.EventTypes[i], want)
 		}
 	}
 
-	got := make(map[string]bool, len(body.Features))
-	for _, f := range body.Features {
-		got[f] = true
+	wantKinds := []string{"server", "client", "knowledge", "code"}
+	if len(body.ToolKinds) != len(wantKinds) {
+		t.Errorf("tool_kinds = %v, want %v", body.ToolKinds, wantKinds)
 	}
-	for _, want := range []string{"replay", "fork", "steer", "restore", "ping", "background_delegation", "client_tools"} {
-		if !got[want] {
-			t.Errorf("features missing %q", want)
+
+	wantFeatures := []string{"replay", "fork", "restore", "ping", "background_delegation", "client_tools"}
+	if len(body.Features) != len(wantFeatures) {
+		t.Fatalf("features = %v, want exactly %v", body.Features, wantFeatures)
+	}
+	for i, want := range wantFeatures {
+		if body.Features[i] != want {
+			t.Errorf("features[%d] = %q, want %q", i, body.Features[i], want)
 		}
 	}
-	if got["approval"] {
-		t.Error("features still advertise approval (stub only)")
+	for _, f := range body.Features {
+		if f == "steer" {
+			t.Error("features still advertise steer (recording-only endpoint)")
+		}
+		if f == "approval" {
+			t.Error("features still advertise approval (unavailable)")
+		}
+	}
+}
+
+func TestCapabilitiesMatchesEmittedEventTypes(t *testing.T) {
+	caps := Capabilities()
+	if len(caps.EventTypes) != 17 {
+		t.Fatalf("emitted event type count = %d, want 17", len(caps.EventTypes))
+	}
+	seen := make(map[string]bool, len(caps.EventTypes))
+	for _, e := range caps.EventTypes {
+		if seen[e] {
+			t.Errorf("duplicate advertised event type %q", e)
+		}
+		seen[e] = true
+	}
+}
+
+func TestSteerChatTargetValidation(t *testing.T) {
+	t.Parallel()
+
+	a, mgr, _ := newToolAPI(t, time.Hour)
+	openToolTurn(t, a, mgr)
+
+	serveSteer := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/chats/cht_1/steer", strings.NewReader(body))
+		req = req.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+		r := chi.NewRouter()
+		r.Post("/api/v1/chats/{chat_id}/steer", http.HandlerFunc(a.steerChat))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+
+	for _, body := range []string{
+		`{"text":"guida","target_agent_id":"not-an-agent"}`,
+		`{"text":"guida","target_agent_id":"ag_short"}`,
+		`{"text":"guida","target_agent_id":""}`,
+	} {
+		rec := serveSteer(body)
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("malformed target status = %d, want 422; body %s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), `"validation_error"`) {
+			t.Errorf("malformed target body = %s, want validation_error", rec.Body.String())
+		}
+	}
+	if c, ok := mgr.Get("cht_1"); ok {
+		for _, e := range c.Replay(0) {
+			if e.Type == orchestrator.EventTurnSteered {
+				t.Fatal("a malformed steer recorded a turn.steered event")
+			}
+		}
+	}
+
+	if rec := serveSteer(`{"text":"guida"}`); rec.Code != http.StatusAccepted {
+		t.Fatalf("absent target status = %d, want 202; body %s", rec.Code, rec.Body.String())
+	}
+	if rec := serveSteer(`{"text":"guida","target_agent_id":null}`); rec.Code != http.StatusAccepted {
+		t.Fatalf("null target status = %d, want 202; body %s", rec.Code, rec.Body.String())
+	}
+	if rec := serveSteer(`{"text":"guida","target_agent_id":"` + orchestrator.NewInstanceID() + `"}`); rec.Code != http.StatusAccepted {
+		t.Fatalf("valid target status = %d, want 202; body %s", rec.Code, rec.Body.String())
+	}
+	steered := eventsOfTypeFromChat(t, mgr, orchestrator.EventTurnSteered)
+	if len(steered) != 3 {
+		t.Fatalf("turn.steered count = %d, want 3 (absent, null and targeted)", len(steered))
+	}
+	if _, ok := steered[0].Payload["target_agent_id"]; ok {
+		t.Errorf("absent-target steer payload = %v, want no target_agent_id", steered[0].Payload)
+	}
+	if _, ok := steered[1].Payload["target_agent_id"]; ok {
+		t.Errorf("null-target steer payload = %v, want no target_agent_id", steered[1].Payload)
+	}
+	if _, ok := steered[2].Payload["target_agent_id"]; !ok {
+		t.Errorf("targeted steer payload = %v, want target_agent_id", steered[2].Payload)
+	}
+}
+
+func eventsOfTypeFromChat(t *testing.T, mgr *chat.Manager, typ string) []orchestrator.Event {
+	t.Helper()
+	c, ok := mgr.Get("cht_1")
+	if !ok {
+		t.Fatal("chat cht_1 not resident")
+	}
+	out := make([]orchestrator.Event, 0)
+	for _, e := range c.Replay(0) {
+		if e.Type == typ {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func TestMessagesChatDraining(t *testing.T) {
+	t.Parallel()
+
+	a, mgr, _ := newToolAPI(t, time.Hour)
+	mgr.BeginDrain()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/chats/cht_1/messages", strings.NewReader(`{"message":"x"}`))
+	req = req.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+	r := chi.NewRouter()
+	r.Post("/api/v1/chats/{chat_id}/messages", http.HandlerFunc(a.messagesChat))
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503; body %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"server_error"`) {
+		t.Errorf("body = %s, want server_error type", rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"gateway_draining"`) {
+		t.Errorf("body = %s, want gateway_draining code", rec.Body.String())
+	}
+	c, ok := mgr.Get("cht_1")
+	if !ok {
+		t.Fatal("chat cht_1 not resident after the draining request")
+	}
+	if c.TurnInProgress() {
+		t.Error("draining gateway started a turn")
+	}
+	if got := len(eventsOfTypeFromChat(t, mgr, orchestrator.EventTurnStarted)); got != 0 {
+		t.Errorf("turn.started count = %d, want 0", got)
 	}
 }
 

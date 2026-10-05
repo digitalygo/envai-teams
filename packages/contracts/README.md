@@ -17,24 +17,38 @@ positive `seq` values order replayable events while the chat runtime remains
 resident; wire-only `ping` uses `seq: 0`. `turn_id` is the nullable orchestrator
 completion id `cmpl_<ulid>` the event belongs to (null for `ping`), `agent` is
 null for `turn.*`, `ping` and `approval.response`, and `type` discriminates
-`data`. The schema defines the
-shared `Envelope`, `Agent`, `Usage` and `ToolKind` shapes plus one named
-schema per event type (`turn.*`, `agent.*`, `approval.*`, `ping`) and a
-forward compatible `Event` union: an unknown or future `type` still
-validates, so clients ignore what they do not know (additive-only extension
-within `v`). The `Usage` object carries `input_tokens`, `output_tokens`,
-`cost_usd`, `duration_ms` and `sprite_ms` on the terminal events; the
-terminal turn events also carry the chat lifetime totals (`chat_usage`,
-`chat_cost`).
+`data`. The schema declares 28 event types across `turn.*`, `agent.*`, `approval.*`
+and `ping`, plus the shared `Envelope`, `Agent`, `Usage` and `ToolKind` shapes
+and a forward compatible `Event` union: known payloads validate strictly, an
+unknown or future `type` still validates as a plain envelope, so clients ignore
+what they do not know (additive-only extension within `v`). The current gateway
+emits and advertises 17 of the 28 types; the declared-only ones (`agent.plan`,
+`agent.reasoning.*`, `agent.tool.delta`, `agent.escalate`,
+`agent.escalation.result`, `agent.artifact`, `agent.failed` and `approval.*`)
+are reserved. `Usage` requires `input_tokens`, `output_tokens`, `cost_usd` and
+`duration_ms` and accepts extra metric keys; the terminal turn events also
+carry the resident lifetime totals (`chat_usage`, `chat_cost`).
+
+`agent.context.compacting` carries optional telemetry (`turn_id`, `reason`,
+`context_tokens` as a pre-compaction estimate, `threshold_tokens`,
+`window_tokens`, `threshold`), while `agent.context.compacted` requires
+`new_context` and accepts optional `turn_id` and `context_tokens`. The
+`internal/atp` Go suite compiles this file and validates serialized gateway
+events against it.
 
 ## openapi.yaml
 
 OpenAPI 3.1.0 contract for the full HTTP surface of both planes, served under
 the canonical `/api/v1` prefix (legacy `/v1` paths are not aliases). The
 execution plane (Go gateway) exposes the chat based Agent Team Protocol
-surface: sending a message to a chat, the SSE events stream with `?after=<seq>`
-replay, the `/cancel`, `/steer`, `/tool-output` and `/approval` control
-endpoints, the `/fork` and `/restore` endpoints and `GET /api/v1/capabilities`.
+surface: sending a message to a chat (which answers `503 server_error` /
+`gateway_draining` while the gateway drains), the SSE events stream with
+`?after=<seq>` replay, the `/cancel`, `/steer`, `/tool-output` and `/approval`
+control endpoints, the `/fork` and `/restore` endpoints and
+`GET /api/v1/capabilities`. `/steer` records a `turn.steered` event without
+injecting the text into the running loop and `/approval` is registered but
+answers `409` until approval resolution is enabled; `capabilities` advertises
+neither feature.
 The control plane registers the user-scoped client tools
 (`/api/v1/tools` CRUD) whose names authorize client tool
 visibility when listed in `agent_definitions.external_tools_enabled`.

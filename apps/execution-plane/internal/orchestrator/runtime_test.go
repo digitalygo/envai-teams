@@ -202,8 +202,6 @@ func TestRunInvalidInput(t *testing.T) {
 	}
 }
 
-// TestRunTeamResolutionFailure verifies the team_resolution_failed path: the
-// turn.failed event is emitted and the resolver error is returned.
 func TestRunTeamResolutionFailure(t *testing.T) {
 	t.Parallel()
 
@@ -217,10 +215,16 @@ func TestRunTeamResolutionFailure(t *testing.T) {
 		t.Fatalf("ExecuteTurn() error = %v, want %v", err, boom)
 	}
 	events := buf.Events()
-	if len(events) != 1 || events[0].Type != EventTurnFailed {
-		t.Fatalf("events = %+v, want a single turn.failed", events)
+	if len(events) != 2 || events[0].Type != EventTurnStarted || events[1].Type != EventTurnFailed {
+		t.Fatalf("events = %+v, want [turn.started turn.failed]", events)
 	}
-	payload := events[0].Payload
+	if events[0].Payload["input"] != "x" {
+		t.Errorf("turn.started input = %v, want x", events[0].Payload["input"])
+	}
+	if got := len(eventsOfType(events, EventAgentStarted)); got != 0 {
+		t.Errorf("agent.started count = %d, want 0 (resolution failed before the root started)", got)
+	}
+	payload := events[1].Payload
 	if payload["code"] != "team_resolution_failed" {
 		t.Errorf("turn.failed code = %v, want team_resolution_failed", payload["code"])
 	}

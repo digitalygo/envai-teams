@@ -61,6 +61,12 @@ func ForegroundLimitError() string {
 
 func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolResult, error) {
 	results := make([]toolResult, len(calls))
+	if st.ctx.Err() != nil || st.lifecycle.isClosed() {
+		for i := range results {
+			results[i] = toolResult{content: StructuredToolError("task_rejected", "turn is no longer active"), isError: true}
+		}
+		return results, nil
+	}
 	var fg []int
 	fgArgs := make([]delegateArgs, len(calls))
 	accepted := 0
@@ -106,6 +112,7 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 			// result with the matching ToolCall.ID.
 			if def, ok := st.parentClientToolByName[tc.Name]; ok {
 				results[i] = rt.executeParentClientTool(st, tc, def)
+				st.lifecycle.addRootToolCall()
 				continue
 			}
 			results[i] = toolResult{content: StructuredToolError("unknown_tool", "unknown tool: "+tc.Name), isError: true}
@@ -170,7 +177,10 @@ func (rt *Runtime) executeForegroundDelegate(ctx context.Context, st *turnState,
 	child := rt.newChildTask(st, member, derived, a, childModel)
 	childCtx, cancel := context.WithCancel(st.ctx)
 	child.ctx, child.cancel = childCtx, cancel
-	rt.registerChild(child)
+	if !rt.registerChild(child) {
+		cancel()
+		return toolResult{content: StructuredToolError("task_rejected", "turn is no longer active"), isError: true}
+	}
 	defer rt.unregisterChild(child.id)
 	defer cancel()
 
@@ -183,50 +193,37 @@ func (rt *Runtime) executeForegroundDelegate(ctx context.Context, st *turnState,
 	}); err != nil {
 		return toolResult{content: ForegroundErrorToolResult("", "failed", sanitizeError(err)), isError: true}
 	}
-	if err := st.emit(EventAgentStarted, child.agent, map[string]any{
+	admitted, err := st.lifecycle.startChild(child, map[string]any{
 		"name":      child.agent.Name,
 		"role":      child.agent.Role,
 		"model":     child.completion.Model,
 		"parent_id": st.parentInstanceID,
-	}); err != nil {
+	})
+	if err != nil {
 		return toolResult{content: ForegroundErrorToolResult("", "failed", sanitizeError(err)), isError: true}
 	}
+	if !admitted {
+		return toolResult{content: StructuredToolError("task_rejected", "turn is no longer active"), isError: true}
+	}
 
-	out, taskErr := rt.executeChild(childCtx, st.team, member, derived, a.Prompt, st.model, child.completion)
-	st.completeChild(child, out, taskErr)
-	st.aggregateChild(child.completion)
+	out, taskErr := rt.executeChild(childCtx, st.team, member, derived, a.Prompt, st.model, child)
+	summary := out
 	switch {
 	case taskErr == nil:
-		_ = st.emit(EventAgentDone, child.agent, map[string]any{
-			"status":      "completed",
-			"summary":     out,
-			"usage":       usageMapForChild(child),
-			"duration_ms": durationMsForChild(child),
-		})
+	case errors.Is(taskErr, errChildCancelled):
+		summary = "task cancelled"
+	default:
+		summary = sanitizeError(taskErr)
+	}
+	st.lifecycle.finishChild(child, taskErr, summary)
+	switch {
+	case taskErr == nil:
 		return toolResult{content: ForegroundToolResult(child.id, "completed", out), isError: false}
 	case errors.Is(taskErr, errChildCancelled):
-		_ = st.emit(EventAgentDone, child.agent, map[string]any{
-			"status":      "cancelled",
-			"summary":     "task cancelled",
-			"usage":       usageMapForChild(child),
-			"duration_ms": durationMsForChild(child),
-		})
 		return toolResult{content: ForegroundErrorToolResult(child.id, "failed", "task cancelled"), isError: true}
 	case errors.Is(taskErr, errToolLoop):
-		_ = st.emit(EventAgentDone, child.agent, map[string]any{
-			"status":      "failed",
-			"summary":     sanitizeError(taskErr),
-			"usage":       usageMapForChild(child),
-			"duration_ms": durationMsForChild(child),
-		})
 		return toolResult{content: ForegroundErrorToolResult(child.id, "failed", sanitizeError(taskErr)), isError: true, fatal: true}
 	default:
-		_ = st.emit(EventAgentDone, child.agent, map[string]any{
-			"status":      "failed",
-			"summary":     sanitizeError(taskErr),
-			"usage":       usageMapForChild(child),
-			"duration_ms": durationMsForChild(child),
-		})
 		return toolResult{content: ForegroundErrorToolResult(child.id, "failed", sanitizeError(taskErr)), isError: true}
 	}
 }
@@ -244,7 +241,10 @@ func (rt *Runtime) startBackgroundDelegate(st *turnState, a delegateArgs) toolRe
 	child := rt.newChildTask(st, member, derived, a, childModel)
 	childCtx, cancel := context.WithCancel(st.ctx)
 	child.ctx, child.cancel = childCtx, cancel
-	rt.registerChild(child)
+	if !rt.registerChild(child) {
+		cancel()
+		return toolResult{content: StructuredToolError("task_rejected", "turn is no longer active"), isError: true}
+	}
 
 	if err := st.emit(EventAgentDelegated, orchestratorRef(st.team, st.parentInstanceID), map[string]any{
 		"child_instance_id": childInstanceID(child),
@@ -257,15 +257,21 @@ func (rt *Runtime) startBackgroundDelegate(st *turnState, a delegateArgs) toolRe
 		rt.unregisterChild(child.id)
 		return toolResult{content: StructuredToolError("task_rejected", sanitizeError(err)), isError: true}
 	}
-	if err := st.emit(EventAgentStarted, child.agent, map[string]any{
+	admitted, err := st.lifecycle.startChild(child, map[string]any{
 		"name":      child.agent.Name,
 		"role":      child.agent.Role,
 		"model":     child.completion.Model,
 		"parent_id": st.parentInstanceID,
-	}); err != nil {
+	})
+	if err != nil {
 		cancel()
 		rt.unregisterChild(child.id)
 		return toolResult{content: StructuredToolError("task_rejected", sanitizeError(err)), isError: true}
+	}
+	if !admitted {
+		cancel()
+		rt.unregisterChild(child.id)
+		return toolResult{content: StructuredToolError("task_rejected", "turn is no longer active"), isError: true}
 	}
 
 	switch st.bg.submit(child) {
@@ -274,6 +280,13 @@ func (rt *Runtime) startBackgroundDelegate(st *turnState, a delegateArgs) toolRe
 	default:
 		cancel()
 		rt.unregisterChild(child.id)
+		summary := "background capacity reached"
+		taskErr := errors.New(summary)
+		if st.ctx.Err() != nil {
+			summary = "task cancelled"
+			taskErr = errChildCancelled
+		}
+		st.lifecycle.finishChild(child, taskErr, summary)
 		return toolResult{content: BackgroundCapacityError(), isError: true}
 	}
 }
@@ -292,12 +305,60 @@ type childTask struct {
 	cancel      context.CancelFunc
 
 	mu      sync.Mutex
+	sealed  bool
 	updates []string
+}
+
+func (c *childTask) settle(status, reason string) Usage {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sealed {
+		return c.completion.Usage
+	}
+	c.sealed = true
+	c.completion.FinishedAt = time.Now().UTC()
+	c.completion.Status = status
+	c.completion.FinishReason = reason
+	c.completion.CostUSD = pricedCost(c.completion.Usage)
+	return c.completion.Usage
+}
+
+func (c *childTask) addProviderUsage(promptTokens, completionTokens int, costUSD float64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sealed {
+		return
+	}
+	c.completion.Usage.PromptTokens += promptTokens
+	c.completion.Usage.CompletionTokens += completionTokens
+	c.completion.Usage.CostUSD += costUSD
+}
+
+func (c *childTask) addSpriteUsage(spriteMS, spriteRAMGBMs int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sealed {
+		return
+	}
+	c.completion.Usage.SpriteCPUMs += spriteMS
+	c.completion.Usage.SpriteRAMGBMs += spriteRAMGBMs
+}
+
+func (c *childTask) addToolCall() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sealed {
+		return
+	}
+	c.completion.Usage.ToolCalls++
 }
 
 func (c *childTask) deliverUpdate(text string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.sealed {
+		return errChildSettled
+	}
 	if len(c.updates) >= maxChildUpdateBuffer {
 		return errUpdateBufferFull
 	}
@@ -353,33 +414,14 @@ func childInstanceID(child *childTask) string {
 	return child.completion.InstanceID
 }
 
-// usageMapForChild builds the ATP usage object of a child completion.
-func usageMapForChild(child *childTask) map[string]any {
-	return usageMap(child.completion, child.completion.Usage)
-}
-
-// durationMsForChild returns the wall-clock duration of a child completion in
-// milliseconds (0 when the child never finished).
-func durationMsForChild(child *childTask) int64 {
-	return durationMs(child.completion.StartedAt, child.completion.FinishedAt)
-}
-
-// statusFor maps a child task error to the ATP agent.done status.
-func statusFor(err error) string {
-	switch {
-	case err == nil:
-		return "completed"
-	case errors.Is(err, errChildCancelled):
-		return "cancelled"
-	default:
-		return "failed"
-	}
-}
-
-func (rt *Runtime) registerChild(child *childTask) {
+func (rt *Runtime) registerChild(child *childTask) bool {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
+	if child.st.lifecycle.isClosed() {
+		return false
+	}
 	rt.children[child.id] = child
+	return true
 }
 
 func (rt *Runtime) unregisterChild(id string) {
@@ -398,7 +440,7 @@ func (rt *Runtime) lookupChild(id string) (*childTask, bool) {
 func (rt *Runtime) foregroundGate(st *turnState) chan struct{} {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	if ar, ok := rt.active[st.req.ChatID]; ok {
+	if ar, ok := rt.active[st.req.ChatID]; ok && ar.turnID == st.turnID {
 		return ar.fg
 	}
 	return nil
@@ -433,23 +475,10 @@ func (st *turnState) updateActiveTask(taskID, prompt string) (bool, string) {
 		if errors.Is(err, errUpdateBufferFull) {
 			return true, StructuredToolError("context_update_buffer_full", "task context update buffer is full")
 		}
+		if errors.Is(err, errChildSettled) {
+			return true, TaskNotActiveError()
+		}
 		return true, StructuredToolError("task_persistence", "context update could not be persisted")
 	}
 	return true, BackgroundTaskUpdated()
-}
-
-func (st *turnState) completeChild(child *childTask, out string, err error) {
-	c := child.completion
-	c.FinishedAt = time.Now().UTC()
-	switch {
-	case err == nil:
-		c.Status = StatusSucceeded
-		c.FinishReason = FinishStop
-	case errors.Is(err, errChildCancelled):
-		c.Status = StatusCanceled
-		c.FinishReason = FinishCanceled
-	default:
-		c.Status = StatusFailed
-		c.FinishReason = FinishError
-	}
 }

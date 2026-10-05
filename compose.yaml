@@ -237,6 +237,7 @@ services:
             SPRITE_ORG: "${SPRITE_ORG:-personal}"
         volumes:
             - ./apps/execution-plane:/src
+            - ./packages/contracts:/packages/contracts:ro
             - gateway-dev-gomod:/gomodcache
             - gateway-dev-gocache:/gocache
 

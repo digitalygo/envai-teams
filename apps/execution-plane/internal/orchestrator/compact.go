@@ -125,7 +125,7 @@ func (rt *Runtime) compactHistory(st *turnState, idx int) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("orchestrator: compaction provider call: %w", err)
 	}
-	st.addUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
+	st.lifecycle.addUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
 	return res.Message.Content, nil
 }
 

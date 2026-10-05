@@ -487,6 +487,14 @@
       background: var(--surface-muted);
     }
 
+    .done-bubble.failed {
+      border-left-color: var(--error);
+    }
+
+    .done-bubble.cancelled {
+      border-left-color: var(--border-strong);
+    }
+
     .delegation-title {
       margin: 0 0 0.3rem;
       font-weight: 750;
@@ -868,6 +876,15 @@
       opacity: 0.8;
     }
 
+    .client-tool-card.failed {
+      border-left: 3px solid var(--error);
+    }
+
+    .client-tool-card.cancelled,
+    .client-tool-card.submitted {
+      border-left: 3px solid var(--border-strong);
+    }
+
     .client-tool-header {
       display: flex;
       align-items: flex-start;
@@ -987,6 +1004,17 @@
     .status-pill.error {
       border-color: var(--error);
       color: var(--error);
+    }
+
+    .status-pill.submitted,
+    .status-pill.cancelled,
+    .status-pill.neutral,
+    .tool-status.timed_out,
+    .tool-status.cancelled,
+    .tool-status.failed,
+    .tool-status.submitted {
+      border-color: var(--border-strong);
+      color: var(--text-muted);
     }
 
     /* Agents panel */
@@ -1192,8 +1220,9 @@
           </div>
           <div class="turn-actions">
             <button id="cancel-turn" class="secondary" type="button">Cancel turn</button>
-            <button id="steer-turn" class="secondary" type="button">Steer</button>
+            <button id="steer-turn" class="secondary" type="button">Record steer note</button>
           </div>
+          <p class="hint">Steer notes are recorded on the turn only. They are not delivered as guidance and never redirect execution.</p>
           <form id="message-form" class="message-form">
             <label for="message">Message</label>
             <textarea id="message" name="message" autocomplete="off" placeholder="Send a message to the team"></textarea>
@@ -1205,9 +1234,10 @@
         <div class="chat-view">
           <section class="usage-bar" aria-labelledby="usage-heading">
             <div class="usage-heading">
-              <h3 id="usage-heading">Chat usage</h3>
+              <h3 id="usage-heading">Usage</h3>
               <span id="usage-chat-label" class="usage-chat-label mono">No chat selected</span>
             </div>
+            <p class="subsection-label">Turn totals (from the turn terminal event)</p>
             <div class="usage-metrics">
               <div class="usage-metric">
                 <span class="usage-label">Input tokens</span>
@@ -1226,6 +1256,7 @@
                 <span id="cost-count" class="usage-value">$0.00</span>
               </div>
             </div>
+            <p id="usage-turn-note" class="usage-lifetime" role="status" aria-live="polite"></p>
             <p id="chat-lifetime" class="usage-lifetime" role="status" aria-live="polite"></p>
           </section>
 
@@ -1326,13 +1357,16 @@
         instanceId: null,
         text: '',
         reasoning: '',
-        entry: null
+        entry: null,
+        status: null
       },
       subagents: new Map(),
-      usage: {
+      turnUsage: {
         inputTokens: 0,
         outputTokens: 0,
-        costUsd: 0
+        costUsd: 0,
+        turnId: '',
+        present: false
       },
       chatLifetime: {
         inputTokens: 0,
@@ -1340,6 +1374,11 @@
         costUsd: 0,
         present: false
       },
+      openCompactions: new Map(),
+      seenEventIds: new Set(),
+      seenTerminalKeys: new Set(),
+      closedTurnIds: new Set(),
+      duplicateEvents: 0,
       lastSeq: 0,
       streamController: null,
       chatsRequest: 0,
@@ -1391,6 +1430,7 @@
       totalTokenCount: document.querySelector('#total-token-count'),
       costCount: document.querySelector('#cost-count'),
       chatLifetime: document.querySelector('#chat-lifetime'),
+      usageTurnNote: document.querySelector('#usage-turn-note'),
       eventCount: document.querySelector('#event-count'),
       transcriptList: document.querySelector('#transcript-list'),
       subagentCount: document.querySelector('#subagent-count'),
@@ -1570,10 +1610,15 @@
       state.streamMessageKind = 'muted';
       state.events = [];
       state.transcript = [];
-      state.orchestrator = { instanceId: null, text: '', reasoning: '', entry: null };
+      state.orchestrator = { instanceId: null, text: '', reasoning: '', entry: null, status: null };
       state.subagents = new Map();
-      state.usage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
+      state.turnUsage = { inputTokens: 0, outputTokens: 0, costUsd: 0, turnId: '', present: false };
       state.chatLifetime = { inputTokens: 0, outputTokens: 0, costUsd: 0, present: false };
+      state.openCompactions = new Map();
+      state.seenEventIds = new Set();
+      state.seenTerminalKeys = new Set();
+      state.closedTurnIds = new Set();
+      state.duplicateEvents = 0;
       state.lastSeq = 0;
       state.clientTools = new Map();
     }
@@ -1703,12 +1748,45 @@
       } else {
         text = formatJson(value);
       }
-      text = text.replace(/\\s+/g, ' ').trim();
+      text = text.replace(/\s+/g, ' ').trim();
       return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
     }
 
     function agentName(agent, fallback = 'system') {
       return agent && agent.name ? String(agent.name) : fallback;
+    }
+
+    function agentDoneStatus(data) {
+      const raw = idValue(data && data.status).toLowerCase();
+      if (raw === 'completed') {
+        return 'completed';
+      }
+      if (raw === 'failed') {
+        return 'failed';
+      }
+      if (raw === 'cancelled' || raw === 'canceled') {
+        return 'cancelled';
+      }
+      return raw || 'unknown';
+    }
+
+    function statusPillClass(status) {
+      if (status === 'completed') {
+        return 'done';
+      }
+      const known = ['running', 'pending', 'ok', 'resolved', 'failed', 'error', 'timed_out', 'cancelled', 'submitted'];
+      return known.includes(status) ? status : 'neutral';
+    }
+
+    function toolStatusLabel(status) {
+      return status === 'timed_out' ? 'timed out' : status || 'running';
+    }
+
+    function doneBubbleClass(status) {
+      if (status === 'completed') {
+        return 'done-bubble';
+      }
+      return status === 'failed' ? 'done-bubble failed' : 'done-bubble cancelled';
     }
 
     function isOrchestratorAgent(agent) {
@@ -1722,6 +1800,10 @@
     function ensureOrchestrator(event) {
       const agent = event && event.agent;
       if (agent && isOrchestratorAgent(agent) && agent.instance_id) {
+        const eventTurnId = idValue(event.turn_id);
+        if (!state.orchestrator.instanceId && eventTurnId && state.turnId && eventTurnId !== state.turnId) {
+          return false;
+        }
         if (!state.orchestrator.instanceId) {
           state.orchestrator.instanceId = String(agent.instance_id);
         }
@@ -1744,9 +1826,11 @@
           model: '',
           status: 'running',
           text: '',
+          summary: '',
           tools: new Map(),
           inputTokens: 0,
-          outputTokens: 0
+          outputTokens: 0,
+          costUsd: 0
         };
         state.subagents.set(instanceId, subagent);
       }
@@ -1756,12 +1840,40 @@
       return subagent;
     }
 
-    function addUsage(usage, target = state.usage) {
+    function newToolRow(callId, toolName, kind) {
+      return {
+        callId,
+        toolName,
+        kind,
+        status: 'running',
+        args: undefined,
+        result: undefined,
+        note: ''
+      };
+    }
+
+    function addUsage(usage, target) {
       const value = usageValue(usage);
       target.inputTokens += numberValue(value.input_tokens);
       target.outputTokens += numberValue(value.output_tokens);
-      if (target === state.usage) {
-        target.costUsd += numberValue(value.cost_usd);
+      target.costUsd += numberValue(value.cost_usd);
+    }
+
+    function setTurnUsage(data) {
+      const value = usageValue(data.usage);
+      state.turnUsage.inputTokens = numberValue(value.input_tokens);
+      state.turnUsage.outputTokens = numberValue(value.output_tokens);
+      state.turnUsage.costUsd = numberValue(data.cost !== undefined && data.cost !== null ? data.cost : value.cost_usd);
+      state.turnUsage.turnId = idValue(data.turn_id);
+      state.turnUsage.present = true;
+    }
+
+    function setChatLifetime(data) {
+      if (data.chat_usage && typeof data.chat_usage === 'object') {
+        state.chatLifetime.inputTokens = numberValue(data.chat_usage.input_tokens);
+        state.chatLifetime.outputTokens = numberValue(data.chat_usage.output_tokens);
+        state.chatLifetime.costUsd = numberValue(data.chat_cost !== undefined && data.chat_cost !== null ? data.chat_cost : data.chat_usage.cost_usd);
+        state.chatLifetime.present = true;
       }
     }
 
@@ -1782,8 +1894,6 @@
       const payload = data && typeof data === 'object' ? data : {};
       const name = agentName(event && event.agent);
       switch (type) {
-        case 'turn.started':
-          return ['Turn started', ''];
         case 'turn.completed':
           return ['Turn completed', [payload.finish_reason, usageSummary(payload.usage)].filter(Boolean).join(' | ')];
         case 'turn.cancelled':
@@ -1791,25 +1901,27 @@
         case 'turn.failed':
           return ['Turn failed', [payload.code, payload.message].filter(Boolean).join(' | ')];
         case 'turn.steered':
-          return ['Turn steered', payload.text || ''];
+          return ['Steer note recorded (recording only)', payload.text || ''];
         case 'agent.started':
           return [`${name} started`, [payload.role || event.agent && event.agent.role, payload.model].filter(Boolean).join(' | ')];
-        case 'agent.done':
-          return [`${name} done`, [payload.status, usageSummary(payload.usage), payload.summary].filter(Boolean).join(' | ')];
         case 'agent.failed':
           return [`${name} failed`, payload.message || payload.code || 'Unknown error'];
         case 'agent.plan':
           return [`${name} plan`, payload.plan || 'Plan updated'];
-        case 'agent.delegated':
-          return ['Delegation', `→ delegated to ${payload.child_name || 'subagent'} (${payload.mode || 'foreground'})`];
         case 'agent.tool.start':
           return [`${name} tool`, `tool: ${payload.tool_name || 'unknown'} (${payload.kind || 'unknown'})`];
-        case 'agent.tool.complete':
-          return [`${name} tool complete`, `tool: ${payload.tool_name || 'unknown'}${payload.is_error ? ' | error' : ' | ok'}${payload.result !== undefined ? ` | ${shortSnippet(payload.result)}` : ''}`];
+        case 'agent.tool.complete': {
+          const toolStatus = toolResultStatus(Boolean(payload.is_error), payload.result);
+          const toolDetail = `tool: ${payload.tool_name || 'unknown'} | ${toolStatusLabel(toolStatus)}${payload.result !== undefined ? ` | ${shortSnippet(payload.result)}` : ''}`;
+          const toolUsage = usageSummary(payload.usage);
+          return [`${name} tool complete`, toolUsage ? `${toolDetail} | ${toolUsage}` : toolDetail];
+        }
         case 'agent.tool.request':
           return [`${name} client tool`, `request: ${payload.tool_name || 'unknown'}${payload.args !== undefined ? ` | ${shortSnippet(payload.args)}` : ''}`];
-        case 'agent.tool.result':
-          return [`${name} client tool result`, payload.output !== undefined ? shortSnippet(payload.output) : 'Result received'];
+        case 'agent.tool.result': {
+          const clientStatus = clientResultStatus(Boolean(payload.is_error), payload.output);
+          return [`${name} client tool result`, `${toolStatusLabel(clientStatus)}${payload.output !== undefined ? ` | ${shortSnippet(payload.output)}` : ''}`];
+        }
         case 'agent.artifact':
           return ['Artifact created', [payload.name, payload.media_type, payload.size !== undefined ? `${payload.size} bytes` : ''].filter(Boolean).join(' | ')];
         case 'agent.escalate':
@@ -1833,18 +1945,20 @@
     }
 
     function renderUsage() {
-      const input = state.usage.inputTokens;
-      const output = state.usage.outputTokens;
+      const turn = state.turnUsage;
       elements.usageChatLabel.textContent = state.selectedChat ? `Chat ${idValue(state.selectedChat.id)}` : 'No chat selected';
-      elements.inputTokenCount.textContent = formatCount(input);
-      elements.outputTokenCount.textContent = formatCount(output);
-      elements.totalTokenCount.textContent = formatCount(input + output);
-      elements.costCount.textContent = formatCost(state.usage.costUsd);
+      elements.inputTokenCount.textContent = formatCount(turn.inputTokens);
+      elements.outputTokenCount.textContent = formatCount(turn.outputTokens);
+      elements.totalTokenCount.textContent = formatCount(turn.inputTokens + turn.outputTokens);
+      elements.costCount.textContent = formatCost(turn.costUsd);
+      elements.usageTurnNote.textContent = turn.present
+        ? `Last turn totals for turn ${turn.turnId || 'unknown'} from the terminal event.`
+        : 'Turn totals arrive with the turn terminal event.';
       if (state.chatLifetime.present) {
         const tokens = state.chatLifetime.inputTokens + state.chatLifetime.outputTokens;
-        elements.chatLifetime.textContent = `Chat lifetime: ${formatCount(tokens)} tokens | ${formatCost(state.chatLifetime.costUsd)}`;
+        elements.chatLifetime.textContent = `Chat totals (server): ${formatCount(tokens)} tokens | ${formatCost(state.chatLifetime.costUsd)}`;
       } else {
-        elements.chatLifetime.textContent = '';
+        elements.chatLifetime.textContent = 'Chat totals (server): not reported yet.';
       }
     }
 
@@ -1861,7 +1975,7 @@
     function renderTranscript() {
       elements.transcriptList.replaceChildren();
       const count = state.events.length;
-      elements.eventCount.textContent = `${count} ${count === 1 ? 'event' : 'events'}`;
+      elements.eventCount.textContent = `${count} ${count === 1 ? 'event' : 'events'}${state.duplicateEvents ? ` | ${state.duplicateEvents} duplicates ignored` : ''}`;
       if (state.transcript.length === 0) {
         const empty = document.createElement('p');
         empty.className = 'empty-state';
@@ -1875,14 +1989,14 @@
           const bubble = document.createElement('article');
           const label = document.createElement('div');
           row.className = `message-row ${entry.kind === 'user' ? 'user-message' : ''}`;
-          bubble.className = `message-bubble ${entry.kind === 'user' ? 'user-bubble' : entry.kind === 'delegation' ? 'delegation-bubble' : entry.kind === 'done' ? 'done-bubble' : 'assistant-bubble'}`;
+          bubble.className = `message-bubble ${entry.kind === 'user' ? 'user-bubble' : entry.kind === 'delegation' ? 'delegation-bubble' : entry.kind === 'done' ? doneBubbleClass(entry.status) : 'assistant-bubble'}`;
           label.className = 'message-label';
           if (entry.kind === 'user') {
             label.textContent = 'You';
           } else if (entry.kind === 'delegation') {
             label.textContent = 'Delegation';
           } else if (entry.kind === 'done') {
-            label.textContent = `${entry.name || 'Agent'} done`;
+            label.textContent = `${entry.name || 'Agent'} done: ${entry.status}`;
           } else {
             label.textContent = 'Assistant';
           }
@@ -1944,6 +2058,17 @@
           sequence.textContent = `seq ${idValue(entry.seq)}`;
           copy.append(sequence);
         }
+        if (entry.summaryText) {
+          const summaryWrap = document.createElement('details');
+          const summaryLabel = document.createElement('summary');
+          const summaryBody = document.createElement('p');
+          summaryWrap.className = 'reasoning-details';
+          summaryLabel.textContent = 'Compacted context summary';
+          summaryBody.className = 'reasoning-content';
+          summaryBody.textContent = entry.summaryText;
+          summaryWrap.append(summaryLabel, summaryBody);
+          copy.append(summaryWrap);
+        }
         row.append(dot, copy);
         elements.transcriptList.append(row);
       }
@@ -1976,7 +2101,7 @@
         name.textContent = subagent.name;
         model.className = 'subagent-model';
         model.textContent = subagent.model || 'Model not reported';
-        status.className = `status-pill ${subagent.status}`;
+        status.className = `status-pill ${statusPillClass(subagent.status)}`;
         status.textContent = subagent.status;
         identity.append(name, model);
         header.append(identity, status);
@@ -1996,7 +2121,7 @@
 
         const usage = document.createElement('p');
         usage.className = 'subagent-usage';
-        usage.textContent = `Usage: ${formatCount(subagent.inputTokens)} input + ${formatCount(subagent.outputTokens)} output = ${formatCount(subagent.inputTokens + subagent.outputTokens)} tokens`;
+        usage.textContent = `Usage: ${formatCount(subagent.inputTokens)} input + ${formatCount(subagent.outputTokens)} output = ${formatCount(subagent.inputTokens + subagent.outputTokens)} tokens${subagent.costUsd ? ` | ${formatCost(subagent.costUsd)}` : ''}`;
         card.append(usage);
 
         if (subagent.tools.size > 0) {
@@ -2017,8 +2142,8 @@
             toolHeader.className = 'tool-header';
             toolName.className = 'tool-name';
             toolName.textContent = tool.toolName;
-            toolStatus.className = `tool-status ${tool.status}`;
-            toolStatus.textContent = tool.status;
+            toolStatus.className = `tool-status ${statusPillClass(tool.status)}`;
+            toolStatus.textContent = toolStatusLabel(tool.status);
             meta.className = 'tool-meta';
             meta.textContent = `${tool.kind || 'client'} | call ${tool.callId}`;
             toolHeader.append(toolName, toolStatus);
@@ -2034,6 +2159,12 @@
               result.className = 'tool-snippet';
               result.textContent = `result: ${shortSnippet(tool.result)}`;
               item.append(result);
+            }
+            if (tool.note) {
+              const toolNote = document.createElement('div');
+              toolNote.className = 'tool-snippet';
+              toolNote.textContent = `note: ${tool.note}`;
+              item.append(toolNote);
             }
             list.append(item);
           }
@@ -2107,6 +2238,45 @@
       return Boolean(parsed && typeof parsed === 'object' && parsed.code === 'tool_timeout');
     }
 
+    function toolResultStatus(isError, output) {
+      if (isTimeoutResult(output)) {
+        return 'timed_out';
+      }
+      return isError ? 'error' : 'ok';
+    }
+
+    function clientResultStatus(isError, output) {
+      if (isTimeoutResult(output)) {
+        return 'timed_out';
+      }
+      return isError ? 'error' : 'resolved';
+    }
+
+    function newClientToolEntry(callId) {
+      return {
+        callId,
+        toolName: 'client tool',
+        args: undefined,
+        signature: null,
+        status: 'pending',
+        output: '',
+        isError: false,
+        hasResult: false,
+        error: '',
+        note: '',
+        agentInstanceId: '',
+        agentName: '',
+        turnId: '',
+        outputDraft: '',
+        draftError: false,
+        submittedOutput: ''
+      };
+    }
+
+    function isClosedClientTool(entry) {
+      return entry.status !== 'pending' && entry.status !== 'submitted';
+    }
+
     function handleClientToolEvent(event) {
       const type = idValue(event.type);
       const data = event.data && typeof event.data === 'object' ? event.data : {};
@@ -2115,58 +2285,38 @@
         return;
       }
       if (type === 'agent.tool.request') {
-        const entry = state.clientTools.get(callId) || {
-          callId,
-          toolName: 'client tool',
-          args: undefined,
-          signature: null,
-          status: 'pending',
-          output: '',
-          isError: false,
-          error: '',
-          outputDraft: '',
-          draftError: false
-        };
+        const entry = state.clientTools.get(callId) || newClientToolEntry(callId);
         entry.toolName = idValue(data.tool_name) || entry.toolName;
         entry.args = data.args;
         entry.signature = data.signature && typeof data.signature === 'object' ? data.signature : null;
-        entry.status = 'pending';
+        entry.agentInstanceId = eventAgentId(event);
+        entry.agentName = agentName(event.agent, 'unknown agent');
+        entry.turnId = idValue(event.turn_id) || entry.turnId;
         entry.error = '';
+        if (!entry.hasResult && !isClosedClientTool(entry)) {
+          entry.status = 'pending';
+          entry.note = '';
+        }
         state.clientTools.set(callId, entry);
       } else if (type === 'agent.tool.result') {
-        let entry = state.clientTools.get(callId);
-        if (!entry) {
-          entry = {
-            callId,
-            toolName: 'client tool',
-            args: undefined,
-            signature: null,
-            status: 'pending',
-            output: '',
-            isError: false,
-            error: '',
-            outputDraft: '',
-            draftError: false
-          };
-        }
+        const entry = state.clientTools.get(callId) || newClientToolEntry(callId);
         entry.output = idValue(data.output);
         entry.isError = Boolean(data.is_error);
-        entry.status = isTimeoutResult(entry.output) ? 'timed_out' : 'resolved';
+        entry.hasResult = true;
+        entry.status = clientResultStatus(entry.isError, entry.output);
         entry.error = '';
+        entry.note = '';
+        entry.outputDraft = '';
+        entry.draftError = false;
+        entry.submittedOutput = '';
         state.clientTools.set(callId, entry);
       }
     }
 
     function clientToolStatusLabel(status) {
       switch (status) {
-        case 'pending':
-          return 'pending';
-        case 'resolved':
-          return 'resolved';
         case 'timed_out':
           return 'timed out';
-        case 'error':
-          return 'error';
         default:
           return status || 'pending';
       }
@@ -2206,8 +2356,8 @@
       name.className = 'client-tool-name';
       name.textContent = entry.toolName || 'client tool';
       call.className = 'client-tool-call mono';
-      call.textContent = entry.callId ? `call ${entry.callId}` : '';
-      pill.className = `status-pill ${entry.status}`;
+      call.textContent = [entry.callId ? `call ${entry.callId}` : '', entry.agentName, entry.turnId ? `turn ${entry.turnId}` : ''].filter(Boolean).join(' | ');
+      pill.className = `status-pill ${statusPillClass(entry.status)}`;
       pill.textContent = clientToolStatusLabel(entry.status);
       title.append(name, call);
       header.append(title, pill);
@@ -2276,16 +2426,38 @@
           void resolveClientTool(entry, textarea.value, checkbox.checked, status);
         });
         card.append(form);
-      } else {
+      } else if (entry.status === 'submitted') {
         const out = document.createElement('div');
         const label = document.createElement('label');
         const pre = document.createElement('pre');
         out.className = 'client-tool-output';
-        label.textContent = entry.isError ? 'Error output' : 'Output';
+        label.textContent = 'Submitted output (the stream result is authoritative)';
         pre.className = 'client-tool-pre';
-        pre.textContent = entry.output || '';
+        pre.textContent = entry.submittedOutput || '';
         out.append(label, pre);
         card.append(out);
+      } else {
+        if (entry.hasResult || entry.output) {
+          const out = document.createElement('div');
+          const label = document.createElement('label');
+          const pre = document.createElement('pre');
+          out.className = 'client-tool-output';
+          label.textContent = entry.isError ? 'Error output' : 'Output';
+          pre.className = 'client-tool-pre';
+          pre.textContent = entry.output || '';
+          out.append(label, pre);
+          card.append(out);
+        } else {
+          appendText(card, 'No result recorded.', 'status');
+        }
+      }
+      if (entry.status !== 'pending') {
+        if (entry.note) {
+          const note = document.createElement('p');
+          note.className = 'status';
+          note.textContent = entry.note;
+          card.append(note);
+        }
         if (entry.error) {
           const status = document.createElement('p');
           status.className = 'status error';
@@ -2305,43 +2477,60 @@
         setStatus(statusEl, 'Enter an output string first.', 'error');
         return;
       }
-      setStatus(statusEl, 'Resolving tool.', 'muted');
+      const chatId = idValue(state.selectedChat.id);
+      entry.outputDraft = '';
+      entry.draftError = false;
+      entry.submittedOutput = output;
+      setStatus(statusEl, 'Submitting tool output.', 'muted');
       try {
-        const chatId = idValue(state.selectedChat.id);
         await api(`/api/v1/chats/${encodeURIComponent(chatId)}/tool-output`, {
           method: 'POST',
           body: JSON.stringify({ call_id: entry.callId, output, is_error: isError })
         });
-        entry.status = 'resolved';
-        entry.output = output;
-        entry.isError = isError;
-        entry.error = '';
-        entry.outputDraft = '';
-        entry.draftError = false;
-        renderClientTools();
+        applyToolAck(entry, null, statusEl);
       } catch (error) {
-        const code = error.code || '';
-        if (code === 'tool_already_resolved') {
-          entry.status = 'resolved';
-          entry.output = output;
-          entry.isError = isError;
-          entry.error = error.message;
-          entry.outputDraft = '';
-          entry.draftError = false;
-          renderClientTools();
-        } else if (code === 'tool_timed_out') {
-          entry.status = 'timed_out';
-          entry.error = error.message;
-          renderClientTools();
-        } else if (error.status === 404) {
-          entry.status = 'error';
-          entry.error = error.message;
-          renderClientTools();
-        } else {
-          entry.error = error.message;
-          setStatus(statusEl, error.message, 'error');
-        }
+        applyToolAck(entry, error, statusEl);
       }
+    }
+
+    function applyToolAck(entry, error, statusEl) {
+      if (state.clientTools.get(entry.callId) !== entry) {
+        setStatus(statusEl, 'Ignored: the call belongs to a chat that is no longer selected.', 'muted');
+        return;
+      }
+      if (entry.hasResult || isClosedClientTool(entry)) {
+        entry.note = 'Manual output was not applied: the stream state is authoritative.';
+        renderClientTools();
+        return;
+      }
+      if (!error) {
+        entry.status = 'submitted';
+        entry.note = 'Output submitted. The stream result is authoritative.';
+        renderClientTools();
+        return;
+      }
+      if (error.status === 409 && error.code === 'tool_timed_out') {
+        entry.status = 'timed_out';
+        entry.note = error.message;
+        entry.submittedOutput = '';
+        renderClientTools();
+        return;
+      }
+      if (error.status === 409) {
+        entry.note = `${error.message} The stream result is authoritative.`;
+        renderClientTools();
+        return;
+      }
+      if (error.status === 404) {
+        entry.status = 'failed';
+        entry.note = error.message;
+        entry.submittedOutput = '';
+        renderClientTools();
+        return;
+      }
+      entry.error = error.message;
+      setStatus(statusEl, error.message, 'error');
+      renderClientTools();
     }
 
     async function loadTools() {
@@ -2861,20 +3050,34 @@
         setTurnMessage('Enter a message first.', 'error');
         return;
       }
+      const chatId = idValue(state.selectedChat.id);
       elements.sendMessage.disabled = true;
       try {
-        const chatId = idValue(state.selectedChat.id);
         const payload = await api(`/api/v1/chats/${encodeURIComponent(chatId)}/messages`, {
           method: 'POST',
           body: JSON.stringify({ message })
         });
-        const turnId = payload && payload.turn_id;
+        const turnId = payload && payload.turn_id ? String(payload.turn_id) : '';
         if (!turnId) {
           throw new Error('The gateway did not return a turn id.');
         }
-        state.turnId = String(turnId);
-        elements.message.value = '';
-        setTurnMessage(`Turn ${state.turnId} is active.`, 'success');
+        if (!state.selectedChat || !sameId(state.selectedChat.id, chatId)) {
+          setTurnMessage('The message was accepted, but another chat is now selected.', 'muted');
+          return;
+        }
+        if (elements.message.value.trim() === message) {
+          elements.message.value = '';
+        }
+        if (state.closedTurnIds.has(turnId)) {
+          setTurnMessage(`Turn ${turnId} already ended. The stream terminal event is authoritative.`, 'muted');
+          return;
+        }
+        if (state.turnId && state.turnId !== turnId) {
+          setTurnMessage('Another turn is active. The delayed acknowledgement was ignored.', 'muted');
+          return;
+        }
+        state.turnId = turnId;
+        setTurnMessage(`Turn ${turnId} is active.`, 'success');
         if (!state.streamController) {
           void streamEvents();
         }
@@ -2890,15 +3093,24 @@
         setTurnMessage('No active turn to cancel.', 'error');
         return;
       }
+      const chatId = idValue(state.selectedChat.id);
+      const turnId = state.turnId;
       setTurnMessage('Cancelling turn.', 'muted');
       try {
-        const chatId = idValue(state.selectedChat.id);
         await api(`/api/v1/chats/${encodeURIComponent(chatId)}/cancel`, {
           method: 'POST'
         });
-        setTurnMessage('Cancellation accepted.', 'success');
+        if (state.closedTurnIds.has(turnId)) {
+          setTurnMessage(`Turn ${turnId} already ended. The stream terminal event is authoritative.`, 'muted');
+          return;
+        }
+        setTurnMessage('Cancellation accepted. Waiting for the turn terminal event.', 'success');
       } catch (error) {
-        setTurnMessage(error.message, 'error');
+        if (error.status === 409) {
+          setTurnMessage(`Turn ${turnId} already ended. The stream terminal event is authoritative.`, 'muted');
+        } else {
+          setTurnMessage(error.message, 'error');
+        }
       } finally {
         renderTurnControls();
       }
@@ -2906,22 +3118,27 @@
 
     async function steerTurn() {
       if (!state.selectedChat || !state.turnId) {
-        setTurnMessage('No active turn to steer.', 'error');
+        setTurnMessage('No active turn to record a steer note for.', 'error');
         return;
       }
       const text = elements.message.value.trim();
       if (!text) {
-        setTurnMessage('Enter guidance to steer with.', 'error');
+        setTurnMessage('Enter a steer note first.', 'error');
         return;
       }
-      setTurnMessage('Steering turn.', 'muted');
+      const chatId = idValue(state.selectedChat.id);
+      const turnId = state.turnId;
+      setTurnMessage('Recording steer note.', 'muted');
       try {
-        const chatId = idValue(state.selectedChat.id);
         await api(`/api/v1/chats/${encodeURIComponent(chatId)}/steer`, {
           method: 'POST',
           body: JSON.stringify({ text })
         });
-        setTurnMessage('Guidance accepted.', 'success');
+        if (state.closedTurnIds.has(turnId)) {
+          setTurnMessage(`Turn ${turnId} already ended. The stream terminal event is authoritative.`, 'muted');
+          return;
+        }
+        setTurnMessage('Steer note recorded. Recording only: it is not delivered as guidance and never redirects execution.', 'success');
       } catch (error) {
         setTurnMessage(error.message, 'error');
       } finally {
@@ -2929,10 +3146,162 @@
       }
     }
 
+    const TURN_TERMINAL_TYPES = ['turn.completed', 'turn.cancelled', 'turn.failed'];
+    const NON_ACTIVITY_TYPES = ['agent.text.delta', 'agent.text.done', 'agent.reasoning.delta', 'agent.reasoning.done', 'agent.done', 'agent.delegated', 'turn.started', 'agent.context.compacting', 'agent.context.compacted'];
+
+    function strandedNote(closeStatus) {
+      return closeStatus === 'cancelled' ? 'Closed at cancellation without a result.' : 'Closed at terminal without a recorded result.';
+    }
+
+    function strandedCompactionWord(closeStatus) {
+      return closeStatus === 'cancelled' ? 'not confirmed (cancelled)' : 'not confirmed (no compacted event)';
+    }
+
+    function closeToolRows(tools, status, note) {
+      for (const tool of tools.values()) {
+        if (tool.status === 'running') {
+          tool.status = status;
+          tool.note = note;
+        }
+      }
+    }
+
+    function closePendingClientTools(agentInstanceId, status, note) {
+      for (const entry of state.clientTools.values()) {
+        if (agentInstanceId && entry.agentInstanceId !== agentInstanceId) {
+          continue;
+        }
+        if (entry.status === 'pending' || entry.status === 'submitted') {
+          entry.status = status;
+          entry.note = note;
+          entry.outputDraft = '';
+          entry.draftError = false;
+        }
+      }
+    }
+
+    function closeStrandedCompactions(agentInstanceId, stateWord) {
+      for (const [key, entry] of [...state.openCompactions]) {
+        if (agentInstanceId && entry.agentInstanceId !== agentInstanceId) {
+          continue;
+        }
+        entry.stateWord = stateWord;
+        entry.tone = '';
+        refreshCompactionEntry(entry);
+        state.openCompactions.delete(key);
+      }
+    }
+
+    function closeStrandedForAgent(instanceId, closeStatus) {
+      if (!instanceId) {
+        return;
+      }
+      const subagent = state.subagents.get(instanceId);
+      if (subagent) {
+        closeToolRows(subagent.tools, closeStatus, strandedNote(closeStatus));
+      }
+      closePendingClientTools(instanceId, closeStatus, strandedNote(closeStatus));
+      closeStrandedCompactions(instanceId, strandedCompactionWord(closeStatus));
+    }
+
+    function closeAllStranded(closeStatus) {
+      for (const subagent of state.subagents.values()) {
+        closeToolRows(subagent.tools, closeStatus, strandedNote(closeStatus));
+      }
+      closePendingClientTools('', closeStatus, strandedNote(closeStatus));
+      closeStrandedCompactions('', strandedCompactionWord(closeStatus));
+    }
+
+    function compactionMetrics(data) {
+      const parts = [];
+      if (idValue(data.reason)) {
+        parts.push(`reason ${idValue(data.reason)}`);
+      }
+      if (data.context_tokens !== undefined) {
+        parts.push(`context ${formatCount(data.context_tokens)} tokens`);
+      }
+      if (data.threshold_tokens !== undefined) {
+        parts.push(`threshold ${formatCount(data.threshold_tokens)} tokens`);
+      }
+      if (data.window_tokens !== undefined) {
+        parts.push(`window ${formatCount(data.window_tokens)} tokens`);
+      }
+      if (data.threshold !== undefined) {
+        parts.push(`trigger ${data.threshold}`);
+      }
+      return parts.join(' | ');
+    }
+
+    function refreshCompactionEntry(entry) {
+      entry.detail = [entry.stateWord, entry.metricsText].filter(Boolean).join(' | ');
+    }
+
+    function openCompactionKey(event) {
+      return `${eventAgentId(event) || 'turn'}:${idValue(event.seq) || state.events.length}`;
+    }
+
+    function beginCompaction(event, data) {
+      const entry = {
+        kind: 'activity',
+        label: 'Context compaction',
+        stateWord: 'attempt (unconfirmed)',
+        metricsText: compactionMetrics(data),
+        summaryText: '',
+        tone: '',
+        seq: event.seq,
+        agentInstanceId: eventAgentId(event),
+        detail: ''
+      };
+      refreshCompactionEntry(entry);
+      addTranscriptEntry(entry);
+      state.openCompactions.set(openCompactionKey(event), entry);
+    }
+
+    function completeCompaction(event, data) {
+      const openEntry = [...state.openCompactions.entries()].find(([, entry]) => entry.agentInstanceId === eventAgentId(event));
+      const entry = openEntry ? openEntry[1] : {
+        kind: 'activity',
+        label: 'Context compaction',
+        stateWord: '',
+        metricsText: '',
+        summaryText: '',
+        tone: '',
+        seq: event.seq,
+        agentInstanceId: eventAgentId(event),
+        detail: ''
+      };
+      if (openEntry) {
+        state.openCompactions.delete(openEntry[0]);
+      } else {
+        addTranscriptEntry(entry);
+      }
+      entry.stateWord = 'compacted';
+      entry.metricsText = compactionMetrics(data);
+      entry.summaryText = idValue(data.new_context);
+      entry.tone = 'success';
+      refreshCompactionEntry(entry);
+    }
+
     function addEvent(event) {
       if (!event || typeof event !== 'object') {
         setStreamMessage('Stream error: Received an invalid event.', 'error');
         return;
+      }
+      const type = idValue(event.type);
+      const data = event.data && typeof event.data === 'object' ? event.data : {};
+      const eventId = idValue(event.id);
+      const terminalKey = `${type}:${idValue(data.turn_id || event.turn_id)}`;
+      const isTurnTerminal = TURN_TERMINAL_TYPES.includes(type);
+      if ((eventId && state.seenEventIds.has(eventId)) || (isTurnTerminal && state.seenTerminalKeys.has(terminalKey))) {
+        state.duplicateEvents += 1;
+        renderChatView();
+        return;
+      }
+      if (eventId) {
+        state.seenEventIds.add(eventId);
+      }
+      if (isTurnTerminal) {
+        state.seenTerminalKeys.add(terminalKey);
       }
       state.events.push(event);
       const sequence = Number(event.seq);
@@ -2940,9 +3309,6 @@
         state.lastSeq = Math.max(state.lastSeq, sequence);
       }
 
-      const type = idValue(event.type);
-      const data = event.data && typeof event.data === 'object' ? event.data : {};
-      const agent = event.agent;
       const isOrchestrator = ensureOrchestrator(event);
       const subagent = ensureSubagent(event);
 
@@ -2952,11 +3318,11 @@
       }
 
       if (type === 'turn.started') {
-        state.orchestrator.text = '';
-        state.orchestrator.reasoning = '';
-        state.orchestrator.entry = null;
+        state.orchestrator = { instanceId: null, text: '', reasoning: '', entry: null, status: null };
+        state.turnUsage = { inputTokens: 0, outputTokens: 0, costUsd: 0, turnId: '', present: false };
         if (data.turn_id) {
           state.turnId = String(data.turn_id);
+          setTurnMessage(`Turn ${state.turnId} is active.`, 'success');
         }
         addTranscriptEntry({ kind: 'user', text: data.input || '' });
       } else if (type === 'agent.text.delta' && isOrchestrator) {
@@ -2981,11 +3347,26 @@
       } else if (subagent && type === 'agent.text.done') {
         subagent.text = idValue(data.text);
       } else if (subagent && type === 'agent.done') {
-        subagent.status = 'done';
+        const status = agentDoneStatus(data);
+        subagent.status = status;
+        subagent.summary = idValue(data.summary);
         addUsage(data.usage, subagent);
-        addTranscriptEntry({ kind: 'done', text: data.summary || '', name: subagent.name });
+        addTranscriptEntry({ kind: 'done', status, text: idValue(data.summary), name: subagent.name });
+        closeStrandedForAgent(subagent.instanceId, status === 'cancelled' ? 'cancelled' : 'failed');
+      } else if (isOrchestrator && type === 'agent.done') {
+        const status = agentDoneStatus(data);
+        state.orchestrator.status = status;
+        closeStrandedForAgent(state.orchestrator.instanceId, status === 'cancelled' ? 'cancelled' : 'failed');
+        addTranscriptEntry({
+          kind: 'activity',
+          label: `Orchestrator done: ${status}`,
+          detail: usageSummary(data.usage),
+          seq: event.seq,
+          tone: status === 'completed' ? 'success' : status === 'failed' ? 'error' : ''
+        });
       } else if (subagent && type === 'agent.failed') {
         subagent.status = 'failed';
+        closeStrandedForAgent(subagent.instanceId, 'failed');
       } else if (type === 'agent.delegated') {
         addTranscriptEntry({ kind: 'delegation', title: data.title || '', text: data.task || '', name: data.child_name || '', mode: data.mode || '' });
         state.orchestrator.text = '';
@@ -2995,14 +3376,11 @@
 
       if (subagent && ['agent.tool.start', 'agent.tool.request'].includes(type)) {
         const callId = idValue(data.call_id) || `call-${state.events.length}`;
-        const tool = subagent.tools.get(callId) || {
+        const tool = subagent.tools.get(callId) || newToolRow(
           callId,
-          toolName: idValue(data.tool_name) || 'unknown tool',
-          kind: type === 'agent.tool.request' ? 'client' : idValue(data.kind) || 'unknown',
-          status: 'running',
-          args: undefined,
-          result: undefined
-        };
+          idValue(data.tool_name) || (type === 'agent.tool.request' ? 'client tool' : 'unknown tool'),
+          type === 'agent.tool.request' ? 'client' : idValue(data.kind) || 'unknown'
+        );
         tool.toolName = idValue(data.tool_name) || tool.toolName;
         tool.kind = type === 'agent.tool.request' ? 'client' : idValue(data.kind) || tool.kind;
         tool.args = data.args;
@@ -3010,65 +3388,49 @@
       }
       if (subagent && type === 'agent.tool.complete') {
         const callId = idValue(data.call_id) || `call-${state.events.length}`;
-        const tool = subagent.tools.get(callId) || {
-          callId,
-          toolName: idValue(data.tool_name) || 'unknown tool',
-          kind: idValue(data.kind) || 'unknown',
-          status: 'running',
-          args: undefined,
-          result: undefined
-        };
-        tool.status = data.is_error ? 'error' : 'ok';
+        const tool = subagent.tools.get(callId) || newToolRow(callId, idValue(data.tool_name) || 'unknown tool', idValue(data.kind) || 'unknown');
+        tool.status = toolResultStatus(Boolean(data.is_error), data.result);
         tool.result = data.result;
         subagent.tools.set(callId, tool);
         addUsage(data.usage, subagent);
       }
       if (subagent && type === 'agent.tool.result') {
         const callId = idValue(data.call_id) || `call-${state.events.length}`;
-        const tool = subagent.tools.get(callId) || {
-          callId,
-          toolName: 'client tool',
-          kind: 'client',
-          status: 'running',
-          args: undefined,
-          result: undefined
-        };
-        tool.status = 'ok';
+        const tool = subagent.tools.get(callId) || newToolRow(callId, 'client tool', 'client');
+        tool.status = toolResultStatus(Boolean(data.is_error), data.output);
         tool.result = data.output;
         subagent.tools.set(callId, tool);
       }
       if (type === 'agent.tool.request' || type === 'agent.tool.result') {
         handleClientToolEvent(event);
       }
-
-      const usageEvents = ['agent.done', 'agent.tool.complete', 'turn.completed', 'turn.cancelled', 'turn.failed'];
-      if (usageEvents.includes(type)) {
-        addUsage(data.usage);
+      if (type === 'agent.context.compacting') {
+        beginCompaction(event, data);
       }
-      const terminalTurnTypes = ['turn.completed', 'turn.cancelled', 'turn.failed'];
-      if (terminalTurnTypes.includes(type)) {
+      if (type === 'agent.context.compacted') {
+        completeCompaction(event, data);
+      }
+
+      if (isTurnTerminal) {
+        const turnIdValue = idValue(data.turn_id || event.turn_id);
         state.turnId = null;
-        const detail = type === 'turn.completed'
-          ? [data.finish_reason, usageSummary(data.usage)].filter(Boolean).join(' | ')
-          : type === 'turn.cancelled'
-            ? (data.reason || '')
-            : [data.code, data.message].filter(Boolean).join(' | ');
-        const label = type === 'turn.completed' ? 'Turn completed' : type === 'turn.cancelled' ? 'Turn cancelled' : 'Turn failed';
+        state.closedTurnIds.add(turnIdValue);
+        setTurnUsage(data);
+        setChatLifetime(data);
+        closeAllStranded(type === 'turn.cancelled' ? 'cancelled' : 'failed');
+        const [label, detail] = activityLabel(type, data, event);
         const tone = type === 'turn.completed' ? 'success' : type === 'turn.failed' ? 'error' : '';
         addTranscriptEntry({ kind: 'activity', label, detail, seq: event.seq, tone });
-        if (data.chat_usage && typeof data.chat_usage === 'object') {
-          state.chatLifetime.inputTokens = numberValue(data.chat_usage.input_tokens);
-          state.chatLifetime.outputTokens = numberValue(data.chat_usage.output_tokens);
-          state.chatLifetime.costUsd = numberValue(data.chat_cost !== undefined ? data.chat_cost : data.chat_usage.cost_usd);
-          state.chatLifetime.present = true;
-        }
+        setTurnMessage(`${label}.`, tone === 'error' ? 'error' : tone === 'success' ? 'success' : 'muted');
       } else if (type === 'turn.steered') {
-        addTranscriptEntry({ kind: 'activity', label: 'Turn steered', detail: data.text || '', seq: event.seq, tone: '' });
-      } else if (!['agent.text.delta', 'agent.text.done', 'agent.reasoning.delta', 'agent.reasoning.done', 'agent.done', 'agent.delegated', 'turn.started'].includes(type)) {
         const [label, detail] = activityLabel(type, data, event);
-        const tone = type.includes('failed') || (type === 'agent.tool.complete' && data.is_error) ? 'error' : ['agent.done'].includes(type) ? 'success' : '';
+        addTranscriptEntry({ kind: 'activity', label, detail, seq: event.seq, tone: '' });
+      } else if (!NON_ACTIVITY_TYPES.includes(type)) {
+        const [label, detail] = activityLabel(type, data, event);
+        const tone = type.includes('failed') || (type === 'agent.tool.complete' && data.is_error) || (type === 'agent.tool.result' && data.is_error) ? 'error' : '';
         addTranscriptEntry({ kind: 'activity', label, detail, seq: event.seq, tone });
       }
+      renderTurnControls();
       renderChatView();
     }
 

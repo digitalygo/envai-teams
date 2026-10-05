@@ -15,7 +15,10 @@ const (
 	callIDPrefix       = "call_"
 )
 
-var validCompletionID = regexp.MustCompile(`^cmpl_[A-Za-z0-9_\-]{1,64}$`)
+var (
+	validCompletionID = regexp.MustCompile(`^cmpl_[A-Za-z0-9_\-]{1,64}$`)
+	validInstanceID   = regexp.MustCompile(`^ag_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$`)
+)
 
 func NewCompletionID() string {
 	return completionIDPrefix + newULID()
@@ -39,6 +42,10 @@ func NewCallID() string {
 
 func ValidCompletionID(id string) bool {
 	return validCompletionID.MatchString(id)
+}
+
+func ValidInstanceID(id string) bool {
+	return validInstanceID.MatchString(id)
 }
 
 // randomHexID is the pre-ULID id generator: the hex encoding of the current

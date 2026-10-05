@@ -99,8 +99,8 @@ func TestBackgroundContextUpdate(t *testing.T) {
 	if started := eventsOfType(events, EventAgentStarted); len(started) != 2 {
 		t.Fatalf("agent.started count = %d, want exactly 2 (orchestrator + child)", len(started))
 	}
-	if doneEvents := eventsOfType(events, EventAgentDone); len(doneEvents) != 1 {
-		t.Fatalf("agent.done count = %d, want exactly 1", len(doneEvents))
+	if doneEvents := eventsOfType(events, EventAgentDone); len(doneEvents) != 2 {
+		t.Fatalf("agent.done count = %d, want exactly 2 (child + root)", len(doneEvents))
 	}
 
 	tools := toolMessages(parentCalls[2])
