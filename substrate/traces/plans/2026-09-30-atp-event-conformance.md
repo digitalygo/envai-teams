@@ -1,28 +1,28 @@
 ---
 document_type: mycelium-plan
 plan_id: 2026-09-30-atp-event-conformance
-status: completed
+status: blocked
 created_at: 2026-09-30
 planner: solution-architect
 baseline_version: 1
 execution_owner: orchestrator
 execution_started_at: 2026-09-30
-last_updated_at: 2026-09-30
+last_updated_at: 2026-10-05
 ---
 
 # ATP event conformance
 
 ## Current execution snapshot
 
-- **Status:** Completed.
+- **Status:** Corrective implementation verified; publication blocked pending CI and CODEOWNER approval.
 - **Baseline identity:** `2026-09-30-atp-event-conformance`, version 1, architect proposal accepted on 2026-09-30.
-- **Execution baseline:** `alpha` at `d952587a497542920ae39e8fa3fc0af60b183a19`; pre-existing `.ai-telemetry/` preserved. Changes remain local and uncommitted.
-- **Active phase:** All three phases verified and closed.
-- **Last verified checkpoint:** Documentation validation and ephemeral resource cleanup at 2026-09-30T15:20:34+02:00.
-- **Last successful checks:** Full `make test`, native full Go race suite, vet/build/formatting, delta coverage, browser smoke, quality PASS and security PASS.
-- **Open blockers:** None.
-- **Required approvals and gates:** Approved priority 1 completed; deterministic and delegated gates passed. New ATP features and durable recovery remain excluded.
-- **Next action:** User review of the local delta; commit or deployment requires a separate request.
+- **Execution baseline:** Original implementation on `alpha` at `d952587a497542920ae39e8fa3fc0af60b183a19`; corrective slice on `fix/atp-event-conformance` at `fa805a033a505cadd81176e997569c6d64bbab06`. Pre-existing `.ai-telemetry/` remains excluded.
+- **Active phase:** Post-closure correction of three test-only lint findings in PR #38, then merge into `alpha` without bypassing protections.
+- **Last verified checkpoint:** The three-line corrective diff, independent Go tests, pinned lint and quality judgment passed on 2026-10-05. Active branch rules and review state were inspected independently.
+- **Last successful checks:** `make test-go` passed all 25 packages; `golangci-lint v2.13.2` reported zero issues; formatting and diff checks passed; delegated quality judgment PASS.
+- **Open blockers:** The corrected commit still requires remote CI. `alpha` also requires one approving CODEOWNER review; PR #38 has no reviews and requests `lucanori`. Automatic merging is disabled.
+- **Required approvals and gates:** User authorized correction, push and merge, and confirmed the current topic branch. Local deterministic and judgment gates passed. No application security review is triggered by the test-only slice; protected-branch approval remains mandatory.
+- **Next action:** Commit and push the verified corrections, wait for CI, and merge only when the required review permits it.
 
 ## Planner baseline
 
@@ -139,6 +139,28 @@ Only the orchestrator updates this ledger. Preserve the planner baseline. Distin
 - **Decision and impact:** Documentation-only corrections require no new executable gate. Preserve the passing frozen code review and retain raw coverage/review evidence under `/tmp` for inspection. No commit, push or deployment was performed.
 - **Next action:** User review.
 
+### Post-closure CI checkpoints
+
+#### Checkpoint 2026-10-05: authorized corrective baseline
+
+- **Event:** Resume the completed local implementation for CI correction and publication.
+- **Planner prediction:** Phase 3 requires no open blocking findings and independent checks without weakening tests.
+- **Subagent claims:** Locators identified the three test-only findings and existing deferred cleanup patterns.
+- **Orchestrator finding:** The original implementation and research reports were committed and pushed in `2a11d67`, `3045f70` and `fa805a0`; PR #38 targets `alpha`. Only local telemetry is untracked at the corrective baseline.
+- **Independently verified facts:** `git pull --ff-only` reports up to date. CI annotations identify QF1001 at `internal/atp/lifecycle_test.go:199` and unchecked `Close` calls at `schema_test.go:50` and `scenario_test.go:425`. All other PR checks completed successfully. The user confirmed working on the topic branch before merging into the default branch.
+- **Decision and impact:** Classify the correction as low-complexity, test-only and semantic-preserving. Delegate one backend member; preserve every assertion and fixture, do not introduce lint suppressions, and exclude telemetry. Application security review is not triggered by this slice.
+- **Next action:** Correct and independently verify the three findings, then obtain the quality judgment and retry CI.
+
+#### Checkpoint 2026-10-05: corrections verified and merge prerequisite identified
+
+- **Event:** Corrective implementation and local gates completed; protected-branch integration remains blocked.
+- **Planner prediction:** Preserve assertions and contracts while resolving every blocking verification finding.
+- **Subagent claims:** The backend member changed exactly three test lines: an equivalent integer comparison and explicit discarded errors in two deferred cleanup functions.
+- **Orchestrator finding:** Direct file and diff inspection confirms no assertion, fixture, skip, production code, comment or lint configuration changed. Test cleanup semantics remain unchanged.
+- **Independently verified facts:** `make test-go` passed all 25 packages. Pinned `golangci-lint v2.13.2` in a read-only rootless Podman container reported `0 issues`; `gofmt -l` and `git diff --check` were clean. Delegated `quality-gate-a` returned PASS. No temporary Go containers, development cache volumes or task-only lint image remain.
+- **Decision and impact:** Production delta coverage is N/A because only test sources changed; the mapped ordering, schema and SSE tests executed successfully. No application security surface changed, so no new security review is required. Branch rules require one CODEOWNER approval, PR review decision is `REVIEW_REQUIRED`, and automatic merge is disabled. Do not bypass these rules.
+- **Next action:** Push the corrective commit, observe all CI results, then merge only after the required review.
+
 ## Plan-variation ledger
 
 ### Variation V-001: correct illustrative contract specimens
@@ -155,6 +177,8 @@ Only the orchestrator updates this ledger. Preserve the planner baseline. Distin
 ### Final outcome
 
 Priority 1 completed with local, uncommitted changes. All 28 declared types remain; capabilities advertises the 17 emitted types. Deferred features, durable replay, hydration guarantees and actual steer delivery remain unimplemented.
+
+Follow-up on 2026-10-05: the original delta and research reports were committed and published in PR #38. The three CI lint corrections passed independent local tests, pinned lint and quality judgment without changing production behavior. The original closure above remains historical evidence; current protected-branch integration still requires remote CI and an approving CODEOWNER review.
 
 ### Quality and security evidence
 

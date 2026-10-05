@@ -196,7 +196,7 @@ func TestChildDonePrecedesRootDonePrecedesTerminal(t *testing.T) {
 	if childIndex < 0 || rootIndex < 0 || terminalIndex < 0 {
 		t.Fatalf("indices child=%d root=%d terminal=%d, want all set", childIndex, rootIndex, terminalIndex)
 	}
-	if !(childIndex < rootIndex && rootIndex < terminalIndex) {
+	if childIndex >= rootIndex || rootIndex >= terminalIndex {
 		t.Errorf("ordering child=%d root=%d terminal=%d, want child < root < terminal", childIndex, rootIndex, terminalIndex)
 	}
 }

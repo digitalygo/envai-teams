@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-08-24
-updated_at: 2026-09-30
+updated_at: 2026-10-05
 files_edited:
   - Makefile
   - apps/execution-plane/cmd/gateway/main_test.go
@@ -85,6 +85,7 @@ supporting_docs:
   - "docs/agent-team-protocol.md"
   - "docs/envai-api-sdk-foundation.md"
   - "packages/contracts/events.json"
+  - "https://github.com/digitalygo/1-1-5-envai-aaas/pull/38"
 ---
 
 # Modello di esecuzione basato sul chat: rimozione del concetto di run
@@ -186,3 +187,28 @@ La suite `internal/atp` valida replay serializzati e frame SSE reali contro `eve
 - Rimossa la risorsa server locale di smoke, le tab browser temporanee, gli artifact coverage dentro il repo e i due volumi cache Go creati dal task. I servizi utente pre-esistenti e `.ai-telemetry/` sono stati preservati.
 
 Le garanzie riguardano chiusura logica e snapshot osservati: dipendenze che ignorano la cancellazione possono sopravvivere alla grace e produrre costi esterni non ancora osservati. Non è stata effettuata una verifica live in produzione.
+
+## Update 2026-10-05: correzioni lint dei test ATP
+
+### Summary of new work
+
+Il delta ATP e i report di ricerca sono stati committati e pubblicati nella [PR 38 verso alpha](https://github.com/digitalygo/1-1-5-envai-aaas/pull/38). Su autorizzazione dell'utente sono stati corretti i tre finding CI nei test ATP, senza cambiare assert, fixture, skip o codice di produzione.
+
+### Technical reasoning specific to the update
+
+La negazione della congiunzione nel controllo di ordinamento usa ora i confronti inversi equivalenti. Due chiusure differite di risorse read-only dichiarano esplicitamente di ignorare l'errore di cleanup, seguendo la convenzione esistente. Non sono state introdotte soppressioni lint o nuove garanzie runtime.
+
+### Impact assessment
+
+La correzione interessa soltanto tre righe in `internal/atp/lifecycle_test.go`, `schema_test.go` e `scenario_test.go`. Coverage di produzione N/A: nessuna riga eseguibile di produzione modificata; i test di ordinamento, compilazione schema e SSE coprono i percorsi interessati. Nessuna nuova superficie applicativa richiede un gate di sicurezza.
+
+Il merge rimane soggetto alle protezioni del branch: `alpha` richiede una review CODEOWNER approvata, la PR richiede la review di `lucanori` e l'auto-merge è disabilitato. Questa registrazione documenta la verifica locale prima del push correttivo, non un merge già avvenuto.
+
+### Validation steps
+
+- Diff e contenuto dei tre file ispezionati indipendentemente: tre modifiche mirate, nessuna deriva di produzione o indebolimento dei test.
+- `make test-go`: tutti i 25 package passati, incluso il package ATP.
+- `golangci-lint v2.13.2 run --timeout 8m ./...` in container Podman rootless con checkout read-only: zero issue.
+- `gofmt -l` e `git diff --check`: PASS; `quality-gate-a`: PASS.
+- Le risorse temporanee di verifica non risultano più presenti; `.ai-telemetry/` e i servizi pre-esistenti sono preservati.
+- Il [piano ATP aggiornato](../plans/2026-09-30-atp-event-conformance.md) distingue il gate locale completato dalla CI remota e dalla review ancora necessarie.

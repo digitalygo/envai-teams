@@ -47,7 +47,7 @@ func compileEventsSchema() (*jsonschema.Schema, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open ATP schema %s: %w", path, err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	doc, err := jsonschema.UnmarshalJSON(f)
 	if err != nil {
 		return nil, fmt.Errorf("decode ATP schema %s: %w", path, err)
