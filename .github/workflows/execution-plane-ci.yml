@@ -15,7 +15,7 @@ concurrency:
 jobs:
   go-test:
     name: Execution plane / Go test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -37,7 +37,7 @@ jobs:
 
   golangci-lint:
     name: Execution plane / golangci-lint
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read

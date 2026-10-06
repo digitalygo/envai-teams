@@ -14,7 +14,7 @@ concurrency:
 jobs:
   validate:
     name: Validate release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -95,7 +95,7 @@ jobs:
   build-scan:
     name: Build and scan (${{ matrix.component }})
     needs: validate
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
@@ -141,6 +141,7 @@ jobs:
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version-file: apps/execution-plane/go.mod
+          cache-dependency-path: apps/execution-plane/go.sum
 
       - name: Install crane binary
         run: |
@@ -180,7 +181,7 @@ jobs:
           TRIVY_USERNAME: ${{ github.actor }}
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
           TRIVY_IMAGE_SRC: remote
-        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           version: v0.75.0
           scan-type: image
@@ -199,7 +200,7 @@ jobs:
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
           TRIVY_IMAGE_SRC: remote
           TRIVY_IMAGE_CONFIG_SCANNERS: secret
-        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           version: v0.75.0
           scan-type: image
@@ -259,7 +260,7 @@ jobs:
     needs:
       - validate
       - build-scan
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     concurrency:
       group: docker-publish-promote-${{ github.repository }}
@@ -321,6 +322,7 @@ jobs:
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version-file: apps/execution-plane/go.mod
+          cache-dependency-path: apps/execution-plane/go.sum
 
       - name: Install crane binary
         run: |
@@ -383,7 +385,7 @@ jobs:
   dispatch:
     name: Dispatch swarm
     needs: promote
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -447,7 +449,7 @@ jobs:
       - promote
       - dispatch
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read

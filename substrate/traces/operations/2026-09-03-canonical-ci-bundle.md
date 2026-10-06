@@ -172,6 +172,7 @@ files_edited:
   - infra/edge/go.mod
   - infra/edge/go.sum
   - .github/scripts/tests/test_edge_integration_versions.py
+  - .github/scripts/tests/test_workflow_hardening.py
   - apps/execution-plane/README.md
   - apps/control-plane/public/css/filament/filament/app.css
   - apps/control-plane/public/js/filament/filament/app.js
@@ -210,6 +211,9 @@ supporting_docs:
   - https://github.com/advisories/GHSA-cxf4-7mrp-vvpr
   - https://pkg.go.dev/vuln/GO-2026-6278
   - https://pkg.go.dev/vuln/GO-2026-5004
+  - https://github.com/aquasecurity/trivy-action/releases/tag/v0.36.0
+  - https://github.com/digitalygo/envai-teams/actions/runs/37502996154
+  - https://github.com/digitalygo/envai-teams/actions/runs/37503405530
 ---
 
 # Canonical CI bundle for the monorepo
@@ -429,3 +433,35 @@ The orchestrator independently executed the deterministic pass before the judgme
 - Hybrid quality judgment: PASS. Focused dependency/CI security judgment: PASS. Both reviews were read-only and response-only; no application behavior or safety gate was waived.
 
 Local logs, scan reports, image hashes, asset provenance and instrumented coverage evidence are retained outside Git in `/tmp/envai-teams-ci-repair/`. Initial failures from missing fixture mounts or absent dotenv were resolved by correcting only the disposable environment; Composer home caches were removed before publication rather than accidentally committed.
+
+## Update 2026-10-06: publication verified and CI warnings removed
+
+### Summary of changes
+
+The dependency/provenance/compaction slice was committed as `32697c8a9c463cc6f4da7239ba4d96672ab65852` and pushed directly to `alpha` through the already verified repo-admin bypass. Release run `37502996154` passed all seven jobs and published `v1.0.0-alpha.16`. Docker publish run `37503405530` passed validation, all three component build-and-scan jobs, promotion, normal Swarm Renovate dispatch and KChat notification. The former CommonMark scan blocker is therefore resolved on the actual remote digests, not merely on local archives. No deployment stack or other repository was edited.
+
+A second, bounded configuration slice addresses warnings observed in that successful run: missing monorepo cache paths in both crane setup-go steps, deprecated Node 20 transitive cache actions, and the announced `ubuntu-latest` migration to Ubuntu 26. Both cache steps now use `apps/execution-plane/go.sum`; the Trivy composite uses the verified v0.36.0 full commit pin; all 13 jobs in the six workflows remain on their actual current platform, `ubuntu-24.04`.
+
+### Technical reasoning
+
+The Go setup warning looked for a root `go.mod` even though this repository's module lives under `apps/execution-plane`. Explicit cache input fixes the lookup without disabling the cache. Existing Go CI already uses the same tracked checksum file.
+
+Official Trivy action v0.36.0 resolves the Node deprecation through pinned Node 24 cache/checkout dependencies. Its annotated tag object `a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8` was independently peeled to commit `ed142fd0673e97e23eac54620cfb913e5ce36c25` through git and GitHub metadata; the commit, not the tag object, is pinned in both scan steps. Its setup-trivy and cache trees were inspected, including environment isolation and token handling. Trivy CLI stays explicitly at 0.75.0.
+
+Runner pinning holds the current Ubuntu 24.04 execution environment rather than silently adopting a future OS image. These changes do not alter app dependencies, modules, assets, API behavior, credentials, permissions, triggers, timeouts or concurrency. All vulnerability/secret severity, exit-code, remote digest, evidence and promotion gates remain unchanged.
+
+### Impact assessment
+
+The action update removes the deprecated transitive runtime; the explicit cache path avoids unnecessary download/cache warnings; the runner labels prevent an unrequested Ubuntu 26 migration. The regression inventory intentionally covers the current six workflows and must be updated alongside any legitimate future workflow addition.
+
+No manual GitHub workflow, release or production deployment was triggered. The release and image publication above were the repository's normal push automation. PR #24 remains unmerged; dependency PR intake decisions from the preceding section remain unchanged.
+
+### Validation steps
+
+- The orchestrator independently ran py_compile and all 228 Python tests, including 16 new workflow-hardening cases. Real workflow inputs and negative temporary mutations prove rejection of `ubuntu-latest`, missing cache paths, deprecated Trivy action pins and downgraded scan exit codes.
+- Actionlint passed all six workflows; `git diff --check` was clean.
+- New verification coverage measured by the orchestrator: 197/211 executable statement lines, 93.36 percent. Workflow configuration coverage is N/A; application executable delta is zero in this slice.
+- Hybrid quality judgment: PASS. Focused action/credential-bearing pipeline security judgment: PASS, read-only and response-only.
+- Source review confirmed 13 pinned runner jobs, four valid setup-go cache inputs, two consistent full-SHA Trivy pins and unchanged explicit Trivy 0.75.0 enforcement inputs.
+
+The following publication of this second slice must be verified on its own Release and Docker publish runs; the preceding alpha.16 result is evidence for the first slice only.
