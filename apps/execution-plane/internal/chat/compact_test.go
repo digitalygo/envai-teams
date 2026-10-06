@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"reflect"
 	"sync"
 	"testing"
 
@@ -125,9 +126,9 @@ func TestChatCompactionEmitsEventsAndPersists(t *testing.T) {
 		t.Errorf("compactAtSeq = %d, want the compacted event seq %d", compactAtSeq, done.Seq)
 	}
 
-	// The persisted context row is replaced by the compacted context and the
-	// compaction seq.
-	u := waitForUpsert(t, store, testChatID)
+	u := waitForUpsertMatching(t, store, testChatID, func(u contextUpsert) bool {
+		return committedCompactionUpsert(u, done.Seq, 3)
+	})
 	if u.compactAtSeq == nil || *u.compactAtSeq != done.Seq {
 		t.Errorf("persisted compactAtSeq = %v, want %d", u.compactAtSeq, done.Seq)
 	}
@@ -146,5 +147,109 @@ func TestChatCompactionEmitsEventsAndPersists(t *testing.T) {
 	}
 	if msgs[2].Role != "assistant" || msgs[2].Content != "ok" {
 		t.Errorf("persisted[2] = %+v, want the committed assistant reply", msgs[2])
+	}
+}
+
+func mustEncodeContext(t *testing.T, msgs []orchestrator.Message) []byte {
+	t.Helper()
+	raw, err := encodeContext(msgs)
+	if err != nil {
+		t.Fatalf("encodeContext() error = %v", err)
+	}
+	return raw
+}
+
+func TestCommittedCompactionUpsert(t *testing.T) {
+	t.Parallel()
+
+	marker := int64(17)
+	other := marker + 1
+	preCompact := contextUpsert{context: mustEncodeContext(t, []orchestrator.Message{
+		{Role: "user", Content: "first question"},
+		{Role: "assistant", Content: "ok"},
+		{Role: "user", Content: "continue"},
+	})}
+	committed := []orchestrator.Message{
+		{Role: "system", Content: "COMPACTED", Compact: true},
+		{Role: "user", Content: "continue"},
+		{Role: "assistant", Content: "ok"},
+	}
+	intermediate := contextUpsert{context: mustEncodeContext(t, committed[:2]), compactAtSeq: &marker}
+	final := contextUpsert{context: mustEncodeContext(t, committed), compactAtSeq: &marker}
+
+	cases := []struct {
+		name string
+		u    contextUpsert
+		want bool
+	}{
+		{"pre-compaction 3 messages nil marker", preCompact, false},
+		{"intermediate compaction 2 messages expected marker", intermediate, false},
+		{"final compaction 3 messages expected marker", final, true},
+		{"compaction with another marker seq", contextUpsert{context: final.context, compactAtSeq: &other}, false},
+		{"undecodable context", contextUpsert{context: []byte("{"), compactAtSeq: &marker}, false},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := committedCompactionUpsert(tt.u, marker, 3); got != tt.want {
+				t.Errorf("committedCompactionUpsert(%s) = %v, want %v", tt.name, got, tt.want)
+			}
+		})
+	}
+}
+
+type channelContextStore struct {
+	states  chan contextUpsert
+	missing int
+}
+
+func (s *channelContextStore) upsertFor(string) (contextUpsert, bool) {
+	if s.missing > 0 {
+		s.missing--
+		return contextUpsert{}, false
+	}
+	select {
+	case u := <-s.states:
+		return u, true
+	default:
+		return contextUpsert{}, false
+	}
+}
+
+func TestWaitForUpsertMatchingSkipsCompactionIntermediates(t *testing.T) {
+	t.Parallel()
+
+	marker := int64(23)
+	preCompact := contextUpsert{chatID: testChatID, context: mustEncodeContext(t, []orchestrator.Message{
+		{Role: "user", Content: "first question"},
+		{Role: "assistant", Content: "ok"},
+		{Role: "user", Content: "continue"},
+	})}
+	intermediate := contextUpsert{chatID: testChatID, context: mustEncodeContext(t, []orchestrator.Message{
+		{Role: "system", Content: "COMPACTED", Compact: true},
+		{Role: "user", Content: "continue"},
+	}), compactAtSeq: &marker}
+	final := contextUpsert{chatID: testChatID, context: mustEncodeContext(t, []orchestrator.Message{
+		{Role: "system", Content: "COMPACTED", Compact: true},
+		{Role: "user", Content: "continue"},
+		{Role: "assistant", Content: "ok"},
+	}), compactAtSeq: &marker}
+
+	store := &channelContextStore{states: make(chan contextUpsert, 3), missing: 2}
+	store.states <- preCompact
+	store.states <- intermediate
+	store.states <- final
+
+	got := waitForUpsertMatching(t, store, testChatID, func(u contextUpsert) bool {
+		return committedCompactionUpsert(u, marker, 3)
+	})
+	if !reflect.DeepEqual(got, final) {
+		t.Fatalf("waitForUpsertMatching() = %+v, want the final committed compaction %+v", got, final)
+	}
+	if len(store.states) != 0 {
+		t.Errorf("waitForUpsertMatching() left %d scripted states unread, want the pre-compaction and intermediate snapshots consumed before the final", len(store.states))
+	}
+	if _, ok := store.upsertFor(testChatID); ok {
+		t.Error("channelContextStore served a row after the script was exhausted")
 	}
 }

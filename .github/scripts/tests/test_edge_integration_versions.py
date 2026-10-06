@@ -1,0 +1,206 @@
+import os
+import re
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+SCRIPT_PATH = REPO_ROOT / "infra" / "edge" / "edge-integration-test.sh"
+EDGE_GOMOD_PATH = REPO_ROOT / "infra" / "edge" / "go.mod"
+EXECUTION_PLANE_GOMOD_PATH = REPO_ROOT / "apps" / "execution-plane" / "go.mod"
+EDGE_DOCKERFILE_PATH = REPO_ROOT / "Dockerfile.edge"
+EXECUTION_PLANE_DOCKERFILE_PATH = REPO_ROOT / "Dockerfile.execution-plane"
+
+FUNCTION_START_PATTERN = re.compile(r"^(?P<name>[a-z_]+)\(\) \{", re.MULTILINE)
+GO_DIRECTIVE_PATTERN = re.compile(r"^go\s+(?P<version>\S+)\s*$", re.MULTILINE)
+CADDY_REQUIRE_PATTERN = re.compile(r"^\s*(?:require\s+)?github\.com/caddyserver/caddy/v2\s+(?P<version>\S+)\s*$", re.MULTILINE)
+GOLANG_IMAGE_PATTERN = re.compile(r"FROM golang:(?P<version>[0-9]+\.[0-9]+\.[0-9]+)-alpine[0-9.]+@sha256:[0-9a-f]{64}")
+
+VALID_GO_MOD = "module example.com/edge\n\ngo 1.26.8\n\nrequire github.com/caddyserver/caddy/v2 v2.11.7\n"
+PROVENANCE_START = 'log "first-party caddy build provenance"'
+PROVENANCE_END = 'log "runtime metadata and context hygiene"'
+
+
+def extract_functions(text: str, names: list[str]) -> str:
+    found: dict[str, str] = {}
+    for match in FUNCTION_START_PATTERN.finditer(text):
+        name = match.group("name")
+        if name not in names:
+            continue
+        body_start = match.end()
+        if text[body_start : body_start + 1] == "\n":
+            body_end = text.index("\n}\n", body_start) + len("\n}\n")
+        else:
+            body_end = text.index("}\n", body_start) + len("}\n")
+        found[name] = text[match.start() : body_end]
+    missing = [name for name in names if name not in found]
+    if missing:
+        raise AssertionError(f"missing functions in edge integration test: {missing}")
+    return "\n".join(found[name] for name in names)
+
+
+def golang_versions_in_dockerfile(path: Path) -> list[str]:
+    return [match.group("version") for match in GOLANG_IMAGE_PATTERN.finditer(path.read_text(encoding="utf-8"))]
+
+
+class GomodEntryParsingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.script_text = SCRIPT_PATH.read_text(encoding="utf-8")
+        cls.harness = "set -euo pipefail\n" + extract_functions(cls.script_text, ["fail", "gomod_entry"])
+
+    def run_entry(self, gomod_text: str | None, key: str, prefix: str | None = None):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "go.mod"
+            if gomod_text is not None:
+                path.write_text(gomod_text, encoding="utf-8")
+            command = ["bash", "-c", self.harness + '\ngomod_entry "$@"\n', "edge-test", str(path), key]
+            if prefix is not None:
+                command.append(prefix)
+            return subprocess.run(command, text=True, capture_output=True)
+
+    def test_go_directive_with_prefix(self):
+        result = self.run_entry(VALID_GO_MOD, "go", "go")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "go1.26.8")
+
+    def test_go_directive_without_prefix(self):
+        result = self.run_entry(VALID_GO_MOD, "go")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "1.26.8")
+
+    def test_single_line_require(self):
+        result = self.run_entry(VALID_GO_MOD, "github.com/caddyserver/caddy/v2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "v2.11.7")
+
+    def test_block_require(self):
+        gomod = "module example.com/edge\n\ngo 1.26.8\n\nrequire (\n\tgithub.com/caddyserver/caddy/v2 v2.11.7\n)\n"
+        result = self.run_entry(gomod, "github.com/caddyserver/caddy/v2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "v2.11.7")
+
+    def test_missing_entry_fails(self):
+        result = self.run_entry("module example.com/edge\n\ngo 1.26.8\n", "github.com/caddyserver/caddy/v2")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("exactly one", result.stderr)
+
+    def test_duplicate_entry_fails(self):
+        gomod = "module example.com/edge\n\ngo 1.26.8\ngo 1.26.9\n"
+        result = self.run_entry(gomod, "go", "go")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("exactly one", result.stderr)
+
+    def test_empty_value_fails(self):
+        result = self.run_entry("module example.com/edge\n\ngo\n", "go", "go")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("empty", result.stderr)
+
+    def test_missing_manifest_fails(self):
+        result = self.run_entry(None, "go", "go")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not readable", result.stderr)
+
+    def test_real_manifest_matches_independent_parse(self):
+        gomod_text = EDGE_GOMOD_PATH.read_text(encoding="utf-8")
+        go_match = GO_DIRECTIVE_PATTERN.search(gomod_text)
+        self.assertIsNotNone(go_match)
+        go_result = self.run_entry(gomod_text, "go", "go")
+        self.assertEqual(go_result.returncode, 0, go_result.stderr)
+        self.assertEqual(go_result.stdout, "go" + go_match.group("version"))
+        caddy_match = CADDY_REQUIRE_PATTERN.search(gomod_text)
+        self.assertIsNotNone(caddy_match)
+        caddy_result = self.run_entry(gomod_text, "github.com/caddyserver/caddy/v2")
+        self.assertEqual(caddy_result.returncode, 0, caddy_result.stderr)
+        self.assertEqual(caddy_result.stdout, caddy_match.group("version"))
+
+
+class EdgeProvenanceAssertionsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.script_text = SCRIPT_PATH.read_text(encoding="utf-8")
+
+    def test_provenance_compares_against_derived_versions(self):
+        self.assertIn('"${expected_go}" "caddy build-info go toolchain matches', self.script_text)
+        self.assertIn('"${expected_caddy}" "caddy module version matches', self.script_text)
+        self.assertNotIn('"go1.26.6" "caddy build-info', self.script_text)
+        self.assertNotIn('"go1.26.8" "caddy build-info', self.script_text)
+        self.assertNotIn('"v2.11.4" "caddy module version', self.script_text)
+        self.assertNotIn('"v2.11.7" "caddy module version', self.script_text)
+
+    def test_security_floors_remain_enforced(self):
+        for fragment in (
+            'require_ge "${expected_go#go}" "1.26.6"',
+            'require_ge "${expected_caddy}" "v2.11.4"',
+            'require_ge "$(module_version golang.org/x/crypto)" "v0.55.0"',
+            'require_ge "$(module_version golang.org/x/net)" "v0.56.0"',
+            'require_ge "$(module_version golang.org/x/text)" "v0.39.0"',
+            'require_ge "$(module_version google.golang.org/grpc)" "v1.83.2"',
+        ):
+            self.assertIn(fragment, self.script_text)
+
+
+class ProvenanceGateTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        script_text = SCRIPT_PATH.read_text(encoding="utf-8")
+        block = script_text[
+            script_text.index(PROVENANCE_START) : script_text.index(PROVENANCE_END)
+        ]
+        functions = extract_functions(
+            script_text,
+            ["fail", "log", "pass", "require_eq", "require_ge", "version_ge", "gomod_entry"],
+        )
+        context_dir = REPO_ROOT / "infra" / "edge"
+        cls.harness = (
+            "set -euo pipefail\n"
+            + functions
+            + f'\nCONTEXT_DIR="{context_dir}"\nIMAGE="stub"\n'
+            + 'docker() { printf "go\\t%s\\npath\\texample.com/stub\\nmod\\texample.com/stub\\t(devel)\\ndep\\tgithub.com/caddyserver/caddy/v2\\t%s\\ndep\\tgolang.org/x/crypto\\tv0.57.0\\ndep\\tgolang.org/x/net\\tv0.59.0\\ndep\\tgolang.org/x/text\\tv0.42.0\\ndep\\tgoogle.golang.org/grpc\\tv1.83.2\\n" "${STUB_GO}" "${STUB_CADDY}"; }\n'
+            + block
+        )
+        manifest = EDGE_GOMOD_PATH.read_text(encoding="utf-8")
+        cls.declared_go = "go" + GO_DIRECTIVE_PATTERN.search(manifest).group("version")
+        cls.declared_caddy = CADDY_REQUIRE_PATTERN.search(manifest).group("version")
+        major, minor, patch = cls.declared_go[2:].split(".")
+        cls.stale_go = f"go{major}.{minor}.{int(patch) + 1}"
+
+    def run_gate(self, stub_go: str, stub_caddy: str):
+        environment = dict(os.environ, STUB_GO=stub_go, STUB_CADDY=stub_caddy)
+        return subprocess.run(["bash", "-c", self.harness], text=True, capture_output=True, env=environment)
+
+    def test_gate_accepts_build_matching_manifest(self):
+        result = self.run_gate(self.declared_go, self.declared_caddy)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("matches infra/edge/go.mod", result.stdout)
+
+    def test_gate_rejects_build_not_matching_manifest(self):
+        result = self.run_gate(self.stale_go, self.declared_caddy)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("FAIL", result.stderr)
+        self.assertIn(self.declared_go, result.stderr)
+
+    def test_gate_rejects_stale_caddy_module(self):
+        result = self.run_gate(self.declared_go, "v2.11.4")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("FAIL", result.stderr)
+        self.assertIn(self.declared_caddy, result.stderr)
+
+
+class GoToolchainPinAlignmentTests(unittest.TestCase):
+    def test_execution_plane_dockerfile_matches_go_mod(self):
+        directive = GO_DIRECTIVE_PATTERN.search(EXECUTION_PLANE_GOMOD_PATH.read_text(encoding="utf-8"))
+        self.assertIsNotNone(directive)
+        versions = golang_versions_in_dockerfile(EXECUTION_PLANE_DOCKERFILE_PATH)
+        self.assertEqual(versions, [directive.group("version"), directive.group("version")])
+
+    def test_edge_dockerfile_matches_go_mod(self):
+        directive = GO_DIRECTIVE_PATTERN.search(EDGE_GOMOD_PATH.read_text(encoding="utf-8"))
+        self.assertIsNotNone(directive)
+        versions = golang_versions_in_dockerfile(EDGE_DOCKERFILE_PATH)
+        self.assertEqual(versions, [directive.group("version")])
+
+
+if __name__ == "__main__":
+    unittest.main()

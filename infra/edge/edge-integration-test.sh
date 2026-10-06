@@ -60,6 +60,23 @@ require_ge() {
     fi
 }
 
+gomod_entry() {
+    local gomod="$1" key="$2" prefix="${3:-}" parsed
+    [ -r "${gomod}" ] || fail "module manifest ${gomod} is not readable"
+    parsed="$(awk -v key="${key}" '
+        $1 == key { count += 1; value = $2 }
+        $1 == "require" && $2 == key { count += 1; value = $3 }
+        END {
+            if (count != 1) {
+                printf "module manifest must declare exactly one %s entry, found %d\n", key, count > "/dev/stderr"
+                exit 1
+            }
+            print value
+        }' "${gomod}")" || fail "module manifest ${gomod} has malformed '${key}' metadata"
+    [ -n "${parsed}" ] || fail "module manifest ${gomod} declares an empty '${key}' value"
+    printf '%s%s' "${prefix}" "${parsed}"
+}
+
 edge_body() {
     local port="$1" method="$2" path="$3"
     curl -s --max-time 15 -X "${method}" "http://127.0.0.1:${port}${path}" || true
@@ -170,10 +187,14 @@ docker run --rm \
 pass "caddy validates with default and swarm settings"
 
 log "first-party caddy build provenance"
+expected_go="$(gomod_entry "${CONTEXT_DIR}/go.mod" go go)" || fail "cannot derive expected go toolchain from infra/edge/go.mod"
+expected_caddy="$(gomod_entry "${CONTEXT_DIR}/go.mod" github.com/caddyserver/caddy/v2)" || fail "cannot derive expected caddy version from infra/edge/go.mod"
+require_ge "${expected_go#go}" "1.26.6" "declared go toolchain is not older than 1.26.6"
+require_ge "${expected_caddy}" "v2.11.4" "declared caddy module is not older than v2.11.4"
 build_info="$(docker run --rm --entrypoint caddy "${IMAGE}" build-info)"
-require_eq "$(printf '%s\n' "${build_info}" | awk '$1=="go"{print $2}')" "go1.26.6" "caddy build-info go toolchain is go1.26.6"
+require_eq "$(printf '%s\n' "${build_info}" | awk '$1=="go"{print $2}')" "${expected_go}" "caddy build-info go toolchain matches infra/edge/go.mod (${expected_go})"
 module_version() { printf '%s\n' "${build_info}" | awk -v m="$1" '$1=="dep" && $2==m {print $3; exit}'; }
-require_eq "$(module_version github.com/caddyserver/caddy/v2)" "v2.11.4" "caddy module version is v2.11.4"
+require_eq "$(module_version github.com/caddyserver/caddy/v2)" "${expected_caddy}" "caddy module version matches infra/edge/go.mod (${expected_caddy})"
 require_ge "$(module_version golang.org/x/crypto)" "v0.55.0" "x/crypto is not older than v0.55.0"
 require_ge "$(module_version golang.org/x/net)" "v0.56.0" "x/net is not older than v0.56.0"
 require_ge "$(module_version golang.org/x/text)" "v0.39.0" "x/text is not older than v0.39.0"

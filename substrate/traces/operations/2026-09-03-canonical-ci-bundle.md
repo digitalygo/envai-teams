@@ -170,7 +170,22 @@ files_edited:
   - apps/execution-plane/internal/trace/writer.go
   - infra/edge/edge-integration-test.sh
   - infra/edge/go.mod
-rationale: Implement the canonical Digitalygo CI bundle adapted to the existing alpha/beta/main branches, with separated plane CI pipelines, a collision-safe standalone release engine and its behavior-split tests, a fail-closed docker publish guard, manual trigger, Renovate and CODEOWNERS, validated locally without live automation; follow-up work on 2026-09-03 resolved every uncapped execution-plane golangci-lint finding in code and removed the lint base mechanism so the pinned CI job blocks on full-tree linting; follow-up work on 2026-09-07 implemented the docker publish scan gate with a digest-only build, two blocking Trivy scans on the remote digest and crane promotion of the scanned digest, keeping the fail-closed root Dockerfile prerequisite, the no-dev adaptation, Renovate and the manual trigger unchanged; follow-up work on 2026-09-10 delivered dual-image production publication after the repository rename to digitalygo/1-1-5-envai-aaas, with root Dockerfile.control-plane and Dockerfile.execution-plane built from app-local contexts, parallel digest-only build and scan legs, pair-wide pin preflight and serial promotion, exact version, pin and channel tags, one swarm dispatch and KChat notification, recording v1.0.0-alpha.3 as the first fully scanned and promoted pair while alpha.2 stayed blocked by vulnerability scans before any tag or dispatch; follow-up work on 2026-10-06 aligns module, import, OCI and active documentation identities with digitalygo/envai-teams and records the explicitly authorized verified repo-admin publication path without changing application behavior
+  - infra/edge/go.sum
+  - .github/scripts/tests/test_edge_integration_versions.py
+  - apps/execution-plane/README.md
+  - apps/control-plane/public/css/filament/filament/app.css
+  - apps/control-plane/public/js/filament/filament/app.js
+  - apps/control-plane/public/js/filament/forms/components/color-picker.js
+  - apps/control-plane/public/js/filament/forms/components/file-upload.js
+  - apps/control-plane/public/js/filament/forms/components/markdown-editor.js
+  - apps/control-plane/public/js/filament/forms/components/rich-editor.js
+  - apps/control-plane/public/js/filament/forms/components/select.js
+  - apps/control-plane/public/js/filament/forms/components/textarea.js
+  - apps/control-plane/public/js/filament/notifications/notifications.js
+  - apps/control-plane/public/js/filament/support/support.js
+  - apps/control-plane/public/js/filament/tables/components/columns/select.js
+  - apps/control-plane/public/js/filament/tables/tables.js
+rationale: Implement the canonical Digitalygo CI bundle adapted to the existing alpha/beta/main branches, with separated plane CI pipelines, a collision-safe standalone release engine and its behavior-split tests, a fail-closed docker publish guard, manual trigger, Renovate and CODEOWNERS, validated locally without live automation; follow-up work on 2026-09-03 resolved every uncapped execution-plane golangci-lint finding in code and removed the lint base mechanism so the pinned CI job blocks on full-tree linting; follow-up work on 2026-09-07 implemented the docker publish scan gate with a digest-only build, two blocking Trivy scans on the remote digest and crane promotion of the scanned digest, keeping the fail-closed root Dockerfile prerequisite, the no-dev adaptation, Renovate and the manual trigger unchanged; follow-up work on 2026-09-10 delivered dual-image production publication after the repository rename to digitalygo/1-1-5-envai-aaas, with root Dockerfile.control-plane and Dockerfile.execution-plane built from app-local contexts, parallel digest-only build and scan legs, pair-wide pin preflight and serial promotion, exact version, pin and channel tags, one swarm dispatch and KChat notification, recording v1.0.0-alpha.3 as the first fully scanned and promoted pair while alpha.2 stayed blocked by vulnerability scans before any tag or dispatch; follow-up work on 2026-10-06 aligns module, import, OCI and active documentation identities with digitalygo/envai-teams and records the explicitly authorized verified repo-admin publication path without changing application behavior; subsequent CI maintenance on 2026-10-06 resolves the CommonMark image-scan blocker and remaining dependency advisories, adopts vetted compatible Renovate updates, derives edge provenance expectations from module manifests, and waits for the final compaction snapshot in tests
 supporting_docs:
   - /var/home/luca/.hermes/skills/software-development/digitalygo-ci-templates/SKILL.md
   - .github/CONTRIBUTING.md
@@ -185,6 +200,16 @@ supporting_docs:
   - https://docs.podman.io/en/v5.4.2/markdown/podman-create.1.html
   - infra/edge/edge-integration-test.sh
   - infra/edge/go.mod
+  - https://github.com/digitalygo/envai-teams/pull/26
+  - https://github.com/digitalygo/envai-teams/pull/27
+  - https://github.com/digitalygo/envai-teams/pull/28
+  - https://github.com/digitalygo/envai-teams/pull/29
+  - https://github.com/digitalygo/envai-teams/pull/36
+  - https://github.com/advisories/GHSA-3q6v-r5mr-hxv8
+  - https://github.com/advisories/GHSA-jh5r-qr3c-85q8
+  - https://github.com/advisories/GHSA-cxf4-7mrp-vvpr
+  - https://pkg.go.dev/vuln/GO-2026-6278
+  - https://pkg.go.dev/vuln/GO-2026-5004
 ---
 
 # Canonical CI bundle for the monorepo
@@ -362,3 +387,45 @@ No API, auth, tool contract, schema, inference routing or accounting behavior ch
 - One initial pinned-Go full-race run failed `TestChatCompactionEmitsEventsAndPersists` with persisted context length 2 instead of 3. The identical full rerun passed; a detached-baseline focused run passed 100 repetitions. The failure was not reproduced on the baseline, so it is recorded as an intermittent signal, not a proven reproduced baseline failure. Compaction and test executable logic were unchanged; no assertion was weakened or test skipped.
 - Hybrid quality judgment: PASS. Focused security judgment: PASS from the read-only fallback reviewer. The primary review's untracked edge build binary was rejected as a read-only-workflow violation, removed surgically, and the unchanged tracked delta was independently re-reviewed.
 - Disposable baseline worktrees, edge test containers, images and networks were removed. User-owned resources and generic image caches were preserved.
+
+## Update 2026-10-06: CI repair and compatible dependency maintenance
+
+### Summary of changes
+
+This maintenance slice starts from clean synchronized `alpha` at `5c5eaa03d9c18927043a6c0c7975df6d33576209`. Docker publish run `37462654450`, release `v1.0.0-alpha.15`, built and verified its control-plane digest but failed the HIGH vulnerability scan on `league/commonmark` 2.10.1, advisory GHSA-3q6v-r5mr-hxv8. Promotion and Swarm dispatch correctly stayed blocked. The dependency is now 2.10.3, with no scanner suppression or severity reduction.
+
+Targeted Composer resolution also removes the existing Laravel debug-page XSS and Flysystem malformed-UTF-8 path advisories: Laravel 13.12.0 to 13.35.0 and Flysystem 3.34.0 to 3.36.0 stay within the declared major constraints. Vetted PR #26 parts update the Filament 5.8.4 stack, Pail 1.2.7, Pint 1.29.3 and Mockery 1.6.15. Symfony 8.0, Pest 4.7.0, Collision 8.9.4 and the private Action Request dev-alpha reference remain unchanged. Twelve published Filament assets were canonically regenerated, hash-verified against the installed 5.8.4 vendor distributions and retained at mode 0644.
+
+Go uses maintenance patch 1.26.8 in both modules and all three Go image stages. Execution-plane updates are chi 5.3.2, pgx 5.9.2, Sprites SDK 0.1.1, SQLite 1.39.1 with libc 1.66.10, and Gorilla WebSocket 1.5.3. The pgx SQL-placeholder and Gorilla masking-key advisories recorded in the OpenRouter policy operation are resolved. Edge Caddy is 2.11.7 with its required transitive graph; pgx 5.11 stays confined to that separate edge graph. Composer 2.10.3's refreshed image digest and Trivy 0.75.0 are adopted from PRs #36 and #29.
+
+### Technical reasoning
+
+The open dependency PRs were reviewed as inputs, not blindly merged. PR #26 does not update CommonMark and its Pest/Collision patches also force Symfony 8.1, so only the independently vetted subset was retained. PRs #27 and #28 fail existing edge checks because those checks hardcoded Go 1.26.6 and Caddy 2.11.4 while the PRs changed the built versions. The revised checks derive expectations from `infra/edge/go.mod`, demand exact image build-info agreement, fail closed on missing/empty/duplicate metadata, and retain all prior security floors. Sixteen new Python tests cover parser and positive/negative provenance behavior.
+
+Execution-plane pgx stays on the 5.9 security-patch line because 5.11 changes `Rows` interfaces and date/URI behavior. Go 1.27, Symfony 8.1 and newer SDK/SQLite minor lines are not adopted. No general lock upgrade, replacement module, major-framework migration, new PHP/Go application feature, API contract, route, schema, seed migration, inference option or provider allowlist change was introduced.
+
+The compaction failure was test observation timing, not a production persistence defect. Snapshots are serialized by the existing per-chat mutex and sequence guard. The old test could read a pre-compaction three-message row or a legal two-message compacted intermediate before the final write. Its wait now requires both the expected compaction marker and the exact final three-message state, retaining every original assertion. New table and forced-state tests reject both earlier states before accepting the final one. Deadlines and polling intervals are unchanged; no sleeps, retries-to-green or skipped assertions were added.
+
+### Impact assessment
+
+PRs #27, #28, #29 and #36 are covered by the compatible updates and provenance fix; #26 is only partially incorporated, leaving its unrelated test-tool/Symfony minor migration for separate assessment. Feature PR #24 is not accepted as maintenance: it has no current CI evidence, introduces API/auth/webhook/VFS behavior, includes data migrations contrary to the schema-only contract, and conflicts with the current signed artifact-download, model-catalog and module-identity implementations. None of its code is applied.
+
+The existing digest-only, three-component remote vulnerability/secret gates, pin preflight and promotion ordering remain intact. Local archive scans validate the built working-tree artifacts; they are not a claim that the new committed remote digests have already passed GitHub's publication pipeline. Normal direct-push automation remains responsible for that evidence. No manual workflow trigger, release, image promotion, production deployment or cross-repository change was performed.
+
+An external temporary symlink from the former local checkout path supports this still-running Pi session; the real checkout remains `envai-teams`. The bridge and all task-owned test servers, archives and scanner resources are cleanup items, not repository changes.
+
+### Validation steps
+
+The orchestrator independently executed the deterministic pass before the judgment reviews:
+
+- Root Makefile Go suite with Go 1.26.8 and race detection: all packages passed; compaction/predicate/forced-state tests passed 200 repetitions each. Vet, golangci-lint v2.13.2 and gofmt/goimports checks passed with zero lint findings.
+- Python verification: 212 tests and py_compile passed, including all 16 new provenance tests; debug UI: 80 tests passed. Actionlint passed all workflows.
+- Real `make test-edge`: the updated Go/Caddy provenance, existing security/routing/redaction/capability/ownership/health/SIGTERM checks passed against the production image under the rootless Podman adapter. No test assertion or isolation control was disabled.
+- Full root Makefile Pest suite: 2488 passed, 8413 assertions, one pre-existing optional integration skip; no new skips. Full Pint checked 575 files successfully. Composer strict lock validation and platform requirements passed; Composer Audit returned no advisories. Govulncheck returned no vulnerabilities.
+- PHP verification used only disposable Postgres 18, Redis 8, a PHP 8.5.11 fixture with phpredis, and read-only contract/doc mounts. A test-only dotenv bind fixed fixture bootstrap warnings without suppressing them; real source dotenv files and provider credentials were not used. All migrations belonged to the isolated testing database, never a shared or production database.
+- All three production images were built from the verified working tree. Actual Apache control-plane health/login/assets returned 200; the actual gateway returned health 200, canonical unauthenticated 401 and legacy POST 404, connecting only through the disposable PgBouncer. Both runtime probes were healthy. No provider inference call was made.
+- Trivy 0.75.0 was downloaded from its official release and checksum-verified. All six archive scans returned exit 0: HIGH/CRITICAL vulnerabilities and full-severity secrets for control plane, execution plane and edge. The private database was updated on 2026-10-06; a stale global cache was not used for scans. These are archive-scan results, distinct from the unchanged remote-digest GitHub scan gate.
+- New Python verification coverage: 148/150 executable statement lines, 98.67 percent. Bash delta coverage: 11/12 strict physical executable lines, 91.67 percent, and 11/11 logical statements; the multi-line awk assignment's closing-line attribution and unexercised diagnostic fallback sides are explicitly recorded. Embedded awk paths are exercised by parser success/missing/duplicate/empty cases. Go application delta coverage is N/A because only test harnesses changed and Go excludes `_test.go` from its application coverage profile. Dependencies, lock artifacts, generated vendor assets and documentation are non-executable/generated maintenance deltas.
+- Hybrid quality judgment: PASS. Focused dependency/CI security judgment: PASS. Both reviews were read-only and response-only; no application behavior or safety gate was waived.
+
+Local logs, scan reports, image hashes, asset provenance and instrumented coverage evidence are retained outside Git in `/tmp/envai-teams-ci-repair/`. Initial failures from missing fixture mounts or absent dotenv were resolved by correcting only the disposable environment; Composer home caches were removed before publication rather than accidentally committed.

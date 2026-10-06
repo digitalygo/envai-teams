@@ -100,6 +100,31 @@ func waitForUpsertMessages(t *testing.T, store *fakeContextStore, chatID string,
 	return contextUpsert{}
 }
 
+type contextUpsertReader interface {
+	upsertFor(chatID string) (contextUpsert, bool)
+}
+
+func committedCompactionUpsert(u contextUpsert, markerSeq int64, messages int) bool {
+	if u.compactAtSeq == nil || *u.compactAtSeq != markerSeq {
+		return false
+	}
+	msgs, err := decodeContext(u.context)
+	return err == nil && len(msgs) == messages
+}
+
+func waitForUpsertMatching(t *testing.T, store contextUpsertReader, chatID string, match func(contextUpsert) bool) contextUpsert {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if u, ok := store.upsertFor(chatID); ok && match(u) {
+			return u
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatalf("no matching context upsert recorded for chat %s", chatID)
+	return contextUpsert{}
+}
+
 // fakeTracer is an in-memory EventTracer for chat tests.
 type fakeTracer struct {
 	mu      sync.Mutex
