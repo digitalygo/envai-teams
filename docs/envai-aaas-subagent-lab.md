@@ -130,8 +130,8 @@ Nessun segreto è memorizzato nel package.
 | `LAB_LIVE_MAX_REQUESTS` | `40` | budget hard request (suite live) |
 | `LAB_LIVE_MAX_COST_USD` | `0.05` | budget hard costo (suite live) |
 | `LAB_BIND_ADDR` | `127.0.0.1:8090` | bind del server (loopback di default) |
-| `LAB_PROVIDER_ORDER` | — (vuoto = routing OpenRouter di default) | provider routing OpenRouter: lista separata da virgole di provider preferiti (es. `DeepSeek`). Se vuoto il campo `provider` non viene inviato |
-| `LAB_PROVIDER_ALLOW_FALLBACKS` | `true` | consente fallback sugli altri provider quando i preferiti sono saturi (campo `allow_fallbacks`) |
+| `LAB_PROVIDER_ORDER` | vuoto (solo allowlist globale) | provider routing OpenRouter: lista separata da virgole di provider preferiti (es. `DeepSeek`). Se vuoto il campo `provider` viene comunque inviato con la sola `only` globale |
+| `LAB_PROVIDER_ALLOW_FALLBACKS` | `true` | fallback ammesso solo dentro la lista approvata; il runtime lab inoltra il setting quando `LAB_PROVIDER_ORDER` è non vuoto (comportamento esistente) e un `false` esistente resta rispettato |
 
 Overrides:
 - il server standalone può `OPENROUTER_MODEL` override;
@@ -663,9 +663,21 @@ richiesti, il test fallisce con transcript/event summary reali.
   malformati/troncati a `{}` prima dell'eco al provider (§14.13): nessun input del
   modello può corrompere la request successiva; gli errori restano strutturati e
   sanitizzati.
-- **Provider routing** — il campo `provider` (`order`/`allow_fallbacks`) è inviato
-  solo se configurato (`LAB_PROVIDER_ORDER`); nessun dato aggiuntivo sensibile è
-  trasmesso e la chiave resta solo in memoria.
+- **Provider routing**: ogni call chat del lab invia sempre il campo `provider` con
+  la lista `only` globale condivisa (36 provider fidati, nessun override da env,
+  modifica solo via review). Senza configurazione locale il routing resta sicuro
+  (`only` più `allow_fallbacks: true` esplicito). Una configurazione locale di
+  `order`/`allow_fallbacks` si applica sopra la stessa lista senza allargarla, e un
+  `allow_fallbacks: false` esistente resta preservato. Nessun dato aggiuntivo
+  sensibile è trasmesso e la chiave resta solo in memoria.
+- **Policy e catalogo**: lista e criteri in
+  [`internal/openrouter/policy.go`](../apps/execution-plane/internal/openrouter/policy.go)
+  e nel
+  [trace operativo](../substrate/traces/operations/2026-10-06-openrouter-trusted-provider-policy.md);
+  la policy vale per il server lab e per il comando di carico. Le GET di
+  metadata/catalogo (`/models`) restano invariate: un modello listato può fallire
+  sotto la policy e, se nessun provider ammesso è disponibile, l'errore HTTP viene
+  propagato senza sostituzione silenziosa di host o modello.
 - `.env`, DB SQLite e report di carico sono **git-ignored** e non committati.
 
 ## 16. Collegamento al documento di orchestrazione

@@ -20,6 +20,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/openrouter"
 )
 
 // role constants for OpenAI-compatible chat messages.
@@ -109,10 +111,7 @@ type ChatRequest struct {
 	ParallelToolCalls *bool  // enable parallel tool calls
 	Temperature       *float64
 	MaxTokens         int
-	// Provider is the OpenRouter `provider` routing hint (preferred provider
-	// order with optional fallbacks). A nil value means the field is omitted
-	// from the wire request entirely.
-	Provider *ProviderRouting
+	Provider          *ProviderRouting
 }
 
 // Client is the minimal provider chat interface used by the lab runtime.
@@ -188,20 +187,15 @@ type wireToolDef struct {
 	Function wireToolFunction `json:"function"`
 }
 
-type wireProviderRouting struct {
-	Order          []string `json:"order,omitempty"`
-	AllowFallbacks *bool    `json:"allow_fallbacks,omitempty"`
-}
-
 type wireChatRequest struct {
-	Model             string               `json:"model"`
-	Messages          []wireMessageReq     `json:"messages"`
-	Tools             []wireToolDef        `json:"tools,omitempty"`
-	ToolChoice        string               `json:"tool_choice,omitempty"`
-	ParallelToolCalls *bool                `json:"parallel_tool_calls,omitempty"`
-	Temperature       *float64             `json:"temperature,omitempty"`
-	MaxTokens         int                  `json:"max_tokens,omitempty"`
-	Provider          *wireProviderRouting `json:"provider,omitempty"`
+	Model             string                      `json:"model"`
+	Messages          []wireMessageReq            `json:"messages"`
+	Tools             []wireToolDef               `json:"tools,omitempty"`
+	ToolChoice        string                      `json:"tool_choice,omitempty"`
+	ParallelToolCalls *bool                       `json:"parallel_tool_calls,omitempty"`
+	Temperature       *float64                    `json:"temperature,omitempty"`
+	MaxTokens         int                         `json:"max_tokens,omitempty"`
+	Provider          *openrouter.ProviderRouting `json:"provider"`
 }
 
 // buildWireRequest converts a ChatRequest into its wire JSON form, bounded by an
@@ -214,9 +208,16 @@ func buildWireRequest(req ChatRequest) ([]byte, error) {
 	if maxTokens <= 0 {
 		maxTokens = defaultMaxTokens
 	}
-	allow := false
-	if req.Provider != nil && req.Provider.AllowFallbacks != nil {
-		allow = *req.Provider.AllowFallbacks
+	policy := openrouter.Policy()
+	if req.Provider != nil {
+		allow := false
+		if req.Provider.AllowFallbacks != nil {
+			allow = *req.Provider.AllowFallbacks
+		}
+		order := make([]string, len(req.Provider.Order))
+		copy(order, req.Provider.Order)
+		policy.Order = order
+		policy.AllowFallbacks = &allow
 	}
 	w := wireChatRequest{
 		Model:             req.Model,
@@ -224,15 +225,7 @@ func buildWireRequest(req ChatRequest) ([]byte, error) {
 		ParallelToolCalls: req.ParallelToolCalls,
 		Temperature:       req.Temperature,
 		MaxTokens:         maxTokens,
-	}
-	if req.Provider != nil {
-		// Copy the Order slice so the wire body never aliases the caller's slice.
-		order := make([]string, len(req.Provider.Order))
-		copy(order, req.Provider.Order)
-		w.Provider = &wireProviderRouting{
-			Order:          order,
-			AllowFallbacks: &allow,
-		}
+		Provider:          &policy,
 	}
 	for _, m := range req.Messages {
 		wm := wireMessageReq{Role: m.Role, Content: m.Content, Name: m.Name, ToolCallID: m.ToolCallID}

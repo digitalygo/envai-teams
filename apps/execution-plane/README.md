@@ -69,3 +69,32 @@ Punti chiave:
   `/models`, anche chunked senza `Content-Length`; errore permanente non ritentato),
   body **non-2xx** bounded/redacted a **4 KiB**; chi è pinnato a **5.3.0** con
   `govulncheck` finale a 0 vulnerabilità affette.
+
+## Allowlist provider OpenRouter
+
+Ogni richiesta di inferenza OpenRouter porta sempre il campo `provider.only` con la
+policy condivisa definita in
+[`internal/openrouter/policy.go`](internal/openrouter/policy.go) (36 provider
+fidati). La lista non ha override da env: si modifica solo con una modifica al
+codice passata da review. La policy vale per Chat e ChatStream, per i turni di
+orchestratore e subagent, per la compaction del contesto e per il lab
+(`make subagent-lab` e `make subagent-lab-load`).
+
+- produzione e default del lab inviano `allow_fallbacks: true` in modo esplicito;
+- il lab rispetta la configurazione locale esistente (`LAB_PROVIDER_ORDER` più
+  stretto e `LAB_PROVIDER_ALLOW_FALLBACKS=false`) senza allargare la allowlist
+  globale;
+- se nessun provider ammesso può servire la richiesta, l'errore HTTP del provider
+  viene propagato: nessuna sostituzione silenziosa di host o modello.
+
+Le GET di metadata e catalogo (`/models`) restano invariate e il catalogo non viene
+nascosto: un modello listato può comunque fallire sotto la policy. Gli slug base
+coprono varianti regionali e ordinarie dei provider, non i service tier premium o
+flex opt-in; questa modifica non aggiunge `service_tier`, `quantization` o altre
+opzioni di routing. La policy è un confine di fiducia, non una garanzia di qualità,
+cache hit o precisione dell'inferenza.
+
+Criteri e contesto della lista nel
+[trace operativo](../../substrate/traces/operations/2026-10-06-openrouter-trusted-provider-policy.md);
+semantica dei campi nella
+[documentazione ufficiale OpenRouter sul provider routing](https://openrouter.ai/docs/features/provider-routing).
