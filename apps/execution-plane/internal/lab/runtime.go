@@ -163,9 +163,6 @@ func (l *Lab) providerCall(ctx context.Context, sessionID, taskID string, msgs [
 		Temperature:       &l.temp,
 		MaxTokens:         l.cfg.MaxOutputTokens,
 	}
-	// Preferred provider order with fallbacks keeps the run alive when the
-	// preferred upstream is capacity-limited. Only send the routing field when an
-	// explicit order is configured; otherwise the field is omitted entirely.
 	if len(l.cfg.ProviderOrder) > 0 {
 		allow := l.cfg.ProviderAllowFallbacks
 		req.Provider = &provider.ProviderRouting{

@@ -67,9 +67,6 @@ func CostSourceForUsage(u Usage) CostSource {
 	return CostSourceUnknown
 }
 
-// ProviderRouting is the OpenRouter `provider` request field: preferred
-// provider order with optional fallbacks. AllowFallbacks may be nil; a nil
-// routing value on ChatRequest means the field is omitted entirely.
 type ProviderRouting struct {
 	Order          []string
 	AllowFallbacks *bool

@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/openrouter"
 )
 
 const defaultOpenRouterBaseURL = "https://openrouter.ai/api/v1"
@@ -255,15 +257,18 @@ type wireToolDef struct {
 }
 
 type wireChatRequest struct {
-	Model         string            `json:"model"`
-	Messages      []wireChatMessage `json:"messages"`
-	Tools         []wireToolDef     `json:"tools,omitempty"`
-	Stream        bool              `json:"stream,omitempty"`
-	StreamOptions map[string]any    `json:"stream_options,omitempty"`
+	Model         string                      `json:"model"`
+	Messages      []wireChatMessage           `json:"messages"`
+	Tools         []wireToolDef               `json:"tools,omitempty"`
+	Stream        bool                        `json:"stream,omitempty"`
+	StreamOptions map[string]any              `json:"stream_options,omitempty"`
+	Provider      *openrouter.ProviderRouting `json:"provider"`
 }
 
 func buildWireChatRequest(model string, messages []Message, tools []Tool, stream bool) wireChatRequest {
 	w := wireChatRequest{Model: model, Stream: stream}
+	policy := openrouter.Policy()
+	w.Provider = &policy
 	if stream {
 		w.StreamOptions = map[string]any{"include_usage": true}
 	}

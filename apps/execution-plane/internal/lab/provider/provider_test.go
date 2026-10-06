@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/openrouter"
 )
 
 // provider_test pins the OpenAI-compatible response parsing,
@@ -423,9 +426,6 @@ func TestBuildWireRequestBoundedDefaultMaxTokens(t *testing.T) {
 	}
 }
 
-// TestBuildWireRequestProviderRouting asserts the OpenRouter `provider` routing
-// field serializes with exact order and allow_fallbacks when set, and that a
-// request without routing omits the provider key entirely.
 func TestBuildWireRequestProviderRouting(t *testing.T) {
 	// With routing: the provider field must serialize exactly.
 	allow := true
@@ -444,6 +444,7 @@ func TestBuildWireRequestProviderRouting(t *testing.T) {
 	var wr struct {
 		Provider *struct {
 			Order          []string `json:"order"`
+			Only           []string `json:"only"`
 			AllowFallbacks *bool    `json:"allow_fallbacks"`
 		} `json:"provider"`
 	}
@@ -456,14 +457,24 @@ func TestBuildWireRequestProviderRouting(t *testing.T) {
 	if len(wr.Provider.Order) != 1 || wr.Provider.Order[0] != "DeepSeek" {
 		t.Errorf("provider order = %v, want [DeepSeek]", wr.Provider.Order)
 	}
+	if !slices.Equal(wr.Provider.Only, openrouter.TrustedProviders()) {
+		t.Errorf("provider only = %v, want the trusted provider list", wr.Provider.Only)
+	}
+	if len(wr.Provider.Only) != 36 {
+		t.Errorf("provider only has %d slugs, want 36", len(wr.Provider.Only))
+	}
 	if wr.Provider.AllowFallbacks == nil || !*wr.Provider.AllowFallbacks {
 		t.Errorf("provider allow_fallbacks = %v, want true", wr.Provider.AllowFallbacks)
 	}
-	if !strings.Contains(string(body), `"provider":{"order":["DeepSeek"],"allow_fallbacks":true}`) {
-		t.Errorf("wire body does not contain the exact provider routing JSON: %s", body)
+	onlyJSON, err := json.Marshal(openrouter.TrustedProviders())
+	if err != nil {
+		t.Fatalf("marshal trusted providers: %v", err)
+	}
+	wantProvider := `"provider":{"order":["DeepSeek"],"only":` + string(onlyJSON) + `,"allow_fallbacks":true}`
+	if !strings.Contains(string(body), wantProvider) {
+		t.Errorf("wire body does not contain the exact provider routing JSON:\nwant %s\ngot  %s", wantProvider, body)
 	}
 
-	// Without routing: the provider key must be absent from the JSON.
 	plain, err := buildWireRequest(ChatRequest{
 		Model:    "deepseek/deepseek-v4-flash-0731",
 		Messages: []ChatMessage{{Role: RoleUser, Content: "hi"}},
@@ -471,8 +482,27 @@ func TestBuildWireRequestProviderRouting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildWireRequest(no routing): %v", err)
 	}
-	if strings.Contains(string(plain), `"provider"`) {
-		t.Errorf("wire body without routing unexpectedly contains provider key: %s", plain)
+	var plainWR struct {
+		Provider *struct {
+			Order          []string `json:"order"`
+			Only           []string `json:"only"`
+			AllowFallbacks *bool    `json:"allow_fallbacks"`
+		} `json:"provider"`
+	}
+	if err := json.Unmarshal(plain, &plainWR); err != nil {
+		t.Fatalf("unmarshal no-routing request: %v (%s)", err, plain)
+	}
+	if plainWR.Provider == nil {
+		t.Fatalf("provider policy missing from the no-routing wire body: %s", plain)
+	}
+	if len(plainWR.Provider.Order) != 0 {
+		t.Errorf("provider order = %v, want none without a configured order", plainWR.Provider.Order)
+	}
+	if !slices.Equal(plainWR.Provider.Only, openrouter.TrustedProviders()) {
+		t.Errorf("provider only = %v, want the trusted provider list", plainWR.Provider.Only)
+	}
+	if plainWR.Provider.AllowFallbacks == nil || !*plainWR.Provider.AllowFallbacks {
+		t.Errorf("provider allow_fallbacks = %v, want explicit true", plainWR.Provider.AllowFallbacks)
 	}
 }
 

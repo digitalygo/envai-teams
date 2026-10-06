@@ -76,9 +76,6 @@ type Config struct {
 	LiveMaxRequests int
 	LiveMaxCostUSD  float64
 
-	// ProviderOrder is the OpenRouter provider routing hint: a preferred provider
-	// order. Empty means no routing field is sent at all. ProviderAllowFallbacks
-	// lets the provider fall back when the preferred provider is capacity-limited.
 	ProviderOrder          []string
 	ProviderAllowFallbacks bool
 }
