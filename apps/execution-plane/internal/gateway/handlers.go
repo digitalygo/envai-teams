@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/auth"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/chat"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chat"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/go-chi/chi/v5"
 )
 

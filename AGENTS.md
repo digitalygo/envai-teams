@@ -32,8 +32,8 @@ Monorepo con due piani su un solo Postgres. Lo stream non passa mai da php.
 
 ### Com'è composto
 
-```
-envai-api/                               # monorepo root
+```text
+envai-teams/                             # monorepo root
 ├── apps/control-plane/                  # Laravel — control plane
 │   ├── app/Actions/v1/Image/            # generazione immagini (7 provider)
 │   ├── app/Actions/v1/System/           # health
@@ -111,6 +111,7 @@ Esempio: `make artisan ARGS="migrate:fresh --seed"` invece di `vendor/bin/sail a
 
 ### Conventions per chi sviluppa questo repo
 
-- php: `digitalygo/laravel-action-request`, 1 action = 1 YouTrack issue, no push diretto su `main`/`beta`/`alpha`, usa `make` non sail.
+- Git: conventional commits; push diretto sul branch di default risolto solo quando l'utente lo autorizza esplicitamente e l'appartenenza repo-admin corrente dell'account autenticato che pubblica e il bypass configurato applicabile sono entrambi verificati attivi, altrimenti topic branch e PR. Gate e check restano obbligatori; sync fast-forward pulito prima del lavoro e refetch prima della pubblicazione; nessun force push e nessuna modifica alle policy.
+- php: `digitalygo/laravel-action-request`, 1 action = 1 YouTrack issue, usa `make` non sail.
 - Go: `chi` + `nhooyr/websocket`, SSE via `http.Flusher`, `errgroup` per parallelo, `context` per cancel.
 - I prompt runtime degli agenti del prodotto non stanno in questo file. Vedi `docs/envai-aaas-direttive.md` e `apps/execution-plane/internal/orchestrator/` per quelli.

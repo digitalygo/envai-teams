@@ -15,8 +15,6 @@
 // duplicated nor rewritten. AsyncWriter wraps an Inserter in a bounded
 // queue and a background flusher so a slow database never blocks the event
 // stream: on overflow or write failure the record is dropped and counted.
-//
-// Monorepo: github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/trace
 package trace
 
 import (

@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/provider"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/provider"
 )
 
 // priceCache is a thread-safe cache of the live model pricing resolved from the

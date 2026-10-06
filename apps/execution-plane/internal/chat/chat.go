@@ -8,9 +8,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/clienttools"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/fakesystem"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 )
 
 // subscriberBuffer is the capacity of every subscriber channel; a slow

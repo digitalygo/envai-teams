@@ -1,10 +1,4 @@
 // Package config defines the runtime configuration for the subagent lab.
-//
-// It is a local spike configuration, isolated from the production envai-api
-// gateways. All values are loaded from environment variables with deliberate
-// conservative defaults documented in the lab design. No secrets are ever
-// stored in this package: the OpenRouter API key is read from the environment
-// and only held in memory.
 package config
 
 import (

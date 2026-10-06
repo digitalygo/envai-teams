@@ -8,9 +8,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/config"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/provider"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/task"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/config"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/provider"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/task"
 )
 
 // This deterministic local suite exercises pure logic, the store, scheduler admission, and actor status semantics directly. It never touches the provider, simulates an LLM response, or uses a fake Client.

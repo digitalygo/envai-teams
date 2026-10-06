@@ -16,7 +16,7 @@ helper = importlib.util.module_from_spec(HELPER_SPEC)
 sys.modules[HELPER_SPEC.name] = helper
 HELPER_SPEC.loader.exec_module(helper)
 
-BASE_IMAGE = "ghcr.io/example/1-1-5-envai-aaas"
+BASE_IMAGE = "ghcr.io/example/envai-teams"
 CP_IMAGE = f"{BASE_IMAGE}-control-plane"
 EP_IMAGE = f"{BASE_IMAGE}-execution-plane"
 EDGE_IMAGE = f"{BASE_IMAGE}-edge"

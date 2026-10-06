@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/config"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/config"
 )
 
 // Scenario 7 — low-limit backpressure with a prompt session cancellation. With a

@@ -52,7 +52,7 @@ FROM php:8.5-apache@sha256:609de4eac65a03f20975441c9c3f313811d785575f0d02413c630
 ARG VERSION=dev
 ARG REVISION=local
 
-LABEL org.opencontainers.image.source="https://github.com/digitalygo/1-1-5-envai-aaas" \
+LABEL org.opencontainers.image.source="https://github.com/digitalygo/envai-teams" \
     org.opencontainers.image.revision="${REVISION}" \
     org.opencontainers.image.version="${VERSION}" \
     org.opencontainers.image.title="Envai AaaS control plane" \

@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/msg"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/provider"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/msg"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/provider"
 )
 
 // parentSystemPrompt is the lab orchestrator system prompt. It follows the

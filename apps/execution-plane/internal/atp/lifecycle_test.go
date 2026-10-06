@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 )
 
 type funcProvider struct {

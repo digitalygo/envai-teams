@@ -1,4 +1,4 @@
-module github.com/digitalygo/1-1-5-envai-aaas/infra/edge
+module github.com/digitalygo/envai-teams/infra/edge
 
 go 1.26.6
 

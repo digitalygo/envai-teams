@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-09-03
-updated_at: 2026-09-10
+updated_at: 2026-10-06
 files_edited:
   - .github/CODEOWNERS
   - .github/renovate.json
@@ -80,7 +80,97 @@ files_edited:
   - apps/execution-plane/internal/subagent/depth.go
   - compose.yaml
   - substrate/traces/plans/2026-09-08-dual-image-production-publishing.md
-rationale: Implement the canonical Digitalygo CI bundle adapted to the existing alpha/beta/main branches, with separated plane CI pipelines, a collision-safe standalone release engine and its behavior-split tests, a fail-closed docker publish guard, manual trigger, Renovate and CODEOWNERS, validated locally without live automation; follow-up work on 2026-09-03 resolved every uncapped execution-plane golangci-lint finding in code and removed the lint base mechanism so the pinned CI job blocks on full-tree linting; follow-up work on 2026-09-07 implemented the docker publish scan gate with a digest-only build, two blocking Trivy scans on the remote digest and crane promotion of the scanned digest, keeping the fail-closed root Dockerfile prerequisite, the no-dev adaptation, Renovate and the manual trigger unchanged; follow-up work on 2026-09-10 delivered dual-image production publication after the repository rename to digitalygo/1-1-5-envai-aaas, with root Dockerfile.control-plane and Dockerfile.execution-plane built from app-local contexts, parallel digest-only build and scan legs, pair-wide pin preflight and serial promotion, exact version, pin and channel tags, one swarm dispatch and KChat notification, recording v1.0.0-alpha.3 as the first fully scanned and promoted pair while alpha.2 stayed blocked by vulnerability scans before any tag or dispatch
+  - .github/CONTRIBUTING.md
+  - .github/scripts/tests/test_docker_publish_edge.py
+  - AGENTS.md
+  - Dockerfile.edge
+  - README.md
+  - apps/control-plane/substrate/directives/infrastructure/DRC-envai-aaas-control-execution-plane.md
+  - apps/execution-plane/cmd/gateway/main.go
+  - apps/execution-plane/cmd/gateway/main_test.go
+  - apps/execution-plane/cmd/subagent-lab-load/aggregation.go
+  - apps/execution-plane/cmd/subagent-lab-load/main_test.go
+  - apps/execution-plane/cmd/subagent-lab-load/output.go
+  - apps/execution-plane/cmd/subagent-lab/main.go
+  - apps/execution-plane/internal/atp/lifecycle_test.go
+  - apps/execution-plane/internal/atp/scenario_test.go
+  - apps/execution-plane/internal/chat/chat.go
+  - apps/execution-plane/internal/chat/chat_test.go
+  - apps/execution-plane/internal/chat/client_tools_test.go
+  - apps/execution-plane/internal/chat/compact_test.go
+  - apps/execution-plane/internal/chat/drain_test.go
+  - apps/execution-plane/internal/chat/evict_test.go
+  - apps/execution-plane/internal/chat/fork_test.go
+  - apps/execution-plane/internal/chat/manager.go
+  - apps/execution-plane/internal/chat/manager_provision_test.go
+  - apps/execution-plane/internal/chat/manager_test.go
+  - apps/execution-plane/internal/chat/persist.go
+  - apps/execution-plane/internal/chat/persist_test.go
+  - apps/execution-plane/internal/chat/restore.go
+  - apps/execution-plane/internal/chat/restore_test.go
+  - apps/execution-plane/internal/chat/stream.go
+  - apps/execution-plane/internal/chat/workspace_fs_test.go
+  - apps/execution-plane/internal/chatcontext/store.go
+  - apps/execution-plane/internal/completions/doc.go
+  - apps/execution-plane/internal/fakesystem/doc.go
+  - apps/execution-plane/internal/gateway/capabilities.go
+  - apps/execution-plane/internal/gateway/doc.go
+  - apps/execution-plane/internal/gateway/handlers.go
+  - apps/execution-plane/internal/gateway/handlers_test.go
+  - apps/execution-plane/internal/gateway/restore_test.go
+  - apps/execution-plane/internal/gateway/router.go
+  - apps/execution-plane/internal/lab/background.go
+  - apps/execution-plane/internal/lab/budget.go
+  - apps/execution-plane/internal/lab/child.go
+  - apps/execution-plane/internal/lab/config/config.go
+  - apps/execution-plane/internal/lab/context_update_test.go
+  - apps/execution-plane/internal/lab/handler.go
+  - apps/execution-plane/internal/lab/harness_live_test.go
+  - apps/execution-plane/internal/lab/lab.go
+  - apps/execution-plane/internal/lab/lab_test.go
+  - apps/execution-plane/internal/lab/live_scenario_01_file_tools_test.go
+  - apps/execution-plane/internal/lab/live_scenario_05_status_update_test.go
+  - apps/execution-plane/internal/lab/live_scenario_06_cancellation_test.go
+  - apps/execution-plane/internal/lab/live_scenario_07_backpressure_test.go
+  - apps/execution-plane/internal/lab/parent.go
+  - apps/execution-plane/internal/lab/parent_tool_order_test.go
+  - apps/execution-plane/internal/lab/price.go
+  - apps/execution-plane/internal/lab/provider/policy_http_test.go
+  - apps/execution-plane/internal/lab/provider/provider_test.go
+  - apps/execution-plane/internal/lab/provider_audit_test.go
+  - apps/execution-plane/internal/lab/provider_policy_retry_test.go
+  - apps/execution-plane/internal/lab/resources.go
+  - apps/execution-plane/internal/lab/runtime.go
+  - apps/execution-plane/internal/lab/slice2_test.go
+  - apps/execution-plane/internal/lab/store/types.go
+  - apps/execution-plane/internal/lab/synthetic_directive_test.go
+  - apps/execution-plane/internal/lab/task_runtime.go
+  - apps/execution-plane/internal/lab/tools.go
+  - apps/execution-plane/internal/orchestrator/child.go
+  - apps/execution-plane/internal/orchestrator/clienttools_test.go
+  - apps/execution-plane/internal/orchestrator/completions_record.go
+  - apps/execution-plane/internal/orchestrator/completions_test.go
+  - apps/execution-plane/internal/orchestrator/delegate.go
+  - apps/execution-plane/internal/orchestrator/exa_test.go
+  - apps/execution-plane/internal/orchestrator/filesystem_override_test.go
+  - apps/execution-plane/internal/orchestrator/helpers_test.go
+  - apps/execution-plane/internal/orchestrator/lifecycle.go
+  - apps/execution-plane/internal/orchestrator/lifecycle_gate_test.go
+  - apps/execution-plane/internal/orchestrator/loop.go
+  - apps/execution-plane/internal/orchestrator/loopdetect_e2e_test.go
+  - apps/execution-plane/internal/orchestrator/openrouter_policy_test.go
+  - apps/execution-plane/internal/orchestrator/permissions_test.go
+  - apps/execution-plane/internal/orchestrator/pgbouncer_integration_test.go
+  - apps/execution-plane/internal/orchestrator/prompts.go
+  - apps/execution-plane/internal/orchestrator/prompts_test.go
+  - apps/execution-plane/internal/orchestrator/runtime_test.go
+  - apps/execution-plane/internal/orchestrator/session_test.go
+  - apps/execution-plane/internal/sprites/doc.go
+  - apps/execution-plane/internal/subagent/doc.go
+  - apps/execution-plane/internal/trace/writer.go
+  - infra/edge/edge-integration-test.sh
+  - infra/edge/go.mod
+rationale: Implement the canonical Digitalygo CI bundle adapted to the existing alpha/beta/main branches, with separated plane CI pipelines, a collision-safe standalone release engine and its behavior-split tests, a fail-closed docker publish guard, manual trigger, Renovate and CODEOWNERS, validated locally without live automation; follow-up work on 2026-09-03 resolved every uncapped execution-plane golangci-lint finding in code and removed the lint base mechanism so the pinned CI job blocks on full-tree linting; follow-up work on 2026-09-07 implemented the docker publish scan gate with a digest-only build, two blocking Trivy scans on the remote digest and crane promotion of the scanned digest, keeping the fail-closed root Dockerfile prerequisite, the no-dev adaptation, Renovate and the manual trigger unchanged; follow-up work on 2026-09-10 delivered dual-image production publication after the repository rename to digitalygo/1-1-5-envai-aaas, with root Dockerfile.control-plane and Dockerfile.execution-plane built from app-local contexts, parallel digest-only build and scan legs, pair-wide pin preflight and serial promotion, exact version, pin and channel tags, one swarm dispatch and KChat notification, recording v1.0.0-alpha.3 as the first fully scanned and promoted pair while alpha.2 stayed blocked by vulnerability scans before any tag or dispatch; follow-up work on 2026-10-06 aligns module, import, OCI and active documentation identities with digitalygo/envai-teams and records the explicitly authorized verified repo-admin publication path without changing application behavior
 supporting_docs:
   - /var/home/luca/.hermes/skills/software-development/digitalygo-ci-templates/SKILL.md
   - .github/CONTRIBUTING.md
@@ -91,6 +181,10 @@ supporting_docs:
   - apps/control-plane/substrate/directives/streaming/DRC-envai-aaas-client-tools.md
   - apps/control-plane/substrate/expectations/orchestration/EXP-one-chat-one-history-many-turns.md
   - substrate/traces/plans/2026-09-08-dual-image-production-publishing.md
+  - https://github.com/digitalygo/envai-teams
+  - https://docs.podman.io/en/v5.4.2/markdown/podman-create.1.html
+  - infra/edge/edge-integration-test.sh
+  - infra/edge/go.mod
 ---
 
 # Canonical CI bundle for the monorepo
@@ -230,3 +324,41 @@ The repository was renamed to `digitalygo/1-1-5-envai-aaas`, keeping Envai AaaS 
 - Downstream Swarm Renovate run `34418644751` completed successfully; no deployment stack changed.
 - Deterministic local evidence: full `make test` passes with 1,968 Laravel tests, 6,106 assertions, the one non-blocking risky signal and all Go packages; Pint passes; 181 Python tests pass with 97% helper coverage; image builds and smokes pass; Composer audit and local Trivy report clean; all quality and security gates return PASS; remote vulnerability and secret scans passed before any tag was attached.
 - alpha.2 evidence: release run `34405022734` published the release, and docker publish run `34405278874` failed both vulnerability scans before tags, secret scans, promotion and dispatch, confirming the gate blocks an unscanned pair.
+
+## Update 2026-10-06: envai-teams canonical identity
+
+### Summary of changes
+
+Following the maintainer's external GitHub rename, the canonical repository is now `digitalygo/envai-teams`, with the same repository ID `1253842063`. Local `origin` points directly to its new HTTPS URL. Work resumed on the resolved default branch `alpha` after a clean `git pull --ff-only` to `c07398b46c44dea3f1b1354ac4c44c3cfc2993fb`, which contains the merged OpenRouter policy PR #39.
+
+Both Go module declarations and all 208 internal import references use the new namespace. The three root Dockerfiles have the new OCI source URL; the edge integration assertion and two Python image fixtures match it. Active root diagrams and the infrastructure directive use `envai-teams`. Obsolete source comments identifying the previous repository were removed without changing code behavior.
+
+The maintainer explicitly requested direct conventional commits and pushes on the resolved default branch. `AGENTS.md` and `CONTRIBUTING.md` now document that narrow exception: explicit user authorization, current repo-admin membership of the authenticated publishing account, and the applicable configured bypass must all be verified. All checks/gates, clean fast-forward synchronization and pre-publication refetch remain mandatory; force pushes and policy changes remain prohibited. Other contributors retain the topic-branch and PR workflow.
+
+### Technical reasoning
+
+Go package identity is the `go.mod` module prefix plus the package's local relative path. Updating both declarations and every import together preserves local resolution; no new dependency, remote code, module replacement or runtime behavior is introduced. An independent byte comparison of all 111 non-Markdown modified files matched only the approved identity substitutions, comment deletions and formatting. The application and test bodies, dependency versions, checksums, Compose configuration and Makefile remain unchanged.
+
+GitHub's inherited active ruleset `13725978` applies to `main`, `beta` and `alpha` and grants an `always` bypass to Team `17562211`, `digitalygo/repo-admin`. Read-only API checks verified authenticated `lucanori` as an active maintainer in that team, an organization admin and a repository admin. The exception records an already configured publication path, not a ruleset or credential change.
+
+Earlier identity statements and links in this operation and all other historical traces remain historical evidence. The 2026-09-08 plan baseline was not rewritten or executed. Product names, SDK names, external repository dependencies and document filenames such as `docs/envai-api-sdk-foundation.md` were not mechanically renamed.
+
+### Impact assessment
+
+The existing publishing workflow derives its GHCR base from `GITHUB_REPOSITORY`, so new publication uses `ghcr.io/digitalygo/envai-teams-control-plane`, `-execution-plane` and `-edge`. The workflow itself and its three-component scan/promotion gates are unchanged. Existing images and deployment consumers are not migrated automatically; deployment stacks and other repositories remain outside this task.
+
+The canonical local checkout target is `/home/luca/Documents/github-digitalygo/envai-teams`. Its directory move is sequenced as the final delivery step after publication, preserving the active Pi session's current working directory until verification and Git operations finish. No existing volumes, services or shared databases are renamed, migrated or restarted. Since Compose derives its default project name from the directory basename, existing local project resources retain their prior identity unless a separate explicit migration is approved.
+
+No API, auth, tool contract, schema, inference routing or accounting behavior changed. The 36-provider OpenRouter allowlist remains intact. No live paid inference, manual release, image promotion, deployment or cross-repository edit was performed.
+
+### Validation steps
+
+- Root Makefile Go checks: full `-race -count=1` suites passed on both native Go 1.27.1 and pinned `GOTOOLCHAIN=go1.26.6`; `go list ./...`, build, vet and live-tag compile-only checks passed under the renamed namespace.
+- Golangci-lint v2.13.2 reported zero issues; gofmt/goimports diff checks and `git diff --check` were clean.
+- Python release/image automation: 196 unittest cases passed, with py_compile clean. Independent tracing measured both changed fixture assignment lines executed, 2/2, 100 percent.
+- Real `make test-edge`: 86 assertions passed, including the new source label, actual routing/streaming, redaction, non-root ownership, capabilities, health probes and SIGTERM exit. The changed source-label assertion executed successfully, 1/1, 100 percent.
+- Docker CLI was unavailable, so the unchanged edge suite ran through a transient external Podman adapter. Docker image format retained Healthcheck and StopSignal; only `/data` and `/config` tmpfs owner syntax was translated to Podman's `U=true` with effective UID/GID 65534, mode 0700, 8 MiB, noexec and nosuid. No security flags or assertions were relaxed. The adapter and logs stay outside Git in `/tmp/envai-teams-rename-verification/`.
+- Executable verification delta coverage: 3/3 changed lines, 100 percent. Go module/import declarations, OCI labels, comments and Markdown are non-executable, so executable application coverage is N/A for this mechanical rename. Laravel tests are N/A locally because no PHP application behavior changed.
+- One initial pinned-Go full-race run failed `TestChatCompactionEmitsEventsAndPersists` with persisted context length 2 instead of 3. The identical full rerun passed; a detached-baseline focused run passed 100 repetitions. The failure was not reproduced on the baseline, so it is recorded as an intermittent signal, not a proven reproduced baseline failure. Compaction and test executable logic were unchanged; no assertion was weakened or test skipped.
+- Hybrid quality judgment: PASS. Focused security judgment: PASS from the read-only fallback reviewer. The primary review's untracked edge build binary was rejected as a read-only-workflow violation, removed surgically, and the unchanged tracked delta was independently re-reviewed.
+- Disposable baseline worktrees, edge test containers, images and networks were removed. User-owned resources and generic image caches were preserved.

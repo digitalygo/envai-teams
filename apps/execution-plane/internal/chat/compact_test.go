@@ -5,8 +5,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/orchestrator"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/subagent"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 )
 
 // compactionProvider responds to the parent loop (delegate tool offered)

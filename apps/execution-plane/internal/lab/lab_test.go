@@ -6,9 +6,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/metrics"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/msg"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/store"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/metrics"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/msg"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/store"
 )
 
 // Deterministic local tests only — they never touch the provider, never simulate

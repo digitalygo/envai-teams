@@ -1,6 +1,6 @@
 package gateway
 
-import "github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/orchestrator"
+import "github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 
 type CapabilitiesResponse struct {
 	ProtocolVersion int      `json:"protocol_version"`

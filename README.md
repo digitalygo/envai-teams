@@ -34,8 +34,8 @@ Former `vendor/bin/sail` is replaced by `make`. If you still have `sail` in `app
 
 ## Structure
 
-```
-envai-api/                         # monorepo root (this repo)
+```text
+envai-teams/                       # monorepo root (this repo)
 ├── apps/control-plane/            # Laravel php 8.5 — control plane, owner of migrations
 │   ├── app/Actions/v1/Image/      # image generation (7 providers already merged)
 │   ├── docker/8.5/                # Sail php image

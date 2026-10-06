@@ -1,4 +1,4 @@
-module github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane
+module github.com/digitalygo/envai-teams/apps/execution-plane
 
 go 1.26.6
 

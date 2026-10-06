@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 )
 
 // recProvider is a scripted provider for fork tests: it records the messages

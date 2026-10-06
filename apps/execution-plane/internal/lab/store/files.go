@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/vfs"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/vfs"
 )
 
 // liveFile ensures the session exists before a file operation. It is called with

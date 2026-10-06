@@ -22,9 +22,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/config"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/store"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/task"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/config"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/store"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/task"
 )
 
 // queueCountUnderMu returns how many times taskID appears in the scheduler queue

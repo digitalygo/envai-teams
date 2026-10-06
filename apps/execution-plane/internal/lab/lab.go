@@ -17,12 +17,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/config"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/metrics"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/msg"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/provider"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/store"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/task"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/config"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/metrics"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/msg"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/provider"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/store"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/task"
 )
 
 // activeTask is a live (non-terminal) task runtime plus its cancel func, held in

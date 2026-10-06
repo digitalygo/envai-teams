@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/completions"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
 )
 
 const FinalizationGrace = 5 * time.Second

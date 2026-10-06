@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/clienttools"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/fakesystem"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/orchestrator/skills"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/sprites"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/subagent"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator/skills"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/sprites"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 )
 
 // ATP tool kind discriminators (docs/agent-team-protocol.md §10): the family

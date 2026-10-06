@@ -8,8 +8,6 @@
 // Store is the pgx implementation used by the gateway through pgbouncer with
 // the limited Go role. It never migrates: the table is owned by the control
 // plane, and the gateway only SELECTs and upserts its own rows.
-//
-// Monorepo: github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/chatcontext
 package chatcontext
 
 import (

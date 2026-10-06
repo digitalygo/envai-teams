@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/metrics"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/metrics"
 )
 
 // ErrBudgetExceeded is returned when a provider call would exceed the lab's hard

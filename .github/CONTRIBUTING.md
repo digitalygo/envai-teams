@@ -250,6 +250,7 @@ Every new endpoint must follow these mandatory steps in order:
 - `alpha` is unstable and intended for development only.
 - Use topic branches: `feature/description`, `fix/description`, `refactor/description`, or `hotfix/description`.
 - Avoid committing directly to `main`, `beta`, `alpha`.
+- A maintainer may push conventional commits directly to the resolved default branch only when the user explicitly authorizes it and both the authenticated publishing account's current repo-admin membership and the applicable configured bypass are verified active. Otherwise the maintainer follows the topic branch and pull request flow. All checks and gates remain required, with a clean fast-forward sync before work, a refetch before publication, and no force pushes or repository policy changes.
 
 ### Commit Messages
 

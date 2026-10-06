@@ -21,7 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/openrouter"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/openrouter"
 )
 
 // role constants for OpenAI-compatible chat messages.

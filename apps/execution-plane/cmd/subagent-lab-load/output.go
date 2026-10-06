@@ -7,7 +7,7 @@ package main
 import (
 	"fmt"
 
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/loadreport"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/loadreport"
 )
 
 func printTable(rep loadreport.Report, reportPath string) {

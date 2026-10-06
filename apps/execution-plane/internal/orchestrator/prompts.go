@@ -3,8 +3,8 @@ package orchestrator
 import (
 	"strings"
 
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/orchestrator/skills"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/subagent"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator/skills"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 )
 
 const delegateTaskToolDescription = `Delegate a task to a specialized subagent.

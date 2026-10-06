@@ -16,9 +16,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/config"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/provider"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/task"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/config"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/provider"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/task"
 )
 
 // offlineLab builds a real Lab with an in-memory store and a dummy key — no

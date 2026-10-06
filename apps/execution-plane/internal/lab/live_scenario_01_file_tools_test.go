@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/config"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/config"
 )
 
 // Scenario 1 — parent uses its own real file tools on the SQLite-backed virtual

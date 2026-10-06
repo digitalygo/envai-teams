@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/openrouter"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/openrouter"
 )
 
 // provider_test pins the OpenAI-compatible response parsing,

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/store"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/store"
 )
 
 // sampleResources captures a point-in-time process resource sample. It is

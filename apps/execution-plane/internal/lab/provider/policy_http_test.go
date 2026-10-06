@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/openrouter"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/openrouter"
 )
 
 const policyChatResponse = `{"id":"gen_policy","model":"test/model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`

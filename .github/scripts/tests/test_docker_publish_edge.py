@@ -16,7 +16,7 @@ HELPER_SPEC.loader.exec_module(helper)
 
 RELEASE_WORKFLOW_PATH = TESTS_DIR.parent.parent / "workflows" / "release-automation-ci.yml"
 
-BASE_IMAGE = "ghcr.io/example/1-1-5-envai-aaas"
+BASE_IMAGE = "ghcr.io/example/envai-teams"
 CP_IMAGE = f"{BASE_IMAGE}-control-plane"
 EP_IMAGE = f"{BASE_IMAGE}-execution-plane"
 EDGE_IMAGE = f"{BASE_IMAGE}-edge"

@@ -16,11 +16,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/loadreport"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/metrics"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/msg"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/store"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/loadreport"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/metrics"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/msg"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/store"
 )
 
 type sessionView struct {

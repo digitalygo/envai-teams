@@ -12,9 +12,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/config"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/lab/provider"
-	"github.com/digitalygo/1-1-5-envai-aaas/apps/execution-plane/internal/openrouter"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/config"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/lab/provider"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/openrouter"
 )
 
 func assertRuntimeRequestPolicy(t *testing.T, attempt int, raw []byte) {

@@ -148,7 +148,7 @@ require_eq "$(docker image inspect --format '{{.Config.StopSignal}}' "${IMAGE}")
 cmd="$(docker image inspect --format '{{json .Config.Cmd}}' "${IMAGE}")"
 require_eq "${cmd}" '["caddy","run","--config","/etc/caddy/Caddyfile","--adapter","caddyfile"]' "explicit caddy run command"
 require_eq "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.title"}}' "${IMAGE}")" "Envai AaaS edge" "title label"
-require_eq "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.source"}}' "${IMAGE}")" "https://github.com/digitalygo/1-1-5-envai-aaas" "source label"
+require_eq "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.source"}}' "${IMAGE}")" "https://github.com/digitalygo/envai-teams" "source label"
 require_eq "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "${IMAGE}")" "dev" "version label"
 require_eq "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "${IMAGE}")" "local" "revision label"
 require_contains "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.description"}}' "${IMAGE}")" "Envai AaaS edge" "description label"
