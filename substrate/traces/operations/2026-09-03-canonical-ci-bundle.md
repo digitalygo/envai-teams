@@ -465,3 +465,11 @@ No manual GitHub workflow, release or production deployment was triggered. The r
 - Source review confirmed 13 pinned runner jobs, four valid setup-go cache inputs, two consistent full-SHA Trivy pins and unchanged explicit Trivy 0.75.0 enforcement inputs.
 
 The following publication of this second slice must be verified on its own Release and Docker publish runs; the preceding alpha.16 result is evidence for the first slice only.
+
+### Verified closure
+
+Second-slice commit `9f814394ad85dc42c32730ac30596026bbeec5ce` was pushed directly to synchronized `alpha`. Release run [37508069764](https://github.com/digitalygo/envai-teams/actions/runs/37508069764) completed successfully; Docker publish run [37508513577](https://github.com/digitalygo/envai-teams/actions/runs/37508513577) completed all seven jobs successfully, including three remote-digest vulnerability/secret scans and promotion. Its complete log contains no targeted cache-restore, Node 20 or Ubuntu migration warning. This verifies the second configuration slice, separately from alpha.16.
+
+Renovate automatically closed PRs #27, #28, #29 and #36 as superseded; they were not blindly merged. PR #26 remains open for its unadopted test-tool/Symfony minor migration, with a review comment identifying the incorporated subset. PR #24 remains open and unmerged, with its contract, seed-migration and current-CI blockers recorded in a review comment.
+
+Task-owned PHP/Postgres/Redis/PgBouncer/gateway/control-plane containers, network, production test images, vendor installation, test-only dotenv placeholder and large scanner/archive/cache artifacts were removed. Audit logs and small provenance/coverage reports remain outside Git. Pre-existing volumes, foreign images and generic dependency/build caches were preserved. The temporary old-path bridge is removed as the final session cleanup step after publication checks; the real checkout stays `/home/luca/Documents/github-digitalygo/envai-teams`.
