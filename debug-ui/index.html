@@ -1380,6 +1380,7 @@
       closedTurnIds: new Set(),
       duplicateEvents: 0,
       lastSeq: 0,
+      chatTitleUpdates: new Map(),
       streamController: null,
       chatsRequest: 0,
       teamsRequest: 0,
@@ -1463,6 +1464,8 @@
       agentStatus: document.querySelector('#agent-status'),
       refreshAgents: document.querySelector('#refresh-agents')
     };
+
+    const chatLabelElements = new Map();
 
     function readApiKey() {
       try {
@@ -1577,6 +1580,14 @@
       return fallback;
     }
 
+    function titleValue(value) {
+      return typeof value === 'string' && value.trim() !== '' ? value : null;
+    }
+
+    function chatLabel(item, fallback) {
+      return titleValue(item && item.title) || itemName(item, fallback);
+    }
+
     function dataArray(payload) {
       return payload && Array.isArray(payload.data) ? payload.data : [];
     }
@@ -1620,6 +1631,7 @@
       state.closedTurnIds = new Set();
       state.duplicateEvents = 0;
       state.lastSeq = 0;
+      state.chatTitleUpdates = new Map();
       state.clientTools = new Map();
     }
 
@@ -1660,6 +1672,7 @@
         elements.chatEmpty.textContent = 'No chats found.';
       }
 
+      chatLabelElements.clear();
       for (const chat of state.chats) {
         const item = document.createElement('li');
         const button = document.createElement('button');
@@ -1671,7 +1684,8 @@
         button.className = 'list-item';
         button.setAttribute('aria-pressed', selected ? 'true' : 'false');
         title.className = 'item-title';
-        title.textContent = itemName(chat, 'Unnamed chat');
+        title.textContent = chatLabel(chat, 'Unnamed chat');
+        chatLabelElements.set(idValue(chat.id), title);
         meta.className = 'item-meta';
         meta.textContent = `${idValue(chat.id) || 'No id'} | team ${idValue(chat.team_id) || 'No team id'}`;
         button.append(title, meta);
@@ -1713,7 +1727,7 @@
       }
 
       const isTurnActive = Boolean(state.turnId);
-      elements.selectedChatName.textContent = itemName(state.selectedChat, 'Unnamed chat');
+      elements.selectedChatName.textContent = chatLabel(state.selectedChat, 'Unnamed chat');
       elements.selectedChatId.textContent = idValue(state.selectedChat.id) || 'No id';
       elements.selectedChatTeam.textContent = idValue(state.selectedChat.team_id) || 'No team id';
       elements.turnId.textContent = state.turnId || 'No active turn.';
@@ -2892,6 +2906,7 @@
           return [];
         }
         state.chats = dataArray(payload);
+        reapplyChatTitleUpdates(requestId);
         const previousId = state.selectedChat ? state.selectedChat.id : null;
         const requested = preferredId === null
           ? state.selectedChat
@@ -3147,7 +3162,7 @@
     }
 
     const TURN_TERMINAL_TYPES = ['turn.completed', 'turn.cancelled', 'turn.failed'];
-    const NON_ACTIVITY_TYPES = ['agent.text.delta', 'agent.text.done', 'agent.reasoning.delta', 'agent.reasoning.done', 'agent.done', 'agent.delegated', 'turn.started', 'agent.context.compacting', 'agent.context.compacted'];
+    const NON_ACTIVITY_TYPES = ['agent.text.delta', 'agent.text.done', 'agent.reasoning.delta', 'agent.reasoning.done', 'agent.done', 'agent.delegated', 'turn.started', 'agent.context.compacting', 'agent.context.compacted', 'chat.title.updated'];
 
     function strandedNote(closeStatus) {
       return closeStatus === 'cancelled' ? 'Closed at cancellation without a result.' : 'Closed at terminal without a recorded result.';
@@ -3282,6 +3297,45 @@
       refreshCompactionEntry(entry);
     }
 
+    function applyChatTitleUpdate(event, data) {
+      const title = titleValue(data.title);
+      const chatId = idValue(event.chat_id);
+      const selected = state.selectedChat;
+      if (!title || !selected || !sameId(selected.id, chatId)) {
+        return;
+      }
+      const sequence = Number(event.seq);
+      const previous = state.chatTitleUpdates.get(chatId);
+      if (!Number.isFinite(sequence) || (previous && sequence <= previous.seq)) {
+        return;
+      }
+      state.chatTitleUpdates.set(chatId, { seq: sequence, title, chatsRequest: state.chatsRequest });
+      selected.title = title;
+      for (const chat of state.chats) {
+        if (sameId(chat.id, chatId)) {
+          chat.title = title;
+        }
+      }
+      const label = chatLabelElements.get(chatId);
+      if (label) {
+        label.textContent = chatLabel(selected, 'Unnamed chat');
+      }
+      addTranscriptEntry({ kind: 'activity', label: 'Chat title updated', detail: title, seq: event.seq, tone: '' });
+    }
+
+    function reapplyChatTitleUpdates(requestId) {
+      for (const [chatId, update] of state.chatTitleUpdates) {
+        if (update.chatsRequest < requestId) {
+          continue;
+        }
+        for (const chat of state.chats) {
+          if (sameId(chat.id, chatId)) {
+            chat.title = update.title;
+          }
+        }
+      }
+    }
+
     function addEvent(event) {
       if (!event || typeof event !== 'object') {
         setStreamMessage('Stream error: Received an invalid event.', 'error');
@@ -3372,6 +3426,8 @@
         state.orchestrator.text = '';
         state.orchestrator.reasoning = '';
         state.orchestrator.entry = null;
+      } else if (type === 'chat.title.updated') {
+        applyChatTitleUpdate(event, data);
       }
 
       if (subagent && ['agent.tool.start', 'agent.tool.request'].includes(type)) {

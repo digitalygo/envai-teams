@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Configurazione: modifica qui se la porta dell'edge e' diversa.
+HOST="${HOST:-127.0.0.1}"
 PORT="${PORT:-3333}"
 EDGE_URL="${EDGE_URL:-http://localhost:8111}"
 OPEN_BROWSER="${OPEN_BROWSER:-1}"
@@ -13,7 +13,7 @@ if ! command -v node >/dev/null 2>&1; then
   exit 1
 fi
 
-URL="http://localhost:${PORT}"
+URL="http://${HOST}:${PORT}"
 
 echo "Debug ui:"
 echo "  pagina: ${URL}"
@@ -33,6 +33,7 @@ if [ "${OPEN_BROWSER}" = "1" ]; then
 fi
 
 exec env \
+  HOST="${HOST}" \
   PORT="${PORT}" \
   EDGE_URL="${EDGE_URL}" \
   node server.mjs
