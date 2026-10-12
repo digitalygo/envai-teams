@@ -1372,6 +1372,7 @@ components:
         - workspace_id
         - user_id
         - team_id
+        - title
         - created_at
         - updated_at
       properties:
@@ -1396,6 +1397,13 @@ components:
             creation validates that the team exists and belongs to the chat
             owner, 422 otherwise.
           example: team_01j5abcdefghjkmnpqrstvwxyz
+        title:
+          type:
+            - string
+            - 'null'
+          maxLength: 255
+          readOnly: true
+          description: Server/runtime-managed chat title, null before it is generated
         created_at:
           type: string
           format: date-time

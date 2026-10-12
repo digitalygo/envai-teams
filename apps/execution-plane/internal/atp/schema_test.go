@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 
@@ -116,6 +117,7 @@ func TestSchemaKnownEventTypesValidate(t *testing.T) {
 		"turn.cancelled":           newEnvelope("turn.cancelled", `{"turn_id":"`+validTurnID+`","reason":"user_cancelled","usage":`+usage+`,"cost":0.5,"chat_usage":`+usage+`,"chat_cost":0.5}`),
 		"turn.failed":              newEnvelope("turn.failed", `{"turn_id":"`+validTurnID+`","code":"provider_error","message":"boom","usage":`+usage+`,"cost":0.5,"chat_usage":`+usage+`,"chat_cost":0.5}`),
 		"turn.steered":             newEnvelope("turn.steered", `{"turn_id":"`+validTurnID+`","text":"vai","target_agent_id":"`+validAgentID+`"}`),
+		"chat.title.updated":       newEnvelope("chat.title.updated", `{"title":"Titolo della chat"}`),
 		"agent.started":            newAgentEnvelope("agent.started", `{"name":"researcher","role":"member","model":"m","parent_id":null}`),
 		"agent.plan":               newAgentEnvelope("agent.plan", `{"plan":"p"}`),
 		"agent.text.delta":         newAgentEnvelope("agent.text.delta", `{"delta":"d"}`),
@@ -237,6 +239,13 @@ func TestSchemaNegativeSpecimens(t *testing.T) {
 		"ping with seq":                     `{"v":2,"id":"` + validEvtID + `","seq":1,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":null,"agent":null,"type":"ping","data":{}}`,
 		"ping with turn":                    `{"v":2,"id":"` + validEvtID + `","seq":0,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":"` + validTurnID + `","agent":null,"type":"ping","data":{}}`,
 		"turn.completed missing chat_usage": newEnvelope("turn.completed", `{"turn_id":"`+validTurnID+`","usage":{"input_tokens":1,"output_tokens":2,"cost_usd":0.1,"duration_ms":3},"cost":0.1,"finish_reason":"stop"}`),
+		"chat title empty":                  newEnvelope("chat.title.updated", `{"title":""}`),
+		"chat title blank":                  newEnvelope("chat.title.updated", `{"title":"   "}`),
+		"chat title newline":                newEnvelope("chat.title.updated", `{"title":"a\nb"}`),
+		"chat title too long":               newEnvelope("chat.title.updated", `{"title":"`+strings.Repeat("a", 256)+`"}`),
+		"chat title extra field":            newEnvelope("chat.title.updated", `{"title":"a","extra":1}`),
+		"chat title with agent":             newAgentEnvelope("chat.title.updated", `{"title":"a"}`),
+		"chat title null turn":              `{"v":2,"id":"` + validEvtID + `","seq":1,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":null,"agent":null,"type":"chat.title.updated","data":{"title":"a"}}`,
 	}
 	for name, raw := range cases {
 		if err := validateRaw(t, sch, name, raw); err == nil {

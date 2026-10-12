@@ -16,13 +16,14 @@ The envelope is `{v, id, seq, ts, chat_id, turn_id, agent, type, data}`:
 positive `seq` values order replayable events while the chat runtime remains
 resident; wire-only `ping` uses `seq: 0`. `turn_id` is the nullable orchestrator
 completion id `cmpl_<ulid>` the event belongs to (null for `ping`), `agent` is
-null for `turn.*`, `ping` and `approval.response`, and `type` discriminates
-`data`. The schema declares 28 event types across `turn.*`, `agent.*`, `approval.*`
-and `ping`, plus the shared `Envelope`, `Agent`, `Usage` and `ToolKind` shapes
-and a forward compatible `Event` union: known payloads validate strictly, an
-unknown or future `type` still validates as a plain envelope, so clients ignore
-what they do not know (additive-only extension within `v`). The current gateway
-emits and advertises 17 of the 28 types; the declared-only ones (`agent.plan`,
+null for `turn.*`, `ping`, `approval.response` and `chat.title.updated`, and
+`type` discriminates `data`. The schema declares 29 event types across
+`turn.*`, `agent.*`, `chat.*`, `approval.*` and `ping`, plus the shared
+`Envelope`, `Agent`, `Usage` and `ToolKind` shapes and a forward compatible
+`Event` union: known payloads validate strictly, an unknown or future `type`
+still validates as a plain envelope, so clients ignore what they do not know
+(additive-only extension within `v`). The current gateway emits and advertises
+18 of the 29 types; the declared-only ones (`agent.plan`,
 `agent.reasoning.*`, `agent.tool.delta`, `agent.escalate`,
 `agent.escalation.result`, `agent.artifact`, `agent.failed` and `approval.*`)
 are reserved. `Usage` requires `input_tokens`, `output_tokens`, `cost_usd` and
@@ -54,7 +55,11 @@ The control plane registers the user-scoped client tools
 visibility when listed in `agent_definitions.external_tools_enabled`.
 The chat is
 the only execution entity: one chat holds one history and hosts many turns,
-with no parallel run or session lifecycle. The control plane (Laravel)
+with no parallel run or session lifecycle, and carries a server-managed
+nullable `title` (at most 255 characters) returned by create, get and list.
+The API has no rename endpoint and ignores a client-supplied `title` on
+create, because the field is neither validated as input nor mass assignable.
+The control plane (Laravel)
 exposes workspaces, chats, completion metadata, agent definitions, teams, the
 LLM model catalog, api keys, image operations, signed artifacts, provider
 webhooks, the workspace files api (read, write, download and pdf conversion of
@@ -73,7 +78,10 @@ Client tools are user-scoped resources registered on the control plane
 a client tool only when its name is in `agent_definitions.external_tools_enabled`
 and the tool is registered by the same user; no derived restrictions apply. At
 runtime the execution plane reads the registry directly from Postgres
-(`user_tools`) with a 60 second cache per user.
+(`user_tools`) with a 60 second cache per user. `set_chat_title` is a reserved
+platform tool name: the control plane rejects it at registration, the execution
+plane never treats it as a client tool, and the built-in `server` tool of that
+name is offered only to the orchestrator.
 
 When an agent calls a client tool the gateway emits `agent.tool.request` with
 `kind: "client"` and an EdDSA signature (same Ed25519 key family that signs the

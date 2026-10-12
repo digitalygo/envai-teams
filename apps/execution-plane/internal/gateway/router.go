@@ -53,6 +53,7 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	}
 	store := orchestrator.NewStore(pool)
 	rt := orchestrator.NewRuntime(store, provider, subCfg)
+	rt.SetChatTitleStore(store)
 
 	// Client tools wiring: the user registry is ALWAYS installed so
 	// the runtime resolves the registered tools of every calling user (DRC

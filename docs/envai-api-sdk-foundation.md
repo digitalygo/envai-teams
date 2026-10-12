@@ -205,9 +205,9 @@ Tutti i path di questa sezione sono relativi al `base_url` che termina con `/api
 | POST | `/chats/{chat_id}/restore` | `chats.restore` | `RestoreChatAccepted` |
 | GET | `/capabilities` | `capabilities.get` | versione protocollo, eventi e feature |
 
-La risposta corrente di `capabilities` annuncia in `features`: `replay`, `fork`, `restore`, `ping`, `background_delegation` e `client_tools`; `steer` e `approval` sono assenti. `event_types` elenca esattamente i 17 tipi emessi dal gateway: `ping`, i cinque `turn.*` (incluso `turn.steered`), gli undici `agent.*` realmente emessi (`agent.started`, `agent.text.delta`, `agent.text.done`, `agent.delegated`, `agent.tool.start`, `agent.tool.complete`, `agent.tool.request`, `agent.tool.result`, `agent.context.compacting`, `agent.context.compacted`, `agent.done`) e nessun tipo approvazione. `families` contiene `turn` e `agent`.
+La risposta corrente di `capabilities` annuncia in `features`: `replay`, `fork`, `restore`, `ping`, `background_delegation`, `client_tools` e `chat_title`; `steer` e `approval` sono assenti. `event_types` elenca esattamente i 18 tipi emessi dal gateway: `ping`, i cinque `turn.*` (incluso `turn.steered`), gli undici `agent.*` realmente emessi (`agent.started`, `agent.text.delta`, `agent.text.done`, `agent.delegated`, `agent.tool.start`, `agent.tool.complete`, `agent.tool.request`, `agent.tool.result`, `agent.context.compacting`, `agent.context.compacted`, `agent.done`), il solo `chat.title.updated` per la famiglia `chat` e nessun tipo approvazione. `families` contiene `turn`, `agent` e `chat`.
 
-Restano quindi due cose distinte: `events.json` dichiara 28 tipi evento e `capabilities.event_types` è la discovery positiva dei 17 tipi emessi adesso. Gli altri tipi (`agent.plan`, `agent.reasoning.delta`, `agent.reasoning.done`, `agent.tool.delta`, `agent.escalate`, `agent.escalation.result`, `agent.artifact`, `agent.failed` e i tre `approval.*`) validano contro lo schema ma lo stream corrente non li emette. Lo SDK deve usare `events.json` per il parsing tipizzato e le capabilities per abilitare le feature opzionali, senza rifiutare un evento valido perché non annunciato.
+Restano quindi due cose distinte: `events.json` dichiara 29 tipi evento e `capabilities.event_types` è la discovery positiva dei 18 tipi emessi adesso. Gli altri tipi (`agent.plan`, `agent.reasoning.delta`, `agent.reasoning.done`, `agent.tool.delta`, `agent.escalate`, `agent.escalation.result`, `agent.artifact`, `agent.failed` e i tre `approval.*`) validano contro lo schema ma lo stream corrente non li emette. Lo SDK deve usare `events.json` per il parsing tipizzato e le capabilities per abilitare le feature opzionali, senza rifiutare un evento valido perché non annunciato.
 
 `POST /chats/{chat_id}/messages` risponde `503 server_error` con code `gateway_draining` mentre il gateway è in drain: nessun turno parte.
 
@@ -363,7 +363,7 @@ Ogni evento ha questa forma:
 }
 ```
 
-`turn_id` è `null` per `ping`. `agent` è `null` per gli eventi `turn.*`, `ping` e `approval.response`. I valori `seq` positivi sono l'unica autorità di ordinamento e sono monotoni per chat, continui attraverso più turni. Il `ping` wire-only usa `seq: 0` e non partecipa al replay.
+`turn_id` è `null` per `ping`. `agent` è `null` per gli eventi `turn.*`, `ping` e `approval.response`, e per l'evento a livello chat `chat.title.updated`. I valori `seq` positivi sono l'unica autorità di ordinamento e sono monotoni per chat, continui attraverso più turni. Il `ping` wire-only usa `seq: 0` e non partecipa al replay.
 
 Lo SDK deve controllare `v`. Una versione non supportata deve produrre un errore di protocollo chiaro prima di interpretare il payload.
 
@@ -406,7 +406,11 @@ Gli eventi approvazione sono:
 - `approval.response`
 - `approval.expire`
 
-La tassonomia sopra è quella dichiarata da `events.json`, 28 tipi in totale. Il gateway corrente ne emette 17: `ping`, `turn.started`, `turn.completed`, `turn.cancelled`, `turn.failed`, `turn.steered`, `agent.started`, `agent.text.delta`, `agent.text.done`, `agent.delegated`, `agent.tool.start`, `agent.tool.complete`, `agent.tool.request`, `agent.tool.result`, `agent.context.compacting`, `agent.context.compacted`, `agent.done`. Gli SDK devono accettare anche i tipi dichiarati ma non emessi, perché additive e già schema-validi.
+Gli eventi chat sono:
+
+- `chat.title.updated`
+
+La tassonomia sopra è quella dichiarata da `events.json`, 29 tipi in totale. Il gateway corrente ne emette 18: `ping`, `turn.started`, `turn.completed`, `turn.cancelled`, `turn.failed`, `turn.steered`, `agent.started`, `agent.text.delta`, `agent.text.done`, `agent.delegated`, `agent.tool.start`, `agent.tool.complete`, `agent.tool.request`, `agent.tool.result`, `agent.context.compacting`, `agent.context.compacted`, `agent.done`, `chat.title.updated`. Gli SDK devono accettare anche i tipi dichiarati ma non emessi, perché additive e già schema-validi.
 
 Un evento con `type` sconosciuto deve essere restituito come `UnknownEvent` con envelope e JSON `data` intatti. Non deve interrompere lo stream. Nuovi tipi sono additive; una rottura dell'envelope incrementa `v`.
 
@@ -434,7 +438,32 @@ I delta di subagent, reasoning e tool non devono essere concatenati al testo fin
 
 In modalità foreground il parent si sospende fino al completamento del figlio. In modalità background gli eventi parent e child possono interlecciarsi. Lo SDK non deve assumere che gli eventi di un agente siano contigui.
 
-### 11.7 Tool di piattaforma
+### 11.7 Titolo della chat
+
+`chat.title.updated` è un evento a livello chat con payload `{ title }`: `agent`
+è `null` e `turn_id` è il turno corrente. Al primo turno di una chat senza
+titolo il gateway lo genera prima della prima risposta dell'assistente ed
+emette l'evento solo dopo che la scrittura è persistita; anche i rename
+successivi persistono prima di emettere e un titolo invariato non produce
+eventi. La generazione è una chiamata separata non stream con lo stesso modello
+dell'orchestratore e un timeout di 15 secondi.
+
+Se la chiamata fallisce o il testo non supera la normalizzazione, il gateway
+deriva un titolo deterministico dal messaggio utente normalizzato e troncato a
+80 rune; se la derivazione resta vuota per un primo messaggio non blank (per
+esempio composto solo da caratteri di controllo), il gateway usa il default
+finale `Chat`. Usage e costo della chiamata di titolo si sommano al totale del
+turno.
+
+Lo SDK deve esporre l'evento come aggiornamento osservabile a livello chat, non
+come evento terminale: il turno termina soltanto con `turn.completed`,
+`turn.cancelled` o `turn.failed`, secondo la sezione 11.4. L'evento segue la
+retention non durevole dello stream descritta nella sezione 12; dopo eviction o
+restart lo SDK legge il titolo persistito con `chats.get` sul control plane e
+non dal replay. `restore` non cambia il titolo e `fork` non copia il metadato
+nella chat di destinazione.
+
+### 11.8 Tool di piattaforma
 
 I tool `server`, `knowledge` e `code` usano:
 
@@ -446,7 +475,7 @@ agent.tool.complete
 
 Il campo `kind` distingue il luogo di esecuzione. Gli SDK devono preservare i payload strutturati di `result` e non convertirli sempre in stringa.
 
-### 11.8 Usage e costo
+### 11.9 Usage e costo
 
 `Usage` include almeno:
 
@@ -803,7 +832,7 @@ Sono già presenti:
 - completion metadata-only con usage e costo
 - workspace files e conversione PDF
 
-Lo snapshot iniziale analizzato registrava due divergenze oggi risolte: i terminali Go potevano omettere `duration_ms` in `chat_usage` e `GET /capabilities` non elencava in modo completo i tipi emessi. Il runtime corrente emette usage completo e la risposta di capabilities elenca esattamente i 17 tipi emessi, quindi va usata come discovery positiva e non come allowlist del parser: i tipi dichiarati ma non emessi (plan, reasoning, escalation, artifact, approval) restano validi in `events.json`.
+Lo snapshot iniziale analizzato registrava due divergenze oggi risolte: i terminali Go potevano omettere `duration_ms` in `chat_usage` e `GET /capabilities` non elencava in modo completo i tipi emessi. Il runtime corrente emette usage completo e la risposta di capabilities elenca esattamente i 18 tipi emessi, quindi va usata come discovery positiva e non come allowlist del parser: i tipi dichiarati ma non emessi (plan, reasoning, escalation, artifact, approval) restano validi in `events.json`.
 
 La risoluzione approval è dichiarata dal protocollo ma l'endpoint Go è ancora uno stub `409` e i tipi `approval.*` non sono annunciati. L'attach SSE presenta inoltre una finestra tra replay e registrazione della subscription live; il workaround basato su `ping` riduce la race per i nuovi turni ma non sostituisce una subscribe atomica. Replay, checkpoint e sequence non sopravvivono a eviction o restart.
 
@@ -819,7 +848,7 @@ Prima di iniziare le implementazioni nei diversi linguaggi occorre stabilizzare 
 2. Rendere durevoli epoch, cursore ed eventi oppure specificare e segnalare esplicitamente `cursor_expired` dopo retention, eviction e restart.
 3. Rendere atomici replay e subscribe nel gateway, aggiungendo un test concorrente che impedisca perdite durante l'attach SSE.
 4. Rendere l'idratazione fail-closed quando contesto persistito o JSON non sono leggibili.
-5. (risolto) `GET /capabilities` elenca esattamente i 17 tipi evento emessi e le sei feature disponibili; mantenerlo allineato quando cambia l'unione emessa.
+5. (risolto) `GET /capabilities` elenca esattamente i 18 tipi evento emessi e le sette feature disponibili; mantenerlo allineato quando cambia l'unione emessa.
 6. Validare entrambi i file machine-readable in CI, compresi gli external `$ref`; la suite `internal/atp` copre già il lato eventi (jsonschema v6 test-only e `AssertFormat` su `events.json#/$defs/Event`).
 7. Pubblicare fixture ATP e HTTP condivise.
 8. Definire il comportamento ufficiale della capability approval finché l'endpoint è uno stub.

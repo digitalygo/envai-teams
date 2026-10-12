@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -152,6 +153,9 @@ type Runtime struct {
 	writer    completions.Writer
 	clientReg clienttools.Registry
 
+	chatTitleStore ChatTitleStore
+	titleTimeout   time.Duration
+
 	finalizationGrace time.Duration
 }
 
@@ -166,12 +170,17 @@ type activeTurn struct {
 // primaryTools names the orchestrator-primary tools always denied to
 // subagents in the permission derivation.
 func NewRuntime(resolver TeamResolver, provider Provider, cfg subagent.Config, primaryTools ...string) *Runtime {
+	tools := append([]string(nil), primaryTools...)
+	if !slices.Contains(tools, setChatTitleToolName) {
+		tools = append(tools, setChatTitleToolName)
+	}
 	return &Runtime{
 		resolver:     resolver,
 		provider:     provider,
 		cfg:          cfg,
-		primaryTools: append([]string(nil), primaryTools...),
+		primaryTools: tools,
 		compaction:   CompactionConfigFromEnv(),
+		titleTimeout: defaultChatTitleTimeout,
 		active:       make(map[string]*activeTurn),
 		children:     make(map[string]*childTask),
 	}
@@ -421,6 +430,10 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 	}
 	if !admitted {
 		return rt.finish(st, errTurnCancelled)
+	}
+
+	if err := rt.ensureChatTitle(st); err != nil {
+		return rt.finish(st, err)
 	}
 
 	for {

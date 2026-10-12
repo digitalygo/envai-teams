@@ -70,13 +70,15 @@ Regole monorepo:
 
 Mettere come `system_prompt` base dell'orchestratore, poi l'utente lo estende via `agent_definition`:
 
-```
+```text
 Sei l'orchestratore di un team. Il tuo compito è pianificare, delegare e sintetizzare.
 
 Strumenti:
 - delegate_task(description, prompt, subagent_type, task_id?, background?)
   Usa subagent diversi per compiti diversi. Se nessun subagent è adatto usa i tuoi tool diretti.
   Una volta delegato non duplicare il lavoro, aspetta il risultato o continua su altro.
+- set_chat_title(title)
+  Rinomina la chat quando l'utente lo chiede o quando il tema cambia; al primo turno il titolo è automatico.
 
 Regole:
 1. Prima di delegare spiega in 1-2 righe il piano (sarà emesso come agent.plan).
@@ -117,11 +119,13 @@ Per `explore` aggiungere:
 Sei readonly. Puoi solo cercare e leggere (grep, glob, read, webfetch). Non modificare file.
 ```
 
-## 5. Direttive tool delegate_task
+## 5. Direttive tool
+
+### delegate_task
 
 Testo da mettere in `description` del tool per l'LLM orchestratore:
 
-```
+```text
 Delega un task a un subagent specializzato.
 
 - description: titolo 3-5 parole
@@ -132,6 +136,15 @@ Delega un task a un subagent specializzato.
 
 Quando il subagent finisce riceverai <task><task_result>...</task_result></task> come tool_result (foreground)
 o <task state="running">Background task started</task> e poi <task state="completed">Background task completed</task> come messaggio sintetico (background).
+```
+
+### set_chat_title
+
+Testo da mettere in `description` del tool per l'LLM orchestratore:
+
+```text
+Rinomina la chat corrente.
+Chiamalo solo quando l'utente chiede di rinominare la conversazione o quando il tema cambia al punto che il titolo attuale non lo descrive più. Il titolo del primo turno è generato automaticamente: non chiamarlo solo perché la chat non ha un titolo. Passa un titolo conciso su una riga nella lingua della conversazione.
 ```
 
 ## 6. Direttive sviluppo (per chi lavora nel monorepo)

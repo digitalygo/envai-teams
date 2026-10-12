@@ -95,7 +95,7 @@ Esempio: `make artisan ARGS="migrate:fresh --seed"` invece di `vendor/bin/sail a
 
 ### Regole
 
-- Un solo Postgres, tabelle create sempre e soltanto con migration Laravel (`apps/control-plane/database/migrations`, unica fonte per Postgres): nessun altro piano o servizio crea o altera tabelle. Go non migra mai e non esegue DDL, solo `SELECT`/`INSERT`/`UPDATE` con utente limitato via `pgbouncer:6432` (Laravel via `pgsql:5432`).
+- Un solo Postgres, tabelle create sempre e soltanto con migration Laravel (`apps/control-plane/database/migrations`, unica fonte per Postgres): nessun altro piano o servizio crea o altera tabelle. Go non migra mai e non esegue DDL, solo `SELECT`/`INSERT`/`UPDATE` con utente limitato via `pgbouncer:6432` (Laravel via `pgsql:5432`). Eccezione autorizzata: Go scrive `title` e `updated_at` su `chats` con grant di colonna, sempre scoped a user/workspace/chat, nessun `UPDATE` di tabella intera.
 - Edge by path: lo stream non passa da php.
 - Path pubblici canonici sotto `/api/v1` (Laravel e Go). I path legacy `/v1`
   non sono alias supportati e non ricevono redirect, in particolare per POST e

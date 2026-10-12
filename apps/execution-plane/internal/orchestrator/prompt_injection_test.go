@@ -68,8 +68,11 @@ func TestPromptInjection(t *testing.T) {
 		t.Errorf("system prompt leaks the primary member name: %q", system)
 	}
 	// The tool offered alongside carries the same invocable types.
-	if len(calls[0].tools) != 1 {
-		t.Fatalf("tools = %+v, want [delegate_task]", calls[0].tools)
+	if len(calls[0].tools) != 2 {
+		t.Fatalf("tools = %+v, want [delegate_task set_chat_title]", calls[0].tools)
+	}
+	if calls[0].tools[1].Name != "set_chat_title" || calls[0].tools[1].Kind != ToolKindServer {
+		t.Errorf("tool[1] = %+v, want the built-in set_chat_title server tool", calls[0].tools[1])
 	}
 	if !strings.Contains(calls[0].tools[0].Description, "researcher, coder") {
 		t.Errorf("delegate_task description missing types: %q", calls[0].tools[0].Description)

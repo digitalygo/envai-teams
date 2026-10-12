@@ -4,17 +4,18 @@ Illustrative examples for the Agent Team Protocol (ATP) shared contracts in
 this package. The authoritative schemas are `events.json` (event envelope and
 payloads) and `openapi.yaml` (chat endpoints). The sequences mirror
 `docs/agent-team-protocol.md` and the payloads follow the schema sections. All
-identifiers use the repository `xxx_<ulid>` convention. The schema declares 28
-event types; the current gateway emits and advertises 17 of them.
+identifiers use the repository `xxx_<ulid>` convention. The schema declares 29
+event types; the current gateway emits and advertises 18 of them.
 
 ## Envelope
 
 Every event uses one envelope. `turn_id` is the orchestrator completion id
 `cmpl_<ulid>` of the turn the event belongs to and is null only for `ping`.
-`agent` is null for `turn.*` events and for `approval.response`; it is a
-non-null agent instance for `agent.*` and `approval.request` and
-`approval.expire`. Known payloads validate strictly; `Usage` accepts extra
-metric keys and an unknown `type` validates as a plain envelope.
+`agent` is null for `turn.*` events, `approval.response` and
+`chat.title.updated`; it is a non-null agent instance for `agent.*` and
+`approval.request` and `approval.expire`. Known payloads validate strictly;
+`Usage` accepts extra metric keys and an unknown `type` validates as a plain
+envelope.
 
 ```json
 {
@@ -59,6 +60,22 @@ data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxy5","seq":5,"ts":"2026-08-17T14:0
 data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxy6","seq":6,"ts":"2026-08-17T14:00:03Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxyz","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxyz","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"agent.done","data":{"status":"completed","summary":"Turno completato","usage":{"input_tokens":120,"output_tokens":450,"cost_usd":0.42,"duration_ms":8123,"sprite_ms":0},"duration_ms":8123}}
 data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxy7","seq":7,"ts":"2026-08-17T14:00:03Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxyz","agent":null,"type":"turn.completed","data":{"turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxyz","usage":{"input_tokens":120,"output_tokens":450,"cost_usd":0.42,"duration_ms":8123,"sprite_ms":0},"cost":0.42,"chat_usage":{"input_tokens":120,"output_tokens":450,"cost_usd":0.42,"duration_ms":8123,"sprite_ms":0},"chat_cost":0.42,"finish_reason":"completed"}}
 ```
+
+### Chat title update
+
+The first turn generates the title before the first assistant output and emits
+`chat.title.updated` only after the write succeeds; an unchanged title emits
+nothing. `agent` stays null and `turn_id` is the current turn.
+
+```text
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxa1","seq":1,"ts":"2026-08-17T15:00:00Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxa0","turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxa2","agent":null,"type":"turn.started","data":{"turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxa2","input":"Analizza il traffico dell'ultima settimana"}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxa3","seq":2,"ts":"2026-08-17T15:00:01Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxa0","turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxa2","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxa4","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"agent.started","data":{"name":"orchestrator","role":"orchestrator","model":"anthropic/claude-sonnet-4-5","parent_id":null}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxa5","seq":3,"ts":"2026-08-17T15:00:02Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxa0","turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxa2","agent":null,"type":"chat.title.updated","data":{"title":"Analisi del traffico settimanale"}}
+data: {"v":2,"id":"evt_01j5abcdefghjkmnpqrstvwxa6","seq":4,"ts":"2026-08-17T15:00:02Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxa0","turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxa2","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxa4","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"agent.text.delta","data":{"delta":"Ecco l'analisi del traffico:"}}
+```
+
+A later rename through the built-in `set_chat_title` tool emits the same event
+shape in the same turn.
 
 ### Second turn, continuous sequence
 
@@ -288,10 +305,11 @@ curl http://localhost:8081/api/v1/capabilities \
 ```json
 {
   "protocol_version": 2,
-  "families": ["turn", "agent"],
+  "families": ["turn", "agent", "chat"],
   "event_types": [
     "ping",
     "turn.started",
+    "chat.title.updated",
     "turn.completed",
     "turn.cancelled",
     "turn.failed",
@@ -309,16 +327,17 @@ curl http://localhost:8081/api/v1/capabilities \
     "agent.done"
   ],
   "tool_kinds": ["server", "client", "knowledge", "code"],
-  "features": ["replay", "fork", "restore", "ping", "background_delegation", "client_tools"]
+  "features": ["replay", "fork", "restore", "ping", "background_delegation", "client_tools", "chat_title"]
 }
 ```
 
-The current gateway advertises exactly these 17 event types and six features;
-the approval family and the declaration-only agent types are not advertised.
+The current gateway advertises exactly these 18 event types and seven
+features; the approval family and the declaration-only agent types are not
+advertised.
 
 ## Event type index
 
-The schema declares 28 event types; the `Emitted` column shows the 17 the
+The schema declares 29 event types; the `Emitted` column shows the 18 the
 current gateway emits and advertises.
 
 | Family | Type | Key data fields | Emitted |
@@ -328,6 +347,7 @@ current gateway emits and advertises.
 | Turn | `turn.cancelled` | `turn_id`, `reason`, `usage`, `cost`, `chat_usage`, `chat_cost` | yes |
 | Turn | `turn.failed` | `turn_id`, `code`, `message`, `usage`, `cost`, `chat_usage`, `chat_cost` | yes |
 | Turn | `turn.steered` | `turn_id`, `text`, `target_agent_id?` | yes |
+| Chat | `chat.title.updated` | `title` | yes |
 | System | `ping` | none | yes |
 | Agent | `agent.started` | `name`, `role`, `model`, `parent_id` | yes |
 | Agent | `agent.plan` | `plan` | no |

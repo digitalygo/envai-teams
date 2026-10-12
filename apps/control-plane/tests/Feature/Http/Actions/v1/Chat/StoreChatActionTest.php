@@ -41,6 +41,25 @@ describe('Store Chat endpoint', function (): void {
         expect($chat->team_id)->toBe($team->getKey());
     });
 
+    it('returns a null title on creation and ignores a client supplied title', function (): void {
+        $user = User::factory()->create();
+        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        $team = Team::factory()->create(['user_id' => $user->getKey()]);
+
+        $response = $this->actingAs($user)->postJson("/api/v1/workspaces/{$workspace->getKey()}/chats", [
+            'team_id' => $team->getKey(),
+            'title' => 'Client supplied title',
+        ]);
+
+        $response
+            ->assertCreated()
+            ->assertJsonPath('data.title', null)
+            ->assertJsonStructure(['data' => ['title']]);
+
+        $chat = Chat::query()->where('workspace_id', $workspace->getKey())->sole();
+        expect($chat->title)->toBeNull();
+    });
+
     it('rejects a team_id longer than 31 characters', function (): void {
         $user = User::factory()->create();
         $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);

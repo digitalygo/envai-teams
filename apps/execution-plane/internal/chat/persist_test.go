@@ -391,6 +391,34 @@ func TestEventsAreTracedSanitized(t *testing.T) {
 	}
 }
 
+func TestTraceStripsChatTitleButKeepsDelegatedTitle(t *testing.T) {
+	t.Parallel()
+
+	tr := &fakeTracer{}
+	mgr, _ := newPersistTestManager(t, nil, tr)
+	c := getTestChat(t, mgr)
+
+	c.appendTestEvent(orchestrator.NewEvent(orchestrator.EventChatTitleUpdated, nil, map[string]any{"title": "Titolo segreto"}))
+	c.appendTestEvent(orchestrator.NewEvent(orchestrator.EventAgentDelegated, &orchestrator.AgentRef{InstanceID: "ag_test", Name: "orchestrator", Role: "orchestrator"}, map[string]any{"title": "Task title", "mode": "foreground"}))
+
+	records := tr.all()
+	if len(records) != 2 {
+		t.Fatalf("trace records = %d, want 2", len(records))
+	}
+	if records[0].Type != orchestrator.EventChatTitleUpdated {
+		t.Fatalf("records[0].Type = %q, want chat.title.updated", records[0].Type)
+	}
+	if _, ok := records[0].Data["title"]; ok {
+		t.Errorf("chat.title.updated trace data = %v, want the title stripped", records[0].Data)
+	}
+	if records[1].Type != orchestrator.EventAgentDelegated {
+		t.Fatalf("records[1].Type = %q, want agent.delegated", records[1].Type)
+	}
+	if got := records[1].Data["title"]; got != "Task title" {
+		t.Errorf("agent.delegated trace title = %v, want Task title preserved", got)
+	}
+}
+
 // TestEncodeDecodeRoundTrip verifies the context JSON shape round-trips,
 // preserving the compaction marker.
 func TestEncodeDecodeRoundTrip(t *testing.T) {

@@ -26,16 +26,36 @@ describe('Get Chat endpoint', function (): void {
             ->assertJsonPath('data.workspace_id', $workspace->getKey())
             ->assertJsonPath('data.user_id', $user->getKey())
             ->assertJsonPath('data.team_id', $team->getKey())
+            ->assertJsonPath('data.title', null)
             ->assertJsonStructure([
                 'data' => [
                     'id',
                     'workspace_id',
                     'user_id',
                     'team_id',
+                    'title',
                     'created_at',
                     'updated_at',
                 ],
             ]);
+    });
+
+    it('returns the persisted title string for a titled chat', function (): void {
+        $user = User::factory()->create();
+        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        $team = Team::factory()->create(['user_id' => $user->getKey()]);
+        $chat = Chat::factory()->create([
+            'workspace_id' => $workspace->getKey(),
+            'team_id' => $team->getKey(),
+        ]);
+        $chat->title = 'Roadmap recap';
+        $chat->save();
+
+        $response = $this->actingAs($user)->getJson("/api/v1/workspaces/{$workspace->getKey()}/chats/{$chat->getKey()}");
+
+        $response
+            ->assertOk()
+            ->assertJsonPath('data.title', 'Roadmap recap');
     });
 
     it('denies access to a chat through a sibling workspace of the same owner via scoped binding (chat namespace isolation, not completion history)', function (): void {

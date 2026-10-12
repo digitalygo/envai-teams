@@ -26,6 +26,14 @@ describe('Chat', function (): void {
         expect($chat->user_id)->toBeNull();
     });
 
+    it('does not mass assign title', function (): void {
+        $chat = new Chat([
+            'title' => 'Ignored title',
+        ]);
+
+        expect($chat->title)->toBeNull();
+    });
+
     it('assigns a team by default', function (): void {
         $chat = Chat::factory()->create();
 

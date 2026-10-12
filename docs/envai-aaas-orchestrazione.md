@@ -12,8 +12,9 @@ Stack: Go gateway + container team Go + fake filesystem api + Sprite per session
 ## 2. Concetti
 
 - **team**: definizione salvata su Postgres `{orchestratore, members: [researcher, coder, explore...]}`. Ogni member ha `name`, `system_prompt`, `model` opzionale, `permission` e `mode` (`primary` o `subagent`).
-- **chat**: l'unica entità di esecuzione (conversazione). Ogni chat ha `chat_id` (e `workspace_id`). Un turno si apre quando il gateway accetta un messaggio e termina solo con l'evento terminale dell'orchestratore. La catena di delega si ricostruisce da `agent.parent_id` (null per l'orchestratore, valorizzato per il subagent) e serve a calcolare `depth`.
-- **delegate_task**: unico tool visto dall'orchestratore. Non è un tool esterno, è intercettato dal gateway.
+- **chat**: l'unica entità di esecuzione (conversazione). Ogni chat ha `chat_id` (e `workspace_id`) e un `title` nullable gestito server-side (max 255), restituito da create/get/list e non impostabile via API. Un turno si apre quando il gateway accetta un messaggio e termina solo con l'evento terminale dell'orchestratore. La catena di delega si ricostruisce da `agent.parent_id` (null per l'orchestratore, valorizzato per il subagent) e serve a calcolare `depth`.
+- **delegate_task**: tool di delega visto dall'orchestratore. Non è un tool esterno, è intercettato dal gateway.
+- **set_chat_title**: tool built-in `server` sempre disponibile all'orchestratore, non configurabile in `external_tools_enabled` e mai visibile ai subagent. Rinomina la chat con un `title` senza argomenti di routing.
 
 ```
 orchestratore (LLM) --tool_call delegate_task--> gateway Go --goroutine--> subagent (LLM)
@@ -21,9 +22,9 @@ orchestratore (LLM) --tool_call delegate_task--> gateway Go --goroutine--> subag
 
 Per il chiamante esterno resta un unico stream SSE per `chat_id`, multiplexato con l'envelope `{v, id, seq, ts, chat_id, turn_id, agent: {instance_id, name, role, parent_id}, type, data}` (vedi agent-team-protocol §4).
 
-## 3. Tool delegate_task
+## 3. Tool dell'orchestratore
 
-Unico tool esposto all'orchestratore:
+Tool di delega esposto all'orchestratore:
 
 ```json
 {
@@ -48,6 +49,26 @@ Variante parallela esplicita (opzionale, altrimenti N tool call nello stesso tur
 ```json
 { "name": "delegate_tasks", "parameters": { "tasks": [{ "description", "prompt", "subagent_type" }] } }
 ```
+
+### Tool set_chat_title
+
+Tool built-in `server` esposto all'orchestratore insieme a `delegate_task`, sempre disponibile e mai letto da `external_tools_enabled`. Schema degli argomenti:
+
+```json
+{
+  "name": "set_chat_title",
+  "parameters": {
+    "type": "object",
+    "required": ["title"],
+    "additionalProperties": false,
+    "properties": {
+      "title": { "type": "string", "minLength": 1, "maxLength": 255 }
+    }
+  }
+}
+```
+
+Il gateway normalizza il valore collassando lo whitespace Unicode a singoli spazi e applicando il trim, poi rifiuta titoli vuoti, con caratteri di controllo, UTF-8 non valido o oltre 255 rune. Un titolo identico a quello persistito è un no-op senza evento. Nessun argomento di routing è accettato: `workspace_id`, `chat_id` e `user_id` restano scope dell'esecuzione.
 
 Istruzioni nel prompt dell'orchestratore (vedi direttive):
 
@@ -185,7 +206,7 @@ Un unico stream per `chat_id`, multiplexato. Ogni evento usa l'envelope `{v, id,
 
 Il protocollo (agent-team-protocol §7) usa un namespace neutro. Gli eventi del team sono:
 
-- `turn.started`, `turn.completed`, `turn.cancelled`, `turn.failed`, `turn.steered`, `ping`
+- `turn.started`, `turn.completed`, `turn.cancelled`, `turn.failed`, `turn.steered`, `chat.title.updated`, `ping`
 - `agent.started`, `agent.plan`, `agent.text.delta`, `agent.text.done`, `agent.reasoning.delta`, `agent.reasoning.done`, `agent.delegated`, `agent.done`, `agent.failed`
 - `agent.tool.start`, `agent.tool.delta`, `agent.tool.complete`, `agent.tool.request`, `agent.tool.result` con discriminatore `kind ∈ {server, client, knowledge, code}`
 - `agent.escalate`, `agent.escalation.result`, `approval.request`, `approval.response`, `approval.expire`
@@ -194,6 +215,12 @@ Il protocollo (agent-team-protocol §7) usa un namespace neutro. Gli eventi del 
 `turn.completed` e `agent.done` portano `usage` e `cost_usd`. La delega non è un tipo a sé: l'orchestratore emette `agent.delegated` e il child `agent.started`, collegati da `parent_id`.
 
 Il client distingue orchestratore e subagent dal campo `agent` (per `role`), non da stream separati.
+
+### Titolo della chat
+
+`chat.title.updated` porta esattamente `{title}`, `agent` null, `turn_id` del turno corrente e `seq` positivo, ed è emesso solo durante un turno e solo dopo che la scrittura è persistita. Al primo turno, se la chat non ha ancora un titolo, il gateway lo genera prima della prima risposta dell'assistente con una chiamata separata non-stream allo stesso modello dell'orchestratore e un prompt dedicato: 3-8 parole, stessa lingua del messaggio utente. Il timeout è 15 secondi; se la chiamata fallisce o il testo non supera la normalizzazione, il gateway usa un fallback deterministico ricavato dal messaggio utente normalizzato e troncato a 80 rune; se la derivazione resta vuota per un primo messaggio non blank (per esempio composto solo da caratteri di controllo), il gateway usa il default finale `Chat`. Usage e costo della chiamata di titolo si sommano al totale del turno. Un errore di lettura o scrittura dello store del titolo chiude il turno con `title_update_failed` prima della risposta normale; con il tool built-in l'errore resta un tool result strutturato e il turno prosegue.
+
+Il titolo vive nella colonna `chats.title` (nullable, max 255) e sullo stream: non entra in `completions` e il trace eventi registra l'evento con payload vuoto, senza toccare i `title` di `agent.delegated`. `restore` non cambia il titolo e `fork` non copia il metadato nel destination, che può generarne uno proprio al primo turno.
 
 ## 12. Fake filesystem e Sprite
 
@@ -207,6 +234,7 @@ Il client distingue orchestratore e subagent dal campo `agent` (per `role`), non
 gateway (Go, per chat_id)
   ├── parentLoop (orchestratore)
   │     ├── riceve messages + jwt validato via JWKS
+  │     ├── genera o riusa il titolo della chat (chat.title.updated)
   │     ├── chiama LLM orchestratore con tool delegate_task
   │     ├── intercetta tool_call, crea l'istanza child, valida depth/permessi/modello
   │     ├── foreground: wait su childDone
