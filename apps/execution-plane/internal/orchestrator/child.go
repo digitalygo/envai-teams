@@ -14,6 +14,7 @@ import (
 
 func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member Member, derived subagent.PermissionSet, prompt, parentModel string, child *childTask) (string, error) {
 	ctx = usage.WithPurpose(ctx, "subagent", member.Agent.ID)
+	ctx = usage.WithCostObserver(ctx, &child.costs)
 	c := child.completion
 	if c.Model == "" {
 		c.Model = parentModel
@@ -94,6 +95,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		var res ProviderResponse
 		var err error
 		var streamed string
+		finishCost := usage.BeginCost(ctx)
 		if sp, ok := rt.provider.(StreamingProvider); ok {
 			res, err = sp.ChatStream(ctx, c.Model, history, tools, func(delta string) error {
 				streamed += delta
@@ -102,13 +104,14 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		} else {
 			res, err = rt.provider.Chat(ctx, c.Model, history, tools)
 		}
+		finishCost(providerCostObservation(res, err))
+		child.addProviderUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
 		if err != nil {
 			if ctx.Err() != nil {
 				return "", errChildCancelled
 			}
 			return "", err
 		}
-		child.addProviderUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
 		if ctx.Err() != nil {
 			return "", errChildCancelled
 		}
@@ -164,13 +167,23 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					return "", err
 				}
 				toolStarted := time.Now()
+				toolCosts := &providerCostState{}
+				toolCtx := usage.AddCostObserver(ctx, toolCosts)
 				var content string
 				var isError bool
 				var usage map[string]any
 				if rt.wikiService() != nil && wiki.Allowed("retrieval", tc.Name) {
-					content, isError = rt.executeWikiTool(ctx, child.st, tc)
+					content, isError = rt.executeWikiTool(toolCtx, child.st, tc)
 				} else {
 					content, _, isError, usage = rt.executeSubagentTool(ctx, child.st.fs, ce, tc)
+				}
+				cost, unknown, _ := toolCosts.freeze()
+				if usage == nil {
+					usage = map[string]any{}
+				}
+				usage["cost_usd"] = cost
+				if unknown {
+					usage["cost_usd"] = nil
 				}
 				child.addToolCall()
 				if usage != nil && !sessionActive {
@@ -225,7 +238,7 @@ func appendContextUpdateMessages(history []Message, ups []string) []Message {
 
 func toolCompleteUsage(extra map[string]any, elapsed time.Duration) map[string]any {
 	out := UsageObject(Usage{}, 0, elapsed.Milliseconds())
-	for _, key := range []string{"sprite_ms", "sprite_ram_gb_ms"} {
+	for _, key := range []string{"sprite_ms", "sprite_ram_gb_ms", "cost_usd"} {
 		if v, ok := extra[key]; ok {
 			out[key] = v
 		}

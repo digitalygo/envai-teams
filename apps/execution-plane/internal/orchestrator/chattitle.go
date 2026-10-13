@@ -260,10 +260,12 @@ func (rt *Runtime) generateChatTitle(st *turnState) (string, ProviderResponse, e
 	}
 	ctx, cancel := context.WithTimeout(st.ctx, timeout)
 	defer cancel()
+	finishCost := usage.BeginCost(st.ctx)
 	res, err := rt.provider.Chat(usage.WithPurpose(ctx, "title", st.team.Orchestrator.ID), st.model, []Message{
 		{Role: "system", Content: chatTitleSystemPrompt},
 		{Role: "user", Content: input},
 	}, nil)
+	finishCost(providerCostObservation(res, err))
 	if err != nil {
 		return "", res, err
 	}

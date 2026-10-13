@@ -68,7 +68,10 @@ func (c *Classifier) Classify(ctx context.Context, actor Actor, catalog Categori
 	if reclassification {
 		purpose = "reclassification"
 	}
-	result, err := c.Provider.Decide(usage.WithScope(ctx, actor.Scope(purpose)), request)
+	finishCost := usage.BeginCost(ctx)
+	result, err := c.Provider.Decide(classifierContext(ctx, actor, purpose), request)
+	amount, _ := usage.Decimal(result.Usage.Cost)
+	finishCost(usage.CostObservation{Amount: amount, Currency: "USD", NotInvoked: errors.Is(err, usage.ErrUntracked)})
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +123,10 @@ func (c *Classifier) Query(ctx context.Context, actor Actor, catalog Index, cate
 			result.Errors = append(result.Errors, "input_too_large")
 			continue
 		}
-		response, err := c.Provider.Decide(usage.WithScope(ctx, actor.Scope("category_query")), request)
+		finishCost := usage.BeginCost(ctx)
+		response, err := c.Provider.Decide(classifierContext(ctx, actor, "category_query"), request)
+		amount, _ := usage.Decimal(response.Usage.Cost)
+		finishCost(usage.CostObservation{Amount: amount, Currency: "USD", NotInvoked: errors.Is(err, usage.ErrUntracked)})
 		if err == nil {
 			err = response.Validate(request)
 		}
@@ -145,4 +151,13 @@ func (c *Classifier) Query(ctx context.Context, actor Actor, catalog Index, cate
 		return *result.Entries[i].Score > *result.Entries[j].Score
 	})
 	return result, nil
+}
+
+func classifierContext(ctx context.Context, actor Actor, purpose string) context.Context {
+	scope := actor.Scope(purpose)
+	current, ok := usage.FromContext(ctx)
+	if ok && current.UserID == scope.UserID && current.WorkspaceID == scope.WorkspaceID && current.OriginType == scope.OriginType && current.OriginID == scope.OriginID {
+		scope.AgentID = current.AgentID
+	}
+	return usage.WithScope(ctx, scope)
 }

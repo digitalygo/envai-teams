@@ -315,6 +315,7 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 		clientTools:      req.ClientTools,
 	}
 	st.lifecycle = newTurnLifecycle(turnCtx, sink, parent)
+	st.ctx = usage.WithCostObserver(st.ctx, &st.lifecycle.costs)
 	st.lifecycle.prepareTerminal = req.PrepareTerminal
 	if rt.usageReporter != nil {
 		st.lifecycle.beforeTerminal = func(completion *Completion) {

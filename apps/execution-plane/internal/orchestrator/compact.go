@@ -122,11 +122,13 @@ func (rt *Runtime) compactHistory(st *turnState, idx int) (string, error) {
 		{Role: "system", Content: contextCompactionSystemPrompt},
 		{Role: "user", Content: renderConversation(st.history[:idx])},
 	}
+	finishCost := usage.BeginCost(st.ctx)
 	res, err := rt.provider.Chat(usage.WithPurpose(st.ctx, "compaction", st.team.Orchestrator.ID), st.model, msgs, nil)
+	finishCost(providerCostObservation(res, err))
+	st.lifecycle.addUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
 	if err != nil {
 		return "", fmt.Errorf("orchestrator: compaction provider call: %w", err)
 	}
-	st.lifecycle.addUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
 	return res.Message.Content, nil
 }
 

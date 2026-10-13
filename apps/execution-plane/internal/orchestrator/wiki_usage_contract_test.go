@@ -114,6 +114,11 @@ func TestUsageScopeRemainsOpenForLateTitleAndCompaction(t *testing.T) {
 				close(release)
 				t.Fatal(snapshot, err, terminal.Payload)
 			}
+			for _, event := range eventsOfType(buffer.Events(), EventAgentDone) {
+				if event.Agent.ParentID == "" && event.Payload["usage"].(map[string]any)["cost_usd"] != nil {
+					t.Fatal("inflight own-agent cost became zero", event.Payload)
+				}
+			}
 			close(release)
 			select {
 			case result := <-completed:

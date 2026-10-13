@@ -8,6 +8,7 @@ import (
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
 type turnState struct {
@@ -107,6 +108,7 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		var res ProviderResponse
 		var err error
 		var streamed string
+		finishCost := usage.BeginCost(st.ctx)
 		if sp, ok := rt.provider.(StreamingProvider); ok {
 			res, err = sp.ChatStream(st.ctx, st.model, msgs, tools, func(delta string) error {
 				streamed += delta
@@ -115,13 +117,14 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		} else {
 			res, err = rt.provider.Chat(st.ctx, st.model, msgs, tools)
 		}
+		finishCost(providerCostObservation(res, err))
+		st.lifecycle.addUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
 		if err != nil {
 			if st.ctx.Err() != nil {
 				return errTurnCancelled
 			}
 			return err
 		}
-		st.lifecycle.addUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
 		if st.ctx.Err() != nil {
 			return errTurnCancelled
 		}
