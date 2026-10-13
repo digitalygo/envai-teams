@@ -1,6 +1,6 @@
 # Wiki V1 integration
 
-The public contract is `packages/contracts/openapi.yaml`; `wiki.json` describes public metadata and the discriminated webhook union. `fixtures/wiki` contains synthetic, cross-repository examples and the exact-byte Ed25519 signature vector. The PHP SDK is the V1 integration SDK.
+The public contract is `packages/contracts/openapi.yaml`; `wiki.json` describes public metadata and the discriminated webhook union. `fixtures/wiki` contains synthetic, cross-repository examples and the exact-byte Ed25519 signature vector. PHP, Go, Python and TypeScript SDKs expose the same public wiki contract and default to explicit contract 3.
 
 ## Document lifecycle
 
@@ -39,7 +39,7 @@ Artifact creation/editing, CAS, asynchronous reference requests, Decisions QUERY
 
 `revision` and `as_of` identify a snapshot. A successful operation may have pending costs; failure may have positive costs. Late reconciliation changes GET usage metadata only. It does not change terminal event bytes, status, `finished_at` or event identity and does not emit a second terminal.
 
-OpenAPI 2.1 explicitly makes legacy completion `cost_usd` and ATP `usage.cost_usd`, terminal `cost` and `chat_cost` nullable when their provider amount is unknown. Existing numeric values remain valid. Consumers must update float-only assumptions before deploying this contract. ATP retains envelope version 2; typed `billing` and `usage_cost` are additive, with canonical scope under `data.usage`. Billing remains outside V1.
+OpenAPI 3.0 and ATP 3 represent unknown provider amounts as null under explicit negotiation. Send `X-Envai-Contract-Version: 3` and require the success acknowledgment before decoding. ATP uses `/api/v1/atp/v3`; the namespace prevents an old backend from accepting new-contract work by ignoring headers. Legacy clients retain finite truthful numeric history/replay only; new mutations and incompatible pages/tails return 426 `contract_upgrade_required` before effects or partial output. All authenticated wiki/source endpoints require contract 3. Callback HMAC, internal service signatures and public JWKS are unchanged. Billing remains inactive.
 
 ## Signed outgoing webhooks
 
@@ -68,7 +68,7 @@ Never parse/reserialize the body before signature verification. Reject missing/d
 
 A retry retains the identical body/event ID but gets a fresh signed delivery timestamp, so old events can be delivered legitimately. The signature replay window does not replace durable event deduplication. HTTPS delivery validates every A/AAAA target and pins the resolved connection, blocks private/loopback/link-local/metadata targets and redirects, and repeats DNS validation on each attempt. Delivery retries never restart document work.
 
-Commit a verified, scoped receipt and durable application work before acknowledging with 2xx. Deduplication key is connection + workspace + event ID; same ID with different payload is a collision. Do not perform remote side effects inside the HTTP receipt transaction. A generic process-local callback/claim cannot promise exactly-once external effects. The PHP transactional PDO inbox commits receipt and local outbox insertion together: a crash before commit leaves both absent and safely retryable; after commit a retry is a duplicate. Existing generic webhook manager integrations must reconcile historical abandoned claims before migration rather than assuming a time-based reclaim makes external effects safe.
+Commit a verified, scoped receipt and durable application work before acknowledging with 2xx. Deduplication key is connection + workspace + event ID; same ID with different payload is a collision. Do not perform remote side effects inside the HTTP receipt transaction. A generic process-local callback/claim cannot promise exactly-once external effects. The SDK transactional inbox adapters commit a receipt and local application-outbox insertion together: a crash before commit leaves both absent and safely retryable; after commit a retry is a duplicate. Existing generic webhook manager integrations must reconcile historical abandoned claims before migration rather than assuming a time-based reclaim makes external effects safe.
 
 The ElevenLabs callback is a separate inbound provider protocol with its own HMAC, keys and event contract. A transcript callback is not a wiki file-processed event.
 

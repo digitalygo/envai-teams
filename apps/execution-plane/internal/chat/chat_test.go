@@ -143,8 +143,8 @@ func TestEnvelopeFields(t *testing.T) {
 		t.Fatal("no buffered events")
 	}
 	for _, e := range evs {
-		if e.V != 2 {
-			t.Errorf("event %s v = %d, want 2", e.Type, e.V)
+		if e.V != 3 {
+			t.Errorf("event %s v = %d, want 3", e.Type, e.V)
 		}
 		if e.ChatID != testChatID {
 			t.Errorf("event %s chat_id = %q, want %q", e.Type, e.ChatID, testChatID)
@@ -250,8 +250,8 @@ done:
 	if len(seen) < 4 {
 		t.Errorf("subscriber received %d events, want >= 4", len(seen))
 	}
-	if seen[0].ChatID != testChatID || seen[0].V != 2 {
-		t.Errorf("subscriber event envelope = chat %q v %d, want %q/2", seen[0].ChatID, seen[0].V, testChatID)
+	if seen[0].ChatID != testChatID || seen[0].V != 3 {
+		t.Errorf("subscriber event envelope = chat %q v %d, want %q/3", seen[0].ChatID, seen[0].V, testChatID)
 	}
 
 	// The cancel func deregisters and closes the channel.

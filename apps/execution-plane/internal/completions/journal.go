@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/protocol"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 	"github.com/jackc/pgx/v5"
 )
@@ -15,10 +16,11 @@ var ErrTurnClaim = errors.New("completions: turn claim unavailable")
 var ErrTurnPending = errors.New("completions: authoritative terminal commit pending")
 
 type Claim struct {
-	TurnID    string
-	Token     string
-	Fence     int64
-	StartedAt time.Time
+	ProtocolVersion int `json:"protocol_version,omitempty"`
+	TurnID          string
+	Token           string
+	Fence           int64
+	StartedAt       time.Time
 }
 type Terminal struct {
 	Claim     Claim
@@ -33,7 +35,13 @@ type Journal struct {
 }
 
 func (j *Journal) Accept(ctx context.Context, r Record) (Claim, error) {
-	claim := Claim{TurnID: r.ID, Token: usage.ID("claim_"), Fence: 1, StartedAt: r.StartedAt}
+	if r.ProtocolVersion == 0 {
+		r.ProtocolVersion = protocol.Current
+	}
+	if r.ProtocolVersion != protocol.Current {
+		return Claim{}, protocol.ErrUpgradeRequired
+	}
+	claim := Claim{ProtocolVersion: r.ProtocolVersion, TurnID: r.ID, Token: usage.ID("claim_"), Fence: 1, StartedAt: r.StartedAt}
 	if err := j.Spool.Put("turn_"+r.ID, Terminal{Claim: claim, Record: r}); err != nil {
 		return Claim{}, err
 	}
@@ -92,6 +100,9 @@ func (j *Journal) Renew(ctx context.Context, c Claim) error {
 	return tx.Commit(ctx)
 }
 func (j *Journal) Finish(ctx context.Context, t Terminal) error {
+	if t.Record.ProtocolVersion == 0 {
+		t.Record.ProtocolVersion = t.Claim.ProtocolVersion
+	}
 	if err := j.checkTerminalClaim(ctx, t); errors.Is(err, ErrTurnClaim) {
 		return err
 	}
@@ -156,6 +167,9 @@ func (j *Journal) persist(ctx context.Context, t Terminal, recovery bool) error 
 	return tx.Commit(ctx)
 }
 func (j *Journal) writeTerminal(ctx context.Context, tx pgx.Tx, t Terminal) error {
+	if t.Record.ProtocolVersion == 0 {
+		t.Record.ProtocolVersion = t.Claim.ProtocolVersion
+	}
 	var err error
 	terminalStatus := "completed"
 	if t.Record.Status == StatusFailed {
@@ -295,7 +309,11 @@ func (j *Journal) recoverExpired(ctx context.Context) error {
 		chatUsage["duration_ms"] = previousDuration + duration
 		chatUsage["sprite_ms"] = previousSprite + t.Record.Usage.SpriteCPUMs
 		chatUsage["sprite_ram_gb_ms"] = previousRAM + t.Record.Usage.SpriteRAMGBMs
-		t.Payload = mustJSON(map[string]any{"event_id": usage.ID("evt_"), "event_type": t.EventType, "occurred_at": now, "data": map[string]any{"turn_id": t.Claim.TurnID, "code": t.ErrorCode, "message": "turn interrupted by gateway restart", "cost": nil, "usage": recoveredUsage, "chat_cost": nil, "chat_usage": chatUsage}})
+		acceptedVersion := t.Record.ProtocolVersion
+		if acceptedVersion == 0 {
+			acceptedVersion = protocol.Legacy
+		}
+		t.Payload = mustJSON(map[string]any{"v": protocol.Current, "accepted_protocol_version": acceptedVersion, "event_id": usage.ID("evt_"), "event_type": t.EventType, "occurred_at": now, "data": map[string]any{"turn_id": t.Claim.TurnID, "code": t.ErrorCode, "message": "turn interrupted by gateway restart", "cost": nil, "usage": recoveredUsage, "chat_cost": nil, "chat_usage": chatUsage}})
 		_, err = tx.Exec(ctx, `UPDATE execution_turn_journal SET fence=fence+1,status='failed',finished_at=$2,terminal_event_type=$3,terminal_payload=$4,completion_payload=$5,error_code=$6,updated_at=clock_timestamp() WHERE turn_id=$1`, t.Claim.TurnID, now, t.EventType, []byte(t.Payload), mustJSON(t.Record), t.ErrorCode)
 		if err != nil {
 			return err

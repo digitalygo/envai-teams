@@ -1,7 +1,7 @@
 # Agent Team Protocol
 
-Version 0.2, working draft. This document revision defines wire envelope version
-`v: 2` of the Agent Team Protocol (ATP): the transport, envelope, endpoint set,
+Version 0.3, working draft. This document revision defines wire envelope version
+`v: 3` of the Agent Team Protocol (ATP): the transport, envelope, endpoint set,
 event taxonomy, and state model for streaming multi-agent team execution over
 HTTP. It is a clean-room standard, not an adaptation of any existing provider
 protocol.
@@ -48,7 +48,7 @@ plus a small set of HTTP endpoints for client-to-server control. A WebSocket
 alias may be provided for latency-sensitive clients, but the SSE stream is the
 source of truth.
 
-- `GET /api/v1/chats/{chat_id}/events` returns `text/event-stream` with one `data:`
+- `GET /api/v1/atp/v3/chats/{chat_id}/events` returns `text/event-stream` with one `data:`
   line per event, JSON-encoded.
 - A client may attach or reattach with `?after=<seq>` and receive retained events
   strictly after that sequence number. Clients must detect sequence gaps because
@@ -63,7 +63,7 @@ Every event uses one envelope.
 
 ```json
 {
-  "v": 2,
+  "v": 3,
   "id": "evt_01j2x8...",
   "seq": 42,
   "ts": "2026-08-17T14:00:00Z",
@@ -152,21 +152,21 @@ chat created (control plane) ──message──▶ turn in progress ──turn.
 ## 6. Endpoints
 
 ```text
-POST /api/v1/chats/{chat_id}/messages        send a message (starts a turn)
-GET  /api/v1/chats/{chat_id}/events          SSE stream; ?after=<seq> for replay
-POST /api/v1/chats/{chat_id}/cancel          stop the active turn
-POST /api/v1/chats/{chat_id}/restore         rehydrate from client-held context (after eviction)
-POST /api/v1/chats/{chat_id}/tool-output     resolve a client tool call
-POST /api/v1/chats/{chat_id}/approval        resolve an approval
-POST /api/v1/chats/{chat_id}/steer           record guidance for the active turn
-POST /api/v1/chats/{chat_id}/fork            branch conversation into a destination chat
-GET  /api/v1/capabilities                    advertised protocol metadata
+POST /api/v1/atp/v3/chats/{chat_id}/messages        send a message (starts a turn)
+GET  /api/v1/atp/v3/chats/{chat_id}/events          SSE stream; ?after=<seq> for replay
+POST /api/v1/atp/v3/chats/{chat_id}/cancel          stop the active turn
+POST /api/v1/atp/v3/chats/{chat_id}/restore         rehydrate from client-held context (after eviction)
+POST /api/v1/atp/v3/chats/{chat_id}/tool-output     resolve a client tool call
+POST /api/v1/atp/v3/chats/{chat_id}/approval        resolve an approval
+POST /api/v1/atp/v3/chats/{chat_id}/steer           record guidance for the active turn
+POST /api/v1/atp/v3/chats/{chat_id}/fork            branch conversation into a destination chat
+GET  /api/v1/atp/v3/capabilities                    advertised protocol metadata
 ```
 
 ### Send a message
 
 ```json
-POST /api/v1/chats/{chat_id}/messages
+POST /api/v1/atp/v3/chats/{chat_id}/messages
 { "message": "..." }
 ```
 
@@ -177,7 +177,7 @@ draining for shutdown, in which case no turn starts.
 
 ### Stream events
 
-`GET /api/v1/chats/{chat_id}/events` returns the chat event stream. Replay with
+`GET /api/v1/atp/v3/chats/{chat_id}/events` returns the chat event stream. Replay with
 `?after=<seq>` to receive retained events strictly after that sequence number.
 A client detects any missing sequence and must not silently accept a partial
 history. In the current Envai implementation retention is an in-memory window
@@ -197,7 +197,7 @@ finalization cannot mutate the closed turn.
 ### Resolve a client tool call
 
 ```json
-POST /api/v1/chats/{chat_id}/tool-output
+POST /api/v1/atp/v3/chats/{chat_id}/tool-output
 { "call_id": "...", "output": "...", "is_error": false }
 ```
 
@@ -218,7 +218,7 @@ with the public key from `/.well-known/jwks.json`.
 ### Resolve an approval
 
 ```json
-POST /api/v1/chats/{chat_id}/approval
+POST /api/v1/atp/v3/chats/{chat_id}/approval
 { "approval_id": "...", "approve": true, "reason": "..." }
 ```
 
@@ -233,7 +233,7 @@ merely the presence of approval event types, before presenting it as available.
 ### Steer
 
 ```json
-POST /api/v1/chats/{chat_id}/steer
+POST /api/v1/atp/v3/chats/{chat_id}/steer
 { "text": "...", "target_agent_id": "ag_..." }
 ```
 
@@ -249,7 +249,7 @@ loop, so clients must not present the event as proof that execution changed.
 ### Restore
 
 ```json
-POST /api/v1/chats/{chat_id}/restore
+POST /api/v1/atp/v3/chats/{chat_id}/restore
 {
   "orchestrator_context": [
     { "kind": "compacted", "content": "<compacted_context>" },
@@ -272,7 +272,7 @@ Restore is the explicit path for client-held context across an eviction window.
 ### Fork
 
 ```json
-POST /api/v1/chats/{chat_id}/fork
+POST /api/v1/atp/v3/chats/{chat_id}/fork
 { "destination_chat_id": "cht_..." }
 ```
 
@@ -390,7 +390,13 @@ are not durable billing.
 
 ### 8.1 Wiki V1 prebilling compatibility migration
 
-The OpenAPI 2.1 / updated ATP schema keeps envelope version 2 and makes `usage.cost_usd`, terminal `cost` and `chat_cost` nullable when provider cost is unknown. The keys remain present. Existing numeric payloads remain valid; clients must widen non-null float fields before adopting this contract. Null never means zero.
+OpenAPI 3.0 and ATP 3 explicitly version nullable provider costs. New `usage.cost_usd`, terminal `cost` and `chat_cost` may be null when unknown. Keys remain present; null never means zero. Send exactly one `X-Envai-Contract-Version: 3` header and require the same response acknowledgment before parsing. New execution uses `/api/v1/atp/v3`; an old server cannot accidentally accept these operations by ignoring the selector. SDKs check capabilities first, reject missing/mismatched acknowledgment, and never downgrade or resubmit ambiguous mutations.
+
+Absent selectors select legacy 2. Malformed, duplicate or unsupported selectors fail 400 `unsupported_contract_version`. Old execution mutations fail 426 `contract_upgrade_required` before turn admission or provider work. Legacy `/api/v1/capabilities` retains the original v2 shape. Legacy `/api/v1/chats/{id}/events` returns a finite historical snapshot only, validates the complete requested tail before SSE 200 and fails426 for mixed/new/non-numeric history. No partial tail or rewritten version is returned. V3 replay may contain immutable original valid v2 envelopes alongside new v3 envelopes; validate each against its original schema (`events-v2.json` or `events.json`).
+
+Completion GET/list uses the same selector. Legacy2 receives only truthful numeric original-compatible fields; any unrepresentable selected row rejects the entire page 426. Contract 3 exposes current nullable usage and terminal metadata. Public authenticated wiki/source endpoints require 3; public JWKS, internal signed dispatch and provider HMAC callbacks keep their own authentication contracts. Success acknowledges the version and varies on the selector. Errors requiring upgrade include `X-Envai-Required-Contract-Version: 3`.
+
+Accepted version is persisted in the turn journal and retry evidence before provider work. New terminal snapshots record `v` and `accepted_protocol_version`. Historical committed bytes/IDs are never rewritten. Recovery with unknown cost uses 3, preserving accepted 2 provenance when needed; invalid legacy stored payloads fail closed. Late reconciliation does not create a second terminal.
 
 `usage.billing = {"status":"inactive"}` and `usage.usage_cost` are additive typed metadata. Terminal data may also carry the same snapshot directly. `usage_cost` uses `status` (`pending|complete`), `basis` (`reported|calculated|mixed|none`), `scope_status` (`open|closed`), `revision`, `as_of`, `invocation_count`, `pending_invocation_count`, `totals` and `priced_subtotals`. Totals are lists of `{currency, amount}` with decimal-string amounts in the original provider currency. Pending `totals` is null; priced subtotals are only the known portion. A truly empty closed scope has complete/none and empty lists.
 
@@ -563,7 +569,7 @@ load/JSON failures degrade to empty history and prior tool-call fidelity is not
 fully preserved.
 
 ```json
-POST /api/v1/chats/{chat_id}/restore
+POST /api/v1/atp/v3/chats/{chat_id}/restore
 {
   "orchestrator_context": [
     { "kind": "compacted", "content": "<compacted_context>" },
@@ -585,7 +591,7 @@ destination chat. The client creates the destination chat first through the
 control plane, then calls fork on the source chat.
 
 ```json
-POST /api/v1/chats/{chat_id}/fork
+POST /api/v1/atp/v3/chats/{chat_id}/fork
 { "destination_chat_id": "cht_..." }
 ```
 
@@ -608,7 +614,7 @@ Three rules keep the protocol evolvable.
 3. A breaking change increments `v` and the previous `v` stays served for a
    deprecation window.
 
-`GET /api/v1/capabilities` tells a client which families and features a server
+`GET /api/v1/atp/v3/capabilities` tells a client which families and features a server
 emits, so it adapts without guessing. The current response lists exactly the 18
 emitted event types and the features `replay`, `fork`, `restore`, `ping`,
 `background_delegation`, `client_tools` and `chat_title`; declaration-only
@@ -668,10 +674,10 @@ agent.tool.result { call_id: "...", output: "..." }   // echoed from tool-output
 ### Fork
 
 ```text
-POST /api/v1/chats/cht_src/fork { "destination_chat_id": "cht_dst" }
+POST /api/v1/atp/v3/chats/cht_src/fork { "destination_chat_id": "cht_dst" }
 → 200 OK
 
-POST /api/v1/chats/cht_dst/messages { "message": "continue from here" }
+POST /api/v1/atp/v3/chats/cht_dst/messages { "message": "continue from here" }
 turn.started { input: "continue from here" }
 agent.started { role: "orchestrator" }
 ...

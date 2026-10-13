@@ -120,6 +120,15 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	r.Post("/api/v1/chats/{chat_id}/fork", authMW.Wrap(bodyLimit(http.HandlerFunc(api.forkChat))).ServeHTTP)
 	r.Post("/api/v1/chats/{chat_id}/restore", authMW.Wrap(bodyLimit(http.HandlerFunc(api.restoreChat))).ServeHTTP)
 	r.Get("/api/v1/capabilities", authMW.Wrap(http.HandlerFunc(api.capabilities)).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/messages", authMW.Wrap(bodyLimit(http.HandlerFunc(api.messagesChat))).ServeHTTP)
+	r.Get("/api/v1/atp/v3/chats/{chat_id}/events", authMW.Wrap(http.HandlerFunc(api.eventsChat)).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/cancel", authMW.Wrap(http.HandlerFunc(api.cancelChat)).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/steer", authMW.Wrap(bodyLimit(http.HandlerFunc(api.steerChat))).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/tool-output", authMW.Wrap(bodyLimit(http.HandlerFunc(api.toolOutputChat))).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/approval", authMW.Wrap(bodyLimit(http.HandlerFunc(api.approvalChat))).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/fork", authMW.Wrap(bodyLimit(http.HandlerFunc(api.forkChat))).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/restore", authMW.Wrap(bodyLimit(http.HandlerFunc(api.restoreChat))).ServeHTTP)
+	r.Get("/api/v1/atp/v3/capabilities", authMW.Wrap(http.HandlerFunc(api.capabilities)).ServeHTTP)
 
 	return r, mgr, nil
 }

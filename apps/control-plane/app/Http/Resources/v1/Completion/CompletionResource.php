@@ -7,6 +7,7 @@ namespace App\Http\Resources\v1\Completion;
 use App\Models\AiUsageScope;
 use App\Services\Wiki\UsageRecorder;
 use App\Services\Wiki\WikiException;
+use App\Support\ContractVersion;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Support\Facades\DB;
@@ -41,7 +42,7 @@ final class CompletionResource extends JsonResource
             $terminalSnapshot['event_type'] = $journal->terminal_event_type;
         }
 
-        return [
+        $data = [
             'id' => $this->id,
             'workspace_id' => $this->workspace_id,
             'chat_id' => $this->chat_id,
@@ -63,5 +64,11 @@ final class CompletionResource extends JsonResource
             'created_at' => $this->created_at,
             'updated_at' => $this->updated_at,
         ];
+        if (ContractVersion::selected($request) === 2) {
+            ContractVersion::assertNumericCosts(['cost_usd' => $costUsd, 'usage' => $this->usage]);
+            unset($data['terminal_snapshot'], $data['billing'], $data['usage_cost']);
+        }
+
+        return $data;
     }
 }

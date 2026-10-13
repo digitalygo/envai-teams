@@ -41,6 +41,13 @@ func TestRouterStatusCodes(t *testing.T) {
 		{"removed canonical native completions", http.MethodPost, "/api/v1/completions/native", http.StatusNotFound},
 	}
 
+	for _, test := range append(tests[:0:0], tests...) {
+		if strings.HasPrefix(test.path, "/api/v1/chats/") || test.path == "/api/v1/capabilities" {
+			test.name = "v3 " + test.name
+			test.path = strings.Replace(test.path, "/api/v1/", "/api/v1/atp/v3/", 1)
+			tests = append(tests, test)
+		}
+	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -82,6 +89,13 @@ func TestRouterUnauthenticatedBody(t *testing.T) {
 		{"capabilities", http.MethodGet, "/api/v1/capabilities"},
 	}
 
+	for _, test := range append(tests[:0:0], tests...) {
+		if strings.HasPrefix(test.path, "/api/v1/chats/") || test.path == "/api/v1/capabilities" {
+			test.name = "v3 " + test.name
+			test.path = strings.Replace(test.path, "/api/v1/", "/api/v1/atp/v3/", 1)
+			tests = append(tests, test)
+		}
+	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()

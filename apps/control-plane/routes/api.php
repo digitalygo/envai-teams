@@ -92,9 +92,9 @@ Route::group(['prefix' => 'v1'], function () {
             Route::put('/', UpdateWorkspaceAction::class);
 
             Route::group(['prefix' => 'files'], function () {
-                Route::post('/sources', UploadSourceWikiAction::class);
-                Route::get('/sources/{file_id}', GetSourceWikiAction::class);
-                Route::get('/sources/{file_id}/download', DownloadSourceWikiAction::class);
+                Route::post('/sources', UploadSourceWikiAction::class)->middleware('contract:3');
+                Route::get('/sources/{file_id}', GetSourceWikiAction::class)->middleware('contract:3');
+                Route::get('/sources/{file_id}/download', DownloadSourceWikiAction::class)->middleware('contract:3');
                 Route::get('/', IndexWorkspaceFileAction::class);
                 Route::get('/download', DownloadWorkspaceFileAction::class);
                 Route::post('/convert-to-pdf', ConvertToPdfWorkspaceFileAction::class)->middleware('throttle:10,1');
@@ -103,7 +103,7 @@ Route::group(['prefix' => 'v1'], function () {
                 Route::delete('/', DeleteWorkspaceFileAction::class);
             });
 
-            Route::group(['prefix' => 'wiki'], function () {
+            Route::group(['prefix' => 'wiki', 'middleware' => 'contract:3'], function () {
                 Route::post('/outbox/files', StageSourceWikiAction::class);
                 Route::post('/inbox/runs', RunInboxWikiAction::class);
                 Route::post('/outbox/runs', RunOutboxWikiAction::class);
@@ -117,8 +117,8 @@ Route::group(['prefix' => 'v1'], function () {
                 Route::post('/', StoreChatAction::class);
                 Route::get('/', IndexChatAction::class);
                 Route::get('/{chat}', GetChatAction::class)->scopeBindings();
-                Route::get('/{chat}/completions', IndexCompletionAction::class)->scopeBindings();
-                Route::get('/{chat}/completions/{completion}', GetCompletionAction::class)->scopeBindings();
+                Route::get('/{chat}/completions', IndexCompletionAction::class)->scopeBindings()->middleware('contract');
+                Route::get('/{chat}/completions/{completion}', GetCompletionAction::class)->scopeBindings()->middleware('contract');
             });
         });
     });

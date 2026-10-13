@@ -86,6 +86,9 @@ func parseAfter(r *http.Request) (int64, bool) {
 // messagesChat accepts a user message: it implicitly opens a turn on the
 // chat and answers 202 with the orchestrator completion id of the new turn.
 func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
+	if _, ok := negotiate(w, r, true); !ok {
+		return
+	}
 	c, ok := a.chatByRequest(w, r)
 	if !ok {
 		return
@@ -120,6 +123,10 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 // eventsChat serves the Agent Team Protocol SSE stream of one chat, replaying
 // events with Seq greater than the after cursor.
 func (a *api) eventsChat(w http.ResponseWriter, r *http.Request) {
+	version, ok := negotiate(w, r, false)
+	if !ok {
+		return
+	}
 	c, ok := a.chatByRequest(w, r)
 	if !ok {
 		return
@@ -129,11 +136,16 @@ func (a *api) eventsChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid after cursor")
 		return
 	}
-	c.Stream(w, r, after)
+	if err := c.StreamVersion(w, r, after, version); err != nil {
+		upgradeRequired(w)
+	}
 }
 
 // cancelChat cancels the in-flight turn of the chat.
 func (a *api) cancelChat(w http.ResponseWriter, r *http.Request) {
+	if _, ok := negotiate(w, r, true); !ok {
+		return
+	}
 	c, ok := a.chatByRequest(w, r)
 	if !ok {
 		return
@@ -153,6 +165,9 @@ func (a *api) cancelChat(w http.ResponseWriter, r *http.Request) {
 
 // steerChat emits a turn.steered event for the active turn of the chat.
 func (a *api) steerChat(w http.ResponseWriter, r *http.Request) {
+	if _, ok := negotiate(w, r, true); !ok {
+		return
+	}
 	c, ok := a.chatByRequest(w, r)
 	if !ok {
 		return
@@ -201,6 +216,9 @@ func (a *api) steerChat(w http.ResponseWriter, r *http.Request) {
 // 409 conflict tool_already_resolved and a late output 409 conflict
 // tool_timed_out.
 func (a *api) toolOutputChat(w http.ResponseWriter, r *http.Request) {
+	if _, ok := negotiate(w, r, true); !ok {
+		return
+	}
 	c, ok := a.chatByRequest(w, r)
 	if !ok {
 		return
@@ -251,6 +269,9 @@ func (a *api) toolOutputChat(w http.ResponseWriter, r *http.Request) {
 // approvalChat is wired in a later slice; the endpoint stays registered and
 // auth-protected.
 func (a *api) approvalChat(w http.ResponseWriter, r *http.Request) {
+	if _, ok := negotiate(w, r, true); !ok {
+		return
+	}
 	if _, ok := a.chatByRequest(w, r); !ok {
 		return
 	}
@@ -262,6 +283,9 @@ func (a *api) approvalChat(w http.ResponseWriter, r *http.Request) {
 // destination must exist, belong to the same workspace and user, and have no
 // history and no active turn; violations answer 422 invalid fork destination.
 func (a *api) forkChat(w http.ResponseWriter, r *http.Request) {
+	if _, ok := negotiate(w, r, true); !ok {
+		return
+	}
 	id, ok := auth.IdentityFromContext(r.Context())
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "unauthenticated", "missing bearer token")
@@ -316,6 +340,9 @@ func (a *api) forkChat(w http.ResponseWriter, r *http.Request) {
 // persisted context row. A malformed context answers 422 validation_error
 // invalid orchestrator context; an active turn answers 409 turn_in_progress.
 func (a *api) restoreChat(w http.ResponseWriter, r *http.Request) {
+	if _, ok := negotiate(w, r, true); !ok {
+		return
+	}
 	c, ok := a.chatByRequest(w, r)
 	if !ok {
 		return
@@ -356,6 +383,10 @@ func (a *api) restoreChat(w http.ResponseWriter, r *http.Request) {
 // capabilities advertises the Agent Team Protocol surface served by this
 // gateway.
 func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
+	version, ok := negotiate(w, r, false)
+	if !ok {
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(Capabilities())
+	_ = json.NewEncoder(w).Encode(CapabilitiesFor(version))
 }

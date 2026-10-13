@@ -6,15 +6,22 @@ import (
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/protocol"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
 func (rt *Runtime) SetJournal(j *completions.Journal) { rt.journal = j }
 func (rt *Runtime) AcceptTurn(ctx context.Context, req CompletionRequest) (*completions.Claim, error) {
+	if req.ProtocolVersion == 0 {
+		req.ProtocolVersion = protocol.Current
+	}
+	if req.ProtocolVersion != protocol.Current {
+		return nil, protocol.ErrUpgradeRequired
+	}
 	if rt.journal == nil {
 		return nil, nil
 	}
-	claim, err := rt.journal.Accept(ctx, completions.Record{ID: req.CompletionID, UserID: req.UserID, WorkspaceID: req.WorkspaceID, ChatID: req.ChatID, TeamID: req.TeamID, StartedAt: time.Now().UTC(), Status: StatusRunning, CostUnknown: true})
+	claim, err := rt.journal.Accept(ctx, completions.Record{ProtocolVersion: req.ProtocolVersion, ID: req.CompletionID, UserID: req.UserID, WorkspaceID: req.WorkspaceID, ChatID: req.ChatID, TeamID: req.TeamID, StartedAt: time.Now().UTC(), Status: StatusRunning, CostUnknown: true})
 	if err != nil {
 		return nil, err
 	}
@@ -37,7 +44,7 @@ func (rt *Runtime) prepareJournal(ctx context.Context, req *CompletionRequest, p
 		}
 		req.Claim = claim
 	}
-	if req.Claim.TurnID != parent.ID {
+	if req.Claim.TurnID != parent.ID || req.Claim.ProtocolVersion != req.ProtocolVersion {
 		return completions.ErrTurnClaim
 	}
 	parent.StartedAt = req.Claim.StartedAt
@@ -48,7 +55,7 @@ func (rt *Runtime) journalLifecycle(st *turnState, claim *completions.Claim) {
 		return
 	}
 	st.lifecycle.persistTerminal = func(parent *Completion, event Event) error {
-		payload, err := json.Marshal(map[string]any{"event_id": event.ID, "event_type": event.Type, "occurred_at": event.Timestamp, "data": event.Payload})
+		payload, err := json.Marshal(map[string]any{"v": event.V, "accepted_protocol_version": parent.ProtocolVersion, "event_id": event.ID, "event_type": event.Type, "occurred_at": event.Timestamp, "data": event.Payload})
 		if err != nil {
 			return err
 		}
@@ -90,6 +97,7 @@ func (rt *Runtime) RecoverTerminal(ctx context.Context, req CompletionRequest) (
 		return Event{}, err
 	}
 	var snapshot struct {
+		Version int            `json:"v"`
 		ID      string         `json:"event_id"`
 		Type    string         `json:"event_type"`
 		Time    time.Time      `json:"occurred_at"`
@@ -98,5 +106,24 @@ func (rt *Runtime) RecoverTerminal(ctx context.Context, req CompletionRequest) (
 	if err = json.Unmarshal(raw, &snapshot); err != nil {
 		return Event{}, err
 	}
-	return Event{V: 2, ID: snapshot.ID, Type: snapshot.Type, Timestamp: snapshot.Time, Payload: snapshot.Payload}, nil
+	if snapshot.ID == "" || snapshot.Time.IsZero() || (snapshot.Type != EventTurnCompleted && snapshot.Type != EventTurnCancelled && snapshot.Type != EventTurnFailed) || snapshot.Payload["turn_id"] != req.CompletionID {
+		return Event{}, protocol.ErrInvalidSnapshot
+	}
+	if snapshot.Version == 0 {
+		snapshot.Version = protocol.Legacy
+	}
+	if (snapshot.Version != protocol.Legacy && snapshot.Version != protocol.Current) || (snapshot.Version == protocol.Legacy && !protocol.LegacyCosts(snapshot.Type, snapshot.Payload)) {
+		return Event{}, protocol.ErrInvalidSnapshot
+	}
+	event := Event{V: snapshot.Version, ID: snapshot.ID, Type: snapshot.Type, Timestamp: snapshot.Time, Payload: snapshot.Payload}
+	if event.V == protocol.Legacy {
+		validation := event
+		validation.ChatID = req.ChatID
+		validation.TurnID = &req.CompletionID
+		validation.Seq = 1
+		if !protocol.LegacyEvent(validation) {
+			return Event{}, protocol.ErrInvalidSnapshot
+		}
+	}
+	return event, nil
 }

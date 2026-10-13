@@ -177,7 +177,7 @@ func (c *Chat) StartTurn(ctx context.Context, message string) error {
 		return err
 	}
 	turnID := orchestrator.NewCompletionID()
-	claim, err := c.manager.rt.AcceptTurn(ctx, orchestrator.CompletionRequest{UserID: c.userID, WorkspaceID: c.workspaceID, ChatID: c.chatID, TeamID: c.teamID, CompletionID: turnID})
+	claim, err := c.manager.rt.AcceptTurn(ctx, orchestrator.CompletionRequest{ProtocolVersion: 3, UserID: c.userID, WorkspaceID: c.workspaceID, ChatID: c.chatID, TeamID: c.teamID, CompletionID: turnID})
 	if err != nil {
 		c.mu.Unlock()
 		return err
@@ -196,6 +196,7 @@ func (c *Chat) StartTurn(ctx context.Context, message string) error {
 	turnCtx, turnCancel := context.WithCancel(context.Background())
 	c.turnCancel = turnCancel
 	req := orchestrator.CompletionRequest{
+		ProtocolVersion:  3,
 		PrepareTerminal:  c.prepareTerminal,
 		Claim:            claim,
 		UserID:           c.userID,
@@ -607,7 +608,6 @@ func (c *Chat) appendEventForTurn(e orchestrator.Event, turnID string) {
 }
 
 func (c *Chat) appendEventLocked(e orchestrator.Event, turnID string) int64 {
-	e.V = 2
 	e.Seq = c.nextSeq
 	c.nextSeq++
 	e.ChatID = c.chatID

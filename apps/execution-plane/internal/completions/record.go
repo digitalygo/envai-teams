@@ -35,6 +35,7 @@ type Usage struct {
 // Record is one metadata-only completion row, mirroring the completions
 // table columns. Pointer fields are NULL when nil.
 type Record struct {
+	ProtocolVersion   int `json:"protocol_version,omitempty"`
 	ID                string
 	WorkspaceID       string
 	ChatID            string

@@ -177,3 +177,15 @@ authenticated Mistral/ElevenLabs callbacks and account limits/tariffs, large-fil
 proxy behavior and real S3 service verification remain explicit release gates.
 Unknown costs remain pending, never fabricated as zero. Fixtures and coverage are
 not evidence that those deployment/provider gates have passed.
+
+## Negotiated contract 3 migration
+
+The migration is an explicit, breaking contract upgrade. Canonical ATP routes use `/api/v1/atp/v3` and the exact selector/acknowledgment `X-Envai-Contract-Version: 3`. Legacy events use the original immutable numeric schema and finite atomic replay; unrepresentable REST pages or event tails fail wholly with426. New wiki routes require3 before effects. Internal dispatch, provider callbacks and public JWKS retain their independent signature contracts.
+
+Execution-plane delta gates passed on PostgreSQL18 and without PostgreSQL: all30 packages under race, vet and lint. Version migration coverage is231/242 changed-block statements (95.5%) and249/267 executable changed lines (93.3%). Isolated cost-presence coverage is100%; it distinguishes genuine reported zero from missing amounts and preserves own-agent/tool attribution. Accepted version, terminal version, legacy provenance and immutable bytes are exercised across spool/journal/recovery. See execution-plane reports for exact commands.
+
+REST negotiation passed the final full suite: 2,839 tests, 13 pre-existing skips, 13,013 assertions in174.17 seconds. All25 executable changed lines across the version helper, middleware and completion resource are covered (100%). Additional tests cover partial USD and foreign-currency rejection, invalid nested costs and scalar preservation. Root static suite246 tests passed. Independent migration review passed six critical Go packages under PostgreSQL race,71 control-plane contract/wiki tests with435 assertions, five static contract tests and extra legacy terminal-spool recovery probes; no blocking backend issue remained. Exact-head CI is recorded in the PR before readiness.
+
+SDK rollout: PHP, Go, Python and TypeScript default to contract3, never silently downgrade, and reject an old or mismatched backend before new work where preflight can determine compatibility. The versioned mutation namespace protects the old-server race even after a successful preflight elsewhere. Install SDK releases before backend rollout and handle explicit compatibility errors until the backend/edge supports3. No deployment or live paid-provider smoke was performed.
+
+The final cross-runtime regression ran actual FFS, Laravel HTTP and Go against two disposable PostgreSQL databases. Native conversion, inbox, reclassification, CAS/reference withdrawal and sync/outbox passed with24 scripted provider HTTP requests,24 ledger entries and five durable events. Provider calls and original-storage fixtures remained synthetic.

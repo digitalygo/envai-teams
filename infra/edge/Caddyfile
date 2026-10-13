@@ -23,7 +23,7 @@
 		respond "OK" 200
 	}
 
-	@execution path /api/v1/chats* /api/v1/capabilities
+	@execution path /api/v1/chats* /api/v1/capabilities /api/v1/atp/v3/*
 	handle @execution {
 		reverse_proxy {$EXECUTION_UPSTREAM:gateway:8081} {
 			flush_interval -1
