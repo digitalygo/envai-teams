@@ -347,7 +347,11 @@ func (m *Manager) Fork(ctx context.Context, userID, workspaceID, sourceChatID, d
 
 // cloneMessages deep-copies a message slice.
 func cloneMessages(msgs []orchestrator.Message) []orchestrator.Message {
-	return append([]orchestrator.Message(nil), msgs...)
+	cloned := append([]orchestrator.Message(nil), msgs...)
+	for i := range cloned {
+		cloned[i].ToolCalls = append([]orchestrator.ToolCall(nil), msgs[i].ToolCalls...)
+	}
+	return cloned
 }
 
 // newWorkspaceFS returns the workspace-scoped fake filesystem adapter of one

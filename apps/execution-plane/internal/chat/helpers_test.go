@@ -22,13 +22,14 @@ const (
 // returns the canned response immediately or blocks until released or ctx
 // cancelled (for the cancellation test).
 type fakeProvider struct {
-	mu      sync.Mutex
-	calls   int
-	resp    orchestrator.ProviderResponse
-	err     error
-	block   bool
-	called  chan struct{}
-	release chan struct{}
+	mu       sync.Mutex
+	calls    int
+	messages [][]orchestrator.Message
+	resp     orchestrator.ProviderResponse
+	err      error
+	block    bool
+	called   chan struct{}
+	release  chan struct{}
 }
 
 func newOKProvider() *fakeProvider {
@@ -53,6 +54,7 @@ func newBlockingProvider() *fakeProvider {
 func (f *fakeProvider) Chat(ctx context.Context, model string, messages []orchestrator.Message, tools []orchestrator.Tool) (orchestrator.ProviderResponse, error) {
 	f.mu.Lock()
 	f.calls++
+	f.messages = append(f.messages, cloneMessages(messages))
 	f.mu.Unlock()
 	select {
 	case f.called <- struct{}{}:
@@ -73,6 +75,16 @@ func (f *fakeProvider) CallCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.calls
+}
+
+func (f *fakeProvider) RecordedMessages() [][]orchestrator.Message {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([][]orchestrator.Message, len(f.messages))
+	for i, messages := range f.messages {
+		out[i] = cloneMessages(messages)
+	}
+	return out
 }
 
 // waitForCall blocks until at least n provider calls happened or the test

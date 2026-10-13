@@ -96,7 +96,8 @@ type CompletionRequest struct {
 	// subagent share one pending map for the turn. Nil disables client tool
 	// execution (the tools are still offered when the registry resolves
 	// them, but the call answers a structured "not configured" error).
-	ClientTools *clienttools.Broker
+	ClientTools   *clienttools.Broker
+	DeliveryInbox *DeliveryInbox
 }
 
 // Completion is one execution record: the orchestrator completion with
@@ -293,8 +294,10 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 		parentInstanceID: parent.InstanceID,
 		inject:           make(chan string, maxRunningBackground+maxQueuedBackground),
 		clientTools:      req.ClientTools,
+		deliveryInbox:    req.DeliveryInbox,
 	}
 	st.lifecycle = newTurnLifecycle(turnCtx, sink, parent)
+	st.lifecycle.deliveryInbox = req.DeliveryInbox
 	if rt.finalizationGrace > 0 {
 		st.lifecycle.grace = rt.finalizationGrace
 	}
@@ -401,7 +404,7 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 		return rt.finish(st, errTurnCancelled)
 	}
 	st.perms = team.Orchestrator.Permissions
-	st.history = append([]Message(nil), st.req.Messages...)
+	st.history = cloneMessages(st.req.Messages)
 	// The compaction estimate starts from the previous turn's provider-
 	// reported prompt tokens; the first provider call of this turn replaces
 	// both fields with exact values.
@@ -440,24 +443,60 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 		if err := rt.executeParentLoop(st); err != nil {
 			return rt.finish(st, err)
 		}
-		if st.bg.expected() == 0 {
-			break
+		if st.bg.expected() > 0 {
+			if err := rt.waitForTurnInput(st); err != nil {
+				return rt.finish(st, err)
+			}
+			continue
 		}
+		if st.deliveryInbox != nil {
+			inputs, sealed := st.deliveryInbox.SealIfEmpty()
+			if len(inputs) > 0 {
+				st.appendDeliveryInputs(inputs)
+				st.finalText = ""
+				continue
+			}
+			if !sealed {
+				continue
+			}
+		}
+		if st.ctx.Err() != nil {
+			return rt.finish(st, errTurnCancelled)
+		}
+		if st.finalText != "" {
+			if err := st.emit(EventAgentTextDone, orchestratorRef(st.team, st.parentInstanceID), map[string]any{"text": st.finalText}); err != nil {
+				return rt.finish(st, err)
+			}
+		}
+		return rt.finish(st, nil)
+	}
+}
+
+func (rt *Runtime) waitForTurnInput(st *turnState) error {
+	for st.bg.expected() > 0 {
 		select {
 		case <-st.ctx.Done():
-			return rt.finish(st, errTurnCancelled)
+			return errTurnCancelled
 		case w := <-st.inject:
 			st.bg.consume()
 			st.history = append(st.history, Message{
 				Role:    "user",
 				Content: w + "\n\n" + BackgroundProcessDirective,
 			})
+			return nil
+		case <-st.deliveryInbox.Wake():
+			if st.drainDeliveryInputs() > 0 {
+				return nil
+			}
 		}
 	}
-	return rt.finish(st, nil)
+	return nil
 }
 
 func (rt *Runtime) finish(st *turnState, turnErr error) (Completion, error) {
+	if turnErr != nil {
+		st.deliveryInbox.Close()
+	}
 	if st.lifecycle.isClosed() {
 		select {
 		case <-st.lifecycle.done():

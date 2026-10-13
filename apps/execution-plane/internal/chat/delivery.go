@@ -1,0 +1,173 @@
+package chat
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+)
+
+var (
+	ErrDeliveryInboxFull = orchestrator.ErrDeliveryInboxFull
+	ErrDeliveryCancelled = errors.New("chat: active turn is cancelling")
+)
+
+type DeliveryMode string
+
+const (
+	DeliveryModeNewTurn  DeliveryMode = "new_turn"
+	DeliveryModeInjected DeliveryMode = "injected"
+)
+
+type AdmissionCallback func(context.Context, string, DeliveryMode, *orchestrator.Event) error
+
+type DeliveryOptions struct {
+	Event     *orchestrator.Event
+	Admission AdmissionCallback
+}
+
+func isReservedDeliveryEvent(eventType string) bool {
+	switch eventType {
+	case orchestrator.EventTurnStarted, orchestrator.EventTurnCompleted, orchestrator.EventTurnCancelled, orchestrator.EventTurnFailed, orchestrator.EventPing:
+		return true
+	default:
+		return false
+	}
+}
+
+func cloneDeliveryEvent(event *orchestrator.Event) *orchestrator.Event {
+	if event == nil {
+		return nil
+	}
+	cloned := cloneEvent(*event)
+	if cloned.Payload == nil {
+		cloned.Payload = make(map[string]any)
+	} else {
+		delete(cloned.Payload, "dispatch_mode")
+	}
+	return &cloned
+}
+
+func normalizeDeliveryEvent(event orchestrator.Event, turnID string) orchestrator.Event {
+	event = cloneEvent(event)
+	if event.ID == "" {
+		event.ID = orchestrator.NewEventID()
+	}
+	if event.Timestamp.IsZero() {
+		event.Timestamp = time.Now().UTC()
+	}
+	if _, ok := event.Payload["turn_id"]; ok {
+		event.Payload["turn_id"] = turnID
+	}
+	return event
+}
+
+func (c *Chat) DeliverSynthetic(ctx context.Context, message string, options DeliveryOptions) (string, bool, error) {
+	if strings.TrimSpace(message) == "" {
+		return "", false, ErrInvalidMessage
+	}
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
+	options.Event = cloneDeliveryEvent(options.Event)
+
+	c.deliveryMu.Lock()
+	defer c.deliveryMu.Unlock()
+
+	for {
+		if c.manager.isDraining() {
+			return "", false, ErrDraining
+		}
+
+		c.mu.Lock()
+		if !c.turnInProgress {
+			if err := ctx.Err(); err != nil {
+				c.mu.Unlock()
+				return "", false, err
+			}
+			turnID := orchestrator.NewCompletionID()
+			c.lastActivity = time.Now()
+			c.mu.Unlock()
+			if options.Admission != nil {
+				if err := options.Admission(ctx, turnID, DeliveryModeNewTurn, options.Event); err != nil {
+					return "", false, err
+				}
+			}
+			if err := c.startTurn(ctx, message, options.Event, turnID, true); err != nil {
+				return "", false, err
+			}
+			if c.manager.isDraining() {
+				c.interruptActiveTurn()
+			}
+			return turnID, false, nil
+		}
+
+		turnID := c.currentTurnID
+		inbox := c.deliveryInbox
+		turnCtx := c.turnCtx
+		done := c.turnDone
+		c.mu.Unlock()
+
+		if c.manager.isDraining() {
+			return "", false, ErrDraining
+		}
+		if turnCtx.Err() != nil {
+			return "", false, ErrDeliveryCancelled
+		}
+		admissionCtx, cancel := context.WithCancel(ctx)
+		stop := context.AfterFunc(turnCtx, cancel)
+		var snap contextSnapshot
+		input := orchestrator.SyntheticInput{Content: message, Event: options.Event}
+		err := inbox.Admit(admissionCtx, input, func(admitCtx context.Context) error {
+			if options.Admission == nil {
+				return nil
+			}
+			return options.Admission(admitCtx, turnID, DeliveryModeInjected, options.Event)
+		}, func(accepted orchestrator.SyntheticInput) {
+			c.mu.Lock()
+			c.history = append(c.history, orchestrator.Message{Role: "user", Content: accepted.Content})
+			if accepted.Event != nil && !isReservedDeliveryEvent(accepted.Event.Type) {
+				event := normalizeDeliveryEvent(*accepted.Event, turnID)
+				if c.turnStarted {
+					c.appendEventLocked(event, turnID)
+				} else {
+					c.pendingDeliveryEvents = append(c.pendingDeliveryEvents, event)
+				}
+			}
+			c.lastActivity = time.Now()
+			snap = c.snapshotContextLocked()
+			c.mu.Unlock()
+		})
+		stop()
+		cancel()
+		if err == nil {
+			c.persistContext(snap)
+			return turnID, true, nil
+		}
+		if errors.Is(err, context.Canceled) && (ctx.Err() != nil || turnCtx.Err() != nil) {
+			if c.manager.isDraining() {
+				return "", false, ErrDraining
+			}
+			if turnCtx.Err() != nil {
+				return "", false, ErrDeliveryCancelled
+			}
+			return "", false, ctx.Err()
+		}
+		if !errors.Is(err, orchestrator.ErrDeliveryInboxClosed) {
+			return "", false, err
+		}
+		if c.manager.isDraining() {
+			return "", false, ErrDraining
+		}
+		if turnCtx.Err() != nil {
+			return "", false, ErrDeliveryCancelled
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return "", false, ctx.Err()
+		}
+	}
+}

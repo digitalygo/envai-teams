@@ -41,8 +41,9 @@ type turnState struct {
 	// messages arrive.
 	lastCompactTokens int
 
-	bg     *bgScheduler
-	inject chan string
+	bg            *bgScheduler
+	inject        chan string
+	deliveryInbox *DeliveryInbox
 
 	// clientTools is the per-turn broker of pending client tool calls
 	// (CompletionRequest.ClientTools, created by the chat at StartTurn).
@@ -76,6 +77,7 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		if err := st.ctx.Err(); err != nil {
 			return errTurnCancelled
 		}
+		st.drainDeliveryInputs()
 		if st.turns >= maxParentIterations {
 			return errMaxIterations
 		}
@@ -171,11 +173,12 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 				return err
 			}
 		}
+		if st.drainDeliveryInputs() > 0 {
+			st.finalText = ""
+			continue
+		}
 		if st.bg.expected() == 0 {
 			st.finalText = content
-			if err := st.emit(EventAgentTextDone, orchestratorRef(st.team, st.parentInstanceID), map[string]any{"text": content}); err != nil {
-				return err
-			}
 		}
 		return nil
 	}

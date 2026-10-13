@@ -49,7 +49,7 @@ func (f *fakeProvider) Chat(ctx context.Context, model string, messages []Messag
 	f.mu.Lock()
 	call := providerCall{
 		model:    model,
-		messages: append([]Message(nil), messages...),
+		messages: cloneMessages(messages),
 		tools:    append([]Tool(nil), tools...),
 		ctxDone:  ctx.Err() != nil,
 	}
@@ -100,7 +100,11 @@ func isParentTools(tools []Tool) bool {
 func (f *fakeProvider) Calls() []providerCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]providerCall(nil), f.calls...)
+	out := append([]providerCall(nil), f.calls...)
+	for i := range out {
+		out[i].messages = cloneMessages(out[i].messages)
+	}
+	return out
 }
 
 // CallCount returns the number of recorded calls.

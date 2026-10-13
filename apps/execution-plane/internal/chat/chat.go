@@ -35,16 +35,21 @@ type Chat struct {
 	// created by Manager.GetOrCreate and handed to every CompletionRequest.
 	fs fakesystem.Filesystem
 
-	mu sync.Mutex
+	mu         sync.Mutex
+	deliveryMu sync.Mutex
 	// nextSeq starts at 1 and is monotonic per chat across turns.
-	nextSeq        int64
-	events         []orchestrator.Event
-	subscribers    map[chan orchestrator.Event]struct{}
-	history        []orchestrator.Message
-	currentTurnID  string
-	turnStart      time.Time
-	turnCancel     context.CancelFunc
-	turnInProgress bool
+	nextSeq               int64
+	events                []orchestrator.Event
+	subscribers           map[chan orchestrator.Event]struct{}
+	history               []orchestrator.Message
+	currentTurnID         string
+	turnStart             time.Time
+	turnCancel            context.CancelFunc
+	turnCtx               context.Context
+	turnDone              chan struct{}
+	deliveryInbox         *orchestrator.DeliveryInbox
+	pendingDeliveryEvents []orchestrator.Event
+	turnInProgress        bool
 	// terminalDone guards exactly-one-terminal-event per turn: the runtime
 	// emits one terminal event and any duplicate (for example the runtime
 	// turn.cancelled racing a shutdown turn.failed) is dropped.
@@ -160,26 +165,47 @@ func (c *Chat) StartTurn(ctx context.Context, message string) error {
 	if strings.TrimSpace(message) == "" {
 		return ErrInvalidMessage
 	}
+	if !c.deliveryMu.TryLock() {
+		c.mu.Lock()
+		busy := c.turnInProgress
+		c.mu.Unlock()
+		if busy {
+			return ErrTurnInProgress
+		}
+		c.deliveryMu.Lock()
+	}
+	defer c.deliveryMu.Unlock()
+	return c.startTurn(ctx, message, nil, "", false)
+}
+
+func (c *Chat) startTurn(ctx context.Context, message string, initialEvent *orchestrator.Event, turnID string, admitted bool) error {
+	if strings.TrimSpace(message) == "" {
+		return ErrInvalidMessage
+	}
 
 	c.mu.Lock()
 	if c.turnInProgress {
 		c.mu.Unlock()
 		return ErrTurnInProgress
 	}
-	if c.manager.isDraining() {
+	if !admitted && c.manager.isDraining() {
 		c.mu.Unlock()
 		return ErrDraining
 	}
-	if err := ctx.Err(); err != nil {
-		c.mu.Unlock()
-		return err
+	if !admitted {
+		if err := ctx.Err(); err != nil {
+			c.mu.Unlock()
+			return err
+		}
 	}
 	c.turnInProgress = true
 	c.terminalDone = false
 	c.turnStarted = false
-	c.currentTurnID = orchestrator.NewCompletionID()
+	if turnID == "" {
+		turnID = orchestrator.NewCompletionID()
+	}
+	c.currentTurnID = turnID
 	c.turnStart = time.Now()
-	turnID := c.currentTurnID
 	turnInstanceID := orchestrator.NewInstanceID()
 	// A fresh broker per turn: pending client tool calls of the previous
 	// turn are dropped at its terminal event and can no longer be resolved.
@@ -187,7 +213,14 @@ func (c *Chat) StartTurn(ctx context.Context, message string) error {
 	c.history = append(c.history, orchestrator.Message{Role: "user", Content: message})
 	c.lastActivity = time.Now()
 	turnCtx, turnCancel := context.WithCancel(context.Background())
+	c.turnCtx = turnCtx
 	c.turnCancel = turnCancel
+	c.turnDone = make(chan struct{})
+	c.deliveryInbox = orchestrator.NewDeliveryInbox(orchestrator.DefaultDeliveryInboxCapacity)
+	c.pendingDeliveryEvents = nil
+	if initialEvent != nil && !isReservedDeliveryEvent(initialEvent.Type) {
+		c.pendingDeliveryEvents = append(c.pendingDeliveryEvents, normalizeDeliveryEvent(*initialEvent, turnID))
+	}
 	req := orchestrator.CompletionRequest{
 		UserID:           c.userID,
 		WorkspaceID:      c.workspaceID,
@@ -197,10 +230,11 @@ func (c *Chat) StartTurn(ctx context.Context, message string) error {
 		InstanceID:       turnInstanceID,
 		RequestedModel:   c.model,
 		Filesystem:       c.fs,
-		Messages:         append([]orchestrator.Message(nil), c.history...),
+		Messages:         cloneMessages(c.history),
 		PromptTokensHint: c.lastTurnPromptTokens,
 		HintHistoryLen:   c.lastTurnHistoryLen,
 		ClientTools:      c.broker,
+		DeliveryInbox:    c.deliveryInbox,
 	}
 	snap := c.snapshotContextLocked()
 	c.mu.Unlock()
@@ -243,28 +277,20 @@ func (c *Chat) StartTurn(ctx context.Context, message string) error {
 	return nil
 }
 
-// appendTerminalTurn commits the final orchestrator text to the history (for
-// a completed turn), accumulates the turn usage/cost into the chat totals,
-// injects chat_usage/chat_cost into the terminal event payload and buffers
-// the event, atomically under c.mu. Exactly one terminal event per turn is
-// buffered and the active turn state is cleared at the terminal event: a turn
-// ends when the orchestrator emits its final event, so a message accepted
-// right after the terminal never races the goroutine cleanup.
 func (c *Chat) appendTerminalTurn(e orchestrator.Event, finalText string, completed bool, turnID string) {
 	c.mu.Lock()
 	if !c.terminalForLocked(e, turnID) {
 		c.mu.Unlock()
 		return
 	}
+	c.ensureTurnStartedLocked(turnID)
 	c.terminalDone = true
 	if completed && finalText != "" {
 		c.history = append(c.history, orchestrator.Message{Role: "assistant", Content: finalText})
 	}
 	c.accumulateLocked(e)
 	c.appendEventLocked(e, turnID)
-	c.turnInProgress = false
-	c.turnCancel = nil
-	c.turnStart = time.Time{}
+	c.endTurnLocked()
 	broker := c.resetBrokerLocked()
 	c.lastActivity = time.Now()
 	// The completed turn's prompt tokens seed the compaction estimate of the
@@ -289,16 +315,43 @@ func (c *Chat) appendTerminalEvent(e orchestrator.Event, turnID string) {
 		c.mu.Unlock()
 		return
 	}
+	c.ensureTurnStartedLocked(turnID)
 	c.terminalDone = true
 	c.accumulateLocked(e)
 	c.appendEventLocked(e, turnID)
-	c.turnInProgress = false
-	c.turnCancel = nil
-	c.turnStart = time.Time{}
+	c.endTurnLocked()
 	broker := c.resetBrokerLocked()
 	c.lastActivity = time.Now()
 	c.mu.Unlock()
 	cancelBroker(broker)
+}
+
+func (c *Chat) ensureTurnStartedLocked(turnID string) {
+	if c.turnStarted {
+		return
+	}
+	input := ""
+	if idx := lastUserMessageIndexLocked(c.history); idx >= 0 {
+		input = c.history[idx].Content
+	}
+	c.appendEventLocked(orchestrator.NewEvent(orchestrator.EventTurnStarted, nil, map[string]any{
+		"turn_id": turnID,
+		"input":   input,
+	}), turnID)
+	c.flushPendingDeliveryEventsLocked(turnID)
+}
+
+func (c *Chat) endTurnLocked() {
+	c.turnInProgress = false
+	c.turnCancel = nil
+	c.turnCtx = nil
+	c.turnStart = time.Time{}
+	c.deliveryInbox = nil
+	c.pendingDeliveryEvents = nil
+	if c.turnDone != nil {
+		close(c.turnDone)
+		c.turnDone = nil
+	}
 }
 
 func (c *Chat) terminalForLocked(e orchestrator.Event, turnID string) bool {
@@ -315,16 +368,16 @@ func (c *Chat) closeTurnWithoutRuntimeTerminal(turnID, code, message string) {
 		c.mu.Unlock()
 		return
 	}
-	if !c.turnStarted {
-		input := ""
-		if idx := lastUserMessageIndexLocked(c.history); idx >= 0 {
-			input = c.history[idx].Content
-		}
-		c.appendEventLocked(orchestrator.NewEvent(orchestrator.EventTurnStarted, nil, map[string]any{
-			"turn_id": turnID,
-			"input":   input,
-		}), turnID)
+	inbox := c.deliveryInbox
+	c.mu.Unlock()
+	inbox.Close()
+
+	c.mu.Lock()
+	if turnID != c.currentTurnID || !c.turnInProgress || c.terminalDone {
+		c.mu.Unlock()
+		return
 	}
+	c.ensureTurnStartedLocked(turnID)
 	c.terminalDone = true
 	e := orchestrator.NewEvent(orchestrator.EventTurnFailed, nil, map[string]any{
 		"turn_id": turnID,
@@ -335,9 +388,7 @@ func (c *Chat) closeTurnWithoutRuntimeTerminal(turnID, code, message string) {
 	})
 	c.accumulateLocked(e)
 	c.appendEventLocked(e, turnID)
-	c.turnInProgress = false
-	c.turnCancel = nil
-	c.turnStart = time.Time{}
+	c.endTurnLocked()
 	broker := c.resetBrokerLocked()
 	c.lastActivity = time.Now()
 	c.mu.Unlock()
@@ -578,6 +629,19 @@ func (c *Chat) appendEventForTurn(e orchestrator.Event, turnID string) {
 		return
 	}
 	c.appendEventLocked(e, turnID)
+	if e.Type == orchestrator.EventTurnStarted {
+		c.flushPendingDeliveryEventsLocked(turnID)
+	}
+}
+
+func (c *Chat) flushPendingDeliveryEventsLocked(turnID string) {
+	pending := c.pendingDeliveryEvents
+	c.pendingDeliveryEvents = nil
+	for _, e := range pending {
+		if e.Type != orchestrator.EventTurnStarted {
+			c.appendEventLocked(e, turnID)
+		}
+	}
 }
 
 func (c *Chat) appendEventLocked(e orchestrator.Event, turnID string) int64 {

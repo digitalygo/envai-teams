@@ -46,8 +46,9 @@ type agentLifecycle struct {
 }
 
 type turnLifecycle struct {
-	sink EventSink
-	ctx  context.Context
+	sink          EventSink
+	ctx           context.Context
+	deliveryInbox *DeliveryInbox
 
 	emitMu sync.Mutex
 	mu     sync.Mutex
@@ -265,6 +266,7 @@ func (f *turnLifecycle) finalize(out turnOutcome, rootSummary string) Completion
 }
 
 func (f *turnLifecycle) finalizeOnce(out turnOutcome, rootSummary string) (Completion, bool) {
+	f.deliveryInbox.Close()
 	f.emitMu.Lock()
 	f.mu.Lock()
 	if f.closed {
