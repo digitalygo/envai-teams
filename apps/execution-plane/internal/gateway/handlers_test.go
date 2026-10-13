@@ -38,13 +38,14 @@ func TestCapabilitiesContract(t *testing.T) {
 		t.Errorf("protocol_version = %d, want 2", body.ProtocolVersion)
 	}
 
-	if len(body.Families) != 2 || body.Families[0] != "turn" || body.Families[1] != "agent" {
-		t.Errorf("families = %v, want [turn agent]", body.Families)
+	if len(body.Families) != 3 || body.Families[0] != "turn" || body.Families[1] != "agent" || body.Families[2] != "chat" {
+		t.Errorf("families = %v, want [turn agent chat]", body.Families)
 	}
 
 	wantEvents := []string{
 		"ping",
 		"turn.started",
+		"chat.title.updated",
 		"turn.completed",
 		"turn.cancelled",
 		"turn.failed",
@@ -75,7 +76,7 @@ func TestCapabilitiesContract(t *testing.T) {
 		t.Errorf("tool_kinds = %v, want %v", body.ToolKinds, wantKinds)
 	}
 
-	wantFeatures := []string{"replay", "fork", "restore", "ping", "background_delegation", "client_tools"}
+	wantFeatures := []string{"replay", "fork", "restore", "ping", "background_delegation", "client_tools", "chat_title"}
 	if len(body.Features) != len(wantFeatures) {
 		t.Fatalf("features = %v, want exactly %v", body.Features, wantFeatures)
 	}
@@ -96,8 +97,8 @@ func TestCapabilitiesContract(t *testing.T) {
 
 func TestCapabilitiesMatchesEmittedEventTypes(t *testing.T) {
 	caps := Capabilities()
-	if len(caps.EventTypes) != 17 {
-		t.Fatalf("emitted event type count = %d, want 17", len(caps.EventTypes))
+	if len(caps.EventTypes) != 18 {
+		t.Fatalf("emitted event type count = %d, want 18", len(caps.EventTypes))
 	}
 	seen := make(map[string]bool, len(caps.EventTypes))
 	for _, e := range caps.EventTypes {

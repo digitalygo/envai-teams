@@ -133,6 +133,30 @@ type testSigner struct{}
 
 func (testSigner) Sign(context.Context, []byte) (string, string, error) { return "sig", "kid", nil }
 
+type scenarioTitleStore struct {
+	mu    sync.Mutex
+	title string
+}
+
+func (s *scenarioTitleStore) GetChatTitle(context.Context, string, string, string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.title, nil
+}
+
+func (s *scenarioTitleStore) SetChatTitle(_ context.Context, _, _, _, title string, initialOnly bool) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if initialOnly && strings.TrimSpace(s.title) != "" {
+		return false, nil
+	}
+	if s.title == title {
+		return false, nil
+	}
+	s.title = title
+	return true, nil
+}
+
 func scenarioTeam() orchestrator.TeamDefinition {
 	return orchestrator.TeamDefinition{
 		ID:   "team_test",
@@ -347,6 +371,7 @@ func TestScenarioUnionMatchesCapabilities(t *testing.T) {
 	provider := &testProvider{parent: parentHandler, child: childHandler}
 	h := newHarness(t, &streamingTestProvider{provider}, func(rt *orchestrator.Runtime) {
 		rt.SetCompaction(orchestrator.CompactionConfig{ContextWindowTokens: 60, Threshold: 0.5})
+		rt.SetChatTitleStore(&scenarioTitleStore{})
 	})
 
 	h.start(t, "Prima richiesta")
@@ -400,8 +425,8 @@ func TestScenarioUnionMatchesCapabilities(t *testing.T) {
 			t.Errorf("capabilities advertises %q which the scenario never emitted", typ)
 		}
 	}
-	if len(emitted) != 17 {
-		t.Errorf("scenario union size = %d, want 17", len(emitted))
+	if len(emitted) != 18 {
+		t.Errorf("scenario union size = %d, want 18", len(emitted))
 	}
 }
 
@@ -467,6 +492,63 @@ func TestSSEFramesAreRealSerializedEvents(t *testing.T) {
 	}
 	if last.TurnID == nil || !strings.HasPrefix(*last.TurnID, "cmpl_") {
 		t.Errorf("last SSE turn_id = %v, want a cmpl_ id", last.TurnID)
+	}
+}
+
+func TestChatTitleUpdatedOrderAndEnvelope(t *testing.T) {
+	t.Parallel()
+
+	store := &scenarioTitleStore{}
+	provider := &testProvider{parent: respondText("risposta"), child: respondText("Titolo automatico")}
+	h := newHarness(t, provider, func(rt *orchestrator.Runtime) {
+		rt.SetChatTitleStore(store)
+	})
+	h.start(t, "Come posso ordinare la mia libreria?")
+	terminal := waitTerminal(t, h.chat, 1)
+
+	events := h.chat.Replay(0)
+	validateEvents(t, events)
+
+	titleIndex, startedIndex, firstDeltaIndex := -1, -1, -1
+	var titleEvent orchestrator.Event
+	for i, e := range events {
+		switch e.Type {
+		case orchestrator.EventChatTitleUpdated:
+			if titleIndex >= 0 {
+				t.Fatal("chat.title.updated emitted more than once")
+			}
+			titleEvent = e
+			titleIndex = i
+		case orchestrator.EventAgentStarted:
+			if startedIndex < 0 {
+				startedIndex = i
+			}
+		case orchestrator.EventAgentTextDelta:
+			if firstDeltaIndex < 0 {
+				firstDeltaIndex = i
+			}
+		}
+	}
+	if titleIndex < 0 {
+		t.Fatal("chat.title.updated never emitted")
+	}
+	if startedIndex < 0 || titleIndex < startedIndex {
+		t.Errorf("agent.started index = %d, title index = %d, want agent.started before chat.title.updated", startedIndex, titleIndex)
+	}
+	if firstDeltaIndex >= 0 && firstDeltaIndex < titleIndex {
+		t.Errorf("first agent.text.delta index = %d, title index = %d, want chat.title.updated before the first delta", firstDeltaIndex, titleIndex)
+	}
+	if titleEvent.Agent != nil {
+		t.Errorf("chat.title.updated agent = %+v, want null", titleEvent.Agent)
+	}
+	if titleEvent.TurnID == nil || terminal.Payload["turn_id"] != *titleEvent.TurnID {
+		t.Errorf("chat.title.updated turn_id = %v, want the terminal turn id %v", titleEvent.TurnID, terminal.Payload["turn_id"])
+	}
+	if len(titleEvent.Payload) != 1 || titleEvent.Payload["title"] != "Titolo automatico" {
+		t.Errorf("chat.title.updated data = %+v, want exactly {title: Titolo automatico}", titleEvent.Payload)
+	}
+	if got := terminalCount(events); got != 1 {
+		t.Errorf("terminal count = %d, want 1", got)
 	}
 }
 

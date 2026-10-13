@@ -141,6 +141,10 @@ func (c *Chat) persistContext(snap contextSnapshot) {
 // traceRecord builds the sanitized trace record of one buffered event: the
 // row id is the event's own evt_ id.
 func (c *Chat) traceRecord(e orchestrator.Event) trace.Record {
+	data := trace.Sanitize(e.Payload)
+	if e.Type == orchestrator.EventChatTitleUpdated {
+		delete(data, "title")
+	}
 	rec := trace.Record{
 		ID:          e.ID,
 		ChatID:      e.ChatID,
@@ -149,7 +153,7 @@ func (c *Chat) traceRecord(e orchestrator.Event) trace.Record {
 		TurnID:      e.TurnID,
 		Type:        e.Type,
 		Ts:          e.Timestamp,
-		Data:        trace.Sanitize(e.Payload),
+		Data:        data,
 	}
 	if e.Agent != nil {
 		if raw, err := json.Marshal(e.Agent); err == nil {

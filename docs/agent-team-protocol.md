@@ -13,7 +13,7 @@ orchestrator plus a set of members, all running in one execution environment.
 The caller sends messages to a chat and receives a multiplexed event stream
 carrying every agent's activity.
 
-The event namespace is deliberately neutral (`turn.*`, `agent.*`,
+The event namespace is deliberately neutral (`turn.*`, `agent.*`, `chat.*`,
 `approval.*`) so the protocol is not tied to Envai and can be adopted by other
 implementations.
 
@@ -91,7 +91,8 @@ Every event uses one envelope.
 - `chat_id`: the chat this event belongs to.
 - `turn_id`: the orchestrator completion id of the turn; null for `ping`.
 - `agent`: the agent that produced the event. Null for `turn.*` events, `ping`,
-  and `approval.response` (which echoes the user, not an agent).
+  `approval.response` (which echoes the user, not an agent), and the chat-level
+  `chat.title.updated` event.
 - `type`: dotted namespace, see section 7.
 - `data`: payload specific to the `type`.
 
@@ -126,6 +127,16 @@ chat created (control plane) ──message──▶ turn in progress ──turn.
 - Loop and iteration guards bound one turn's work and reset at every new turn.
   Usage is recorded per turn and aggregated over the chat lifetime
   (informational only; no cumulative budget).
+- A chat has a server-managed `title`, nullable until a title is generated.
+  When the stored title is missing, the first turn generates one before the
+  first assistant output and emits `chat.title.updated` only after the new
+  value is persisted. If generation fails and a nonblank user message
+  yields no usable value, for example when it contains only control
+  characters, the gateway stores the final default `Chat`. A later
+  rename follows the same rule: persist first,
+  emit only on change. A write that leaves the stored title unchanged emits
+  nothing. Restore does not change the title, and fork does not copy it to the
+  destination.
 - A chat is never closed by the gateway. Archival and deletion are control-plane
   concerns. Chat runtime state is evicted after 24 hours of inactivity (no
   non-ping events). The gateway attempts asynchronous best-effort context
@@ -280,23 +291,23 @@ The two chats evolve independently afterwards.
 ### Capabilities
 
 Returns protocol metadata and positive feature discovery. The current Envai
-`alpha` response advertises exactly the 17 event types the gateway emits:
-`ping`, `turn.started`, `turn.completed`, `turn.cancelled`, `turn.failed`,
-`turn.steered`, `agent.started`, `agent.text.delta`, `agent.text.done`,
-`agent.delegated`, `agent.tool.start`, `agent.tool.complete`,
+`alpha` response advertises exactly the 18 event types the gateway emits:
+`ping`, `turn.started`, `chat.title.updated`, `turn.completed`, `turn.cancelled`,
+`turn.failed`, `turn.steered`, `agent.started`, `agent.text.delta`,
+`agent.text.done`, `agent.delegated`, `agent.tool.start`, `agent.tool.complete`,
 `agent.tool.request`, `agent.tool.result`, `agent.context.compacting`,
-`agent.context.compacted` and `agent.done`. `families` contains only `turn` and
-`agent`, and `features` lists `replay`, `fork`, `restore`, `ping`,
-`background_delegation` and `client_tools`; `steer` and `approval` are notably
-absent even though `turn.steered` and the `approval.*` shapes exist in the
-schema. Clients must use `features` to enable optional behavior, treat
+`agent.context.compacted` and `agent.done`. `families` contains `turn`, `agent`
+and `chat`, and `features` lists `replay`, `fork`, `restore`, `ping`,
+`background_delegation`, `client_tools` and `chat_title`; `steer` and `approval`
+are notably absent even though `turn.steered` and the `approval.*` shapes exist
+in the schema. Clients must use `features` to enable optional behavior, treat
 `event_types` as the current emitted union rather than a parser allowlist, and
 never infer approval support from event names alone.
 
 ## 7. Events
 
-`events.json` declares 28 event types. The current gateway emits and advertises
-17 of them; the other declared types are reserved and schema-valid but not
+`events.json` declares 29 event types. The current gateway emits and advertises
+18 of them; the other declared types are reserved and schema-valid but not
 emitted. The sections below describe the full taxonomy.
 
 ### Chat and turn
@@ -306,6 +317,10 @@ emitted. The sections below describe the full taxonomy.
 - `turn.cancelled`: `{ turn_id, reason, usage, cost, chat_usage, chat_cost }`
 - `turn.failed`: `{ turn_id, code, message, usage, cost, chat_usage, chat_cost }`
 - `turn.steered`: `{ turn_id, text, target_agent_id? }`
+- `chat.title.updated`: `{ title }`. The persisted chat title changed. `agent`
+  is null, `turn_id` is the current turn, and `title` is a nonblank single-line
+  string of at most 255 Unicode code points. The event is emitted during the
+  turn after the write succeeds and never for an unchanged title.
 - `ping`: `{}`
 
 Known payloads validate strictly; an unknown `type` still validates as a plain
@@ -586,16 +601,17 @@ Three rules keep the protocol evolvable.
    deprecation window.
 
 `GET /api/v1/capabilities` tells a client which families and features a server
-emits, so it adapts without guessing. The current response lists exactly the 17
+emits, so it adapts without guessing. The current response lists exactly the 18
 emitted event types and the features `replay`, `fork`, `restore`, `ping`,
-`background_delegation` and `client_tools`; declaration-only types in
-`events.json` are valid but not advertised.
+`background_delegation`, `client_tools` and `chat_title`; declaration-only
+types in `events.json` are valid but not advertised.
 
 ## 17. Sequence examples
 
 The sequences below are normative protocol examples. The current gateway emits
-only the 17 types listed in section 7; for example it does not emit
-`agent.plan` or the approval family.
+only the 18 types listed in section 7; for example it does not emit
+`agent.plan` or the approval family. The blocks omit `ping` and the first-turn
+`chat.title.updated` unless they are the subject.
 
 ### Simple turn
 

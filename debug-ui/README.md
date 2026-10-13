@@ -9,9 +9,62 @@ agents, chats, stream SSE e risoluzione manuale dei client tools.
 ./run.sh
 ```
 
-Lo script avvia `server.mjs` su porta 3333 (override con `PORT`) e inoltra le
-chiamate `/api/v1/*` all'edge configurato con `EDGE_URL` (default
-`http://localhost:8111`). Serve Node.js, nessuna dipendenza npm.
+Lo script avvia `server.mjs` e inoltra le chiamate `/api/v1/*` all'edge
+configurato con `EDGE_URL`. Serve Node.js, nessuna dipendenza npm.
+Configurazione con variabili ambiente:
+
+- `HOST` (default `127.0.0.1`): indirizzo di bind del server. Per la prova VPN
+  scegli un IP specifico, non gli indirizzi wildcard `0.0.0.0` o `::`.
+- `PORT` (default `3333`): porta HTTP della pagina.
+- `EDGE_URL` (default `http://localhost:8111`): origine dell'edge che riceve le
+  chiamate `/api/v1/*`.
+- `OPEN_BROWSER` (default `1`): con `1` apre il browser all'avvio, con `0` resta
+  fermo.
+
+Esempio locale sulla rete VPN della macchina, con il debug ui sulla porta 3333
+e l'edge sulla porta 8111, senza apertura automatica del browser:
+
+```bash
+export VPN_HOST="indirizzo-vpn"
+HOST="$VPN_HOST" PORT=3333 EDGE_URL="http://$VPN_HOST:8111" OPEN_BROWSER=0 ./run.sh
+```
+
+Sostituisci `indirizzo-vpn` nel primo comando con l'indirizzo VPN della macchina
+(ad esempio quello usato dall'edge per il traffico di prova): i valori di `HOST`
+ed `EDGE_URL` vanno sempre citati o passati via variabile, così il placeholder
+non viene interpretato come ridirezione shell. In alternativa ometti `HOST` per
+restare su `127.0.0.1`.
+
+## Titolo automatico e rename della chat
+
+Il gateway genera e salva il titolo della chat prima della prima risposta
+dell'agente quando manca, e l'orchestratore può rinominarla durante il turno con
+il tool `set_chat_title`. La pagina riflette entrambi i casi senza ricaricare:
+
+- La riga nella lista chat e l'intestazione del pannello mostrano `chat.title`
+  quando è una stringa non vuota, altrimenti restano il nome e poi l'id. Gli id
+  delle chat restano sempre visibili nella riga e nel pannello.
+- Durante lo stream della chat selezionata, l'evento `chat.title.updated`
+  aggiorna la risorsa in cache, l'intestazione e la riga della lista sul posto:
+  la selezione non cambia e il focus non viene perso.
+- L'attività mostra `Chat title updated` con il titolo come testo semplice, senza
+  markup eseguibile.
+- I duplicati cadono sul dedup già presente per id evento. Gli eventi di un'altra
+  chat e i payload con titolo mancante, non stringa o vuoto vengono ignorati e
+  non toccano il turno attivo.
+- Un evento vecchio non riporta mai indietro il titolo più recente, nemmeno quando
+  arriva mentre la lista chat si sta aggiornando.
+
+Per provare il titolo senza backend, con dati sintetici e senza chiavi, incolla
+nella console del browser dopo l'apertura della pagina:
+
+```js
+state.selectedChat = { id: 'cht_demo', name: 'Chat', team_id: 'team_demo' };
+state.chats = [state.selectedChat];
+renderChatList();
+renderTurnControls();
+addEvent({ v: 2, id: 'evt_demo_1', seq: 1, ts: '2026-10-12T10:00:00Z', chat_id: 'cht_demo', turn_id: null, agent: null, type: 'chat.title.updated', data: { title: 'Titolo aggiornato' } });
+```
 
 ## Uso
 
@@ -29,6 +82,17 @@ chiamate `/api/v1/*` all'edge configurato con `EDGE_URL` (default
 Il bearer jwt incollato resta in `localStorage` del browser sotto la chiave
 `envai-debug-api-key` ed è inviato solo all'edge locale. Non incollare chiavi di
 produzione.
+
+La pagina non contiene token e non esegue login automatico: tutte le chiamate
+`/api/v1/*` passano dal bearer jwt che incolli tu. Il server binda solo
+l'indirizzo `HOST` scelto, quindi in locale esponi la pagina solo dove serve.
+
+Il proxy accetta solo target di richiesta in forma origin su `/api/v1/...`:
+target assoluti, relativi allo scheme o con host diverso dall'edge configurato
+vengono rifiutati con `400 Invalid request target` prima di qualsiasi inoltro,
+un target malformato viene rifiutato con lo stesso `400` e le altre path non
+note rispondono `404`, senza mai inoltrare il bearer jwt verso origini diverse
+da `EDGE_URL`.
 
 ## Test e copertura
 
@@ -56,8 +120,8 @@ riscontro rapido, non il numero del delta. Il numero autorevole sulle righe
 inline modificate viene dagli artifact grezzi di V8 e dal reporter con mapping:
 
 ```bash
-NODE_V8_COVERAGE=debug-ui/.coverage node --test debug-ui/*.test.mjs
-node debug-ui/coverage-report.mjs debug-ui/.coverage --check
+NODE_V8_COVERAGE=/tmp/envai-debug-ui-coverage node --test debug-ui/*.test.mjs
+node debug-ui/coverage-report.mjs /tmp/envai-debug-ui-coverage --check
 ```
 
 Mapping degli artifact: ogni file di test carica lo script inline dentro
@@ -74,7 +138,15 @@ mai a 100 per esclusione. `--check` fallisce sotto il minimo `--min` (default
 misura il delta eseguibile di `test-harness.mjs` e `coverage-report.mjs` sugli
 stessi artifact e stampa la mappa artifact grezzi per file misurato. La
 verifica `verifyLineMapping` è eseguita anche dai test, così uno slittamento del
-mapping rompe la suite.
+mapping rompe la suite. Gli artifact V8 restano fuori dal repo, nella directory
+temporanea indicata in `/tmp`.
+
+Oltre ai test del JavaScript inline, `debug-ui/server-runtime.test.mjs` copre
+`server.mjs` avviando child usa e gettamento fermati a fine test e misura le righe
+eseguibili del server sugli artifact V8 raccolti in una directory temporanea, con
+gate 80 e risultato atteso 100. `debug-ui/run-script.test.mjs` copre `run.sh` in
+modo comportamentale con un `node` falso nel `PATH`, visto che gli script shell
+non producono artifact V8.
 
 ### Smoke browser senza autenticazione
 

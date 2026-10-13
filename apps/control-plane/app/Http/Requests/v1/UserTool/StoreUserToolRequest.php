@@ -31,6 +31,7 @@ final class StoreUserToolRequest extends FormRequest
         'exa_contents',
         'calculator',
         'convert_units',
+        'set_chat_title',
         'delegate_task',
     ];
 

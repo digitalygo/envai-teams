@@ -141,6 +141,23 @@ describe('Store User Tool endpoint', function (): void {
         expect(UserTool::query()->count())->toBe(0);
     });
 
+    it('rejects the reserved set_chat_title tool name', function (): void {
+        $user = User::factory()->create();
+
+        $response = $this->actingAs($user)->postJson('/api/v1/tools', [
+            'name' => 'set_chat_title',
+            'parameters' => ['type' => 'object'],
+        ]);
+
+        $response
+            ->assertStatus(422)
+            ->assertJsonPath('error.type', 'validation_error')
+            ->assertJsonPath('error.details.name', ['The name is a reserved tool name.'])
+            ->assertJsonMissingPath('data');
+
+        expect(UserTool::query()->count())->toBe(0);
+    });
+
     it('rejects a name already registered by the same user', function (): void {
         $user = User::factory()->create();
         UserTool::factory()->create([

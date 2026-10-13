@@ -615,9 +615,11 @@ paths:
         reserved platform tool name (`read`, `list`, `stat`, `write`,
         `execute`, `wiki_read`, `wiki_ls`, `wiki_write`, `skill_read`,
         `skill_list`, `skill_write`, `exa_search`, `exa_contents`,
-        `calculator`, `convert_units`, `delegate_task`). `parameters` must
-        be a JSON Schema with root type `object`; `timeout_seconds` defaults
-        to 120 and is capped at 600.
+        `calculator`, `convert_units`, `delegate_task`, `set_chat_title`).
+        `set_chat_title` is a built-in `server` tool available only to the
+        orchestrator, never a `client` tool. `parameters` must be a JSON
+        Schema with root type `object`; `timeout_seconds` defaults to 120 and
+        is capped at 600.
       tags:
         - Tools
       requestBody:
@@ -2533,6 +2535,7 @@ components:
             enum:
               - turn
               - agent
+              - chat
         event_types:
           type: array
           description: Dotted event types the server actually emits; additive and not an exhaustive parser allowlist
@@ -2541,6 +2544,7 @@ components:
           example:
             - ping
             - turn.started
+            - chat.title.updated
             - turn.completed
             - turn.cancelled
             - turn.failed
@@ -2578,6 +2582,7 @@ components:
               - ping
               - background_delegation
               - client_tools
+              - chat_title
 
     Workspace:
       type: object
@@ -2791,8 +2796,8 @@ components:
           maxLength: 255
           pattern: '^[a-z][a-z0-9_]{0,254}$'
           description: >
-            Tool name, unique per user. Reserved platform tool names are
-            rejected.
+            Tool name, unique per user. Reserved platform tool names,
+            including `set_chat_title`, are rejected.
           example: send_email
         kind:
           type: string
@@ -2895,6 +2900,7 @@ components:
         - workspace_id
         - user_id
         - team_id
+        - title
         - created_at
         - updated_at
       properties:
@@ -2919,6 +2925,13 @@ components:
             creation validates that the team exists and belongs to the chat
             owner, 422 otherwise.
           example: team_01j5abcdefghjkmnpqrstvwxyz
+        title:
+          type:
+            - string
+            - 'null'
+          maxLength: 255
+          readOnly: true
+          description: Server/runtime-managed chat title, null before it is generated
         created_at:
           type: string
           format: date-time

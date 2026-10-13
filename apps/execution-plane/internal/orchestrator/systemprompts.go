@@ -6,6 +6,8 @@ Tool:
 - delegate_task(description, prompt, subagent_type, task_id?, background?)
   Use different subagents for different tasks.
   Once you delegate, do not duplicate the work: wait for the result or move on to something else.
+- set_chat_title(title)
+  Rename the chat when the user asks or when the topic changes; the first-turn title is automatic.
 
 Rules:
 1. Before delegating, explain the plan in 1-2 lines (it will be emitted as orchestrator.plan).

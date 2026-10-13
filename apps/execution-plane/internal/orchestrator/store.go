@@ -23,9 +23,6 @@ type DBTX interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-// Store resolves teams, agents and models from the shared Postgres with a
-// limited role through pgbouncer. It never migrates: only SELECTs, all
-// scoped by user, workspace and chat.
 type Store struct {
 	db DBTX
 }

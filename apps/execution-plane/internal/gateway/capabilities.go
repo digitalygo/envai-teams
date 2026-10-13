@@ -13,6 +13,7 @@ type CapabilitiesResponse struct {
 var emittedEventTypes = []string{
 	orchestrator.EventPing,
 	orchestrator.EventTurnStarted,
+	orchestrator.EventChatTitleUpdated,
 	orchestrator.EventTurnCompleted,
 	orchestrator.EventTurnCancelled,
 	orchestrator.EventTurnFailed,
@@ -33,9 +34,9 @@ var emittedEventTypes = []string{
 func Capabilities() CapabilitiesResponse {
 	return CapabilitiesResponse{
 		ProtocolVersion: 2,
-		Families:        []string{"turn", "agent"},
+		Families:        []string{"turn", "agent", "chat"},
 		EventTypes:      append([]string(nil), emittedEventTypes...),
 		ToolKinds:       []string{orchestrator.ToolKindServer, orchestrator.ToolKindClient, orchestrator.ToolKindKnowledge, orchestrator.ToolKindCode},
-		Features:        []string{"replay", "fork", "restore", "ping", "background_delegation", "client_tools"},
+		Features:        []string{"replay", "fork", "restore", "ping", "background_delegation", "client_tools", "chat_title"},
 	}
 }

@@ -17,6 +17,7 @@ import (
 type fakeWriter struct {
 	mu     sync.Mutex
 	record *completions.Record
+	writes int
 }
 
 // Write implements completions.Writer.
@@ -24,7 +25,14 @@ func (f *fakeWriter) Write(_ context.Context, r completions.Record) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.record = &r
+	f.writes++
 	return nil
+}
+
+func (f *fakeWriter) WriteCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.writes
 }
 
 // Last returns the last written record (nil when none).

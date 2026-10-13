@@ -74,7 +74,7 @@ Il set sotto è il risultato dell'intersezione tra le query Go reali e le tabell
 
 | tabella | privilegi Go |
 | --- | --- |
-| `chats` | `SELECT` |
+| `chats` | `SELECT`, `UPDATE` di colonna su `title` e `updated_at` |
 | `workspaces` | `SELECT` |
 | `teams` | `SELECT` |
 | `agent_definitions` | `SELECT` |
@@ -85,12 +85,14 @@ Il set sotto è il risultato dell'intersezione tra le query Go reali e le tabell
 | `signing_keys` | `SELECT` |
 | `api_keys` | `SELECT` |
 | `chat_contexts` | `SELECT`, `INSERT`, `UPDATE` |
-| `chat_events` | `INSERT` |
-| `completions` | `INSERT`, `UPDATE` |
+| `chat_events` | `INSERT`, `SELECT` di colonna su `chat_id` e `seq` |
+| `completions` | `SELECT`, `INSERT`, `UPDATE` |
 
-Nessun `CREATE` sullo schema per il ruolo Go.
+Nessun `CREATE` sullo schema per il ruolo Go e nessun `UPDATE` di tabella intera su `chats`: l'unica scrittura Go sulla tabella è il grant di colonna su `title` e `updated_at`, che alimenta il titolo della chat (evento `chat.title.updated`).
 
-Il set segue le fonti SQL correnti: `internal/orchestrator/store.go`, `internal/auth/database.go`, `internal/chatcontext/store.go`, `internal/completions/writer.go`, `internal/trace/writer.go`, `internal/clienttools/registry.go` e `internal/clienttools/signer.go`. Non esiste ancora un generatore automatico di grant nel repository: il set va rigenerato a mano dalle fonti SQL prima di ogni release definitiva che aggiunga tabelle o nuove istruzioni. Un grant mancante rompe il gateway a runtime, un grant in più allarga la superficie di privilegio.
+I due `SELECT` servono alla semantica upsert delle scritture Go. `chat_events` scrive con `INSERT ... ON CONFLICT (chat_id, seq) DO NOTHING`: PostgreSQL legge le colonne del conflict target per inferire l'indice, quindi serve `SELECT` di colonna su `chat_id` e `seq`, non un `SELECT` di tabella. `completions` scrive con `INSERT ... ON CONFLICT (id) DO UPDATE` e campi `EXCLUDED`: PostgreSQL richiede `SELECT` sulle colonne referenziate dall'upsert, `id` del conflict target compreso, quindi il set verificato è `SELECT` di tabella, che copre le 15 colonne metadata-only riferite dall'upsert. Il set è stato verificato con un turno reale eseguito in locale su un ruolo limitato dedicato: con i soli privilegi di scrittura la prima esecuzione falliva su entrambe le tabelle, con i due `SELECT` esatti la seconda è passata. Ruoli, segreti e identificatori della prova restano fuori dal repository e non servono in questo documento.
+
+Il set segue le fonti SQL correnti: `internal/orchestrator/store.go`, `internal/orchestrator/chattitle.go`, `internal/auth/database.go`, `internal/chatcontext/store.go`, `internal/completions/writer.go`, `internal/trace/writer.go`, `internal/clienttools/registry.go` e `internal/clienttools/signer.go`. Non esiste ancora un generatore automatico di grant nel repository: il set va rigenerato a mano dalle fonti SQL prima di ogni release definitiva che aggiunga tabelle, istruzioni o colonne. Il `SELECT` di colonna su `chat_events` non copre colonne aggiunte dopo; il `SELECT` di tabella su `completions` copre anche colonne future e va rivalutato a ogni migration che la tocca. Un grant mancante rompe il gateway a runtime, un grant in più allarga la superficie di privilegio. La traccia resta metadata-only: i campi di contenuto sono sanificati prima della scrittura e il privilegio non li espone.
 
 Nota di hardening per il definitivo: `api_keys` è concesso a livello di tabella in alpha, ma Go legge solo `id`, `user_id` e `revoked_at`. Un grant a livello di colonna su quei tre campi riduce l'esposizione dell'hash del token ed è coerente con [envai-aaas-infra.md](envai-aaas-infra.md) §6.
 
@@ -110,8 +112,10 @@ Il ruolo di migrazione fake filesystem imposta i default privileges per il propr
 1. Provisioning di ruoli e database.
 2. Migrazione fake filesystem con immagine goose pinnata, one-shot, sul database separato.
 3. Migrazione Laravel con immagine pinnata, one-shot, come `envai_aaas_laravel_alpha`.
-4. Applicazione e verifica dei grant Go.
+4. Applicazione e verifica dei grant Go, incluso il grant di colonna su `chats`.
 5. Deploy delle repliche applicative.
+
+Il grant `UPDATE (title, updated_at)` su `chats` dipende dalla migration Laravel che crea la colonna: applicarlo dopo la migration e prima del gateway.
 
 Le migration girano a repliche zero. I consumer si avviano solo dopo che le migration sono complete, altrimenti il gateway può leggere tabelle che non esistono ancora. In alpha il fake filesystem ha raggiunto goose v3 e il control plane 37 migration Laravel: sono conteggi osservativi, non costanti finali. Un deploy definitivo deve derivare i conteggi attesi dal codice al momento del rilascio.
 
@@ -262,8 +266,15 @@ TO :"runtime_role";
 
 GRANT SELECT, INSERT, UPDATE ON chat_contexts TO :"runtime_role";
 GRANT INSERT ON chat_events TO :"runtime_role";
-GRANT INSERT, UPDATE ON completions TO :"runtime_role";
+GRANT SELECT (chat_id, seq) ON chat_events TO :"runtime_role";
+GRANT SELECT, INSERT, UPDATE ON completions TO :"runtime_role";
+
+GRANT UPDATE (title, updated_at) ON TABLE public.chats TO :"runtime_role";
 ```
+
+Il grant di colonna su `chats` è additivo e idempotente, e va applicato dopo la migration Laravel che aggiunge `title` e prima del deploy del gateway: la migration crea la colonna, il gateway è il primo lettore e scrittore. Non concedere `UPDATE` sull'intera tabella `chats`.
+
+Il `SELECT` di colonna su `chat_events` copre il conflict target di `INSERT ... ON CONFLICT ... DO NOTHING` e non va allargato a `SELECT` di tabella. Il `SELECT` su `completions` è di tabella e copre le colonne lette dall'upsert `ON CONFLICT (id) DO UPDATE`, `id` compreso. Entrambi i `GRANT` sono additivi e idempotenti.
 
 ### Sessione C, database fake filesystem
 
@@ -315,7 +326,7 @@ Caution su idempotenza e least privilege:
 2. Impostare i default privileges fake filesystem come ruolo di migrazione.
 3. Eseguire la migrazione goose one-shot con l'immagine di migrazione fake filesystem pinnata, sul database fake filesystem separato. Il fake filesystem possiede le proprie migration: nessun altro piano le esegue.
 4. Eseguire la migrazione Laravel one-shot con l'immagine pinnata, come ruolo owner, con le repliche applicative a zero. Usare `php artisan migrate --force` nell'immagine, non `sail`.
-5. Applicare i grant Go, poi riparare e verificare i grant fake filesystem sugli oggetti esistenti.
+5. Applicare i grant Go, incluso il grant di colonna `UPDATE (title, updated_at)` su `chats`, poi riparare e verificare i grant fake filesystem sugli oggetti esistenti.
 6. Avviare le repliche applicative solo a migration concluse.
 
 Le migration Laravel sono tracciate dalla tabella `migrations` e goose ha la propria tabella di versione: entrambe rendono l'esecuzione ripetibile senza riapplicare le stesse modifiche. Non introdurre strumenti di migrazione alternativi e non far mai migrare Go o il fake filesystem runtime.
@@ -326,7 +337,7 @@ Verifiche PostgreSQL:
 
 1. Attributi dei ruoli: `rolsuper`, `rolcreatedb`, `rolcreaterole`, `rolreplication` tutti falsi e `rolcanlogin` vero.
 2. Accesso `PUBLIC` ai database assente.
-3. Matrice dei privilegi con `has_table_privilege` per ogni tabella del set Go, confrontata con la tabella attesa.
+3. Matrice dei privilegi con `has_table_privilege` e `has_column_privilege` per ogni tabella del set Go, confrontata con la tabella attesa. Per `chats`, `has_table_privilege(runtime_role, 'chats', 'UPDATE')` deve essere falso e `has_column_privilege(runtime_role, 'chats', 'title', 'UPDATE')` e `has_column_privilege(runtime_role, 'chats', 'updated_at', 'UPDATE')` veri. Per `chat_events`, `has_table_privilege(runtime_role, 'chat_events', 'SELECT')` deve essere falso, `has_column_privilege(runtime_role, 'chat_events', 'chat_id', 'SELECT')` e `has_column_privilege(runtime_role, 'chat_events', 'seq', 'SELECT')` veri. Per `completions`, `has_table_privilege(runtime_role, 'completions', 'SELECT')` vero.
 4. `has_schema_privilege(runtime_role, 'public', 'CREATE')` falso.
 5. Connessione del ruolo Go al database fake filesystem rifiutata e viceversa.
 6. `CREATE TABLE` come ruolo runtime rifiutato con errore di privilegio.
@@ -344,7 +355,7 @@ Verifiche Redis:
 
 Verifiche applicative:
 
-1. Il gateway si avvia con le nuove credenziali e completa un turno reale scrivendo su `completions`.
+1. Il gateway si avvia con le nuove credenziali e completa un turno reale scrivendo su `completions` e su `chat_events`.
 2. La revoca di una api key scrive il `jti` in denylist e il gateway la rifiuta subito.
 3. Il fake filesystem risponde alle chiamate http degli agenti e non riceve SQL dagli agenti.
 
@@ -388,10 +399,10 @@ Regole operative:
 - [ ] Volume Redis rimosso del tutto, oppure direttiva critica superseded con motivazione.
 - [ ] Decisione TLS presa e applicata a Laravel e Go.
 - [ ] Decisione sul database separato del fake filesystem presa e registrata.
-- [ ] Grant Go rigenerati dalle fonti SQL correnti e verificati uno a uno.
+- [ ] Grant Go rigenerati dalle fonti SQL correnti e verificati uno a uno, inclusi `SELECT (chat_id, seq)` su `chat_events` per il conflict target, `SELECT` di tabella su `completions` per l'upsert, il grant di colonna `UPDATE (title, updated_at)` su `chats` e nessun `UPDATE` di tabella intera.
 - [ ] Grant fake filesystem verificati su tabelle, sequenze, tipi e schema dopo la migrazione.
 - [ ] `ltree` di proprietà del ruolo di migrazione fake filesystem.
-- [ ] Migration eseguite a repliche applicative zero, in ordine: fake filesystem, Laravel, grant, repliche.
+- [ ] Migration eseguite a repliche applicative zero, in ordine: fake filesystem, Laravel, grant (incluso il grant di colonna su `chats`), repliche.
 - [ ] Backup PostgreSQL attivi per entrambi i database, Redis escluso da ogni backup.
 - [ ] Segreti materializzati fuori dal repository; `compose.yaml` con placeholder espliciti, nessun `env_file`.
 - [ ] Immagini di runtime e di migrazione fake filesystem pinnate per digest.
@@ -401,6 +412,8 @@ Regole operative:
 ## Troubleshooting
 
 - **`permission denied for table X` sul gateway**: grant mancante o tabella nuova non coperta. Rigenerare il set dalle fonti SQL e riapplicare.
+- **`permission denied for table chats` in scrittura sul titolo**: manca il grant di colonna. Riapplicare `GRANT UPDATE (title, updated_at) ON TABLE public.chats TO ...` senza allargare a `UPDATE` di tabella intera.
+- **`permission denied for table chat_events` o `completions` al primo turno reale**: manca il `SELECT` richiesto dalla semantica upsert. Riapplicare `GRANT SELECT (chat_id, seq) ON chat_events` e `GRANT SELECT ON completions`, senza allargare `chat_events` a `SELECT` di tabella.
 - **`permission denied for schema public`**: manca `USAGE` sullo schema per il ruolo runtime.
 - **`permission denied for database Y` da Go**: url di connessione che punta al database sbagliato. Il ruolo Go non deve avere accesso cross-database.
 - **Go non si avvia per DDL**: comportamento atteso. Go non migra e non deve avere `CREATE`.

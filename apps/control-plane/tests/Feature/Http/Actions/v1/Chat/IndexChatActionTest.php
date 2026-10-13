@@ -22,7 +22,31 @@ describe('Index Chat endpoint', function (): void {
             ->assertJsonCount(1, 'data')
             ->assertJsonPath('data.0.id', $chat->getKey())
             ->assertJsonPath('data.0.workspace_id', $workspace->getKey())
-            ->assertJsonPath('data.0.user_id', $user->getKey());
+            ->assertJsonPath('data.0.user_id', $user->getKey())
+            ->assertJsonPath('data.0.title', null);
+    });
+
+    it('returns null and string titles for the listed chats', function (): void {
+        $user = User::factory()->create();
+        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        Chat::factory()->create([
+            'workspace_id' => $workspace->getKey(),
+            'created_at' => '2026-01-01 00:00:00',
+        ]);
+        $titled = Chat::factory()->create([
+            'workspace_id' => $workspace->getKey(),
+            'created_at' => '2026-01-02 00:00:00',
+        ]);
+        $titled->title = 'Sprint planning';
+        $titled->save();
+
+        $response = $this->actingAs($user)->getJson("/api/v1/workspaces/{$workspace->getKey()}/chats");
+
+        $response
+            ->assertOk()
+            ->assertJsonPath('data.0.title', null)
+            ->assertJsonPath('data.1.title', 'Sprint planning')
+            ->assertJsonStructure(['data' => [['title']]]);
     });
 
     it('isolates the chat namespace: returns both chats of the workspace with distinct ids and team_id values and excludes chats of other workspaces (completion history is not in scope)', function (): void {

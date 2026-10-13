@@ -35,6 +35,7 @@ type fakeProvider struct {
 	calls          []providerCall
 	parentHandlers []providerHandler
 	childHandlers  []providerHandler
+	titleHandlers  []providerHandler
 }
 
 // newFakeProvider returns a provider serving the given parent and child
@@ -53,8 +54,13 @@ func (f *fakeProvider) Chat(ctx context.Context, model string, messages []Messag
 		ctxDone:  ctx.Err() != nil,
 	}
 	f.calls = append(f.calls, call)
-	queue := &f.parentHandlers
-	if !isParentTools(tools) {
+	var queue *[]providerHandler
+	switch {
+	case isTitleCall(call):
+		queue = &f.titleHandlers
+	case isParentTools(tools):
+		queue = &f.parentHandlers
+	default:
 		queue = &f.childHandlers
 	}
 	var h providerHandler
@@ -67,6 +73,15 @@ func (f *fakeProvider) Chat(ctx context.Context, model string, messages []Messag
 		return ProviderResponse{}, errors.New("fake provider: no scripted response")
 	}
 	return h(ctx, call)
+}
+
+func isTitleCall(call providerCall) bool {
+	if len(call.tools) != 0 || len(call.messages) != 2 {
+		return false
+	}
+	return call.messages[0].Role == "system" &&
+		call.messages[0].Content == chatTitleSystemPrompt &&
+		call.messages[1].Role == "user"
 }
 
 // isParentTools reports whether the offered tools belong to the
@@ -107,12 +122,22 @@ func (f *fakeProvider) ParentCalls() []providerCall {
 	return out
 }
 
+func (f *fakeProvider) TitleCalls() []providerCall {
+	out := make([]providerCall, 0)
+	for _, c := range f.Calls() {
+		if isTitleCall(c) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // ChildCalls returns the recorded child calls (no delegate tool offered), in
 // order.
 func (f *fakeProvider) ChildCalls() []providerCall {
 	out := make([]providerCall, 0)
 	for _, c := range f.Calls() {
-		if !isParentTools(c.tools) {
+		if !isParentTools(c.tools) && !isTitleCall(c) {
 			out = append(out, c)
 		}
 	}
