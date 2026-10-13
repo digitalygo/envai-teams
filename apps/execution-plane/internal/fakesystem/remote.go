@@ -35,6 +35,7 @@ type envelope struct {
 // can only ever address files inside its own workspace prefix. The context
 // passed to its methods propagates to the http request and cancels it.
 type Remote struct {
+	managedWiki bool
 	baseURL     string
 	workspaceID string
 	client      *http.Client
@@ -44,6 +45,7 @@ var _ Filesystem = (*Remote)(nil)
 
 func NewRemote(workspaceID string, cfg Config) *Remote {
 	return &Remote{
+		managedWiki: cfg.ManagedWiki,
 		baseURL:     strings.TrimRight(cfg.APIURL, "/"),
 		workspaceID: workspaceID,
 		client:      &http.Client{Timeout: cfg.HTTPTimeout},
@@ -66,7 +68,12 @@ func (r *Remote) EnsureWorkspace(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, dir := range []string{vfsRoot, path.Join(vfsRoot, WikiDir), path.Join(vfsRoot, SkillsDir)} {
+	directories := []string{vfsRoot}
+	if !r.managedWiki {
+		directories = append(directories, path.Join(vfsRoot, WikiDir))
+	}
+	directories = append(directories, path.Join(vfsRoot, SkillsDir))
+	for _, dir := range directories {
 		if err := r.mkdirAll(ctx, dir); err != nil {
 			return err
 		}
@@ -134,6 +141,9 @@ func (r *Remote) List(ctx context.Context, dir string) ([]Entry, error) {
 	names := splitLines(env.Response)
 	entries := make([]Entry, 0, len(names))
 	for _, name := range names {
+		if IsManagedNamespace(path.Join(dir, name)) {
+			continue
+		}
 		meta, err := r.getMetadata(ctx, path.Join(vfsPath, name))
 		if err != nil {
 			return nil, err
@@ -161,6 +171,9 @@ func (r *Remote) Stat(ctx context.Context, p string) (FileInfo, error) {
 
 func (r *Remote) mapPath(p string) (np, vfsPath string, err error) {
 	np, err = normalizePath(p)
+	if err == nil && IsManagedNamespace(np) {
+		return "", "", ErrReadOnly
+	}
 	if err != nil {
 		return "", "", err
 	}

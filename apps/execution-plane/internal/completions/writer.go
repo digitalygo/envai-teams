@@ -53,7 +53,8 @@ ON CONFLICT (id) DO UPDATE SET
 	cost_usd = EXCLUDED.cost_usd,
 	status = EXCLUDED.status,
 	finish_reason = EXCLUDED.finish_reason,
-	content_hash = EXCLUDED.content_hash`
+	content_hash = EXCLUDED.content_hash
+WHERE completions.user_id=EXCLUDED.user_id AND completions.workspace_id=EXCLUDED.workspace_id AND completions.chat_id=EXCLUDED.chat_id AND completions.team_id=EXCLUDED.team_id`
 
 type usagePayload struct {
 	PromptTokens     int   `json:"prompt_tokens"`
@@ -81,14 +82,17 @@ func (w *PGWriter) Write(ctx context.Context, r Record) error {
 		return fmt.Errorf("completions: marshal usage: %w", err)
 	}
 
-	_, err = w.db.Exec(ctx, upsertCompletion,
+	tag, err := w.db.Exec(ctx, upsertCompletion,
 		r.ID, r.WorkspaceID, r.ChatID, r.TeamID, r.UserID,
 		nullableString(r.ModelOrchestrator), modelsJSON, r.StartedAt,
-		r.FinishedAt, r.DurationMs, usageJSON, r.CostUSD, r.Status,
+		r.FinishedAt, r.DurationMs, usageJSON, nullableCost(r), r.Status,
 		nullableString(r.FinishReason), r.ContentHash,
 	)
 	if err != nil {
 		return fmt.Errorf("completions: write %s: %w", r.ID, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrTurnClaim
 	}
 	return nil
 }
@@ -98,4 +102,11 @@ func nullableString(s string) any {
 		return nil
 	}
 	return s
+}
+
+func nullableCost(record Record) any {
+	if record.CostUnknown {
+		return nil
+	}
+	return record.CostUSD
 }

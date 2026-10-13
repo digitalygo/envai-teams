@@ -1,0 +1,102 @@
+import re
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[3]
+APP = ROOT / "apps" / "control-plane"
+
+
+def setting(path, name):
+    text = path.read_text(encoding="utf-8")
+    matches = re.findall(rf"^{name}\s*=\s*(\S+)$", text, flags=re.MULTILINE)
+    if len(matches) != 1:
+        raise AssertionError(f"Expected one {name} in {path}")
+    return matches[0]
+
+
+class TestWikiRuntimeConfiguration(unittest.TestCase):
+    def test_upload_limit_is_decimal_gigabyte_in_development_and_production(self):
+        for relative in ("docker/8.5/php.ini", "docker/production/php-production.ini"):
+            with self.subTest(configuration=relative):
+                path = APP / relative
+                self.assertEqual(setting(path, "upload_max_filesize"), "1000000000")
+                self.assertGreater(int(setting(path, "post_max_size")), 1_000_000_000)
+                self.assertGreaterEqual(int(setting(path, "max_input_time")), 3600)
+
+    def test_apache_request_limit_includes_multipart_overhead(self):
+        text = (APP / "docker/production/apache-global.conf").read_text(encoding="utf-8")
+        limit = int(re.search(r"^LimitRequestBody (\d+)$", text, flags=re.MULTILINE).group(1))
+        self.assertEqual(limit, int(setting(APP / "docker/production/php-production.ini", "post_max_size")))
+
+    def test_production_memory_limit_is_not_raised_to_buffer_originals(self):
+        self.assertEqual(setting(APP / "docker/production/php-production.ini", "memory_limit"), "512M")
+
+    def test_production_audio_and_decimal_runtime_dependencies(self):
+        text = (ROOT / "Dockerfile.control-plane").read_text(encoding="utf-8")
+        runtime = re.split(r"^FROM\s+", text, flags=re.MULTILINE)[-1]
+        self.assertRegex(runtime, r"\n\s+ffmpeg\s+\\")
+        self.assertRegex(runtime, r"\n\s+poppler-utils\s+\\")
+        extension_steps = re.findall(r"docker-php-ext-install ([^\n]+)", text)
+        self.assertTrue(any("bcmath" in step and "zip" in step for step in extension_steps))
+        self.assertRegex(runtime, r"docker-php-ext-install[^\n]*\bbcmath\b[^\n]*\bzip\b")
+
+    def test_development_and_ci_can_execute_conversion_tests(self):
+        dockerfile = (APP / "docker/8.5/Dockerfile").read_text(encoding="utf-8")
+        self.assertRegex(dockerfile, r"apt-get install[^\n]*\bffmpeg\b")
+        self.assertRegex(dockerfile, r"apt-get install[^\n]*\bpoppler-utils\b")
+        workflow = (ROOT / ".github/workflows/control-plane-ci.yml").read_text(encoding="utf-8")
+        self.assertRegex(workflow, r"extensions: [^\n]*xmlreader[^\n]*zip[^\n]*sodium")
+        self.assertIn("--no-install-recommends ffmpeg poppler-utils", workflow)
+
+    def test_wiki_execution_settings_reach_gateway(self):
+        example = (ROOT / ".env.example").read_text(encoding="utf-8")
+        compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+        expected = {
+            "WIKI_ENABLED": "false",
+            "EXECUTION_USAGE_SPOOL_DIR": "/var/lib/envai/usage",
+            "WIKI_CONTROL_PLANE_URL": "http://control-plane",
+            "WIKI_SERVICE_TOKEN": "",
+            "FAKESYSTEM_MANAGED_TOKEN": "",
+            "FAKESYSTEM_OUTBOX_TOKEN": "",
+            "WIKI_MAINTENANCE_MODEL": "",
+            "WIKI_OPERATION_LEASE": "90s",
+            "WIKI_POLL_INTERVAL": "1s",
+            "WIKI_DECISIONS_MAX_INPUT_BYTES": "8388608",
+            "WIKI_QUERY_THRESHOLD": "0.5",
+            "OPENROUTER_ACCOUNT_ID": "default",
+            "OPENROUTER_DECISIONS_URL": "https://openrouter.ai/api/alpha/decisions",
+        }
+        for name, default in expected.items():
+            with self.subTest(setting=name):
+                self.assertIn(f"{name}={default}\n", example)
+                self.assertIn(f'{name}: "${{{name}:-{default}}}"', compose)
+
+    def test_sensitive_provider_configuration_is_empty_and_gated(self):
+        example = (ROOT / ".env.example").read_text(encoding="utf-8")
+        for name in ("MISTRAL_API_KEY", "ELEVENLABS_API_KEY", "WIKI_ELEVENLABS_WEBHOOK_SECRET", "WIKI_FFS_SERVICE_TOKEN"):
+            self.assertIn(f"{name}=\n", example)
+        for provider in ("MISTRAL", "ELEVENLABS"):
+            self.assertIn(f"WIKI_{provider}_LIMITS_VERIFIED=false\n", example)
+        self.assertIn("WIKI_FFS_DOCUMENT_MAX_BYTES=67108864\n", example)
+
+    def test_wiki_callback_keys_and_service_dispatch_route_to_control_plane(self):
+        edge = (ROOT / "infra/edge/Caddyfile").read_text(encoding="utf-8")
+        line = next(line for line in edge.splitlines() if "@control_plane path" in line)
+        for path in ("/api/v1/wiki*", "/api/v1/internal/wiki*", "/.well-known/wiki-webhook-jwks.json"):
+            self.assertIn(path, line)
+        self.assertIn("replace signature REDACTED", edge)
+
+    def test_usage_observations_have_a_private_persistent_volume(self):
+        compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+        gateway = compose.split("\n    gateway:\n", 1)[1].split("\n    gateway-dev:\n", 1)[0]
+        self.assertIn("- envai-usage-spool:/var/lib/envai/usage", gateway)
+        self.assertIn("\n    envai-usage-spool:\n        driver: local", compose)
+        dockerfile = (ROOT / "Dockerfile.execution-plane").read_text(encoding="utf-8")
+        self.assertIn("mkdir -p /var/lib/envai/usage", dockerfile)
+        self.assertIn("chown gateway:gateway /var/lib/envai/usage", dockerfile)
+        self.assertIn("chmod 700 /var/lib/envai/usage", dockerfile)
+
+
+if __name__ == "__main__":
+    unittest.main()

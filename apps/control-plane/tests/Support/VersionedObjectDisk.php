@@ -1,0 +1,83 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Support;
+
+use Aws\Command;
+use Aws\Exception\AwsException;
+use GuzzleHttp\Psr7\Response;
+use GuzzleHttp\Psr7\Utils;
+
+final class VersionedObjectDisk
+{
+    public array $calls = [];
+
+    public string $content = 'text';
+
+    public string $version = 'long-version-identifier';
+
+    public bool $deleted = false;
+
+    public bool $checksumHeader = true;
+
+    public ?int $putFailure = null;
+
+    public ?int $headFailure = null;
+
+    public ?int $deleteFailure = null;
+
+    public ?\Closure $duringGet = null;
+
+    public function getClient(): self
+    {
+        return $this;
+    }
+
+    public function putObject(array $arguments): array
+    {
+        $this->calls[] = ['put', $arguments];
+        if ($this->putFailure !== null) {
+            throw $this->failure($this->putFailure);
+        }
+        $this->content = stream_get_contents($arguments['Body']);
+
+        return ['VersionId' => $this->version];
+    }
+
+    public function headObject(array $arguments): array
+    {
+        $this->calls[] = ['head', $arguments];
+        if ($this->headFailure !== null || $this->deleted) {
+            throw $this->failure($this->headFailure ?? 404);
+        }
+
+        return ['ContentLength' => strlen($this->content), 'Metadata' => ['sha256' => hash('sha256', $this->content)], 'VersionId' => $this->version] + ($this->checksumHeader ? ['ChecksumSHA256' => base64_encode(hash('sha256', $this->content, true))] : []);
+    }
+
+    public function getObject(array $arguments): array
+    {
+        $this->calls[] = ['get', $arguments];
+        if ($this->duringGet !== null) {
+            ($this->duringGet)();
+        }
+
+        return ['Body' => Utils::streamFor($this->content)];
+    }
+
+    public function deleteObject(array $arguments): array
+    {
+        $this->calls[] = ['delete', $arguments];
+        if ($this->deleteFailure !== null) {
+            throw $this->failure($this->deleteFailure);
+        }
+        $this->deleted = true;
+
+        return [];
+    }
+
+    private function failure(int $status): AwsException
+    {
+        return new AwsException('storage failure', new Command('Test'), ['response' => new Response($status)]);
+    }
+}

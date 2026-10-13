@@ -1,0 +1,102 @@
+package orchestrator
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
+)
+
+func (rt *Runtime) SetJournal(j *completions.Journal) { rt.journal = j }
+func (rt *Runtime) AcceptTurn(ctx context.Context, req CompletionRequest) (*completions.Claim, error) {
+	if rt.journal == nil {
+		return nil, nil
+	}
+	claim, err := rt.journal.Accept(ctx, completions.Record{ID: req.CompletionID, UserID: req.UserID, WorkspaceID: req.WorkspaceID, ChatID: req.ChatID, TeamID: req.TeamID, StartedAt: time.Now().UTC(), Status: StatusRunning, CostUnknown: true})
+	if err != nil {
+		return nil, err
+	}
+	return &claim, nil
+}
+func (rt *Runtime) prepareJournal(ctx context.Context, req *CompletionRequest, parent *Completion) error {
+	if rt.journal == nil {
+		if opener, ok := rt.usageReporter.(interface {
+			OpenScope(context.Context, usage.Scope) error
+		}); ok {
+			return opener.OpenScope(ctx, usage.Scope{UserID: req.UserID, WorkspaceID: req.WorkspaceID, ChatID: req.ChatID, OriginType: "turn", OriginID: parent.ID})
+		}
+		return nil
+	}
+	if req.Claim == nil {
+		req.CompletionID = parent.ID
+		claim, err := rt.AcceptTurn(ctx, *req)
+		if err != nil {
+			return err
+		}
+		req.Claim = claim
+	}
+	if req.Claim.TurnID != parent.ID {
+		return completions.ErrTurnClaim
+	}
+	parent.StartedAt = req.Claim.StartedAt
+	return nil
+}
+func (rt *Runtime) journalLifecycle(st *turnState, claim *completions.Claim) {
+	if rt.journal == nil || claim == nil {
+		return
+	}
+	st.lifecycle.persistTerminal = func(parent *Completion, event Event) error {
+		payload, err := json.Marshal(map[string]any{"event_id": event.ID, "event_type": event.Type, "occurred_at": event.Timestamp, "data": event.Payload})
+		if err != nil {
+			return err
+		}
+		code, _ := event.Payload["code"].(string)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(st.ctx), 10*time.Second)
+		defer cancel()
+		return rt.journal.Finish(ctx, completions.Terminal{Claim: *claim, Record: RecordFromCompletion(*parent, st.req.UserID), EventType: event.Type, Payload: payload, ErrorCode: code})
+	}
+	go func() {
+		interval := rt.journalInterval
+		if interval <= 0 {
+			interval = 20 * time.Second
+		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-st.lifecycle.done():
+				return
+			case <-ticker.C:
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				err := rt.journal.Renew(ctx, *claim)
+				cancel()
+				if err != nil {
+					st.lifecycle.requestInterrupt(turnOutcome{status: StatusFailed, reason: FinishError, code: "turn_lease_lost", message: "turn ownership could not be renewed"})
+					st.cancel()
+					return
+				}
+			}
+		}
+	}()
+}
+
+func (rt *Runtime) HasJournal() bool { return rt.journal != nil }
+func (rt *Runtime) RecoverTerminal(ctx context.Context, req CompletionRequest) (Event, error) {
+	_ = rt.journal.Recover(ctx)
+	raw, err := rt.journal.TerminalSnapshot(ctx, req.CompletionID, req.UserID, req.WorkspaceID, req.ChatID, req.TeamID)
+	if err != nil {
+		return Event{}, err
+	}
+	var snapshot struct {
+		ID      string         `json:"event_id"`
+		Type    string         `json:"event_type"`
+		Time    time.Time      `json:"occurred_at"`
+		Payload map[string]any `json:"data"`
+	}
+	if err = json.Unmarshal(raw, &snapshot); err != nil {
+		return Event{}, err
+	}
+	return Event{V: 2, ID: snapshot.ID, Type: snapshot.Type, Timestamp: snapshot.Time, Payload: snapshot.Payload}, nil
+}

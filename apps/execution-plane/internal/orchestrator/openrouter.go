@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/openrouter"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
 const defaultOpenRouterBaseURL = "https://openrouter.ai/api/v1"
@@ -29,9 +30,11 @@ const maxErrorBodyBytes = 4096
 // chat completions endpoint. The api key is held only in memory, never logged,
 // and redacted from any error text.
 type OpenRouterClient struct {
-	httpClient *http.Client
-	apiKey     string
-	baseURL    string
+	recorder        usage.Recorder
+	providerAccount string
+	httpClient      *http.Client
+	apiKey          string
+	baseURL         string
 }
 
 func NewOpenRouterClient(apiKey, baseURL string) *OpenRouterClient {
@@ -48,7 +51,7 @@ func NewOpenRouterClient(apiKey, baseURL string) *OpenRouterClient {
 // Chat implements Provider: one non-streaming chat completion. A cancelled
 // context yields ErrProviderContextCancelled; a non-2xx response yields
 // *ProviderError with a bounded, key-redacted body.
-func (c *OpenRouterClient) Chat(ctx context.Context, model string, messages []Message, tools []Tool) (ProviderResponse, error) {
+func (c *OpenRouterClient) Chat(ctx context.Context, model string, messages []Message, tools []Tool) (out ProviderResponse, err error) {
 	reqBody, err := json.Marshal(buildWireChatRequest(model, messages, tools, false))
 	if err != nil {
 		return ProviderResponse{}, fmt.Errorf("provider: build chat request: %w", err)
@@ -60,6 +63,11 @@ func (c *OpenRouterClient) Chat(ctx context.Context, model string, messages []Me
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
 
+	intent, err := c.beginUsage(ctx, model)
+	if err != nil {
+		return out, err
+	}
+	defer c.finishUsage(ctx, intent, &out, &err)
 	httpResp, err := c.httpClient.Do(httpReq)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -88,32 +96,36 @@ func (c *OpenRouterClient) Chat(ctx context.Context, model string, messages []Me
 // tool call fragments are merged by index into the returned response. A
 // cancelled context yields ErrProviderContextCancelled; a non-2xx response
 // yields *ProviderError.
-func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, messages []Message, tools []Tool, onDelta func(delta string) error) (ProviderResponse, error) {
+func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, messages []Message, tools []Tool, onDelta func(delta string) error) (out ProviderResponse, err error) {
 	reqBody, err := json.Marshal(buildWireChatRequest(model, messages, tools, true))
 	if err != nil {
-		return ProviderResponse{}, fmt.Errorf("provider: build chat request: %w", err)
+		return out, fmt.Errorf("provider: build chat request: %w", err)
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/chat/completions", bytes.NewReader(reqBody))
 	if err != nil {
-		return ProviderResponse{}, fmt.Errorf("provider: build request: %w", err)
+		return out, fmt.Errorf("provider: build request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
 
+	intent, err := c.beginUsage(ctx, model)
+	if err != nil {
+		return out, err
+	}
+	defer c.finishUsage(ctx, intent, &out, &err)
 	httpResp, err := c.httpClient.Do(httpReq)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
-			return ProviderResponse{}, fmt.Errorf("%w: %v", ErrProviderContextCancelled, err)
+			return out, fmt.Errorf("%w: %v", ErrProviderContextCancelled, err)
 		}
-		return ProviderResponse{}, fmt.Errorf("provider: request: %w", err)
+		return out, fmt.Errorf("provider: request: %w", err)
 	}
 	defer func() { _ = httpResp.Body.Close() }()
 
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		return ProviderResponse{}, c.statusError(httpResp.StatusCode, httpResp.Body)
+		return out, c.statusError(httpResp.StatusCode, httpResp.Body)
 	}
 
-	var out ProviderResponse
 	out.Model = model
 	var content string
 	toolCalls := make(map[int]*ToolCall)
@@ -123,9 +135,9 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 	for scanner.Scan() {
 		if err := ctx.Err(); err != nil {
 			if errors.Is(err, context.Canceled) {
-				return ProviderResponse{}, fmt.Errorf("%w: %v", ErrProviderContextCancelled, err)
+				return out, fmt.Errorf("%w: %v", ErrProviderContextCancelled, err)
 			}
-			return ProviderResponse{}, fmt.Errorf("provider: stream: %w", err)
+			return out, fmt.Errorf("provider: stream: %w", err)
 		}
 		line := scanner.Text()
 		if line == "" || strings.HasPrefix(line, ":") {
@@ -140,15 +152,22 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 		}
 		var chunk wireStreamChunk
 		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
-			return ProviderResponse{}, fmt.Errorf("provider: parse stream chunk: %w", err)
+			return out, fmt.Errorf("provider: parse stream chunk: %w", err)
 		}
+		if chunk.ID != "" {
+			out.RequestID = chunk.ID
+		}
+		if chunk.Model != "" {
+			out.Model = chunk.Model
+		}
+		applyWireUsage(&out, chunk.Usage)
 		if len(chunk.Choices) > 0 {
 			delta := chunk.Choices[0].Delta
 			if delta.Content != nil && *delta.Content != "" {
 				content += *delta.Content
 				if onDelta != nil {
 					if err := onDelta(*delta.Content); err != nil {
-						return ProviderResponse{}, fmt.Errorf("provider: stream delta: %w", err)
+						return out, fmt.Errorf("provider: stream delta: %w", err)
 					}
 				}
 			}
@@ -173,15 +192,15 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 	}
 	if err := scanner.Err(); err != nil {
 		if errors.Is(err, context.Canceled) {
-			return ProviderResponse{}, fmt.Errorf("%w: %v", ErrProviderContextCancelled, err)
+			return out, fmt.Errorf("%w: %v", ErrProviderContextCancelled, err)
 		}
 		if ctx.Err() != nil {
 			if errors.Is(ctx.Err(), context.Canceled) {
-				return ProviderResponse{}, fmt.Errorf("%w: %v", ErrProviderContextCancelled, ctx.Err())
+				return out, fmt.Errorf("%w: %v", ErrProviderContextCancelled, ctx.Err())
 			}
-			return ProviderResponse{}, fmt.Errorf("provider: stream: %w", ctx.Err())
+			return out, fmt.Errorf("provider: stream: %w", ctx.Err())
 		}
-		return ProviderResponse{}, fmt.Errorf("provider: read stream: %w", err)
+		return out, fmt.Errorf("provider: read stream: %w", err)
 	}
 
 	out.Message.Content = content
@@ -194,6 +213,7 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 	for _, i := range idx {
 		out.Message.ToolCalls = append(out.Message.ToolCalls, *toolCalls[i])
 	}
+	applyWireUsage(&out, usage)
 	if usage.PromptTokens != nil {
 		out.PromptTokens = *usage.PromptTokens
 	}
@@ -330,6 +350,8 @@ type wireStreamDelta struct {
 // wireStreamChunk is one SSE data payload of a streaming response. The final
 // include_usage chunk has empty choices and populated Usage.
 type wireStreamChunk struct {
+	ID      string `json:"id"`
+	Model   string `json:"model"`
 	Choices []struct {
 		Delta wireStreamDelta `json:"delta"`
 	} `json:"choices"`
@@ -347,12 +369,14 @@ type wireChoice struct {
 }
 
 type wireUsage struct {
-	PromptTokens     *int     `json:"prompt_tokens"`
-	CompletionTokens *int     `json:"completion_tokens"`
-	Cost             *float64 `json:"cost"`
+	ExactCost        json.Number `json:"-"`
+	PromptTokens     *int        `json:"prompt_tokens"`
+	CompletionTokens *int        `json:"completion_tokens"`
+	Cost             *float64    `json:"cost"`
 }
 
 type wireChatResponse struct {
+	ID      string       `json:"id"`
 	Model   string       `json:"model"`
 	Choices []wireChoice `json:"choices"`
 	Usage   wireUsage    `json:"usage"`
@@ -365,6 +389,8 @@ func parseWireChatResponse(body []byte) (ProviderResponse, error) {
 	}
 	var out ProviderResponse
 	out.Model = w.Model
+	out.RequestID = w.ID
+	applyWireUsage(&out, w.Usage)
 	if len(w.Choices) > 0 {
 		m := w.Choices[0].Message
 		out.Message.Role = m.Role

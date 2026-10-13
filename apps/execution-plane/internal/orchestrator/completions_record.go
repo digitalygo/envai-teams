@@ -39,6 +39,7 @@ func RecordFromCompletion(c Completion, userID string) completions.Record {
 			SpriteCPUMs:      c.Usage.SpriteCPUMs,
 			SpriteRAMGBMs:    c.Usage.SpriteRAMGBMs,
 		},
+		CostUnknown:  c.CostUnknown,
 		CostUSD:      c.CostUSD,
 		Status:       c.Status,
 		FinishReason: c.FinishReason,

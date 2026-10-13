@@ -136,9 +136,12 @@
           "description": "Output tokens produced."
         },
         "cost_usd": {
-          "type": "number",
+          "type": [
+            "number",
+            "null"
+          ],
           "minimum": 0,
-          "description": "Aggregated cost in USD: LLM cost reported by OpenRouter usage.cost plus Sprite (duration times tariffs) plus tool calls."
+          "description": "Legacy provider USD cost; null when unknown. Authoritative usage_cost preserves per-currency decimal totals and provenance; no billing."
         },
         "duration_ms": {
           "type": "integer",
@@ -160,6 +163,12 @@
           "type": "integer",
           "minimum": 0,
           "description": "Tool invocations counted in the usage window."
+        },
+        "billing": {
+          "$ref": "#/$defs/BillingState"
+        },
+        "usage_cost": {
+          "$ref": "#/$defs/UsageCost"
         }
       }
     },
@@ -190,7 +199,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 255,
-          "pattern": "^[^\\r\\n\u000b\u000c\u0085\u2028\u2029]*[^\\s\u0085\u2028\u2029][^\\r\\n\u000b\u000c\u0085\u2028\u2029]*$",
+          "pattern": "^[^\\r\\n\u000b\f\u0085\u2028\u2029]*[^\\s\u0085\u2028\u2029][^\\r\\n\u000b\f\u0085\u2028\u2029]*$",
           "description": "Server-normalized, nonblank, single-line chat title of at most 255 Unicode code points."
         }
       }
@@ -236,7 +245,10 @@
           "description": "Turn totals."
         },
         "cost": {
-          "type": "number",
+          "type": [
+            "number",
+            "null"
+          ],
           "minimum": 0,
           "description": "Turn total cost in USD, mirrors `usage.cost_usd`."
         },
@@ -245,13 +257,22 @@
           "description": "Chat lifetime totals accumulated over every turn of the chat, inclusive of this turn."
         },
         "chat_cost": {
-          "type": "number",
+          "type": [
+            "number",
+            "null"
+          ],
           "minimum": 0,
           "description": "Chat lifetime cost in USD, mirrors `chat_usage.cost_usd`. Informational only: no cumulative budget exists, a chat is never throttled or refused for its accumulated turns."
         },
         "finish_reason": {
           "type": "string",
           "description": "Why the turn ended, for example `completed`."
+        },
+        "billing": {
+          "$ref": "#/$defs/BillingState"
+        },
+        "usage_cost": {
+          "$ref": "#/$defs/UsageCost"
         }
       }
     },
@@ -281,7 +302,10 @@
           "description": "Turn totals up to the cancellation."
         },
         "cost": {
-          "type": "number",
+          "type": [
+            "number",
+            "null"
+          ],
           "minimum": 0,
           "description": "Turn total cost in USD up to the cancellation."
         },
@@ -290,9 +314,18 @@
           "description": "Chat lifetime totals accumulated over every turn of the chat."
         },
         "chat_cost": {
-          "type": "number",
+          "type": [
+            "number",
+            "null"
+          ],
           "minimum": 0,
           "description": "Chat lifetime cost in USD, mirrors `chat_usage.cost_usd`. Informational only."
+        },
+        "billing": {
+          "$ref": "#/$defs/BillingState"
+        },
+        "usage_cost": {
+          "$ref": "#/$defs/UsageCost"
         }
       }
     },
@@ -327,7 +360,10 @@
           "description": "Turn totals up to the failure."
         },
         "cost": {
-          "type": "number",
+          "type": [
+            "number",
+            "null"
+          ],
           "minimum": 0,
           "description": "Turn total cost in USD up to the failure."
         },
@@ -336,9 +372,18 @@
           "description": "Chat lifetime totals accumulated over every turn of the chat."
         },
         "chat_cost": {
-          "type": "number",
+          "type": [
+            "number",
+            "null"
+          ],
           "minimum": 0,
           "description": "Chat lifetime cost in USD, mirrors `chat_usage.cost_usd`. Informational only."
+        },
+        "billing": {
+          "$ref": "#/$defs/BillingState"
+        },
+        "usage_cost": {
+          "$ref": "#/$defs/UsageCost"
         }
       }
     },
@@ -1172,7 +1217,6 @@
             }
           ]
         },
-
         {
           "allOf": [
             {
@@ -1662,6 +1706,144 @@
             }
           ],
           "description": "Unknown or future event type. Accepted verbatim: clients ignore what they do not know (additive compatibility within `v`)."
+        }
+      ]
+    },
+    "BillingState": {
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "inactive"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "CurrencyAmount": {
+      "type": "object",
+      "required": [
+        "currency",
+        "amount"
+      ],
+      "properties": {
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+        },
+        "amount": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+        }
+      },
+      "additionalProperties": true
+    },
+    "UsageCost": {
+      "type": "object",
+      "required": [
+        "status",
+        "basis",
+        "scope_status",
+        "revision",
+        "as_of",
+        "invocation_count",
+        "pending_invocation_count",
+        "totals",
+        "priced_subtotals"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "complete"
+          ]
+        },
+        "basis": {
+          "type": "string",
+          "enum": [
+            "reported",
+            "calculated",
+            "mixed",
+            "none"
+          ]
+        },
+        "scope_status": {
+          "type": "string",
+          "enum": [
+            "open",
+            "closed"
+          ]
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "as_of": {
+          "type": "string"
+        },
+        "invocation_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pending_invocation_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "totals": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/CurrencyAmount"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "priced_subtotals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CurrencyAmount"
+          }
+        }
+      },
+      "additionalProperties": true,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "complete"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "scope_status": {
+                "const": "closed"
+              },
+              "pending_invocation_count": {
+                "const": 0
+              },
+              "totals": {
+                "type": "array"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "totals": {
+                "type": "null"
+              }
+            }
+          }
         }
       ]
     }

@@ -227,7 +227,7 @@ func TestRunAggregatesToolUsage(t *testing.T) {
 	const cpuMs = int64(1500)
 	const ramGBMs = int64(768)
 
-	team := testTeam(nil, member("researcher", PermissionSet{"execute": true}))
+	team := testTeam(PermissionSet{"execute": true}, member("researcher", PermissionSet{"execute": true}))
 	resolver := &fakeResolver{team: team, defaults: map[string]string{
 		RoleOrchestrator: "orch-model",
 		RoleSubagent:     "sub-model",

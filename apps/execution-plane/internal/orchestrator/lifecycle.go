@@ -55,19 +55,22 @@ type turnLifecycle struct {
 	turnID string
 	parent Completion
 
-	order       []string
-	agents      map[string]*agentLifecycle
-	rootStarted bool
-	rootRef     AgentRef
-	rootUsage   Usage
-	totalUsage  Usage
-	closed      bool
-	interrupted *turnOutcome
-	intent      *turnOutcome
-	result      Completion
-	doneCh      chan struct{}
-	grace       time.Duration
-	onFinalized func(Completion)
+	order           []string
+	agents          map[string]*agentLifecycle
+	rootStarted     bool
+	rootRef         AgentRef
+	rootUsage       Usage
+	totalUsage      Usage
+	closed          bool
+	interrupted     *turnOutcome
+	intent          *turnOutcome
+	result          Completion
+	doneCh          chan struct{}
+	grace           time.Duration
+	onFinalized     func(Completion)
+	beforeTerminal  func(*Completion)
+	persistTerminal func(*Completion, Event) error
+	prepareTerminal func(Event) Event
 }
 
 func newTurnLifecycle(ctx context.Context, sink EventSink, parent *Completion) *turnLifecycle {
@@ -332,6 +335,12 @@ func (f *turnLifecycle) finalizeOnce(out turnOutcome, rootSummary string) (Compl
 			"duration_ms": durationMs(parent.StartedAt, parent.FinishedAt),
 		})
 	}
+	if f.beforeTerminal != nil {
+		f.beforeTerminal(&parent)
+		f.mu.Lock()
+		f.result = parent
+		f.mu.Unlock()
+	}
 	f.emitTerminalLocked(&parent, out)
 	for _, child := range cancelledChildren {
 		child.cancel()
@@ -342,34 +351,36 @@ func (f *turnLifecycle) finalizeOnce(out turnOutcome, rootSummary string) (Compl
 }
 
 func (f *turnLifecycle) emitTerminalLocked(p *Completion, out turnOutcome) {
+	eventType := EventTurnCompleted
+	payload := map[string]any{"turn_id": f.turnID, "usage": usageMap(p, p.Usage), "cost": legacyCost(p), "finish_reason": out.reason}
 	switch out.status {
 	case StatusCanceled:
-		f.emitLocked(EventTurnCancelled, nil, map[string]any{
-			"turn_id": f.turnID,
-			"reason":  "user_cancelled",
-			"usage":   usageMap(p, p.Usage),
-			"cost":    p.CostUSD,
-		})
+		eventType = EventTurnCancelled
+		delete(payload, "finish_reason")
+		payload["reason"] = "user_cancelled"
 	case StatusFailed:
+		eventType = EventTurnFailed
+		delete(payload, "finish_reason")
 		code := out.code
 		if code == "" {
 			code = "provider_error"
 		}
-		f.emitLocked(EventTurnFailed, nil, map[string]any{
-			"turn_id": f.turnID,
-			"code":    code,
-			"message": out.message,
-			"usage":   usageMap(p, p.Usage),
-			"cost":    p.CostUSD,
-		})
-	default:
-		f.emitLocked(EventTurnCompleted, nil, map[string]any{
-			"turn_id":       f.turnID,
-			"usage":         usageMap(p, p.Usage),
-			"cost":          p.CostUSD,
-			"finish_reason": out.reason,
-		})
+		payload["code"] = code
+		payload["message"] = out.message
+		if f.persistTerminal != nil {
+			payload["message"] = "turn failed"
+		}
 	}
+	event := NewEvent(eventType, nil, payload)
+	if f.prepareTerminal != nil {
+		event = f.prepareTerminal(event)
+	}
+	if f.persistTerminal != nil {
+		if err := f.persistTerminal(p, event); err != nil {
+			return
+		}
+	}
+	_ = f.sink.Emit(f.ctx, event)
 }
 
 func (f *turnLifecycle) watch() {

@@ -47,7 +47,12 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 
 	subCfg := subagent.ConfigFromEnv()
 	provider := orchestrator.NewOpenRouterClient(os.Getenv("OPENROUTER_API_KEY"), os.Getenv("OPENROUTER_BASE_URL"))
-	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	poolConfig, err := pgxpool.ParseConfig(cfg.DatabaseURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	poolConfig.ConnConfig.RuntimeParams["timezone"] = "UTC"
+	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
 		return nil, nil, fmt.Errorf("orchestrator db: %w", err)
 	}
@@ -72,7 +77,12 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	// Completion metadata persists for every turn: one record per turn
 	// (orchestrator + subagents), written best-effort by the runtime.
 	rt.SetWriter(completions.NewPGWriter(pool))
+	wikiShutdown, err := wireWiki(ctx, rt, provider, pool)
+	if err != nil {
+		return nil, nil, err
+	}
 	mgrCfg := chat.DefaultConfig()
+	mgrCfg.OnClose = wikiShutdown
 	// Event trace: every buffered event, sanitized, metadata only, written
 	// best-effort by an async writer with a bounded queue and a background
 	// flusher, so a slow database never blocks the stream. Conversation

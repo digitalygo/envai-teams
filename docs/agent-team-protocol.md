@@ -324,7 +324,7 @@ emitted. The sections below describe the full taxonomy.
 - `ping`: `{}`
 
 Known payloads validate strictly; an unknown `type` still validates as a plain
-envelope. `Usage` is mandatory and complete on every event that carries it,
+envelope. `Usage` is mandatory on every event that carries it; its provider cost may be unknown,
 with extra metric keys accepted; see section 8.
 
 ### Agent
@@ -364,7 +364,7 @@ subagent when the orchestrator escalates on its behalf.
 ## 8. Usage object
 
 `agent.done`, `agent.tool.complete`, `turn.completed`, `turn.cancelled` and
-`turn.failed` all carry a complete `usage` object.
+`turn.failed` all carry a `usage` object. Structural completeness does not imply complete provider cost.
 
 ```json
 {
@@ -387,6 +387,14 @@ informational only, with no cumulative budget. `chat_usage.duration_ms` is the
 sum of the terminal turn wall durations with idle time excluded, and the totals
 live in the resident chat runtime: hydration or eviction resets them, so they
 are not durable billing.
+
+### 8.1 Wiki V1 prebilling compatibility migration
+
+The OpenAPI 2.1 / updated ATP schema keeps envelope version 2 and makes `usage.cost_usd`, terminal `cost` and `chat_cost` nullable when provider cost is unknown. The keys remain present. Existing numeric payloads remain valid; clients must widen non-null float fields before adopting this contract. Null never means zero.
+
+`usage.billing = {"status":"inactive"}` and `usage.usage_cost` are additive typed metadata. Terminal data may also carry the same snapshot directly. `usage_cost` uses `status` (`pending|complete`), `basis` (`reported|calculated|mixed|none`), `scope_status` (`open|closed`), `revision`, `as_of`, `invocation_count`, `pending_invocation_count`, `totals` and `priced_subtotals`. Totals are lists of `{currency, amount}` with decimal-string amounts in the original provider currency. Pending `totals` is null; priced subtotals are only the known portion. A truly empty closed scope has complete/none and empty lists.
+
+Functional terminal status does not wait for accounting. Late title/compaction may leave a scope open. Durable reconciliation advances GET metadata revisions without changing historical terminal bytes or emitting a second functional terminal. This is provider consumption, not customer billing. See [Wiki integration](wiki.md) and `packages/contracts/wiki.json` for invariants and examples.
 
 ## 9. Agent model
 
@@ -668,3 +676,9 @@ turn.started { input: "continue from here" }
 agent.started { role: "orchestrator" }
 ...
 ```
+
+## Durable terminal metadata on completion GET
+
+The existing owner/workspace/chat-scoped completion GET may include `terminal_snapshot`: an immutable object with `event_id`, `occurred_at`, `event_type` (`turn.completed`, `turn.cancelled` or `turn.failed`) and `data`. Legacy records may omit it or return null. The data is terminal metadata only: `turn_id`, usage/cost, optional chat lifetime totals (`chat_usage`, `chat_cost`) and the applicable finish reason, cancellation reason or sanitized failure code/message. The chat totals use ATP usage fields with nullable USD costs and are frozen before the journal write, like the rest of the terminal data. Older crash-recovered snapshots may omit chat totals or have a smaller metadata set. The snapshot is not an ATP replay envelope and does not contain or recover assistant response text, input text or streamed deltas.
+
+Late provider-cost reconciliation can advance the completion's current `usage_cost.revision` and `cost_usd` without altering snapshot identity, occurrence time or data. Read current costs from the completion, not from the immutable historical snapshot. For a tracked scope, legacy `cost_usd` is populated only for a complete USD-only total, or zero for a closed scope with no invocations; pending and non-USD/mixed-currency totals remain null. Historical records without a tracked scope preserve their existing legacy value. No currency conversion or customer charge is implied.

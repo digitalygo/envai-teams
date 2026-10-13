@@ -11,6 +11,7 @@ const DefaultHTTPTimeout = 30 * time.Second
 
 // Config holds the fake filesystem http api settings.
 type Config struct {
+	ManagedWiki bool
 	// APIURL is the base URL of the fake-filesystem-for-agents service,
 	// for example http://host.docker.internal:8080. Empty means every
 	// remote call fails with a descriptive error.
@@ -25,6 +26,7 @@ type Config struct {
 // to DefaultHTTPTimeout.
 func ConfigFromEnv() Config {
 	return Config{
+		ManagedWiki: os.Getenv("WIKI_ENABLED") == "true",
 		APIURL:      envOr("FAKESYSTEM_API_URL", ""),
 		HTTPTimeout: envDuration("FAKESYSTEM_HTTP_TIMEOUT", DefaultHTTPTimeout),
 	}

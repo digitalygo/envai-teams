@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -12,6 +13,8 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/wiki"
 )
 
 const (
@@ -71,15 +74,17 @@ var (
 // workspace-scoped fake filesystem adapter of the chat; when nil the runtime
 // falls back to the adapter installed with SetFilesystem.
 type CompletionRequest struct {
-	UserID         string
-	WorkspaceID    string
-	ChatID         string
-	TeamID         string
-	CompletionID   string
-	RequestedModel string
-	InstanceID     string
-	Filesystem     fakesystem.Filesystem
-	Messages       []Message
+	PrepareTerminal func(Event) Event
+	Claim           *completions.Claim
+	UserID          string
+	WorkspaceID     string
+	ChatID          string
+	TeamID          string
+	CompletionID    string
+	RequestedModel  string
+	InstanceID      string
+	Filesystem      fakesystem.Filesystem
+	Messages        []Message
 	// PromptTokensHint is the provider-reported prompt tokens of the last
 	// parent completion of the previous turn (0 for a fresh chat): the
 	// baseline of the compaction token estimate before this turn calls the
@@ -121,9 +126,11 @@ type Completion struct {
 	Usage          Usage
 	// CostUSD is the total turn cost in USD, computed in finish() from the
 	// aggregated LLM and Sprite usage.
-	CostUSD    float64
-	StartedAt  time.Time
-	FinishedAt time.Time
+	UsageCost   *usage.Summary
+	CostUnknown bool
+	CostUSD     float64
+	StartedAt   time.Time
+	FinishedAt  time.Time
 }
 
 // TeamResolver resolves the runtime team and the effective models for the
@@ -139,11 +146,15 @@ type TeamResolver interface {
 // delegations in goroutines and closes the stream with exactly one terminal
 // event. Safe for concurrent ExecuteTurn on different chats.
 type Runtime struct {
-	resolver     TeamResolver
-	provider     Provider
-	cfg          subagent.Config
-	primaryTools []string
-	compaction   CompactionConfig
+	journalInterval time.Duration
+	journal         *completions.Journal
+	usageReporter   usage.Reporter
+	wiki            *wiki.Service
+	resolver        TeamResolver
+	provider        Provider
+	cfg             subagent.Config
+	primaryTools    []string
+	compaction      CompactionConfig
 
 	mu        sync.Mutex
 	fs        fakesystem.Filesystem
@@ -282,6 +293,15 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 	if parent.InstanceID == "" {
 		parent.InstanceID = NewInstanceID()
 	}
+	if err := rt.prepareJournal(ctx, &req, parent); err != nil {
+		return Completion{}, err
+	}
+	scope := usage.Scope{UserID: req.UserID, WorkspaceID: req.WorkspaceID, ChatID: req.ChatID, OriginType: "turn", OriginID: parent.ID, Purpose: "orchestrator"}
+	if req.Claim != nil {
+		scope.ClaimToken = req.Claim.Token
+		scope.ClaimFence = req.Claim.Fence
+	}
+	ctx = usage.WithScope(ctx, scope)
 	turnCtx, cancel := context.WithCancel(ctx)
 	st := &turnState{
 		rt:               rt,
@@ -295,6 +315,37 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 		clientTools:      req.ClientTools,
 	}
 	st.lifecycle = newTurnLifecycle(turnCtx, sink, parent)
+	st.lifecycle.prepareTerminal = req.PrepareTerminal
+	if rt.usageReporter != nil {
+		st.lifecycle.beforeTerminal = func(completion *Completion) {
+			recordCtx, recordCancel := context.WithTimeout(context.WithoutCancel(st.ctx), 5*time.Second)
+			defer recordCancel()
+			scope, _ := usage.FromContext(st.ctx)
+			_ = rt.usageReporter.CloseScope(recordCtx, scope)
+			summary, err := rt.usageReporter.Summary(recordCtx, scope)
+			if err != nil {
+				completion.CostUnknown = true
+				return
+			}
+			completion.UsageCost = &summary
+			completion.CostUnknown = summary.Status != "complete"
+			if !completion.CostUnknown {
+				completion.CostUSD = 0
+				for _, total := range summary.Totals {
+					if total.Currency != "USD" {
+						completion.CostUnknown = true
+						break
+					}
+					amount, parseErr := strconv.ParseFloat(total.Amount, 64)
+					if parseErr != nil {
+						completion.CostUnknown = true
+						break
+					}
+					completion.CostUSD += amount
+				}
+			}
+		}
+	}
 	if rt.finalizationGrace > 0 {
 		st.lifecycle.grace = rt.finalizationGrace
 	}
@@ -307,6 +358,7 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 		rt.writeCompletion(st, &frozen)
 	}
 	st.cancel = cancel
+	rt.journalLifecycle(st, req.Claim)
 	at := &activeTurn{
 		cancel:    cancel,
 		fg:        make(chan struct{}, maxForegroundConcurrency),
@@ -330,6 +382,11 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 		st.fs = req.Filesystem
 	} else {
 		st.fs = rt.Filesystem()
+	}
+	if service := rt.wikiService(); service != nil && st.fs != nil {
+		st.fs = &wiki.Filesystem{Legacy: st.fs, Service: service, Actor: st.wikiActor()}
+	} else if st.fs != nil {
+		st.fs = fakesystem.NewLegacyIsolation(st.fs)
 	}
 	return rt.executeTurn(st)
 }
@@ -549,7 +606,7 @@ func (rt *Runtime) writeCompletion(st *turnState, c *Completion) {
 	rt.mu.Lock()
 	w := rt.writer
 	rt.mu.Unlock()
-	if w == nil {
+	if w == nil || rt.journal != nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(st.ctx), 5*time.Second)
@@ -561,7 +618,15 @@ func (rt *Runtime) writeCompletion(st *turnState, c *Completion) {
 // cost in USD, the wall-clock duration and the Sprite CPU time and RAM, plus
 // the tool call count.
 func usageMap(p *Completion, usage Usage) map[string]any {
-	return usagePayload(usage, p.CostUSD, p.StartedAt, p.FinishedAt)
+	result := usagePayload(usage, p.CostUSD, p.StartedAt, p.FinishedAt)
+	result["billing"] = map[string]any{"status": "inactive"}
+	if p.UsageCost != nil {
+		result["usage_cost"] = p.UsageCost
+	}
+	if p.CostUnknown {
+		result["cost_usd"] = nil
+	}
+	return result
 }
 
 func usagePayload(usage Usage, costUSD float64, started, finished time.Time) map[string]any {
@@ -610,4 +675,12 @@ func sanitizeError(err error) string {
 		return ""
 	}
 	return boundedErrorText(err.Error())
+}
+
+func (rt *Runtime) SetUsageReporter(reporter usage.Reporter) { rt.usageReporter = reporter }
+func legacyCost(completion *Completion) any {
+	if completion.CostUnknown {
+		return nil
+	}
+	return completion.CostUSD
 }

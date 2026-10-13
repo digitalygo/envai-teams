@@ -4,6 +4,8 @@ use App\Console\Commands\DispatchImageGenerationPolling;
 use App\Console\Commands\PruneExpiredArtifacts;
 use App\Console\Commands\ReclaimMediaStorageObjects;
 use App\Console\Commands\RecoverImageGenerationDeliveries;
+use App\Console\Commands\RecoverWikiConversions;
+use App\Console\Commands\RecoverWikiWork;
 use App\Console\Commands\RefreshImageRoutingSnapshots;
 use App\Console\Commands\SyncApiKeyDenyList;
 use App\Console\Commands\SyncOpenRouterModels;
@@ -26,3 +28,8 @@ Schedule::command(DispatchImageGenerationPolling::class)->everyMinute();
 Schedule::command(RefreshImageRoutingSnapshots::class)->everyMinute()->withoutOverlapping();
 Schedule::command(SyncApiKeyDenyList::class)->everyMinute()->withoutOverlapping();
 Schedule::command(SyncOpenRouterModels::class)->hourly()->onOneServer()->withoutOverlapping(10);
+
+Schedule::command(RecoverWikiWork::class)->everyMinute()->withoutOverlapping(10);
+Schedule::command(RecoverWikiConversions::class)->everyMinute()->withoutOverlapping(10);
+
+Schedule::command('wiki:prune-conversion-spools')->daily()->withoutOverlapping(60);

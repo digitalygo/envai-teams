@@ -90,6 +90,9 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		if err := rt.maybeCompact(st); err != nil {
 			return err
 		}
+		if st.ctx.Err() != nil || st.lifecycle.isClosed() {
+			return errTurnCancelled
+		}
 
 		delegateTool := DelegateTaskTool(invocableNames(st.team), strings.Join(invocableDescriptions(st.team), ", "))
 		msgs := rt.buildParentMessages(st)
@@ -217,14 +220,14 @@ func invocableDescriptions(team TeamDefinition) []string {
 func resolveClientTools(authorized []ToolSpec, registered []clienttools.Definition) ([]clienttools.Definition, []clienttools.Warning) {
 	auth := make([]clienttools.AuthorizedTool, 0, len(authorized))
 	for _, spec := range authorized {
-		if spec.Name == setChatTitleToolName {
+		if reservedTool(spec.Name) {
 			continue
 		}
 		auth = append(auth, clienttools.AuthorizedTool{Name: spec.Name})
 	}
 	known := make([]clienttools.Definition, 0, len(registered))
 	for _, def := range registered {
-		if def.Name == setChatTitleToolName {
+		if reservedTool(def.Name) {
 			continue
 		}
 		known = append(known, def)

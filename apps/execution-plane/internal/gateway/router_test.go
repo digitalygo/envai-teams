@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -188,4 +189,17 @@ func TestNewRouterClientToolsEnv(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "envai-gateway-spool-")
+	if err != nil {
+		panic(err)
+	}
+	if err = os.Setenv("EXECUTION_USAGE_SPOOL_DIR", dir); err != nil {
+		panic(err)
+	}
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
 }

@@ -1,0 +1,158 @@
+package usage
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type DB interface {
+	Begin(context.Context) (pgx.Tx, error)
+}
+type PGRecorder struct{ DB DB }
+
+func (r *PGRecorder) Begin(ctx context.Context, intent Intent) error {
+	tx, err := r.DB.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	s := intent.Scope
+	if err = checkScopeClaim(ctx, tx, s, true); err != nil {
+		return err
+	}
+
+	var existingID, userID, workspaceID, originType, originID, model, provider string
+	err = tx.QueryRow(ctx, `SELECT id,user_id,workspace_id,origin_type,origin_id,requested_model,provider FROM ai_invocations WHERE attempt_id=$1`, intent.AttemptID).Scan(&existingID, &userID, &workspaceID, &originType, &originID, &model, &provider)
+	if err == nil {
+		if existingID != intent.ID || userID != s.UserID || workspaceID != s.WorkspaceID || originType != s.OriginType || originID != s.OriginID || model != intent.Model || provider != intent.Provider {
+			return ErrUntracked
+		}
+		return tx.Commit(ctx)
+	}
+	if err != pgx.ErrNoRows {
+		return err
+	}
+
+	scopeTag, err := tx.Exec(ctx, `INSERT INTO ai_usage_scopes (id,user_id,workspace_id,origin_type,origin_id,chat_id,status,revision,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,NULLIF($6,''),'open',1,clock_timestamp(),clock_timestamp()) ON CONFLICT (origin_type,origin_id) DO UPDATE SET status='open',revision=ai_usage_scopes.revision+1,updated_at=clock_timestamp() WHERE ai_usage_scopes.user_id=excluded.user_id AND ai_usage_scopes.workspace_id=excluded.workspace_id AND ai_usage_scopes.close_requested_at IS NULL AND ai_usage_scopes.chat_id IS NOT DISTINCT FROM EXCLUDED.chat_id`, ID("usc_"), s.UserID, s.WorkspaceID, s.OriginType, s.OriginID, s.ChatID)
+	if err != nil {
+		return err
+	}
+	if scopeTag.RowsAffected() != 1 {
+		return ErrUntracked
+	}
+	metadata, _ := json.Marshal(map[string]string{"agent_id": s.AgentID})
+	_, err = tx.Exec(ctx, `INSERT INTO ai_invocations (id,attempt_id,logical_request_id,user_id,workspace_id,origin_type,origin_id,phase,purpose,provider,provider_account,requested_model,status,usage,metadata,started_at,owner_token,lease_expires_at,revision,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,NULLIF($8,''),$9,$10,$11,$12,'submitting','{}',$13,$14,$15,clock_timestamp()+interval '90 seconds',1,clock_timestamp(),clock_timestamp())`, intent.ID, intent.AttemptID, intent.LogicalRequestID, s.UserID, s.WorkspaceID, s.OriginType, s.OriginID, s.Phase, s.Purpose, intent.Provider, intent.Account, intent.Model, metadata, intent.StartedAt, intent.OwnerToken)
+	if err != nil {
+		return err
+	}
+	if err = checkScopeClaim(ctx, tx, s, false); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (r *PGRecorder) Finish(ctx context.Context, intent Intent, observed Observation) error {
+	tx, err := r.DB.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var lockedScope string
+	if err = tx.QueryRow(ctx, `SELECT id FROM ai_usage_scopes WHERE origin_type=$1 AND origin_id=$2 AND user_id=$3 AND workspace_id=$4 FOR UPDATE`, intent.Scope.OriginType, intent.Scope.OriginID, intent.Scope.UserID, intent.Scope.WorkspaceID).Scan(&lockedScope); err != nil {
+		return err
+	}
+	var lockedInvocation string
+	if err = tx.QueryRow(ctx, `SELECT id FROM ai_invocations WHERE id=$1 AND user_id=$2 AND workspace_id=$3 AND origin_type=$4 AND origin_id=$5 AND attempt_id=$6 AND provider=$7 AND provider_account=$8 AND requested_model=$9 FOR UPDATE`, intent.ID, intent.Scope.UserID, intent.Scope.WorkspaceID, intent.Scope.OriginType, intent.Scope.OriginID, intent.AttemptID, intent.Provider, intent.Account, intent.Model).Scan(&lockedInvocation); err != nil {
+		return err
+	}
+	payload, err := json.Marshal(observed)
+	if err != nil {
+		return err
+	}
+	digest := sha256.Sum256(payload)
+	hash := hex.EncodeToString(digest[:])
+	var existing string
+	err = tx.QueryRow(ctx, `SELECT payload_hash FROM usage_cost_observations WHERE invocation_id=$1 AND observation_key='response'`, intent.ID).Scan(&existing)
+	if err == nil {
+		if existing != hash {
+			return ErrObservationConflict
+		}
+		return tx.Commit(ctx)
+	}
+	if err != pgx.ErrNoRows {
+		return err
+	}
+	units, _ := json.Marshal(map[string]*int{"input_tokens": observed.InputTokens, "output_tokens": observed.OutputTokens})
+	status := observed.Status
+	switch status {
+	case "completed", "failed", "cancelled", "outcome_unknown":
+	default:
+		return fmt.Errorf("usage: invalid invocation status")
+	}
+	tag, err := tx.Exec(ctx, `UPDATE ai_invocations SET status=$2,provider_request_id=NULLIF($3,''),resolved_model=NULLIF($4,''),usage=$5,error_code=NULLIF($6,''),finished_at=$7,revision=revision+1,updated_at=clock_timestamp() WHERE id=$1 AND user_id=$8 AND workspace_id=$9`, intent.ID, status, observed.RequestID, observed.Model, units, observed.ErrorCode, observed.FinishedAt, intent.Scope.UserID, intent.Scope.WorkspaceID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrUntracked
+	}
+	provenance, reason := "unknown", "provider_cost_missing"
+	if observed.Cost != nil {
+		provenance, reason = "provider_reported", ""
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO usage_cost_observations (id,invocation_id,observation_key,payload_hash,provenance,currency,amount,units,formula,reason,observed_at,created_at,updated_at) VALUES ($1,$2,'response',$3,$4,NULLIF($5,''),$6,$7,'{}',NULLIF($8,''),$9,clock_timestamp(),clock_timestamp())`, ID("ucob_"), intent.ID, hash, provenance, observed.Currency, observed.Cost, units, reason, observed.FinishedAt)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE ai_usage_scopes SET revision=revision+1,status=CASE WHEN close_requested_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ai_invocations i WHERE i.origin_type=$1 AND i.origin_id=$2 AND i.status IN ('prepared','submitting','running')) THEN 'closed' ELSE status END,updated_at=clock_timestamp() WHERE origin_type=$1 AND origin_id=$2 AND user_id=$3 AND workspace_id=$4`, intent.Scope.OriginType, intent.Scope.OriginID, intent.Scope.UserID, intent.Scope.WorkspaceID)
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func checkScopeClaim(ctx context.Context, tx pgx.Tx, s Scope, lock bool) error {
+	if s.ClaimToken == "" {
+		return nil
+	}
+	var query string
+	var args []any
+	switch s.OriginType {
+	case "turn":
+		query = `SELECT claim_token,fence FROM execution_turn_journal WHERE turn_id=$1 AND user_id=$2 AND workspace_id=$3 AND chat_id=$4 AND status='running'`
+		args = []any{s.OriginID, s.UserID, s.WorkspaceID, s.ChatID}
+	case "wiki_operation":
+		query = `SELECT claim_token,fence FROM wiki_operations WHERE id=$1 AND user_id=$2 AND workspace_id=$3 AND phase=$4 AND status='running'`
+		args = []any{s.OriginID, s.UserID, s.WorkspaceID, s.Phase}
+	default:
+		return ErrUntracked
+	}
+	if lock {
+		query += " FOR SHARE"
+	}
+	var token string
+	var fence int64
+	if err := tx.QueryRow(ctx, query, args...).Scan(&token, &fence); err != nil {
+		return ErrUntracked
+	}
+	if token != s.ClaimToken || fence != s.ClaimFence {
+		return ErrUntracked
+	}
+	leaseQuery := `SELECT lease_expires_at>clock_timestamp() FROM execution_turn_journal WHERE turn_id=$1`
+	if s.OriginType == "wiki_operation" {
+		leaseQuery = `SELECT lease_expires_at>clock_timestamp() FROM wiki_operations WHERE id=$1`
+	}
+	var live bool
+	if err := tx.QueryRow(ctx, leaseQuery, s.OriginID).Scan(&live); err != nil {
+		return err
+	}
+	if !live {
+		return ErrUntracked
+	}
+	return nil
+}

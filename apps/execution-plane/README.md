@@ -98,3 +98,74 @@ Criteri e contesto della lista nel
 [trace operativo](../../substrate/traces/operations/2026-10-06-openrouter-trusted-provider-policy.md);
 semantica dei campi nella
 [documentazione ufficiale OpenRouter sul provider routing](https://openrouter.ai/docs/features/provider-routing).
+
+## Wiki gestita
+
+La wiki usa il catalogo relazionale del control plane e il Markdown del fake
+filesystem tramite API managed. Nessun file `index.md`, log o YAML viene creato
+per il catalogo. Il worker Go prende operazioni FIFO con claim, lease e fencing
+PostgreSQL; una sola operazione può essere attiva per workspace. Una `sync`
+esegue inbox e poi acquisisce lo snapshot outbox anche se la fase inbox fallisce.
+I batch persistiti hanno default inbox 25 e outbox 10. Le chiamate paid con esito
+ambiguo non vengono ripetute automaticamente durante il recupero.
+
+I team inbox/outbox sono definiti dal runtime, non configurabili dal cliente.
+Ogni delega è foreground e attesa prima della successiva. Il dispatcher applica
+l'allowlist effettiva dei tool, oltre allo schema inviato al modello. Inbox può
+solo indicizzare RAW e creare categorie; outbox può pulire o eliminare artifact
+ma non crearli. I team ordinari conservano foreground/background; i tool wiki
+sono soggetti anche ai loro permessi di lettura/scrittura.
+
+`wiki_get_category_index` è deterministico: `all:true`, filtro `type`, oppure
+intervallo inclusivo `from`/`to` a base 1. Le continuazioni portano la revisione
+del catalogo e ripartono in caso di conflitto. `wiki_query_category_index` usa
+esclusivamente `openai/gpt-6-luna-decisions` su `/api/alpha/decisions`, con gruppi
+massimi di 200 domande. Non usa Chat come fallback. I risultati dichiarano
+completezza, candidati valutati, probabilità e soglia; GET rimane disponibile
+per controllare anche le voci escluse. La soglia predefinita 0.5 è una policy
+configurabile non calibrata: non garantisce recall. La calibrazione sul corpus
+primario e uno smoke autorizzato sull'account OpenRouter sono gate di rilascio.
+
+RAW è immutabile; ogni lettura controlla ownership e lifecycle correnti anche
+attraverso i tool legacy. Le namespace riservate restano bloccate con
+`WIKI_ENABLED=false`: disabilitare la feature non riapre l'accesso. I contenuti
+già letti possono restare nel contesto di una chat durante una rimozione; non
+esiste una barriera semantica sui contesti o un validatore dei riferimenti nel
+Markdown. Gli artifact usano identità, revisioni CAS, lease con fencing e
+ricevute idempotenti. Un conflitto richiede rilettura e rivalutazione; le
+associazioni retrieval alle categorie sono asincrone e ritornano `queued`.
+
+Configurazione del worker: `WIKI_ENABLED`, `WIKI_CONTROL_PLANE_URL`,
+`WIKI_SERVICE_TOKEN`, `FAKESYSTEM_API_URL`, `FAKESYSTEM_MANAGED_TOKEN`,
+`FAKESYSTEM_OUTBOX_TOKEN`, `WIKI_MAINTENANCE_MODEL`, `OPENROUTER_API_KEY`,
+`OPENROUTER_ACCOUNT_ID`, `OPENROUTER_DECISIONS_URL`,
+`WIKI_OPERATION_LEASE` (90s, minimo 6s), `WIKI_POLL_INTERVAL` (1s),
+`WIKI_DECISIONS_MAX_INPUT_BYTES` (8388608), `WIKI_QUERY_THRESHOLD` (0.5).
+I token scoped e l'abilitazione del modello/account sono prerequisiti di
+deployment da verificare; il codice non genera credenziali. Un input troppo
+grande fallisce esplicitamente prima del provider, senza troncamento.
+
+Applicare tutte le migration Laravel prima di aggiornare il gateway, anche
+quando la wiki è disabilitata: il ledger dei costi riguarda tutti i provider.
+La persistenza delle osservazioni usa `EXECUTION_USAGE_SPOOL_DIR` su volume
+durevole; l'avvio fallisce se non è disponibile. `billing.status` resta
+`inactive`; prezzo sconosciuto significa `pending` con `totals:null`, non zero.
+
+Test senza chiamate provider reali:
+
+```bash
+cd apps/execution-plane
+go test -race ./internal/wiki ./internal/decisions ./internal/fakesystem ./internal/orchestrator ./internal/chat
+golangci-lint run ./...
+```
+
+I test `TestPG*` richiedono `TEST_DATABASE_URL` verso PostgreSQL 18 con migration
+Laravel applicate in un database isolato. Coprono claim concorrenti, scadenza
+durante attesa del row lock, snapshot, recupero e assenza di replay paid ambiguo.
+Lo smoke documentato in [`scripts/wiki-integration/README.md`](../../scripts/wiki-integration/README.md) usa transport reali Laravel/FFS e
+provider HTTP scripted; non sostituisce la verifica live autorizzata dell'account.
+
+Protocollo FFS richiesto: branch `feat/envai-wiki-managed-v1` di
+`digitalygo/fake-filesystem-for-agents`, commit
+`16b3781b03a1b0faf05c7d7b41fd2cd87160dfde`. Il commit pubblicato non implica
+che il servizio in produzione sia già aggiornato.

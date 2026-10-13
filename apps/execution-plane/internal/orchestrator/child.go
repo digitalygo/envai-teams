@@ -8,9 +8,12 @@ import (
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/wiki"
 )
 
 func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member Member, derived subagent.PermissionSet, prompt, parentModel string, child *childTask) (string, error) {
+	ctx = usage.WithPurpose(ctx, "subagent", member.Agent.ID)
 	c := child.completion
 	if c.Model == "" {
 		c.Model = parentModel
@@ -61,6 +64,18 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 	var toolFPs []string
 	var loopWarnings int
 	tools := buildSubagentTools(child.st.fs, ce, derived, member.Agent, childClientTools)
+	if rt.wikiService() != nil && derived.Allowed("read") {
+		for _, tool := range WikiTools("retrieval") {
+			if (tool.Name == "wiki_create_artifact" || tool.Name == "wiki_update_artifact" || tool.Name == "wiki_request_artifact_reference") && (!derived.Allowed("write") || !member.Agent.CanWriteKnowledge) {
+				continue
+			}
+			tools = append(tools, tool)
+		}
+	}
+	allowedTools := map[string]bool{}
+	for _, tool := range tools {
+		allowedTools[tool.Name] = true
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", errChildCancelled
@@ -110,6 +125,10 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 
 		if len(res.Message.ToolCalls) > 0 {
 			for _, tc := range res.Message.ToolCalls {
+				if !allowedTools[tc.Name] {
+					history = append(history, Message{Role: "tool", ToolCallID: tc.ID, Content: StructuredToolError("forbidden_tool", "tool is not authorized")})
+					continue
+				}
 				fp := toolFingerprint(tc.Name, tc.Arguments)
 				toolFPs = append(toolFPs, fp)
 				if hasRepeatedPattern(toolFPs, 3) {
@@ -145,7 +164,14 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					return "", err
 				}
 				toolStarted := time.Now()
-				content, _, isError, usage := rt.executeSubagentTool(ctx, child.st.fs, ce, tc)
+				var content string
+				var isError bool
+				var usage map[string]any
+				if rt.wikiService() != nil && wiki.Allowed("retrieval", tc.Name) {
+					content, isError = rt.executeWikiTool(ctx, child.st, tc)
+				} else {
+					content, _, isError, usage = rt.executeSubagentTool(ctx, child.st.fs, ce, tc)
+				}
 				child.addToolCall()
 				if usage != nil && !sessionActive {
 					// The per-exec sprite_ms/sprite_ram_gb_ms are informational
