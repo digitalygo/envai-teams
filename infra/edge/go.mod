@@ -1,6 +1,6 @@
 module github.com/digitalygo/envai-teams/infra/edge
 
-go 1.26.8
+go 1.26.9
 
 require github.com/caddyserver/caddy/v2 v2.11.7
 

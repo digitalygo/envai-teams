@@ -124,10 +124,11 @@ not remove managed RAW/tombstone access restrictions.
 
 Local validation uses Go 1.26.9, PHP 8.4.24 and PostgreSQL 18.3. Docker is unavailable
 in the implementation environment, so image builds, full Compose/SeaweedFS feature
-runs and the complete PHP version matrix are left to repository CI. Existing Go
-image/module pins are unchanged by this feature; review their patch level before
-production rollout rather than treating the local patched compiler as an image
-upgrade.
+runs and the complete PHP version matrix are left to repository CI. Execution-plane
+and edge module/image pins now use the Go 1.26.9 security release, with the official
+multi-platform Docker image digest verified against the registry. The edge
+provenance gate enforces the same minimum patch level. Local binary builds do not
+replace the image build and runtime checks required in CI.
 
 No paid provider request, credential creation, merge or deployment was performed.
 Account access to the exact Decisions API/model, QUERY recall calibration,

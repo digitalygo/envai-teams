@@ -95,6 +95,27 @@ Actual Laravel + FFS HTTP + Go worker transport smoke instructions and evidence
 are in [`scripts/wiki-integration/README.md`](../../../scripts/wiki-integration/README.md).
 That smoke must be rerun after cross-runtime authority/schema changes.
 
+## Toolchain security refresh
+
+The 2026-10-13 security-only follow-up moves both Go module directives and all
+three Go Docker stages from 1.26.8 to 1.26.9, without changing dependency versions
+or module checksums. The edge minimum-version gate and parsing fixtures are
+aligned; regressions also reject a matching image/manifest pair on vulnerable
+1.26.8 and require both modules to meet the new floor.
+
+Revalidation with Go 1.26.9 passed the execution-plane full uncached race suite
+(29 packages; database-dependent cases skip without `TEST_DATABASE_URL`), vet,
+golangci-lint (0 issues), static gateway build and live-suite compile-only check.
+The gateway build metadata reports `go1.26.9` and `CGO_ENABLED=0`.
+`govulncheck` v1.9.0 reports no execution-plane vulnerabilities against the
+2026-10-08 Go vulnerability database. All 239 repository Python tests, Python
+compilation, actionlint, shell syntax and diff checks pass.
+
+Coverage for the pin/configuration/documentation changes is N/A: no application
+logic changed. The strengthened shell floor is exercised by the passing and
+rejecting provenance regression tests. Docker is absent, so image build and
+container integration verification remain CI gates.
+
 ## Release limits
 
 No deployment, merge, live provider request or new credential was performed by
@@ -104,9 +125,17 @@ threshold is an uncalibrated policy; GET remains the complete fallback.
 Already-read information may remain in conversation context during withdrawal;
 there is no semantic context fence or Markdown citation validator.
 
-The repository's pre-existing Go 1.26.8 pins were not changed as part of this
-feature; validation used patched 1.26.9. Apply Laravel migrations before gateway
-upgrade even with wiki disabled, and configure the durable usage spool volume.
+The execution-plane and edge module/toolchain pins now use the
+[Go 1.26.9 security release](https://go.dev/doc/devel/release#go1.26.9). The
+official `golang:1.26.9-alpine3.24` multi-platform image is pinned to
+`sha256:3082400e369fa24d5fc60bca20edab3f6d604e0c5a690ec66b295eff4dd87ade`,
+verified against the [official Docker Hub tag API](https://hub.docker.com/v2/namespaces/library/repositories/golang/tags/1.26.9-alpine3.24)
+and registry manifest on 2026-10-13. Both the index content hash and its
+linux/amd64 and linux/arm64 configuration blobs were checked; each declares
+`GOLANG_VERSION=1.26.9` and `GOTOOLCHAIN=local`.
+The edge provenance gate rejects toolchains older than 1.26.9. Apply Laravel
+migrations before gateway upgrade even with wiki disabled, and configure the
+durable usage spool volume.
 The required FFS managed protocol is published at commit
 `16b3781b03a1b0faf05c7d7b41fd2cd87160dfde` on
 `digitalygo/fake-filesystem-for-agents:feat/envai-wiki-managed-v1`; publication is
