@@ -135,7 +135,7 @@ class EdgeProvenanceAssertionsTests(unittest.TestCase):
             'require_ge "${expected_go#go}" "1.26.9"',
             'require_ge "${expected_caddy}" "v2.11.4"',
             'require_ge "$(module_version golang.org/x/crypto)" "v0.55.0"',
-            'require_ge "$(module_version golang.org/x/net)" "v0.56.0"',
+            'require_ge "$(module_version golang.org/x/net)" "v0.60.0"',
             'require_ge "$(module_version golang.org/x/text)" "v0.39.0"',
             'require_ge "$(module_version google.golang.org/grpc)" "v1.83.2"',
         ):
@@ -158,7 +158,7 @@ class ProvenanceGateTests(unittest.TestCase):
             "set -euo pipefail\n"
             + functions
             + f'\nCONTEXT_DIR="${{STUB_CONTEXT_DIR:-{context_dir}}}"\nIMAGE="stub"\n'
-            + 'docker() { printf "go\\t%s\\npath\\texample.com/stub\\nmod\\texample.com/stub\\t(devel)\\ndep\\tgithub.com/caddyserver/caddy/v2\\t%s\\ndep\\tgolang.org/x/crypto\\tv0.57.0\\ndep\\tgolang.org/x/net\\tv0.59.0\\ndep\\tgolang.org/x/text\\tv0.42.0\\ndep\\tgoogle.golang.org/grpc\\tv1.83.2\\n" "${STUB_GO}" "${STUB_CADDY}"; }\n'
+            + 'docker() { printf "go\\t%s\\npath\\texample.com/stub\\nmod\\texample.com/stub\\t(devel)\\ndep\\tgithub.com/caddyserver/caddy/v2\\t%s\\ndep\\tgolang.org/x/crypto\\tv0.57.0\\ndep\\tgolang.org/x/net\\t%s\\ndep\\tgolang.org/x/text\\tv0.42.0\\ndep\\tgoogle.golang.org/grpc\\tv1.83.2\\n" "${STUB_GO}" "${STUB_CADDY}" "${STUB_NET}"; }\n'
             + block
         )
         manifest = EDGE_GOMOD_PATH.read_text(encoding="utf-8")
@@ -167,8 +167,8 @@ class ProvenanceGateTests(unittest.TestCase):
         major, minor, patch = cls.declared_go[2:].split(".")
         cls.stale_go = f"go{major}.{minor}.{int(patch) + 1}"
 
-    def run_gate(self, stub_go: str, stub_caddy: str, context_dir: Path | None = None):
-        environment = dict(os.environ, STUB_GO=stub_go, STUB_CADDY=stub_caddy)
+    def run_gate(self, stub_go: str, stub_caddy: str, context_dir: Path | None = None, net_version: str = "v0.60.0"):
+        environment = dict(os.environ, STUB_GO=stub_go, STUB_CADDY=stub_caddy, STUB_NET=net_version)
         if context_dir is not None:
             environment["STUB_CONTEXT_DIR"] = str(context_dir)
         return subprocess.run(["bash", "-c", self.harness], text=True, capture_output=True, env=environment)
@@ -196,6 +196,12 @@ class ProvenanceGateTests(unittest.TestCase):
         self.assertIn("declared go toolchain is not older than 1.26.9", result.stderr)
         self.assertIn("got '1.26.8'", result.stderr)
 
+    def test_gate_rejects_vulnerable_network_module(self):
+        result = self.run_gate(self.declared_go, self.declared_caddy, net_version="v0.59.0")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("x/net is not older than v0.60.0", result.stderr)
+        self.assertIn("got 'v0.59.0'", result.stderr)
+
     def test_gate_rejects_stale_caddy_module(self):
         result = self.run_gate(self.declared_go, "v2.11.4")
         self.assertEqual(result.returncode, 1)
@@ -211,6 +217,13 @@ class GoToolchainPinAlignmentTests(unittest.TestCase):
                 self.assertIsNotNone(directive)
                 version = tuple(map(int, directive.group("version").split(".")))
                 self.assertGreaterEqual(version, (1, 26, 9))
+
+    def test_edge_network_module_meets_security_floor(self):
+        manifest = EDGE_GOMOD_PATH.read_text(encoding="utf-8")
+        requirement = re.search(r"^\s*golang\.org/x/net\s+v([0-9]+\.[0-9]+\.[0-9]+)\s", manifest, re.MULTILINE)
+        self.assertIsNotNone(requirement)
+        version = tuple(map(int, requirement.group(1).split(".")))
+        self.assertGreaterEqual(version, (0, 60, 0))
 
     def test_execution_plane_dockerfile_matches_go_mod(self):
         directive = GO_DIRECTIVE_PATTERN.search(EXECUTION_PLANE_GOMOD_PATH.read_text(encoding="utf-8"))

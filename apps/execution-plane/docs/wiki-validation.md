@@ -97,9 +97,9 @@ That smoke must be rerun after cross-runtime authority/schema changes.
 
 ## Toolchain security refresh
 
-The 2026-10-13 security-only follow-up moves both Go module directives and all
-three Go Docker stages from 1.26.8 to 1.26.9, without changing dependency versions
-or module checksums. The edge minimum-version gate and parsing fixtures are
+The 2026-10-13 Go-toolchain follow-up moves both Go module directives and all
+three Go Docker stages from 1.26.8 to 1.26.9. This toolchain-only change does not
+alter dependency versions; the separate edge dependency correction is below. The edge minimum-version gate and parsing fixtures are
 aligned; regressions also reject a matching image/manifest pair on vulnerable
 1.26.8 and require both modules to meet the new floor.
 
@@ -108,13 +108,43 @@ Revalidation with Go 1.26.9 passed the execution-plane full uncached race suite
 golangci-lint (0 issues), static gateway build and live-suite compile-only check.
 The gateway build metadata reports `go1.26.9` and `CGO_ENABLED=0`.
 `govulncheck` v1.9.0 reports no execution-plane vulnerabilities against the
-2026-10-08 Go vulnerability database. All 239 repository Python tests, Python
+2026-10-08 Go vulnerability database. All 241 repository Python tests, Python
 compilation, actionlint, shell syntax and diff checks pass.
 
 Coverage for the pin/configuration/documentation changes is N/A: no application
 logic changed. The strengthened shell floor is exercised by the passing and
 rejecting provenance regression tests. Docker is absent, so image build and
 container integration verification remain CI gates.
+
+### Edge HTTP/2 dependency
+
+The patched Go compiler does not update the separately linked `golang.org/x/net`
+module. Package and binary scans of the original `v0.59.0` edge build confirmed
+HTTP/2 findings [GO-2026-6617](https://pkg.go.dev/vuln/GO-2026-6617),
+[GO-2026-6612](https://pkg.go.dev/vuln/GO-2026-6612),
+[GO-2026-6611](https://pkg.go.dev/vuln/GO-2026-6611),
+[GO-2026-6610](https://pkg.go.dev/vuln/GO-2026-6610) and
+[GO-2026-6603](https://pkg.go.dev/vuln/GO-2026-6603).
+Only edge's `golang.org/x/net` is upgraded to the fixed `v0.60.0`, with its two
+verified checksums added. Its transitive requirements are unchanged. The edge
+provenance gate and regression fixtures enforce the new `v0.60.0` minimum.
+
+Edge module verification, race-enabled package compilation (no local test files),
+vet, static Caddy build and both default/Swarm Caddy configuration validations
+pass. The built binary reports `go1.26.9`, `golang.org/x/net v0.60.0` and
+`CGO_ENABLED=0`; its real `caddy build-info` passes the extracted production
+provenance gate. The 13 targeted upstream HTTP/2 security/trailer tests
+(33 cases including subtests) pass with `-race -count=1`.
+The final full source `govulncheck` succeeds with zero reachable vulnerabilities
+and zero affected imported packages. It reports one module-only advisory,
+[GO-2026-5932](https://pkg.go.dev/vuln/GO-2026-5932), for unmaintained OpenPGP
+packages that this binary does not import (`go list -deps` confirms no OpenPGP
+packages). That advisory has no fixed release, so an unrelated crypto upgrade
+would not address it. A first uncapped source scan was killed by the environment
+(exit 137); the successful final scan used `GOMAXPROCS=2` and
+`GOMEMLIMIT=768MiB`. The final binary scanner still reports wildcard OpenPGP symbols (exit 3),
+while the complete source/package reachability checks exclude those packages.
+This is not treated as a clean binary-scanner result.
 
 ## Release limits
 

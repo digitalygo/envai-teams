@@ -127,8 +127,12 @@ in the implementation environment, so image builds, full Compose/SeaweedFS featu
 runs and the complete PHP version matrix are left to repository CI. Execution-plane
 and edge module/image pins now use the Go 1.26.9 security release, with the official
 multi-platform Docker image digest verified against the registry. The edge
-provenance gate enforces the same minimum patch level. Local binary builds do not
-replace the image build and runtime checks required in CI.
+provenance gate enforces the same minimum patch level. The separately linked edge
+`golang.org/x/net` dependency is upgraded from `v0.59.0` to the security-fixed
+`v0.60.0`, without other dependency upgrades. Final source vulnerability scans
+find no reachable vulnerabilities; the unused OpenPGP module advisory and scan
+limitations are documented in the execution-plane validation report. Local
+binary builds do not replace the image build and runtime checks required in CI.
 
 No paid provider request, credential creation, merge or deployment was performed.
 Account access to the exact Decisions API/model, QUERY recall calibration,
