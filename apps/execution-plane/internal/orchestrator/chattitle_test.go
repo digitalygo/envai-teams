@@ -127,8 +127,8 @@ func lastEventOfType(evs []Event, typ string) (Event, bool) {
 
 func expectedFallback(input string) string {
 	cleaned := strings.Map(func(r rune) rune {
-		switch {
-		case r == '\n' || r == '\r' || r == '\t':
+		switch r {
+		case '\n', '\r', '\t':
 			return ' '
 		default:
 			return r

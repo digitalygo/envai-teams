@@ -522,7 +522,7 @@ func TestExecuteTurnChatTitleToolRename(t *testing.T) {
 		}
 		return -1
 	}
-	if !(index(EventAgentToolStart) < index(EventChatTitleUpdated) && index(EventChatTitleUpdated) < index(EventAgentToolComplete)) {
+	if index(EventAgentToolStart) >= index(EventChatTitleUpdated) || index(EventChatTitleUpdated) >= index(EventAgentToolComplete) {
 		t.Errorf("event order = %+v, want start < chat.title.updated < complete", events)
 	}
 
@@ -690,9 +690,9 @@ func TestExecuteTurnChatTitleToolSequentialBatch(t *testing.T) {
 		}
 		return -1
 	}
-	if !(index(EventAgentToolStart, 0) < index(EventChatTitleUpdated, 0) &&
-		index(EventChatTitleUpdated, 0) < index(EventAgentToolComplete, 0) &&
-		index(EventAgentToolComplete, 0) < index(EventAgentToolStart, 1)) {
+	if index(EventAgentToolStart, 0) >= index(EventChatTitleUpdated, 0) ||
+		index(EventChatTitleUpdated, 0) >= index(EventAgentToolComplete, 0) ||
+		index(EventAgentToolComplete, 0) >= index(EventAgentToolStart, 1) {
 		t.Errorf("event order = %+v, want the two calls strictly sequential", events)
 	}
 	if completion.Usage.ToolCalls != 2 {

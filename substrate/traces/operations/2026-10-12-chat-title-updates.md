@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-10-12
-updated_at: 2026-10-12
+updated_at: 2026-10-13
 files_edited:
   - AGENTS.md
   - apps/control-plane/database/migrations/2026_10_11_000001_add_title_to_chats_table.php
@@ -57,6 +57,7 @@ rationale:
   - Permettere all'orchestratore di rinominare la chat con un tool built-in sempre disponibile.
   - Notificare i cambiamenti sullo stream ATP senza introdurre endpoint di rename o nuove entità di esecuzione.
   - Attivare una prova manuale locale su VPN senza modificare produzione, servizi preesistenti o credenziali utente.
+  - Correggere le tre segnalazioni staticcheck della CI senza alterare le asserzioni dei test.
 supporting_docs:
   - docs/agent-team-protocol.md
   - docs/envai-aaas-orchestrazione.md
@@ -64,6 +65,9 @@ supporting_docs:
   - apps/control-plane/substrate/directives/streaming/DRC-envai-aaas-chat-execution-model.md
   - apps/control-plane/substrate/expectations/orchestration/EXP-one-chat-one-history-many-turns.md
   - substrate/traces/status/2026-10-11-chat-title-workspace-state.md
+  - substrate/traces/status/2026-10-13-chat-title-ci-workspace-state.md
+  - .github/workflows/execution-plane-ci.yml
+  - https://github.com/digitalygo/envai-teams/pull/44
 ---
 
 # Titoli automatici e aggiornamenti della chat
@@ -155,3 +159,28 @@ I servizi della prova manuale restano attivi come esito richiesto dall'utente. P
 - Nuova judgment review `quality-gate-a`: PASS. Nuova security review `security-review-specialist-a`: PASS, nessun blocker. Advisory: il Compose di base continua a iniettare `DIRECT_DATABASE_URL` dell'owner nel container, ma il codice Go non lo legge e usa solo `DATABASE_URL` via PgBouncer; condizione preesistente, hardening successivo facoltativo.
 
 Metadati e catture della prova sono in `~/.local/state/envai-aaas/chat-title-preview/metadata.json` e `smoke/`, senza valori di credenziali nei report. I log indipendenti sono `/tmp/envai-chat-title-preview-independent-php-full.log`, `/tmp/envai-title-preview-independent-seeder-clover.xml`, `/tmp/envai-chat-title-preview-independent-ui.log`, `/tmp/envai-chat-title-preview-independent-ui-coverage.md`, `/tmp/envai-title-preview-independent-go.log`, `/tmp/envai-chat-title-preview-independent-grants.log` e `/tmp/envai-chat-title-preview-independent-api.json`.
+
+## Aggiornamento 2026-10-13: correzione del lint della PR 44
+
+### Riepilogo
+
+Dopo la pubblicazione dei commit `2796dbf`, `2b4c3e1` e `fae35b5`, la [PR 44 verso alpha](https://github.com/digitalygo/envai-teams/pull/44) ha superato cinque controlli CI, ma `golangci-lint` ha segnalato due QF1001 e un QF1002 nei test del titolo. L'utente ha autorizzato la correzione e l'aggiornamento della stessa PR. Baseline della correzione: `fae35b5b6151b5d29ef4e54b96b49636dac3a6bb`.
+
+### Motivazione tecnica
+
+Le tre espressioni vengono riscritte in modo equivalente, senza cambiare test, fixture, messaggi di errore o comportamento di produzione. `expectedFallback` usa uno switch taggato sulla rune. I due controlli di ordine applicano De Morgan con confronti inversi `>=` e OR, mantenendo ordine stretto, sentinelle e short-circuit. Nessuna soppressione lint o modifica alla configurazione.
+
+### Impatto
+
+Il delta di codice interessa soltanto `chattitle_test.go` e `chattitle_runtime_test.go`, sei righe aggiunte e sei rimosse. Contratti, schema, titoli persistiti, servizi della prova manuale e dati esistenti restano invariati. Telemetria e ricerche preesistenti non pertinenti restano escluse dalla pubblicazione. Nessun merge o deploy autorizzato da questa correzione.
+
+### Verifica
+
+- Il leader ha riprodotto esattamente i tre finding sul baseline con `golangci-lint v2.13.2`, stessa versione della CI.
+- Dopo la correzione: full-tree `golangci-lint run --timeout 8m ./...`, zero issue, exit 0.
+- `make test-go` con l'adattatore host già usato, `-race -count=1`: tutti i 26 package pass.
+- `go vet ./...`, `gofmt -l` sui due file e `git diff --check`: pass.
+- Coverage della correzione N/A per la sola riscrittura equivalente dei sorgenti di test, non instrumentati dal profiler Go. Il codice di produzione del titolo, invariato, resta a 159/159 statement coperti, 100%.
+- Judgment review indipendente `quality-gate-a`: PASS. Nuova security review N/A: il delta non tocca API, autenticazione, schema, segreti o codice di produzione; restano valide le review precedenti della feature.
+
+Evidenze locali: `/tmp/envai-chat-title-ci-before-lint.log`, `/tmp/envai-chat-title-ci-fix-independent-lint.log`, `/tmp/envai-chat-title-ci-fix-independent-tests.log`, `/tmp/envai-chat-title-ci-fix-independent-vet.log` e `/tmp/envai-chat-title-ci-fix-independent.cover`. Stato della pubblicazione e controlli remoti sono consultabili nella PR 44.
