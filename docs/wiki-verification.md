@@ -40,27 +40,25 @@ fixtures include normal and recovered terminal metadata and Ed25519 vectors.
   suite passes with serial package execution; the normal no-database race suite
   also passes with parallel packages. Separate-node recovery tests retain real
   concurrency and were independently repeated ten times.
-- FFS: full serial Go suite **90.5% total statement coverage**, managed PostgreSQL
+- FFS: full serial Go suite **90.6% total statement coverage**, managed PostgreSQL
   race suite **90.9%**, plus **123 Python checks**; native API/migrate/converter
   builds and vet pass. FFS includes the independently reproduced lock-wait fixes.
-- PHP SDK: **2,136 tests, 8,813 assertions**, 25 optional MySQL skips on PHP 8.4
+- PHP SDK: **2,139 tests, 8,821 assertions**, 25 optional MySQL skips on PHP 8.4
   with PostgreSQL 18 and an isolated Illuminate 12 harness. Executable delta
-  coverage is **576/577 (99.83%)**; only a MySQL-specific branch is unexecuted. Actual HTTP and Go
+  coverage is **578/579 (99.83%)**; only a MySQL-specific branch is unexecuted. Actual HTTP and Go
   journal fixtures validate against shared schemas and hydrate typed DTOs.
-- Runtime/configuration validation: **237 Python checks**, modified-workflow
+- Runtime/configuration validation: **241 Python checks**, modified-workflow
   actionlint, JSON parsing and whitespace checks pass. Configuration, Markdown
   and generated fixtures have no executable-line coverage denominator.
 
-The full Laravel run before the final additive conversion-diagnostics fields,
-with PostgreSQL 18 and an isolated Redis 8 server, completed
-with **2,676 passed, 13 skipped and 76 failures** (9,441 assertions). The failures
-are in unchanged image-provider, image-webhook and DNS-dependent tests; none is
-in the mapped wiki/completion/auth/workspace-file delta. A representative run on
-the preserved, byte-identical baseline reproduced **18 failures and 66 passes**
-in the original image-webhook/DNS test files. This is an explicit non-green full
-suite result, not a claim that every one of the 76 failures was independently
-reproduced on the baseline. The final 374-test mapped run includes the subsequent
-diagnostics change. No unrelated tests were weakened or changed.
+The final full Laravel suite with PostgreSQL 18 and an isolated Redis 8 server
+is green: **2,808 passed, 13 existing skips, zero failures** (9,920 assertions).
+All 76 previously observed image/DNS failures were resolved. The adjacent image
+security fixes have **48/48 changed executable lines covered (100%)**, with a
+202-test/582-assertion focused run and an independent 138-test/430-assertion review.
+The fixes pin validated outbound connections, canonicalize IP-address checks,
+reject special-use address ranges consistently and isolate test DNS. Production
+SSRF guards remain enabled; no additional tests were skipped or weakened.
 
 Coverage scopes are reported separately rather than averaged into a misleading
 whole-platform percentage. Database concurrency tests use real independent
@@ -102,6 +100,31 @@ found during independent review:
 No semantic old-context barrier was added: an agent may still create an artifact
 from information it read earlier. Current RAW reads/references remain gated,
 CAS and expiry fencing remain mandatory, and staging is immediately effective.
+
+## Confirmed pre-existing defects fixed in this PR
+
+The approved follow-up scope includes the defects discovered by the full gates:
+
+- Existing image tests used live DNS despite mocked HTTP, and native DNS errors
+  could escape as exceptions. An injectable resolver keeps tests deterministic
+  while production still validates every returned A/AAAA address and fails closed.
+- The image prober had a DNS-rebinding window; alternate IPv6 spellings and
+  differing special-use range policies bypassed older checks. Validated-address
+  pinning, packed-address checks and one shared policy close those gaps.
+- The client-tool timeout race test could expire before its expected request
+  event under scheduler load. Controlled time and synchronized contenders now
+  verify both possible outcomes; 30,000 race iterations passed alongside the
+  full suite, and the independent real-timer timeout test remains unchanged.
+- Go 1.26.9 replaces vulnerable build pins. The separately linked edge HTTP/2
+  dependency is minimally upgraded to x/net v0.60.0 with strengthened rollback
+  guards. Upstream security regressions and final source vulnerability scans pass.
+- The PHP SDK retry-policy test replaces a scheduler-time threshold with exact
+  injected sleep/transport-order assertions. Both modes passed repeated coverage
+  runs and mutation checks; production retains the same default sleeping behavior.
+
+These fixes are separate commits on the same review branch. See the FFS companion
+PR for the independently corrected archive-test concurrency fixtures and its
+final CI evidence. No unrelated feature or deployment was added.
 
 ## Compatibility and rollout
 

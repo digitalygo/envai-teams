@@ -33,8 +33,10 @@ git diff --check -- apps/execution-plane
 
 All commands passed. The full race suite also passed without a database, with
 DB-dependent tests skipped by their explicit environment guard. An initial
-existing client-tool timeout race failed once under concurrent load and passed
-its focused rerun and the subsequent full suite. No failing test was weakened.
+existing client-tool timeout race exposed a scheduler-dependent fixture. The
+approved follow-up replaces it with controlled time and synchronized contenders:
+30,000 race iterations and the concurrent full suite passed. The separate real
+timeout test remains unchanged; no failing assertion was weakened.
 
 ## Coverage
 

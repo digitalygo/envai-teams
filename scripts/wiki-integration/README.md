@@ -37,4 +37,4 @@ The PHP fixture uploads two originals through the actual acquisition service, ve
 - Confirmed original/FFS deletion and five durable transition/terminal events
 - Every scripted HTTP provider invocation matched by exactly one durable ledger invocation
 
-A passing run on 2026-10-13 used Go 1.26.9, PHP 8.4.24 and two PostgreSQL 18.3 databases: 24 scripted provider requests and five durable events, 15.43 seconds in the latest run, race detector enabled. Local PHP original storage and simulated provider results are explicit test substitutions. Authenticated provider smoke tests, real S3 service verification and production deployment remain separate gates.
+A passing run on 2026-10-13 used Go 1.26.9, PHP 8.4.24 and two PostgreSQL 18.3 databases: 24 scripted provider requests and five durable events, 14.52 seconds in the latest run, race detector enabled. Local PHP original storage and simulated provider results are explicit test substitutions. Authenticated provider smoke tests, real S3 service verification and production deployment remain separate gates.
