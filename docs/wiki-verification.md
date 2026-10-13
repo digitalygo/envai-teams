@@ -52,13 +52,24 @@ fixtures include normal and recovered terminal metadata and Ed25519 vectors.
   and generated fixtures have no executable-line coverage denominator.
 
 The final full Laravel suite with PostgreSQL 18 and an isolated Redis 8 server
-is green: **2,808 passed, 13 existing skips, zero failures** (9,920 assertions).
+is green: **2,810 passed, 13 existing skips, zero failures** (12,755 assertions).
 All 76 previously observed image/DNS failures were resolved. The adjacent image
 security fixes have **48/48 changed executable lines covered (100%)**, with a
 202-test/582-assertion focused run and an independent 138-test/430-assertion review.
 The fixes pin validated outbound connections, canonicalize IP-address checks,
 reject special-use address ranges consistently and isolate test DNS. Production
 SSRF guards remain enabled; no additional tests were skipped or weakened.
+
+A subsequent PHP CI run exposed unmatched webhook requests escaping partial
+provider-only HTTP fakes and repeatedly waiting on real network timeouts. Exact
+webhook mocks and a fail-fast HTTP isolation guard now block and report stray
+requests, even when application code catches their exceptions. Successful
+fixtures assert persisted delivery, HTTP 204 and the POST target. The final full
+suite above runs with this guard; independent focused review passed 500 tests /
+2,364 assertions plus 20 polling/recovery tests / 73 assertions. The test helper
+has 13/13 executable lines covered, including teardown and fresh-test isolation.
+These ten test-only file changes do not modify production behavior or extend
+the CI timeout.
 
 Coverage scopes are reported separately rather than averaged into a misleading
 whole-platform percentage. Database concurrency tests use real independent
@@ -105,6 +116,9 @@ CAS and expiry fencing remain mandatory, and staging is immediately effective.
 
 The approved follow-up scope includes the defects discovered by the full gates:
 
+- Some image tests also omitted webhook stubs in partial HTTP fakes, allowing
+  unintended real requests and a CI timeout. Exact fixtures plus a fail-fast
+  stray-request guard make this test transport fully isolated and deterministic.
 - Existing image tests used live DNS despite mocked HTTP, and native DNS errors
   could escape as exceptions. An injectable resolver keeps tests deterministic
   while production still validates every returned A/AAAA address and fails closed.

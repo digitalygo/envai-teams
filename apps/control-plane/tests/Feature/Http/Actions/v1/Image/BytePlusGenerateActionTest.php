@@ -2,13 +2,16 @@
 
 declare(strict_types=1);
 
+use App\Models\ImageGenerationDeliveryEvent;
 use App\Models\ImageGenerationProviderEvent;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\User;
+use App\Services\AI\Enums\ClientWebhookDeliveryStatus;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 
 beforeEach(function (): void {
+    Http::fake(['https://example.com/webhook' => Http::response('', 204)]);
     config()->set('services.byteplus.api_key', 'test-byteplus-key');
     config()->set('services.byteplus.base_url', 'https://ark.ap-southeast.bytepluses.com/api/v3');
     $this->actingAs(User::factory()->create());
@@ -68,6 +71,10 @@ describe('BytePlus Image Generate endpoint', function (): void {
 
         expect($record)->not->toBeNull();
         expect($record->provider)->toBe('byteplus');
+        $delivery = ImageGenerationDeliveryEvent::query()->where('request_id', $record->id)->firstOrFail();
+        expect($delivery->status)->toBe(ClientWebhookDeliveryStatus::Delivered)
+            ->and($delivery->response_status_code)->toBe(204);
+        Http::assertSent(fn (Request $request): bool => $request->method() === 'POST' && $request->url() === 'https://example.com/webhook');
     });
 
     it('sends correct payload to BytePlus API with default settings', function (): void {

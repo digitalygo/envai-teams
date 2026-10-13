@@ -9,6 +9,7 @@ use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 
 beforeEach(function (): void {
+    Http::fake(['https://example.com/webhook' => Http::response('', 204)]);
     config()->set('services.fal.api_key', 'test-fal-key');
     $this->actingAs(User::factory()->create());
 });

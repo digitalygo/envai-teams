@@ -898,6 +898,7 @@ describe('Image Generate endpoint', function (): void {
 
             Http::fake([
                 'https://93.184.216.34/*' => Http::response($gifBinary, 200, ['Content-Type' => 'image/png']),
+                'https://example.com/webhook' => Http::response('', 204),
             ]);
 
             $response = $this->postJson('/api/v1/images/generations', [
