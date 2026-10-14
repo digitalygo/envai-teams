@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: Envai AaaS API — execution plane and control plane
+  title: "Envai AaaS API: execution plane and control plane"
   description: "Contract for the Envai AaaS HTTP surface covering both the execution plane and the control plane.\
     \ The execution plane serves the Agent Team Protocol (ATP) through the Go gateway: the caller sends messages\
     \ to a chat, steers or cancels the active turn through small control endpoints, restores a chat from client\

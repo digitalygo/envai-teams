@@ -219,7 +219,10 @@ func (s *Service) MutateArtifact(ctx context.Context, actor Actor, operation str
 	if mutationID == "" {
 		return nil, &DomainError{Code: "invalid_request", Message: "mutation_id required"}
 	}
-	content, _ := args["content"].(string)
+	content, validContent := args["content"].(string)
+	if (operation == "create" || operation == "update") && !validContent {
+		return nil, &DomainError{Code: "invalid_request", Message: "content must be a string"}
+	}
 	artifactID, _ := args["artifact_id"].(string)
 	targetPath, _ := args["path"].(string)
 	revision, validRevision := integer(args["expected_revision"])

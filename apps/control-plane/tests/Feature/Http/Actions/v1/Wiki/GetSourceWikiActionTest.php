@@ -2,9 +2,11 @@
 
 declare(strict_types=1);
 
+use App\Actions\v1\Wiki\GetSourceWikiAction;
 use App\Models\FileConversionJob;
 use App\Models\Workspace;
 use App\Services\Wiki\SourceStagingService;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\WikiFixtures;
@@ -52,4 +54,12 @@ it('distinguishes initial pending conversion from completed conversion diagnosti
     $source->update(['lifecycle' => 'inbox', 'conversion_status' => 'completed', 'indexing_status' => 'pending']);
     $job->update(['status' => 'completed', 'error_code' => 'old_transient_error', 'next_retry_at' => now()->addMinute()]);
     $this->getJson($url)->assertSuccessful()->assertJsonPath('data.conversion', ['status' => 'completed', 'error_code' => null, 'recoverable' => false, 'next_retry_at' => null]);
+});
+
+it('runs scoped source lookup without an HTTP request', function (): void {
+    auth()->logout();
+    $source = WikiFixtures::source($this->workspace);
+
+    expect(GetSourceWikiAction::run(collect(), $this->workspace, $source->id)->is($source))->toBeTrue()
+        ->and(fn () => GetSourceWikiAction::run(collect(), Workspace::factory()->create(), $source->id))->toThrow(ModelNotFoundException::class);
 });

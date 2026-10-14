@@ -61,7 +61,13 @@ it('transcodes declared or bom encodings without replacing characters', function
     expect(file_get_contents($document->path))->toBe($content)->and($document->metadata['encoding'])->toBe($encoding);
     $document->remove();
     unlink($path);
-})->with([['UTF-8', "\xEF\xBB\xBF"], ['UTF-16LE', "\xFF\xFE"], ['UTF-16BE', "\xFE\xFF"], ['UTF-32LE', "\xFF\xFE\x00\x00"], ['UTF-32BE', "\x00\x00\xFE\xFF"]]);
+})->with([
+    'utf8-bom' => ['UTF-8', "\xEF\xBB\xBF"],
+    'utf16le-bom' => ['UTF-16LE', "\xFF\xFE"],
+    'utf16be-bom' => ['UTF-16BE', "\xFE\xFF"],
+    'utf32le-bom' => ['UTF-32LE', "\xFF\xFE\x00\x00"],
+    'utf32be-bom' => ['UTF-32BE', "\x00\x00\xFE\xFF"],
+]);
 
 it('keeps utf16 surrogate pairs spanning a read boundary', function () {
     $content = str_repeat('x', 32767).'😀tail';
@@ -79,7 +85,13 @@ it('rejects invalid text and explicit encoding conflicts', function (string $con
     } finally {
         unlink($path);
     }
-})->with([["bad\xFF", null, 'invalid_text_encoding'], ["binary\0", null, 'invalid_text_encoding'], ["\xFF\xFEa", null, 'invalid_text_encoding'], ["\xEF\xBB\xBFhello", 'WINDOWS-1252', 'encoding_bom_conflict'], ['hello', 'SHIFT-JIS', 'unsupported_text_encoding']]);
+})->with([
+    'invalid-utf8' => ["bad\xFF", null, 'invalid_text_encoding'],
+    'embedded-null' => ["binary\0", null, 'invalid_text_encoding'],
+    'truncated-utf16' => ["\xFF\xFEa", null, 'invalid_text_encoding'],
+    'conflicting-bom' => ["\xEF\xBB\xBFhello", 'WINDOWS-1252', 'encoding_bom_conflict'],
+    'unsupported-encoding' => ['hello', 'SHIFT-JIS', 'unsupported_text_encoding'],
+]);
 
 it('preserves quoted csv delimiters newlines sparse fields formulas and ragged rows', function () {
     $path = conversionFixture("name;value;other\r\n\"A;B\";\"one\n\"\"two\"\"\";=HYPERLINK(\"bad\")\r\nshort;\r\n");

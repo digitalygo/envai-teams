@@ -271,6 +271,7 @@ func TestCrossRuntimeWikiLifecycle(t *testing.T) {
 	if err = json.Unmarshal(encoded, &artifact); err != nil {
 		t.Fatal(err)
 	}
+	crossRejectInvalidArtifactContent(t, ctx, pool, service, retrieval, artifact)
 	if _, err = service.Execute(ctx, retrieval, "wiki_request_artifact_reference", map[string]any{"mutation_id": usage.ID("wmut_"), "artifact_id": artifact.ID, "category_id": category, "expected_revision": artifact.Revision, "description": "Combined facts"}); err != nil {
 		t.Fatal(err)
 	}

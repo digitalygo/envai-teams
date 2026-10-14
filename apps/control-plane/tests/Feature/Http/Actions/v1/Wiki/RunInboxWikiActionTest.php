@@ -2,8 +2,10 @@
 
 declare(strict_types=1);
 
+use App\Actions\v1\Wiki\RunInboxWikiAction;
 use App\Models\WikiOperation;
 use App\Models\Workspace;
+use App\Services\Wiki\WikiException;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 
@@ -24,4 +26,18 @@ it('queues RunInbox durably with snapshot batch settings and stable replay', fun
     $this->withHeader('Idempotency-Key', 'run1')->postJson($url, ['webhook_url' => 'https://hooks.example/changed'])->assertConflict();
     $this->withHeader('Idempotency-Key', 'run2')->postJson($url, ['webhook_url' => 'http://localhost/wiki'])->assertUnprocessable();
     $this->postJson($url, [])->assertUnprocessable();
+});
+
+it('runs inbox acceptance from validated data without an HTTP request and preserves idempotency', function (): void {
+    auth()->logout();
+    $data = collect(['webhook_url' => 'https://hooks.example/wiki', 'idempotency_key' => 'direct-inbox']);
+
+    $operation = RunInboxWikiAction::run($data, $this->workspace);
+
+    expect($operation)->toBeInstanceOf(WikiOperation::class)
+        ->and($operation->kind)->toBe('inbox')
+        ->and($operation->workspace_id)->toBe($this->workspace->id)
+        ->and($operation->status)->toBe('queued')
+        ->and(RunInboxWikiAction::run($data, $this->workspace)->is($operation))->toBeTrue()
+        ->and(fn () => RunInboxWikiAction::run($data->merge(['webhook_url' => 'https://hooks.example/changed']), $this->workspace))->toThrow(WikiException::class, 'idempotency conflict');
 });

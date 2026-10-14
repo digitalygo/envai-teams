@@ -2,8 +2,11 @@
 
 declare(strict_types=1);
 
+use App\Actions\v1\Wiki\DownloadSourceWikiAction;
 use App\Models\Workspace;
 use App\Services\Wiki\SourceStagingService;
+use App\Services\Wiki\WikiException;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Routing\Exceptions\StreamedResponseException;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
@@ -109,4 +112,29 @@ it('withholds a newly read chunk when the source is withdrawn while storage read
         ob_end_clean();
     }
     expect($source->fresh()->lifecycle)->toBe('outbox');
+});
+
+it('runs a scoped original download without an HTTP request and returns source metadata with byte chunks', function (): void {
+    auth()->logout();
+    $content = str_repeat('source bytes ', 10000);
+    $source = WikiFixtures::source($this->workspace, ['lifecycle' => 'raw', 'byte_size' => strlen($content)]);
+    Storage::disk('wiki-test')->put($source->storage_key, $content);
+
+    $download = DownloadSourceWikiAction::run(collect(), $this->workspace, $source->id);
+
+    expect($download['source']->is($source))->toBeTrue()
+        ->and(implode('', iterator_to_array($download['chunks'])))->toBe($content)
+        ->and(fn () => DownloadSourceWikiAction::run(collect(), Workspace::factory()->create(), $source->id))->toThrow(ModelNotFoundException::class);
+    $source->update(['withdrawn_at' => now()]);
+    expect(fn () => DownloadSourceWikiAction::run(collect(), $this->workspace, $source->id))->toThrow(WikiException::class, 'source unavailable');
+});
+
+it('rechecks a direct download before yielding bytes after withdrawal', function (): void {
+    auth()->logout();
+    $source = WikiFixtures::source($this->workspace, ['lifecycle' => 'raw']);
+    Storage::disk('wiki-test')->put($source->storage_key, 'text');
+    $download = DownloadSourceWikiAction::run(collect(), $this->workspace, $source->id);
+    app(SourceStagingService::class)->withdraw($this->workspace->id, $source->id);
+
+    expect(fn () => iterator_to_array($download['chunks']))->toThrow(WikiException::class, 'source unavailable');
 });

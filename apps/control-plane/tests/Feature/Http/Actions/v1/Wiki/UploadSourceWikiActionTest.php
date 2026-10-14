@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Actions\v1\Wiki\UploadSourceWikiAction;
 use App\Jobs\Wiki\ConvertWikiSource;
 use App\Models\WikiSource;
 use App\Models\Workspace;
@@ -44,4 +45,19 @@ it('accepts only the durable obligation when a synchronous queue is misconfigure
     $result = $this->withHeader('Idempotency-Key', 'sync-boundary')->post($this->base.'/files/sources', ['file' => UploadedFile::fake()->createWithContent('source.txt', 'text')])->assertAccepted();
     expect(WikiSource::query()->findOrFail($result->json('data.file_id'))->conversion_status)->toBe('queued');
     Queue::assertNotPushed(ConvertWikiSource::class);
+});
+
+it('runs durable source upload from validated data without an HTTP request', function (): void {
+    auth()->logout();
+    $content = "# Direct upload\n";
+    $data = collect(['file' => UploadedFile::fake()->createWithContent('direct.md', $content), 'idempotency_key' => 'direct-upload']);
+
+    $source = UploadSourceWikiAction::run($data, $this->workspace);
+
+    expect($source)->toBeInstanceOf(WikiSource::class)
+        ->and($source->workspace_id)->toBe($this->workspace->id)
+        ->and($source->conversion_status)->toBe('queued')
+        ->and(Storage::disk('wiki-test')->get($source->storage_key))->toBe($content)
+        ->and(UploadSourceWikiAction::run($data, $this->workspace)->is($source))->toBeTrue();
+    Queue::assertPushed(ConvertWikiSource::class, 1);
 });

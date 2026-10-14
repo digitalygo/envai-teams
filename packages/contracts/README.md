@@ -118,7 +118,7 @@ The event stream schema lives in `events.json` and is referenced from
 `openapi.yaml` through external `$ref` (`./events.json#/$defs/...`), so pass
 both files to the generator or map `events.json` with an import mapping.
 
-## Wiki V1
+## Wiki v1
 
 The combined API includes 63 operations: 52 existing and 11 wiki operations, including the public `/.well-known/wiki-webhook-jwks.json` endpoint. The control-plane-only `docs/openapi.yaml` retains its scope and contains the same new wiki paths/schemas. `fixtures/wiki` contains synthetic source/operation/catalog/cost examples and an exact-byte Ed25519 fixture using a public RFC 8032 test key. `fixtures/atp/wiki-usage-pending.json` demonstrates a successful functional terminal with nullable legacy costs and an incomplete provider cost snapshot.
 

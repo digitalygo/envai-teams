@@ -189,3 +189,24 @@ REST negotiation passed the final full suite: 2,839 tests, 13 pre-existing skips
 SDK rollout: PHP, Go, Python and TypeScript default to contract3, never silently downgrade, and reject an old or mismatched backend before new work where preflight can determine compatibility. The versioned mutation namespace protects the old-server race even after a successful preflight elsewhere. Install SDK releases before backend rollout and handle explicit compatibility errors until the backend/edge supports3. No deployment or live paid-provider smoke was performed.
 
 The final cross-runtime regression ran actual FFS, Laravel HTTP and Go against two disposable PostgreSQL databases. Native conversion, inbox, reclassification, CAS/reference withdrawal and sync/outbox passed with24 scripted provider HTTP requests,24 ledger entries and five durable events. Provider calls and original-storage fixtures remained synthetic.
+
+## Confirmed review remediation, 2026-10-14
+
+This revision addresses the confirmed review findings without integrating PR 46 or changing the public contract:
+
+- Artifact create/update rejects a missing, null or non-string `content` before filesystem access, mutation intent registration or lease changes. Explicit empty strings remain valid; deletion, actor authorization, CAS and receipt replay retain their existing behavior. Regression cases fail against the preceding implementation. The real FFS/Laravel/Go test also checks unchanged document bytes, revision, inventory, lease fence and absence of mutation intents for all 12 invalid-input cases.
+- All five debug UI ATP requests use the v3 namespace and selector, the Node proxy forwards the selector, and successful JSON/SSE responses require acknowledgment `3`. Unknown costs remain unknown while numeric zero renders as zero. A real inline UI to Node proxy to Go HTTP test covers live/replayed events, the legacy gate, unknown/zero costs and cancellation under the race detector. A dedicated CI job runs the complete Node suite and repeats the real HTTP test five times.
+- All 12 Wiki Actions expose a non-HTTP `handle` entry point. The 11 added boundaries receive Collections and explicit context, with validation/authorization and HTTP serialization retained in `asController`. Direct-run regressions cover every changed Action, including streamed source lifecycle rechecks.
+- Binary conversion datasets retain their original bytes and assertions, with ASCII labels that produce valid UTF-8 JUnit XML. OpenAPI title punctuation and the Wiki heading are editorial changes only.
+
+Verification on Go 1.26.9, PHP 8.4.24, PostgreSQL 18.3 and Redis 8.0.2:
+
+- Complete Laravel suite: 2,863 passed, 13,114 assertions, one existing Docker-only skip. Full JUnit XML parses successfully. Full Pint and PHP syntax checks pass.
+- Laravel changed executable lines: 30/30 covered. Eleven Wiki Actions have 100% coverage; DownloadSourceWikiAction has 35/36 statements covered (97.22%).
+- Complete execution-plane race suite passes against a freshly migrated PostgreSQL database with package serialization. Vet, build and golangci-lint pass. The content guard has 3/3 changed statements and 4/4 instrumented changed lines covered.
+- Debug UI: all 40 new regression cases pass; 32 fail against the preceding implementation. The complete local Node suite has 148 passes, two unchanged host network-interface enumeration failures (`uv_interface_addresses`/EPERM), and no skips. These host failures are not reported as a complete local UI pass. The real proxy/gateway integration passes all 15 scenarios across five race-enabled repetitions.
+- Remediation-only UI coverage, measured against the verified PR-head snapshot: inline production 32/32, proxy 1/1 and response mock 4/4 changed executable lines covered. No changed executable lines are unmapped.
+- The real FFS/Laravel/Go lifecycle passes with the new invalid-content checks, two native uploads, inbox/reclassification, artifact CAS/reference, staging and sync/outbox: 24 local scripted provider requests matched 24 durable invocation records, and five durable events.
+- All 247 Python contract/configuration checks and workflow actionlint pass. The source OpenAPI copies remain identical. No SDK publication is required by these changes.
+
+The local full-suite runtime is PHP 8.4.24; the repository PHP version matrix remains a CI check. Synthetic provider replies and local original-file storage in the cross-runtime harness do not establish paid-provider or real-S3 behavior. Live-provider testing requires separately supplied model selection, budget and secure credentials. No merge or deployment is part of this revision.

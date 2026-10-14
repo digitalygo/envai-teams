@@ -1253,7 +1253,7 @@
               </div>
               <div class="usage-metric">
                 <span class="usage-label">Cost</span>
-                <span id="cost-count" class="usage-value">$0.00</span>
+                <span id="cost-count" class="usage-value">Unknown</span>
               </div>
             </div>
             <p id="usage-turn-note" class="usage-lifetime" role="status" aria-live="polite"></p>
@@ -1364,14 +1364,14 @@
       turnUsage: {
         inputTokens: 0,
         outputTokens: 0,
-        costUsd: 0,
+        costUsd: null,
         turnId: '',
         present: false
       },
       chatLifetime: {
         inputTokens: 0,
         outputTokens: 0,
-        costUsd: 0,
+        costUsd: null,
         present: false
       },
       openCompactions: new Map(),
@@ -1541,6 +1541,10 @@
     async function api(path, options = {}) {
       const { stream = false, ...fetchOptions } = options;
       const headers = new Headers(fetchOptions.headers || {});
+      const atpV3 = path.startsWith('/api/v1/atp/v3/');
+      if (atpV3) {
+        headers.set('X-Envai-Contract-Version', '3');
+      }
       headers.set('Authorization', `Bearer ${elements.apiKey.value.trim()}`);
       headers.set('Accept', headers.get('Accept') || (stream ? 'text/event-stream' : 'application/json'));
       if (fetchOptions.body !== undefined && fetchOptions.body !== null && !headers.has('Content-Type')) {
@@ -1548,6 +1552,10 @@
       }
 
       const response = await fetch(path, { ...fetchOptions, headers });
+      if (response.ok && atpV3 && response.headers.get('X-Envai-Contract-Version') !== '3') {
+        await response.body?.cancel();
+        throw new Error('The gateway did not acknowledge ATP contract version 3.');
+      }
       if (stream) {
         if (!response.ok) {
           throw errorFromPayload(await responsePayload(response), response.status);
@@ -1623,8 +1631,8 @@
       state.transcript = [];
       state.orchestrator = { instanceId: null, text: '', reasoning: '', entry: null, status: null };
       state.subagents = new Map();
-      state.turnUsage = { inputTokens: 0, outputTokens: 0, costUsd: 0, turnId: '', present: false };
-      state.chatLifetime = { inputTokens: 0, outputTokens: 0, costUsd: 0, present: false };
+      state.turnUsage = { inputTokens: 0, outputTokens: 0, costUsd: null, turnId: '', present: false };
+      state.chatLifetime = { inputTokens: 0, outputTokens: 0, costUsd: null, present: false };
       state.openCompactions = new Map();
       state.seenEventIds = new Set();
       state.seenTerminalKeys = new Set();
@@ -1751,8 +1759,13 @@
       return Math.round(numberValue(value)).toLocaleString();
     }
 
+    function costValue(value) {
+      return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+    }
+
     function formatCost(value) {
-      return `$${numberValue(value).toFixed(2)}`;
+      const cost = costValue(value);
+      return cost === null ? 'Unknown' : `$${cost.toFixed(2)}`;
     }
 
     function shortSnippet(value, limit = 180) {
@@ -1844,7 +1857,8 @@
           tools: new Map(),
           inputTokens: 0,
           outputTokens: 0,
-          costUsd: 0
+          costUsd: null,
+          usagePresent: false
         };
         state.subagents.set(instanceId, subagent);
       }
@@ -1870,14 +1884,17 @@
       const value = usageValue(usage);
       target.inputTokens += numberValue(value.input_tokens);
       target.outputTokens += numberValue(value.output_tokens);
-      target.costUsd += numberValue(value.cost_usd);
+      const cost = costValue(value.cost_usd);
+      const previous = target.usagePresent ? target.costUsd : 0;
+      target.costUsd = previous === null || cost === null ? null : previous + cost;
+      target.usagePresent = true;
     }
 
     function setTurnUsage(data) {
       const value = usageValue(data.usage);
       state.turnUsage.inputTokens = numberValue(value.input_tokens);
       state.turnUsage.outputTokens = numberValue(value.output_tokens);
-      state.turnUsage.costUsd = numberValue(data.cost !== undefined && data.cost !== null ? data.cost : value.cost_usd);
+      state.turnUsage.costUsd = costValue(data.cost !== undefined ? data.cost : value.cost_usd);
       state.turnUsage.turnId = idValue(data.turn_id);
       state.turnUsage.present = true;
     }
@@ -1886,7 +1903,7 @@
       if (data.chat_usage && typeof data.chat_usage === 'object') {
         state.chatLifetime.inputTokens = numberValue(data.chat_usage.input_tokens);
         state.chatLifetime.outputTokens = numberValue(data.chat_usage.output_tokens);
-        state.chatLifetime.costUsd = numberValue(data.chat_cost !== undefined && data.chat_cost !== null ? data.chat_cost : data.chat_usage.cost_usd);
+        state.chatLifetime.costUsd = costValue(data.chat_cost !== undefined ? data.chat_cost : data.chat_usage.cost_usd);
         state.chatLifetime.present = true;
       }
     }
@@ -1951,11 +1968,11 @@
       const value = usageValue(usage);
       const input = numberValue(value.input_tokens);
       const output = numberValue(value.output_tokens);
-      const cost = numberValue(value.cost_usd);
-      if (!input && !output && !cost) {
+      const cost = costValue(value.cost_usd);
+      if (!input && !output && value.cost_usd === undefined) {
         return '';
       }
-      return `${formatCount(input + output)} tokens${cost ? ` | ${formatCost(cost)}` : ''}`;
+      return `${formatCount(input + output)} tokens | ${formatCost(cost)}`;
     }
 
     function renderUsage() {
@@ -2135,7 +2152,7 @@
 
         const usage = document.createElement('p');
         usage.className = 'subagent-usage';
-        usage.textContent = `Usage: ${formatCount(subagent.inputTokens)} input + ${formatCount(subagent.outputTokens)} output = ${formatCount(subagent.inputTokens + subagent.outputTokens)} tokens${subagent.costUsd ? ` | ${formatCost(subagent.costUsd)}` : ''}`;
+        usage.textContent = `Usage: ${formatCount(subagent.inputTokens)} input + ${formatCount(subagent.outputTokens)} output = ${formatCount(subagent.inputTokens + subagent.outputTokens)} tokens | ${formatCost(subagent.costUsd)}`;
         card.append(usage);
 
         if (subagent.tools.size > 0) {
@@ -2497,7 +2514,7 @@
       entry.submittedOutput = output;
       setStatus(statusEl, 'Submitting tool output.', 'muted');
       try {
-        await api(`/api/v1/chats/${encodeURIComponent(chatId)}/tool-output`, {
+        await api(`/api/v1/atp/v3/chats/${encodeURIComponent(chatId)}/tool-output`, {
           method: 'POST',
           body: JSON.stringify({ call_id: entry.callId, output, is_error: isError })
         });
@@ -3068,7 +3085,7 @@
       const chatId = idValue(state.selectedChat.id);
       elements.sendMessage.disabled = true;
       try {
-        const payload = await api(`/api/v1/chats/${encodeURIComponent(chatId)}/messages`, {
+        const payload = await api(`/api/v1/atp/v3/chats/${encodeURIComponent(chatId)}/messages`, {
           method: 'POST',
           body: JSON.stringify({ message })
         });
@@ -3112,7 +3129,7 @@
       const turnId = state.turnId;
       setTurnMessage('Cancelling turn.', 'muted');
       try {
-        await api(`/api/v1/chats/${encodeURIComponent(chatId)}/cancel`, {
+        await api(`/api/v1/atp/v3/chats/${encodeURIComponent(chatId)}/cancel`, {
           method: 'POST'
         });
         if (state.closedTurnIds.has(turnId)) {
@@ -3145,7 +3162,7 @@
       const turnId = state.turnId;
       setTurnMessage('Recording steer note.', 'muted');
       try {
-        await api(`/api/v1/chats/${encodeURIComponent(chatId)}/steer`, {
+        await api(`/api/v1/atp/v3/chats/${encodeURIComponent(chatId)}/steer`, {
           method: 'POST',
           body: JSON.stringify({ text })
         });
@@ -3373,7 +3390,7 @@
 
       if (type === 'turn.started') {
         state.orchestrator = { instanceId: null, text: '', reasoning: '', entry: null, status: null };
-        state.turnUsage = { inputTokens: 0, outputTokens: 0, costUsd: 0, turnId: '', present: false };
+        state.turnUsage = { inputTokens: 0, outputTokens: 0, costUsd: null, turnId: '', present: false };
         if (data.turn_id) {
           state.turnId = String(data.turn_id);
           setTurnMessage(`Turn ${state.turnId} is active.`, 'success');
@@ -3515,7 +3532,7 @@
       state.streamController = controller;
       try {
         const after = state.lastSeq;
-        const response = await api(`/api/v1/chats/${encodeURIComponent(chatId)}/events?after=${encodeURIComponent(after)}`, {
+        const response = await api(`/api/v1/atp/v3/chats/${encodeURIComponent(chatId)}/events?after=${encodeURIComponent(after)}`, {
           headers: { Accept: 'text/event-stream' },
           signal: controller.signal,
           stream: true

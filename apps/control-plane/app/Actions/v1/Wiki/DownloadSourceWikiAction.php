@@ -8,6 +8,7 @@ use App\Http\Requests\v1\Wiki\DownloadSourceWikiRequest;
 use App\Models\WikiSource;
 use App\Models\Workspace;
 use App\Services\Wiki\WikiException;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Storage;
 use Lorisleiva\Actions\Concerns\AsAction;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -16,9 +17,9 @@ final class DownloadSourceWikiAction
 {
     use AsAction;
 
-    public function asController(DownloadSourceWikiRequest $request, Workspace $workspace, string $file_id): StreamedResponse
+    public function handle(Collection $data, Workspace $workspace, string $fileId): array
     {
-        $source = WikiSource::query()->where('workspace_id', $workspace->id)->whereKey($file_id)->firstOrFail();
+        $source = WikiSource::query()->where('workspace_id', $workspace->id)->whereKey($fileId)->firstOrFail();
         if ($source->lifecycle !== 'raw' || $source->withdrawn_at !== null) {
             throw new WikiException('source_unavailable', 404);
         }
@@ -44,7 +45,7 @@ final class DownloadSourceWikiAction
             throw $error;
         }
 
-        return response()->streamDownload(function () use ($stream, $source, $workspace): void {
+        $chunks = (function () use ($stream, $source, $workspace): \Generator {
             try {
                 while (! feof($stream)) {
                     $this->assertReadable($source->id, $workspace->id);
@@ -53,10 +54,24 @@ final class DownloadSourceWikiAction
                         throw new WikiException('original_storage_unavailable', 503);
                     }
                     $this->assertReadable($source->id, $workspace->id);
-                    echo $chunk;
+                    yield $chunk;
                 }
             } finally {
                 fclose($stream);
+            }
+        })();
+
+        return ['source' => $source, 'chunks' => $chunks];
+    }
+
+    public function asController(DownloadSourceWikiRequest $request, Workspace $workspace, string $file_id): StreamedResponse
+    {
+        $download = $this->handle(collect($request->validated()), $workspace, $file_id);
+        $source = $download['source'];
+
+        return response()->streamDownload(function () use ($download): void {
+            foreach ($download['chunks'] as $chunk) {
+                echo $chunk;
             }
         }, $source->original_name, ['Content-Type' => $source->mime_type, 'Content-Length' => (string) $source->byte_size, 'Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff']);
     }

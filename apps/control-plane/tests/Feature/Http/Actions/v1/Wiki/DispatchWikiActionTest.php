@@ -2,11 +2,13 @@
 
 declare(strict_types=1);
 
+use App\Actions\v1\Wiki\DispatchWikiAction;
 use App\Models\Chat;
 use App\Models\Workspace;
 use App\Services\Wiki\CatalogService;
 use App\Services\Wiki\ManagedFilesystem;
 use App\Services\Wiki\SourceStagingService;
+use App\Services\Wiki\WikiException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
@@ -115,4 +117,15 @@ it('rejects expired or superseded retrieval owner claims before any catalog muta
     $this->withToken('testing-service-token')->postJson('/api/v1/internal/wiki/dispatch', [...$body, 'actor' => [...$actor->proof, 'fence' => 2]])->assertForbidden();
     DB::table('execution_turn_journal')->where('turn_id', $actor->proof['turn_id'])->update(['lease_expires_at' => now()->subSecond()]);
     $this->withToken('testing-service-token')->postJson('/api/v1/internal/wiki/dispatch', $body)->assertForbidden()->assertJsonPath('error.code', 'invalid_retrieval_actor');
+});
+
+it('runs a dispatch from validated data without an HTTP request and preserves actor proof checks', function (): void {
+    auth()->logout();
+    $operation = WikiFixtures::operation($this->workspace);
+    $actor = WikiFixtures::actor($operation);
+    $data = collect(['user_id' => $actor->userId, 'workspace_id' => $actor->workspaceId, 'actor' => $actor->proof, 'action' => 'list_categories']);
+
+    expect(DispatchWikiAction::run($data))->toHaveKey('categories', []);
+    $operation->update(['lease_expires_at' => now()->subMinute()]);
+    expect(fn () => DispatchWikiAction::run($data))->toThrow(WikiException::class, 'lease lost');
 });

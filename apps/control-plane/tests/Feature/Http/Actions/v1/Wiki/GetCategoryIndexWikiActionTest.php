@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Actions\v1\Wiki\GetCategoryIndexWikiAction;
 use App\Models\Workspace;
 use App\Services\Wiki\CatalogService;
 use Illuminate\Support\Facades\Queue;
@@ -26,4 +27,14 @@ it('reads complete deterministic inclusive ranges without provider calls', funct
     $this->getJson($url.'?from=2&to=3')->assertSuccessful()->assertJsonPath('data.actual_range', null);
     $this->getJson($url.'?from=0')->assertUnprocessable();
     $this->getJson($url.'?catalog_revision=0')->assertConflict();
+});
+
+it('runs category index retrieval with explicit range data and workspace context', function (): void {
+    auth()->logout();
+    $source = WikiFixtures::source($this->workspace, ['lifecycle' => 'raw']);
+    $category = app(CatalogService::class)->createWithRaw($this->workspace->id, $source->id, 'Docs', 'Documentation', 'Original');
+
+    $result = GetCategoryIndexWikiAction::run(collect(['from' => 1, 'to' => 1]), $this->workspace, $category['category_id']);
+
+    expect($result)->toHaveKey('total_count', 1)->toHaveKey('actual_range', ['from' => 1, 'to' => 1]);
 });
