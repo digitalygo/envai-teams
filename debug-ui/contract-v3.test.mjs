@@ -38,17 +38,18 @@ const callers = [
 
 for (const [caller, route] of callers) {
   test(`${caller} selects the v3 route and exact header`, async () => {
-    let calls = 0;
+    const requests = [];
     const ui = selectedUi(async (path, options) => {
-      calls += 1;
-      assert.equal(path, `${atpPrefix}cht_test/${route}`);
-      assert.equal(options.headers.get('X-Envai-Contract-Version'), '3');
-      assert.equal(options.headers.get('Authorization'), 'Bearer synthetic-contract-token');
-      assert.equal(options.method || 'GET', caller === 'streamEvents' ? 'GET' : 'POST');
+      requests.push({ path, options });
       return caller === 'streamEvents' ? sseResponse([]) : jsonResponse(202, { turn_id: 'cmpl_contract' });
     });
     await invokeCaller(ui, caller);
-    assert.equal(calls, 1);
+    assert.equal(requests.length, 1);
+    const [{ path, options }] = requests;
+    assert.equal(path, `${atpPrefix}cht_test/${route}`);
+    assert.equal(options.headers.get('X-Envai-Contract-Version'), '3');
+    assert.equal(options.headers.get('Authorization'), 'Bearer synthetic-contract-token');
+    assert.equal(options.method || 'GET', caller === 'streamEvents' ? 'GET' : 'POST');
   });
 
   for (const acknowledgement of [null, '2', '3,2', '03']) {
@@ -77,12 +78,19 @@ for (const [caller, route] of callers) {
 }
 
 test('contract acknowledgement is not required for control-plane APIs', async () => {
+  const requests = [];
   const ui = selectedUi(async (path, options) => {
-    assert.equal(path, '/api/v1/workspaces');
-    assert.equal(options.headers.has('X-Envai-Contract-Version'), false);
+    requests.push({ path, options });
     return jsonResponse(200, { data: [] }, {});
   });
-  await ui.invoke('loadWorkspaces');
+  const workspaces = await ui.invoke('loadWorkspaces');
+  assert.deepEqual(requests.map(request => request.path), ['/api/v1/workspaces', '/api/v1/tools']);
+  for (const request of requests) {
+    assert.equal(request.options.headers.has('X-Envai-Contract-Version'), false);
+  }
+  assert.equal(workspaces.length, 0);
+  assert.equal(ui.state().workspaces.length, 0);
+  assert.equal(ui.state().selectedWorkspace, null);
 });
 
 test('v3 upgrade errors retain the gateway explanation and never activate a stream', async () => {
