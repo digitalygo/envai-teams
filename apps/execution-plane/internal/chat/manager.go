@@ -49,8 +49,10 @@ var (
 	ErrClientToolAlreadyResolved = errors.New("chat: client tool call already resolved")
 	// ErrClientToolTimedOut reports a tool-output arriving after the
 	// caller-side deadline: the gateway answers 409 tool_timed_out.
-	ErrClientToolTimedOut = errors.New("chat: client tool call timed out")
-	ErrDraining           = errors.New("chat: gateway draining")
+	ErrClientToolTimedOut    = errors.New("chat: client tool call timed out")
+	ErrDraining              = errors.New("chat: gateway draining")
+	ErrInvalidDeliverySource = errors.New("chat: invalid synthetic delivery source")
+	ErrCronAlreadyAdmitted   = errors.New("chat: cron occurrence already admitted")
 )
 
 // Config tunes the chat manager. The zero value is normalized by NewManager
@@ -195,9 +197,25 @@ func (m *Manager) Get(chatID string) (*Chat, bool) {
 // not resolvable (missing or foreign) answers ErrChatNotFound via the
 // resolver. The workspace filesystem layout is provisioned best-effort.
 func (m *Manager) GetOrCreate(ctx context.Context, userID, workspaceID, chatID string) (*Chat, error) {
+	return m.getOrCreate(ctx, userID, workspaceID, chatID, false)
+}
+
+func (m *Manager) GetOrCreateForCron(ctx context.Context, userID, workspaceID, chatID string) (*Chat, error) {
+	return m.getOrCreate(ctx, userID, workspaceID, chatID, true)
+}
+
+func (m *Manager) getOrCreate(ctx context.Context, userID, workspaceID, chatID string, strictHydration bool) (*Chat, error) {
 	m.mu.Lock()
 	if c, ok := m.chats[chatID]; ok {
 		m.mu.Unlock()
+		if strictHydration {
+			c.mu.Lock()
+			hydrationErr := c.hydrationErr
+			c.mu.Unlock()
+			if hydrationErr != nil {
+				return nil, fmt.Errorf("chat: cron hydration failed: %w", hydrationErr)
+			}
+		}
 		return c, nil
 	}
 	lock, ok := m.flight[chatID]
@@ -215,6 +233,14 @@ func (m *Manager) GetOrCreate(ctx context.Context, userID, workspaceID, chatID s
 	m.mu.Lock()
 	if c, ok := m.chats[chatID]; ok {
 		m.mu.Unlock()
+		if strictHydration {
+			c.mu.Lock()
+			hydrationErr := c.hydrationErr
+			c.mu.Unlock()
+			if hydrationErr != nil {
+				return nil, fmt.Errorf("chat: cron hydration failed: %w", hydrationErr)
+			}
+		}
 		return c, nil
 	}
 	m.mu.Unlock()
@@ -247,14 +273,19 @@ func (m *Manager) GetOrCreate(ctx context.Context, userID, workspaceID, chatID s
 	// fresh chat (logged) and never fails creation.
 	var initialHistory []orchestrator.Message
 	var compactAtSeq int64
-	if m.cfg.ContextStore != nil {
-		row, err := m.cfg.ContextStore.Load(ctx, chatID)
-		if err != nil {
-			log.Printf("chat: hydrate %s: %v", chatID, err)
+	var hydrationErr error
+	if m.cfg.ContextStore == nil {
+		hydrationErr = errors.New("chat context store is not configured")
+	} else {
+		row, loadErr := m.cfg.ContextStore.Load(ctx, chatID)
+		if loadErr != nil {
+			hydrationErr = loadErr
+			log.Printf("chat: hydrate %s: %v", chatID, loadErr)
 		} else if row.Found {
-			msgs, derr := decodeContext(row.Context)
-			if derr != nil {
-				log.Printf("chat: hydrate %s: decode context: %v", chatID, derr)
+			msgs, decodeErr := decodeContext(row.Context)
+			if decodeErr != nil {
+				hydrationErr = decodeErr
+				log.Printf("chat: hydrate %s: decode context: %v", chatID, decodeErr)
 			} else {
 				initialHistory = msgs
 			}
@@ -263,7 +294,11 @@ func (m *Manager) GetOrCreate(ctx context.Context, userID, workspaceID, chatID s
 			}
 		}
 	}
+	if strictHydration && hydrationErr != nil {
+		return nil, fmt.Errorf("chat: cron hydration failed: %w", hydrationErr)
+	}
 	c := newChat(m, m.cfg, userID, workspaceID, chatID, team.ID, model, fs, initialHistory, compactAtSeq)
+	c.hydrationErr = hydrationErr
 
 	m.mu.Lock()
 	if existing, ok := m.chats[chatID]; ok {

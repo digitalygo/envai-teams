@@ -104,6 +104,9 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 			fgArgs[i] = a
 		case setChatTitleToolName:
 			results[i] = rt.executeParentSetChatTitle(st, tc)
+		case cronToolName:
+			results[i] = rt.executeCronTool(st.ctx, st, orchestratorRef(st.team, st.parentInstanceID), st.team.Orchestrator, st.perms, tc)
+			st.lifecycle.addRootToolCall()
 		default:
 			// Client tools authorized for the orchestrator are delegated to
 			// the per-turn broker, never to the built-in executor; the
@@ -458,11 +461,14 @@ func (st *turnState) subagentByType(name string) (Member, bool) {
 }
 
 func (st *turnState) derivePermissions(member Member) subagent.PermissionSet {
-	child := subagent.PermissionSet(member.Agent.Permissions)
-	if len(child) == 0 {
-		child = subagent.ExplorePermissionSet()
+	child := childPermissions(member.Agent)
+	if len(member.Agent.Permissions) == 0 {
+		child = PermissionSet(subagent.ExplorePermissionSet())
+		if nativeToolEnabled(member.Agent) {
+			child[cronToolName] = true
+		}
 	}
-	return subagent.DeriveSubagentPermission(subagent.PermissionSet(st.perms), child, st.rt.primaryTools...)
+	return subagent.DeriveSubagentPermission(subagent.PermissionSet(st.perms), subagent.PermissionSet(child), st.rt.primaryTools...)
 }
 
 func (st *turnState) updateActiveTask(taskID, prompt string) (bool, string) {

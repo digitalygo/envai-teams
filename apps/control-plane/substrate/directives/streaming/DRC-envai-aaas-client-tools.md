@@ -143,7 +143,8 @@ A tool is registered once per user, then **visible to agents** through `agent_de
 }
 ```
 
-- `name`: unique per user (`user_tools.user_id + name`), matching `^[a-z][a-z0-9_]{0,254}$`. The same name may be registered by different users. Used to match `agent_definition.external_tools_enabled` entries. Reserved platform tool names are rejected: `read`, `list`, `stat`, `write`, `execute`, `wiki_read`, `wiki_ls`, `wiki_write`, `skill_read`, `skill_list`, `skill_write`, `exa_search`, `exa_contents`, `calculator`, `convert_units`, `delegate_task`.
+- `name`: unique per user (`user_tools.user_id + name`), matching `^[a-z][a-z0-9_]{0,254}$`. The same name may be registered by different users. Used to match `agent_definition.external_tools_enabled` entries. Reserved platform tool names are rejected: `read`, `list`, `stat`, `write`, `execute`, `wiki_read`, `wiki_ls`, `wiki_write`, `skill_read`, `skill_list`, `skill_write`, `exa_search`, `exa_contents`, `calculator`, `convert_units`, `delegate_task`, `cron`.
+- A legacy client tool registration whose name collides with a reserved native tool is filtered at exposure and dispatch: the native tool wins and the colliding registration never reaches the model as a client tool.
 - `kind` — always `client`.
 - `description` — shown to the LLM as the tool description.
 - `parameters` — JSON Schema for the tool arguments, shown to the LLM.
@@ -176,7 +177,7 @@ Rules:
 When the gateway initializes an agent for a turn, it builds the final tool list:
 
 1. Load built-in tools always present (`read`, `stat`, `list`, `skill_list`, `skill_read`, `wiki_ls`, `wiki_read`), gated on derived permissions for write variants.
-2. Load server tools declared in `agent_definition.tools_enabled` (`websearch`, `calculator`, `convert_units`), gated on derived server-tool permissions.
+2. Load server tools declared in `agent_definition.tools_enabled` (`websearch`, `calculator`, `convert_units`, `cron`), gated on derived server-tool permissions for the orchestrator and subagents alike.
 3. Load client tools: for every `t` in `agent_definition.external_tools_enabled` that matches a name in the calling user's registry (`user_tools`), inject the tool with its description, JSON Schema parameters, and `kind: "client"`. If no user match exists, log `tool_not_registered` and skip.
 4. The LLM sees a standard function-call shape (name, description, parameters). When it emits a tool call, the gateway intercepts by `kind`, signs the client ones, and emits `agent.tool.request`.
 
@@ -235,6 +236,7 @@ No `agent.tool.start`/`delta`/`complete` for client tools: they use the `request
 - **Workspace and chat isolation is unaffected.** The user-level tool registry does not change which workspace a chat belongs to or who may access it; it only changes where client tool definitions live and how they are matched.
 - **`agent_definition.external_tools_enabled` is the sole authorization.** If a tool name is in the list, the agent can call it (subject to registration by that same user). No further derived restrictions: client tools are either present or not. Derived permissions restrict only built-in capabilities.
 - The signature covers `call_id`, `tool_name`, and `args` only. The client is identified by the JWT on the `tool-output` call, not in the signature.
+- The native `cron` tool is not a client tool: it is never registered through `POST /api/v1/tools`, its name is reserved, and exposure and dispatch are gated by `tools_enabled` plus derived native permissions. It grants no direct SQL access.
 - The execution plane signs with its own Ed25519 key — the same key that signs API key JWTs. No separate signing keypair for tool requests.
 - No shared secret or HMAC: the client verifies with public JWKS only.
 
@@ -249,3 +251,4 @@ No `agent.tool.start`/`delta`/`complete` for client tools: they use the `request
 - [ ] `POST /api/v1/tools` creates a user-scoped client tool definition, shared across all the user's workspaces.
 - [ ] A client tool is visible to an agent only when both in `agent_definition.external_tools_enabled` and registered by the same user.
 - [ ] An agent without a client tool in `external_tools_enabled` never sees it; no derived restrictions strip client tools from subagents.
+- [ ] `cron` is rejected as a client tool name, a legacy colliding registration is filtered at exposure and dispatch, and the native tool is gated by `tools_enabled` plus derived native permissions.

@@ -48,7 +48,7 @@ Envai AaaS must execute a team of agents with a single orchestrator that plans, 
 
 ### Permission derivation
 
-- Subagent permissions must be derived as the intersection of parent and child rules with mandatory denies for `todowrite` and `task` when the subagent ruleset does not contain them and denies for any `primary_tools` configured for the workspace. The helper must be centralized as `deriveSubagentPermission` and reused from the gateway. The `explore` subagent must remain readonly with only `grep`, `glob`, `list`, `read`, `webfetch` and `websearch` while `general` must deny `todowrite`.
+- Subagent permissions must be derived as the intersection of parent and child rules with mandatory denies for `todowrite` and `task` when the subagent ruleset does not contain them and denies for any `primary_tools` configured for the workspace. The helper must be centralized as `deriveSubagentPermission` and reused from the gateway. The `explore` subagent must remain readonly with only `grep`, `glob`, `list`, `read`, `webfetch` and `websearch` while `general` must deny `todowrite`. Derivation also gates the native `cron` server tool: an agent sees `cron` only when its own `tools_enabled` contains it and the derived ruleset does not deny it, for the orchestrator and for subagents alike. The tool is not reserved to the root, and it never grants agents direct SQL access.
 
 ### Model resolution
 
@@ -111,6 +111,7 @@ Envai AaaS must execute a team of agents with a single orchestrator that plans, 
 - [ ] Multiple delegations in the same turn run in parallel through `errgroup` and cancellation on `chat_id` propagates from parent context to all children.
 - [ ] Events for orchestrator and subagents are multiplexed on one run event stream with the shared envelope and `run.turn.completed` carries aggregated `usage` and `cost_usd`.
 - [ ] The gateway resolves the execution team from `chat.team_id` with fallback to the platform default team and no per completion team override is accepted.
+- [ ] The native `cron` tool follows `tools_enabled` exposure and derived native permission gating for the orchestrator and subagents, and no agent gains direct SQL access through it.
 - [ ] Streaming endpoints are served only under the canonical `/api/v1` prefix;
       legacy `/v1` paths are rejected without redirect for `POST` and streaming
       requests.

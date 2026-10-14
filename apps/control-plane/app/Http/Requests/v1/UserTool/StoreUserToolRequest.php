@@ -33,6 +33,7 @@ final class StoreUserToolRequest extends FormRequest
         'convert_units',
         'set_chat_title',
         'delegate_task',
+        'cron',
     ];
 
     public function authorize(): bool

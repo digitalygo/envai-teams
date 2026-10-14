@@ -1,0 +1,23 @@
+{
+  "secret": "envai-cron-vector-secret-0123456789abcdef",
+  "vectors": [
+    {
+      "audience": "control-plane",
+      "timestamp": 1760000000,
+      "nonce": "0123456789abcdef0123456789abcdef",
+      "method": "POST",
+      "path": "/internal/v1/crons/tool",
+      "body": "{\"user_id\":\"usr_01J0\",\"workspace_id\":\"wsp_01J0\",\"origin_chat_id\":\"cht_01J0\",\"agent_id\":\"agt_01J0\",\"turn_id\":\"turn-1\",\"call_id\":\"tc_01J0\",\"args\":{\"action\":\"list\"}}",
+      "signature": "e17ea62d80e80c3818815b34980876c5c8c4be5019db9debbf03619a2e61c7fe"
+    },
+    {
+      "audience": "execution-plane",
+      "timestamp": 1760000060,
+      "nonce": "fedcba9876543210fedcba9876543210",
+      "method": "POST",
+      "path": "/internal/v1/crons/occurrences/occ_01J0/deliver",
+      "body": "{\"lease_token\":\"0123456789abcdef0123456789abcdef\"}",
+      "signature": "4cc7a25c6cff8ff440327f1327a0935667f1f42eff4f367eef9de8013fc57ea5"
+    }
+  ]
+}

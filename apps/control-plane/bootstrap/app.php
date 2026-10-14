@@ -1,5 +1,7 @@
 <?php
 
+use App\Exceptions\CronApiException;
+use App\Http\Middleware\AuthenticateCronService;
 use App\Http\Middleware\RequireDevelopmentOrTestingEnvironment;
 use App\Services\AI\Exceptions\ProviderResponseException;
 use App\Services\AI\Exceptions\UnknownModelException;
@@ -12,6 +14,7 @@ use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Exceptions\InvalidSignatureException;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
@@ -23,10 +26,14 @@ return Application::configure(basePath: dirname(__DIR__))
         api: __DIR__.'/../routes/api.php',
         commands: __DIR__.'/../routes/console.php',
         health: '/up',
+        then: function (): void {
+            Route::middleware(['cron.service'])->prefix('internal')->group(base_path('routes/internal.php'));
+        },
     )
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->alias([
             'env.local_testing' => RequireDevelopmentOrTestingEnvironment::class,
+            'cron.service' => AuthenticateCronService::class,
         ]);
 
         $middleware->trustProxies(
@@ -49,7 +56,7 @@ return Application::configure(basePath: dirname(__DIR__))
         });
 
         $exceptions->render(function (ValidationException $e, Request $request): ?JsonResponse {
-            if ($request->is('api/*')) {
+            if ($request->is('api/*') || $request->is('internal/*')) {
                 return response()->json([
                     'error' => [
                         'type' => 'validation_error',
@@ -176,8 +183,18 @@ return Application::configure(basePath: dirname(__DIR__))
             return null;
         });
 
+        $exceptions->render(function (CronApiException $e, Request $request): ?JsonResponse {
+            return response()->json([
+                'error' => [
+                    'type' => $e->errorType,
+                    'code' => $e->errorType,
+                    'message' => 'The cron request could not be completed.',
+                ],
+            ], $e->statusCode);
+        });
+
         $exceptions->render(function (Throwable $e, Request $request): ?JsonResponse {
-            if ($request->is('api/*') && ! $e instanceof AuthenticationException && ! $e instanceof ValidationException && ! $e instanceof NotFoundHttpException && ! $e instanceof AccessDeniedHttpException && ! $e instanceof UnknownModelException && ! $e instanceof ProviderResponseException && ! $e instanceof FakeFilesystemException) {
+            if (($request->is('api/*') || $request->is('internal/*')) && ! $e instanceof AuthenticationException && ! $e instanceof ValidationException && ! $e instanceof NotFoundHttpException && ! $e instanceof AccessDeniedHttpException && ! $e instanceof UnknownModelException && ! $e instanceof ProviderResponseException && ! $e instanceof FakeFilesystemException) {
                 return response()->json([
                     'error' => [
                         'type' => 'server_error',

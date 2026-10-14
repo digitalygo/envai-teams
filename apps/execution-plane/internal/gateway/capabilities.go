@@ -14,6 +14,7 @@ var emittedEventTypes = []string{
 	orchestrator.EventPing,
 	orchestrator.EventTurnStarted,
 	orchestrator.EventChatTitleUpdated,
+	orchestrator.EventChatCronWakeup,
 	orchestrator.EventTurnCompleted,
 	orchestrator.EventTurnCancelled,
 	orchestrator.EventTurnFailed,
@@ -37,6 +38,6 @@ func Capabilities() CapabilitiesResponse {
 		Families:        []string{"turn", "agent", "chat"},
 		EventTypes:      append([]string(nil), emittedEventTypes...),
 		ToolKinds:       []string{orchestrator.ToolKindServer, orchestrator.ToolKindClient, orchestrator.ToolKindKnowledge, orchestrator.ToolKindCode},
-		Features:        []string{"replay", "fork", "restore", "ping", "background_delegation", "client_tools", "chat_title"},
+		Features:        []string{"replay", "fork", "restore", "ping", "background_delegation", "client_tools", "chat_title", "cron"},
 	}
 }

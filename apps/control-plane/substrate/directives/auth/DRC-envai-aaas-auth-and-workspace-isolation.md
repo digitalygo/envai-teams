@@ -35,6 +35,11 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 - After cryptographic validation, Go must authorize the requested resource against Postgres with its limited database role: load the api key by `jti` and ensure it is active and owned by `sub`; load `workspace_id` and ensure it belongs to that same owner; load `chat_id` and ensure it belongs to the requested workspace. This database authorization is required because the jwt intentionally carries no workspace or chat access claims and a key can create new workspaces after it has been issued.
 - A revoked key must stop working immediately even when the jwt has a far future expiry. A key with `exp` omitted must remain valid until explicit revocation. No ticket endpoint is needed. The same api key must be valid for calling both Laravel and Go directly.
 
+### Internal service channel
+
+- The chat cron path adds a private service channel between control plane and execution plane in both directions. It must not reuse user api keys or browser sessions: each caller authenticates with a dedicated scoped service credential, and every request is bound to a fixed versioned target, method, path and body, carries a validity window with replay checks, and re-authorizes the tenant scope (workspace, chat, cron, occurrence) instead of trusting identifiers from the payload.
+- Internal endpoints stay outside the public edge path sets and are not reachable through the edge fallback. Direct access still requires the service credential, and the Go plane gains no new SQL privileges through this channel.
+
 ### Workspace and chat isolation
 
 - `workspace_id` must be the isolation key for wiki, skills and `MEMORY.md`. Two workspaces must never share data. `chat_id` must distinguish conversations inside a workspace. Every completion and event must belong to a single `workspace_id` plus `chat_id` pair.
@@ -53,7 +58,7 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 
 ### Single Postgres rule
 
-- Laravel remains the only owner of migrations. Go connects through `pgbouncer:6432` with a limited role that may `SELECT` `workspaces`, `chats`, `teams`, `team_agents` and `agent_definitions` and may `SELECT` plus `INSERT` plus `UPDATE` on `completions` metadata and on wiki, skills and memory through the fake filesystem api. No direct agent sql may be allowed.
+- Laravel remains the only owner of migrations. Go connects through `pgbouncer:6432` with a limited role that may `SELECT` `workspaces`, `chats`, `teams`, `team_agents` and `agent_definitions` and may `SELECT` plus `INSERT` plus `UPDATE` on `completions` metadata and on wiki, skills and memory through the fake filesystem api. No direct agent sql may be allowed. The chat cron path adds no grant: schedule configuration, the occurrence ledger and the prompt and settings snapshots are written by Laravel only, and Go reaches them through the internal service channel.
 
 ## Inputs and outputs
 
@@ -65,6 +70,7 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 | jwt bearer on streaming request | string | Yes | Long lived jwt for Go cryptographic validation on every stream open |
 | `workspace_id` | string | Yes | Isolation key for wiki, skills and memory; Go authorizes ownership from Postgres |
 | `chat_id` | string | Yes | Conversation key (`cht_<ulid>`) inside the workspace; Go authorizes its workspace relationship from Postgres |
+| internal service credential | string | Yes | Dedicated scoped credential for the chat cron channel between control plane and execution plane; user api keys are never reused for it |
 
 ### Output from the auth layer
 
@@ -100,6 +106,7 @@ Envai AaaS is a multi tenant agents as a service platform where every execution 
 - [ ] The team for an execution is resolved from `chat.team_id` with fallback to the platform default team and no per completion team override is accepted.
 - [ ] `completions` is persisted as metadata only with `usage`, `cost_usd` and optional `content_hash` and pricing is the sum of the OpenRouter usage.cost, Sprite and tool cost per completion.
 - [ ] Large language model resolution follows `subagent.model ?? parent.model ?? default_per_role` with the one year deprecation and silent fallback reported in `run.started`.
+- [ ] The internal cron service channel uses dedicated scoped service credentials with fixed targets, replay protection and tenant re-authorization; internal endpoints are not exposed by the edge and Go gains no new SQL grants.
 
 ## Constraints and non goals
 

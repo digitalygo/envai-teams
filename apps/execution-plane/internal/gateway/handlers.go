@@ -9,14 +9,17 @@ import (
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chat"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/cron"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/go-chi/chi/v5"
 )
 
 // api carries the chat manager and the auth database into the HTTP handlers.
 type api struct {
-	mgr    *chat.Manager
-	authDB chatTargetResolver
+	mgr        *chat.Manager
+	authDB     chatTargetResolver
+	cronClient *cron.Client
+	cronAuth   *cron.Authenticator
 }
 
 // chatTargetResolver resolves the workspace/team target of one chat for the

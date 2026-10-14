@@ -14,6 +14,7 @@ const (
 	EventTurnFailed             = "turn.failed"
 	EventTurnSteered            = "turn.steered"
 	EventChatTitleUpdated       = "chat.title.updated"
+	EventChatCronWakeup         = "chat.cron.wakeup"
 	EventAgentStarted           = "agent.started"
 	EventAgentPlan              = "agent.plan"
 	EventAgentTextDelta         = "agent.text.delta"

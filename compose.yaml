@@ -95,10 +95,16 @@ services:
             BYTEPLUS_API_KEY: "${BYTEPLUS_API_KEY:-}"
             FAKESYSTEM_API_URL: "${FAKESYSTEM_API_URL:-}"
             EXECUTION_SIGNING_KEK: "${EXECUTION_SIGNING_KEK:-}"
+            ENVAI_CRON_SERVICE_SECRET: "${ENVAI_CRON_SERVICE_SECRET:-}"
+            CHAT_CRON_MAX_DURATION_DAYS: "30"
+            CRON_GATEWAY_URL: "http://gateway:8081"
         volumes:
             - ./apps/control-plane:/var/www/html
             - ./docs:/opt/envai/docs:ro
             - ./packages/contracts:/opt/envai/contracts:ro
+            - ./compose.yaml:/opt/envai/compose.yaml:ro
+            - ./.env.example:/opt/envai/.env.example:ro
+            - ./infra/edge/Caddyfile:/opt/envai/infra/edge/Caddyfile:ro
             # Single root .env bind-mounted so Laravel reads one config source.
             - type: bind
               source: ./.env
@@ -127,6 +133,9 @@ services:
             APP_URL: "${APP_URL:-http://localhost}"
             WWWUSER: "${WWWUSER:-1000}"
             LARAVEL_SAIL: 1
+            ENVAI_CRON_SERVICE_SECRET: "${ENVAI_CRON_SERVICE_SECRET:-}"
+            CHAT_CRON_MAX_DURATION_DAYS: "30"
+            CRON_GATEWAY_URL: "http://gateway:8081"
         volumes:
             - ./apps/control-plane:/var/www/html
             # Same root .env, read-only: scheduler never writes config.
@@ -155,6 +164,9 @@ services:
             APP_URL: "${APP_URL:-http://localhost}"
             WWWUSER: "${WWWUSER:-1000}"
             LARAVEL_SAIL: 1
+            ENVAI_CRON_SERVICE_SECRET: "${ENVAI_CRON_SERVICE_SECRET:-}"
+            CHAT_CRON_MAX_DURATION_DAYS: "30"
+            CRON_GATEWAY_URL: "http://gateway:8081"
         volumes:
             - ./apps/control-plane:/var/www/html
             # Same root .env, read-only: queue worker never writes config.
@@ -197,6 +209,8 @@ services:
             EXA_API_KEY: "${EXA_API_KEY:-}"
             CHAT_CONTEXT_WINDOW_TOKENS: "${CHAT_CONTEXT_WINDOW_TOKENS:-128000}"
             EXECUTION_SIGNING_KEK: "${EXECUTION_SIGNING_KEK:-}"
+            ENVAI_CRON_SERVICE_SECRET: "${ENVAI_CRON_SERVICE_SECRET:-}"
+            CRON_CONTROL_PLANE_URL: "http://control-plane"
         networks:
             - sail
         depends_on:

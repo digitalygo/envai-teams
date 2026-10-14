@@ -66,6 +66,28 @@ renderTurnControls();
 addEvent({ v: 2, id: 'evt_demo_1', seq: 1, ts: '2026-10-12T10:00:00Z', chat_id: 'cht_demo', turn_id: null, agent: null, type: 'chat.title.updated', data: { title: 'Titolo aggiornato' } });
 ```
 
+## Risvegli programmati (cron)
+
+Un risveglio arriva sullo stesso stream in due pezzi: `turn.started` con
+`source: "cron"` quando apre un turno nuovo, oppure il solo
+`chat.cron.wakeup` dentro il turno attivo con `dispatch_mode:
+"turn_injected"`, senza un secondo `turn.started`. Il filtro UI riguarda solo
+il messaggio automatico: `turn.started` con `source: cron` non è un messaggio
+umano e `chat.cron.wakeup` va mostrato una volta sola, anche quando il replay
+ripete l'evento. I lifecycle `agent.*` e `turn.*` restano quelli normali.
+
+Per provare il percorso senza backend, con dati sintetici e senza chiavi,
+incolla nella console del browser dopo l'apertura della pagina:
+
+```js
+const chatId = 'cht_01j5abcdefghjkmnpqrstvwxyz';
+const turnId = 'cmpl_01j5abcdefghjkmnpqrstvwxyK';
+const root = { instance_id: 'ag_01j5abcdefghjkmnpqrstvwxyN', name: 'orchestrator', role: 'orchestrator', parent_id: null };
+addEvent({ v: 2, id: 'evt_01j5abcdefghjkmnpqrstvwxyK', seq: 1, ts: '2026-10-14T09:30:01Z', chat_id: chatId, turn_id: turnId, agent: null, type: 'turn.started', data: { turn_id: turnId, input: 'Riassumi le novità della wiki di oggi.', source: 'cron' } });
+addEvent({ v: 2, id: 'evt_01j5abcdefghjkmnpqrstvwxy2', seq: 2, ts: '2026-10-14T09:30:01Z', chat_id: chatId, turn_id: turnId, agent: null, type: 'chat.cron.wakeup', data: { cron_id: 'cron_01j5abcdefghjkmnpqrstvwxyz', occurrence_id: 'occ_01j5abcdefghjkmnpqrstvwxyz', scheduled_at: '2026-10-14T09:30:00Z', delivered_at: '2026-10-14T09:30:01Z', prompt: 'Riassumi le novità della wiki di oggi.', target_mode: 'same_chat', dispatch_mode: 'turn_started' } });
+addEvent({ v: 2, id: 'evt_01j5abcdefghjkmnpqrstvwxyM', seq: 3, ts: '2026-10-14T09:30:02Z', chat_id: chatId, turn_id: turnId, agent: root, type: 'agent.started', data: { name: 'orchestrator', role: 'orchestrator', model: 'openrouter/model', parent_id: null } });
+```
+
 ## Uso
 
 1. Incolla una bearer jwt api key nel campo dedicato e premi Test.

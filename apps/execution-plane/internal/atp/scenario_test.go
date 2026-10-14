@@ -375,6 +375,26 @@ func TestScenarioUnionMatchesCapabilities(t *testing.T) {
 	})
 
 	h.start(t, "Prima richiesta")
+	wakeup := orchestrator.NewEvent(orchestrator.EventChatCronWakeup, nil, map[string]any{
+		"cron_id":       "cron_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+		"occurrence_id": "occ_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+		"scheduled_at":  time.Now().UTC().Format(time.RFC3339Nano),
+		"delivered_at":  time.Now().UTC().Format(time.RFC3339Nano),
+		"prompt":        "scheduled prompt",
+		"target_mode":   "same_chat",
+	})
+	if _, injected, err := h.chat.DeliverSynthetic(context.Background(), "scheduled prompt", chat.DeliveryOptions{
+		Event: &wakeup,
+		Admission: func(_ context.Context, _ string, mode chat.DeliveryMode, event *orchestrator.Event) error {
+			if mode != chat.DeliveryModeInjected {
+				t.Errorf("delivery mode = %q, want injected", mode)
+			}
+			event.Payload["dispatch_mode"] = "turn_injected"
+			return nil
+		},
+	}); err != nil || !injected {
+		t.Fatalf("DeliverSynthetic() = injected %v, error %v", injected, err)
+	}
 	request := waitForType(t, h.chat, orchestrator.EventAgentToolRequest)
 	if err := h.chat.SteerTurn("vai avanti", ""); err != nil {
 		t.Fatalf("SteerTurn() error = %v", err)
@@ -425,8 +445,8 @@ func TestScenarioUnionMatchesCapabilities(t *testing.T) {
 			t.Errorf("capabilities advertises %q which the scenario never emitted", typ)
 		}
 	}
-	if len(emitted) != 18 {
-		t.Errorf("scenario union size = %d, want 18", len(emitted))
+	if len(emitted) != 19 {
+		t.Errorf("scenario union size = %d, want 19", len(emitted))
 	}
 }
 
@@ -436,10 +456,33 @@ func TestSSEFramesAreRealSerializedEvents(t *testing.T) {
 	provider := &testProvider{parent: respondText("ciao"), child: respondText("child")}
 	h := newHarness(t, &streamingTestProvider{provider}, nil)
 	h.start(t, "Ciao")
-	waitTerminal(t, h.chat, 1)
+	firstTerminal := waitTerminal(t, h.chat, 1)
+	wakeup := orchestrator.NewEvent(orchestrator.EventChatCronWakeup, nil, map[string]any{
+		"cron_id":       "cron_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+		"occurrence_id": "occ_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+		"scheduled_at":  time.Now().UTC().Format(time.RFC3339Nano),
+		"delivered_at":  time.Now().UTC().Format(time.RFC3339Nano),
+		"prompt":        "scheduled prompt",
+		"target_mode":   "same_chat",
+	})
+	if _, injected, err := h.chat.DeliverSynthetic(context.Background(), "scheduled prompt", chat.DeliveryOptions{
+		Event:  &wakeup,
+		Source: "cron",
+		Admission: func(_ context.Context, _ string, mode chat.DeliveryMode, event *orchestrator.Event) error {
+			if mode != chat.DeliveryModeNewTurn {
+				return errors.New("idle cron wakeup did not start a turn")
+			}
+			event.Payload["dispatch_mode"] = "turn_started"
+			return nil
+		},
+	}); err != nil || injected {
+		t.Fatalf("DeliverSynthetic() = injected %v, error %v", injected, err)
+	}
+	waitTerminal(t, h.chat, 2)
+	after := firstTerminal.Seq
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h.chat.Stream(w, r, 0)
+		h.chat.Stream(w, r, after)
 	}))
 	defer server.Close()
 
@@ -487,8 +530,8 @@ func TestSSEFramesAreRealSerializedEvents(t *testing.T) {
 	}
 	validateEvents(t, frames)
 	last := frames[len(frames)-1]
-	if last.Seq != int64(len(frames)) {
-		t.Errorf("last SSE seq = %d, want %d", last.Seq, len(frames))
+	if last.Seq != after+int64(len(frames)) {
+		t.Errorf("last SSE seq = %d, want %d", last.Seq, after+int64(len(frames)))
 	}
 	if last.TurnID == nil || !strings.HasPrefix(*last.TurnID, "cmpl_") {
 		t.Errorf("last SSE turn_id = %v, want a cmpl_ id", last.TurnID)

@@ -14,6 +14,10 @@ use App\Actions\v1\Artifact\Download as ArtifactDownload;
 use App\Actions\v1\Chat\GetChatAction;
 use App\Actions\v1\Chat\IndexChatAction;
 use App\Actions\v1\Chat\StoreChatAction;
+use App\Actions\v1\ChatCron\DeleteChatCronAction;
+use App\Actions\v1\ChatCron\GetChatCronAction;
+use App\Actions\v1\ChatCron\IndexChatCronAction;
+use App\Actions\v1\ChatCron\UpdateChatCronAction;
 use App\Actions\v1\Completion\GetCompletionAction;
 use App\Actions\v1\Completion\IndexCompletionAction;
 use App\Actions\v1\Image\Generate as ImageGenerate;
@@ -94,6 +98,13 @@ Route::group(['prefix' => 'v1'], function () {
                 Route::get('/{chat}', GetChatAction::class)->scopeBindings();
                 Route::get('/{chat}/completions', IndexCompletionAction::class)->scopeBindings();
                 Route::get('/{chat}/completions/{completion}', GetCompletionAction::class)->scopeBindings();
+            });
+
+            Route::group(['prefix' => 'crons'], function () {
+                Route::get('/', IndexChatCronAction::class);
+                Route::get('/{cron}', GetChatCronAction::class);
+                Route::patch('/{cron}', UpdateChatCronAction::class);
+                Route::delete('/{cron}', DeleteChatCronAction::class);
             });
         });
     });

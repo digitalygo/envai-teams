@@ -16,7 +16,7 @@ Stack: Go gateway + container team Go + fake filesystem api + Sprite per session
 - **delegate_task**: tool di delega visto dall'orchestratore. Non è un tool esterno, è intercettato dal gateway.
 - **set_chat_title**: tool built-in `server` sempre disponibile all'orchestratore, non configurabile in `external_tools_enabled` e mai visibile ai subagent. Rinomina la chat con un `title` senza argomenti di routing.
 
-```
+```text
 orchestratore (LLM) --tool_call delegate_task--> gateway Go --goroutine--> subagent (LLM)
 ```
 
@@ -70,6 +70,10 @@ Tool built-in `server` esposto all'orchestratore insieme a `delegate_task`, semp
 
 Il gateway normalizza il valore collassando lo whitespace Unicode a singoli spazi e applicando il trim, poi rifiuta titoli vuoti, con caratteri di controllo, UTF-8 non valido o oltre 255 rune. Un titolo identico a quello persistito è un no-op senza evento. Nessun argomento di routing è accettato: `workspace_id`, `chat_id` e `user_id` restano scope dell'esecuzione.
 
+### Tool cron
+
+Tool built-in `server` per i risvegli programmati, visibile solo agli agenti che lo abilitano. Schema degli argomenti: `action` (`create`, `list`, `cancel`), `prompt`, `target_mode` (`same_chat` o `new_chat`), `interval_minutes` oppure `daily_at` + `timezone`, `start_at`, `repeat_count`, `until`, `cron_id`. In `create` servono prompt non vuoto e almeno una tra `repeat_count` e `until`; `interval_minutes` e `daily_at` si escludono. L'esposizione richiede `{ "name": "cron" }` in `tools_enabled` dell'agente e la chiave `permissions.cron` non può valere `false`; per i subagent vale l'intersezione con i permessi del parent. Il nome `cron` è riservato: non è un user tool e non passa dal registro client. `user_id`, `workspace_id`, `origin_chat_id`, `agent_id`, `turn_id` e `call_id` vengono dal runtime e mai dagli argomenti del modello. Dettagli, API manuali, evento e attivazione in `envai-aaas-cron.md`.
+
 Istruzioni nel prompt dell'orchestratore (vedi direttive):
 
 - se nessun subagent è adatto, usa i tuoi tool diretti
@@ -81,7 +85,7 @@ Istruzioni nel prompt dell'orchestratore (vedi direttive):
 
 È il caso normale. Sembra un tool lento, ma blocca l'orchestratore fino a che il subagent non finisce.
 
-```
+```text
 1. orchestratore LLM emette: delegate_task(subagent_type="explore", prompt="cerca ...")
 2. gateway crea il child (istanza agente) {instance_id: ag_child, parent_id: ag_parent, chat_id, workspace_id, agent: explore}
    calcola depth risalendo parent_id, verifica depth < limit (default 1)
@@ -105,7 +109,7 @@ Se il parent viene cancellato (`context.Cancel()` da abort SSE o `cancel` su web
 
 Qui il tool **chiude subito**. Il risveglio avviene fuori dal ciclo tool.
 
-```
+```text
 1. orchestratore: delegate_task(..., background=true)
 2. gateway crea child come sopra, lo lancia in goroutine, ma ritorna SUBITO:
    <task id="ag_child" state="running">
@@ -138,11 +142,12 @@ Se richiami `delegate_task` con lo stesso `task_id` mentre il child è ancora `r
 
 Il subagent non eredita i permessi del parent alla cieca. Sono sempre ristretti:
 
-```
+```text
 child_permission = derive(parent.permission, subagent.permission)
   + deny todowrite se subagent non ha todowrite
   + deny task se subagent non ha task
   + deny primary_tools se configurati
+  + cron solo se abilitato in entrambi (tools_enabled + deny esplicito)
 ```
 
 Esempio:
@@ -157,7 +162,7 @@ Così non puoi escalare privilegi delegando.
 
 Contatore `depth` calcolato risalendo la catena `parent_id`:
 
-```
+```text
 depth = numero di parent fino alla radice
 se depth >= subagent_depth (default 1) -> fail:
   "Subagent depth limit reached (1). Increase subagent_depth to allow nested subagents."
@@ -169,7 +174,7 @@ Default 1 significa: orchestratore -> subagent, non subagent -> subagent. Alza a
 
 Se il subagent ha `model` configurato usa quello, altrimenti eredita quello del messaggio parent, altrimenti fallback a default per ruolo (progetto §6.4):
 
-```
+```text
 child.model = subagent.model ?? parent.model ?? default_per_ruolo
 ```
 
@@ -206,7 +211,7 @@ Un unico stream per `chat_id`, multiplexato. Ogni evento usa l'envelope `{v, id,
 
 Il protocollo (agent-team-protocol §7) usa un namespace neutro. Gli eventi del team sono:
 
-- `turn.started`, `turn.completed`, `turn.cancelled`, `turn.failed`, `turn.steered`, `chat.title.updated`, `ping`
+- `turn.started`, `turn.completed`, `turn.cancelled`, `turn.failed`, `turn.steered`, `chat.title.updated`, `chat.cron.wakeup`, `ping`
 - `agent.started`, `agent.plan`, `agent.text.delta`, `agent.text.done`, `agent.reasoning.delta`, `agent.reasoning.done`, `agent.delegated`, `agent.done`, `agent.failed`
 - `agent.tool.start`, `agent.tool.delta`, `agent.tool.complete`, `agent.tool.request`, `agent.tool.result` con discriminatore `kind ∈ {server, client, knowledge, code}`
 - `agent.escalate`, `agent.escalation.result`, `approval.request`, `approval.response`, `approval.expire`
@@ -215,6 +220,10 @@ Il protocollo (agent-team-protocol §7) usa un namespace neutro. Gli eventi del 
 `turn.completed` e `agent.done` portano `usage` e `cost_usd`. La delega non è un tipo a sé: l'orchestratore emette `agent.delegated` e il child `agent.started`, collegati da `parent_id`.
 
 Il client distingue orchestratore e subagent dal campo `agent` (per `role`), non da stream separati.
+
+### Risvegli programmati
+
+`chat.cron.wakeup` ha `agent` null, `seq` positivo e i `chat_id` e `turn_id` reali della destinazione; il payload porta `cron_id`, `occurrence_id`, `scheduled_at`, `delivered_at`, `prompt`, `target_mode` e `dispatch_mode` (`turn_started` o `turn_injected`). Un risveglio iniettato in un turno attivo non emette un secondo `turn.started`; solo il turno aperto da un risveglio porta `source: cron` (assente significa messaggio umano, e l'API pubblica dei messaggi non può impostarlo). Le risposte dell'orchestratore restano normali. Vedi `envai-aaas-cron.md`.
 
 ### Titolo della chat
 
@@ -230,7 +239,7 @@ Il titolo vive nella colonna `chats.title` (nullable, max 255) e sullo stream: n
 
 ## 13. Sequenza Go (senza sottoprocessi)
 
-```
+```text
 gateway (Go, per chat_id)
   ├── parentLoop (orchestratore)
   │     ├── riceve messages + jwt validato via JWKS

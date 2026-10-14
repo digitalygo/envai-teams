@@ -7,7 +7,7 @@
 
 Si. Un solo repo, due app separate dietro lo stesso edge.
 
-```
+```text
 envai-aaas/
 ├── apps/
 │   ├── control-plane/          # Laravel php 8.3 — control plane
@@ -79,6 +79,8 @@ Strumenti:
   Una volta delegato non duplicare il lavoro, aspetta il risultato o continua su altro.
 - set_chat_title(title)
   Rinomina la chat quando l'utente lo chiede o quando il tema cambia; al primo turno il titolo è automatico.
+- cron(action, ...)
+  Disponibile solo se abilitato per te. Crea, elenca o cancella risvegli programmati della chat: le schedulazioni sono finite e richiedono repeat_count, until o entrambi.
 
 Regole:
 1. Prima di delegare spiega in 1-2 righe il piano (sarà emesso come agent.plan).
@@ -99,7 +101,7 @@ I `{{member_names}}` sono iniettati da Go leggendo `team_definition`.
 
 Base per `explore`, `general`, `coder`, ecc.:
 
-```
+```text
 Sei un subagent {{name}} ({{role}}). Ricevi un task dall'orchestratore e rispondi con un unico messaggio finale.
 
 Regole:
@@ -115,7 +117,7 @@ Permessi: {{permissions_summary}} — non puoi escalare oltre questi.
 
 Per `explore` aggiungere:
 
-```
+```text
 Sei readonly. Puoi solo cercare e leggere (grep, glob, read, webfetch). Non modificare file.
 ```
 
@@ -147,6 +149,23 @@ Rinomina la chat corrente.
 Chiamalo solo quando l'utente chiede di rinominare la conversazione o quando il tema cambia al punto che il titolo attuale non lo descrive più. Il titolo del primo turno è generato automaticamente: non chiamarlo solo perché la chat non ha un titolo. Passa un titolo conciso su una riga nella lingua della conversazione.
 ```
 
+### cron
+
+Testo da mettere in `description` del tool per l'LLM orchestratore:
+
+```text
+Crea, elenca o cancella risvegli programmati per questa chat. Le schedulazioni devono essere finite, usare interval_minutes oppure daily_at con timezone IANA, e includere repeat_count, until o entrambi.
+
+- action: create, list o cancel.
+- create: richiede prompt non vuoto (max 16000 caratteri) e target_mode same_chat (default) o new_chat. interval_minutes esclude daily_at; start_at, repeat_count e until sono opzionali ma almeno uno tra repeat_count e until serve.
+- list: nessun altro campo, restituisce le schedulazioni non cancellate della chat.
+- cancel: richiede cron_id.
+
+Non usare il cron al posto di un lavoro immediato: ogni risveglio consuma un turno normale. Non chiedere di creare cron infiniti o espressioni cron unix: non sono supportati.
+```
+
+Il tool è visibile solo quando la definizione agente abilita `{ "name": "cron" }`, la chiave di permesso `cron` non è `false` e, per i subagent, l'intersezione con i permessi del parent lo consente. Il nome è riservato e non è un user tool.
+
 ## 6. Direttive sviluppo (per chi lavora nel monorepo)
 
 - php segue `digitalygo/laravel-action-request` — 1 action per YouTrack issue, commit convenzionali, niente push diretto su main/beta/alpha
@@ -156,6 +175,7 @@ Chiamalo solo quando l'utente chiede di rinominare la conversazione o quando il 
 - fake filesystem è api http, non db — gli agenti non fanno mai sql diretta su wiki/skills/memory
 - completions su Postgres solo metadata senza contenuto (vedi infra §6.1), `content_hash` opzionale
 - `GET /api/v1/models` lista sia modelli LLM sia team come voci di catalogo; il team si seleziona alla creazione della chat (`team_id`), non per singola completion
+- cron: tool nativo `server` per gli agenti che lo abilitano in `tools_enabled`; migration, CRUD e ledger restano in Laravel, la consegna interna è HTTP firmata con `ENVAI_CRON_SERVICE_SECRET` e il gateway non riceve grant SQL nuovi. Vedi `envai-aaas-cron.md`
 - test: `apps/control-plane` con phpunit + feature per workspace/chat isolation, `apps/execution-plane` con `go test -race` per goroutine e cancel
 - env: `DATABASE_URL` condiviso, `REDIS_URL` per denylist, `JWKS_URL` per Go, `SPRITES_API_URL` per exec
 

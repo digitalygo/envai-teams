@@ -12,6 +12,7 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chatcontext"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/cron"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/sprites"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
@@ -61,6 +62,12 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	// and its absence never blocks the gateway (see wireClientTools).
 	ctw := wireClientTools(pool, os.Getenv("EXECUTION_SIGNING_KEK"))
 	rt.SetClientToolsRegistry(ctw.registry)
+	cronConfig := cron.ConfigFromEnv()
+	cronClient, err := cron.NewClient(cronConfig)
+	if err != nil {
+		return nil, nil, fmt.Errorf("cron client: %w", err)
+	}
+	rt.SetCronToolCaller(cronClient)
 
 	// The per-workspace fake filesystem adapter is created by the chat
 	// manager at chat creation (see chat.Manager.newWorkspaceFS), so the
@@ -87,9 +94,11 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	mgrCfg.RequestSigner = ctw.signer
 	mgr := chat.NewManager(rt, store, mgrCfg)
 
-	api := &api{mgr: mgr, authDB: db}
+	api := &api{mgr: mgr, authDB: db, cronClient: cronClient, cronAuth: cron.NewAuthenticator(cronConfig.ServiceSecret)}
 
 	r := chi.NewRouter()
+
+	r.Post("/internal/v1/crons/occurrences/{occurrence_id}/deliver", http.HandlerFunc(api.deliverCronOccurrence))
 
 	r.Get("/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

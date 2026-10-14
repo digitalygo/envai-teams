@@ -96,6 +96,9 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		delegateTool := DelegateTaskTool(invocableNames(st.team), strings.Join(invocableDescriptions(st.team), ", "))
 		msgs := rt.buildParentMessages(st)
 		tools := []Tool{delegateTool, SetChatTitleTool()}
+		if nativeToolEnabled(st.team.Orchestrator) && st.perms[cronToolName] {
+			tools = append(tools, CronTool())
+		}
 		// Client tools authorized for the orchestrator follow the delegate
 		// tool, in external_tools_enabled order (DRC client tools §runtime
 		// resolution step 3).
@@ -220,14 +223,14 @@ func invocableDescriptions(team TeamDefinition) []string {
 func resolveClientTools(authorized []ToolSpec, registered []clienttools.Definition) ([]clienttools.Definition, []clienttools.Warning) {
 	auth := make([]clienttools.AuthorizedTool, 0, len(authorized))
 	for _, spec := range authorized {
-		if spec.Name == setChatTitleToolName {
+		if spec.Name == setChatTitleToolName || spec.Name == cronToolName {
 			continue
 		}
 		auth = append(auth, clienttools.AuthorizedTool{Name: spec.Name})
 	}
 	known := make([]clienttools.Definition, 0, len(registered))
 	for _, def := range registered {
-		if def.Name == setChatTitleToolName {
+		if def.Name == setChatTitleToolName || def.Name == cronToolName {
 			continue
 		}
 		known = append(known, def)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 )
 
 const DefaultDeliveryInboxCapacity = 32
@@ -19,13 +20,14 @@ type SyntheticInput struct {
 }
 
 type DeliveryInbox struct {
-	mu          sync.Mutex
-	capacity    int
-	inputs      []SyntheticInput
-	closed      bool
-	wake        chan struct{}
-	closeCtx    context.Context
-	closeCancel context.CancelFunc
+	mu                sync.Mutex
+	capacity          int
+	inputs            []SyntheticInput
+	drainedInputCount atomic.Uint64
+	closed            bool
+	wake              chan struct{}
+	closeCtx          context.Context
+	closeCancel       context.CancelFunc
 }
 
 func NewDeliveryInbox(capacity int) *DeliveryInbox {
@@ -86,8 +88,20 @@ func (q *DeliveryInbox) Drain() []SyntheticInput {
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	return q.takeInputsLocked()
+}
+
+func (q *DeliveryInbox) DrainedInputCount() uint64 {
+	if q == nil {
+		return 0
+	}
+	return q.drainedInputCount.Load()
+}
+
+func (q *DeliveryInbox) takeInputsLocked() []SyntheticInput {
 	inputs := q.inputs
 	q.inputs = nil
+	q.drainedInputCount.Add(uint64(len(inputs)))
 	return inputs
 }
 
@@ -106,16 +120,12 @@ func (q *DeliveryInbox) SealIfEmpty() ([]SyntheticInput, bool) {
 	defer q.mu.Unlock()
 	if q.closed {
 		if len(q.inputs) > 0 {
-			inputs := q.inputs
-			q.inputs = nil
-			return inputs, false
+			return q.takeInputsLocked(), false
 		}
 		return nil, true
 	}
 	if len(q.inputs) > 0 {
-		inputs := q.inputs
-		q.inputs = nil
-		return inputs, false
+		return q.takeInputsLocked(), false
 	}
 	q.closed = true
 	q.signalLocked()

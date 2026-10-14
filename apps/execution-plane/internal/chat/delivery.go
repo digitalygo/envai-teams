@@ -26,6 +26,7 @@ type AdmissionCallback func(context.Context, string, DeliveryMode, *orchestrator
 type DeliveryOptions struct {
 	Event     *orchestrator.Event
 	Admission AdmissionCallback
+	Source    string
 }
 
 func isReservedDeliveryEvent(eventType string) bool {
@@ -65,6 +66,9 @@ func normalizeDeliveryEvent(event orchestrator.Event, turnID string) orchestrato
 }
 
 func (c *Chat) DeliverSynthetic(ctx context.Context, message string, options DeliveryOptions) (string, bool, error) {
+	if options.Source != "" && options.Source != "cron" {
+		return "", false, ErrInvalidDeliverySource
+	}
 	if strings.TrimSpace(message) == "" {
 		return "", false, ErrInvalidMessage
 	}
@@ -95,7 +99,7 @@ func (c *Chat) DeliverSynthetic(ctx context.Context, message string, options Del
 					return "", false, err
 				}
 			}
-			if err := c.startTurn(ctx, message, options.Event, turnID, true); err != nil {
+			if err := c.startTurn(ctx, message, options.Event, turnID, true, options.Source); err != nil {
 				return "", false, err
 			}
 			if c.manager.isDraining() {

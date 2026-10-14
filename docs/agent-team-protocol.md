@@ -30,10 +30,10 @@ These invariants hold across the whole protocol.
 - **Per-branch suspension.** A tool or approval suspends only the agent that
   raised it. Sibling agents keep streaming.
 - **The event stream is the source of truth for turn activity.** Messages,
-  cancel, steer and client-tool resolutions are reflected as events. Restore
-  and fork are HTTP-only context mutations in the current contract and emit no
-  dedicated event. Long-term recovery depends on persisted context because
-  replay retention is bounded.
+  cancel, steer, client-tool resolutions and scheduled wakeups are reflected
+  as events. Restore and fork are HTTP-only context mutations in the current
+  contract and emit no dedicated event. Long-term recovery depends on persisted
+  context because replay retention is bounded.
 - **A single monotonic sequence per resident runtime.** Positive `seq` values
   are the ordering authority for replayable events and are continuous across
   turns while the chat stays resident. Wire-only `ping` uses `seq: 0`. The
@@ -92,7 +92,7 @@ Every event uses one envelope.
 - `turn_id`: the orchestrator completion id of the turn; null for `ping`.
 - `agent`: the agent that produced the event. Null for `turn.*` events, `ping`,
   `approval.response` (which echoes the user, not an agent), and the chat-level
-  `chat.title.updated` event.
+  `chat.title.updated` and `chat.cron.wakeup` events.
 - `type`: dotted namespace, see section 7.
 - `data`: payload specific to the `type`.
 
@@ -108,7 +108,15 @@ chat created (control plane) ──message──▶ turn in progress ──turn.
 ```
 
 - At most one active turn per chat. A message arriving while a turn is active
-  is rejected with `409 turn_in_progress`.
+  is rejected with `409 turn_in_progress`; an internal `same_chat` scheduled
+  wakeup is the one accepted alternative and joins the active turn instead of
+  opening a second one.
+- A turn can also be opened internally by a scheduled wakeup. The native `cron`
+  server tool creates schedules from inside a turn, the control plane owns and
+  delivers them, and the public messages API can neither create nor set the
+  source of a wakeup. `turn.started.source` is `cron` only when a wakeup opens
+  the turn; absence means a user message. Deployment, permissions and
+  reliability limits live in `docs/envai-aaas-cron.md`.
 - A turn opens when the gateway accepts a message and starts the orchestrator
   loop. It ends when the gateway emits exactly one terminal event after the
   orchestrator reaches its final state: `turn.completed`, `turn.cancelled`, or
@@ -174,6 +182,17 @@ The server emits `turn.started` with the message as the turn's input.
 Rejected with `409 turn_in_progress` when a turn is already in progress, and
 with `503 server_error` (code `gateway_draining`) while the gateway is
 draining for shutdown, in which case no turn starts.
+
+### Scheduled wakeups
+
+Scheduled wakeups are internal. The control plane owns the schedule and the
+occurrence ledger, the gateway exposes the native `cron` server tool to enabled
+agents and accepts delivery through a signed private HTTP call that the edge
+blocks, and the wakeup is never addressable through the public messages API or
+any public endpoint. Each accepted occurrence emits one `chat.cron.wakeup`
+event (section 7); the turn still opens or joins the usual lifecycle and ends
+with the usual terminal event. The management API, the deployment steps and the
+explicit reliability limits are documented in `docs/envai-aaas-cron.md`.
 
 ### Stream events
 
@@ -291,28 +310,32 @@ The two chats evolve independently afterwards.
 ### Capabilities
 
 Returns protocol metadata and positive feature discovery. The current Envai
-`alpha` response advertises exactly the 18 event types the gateway emits:
-`ping`, `turn.started`, `chat.title.updated`, `turn.completed`, `turn.cancelled`,
+`alpha` response advertises exactly the 19 event types the gateway emits:
+`ping`, `turn.started`, `chat.title.updated`, `chat.cron.wakeup`,
+`turn.completed`, `turn.cancelled`,
 `turn.failed`, `turn.steered`, `agent.started`, `agent.text.delta`,
 `agent.text.done`, `agent.delegated`, `agent.tool.start`, `agent.tool.complete`,
 `agent.tool.request`, `agent.tool.result`, `agent.context.compacting`,
 `agent.context.compacted` and `agent.done`. `families` contains `turn`, `agent`
 and `chat`, and `features` lists `replay`, `fork`, `restore`, `ping`,
-`background_delegation`, `client_tools` and `chat_title`; `steer` and `approval`
-are notably absent even though `turn.steered` and the `approval.*` shapes exist
-in the schema. Clients must use `features` to enable optional behavior, treat
+`background_delegation`, `client_tools`, `chat_title` and `cron`; `steer` and
+`approval` are notably absent even though `turn.steered` and the `approval.*`
+shapes exist in the schema. Clients must use `features` to enable optional behavior, treat
 `event_types` as the current emitted union rather than a parser allowlist, and
 never infer approval support from event names alone.
 
 ## 7. Events
 
-`events.json` declares 29 event types. The current gateway emits and advertises
-18 of them; the other declared types are reserved and schema-valid but not
+`events.json` declares 30 event types. The current gateway emits and advertises
+19 of them; the other declared types are reserved and schema-valid but not
 emitted. The sections below describe the full taxonomy.
 
 ### Chat and turn
 
-- `turn.started`: `{ turn_id, input }`. The user message is the turn trigger.
+- `turn.started`: `{ turn_id, input, source? }`. The message that triggered the
+  turn is the `input`. `source` is `cron` only when a scheduled wakeup opened
+  the turn; absence means a user message, and the public messages API cannot
+  set the field. An injected wakeup emits no second `turn.started`.
 - `turn.completed`: `{ turn_id, usage, cost, chat_usage, chat_cost, finish_reason }`
 - `turn.cancelled`: `{ turn_id, reason, usage, cost, chat_usage, chat_cost }`
 - `turn.failed`: `{ turn_id, code, message, usage, cost, chat_usage, chat_cost }`
@@ -321,6 +344,13 @@ emitted. The sections below describe the full taxonomy.
   is null, `turn_id` is the current turn, and `title` is a nonblank single-line
   string of at most 255 Unicode code points. The event is emitted during the
   turn after the write succeeds and never for an unchanged title.
+- `chat.cron.wakeup`: `{ cron_id, occurrence_id, scheduled_at, delivered_at,
+  prompt, target_mode, dispatch_mode }`. A scheduled occurrence was accepted.
+  `agent` is null, `seq` is positive and `turn_id` is the real target turn.
+  `target_mode` is `same_chat` or `new_chat`; `dispatch_mode` is `turn_started`
+  when the wakeup opened the new turn and `turn_injected` when it joined the
+  active one. The prompt is a stream field only: the durable trace keeps the
+  identifiers and times without it.
 - `ping`: `{}`
 
 Known payloads validate strictly; an unknown `type` still validates as a plain
@@ -601,15 +631,15 @@ Three rules keep the protocol evolvable.
    deprecation window.
 
 `GET /api/v1/capabilities` tells a client which families and features a server
-emits, so it adapts without guessing. The current response lists exactly the 18
+emits, so it adapts without guessing. The current response lists exactly the 19
 emitted event types and the features `replay`, `fork`, `restore`, `ping`,
-`background_delegation`, `client_tools` and `chat_title`; declaration-only
-types in `events.json` are valid but not advertised.
+`background_delegation`, `client_tools`, `chat_title` and `cron`;
+declaration-only types in `events.json` are valid but not advertised.
 
 ## 17. Sequence examples
 
 The sequences below are normative protocol examples. The current gateway emits
-only the 18 types listed in section 7; for example it does not emit
+only the 19 types listed in section 7; for example it does not emit
 `agent.plan` or the approval family. The blocks omit `ping` and the first-turn
 `chat.title.updated` unless they are the subject.
 
@@ -621,6 +651,22 @@ agent.started { role: "orchestrator" }
 agent.plan { plan: "..." }
 agent.text.delta { delta: "..." }
 agent.text.delta { delta: "..." }
+agent.text.done { text: "..." }
+agent.done { status: "completed", usage: {...} }
+turn.completed { usage: {...} }
+```
+
+### Scheduled wakeup
+
+A scheduled wakeup opened by the native `cron` server tool. The wakeup event
+follows `turn.started` and carries the real target ids. When a `same_chat`
+wakeup joins an active turn instead, only the wakeup event is emitted, with
+`dispatch_mode: "turn_injected"`, and there is no second `turn.started`.
+
+```text
+turn.started { turn_id: "cmpl_...", input: "...", source: "cron" }
+chat.cron.wakeup { cron_id: "cron_...", occurrence_id: "occ_...", scheduled_at: "...", delivered_at: "...", prompt: "...", target_mode: "same_chat", dispatch_mode: "turn_started" }
+agent.started { role: "orchestrator" }
 agent.text.done { text: "..." }
 agent.done { status: "completed", usage: {...} }
 turn.completed { usage: {...} }

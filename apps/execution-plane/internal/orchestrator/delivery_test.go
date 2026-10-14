@@ -53,13 +53,42 @@ func TestNilDeliveryInboxMethods(t *testing.T) {
 	if err := inbox.Admit(context.Background(), SyntheticInput{Content: "late"}, nil, nil); !errors.Is(err, ErrDeliveryInboxClosed) {
 		t.Fatalf("nil Admit() error = %v, want closed", err)
 	}
-	if inbox.Drain() != nil || inbox.Wake() != nil {
+	if inbox.Drain() != nil || inbox.Wake() != nil || inbox.DrainedInputCount() != 0 {
 		t.Fatal("nil inbox exposed values")
 	}
 	if inputs, sealed := inbox.SealIfEmpty(); len(inputs) != 0 || !sealed {
 		t.Fatalf("nil SealIfEmpty() = %v, %v", inputs, sealed)
 	}
 	inbox.Close()
+}
+
+func TestDeliveryInboxDrainedInputCountIsMonotonic(t *testing.T) {
+	q := NewDeliveryInbox(3)
+	if q.DrainedInputCount() != 0 {
+		t.Fatalf("initial drained input count = %d, want 0", q.DrainedInputCount())
+	}
+	for _, content := range []string{"first", "second"} {
+		if err := q.Admit(context.Background(), SyntheticInput{Content: content}, nil, nil); err != nil {
+			t.Fatalf("Admit(%q) error = %v", content, err)
+		}
+	}
+	if got := len(q.Drain()); got != 2 || q.DrainedInputCount() != 2 {
+		t.Fatalf("Drain() count=%d drained=%d, want 2 each", got, q.DrainedInputCount())
+	}
+	if got := len(q.Drain()); got != 0 || q.DrainedInputCount() != 2 {
+		t.Fatalf("empty Drain() count=%d drained=%d, want 0/2", got, q.DrainedInputCount())
+	}
+	if err := q.Admit(context.Background(), SyntheticInput{Content: "third"}, nil, nil); err != nil {
+		t.Fatalf("Admit(third) error = %v", err)
+	}
+	inputs, sealed := q.SealIfEmpty()
+	if sealed || len(inputs) != 1 || q.DrainedInputCount() != 3 {
+		t.Fatalf("first SealIfEmpty() = %v, %v, drained=%d, want one input, open, 3", inputs, sealed, q.DrainedInputCount())
+	}
+	inputs, sealed = q.SealIfEmpty()
+	if !sealed || len(inputs) != 0 || q.DrainedInputCount() != 3 {
+		t.Fatalf("second SealIfEmpty() = %v, %v, drained=%d, want empty, sealed, 3", inputs, sealed, q.DrainedInputCount())
+	}
 }
 
 func TestDeliveryInboxFailureCapacityAndContext(t *testing.T) {

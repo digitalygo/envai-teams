@@ -10,6 +10,7 @@ import (
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/cron"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 )
@@ -75,6 +76,7 @@ type CompletionRequest struct {
 	WorkspaceID    string
 	ChatID         string
 	TeamID         string
+	TurnSource     string
 	CompletionID   string
 	RequestedModel string
 	InstanceID     string
@@ -146,13 +148,14 @@ type Runtime struct {
 	primaryTools []string
 	compaction   CompactionConfig
 
-	mu        sync.Mutex
-	fs        fakesystem.Filesystem
-	codeExec  CodeExecutor
-	active    map[string]*activeTurn
-	children  map[string]*childTask
-	writer    completions.Writer
-	clientReg clienttools.Registry
+	mu         sync.Mutex
+	fs         fakesystem.Filesystem
+	codeExec   CodeExecutor
+	active     map[string]*activeTurn
+	children   map[string]*childTask
+	writer     completions.Writer
+	clientReg  clienttools.Registry
+	cronCaller cron.ToolCaller
 
 	chatTitleStore ChatTitleStore
 	titleTimeout   time.Duration
@@ -241,6 +244,18 @@ func (rt *Runtime) clientToolsRegistry() clienttools.Registry {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	return rt.clientReg
+}
+
+func (rt *Runtime) SetCronToolCaller(caller cron.ToolCaller) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.cronCaller = caller
+}
+
+func (rt *Runtime) cronToolCaller() cron.ToolCaller {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.cronCaller
 }
 
 // loadClientTools returns the client tools registered by a user, or nil
@@ -374,10 +389,14 @@ func (rt *Runtime) validateTurn(req CompletionRequest, sink EventSink) error {
 }
 
 func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
-	if err := st.emit(EventTurnStarted, nil, map[string]any{
+	startedPayload := map[string]any{
 		"turn_id": st.turnID,
 		"input":   lastUserMessage(st),
-	}); err != nil {
+	}
+	if st.req.TurnSource == "cron" {
+		startedPayload["source"] = "cron"
+	}
+	if err := st.emit(EventTurnStarted, nil, startedPayload); err != nil {
 		return rt.finish(st, err)
 	}
 
@@ -386,6 +405,9 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 		return rt.finish(st, &codedError{code: "team_resolution_failed", err: err})
 	}
 	st.team = team
+	if st.req.TeamID != "" && team.ID != st.req.TeamID {
+		return rt.finish(st, &codedError{code: "team_mismatch", err: errors.New("resolved team does not match the chat team")})
+	}
 	if !st.lifecycle.updateParent(func(c *Completion) {
 		c.TeamID = team.ID
 		c.AgentID = team.Orchestrator.ID
@@ -403,7 +425,7 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 	if !st.lifecycle.updateParent(func(c *Completion) { c.Model = model }) {
 		return rt.finish(st, errTurnCancelled)
 	}
-	st.perms = team.Orchestrator.Permissions
+	st.perms = rootPermissions(team.Orchestrator)
 	st.history = cloneMessages(st.req.Messages)
 	// The compaction estimate starts from the previous turn's provider-
 	// reported prompt tokens; the first provider call of this turn replaces

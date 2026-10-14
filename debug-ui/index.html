@@ -1264,6 +1264,7 @@
             <div class="section-heading">
               <h3 id="transcript-heading">Transcript</h3>
               <span id="event-count" class="mono">0 events</span>
+              <label class="checkbox-label"><input id="show-cron-messages" type="checkbox" checked> Show cron messages</label>
             </div>
             <div id="transcript-list" class="transcript-list" role="log" aria-live="polite" aria-relevant="additions"></div>
           </section>
@@ -1377,8 +1378,10 @@
       openCompactions: new Map(),
       seenEventIds: new Set(),
       seenTerminalKeys: new Set(),
+      seenCronOccurrences: new Set(),
       closedTurnIds: new Set(),
       duplicateEvents: 0,
+      showCronMessages: true,
       lastSeq: 0,
       chatTitleUpdates: new Map(),
       streamController: null,
@@ -1434,6 +1437,7 @@
       usageTurnNote: document.querySelector('#usage-turn-note'),
       eventCount: document.querySelector('#event-count'),
       transcriptList: document.querySelector('#transcript-list'),
+      showCronMessages: document.querySelector('#show-cron-messages'),
       subagentCount: document.querySelector('#subagent-count'),
       subagentList: document.querySelector('#subagent-list'),
       eventList: document.querySelector('#event-list'),
@@ -1628,6 +1632,7 @@
       state.openCompactions = new Map();
       state.seenEventIds = new Set();
       state.seenTerminalKeys = new Set();
+      state.seenCronOccurrences = new Set();
       state.closedTurnIds = new Set();
       state.duplicateEvents = 0;
       state.lastSeq = 0;
@@ -1998,7 +2003,10 @@
       }
 
       for (const entry of state.transcript) {
-        if (entry.kind === 'user' || entry.kind === 'assistant' || entry.kind === 'delegation' || entry.kind === 'done') {
+        if (entry.kind === 'cron' && !state.showCronMessages) {
+          continue;
+        }
+        if (entry.kind === 'user' || entry.kind === 'assistant' || entry.kind === 'delegation' || entry.kind === 'done' || entry.kind === 'cron') {
           const row = document.createElement('div');
           const bubble = document.createElement('article');
           const label = document.createElement('div');
@@ -2007,6 +2015,8 @@
           label.className = 'message-label';
           if (entry.kind === 'user') {
             label.textContent = 'You';
+          } else if (entry.kind === 'cron') {
+            label.textContent = 'Cron wakeup';
           } else if (entry.kind === 'delegation') {
             label.textContent = 'Delegation';
           } else if (entry.kind === 'done') {
@@ -2018,6 +2028,11 @@
             const meta = document.createElement('span');
             meta.className = 'message-meta';
             meta.textContent = `→ ${entry.name}${entry.mode ? ` (${entry.mode})` : ''}`;
+            label.append(meta);
+          } else if (entry.kind === 'cron') {
+            const meta = document.createElement('span');
+            meta.className = 'message-meta';
+            meta.textContent = `${entry.targetMode} | ${entry.dispatchMode}`;
             label.append(meta);
           } else if (entry.name && entry.kind !== 'done') {
             const meta = document.createElement('span');
@@ -2200,6 +2215,9 @@
       }
 
       for (const event of state.events) {
+        if (idValue(event.type) === 'chat.cron.wakeup' && !state.showCronMessages) {
+          continue;
+        }
         const row = document.createElement('article');
         const meta = document.createElement('div');
         const sequence = document.createElement('span');
@@ -3162,7 +3180,7 @@
     }
 
     const TURN_TERMINAL_TYPES = ['turn.completed', 'turn.cancelled', 'turn.failed'];
-    const NON_ACTIVITY_TYPES = ['agent.text.delta', 'agent.text.done', 'agent.reasoning.delta', 'agent.reasoning.done', 'agent.done', 'agent.delegated', 'turn.started', 'agent.context.compacting', 'agent.context.compacted', 'chat.title.updated'];
+    const NON_ACTIVITY_TYPES = ['agent.text.delta', 'agent.text.done', 'agent.reasoning.delta', 'agent.reasoning.done', 'agent.done', 'agent.delegated', 'turn.started', 'agent.context.compacting', 'agent.context.compacted', 'chat.title.updated', 'chat.cron.wakeup'];
 
     function strandedNote(closeStatus) {
       return closeStatus === 'cancelled' ? 'Closed at cancellation without a result.' : 'Closed at terminal without a recorded result.';
@@ -3336,17 +3354,52 @@
       }
     }
 
+    function cronWakeupPayload(data) {
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        return null;
+      }
+      const cronId = typeof data.cron_id === 'string' ? data.cron_id.trim() : '';
+      const occurrenceId = typeof data.occurrence_id === 'string' ? data.occurrence_id.trim() : '';
+      const scheduledAt = typeof data.scheduled_at === 'string' ? data.scheduled_at.trim() : '';
+      const deliveredAt = typeof data.delivered_at === 'string' ? data.delivered_at.trim() : '';
+      const prompt = typeof data.prompt === 'string' ? data.prompt : '';
+      const targetMode = typeof data.target_mode === 'string' ? data.target_mode : '';
+      const dispatchMode = typeof data.dispatch_mode === 'string' ? data.dispatch_mode : '';
+      if (!cronId || !occurrenceId || !scheduledAt || !deliveredAt || prompt.trim() === '') {
+        return null;
+      }
+      if (!['same_chat', 'new_chat'].includes(targetMode) || !['turn_started', 'turn_injected'].includes(dispatchMode)) {
+        return null;
+      }
+      return { occurrenceId, prompt, targetMode, dispatchMode };
+    }
+
+    function isForeignCronEvent(event, type) {
+      const data = event.data && typeof event.data === 'object' ? event.data : {};
+      const cronScoped = type === 'chat.cron.wakeup' || (type === 'turn.started' && idValue(data.source) === 'cron');
+      if (!cronScoped) {
+        return false;
+      }
+      const selectedId = state.selectedChat ? idValue(state.selectedChat.id) : '';
+      return !selectedId || idValue(event.chat_id) !== selectedId;
+    }
+
     function addEvent(event) {
       if (!event || typeof event !== 'object') {
         setStreamMessage('Stream error: Received an invalid event.', 'error');
         return;
       }
       const type = idValue(event.type);
+      if (isForeignCronEvent(event, type)) {
+        return;
+      }
       const data = event.data && typeof event.data === 'object' ? event.data : {};
       const eventId = idValue(event.id);
+      const cronWakeup = type === 'chat.cron.wakeup' ? cronWakeupPayload(data) : null;
+      const cronOccurrenceKey = cronWakeup ? `${idValue(event.chat_id)}:${cronWakeup.occurrenceId}` : '';
       const terminalKey = `${type}:${idValue(data.turn_id || event.turn_id)}`;
       const isTurnTerminal = TURN_TERMINAL_TYPES.includes(type);
-      if ((eventId && state.seenEventIds.has(eventId)) || (isTurnTerminal && state.seenTerminalKeys.has(terminalKey))) {
+      if ((eventId && state.seenEventIds.has(eventId)) || (isTurnTerminal && state.seenTerminalKeys.has(terminalKey)) || (cronOccurrenceKey && state.seenCronOccurrences.has(cronOccurrenceKey))) {
         state.duplicateEvents += 1;
         renderChatView();
         return;
@@ -3356,6 +3409,9 @@
       }
       if (isTurnTerminal) {
         state.seenTerminalKeys.add(terminalKey);
+      }
+      if (cronOccurrenceKey) {
+        state.seenCronOccurrences.add(cronOccurrenceKey);
       }
       state.events.push(event);
       const sequence = Number(event.seq);
@@ -3378,7 +3434,9 @@
           state.turnId = String(data.turn_id);
           setTurnMessage(`Turn ${state.turnId} is active.`, 'success');
         }
-        addTranscriptEntry({ kind: 'user', text: data.input || '' });
+        if (idValue(data.source) !== 'cron') {
+          addTranscriptEntry({ kind: 'user', text: data.input || '' });
+        }
       } else if (type === 'agent.text.delta' && isOrchestrator) {
         state.orchestrator.text += idValue(data.delta);
         updateOrchestratorText();
@@ -3426,6 +3484,8 @@
         state.orchestrator.text = '';
         state.orchestrator.reasoning = '';
         state.orchestrator.entry = null;
+      } else if (type === 'chat.cron.wakeup' && cronWakeup) {
+        addTranscriptEntry({ kind: 'cron', text: cronWakeup.prompt, targetMode: cronWakeup.targetMode, dispatchMode: cronWakeup.dispatchMode });
       } else if (type === 'chat.title.updated') {
         applyChatTitleUpdate(event, data);
       }
@@ -3612,6 +3672,10 @@
       });
       elements.agentCancel.addEventListener('click', () => resetAgentForm());
       elements.refreshAgents.addEventListener('click', () => void loadAgents());
+      elements.showCronMessages.addEventListener('change', () => {
+        state.showCronMessages = elements.showCronMessages.checked;
+        renderChatView();
+      });
 
       renderWorkspaceList();
       renderChatList();

@@ -5,7 +5,7 @@
   "$defs": {
     "Envelope": {
       "type": "object",
-      "description": "Envelope wrapping every event on the stream. Positive `seq` values order replayable events while the chat runtime remains resident; wire-only `ping` uses `seq: 0`. `id` is the unique event id within the resident chat runtime, and `type` discriminates `data`. `turn_id` is the orchestrator completion id of the turn the event belongs to, null for `ping`. `agent` is null for `turn.*`, `ping`, and `approval.response` (which echoes the user, not an agent), and for the chat-level `chat.title.updated` event.",
+      "description": "Envelope wrapping every event on the stream. Positive `seq` values order replayable events while the chat runtime remains resident; wire-only `ping` uses `seq: 0`. `id` is the unique event id within the resident chat runtime, and `type` discriminates `data`. `turn_id` is the orchestrator completion id of the turn the event belongs to, null for `ping`. `agent` is null for `turn.*`, `ping`, `approval.response` (which echoes the user, not an agent), and the chat-level `chat.title.updated` and `chat.cron.wakeup` events.",
       "required": [
         "v",
         "id",
@@ -64,7 +64,7 @@
               "type": "null"
             }
           ],
-          "description": "The agent that produced the event. Null for `turn.*`, `ping`, `approval.response`, and the chat-level `chat.title.updated` event."
+          "description": "The agent that produced the event. Null for `turn.*`, `ping`, `approval.response`, and the chat-level `chat.title.updated` and `chat.cron.wakeup` events."
         },
         "type": {
           "type": "string",
@@ -195,6 +195,51 @@
         }
       }
     },
+    "chat.cron.wakeup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cron_id",
+        "occurrence_id",
+        "scheduled_at",
+        "delivered_at",
+        "prompt",
+        "target_mode",
+        "dispatch_mode"
+      ],
+      "properties": {
+        "cron_id": {
+          "type": "string",
+          "pattern": "^cron_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$"
+        },
+        "occurrence_id": {
+          "type": "string",
+          "pattern": "^occ_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$"
+        },
+        "scheduled_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "delivered_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16000,
+          "pattern": "\\S"
+        },
+        "target_mode": {
+          "type": "string",
+          "enum": ["same_chat", "new_chat"]
+        },
+        "dispatch_mode": {
+          "type": "string",
+          "enum": ["turn_started", "turn_injected"]
+        }
+      }
+    },
     "turn.started": {
       "type": "object",
       "additionalProperties": false,
@@ -211,6 +256,11 @@
         "input": {
           "type": "string",
           "description": "The user message that triggered the turn. There is no separate input event."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["user", "cron"],
+          "description": "Present as `cron` only when a scheduled wakeup opened the turn; absent means a user message."
         }
       }
     },
@@ -992,6 +1042,7 @@
                   "turn.failed",
                   "turn.steered",
                   "chat.title.updated",
+                  "chat.cron.wakeup",
                   "agent.started",
                   "agent.plan",
                   "agent.text.delta",
@@ -1064,6 +1115,26 @@
                 },
                 "data": {
                   "$ref": "#/$defs/chat.title.updated"
+                },
+                "agent": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "chat.cron.wakeup"
+                },
+                "data": {
+                  "$ref": "#/$defs/chat.cron.wakeup"
                 },
                 "agent": {
                   "type": "null"
@@ -1630,6 +1701,7 @@
                       "turn.failed",
                       "turn.steered",
                       "chat.title.updated",
+                      "chat.cron.wakeup",
                       "agent.started",
                       "agent.plan",
                       "agent.text.delta",

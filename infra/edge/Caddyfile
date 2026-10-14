@@ -23,6 +23,11 @@
 		respond "OK" 200
 	}
 
+	@internal path /internal /internal/*
+	handle @internal {
+		respond "Not Found" 404
+	}
+
 	@execution path /api/v1/chats* /api/v1/capabilities
 	handle @execution {
 		reverse_proxy {$EXECUTION_UPSTREAM:gateway:8081} {

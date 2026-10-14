@@ -303,6 +303,9 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 			Parameters:  convertUnitsToolParams,
 		})
 	}
+	if derived.Allowed(cronToolName) && nativeToolEnabled(def) {
+		tools = append(tools, CronTool())
+	}
 	// Client tools are appended after every built-in/server tool, in the
 	// external_tools_enabled order (the resolver already intersected the
 	// authorized names with the user registry and kept that order).

@@ -118,6 +118,9 @@ func TestSchemaKnownEventTypesValidate(t *testing.T) {
 		"turn.failed":              newEnvelope("turn.failed", `{"turn_id":"`+validTurnID+`","code":"provider_error","message":"boom","usage":`+usage+`,"cost":0.5,"chat_usage":`+usage+`,"chat_cost":0.5}`),
 		"turn.steered":             newEnvelope("turn.steered", `{"turn_id":"`+validTurnID+`","text":"vai","target_agent_id":"`+validAgentID+`"}`),
 		"chat.title.updated":       newEnvelope("chat.title.updated", `{"title":"Titolo della chat"}`),
+		"chat.cron.wakeup":         newEnvelope("chat.cron.wakeup", `{"cron_id":"cron_01J5ABCDEFGHJKMNPQRSTVWXYZ","occurrence_id":"occ_01J5ABCDEFGHJKMNPQRSTVWXYZ","scheduled_at":"`+validTS+`","delivered_at":"`+validTS+`","prompt":"wake up","target_mode":"same_chat","dispatch_mode":"turn_started"}`),
+		"turn.started cron source": newEnvelope("turn.started", `{"turn_id":"`+validTurnID+`","input":"x","source":"cron"}`),
+		"turn.started user source": newEnvelope("turn.started", `{"turn_id":"`+validTurnID+`","input":"x","source":"user"}`),
 		"agent.started":            newAgentEnvelope("agent.started", `{"name":"researcher","role":"member","model":"m","parent_id":null}`),
 		"agent.plan":               newAgentEnvelope("agent.plan", `{"plan":"p"}`),
 		"agent.text.delta":         newAgentEnvelope("agent.text.delta", `{"delta":"d"}`),
@@ -145,6 +148,32 @@ func TestSchemaKnownEventTypesValidate(t *testing.T) {
 		if err := validateRaw(t, sch, name, raw); err != nil {
 			t.Errorf("known type %s rejected by schema: %v", name, err)
 		}
+	}
+}
+
+func TestCronWakeupSchemaPromptBounds(t *testing.T) {
+	t.Parallel()
+	sch := atpSchema(t)
+	data := func(prompt string) string {
+		encoded, err := json.Marshal(map[string]string{
+			"cron_id":       "cron_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+			"occurrence_id": "occ_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+			"scheduled_at":  validTS,
+			"delivered_at":  validTS,
+			"prompt":        prompt,
+			"target_mode":   "same_chat",
+			"dispatch_mode": "turn_started",
+		})
+		if err != nil {
+			t.Fatalf("marshal wakeup data: %v", err)
+		}
+		return string(encoded)
+	}
+	if err := validateRaw(t, sch, "max prompt", newEnvelope("chat.cron.wakeup", data(strings.Repeat("x", 16000)))); err != nil {
+		t.Errorf("maximum prompt rejected: %v", err)
+	}
+	if err := validateRaw(t, sch, "oversized prompt", newEnvelope("chat.cron.wakeup", data(strings.Repeat("x", 16001)))); err == nil {
+		t.Error("oversized prompt accepted")
 	}
 }
 
@@ -235,6 +264,17 @@ func TestSchemaNegativeSpecimens(t *testing.T) {
 		"negative seq":                      `{"v":2,"id":"` + validEvtID + `","seq":-1,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":"` + validTurnID + `","agent":null,"type":"turn.started","data":{"turn_id":"` + validTurnID + `","input":"x"}}`,
 		"agent on turn":                     `{"v":2,"id":"` + validEvtID + `","seq":1,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":"` + validTurnID + `","agent":{"instance_id":"` + validAgentID + `","name":"n","role":"member","parent_id":null},"type":"turn.started","data":{"turn_id":"` + validTurnID + `","input":"x"}}`,
 		"extra data field":                  `{"v":2,"id":"` + validEvtID + `","seq":1,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":"` + validTurnID + `","agent":null,"type":"turn.started","data":{"turn_id":"` + validTurnID + `","input":"x","extra":1}}`,
+		"turn started invalid source":       newEnvelope("turn.started", `{"turn_id":"`+validTurnID+`","input":"x","source":"system"}`),
+		"cron wakeup extra field":           newEnvelope("chat.cron.wakeup", `{"cron_id":"cron_01J5ABCDEFGHJKMNPQRSTVWXYZ","occurrence_id":"occ_01J5ABCDEFGHJKMNPQRSTVWXYZ","scheduled_at":"`+validTS+`","delivered_at":"`+validTS+`","prompt":"wake up","target_mode":"same_chat","dispatch_mode":"turn_started","extra":true}`),
+		"cron wakeup blank prompt":          newEnvelope("chat.cron.wakeup", `{"cron_id":"cron_01J5ABCDEFGHJKMNPQRSTVWXYZ","occurrence_id":"occ_01J5ABCDEFGHJKMNPQRSTVWXYZ","scheduled_at":"`+validTS+`","delivered_at":"`+validTS+`","prompt":"   ","target_mode":"same_chat","dispatch_mode":"turn_started"}`),
+		"cron wakeup invalid dispatch":      newEnvelope("chat.cron.wakeup", `{"cron_id":"cron_01J5ABCDEFGHJKMNPQRSTVWXYZ","occurrence_id":"occ_01J5ABCDEFGHJKMNPQRSTVWXYZ","scheduled_at":"`+validTS+`","delivered_at":"`+validTS+`","prompt":"wake up","target_mode":"same_chat","dispatch_mode":"injected"}`),
+		"cron wakeup bad occurrence id":     newEnvelope("chat.cron.wakeup", `{"cron_id":"cron_01J5ABCDEFGHJKMNPQRSTVWXYZ","occurrence_id":"occ_bad","scheduled_at":"`+validTS+`","delivered_at":"`+validTS+`","prompt":"wake up","target_mode":"same_chat","dispatch_mode":"turn_started"}`),
+		"cron wakeup bad scheduled type":    newEnvelope("chat.cron.wakeup", `{"cron_id":"cron_01J5ABCDEFGHJKMNPQRSTVWXYZ","occurrence_id":"occ_01J5ABCDEFGHJKMNPQRSTVWXYZ","scheduled_at":1,"delivered_at":"`+validTS+`","prompt":"wake up","target_mode":"same_chat","dispatch_mode":"turn_started"}`),
+		"cron wakeup bad prompt type":       newEnvelope("chat.cron.wakeup", `{"cron_id":"cron_01J5ABCDEFGHJKMNPQRSTVWXYZ","occurrence_id":"occ_01J5ABCDEFGHJKMNPQRSTVWXYZ","scheduled_at":"`+validTS+`","delivered_at":"`+validTS+`","prompt":1,"target_mode":"same_chat","dispatch_mode":"turn_started"}`),
+		"cron wakeup bad target mode":       newEnvelope("chat.cron.wakeup", `{"cron_id":"cron_01J5ABCDEFGHJKMNPQRSTVWXYZ","occurrence_id":"occ_01J5ABCDEFGHJKMNPQRSTVWXYZ","scheduled_at":"`+validTS+`","delivered_at":"`+validTS+`","prompt":"wake up","target_mode":"fork","dispatch_mode":"turn_started"}`),
+		"cron wakeup with agent":            newAgentEnvelope("chat.cron.wakeup", `{"cron_id":"cron_01J5ABCDEFGHJKMNPQRSTVWXYZ","occurrence_id":"occ_01J5ABCDEFGHJKMNPQRSTVWXYZ","scheduled_at":"`+validTS+`","delivered_at":"`+validTS+`","prompt":"wake up","target_mode":"same_chat","dispatch_mode":"turn_started"}`),
+		"cron wakeup null turn":             `{"v":2,"id":"` + validEvtID + `","seq":1,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":null,"agent":null,"type":"chat.cron.wakeup","data":{"cron_id":"cron_01J5ABCDEFGHJKMNPQRSTVWXYZ","occurrence_id":"occ_01J5ABCDEFGHJKMNPQRSTVWXYZ","scheduled_at":"` + validTS + `","delivered_at":"` + validTS + `","prompt":"wake up","target_mode":"same_chat","dispatch_mode":"turn_started"}}`,
+		"cron wakeup missing prompt":        newEnvelope("chat.cron.wakeup", `{"cron_id":"cron_01J5ABCDEFGHJKMNPQRSTVWXYZ","occurrence_id":"occ_01J5ABCDEFGHJKMNPQRSTVWXYZ","scheduled_at":"`+validTS+`","delivered_at":"`+validTS+`","target_mode":"same_chat","dispatch_mode":"turn_started"}`),
 		"bad agent instance":                `{"v":2,"id":"` + validEvtID + `","seq":1,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":"` + validTurnID + `","agent":{"instance_id":"ag_nope","name":"n","role":"member","parent_id":null},"type":"agent.text.delta","data":{"delta":"d"}}`,
 		"ping with seq":                     `{"v":2,"id":"` + validEvtID + `","seq":1,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":null,"agent":null,"type":"ping","data":{}}`,
 		"ping with turn":                    `{"v":2,"id":"` + validEvtID + `","seq":0,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":"` + validTurnID + `","agent":null,"type":"ping","data":{}}`,

@@ -46,6 +46,7 @@ func TestCapabilitiesContract(t *testing.T) {
 		"ping",
 		"turn.started",
 		"chat.title.updated",
+		"chat.cron.wakeup",
 		"turn.completed",
 		"turn.cancelled",
 		"turn.failed",
@@ -76,7 +77,7 @@ func TestCapabilitiesContract(t *testing.T) {
 		t.Errorf("tool_kinds = %v, want %v", body.ToolKinds, wantKinds)
 	}
 
-	wantFeatures := []string{"replay", "fork", "restore", "ping", "background_delegation", "client_tools", "chat_title"}
+	wantFeatures := []string{"replay", "fork", "restore", "ping", "background_delegation", "client_tools", "chat_title", "cron"}
 	if len(body.Features) != len(wantFeatures) {
 		t.Fatalf("features = %v, want exactly %v", body.Features, wantFeatures)
 	}
@@ -97,8 +98,8 @@ func TestCapabilitiesContract(t *testing.T) {
 
 func TestCapabilitiesMatchesEmittedEventTypes(t *testing.T) {
 	caps := Capabilities()
-	if len(caps.EventTypes) != 18 {
-		t.Fatalf("emitted event type count = %d, want 18", len(caps.EventTypes))
+	if len(caps.EventTypes) != 19 {
+		t.Fatalf("emitted event type count = %d, want 19", len(caps.EventTypes))
 	}
 	seen := make(map[string]bool, len(caps.EventTypes))
 	for _, e := range caps.EventTypes {

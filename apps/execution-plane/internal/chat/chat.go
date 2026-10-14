@@ -53,8 +53,14 @@ type Chat struct {
 	// terminalDone guards exactly-one-terminal-event per turn: the runtime
 	// emits one terminal event and any duplicate (for example the runtime
 	// turn.cancelled racing a shutdown turn.failed) is dropped.
-	terminalDone bool
-	turnStarted  bool
+	terminalDone         bool
+	turnStarted          bool
+	turnInput            string
+	turnSource           string
+	turnHistoryBaseIndex int
+	turnDrainBase        uint64
+	turnHistoryTracked   bool
+	hydrationErr         error
 	// Cumulative turn usage/cost over the chat lifetime: the conversation
 	// totals injected into every terminal event as chat_usage/chat_cost.
 	chatInputTokens   int
@@ -175,10 +181,10 @@ func (c *Chat) StartTurn(ctx context.Context, message string) error {
 		c.deliveryMu.Lock()
 	}
 	defer c.deliveryMu.Unlock()
-	return c.startTurn(ctx, message, nil, "", false)
+	return c.startTurn(ctx, message, nil, "", false, "")
 }
 
-func (c *Chat) startTurn(ctx context.Context, message string, initialEvent *orchestrator.Event, turnID string, admitted bool) error {
+func (c *Chat) startTurn(ctx context.Context, message string, initialEvent *orchestrator.Event, turnID string, admitted bool, source string) error {
 	if strings.TrimSpace(message) == "" {
 		return ErrInvalidMessage
 	}
@@ -205,6 +211,8 @@ func (c *Chat) startTurn(ctx context.Context, message string, initialEvent *orch
 		turnID = orchestrator.NewCompletionID()
 	}
 	c.currentTurnID = turnID
+	c.turnInput = message
+	c.turnSource = source
 	c.turnStart = time.Now()
 	turnInstanceID := orchestrator.NewInstanceID()
 	// A fresh broker per turn: pending client tool calls of the previous
@@ -217,6 +225,9 @@ func (c *Chat) startTurn(ctx context.Context, message string, initialEvent *orch
 	c.turnCancel = turnCancel
 	c.turnDone = make(chan struct{})
 	c.deliveryInbox = orchestrator.NewDeliveryInbox(orchestrator.DefaultDeliveryInboxCapacity)
+	c.turnHistoryBaseIndex = len(c.history) - 1
+	c.turnDrainBase = c.deliveryInbox.DrainedInputCount()
+	c.turnHistoryTracked = true
 	c.pendingDeliveryEvents = nil
 	if initialEvent != nil && !isReservedDeliveryEvent(initialEvent.Type) {
 		c.pendingDeliveryEvents = append(c.pendingDeliveryEvents, normalizeDeliveryEvent(*initialEvent, turnID))
@@ -226,6 +237,7 @@ func (c *Chat) startTurn(ctx context.Context, message string, initialEvent *orch
 		WorkspaceID:      c.workspaceID,
 		ChatID:           c.chatID,
 		TeamID:           c.teamID,
+		TurnSource:       source,
 		CompletionID:     turnID,
 		InstanceID:       turnInstanceID,
 		RequestedModel:   c.model,
@@ -330,14 +342,14 @@ func (c *Chat) ensureTurnStartedLocked(turnID string) {
 	if c.turnStarted {
 		return
 	}
-	input := ""
-	if idx := lastUserMessageIndexLocked(c.history); idx >= 0 {
-		input = c.history[idx].Content
-	}
-	c.appendEventLocked(orchestrator.NewEvent(orchestrator.EventTurnStarted, nil, map[string]any{
+	payload := map[string]any{
 		"turn_id": turnID,
-		"input":   input,
-	}), turnID)
+		"input":   c.turnInput,
+	}
+	if c.turnSource != "" {
+		payload["source"] = c.turnSource
+	}
+	c.appendEventLocked(orchestrator.NewEvent(orchestrator.EventTurnStarted, nil, payload), turnID)
 	c.flushPendingDeliveryEventsLocked(turnID)
 }
 
@@ -346,6 +358,11 @@ func (c *Chat) endTurnLocked() {
 	c.turnCancel = nil
 	c.turnCtx = nil
 	c.turnStart = time.Time{}
+	c.turnInput = ""
+	c.turnSource = ""
+	c.turnHistoryBaseIndex = 0
+	c.turnDrainBase = 0
+	c.turnHistoryTracked = false
 	c.deliveryInbox = nil
 	c.pendingDeliveryEvents = nil
 	if c.turnDone != nil {
@@ -692,19 +709,41 @@ func (c *Chat) applyCompacted(e orchestrator.Event, turnID string) {
 		c.mu.Unlock()
 		return
 	}
-	idx := lastUserMessageIndexLocked(c.history)
+	idx, tracked, drained := c.compactionPreserveIndexLocked()
 	newHistory := []orchestrator.Message{{Role: "system", Content: compact, Compact: true}}
 	if idx > 0 && idx < len(c.history) {
 		newHistory = append(newHistory, c.history[idx:]...)
 	}
 	if idx > 0 {
 		c.history = newHistory
+		if tracked {
+			c.turnHistoryBaseIndex = 1
+			c.turnDrainBase = drained
+		}
 	}
 	c.compactAtSeq = seq
 	c.lastActivity = time.Now()
 	snap := c.snapshotContextLocked()
 	c.mu.Unlock()
 	c.persistContext(snap)
+}
+
+func (c *Chat) compactionPreserveIndexLocked() (int, bool, uint64) {
+	if c.turnHistoryTracked && c.deliveryInbox != nil {
+		drained := c.deliveryInbox.DrainedInputCount()
+		baseIndex := c.turnHistoryBaseIndex
+		if drained >= c.turnDrainBase && baseIndex >= 0 {
+			delta := drained - c.turnDrainBase
+			maxInt := uint64(^uint(0) >> 1)
+			if uint64(baseIndex) <= maxInt && delta <= maxInt-uint64(baseIndex) {
+				idx := baseIndex + int(delta)
+				if idx < len(c.history) && c.history[idx].Role == "user" {
+					return idx, true, drained
+				}
+			}
+		}
+	}
+	return lastUserMessageIndexLocked(c.history), false, 0
 }
 
 // lastUserMessageIndexLocked returns the index of the last role=user message

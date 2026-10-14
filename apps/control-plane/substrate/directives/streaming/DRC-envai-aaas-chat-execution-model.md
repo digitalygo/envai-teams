@@ -15,6 +15,7 @@ Motivation: with a persistent one-to-one mapping between chat and run, exposing 
 ## Actors and roles
 
 - **Client**: owns workspace and chat resources on the control plane, sends messages to a chat, consumes the chat event stream, steers or cancels the active turn, restores a chat from client held context, and forks a chat by creating the destination chat first.
+- **Control plane scheduler**: owns chat crons, the occurrence delivery ledger and the prompt and settings snapshots in Laravel; it scans due occurrences and drives internal delivery, and it never handles the event stream.
 - **Execution plane gateway**: resolves the team from `chat.team_id`, keys the active turn and the event sequence by `chat_id`, multiplexes orchestrator and subagent events, writes the event trace and the conversation context, and writes completion metadata.
 - **Orchestrator**: sole user facing authority. Its `completed` event terminates the current turn.
 - **Subagent**: unchanged. Delegation through `delegate_task` keeps depth, permissions, model cascade and foreground/background semantics defined in `DRC-envai-aaas-team-orchestration.md`.
@@ -31,6 +32,8 @@ Motivation: with a persistent one-to-one mapping between chat and run, exposing 
 
 Three durable layers per chat, all owned by control plane migrations under `apps/control-plane`. `completions` stays as it is: one metadata row per turn with no content.
 
+Chat crons add two control plane owned durable records: the schedule with its prompt configuration, and one delivery ledger row per occurrence with its prompt and settings snapshot. This is the narrow exception to the content rule: prompt configuration and occurrence snapshots may carry content. The exception is bounded and never outlives its purpose: snapshots are deleted when the occurrence reaches a terminal state and the schedule prompt is deleted when the schedule reaches a terminal state, both within a bounded cleanup window. `completions`, the event trace and the logs stay metadata only; the wakeup prompt is a stream field only and the durable trace keeps identifiers and times without the prompt text.
+
 #### Event trace
 
 - Every event of every chat is appended to a durable trace log without its content. The trace stores the envelope (`chat_id`, `seq`, `turn_id`, `type`, `ts`, `agent`) plus a metadata only payload: usage, cost, finish reason, error code, call id, tool name, tool kind, status, duration. Content bearing fields (text, delta, input, output, result, arguments, plan, summary) are never written to the trace.
@@ -38,7 +41,7 @@ Three durable layers per chat, all owned by control plane migrations under `apps
 
 #### Conversation context
 
-- The gateway persists the orchestrator conversation context with content: user messages, orchestrator messages, orchestrator tool calls and their results, delegated tasks, and subagent results (foreground tool results and background synthetic summaries). This is the message history the orchestrator works from and the hydration source.
+- The gateway persists the orchestrator conversation context with content: user messages, orchestrator messages, orchestrator tool calls and their results, delegated tasks, cron wakeup messages, and subagent results (foreground tool results and background synthetic summaries). This is the message history the orchestrator works from and the hydration source.
 - The context is persisted incrementally as it grows, one record per chat holding the current context: the last compact plus the messages emitted after it.
 - On compaction the persisted context is replaced by the compacted context: the new durable state is the compact plus the messages emitted after it, never the full history. This keeps the persisted context bounded without dropping the summary of what the agents did.
 
@@ -56,7 +59,7 @@ Three durable layers per chat, all owned by control plane migrations under `apps
 
 - A chat's runtime state (the in memory object, its subscribers and its loaded history) is evicted after 24 hours since the last recorded non ping event. Ping heartbeats never reset this window.
 - The trace and the persisted context are not deleted on eviction: eviction frees memory only. The chat is hydrated again from the persisted context when the client reconnects or sends the next message.
-- Durable pruning is control plane work: dedicated Laravel queued jobs on a cron schedule prune the event trace and the conversation context past the configured retention windows. The gateway never deletes persisted rows.
+- Durable pruning is control plane work: dedicated Laravel queued jobs on a cron schedule prune the event trace and the conversation context past the configured retention windows. The gateway never deletes persisted rows. Pruning and every chat deletion or cascade path must respect the active source guard: while a chat has an active schedule or a pending deliverable occurrence, its row, its context and its history are protected, and the guard releases only when no active schedule and no pending deliverable occurrence remain.
 - No cumulative per chat budget exists: a chat is never expired, throttled or refused because of its accumulated turns, usage or history. Usage per chat is display only, aggregated over its completions.
 
 ### Endpoint mapping
@@ -80,12 +83,25 @@ Request bodies lose the routing identifiers (`workspace_id`, `chat_id`) which mo
 
 ### Turn model
 
-- At most one active turn per chat. A message arriving while a turn is active is rejected with 409 `turn_in_progress`.
-- A turn opens when the gateway accepts a message and starts the orchestrator loop. It ends only when the orchestrator emits its final `completed` event. Subagent completion alone never ends a turn.
+- At most one active turn per chat. A public message arriving while a turn is active is rejected with 409 `turn_in_progress`; a `same_chat` cron wakeup is the only accepted alternative and is injected into the active turn instead.
+- A turn opens when the gateway accepts a message or a cron wakeup and starts the orchestrator loop. It ends only when the orchestrator emits its final `completed` event. Subagent completion alone never ends a turn.
 - The turn is identified by the orchestrator completion id (`cmpl_<ulid>`). Events belonging to the turn carry this identifier so clients correlate activity without any run id.
 - Cancel and steer apply to the active turn only and never mutate chat history.
 - Loop and iteration guards (hard iteration cap on subagent loops, repetitive-loop escalation) bound one turn's work and reset at every new turn. Usage is recorded per turn and aggregated over the chat lifetime, so clients can read both the cost of each exchange and the conversation total. Context reduction keeps long lived conversations viable.
 - If the gateway restarts while a turn is active, the stream reports the interrupted turn with a terminal event before new messages are accepted. On the next connection the chat is hydrated from the persisted context.
+
+### Scheduled wakeups (cron)
+
+Chat crons are the internal scheduling path for turns and the only exception to the public message rules.
+
+- A cron definition carries either an interval or a daily `daily_at` time (`HH:mm`) in an IANA timezone, aware of daylight saving transitions, plus a prompt and a target mode. Schedules are finite: the horizon is `created_at + CHAT_CRON_MAX_DURATION_DAYS` (positive integer, default 30), anchored at creation and never renewable by an update. An `until` value stops new scheduled dates; it does not revoke deliveries already pending.
+- Target modes are `same_chat` and `new_chat`. `same_chat` delivers into the origin chat: with a turn active the wakeup is accepted immediately and consumed as a synthetic message at the next safe point of that same turn, and with no active turn it opens a new turn. `new_chat` creates one fresh chat per occurrence, in the same workspace, bound at creation to the team explicitly inherited from the origin chat, with empty history and never a fork. Wakeups are never coalesced: every accepted occurrence is a distinct message, including simultaneous ones.
+- The public path is unchanged. A human message during an active turn still answers 409 `turn_in_progress` and one active turn per chat remains. The wakeup is internal: it is not addressable through the public messages API and there is no steer alias for it.
+- Delivery attempts are bounded to one initial attempt plus three retries (four total) per occurrence. A pending occurrence may deliver after `until` or after the horizon; after the retry budget is exhausted that single occurrence is permanently failed and never recovered, while later independent scheduled dates still run.
+- The entry point exposed to agents is the native `cron` server tool. It is exposed only when `tools_enabled` includes `cron` and it is gated by derived native permissions for the orchestrator and for subagents alike; it is not reserved to the root and it never grants agents direct SQL access.
+- Manual management is workspace-scoped: list and detail reads plus `PATCH` and `DELETE` under `/api/v1/workspaces/{workspace_id}/crons`, with an optional `origin_chat_id` filter on the list. Updates affect future scheduled occurrences only; pending occurrences keep their immutable prompt and settings snapshot, and origin, workspace and owner never change. `DELETE` fences occurrences that are not yet admitted so they never start; it never cancels a turn already admitted, which stays under the existing cancel API. No chat or workspace delete endpoint is added.
+- The control plane owns the cron migrations, CRUD, occurrence ledger and prompt and settings snapshots. The two planes communicate through scoped internal authenticated HTTP in both directions, and the gateway receives no new SQL grants through this path.
+- Delivery is observable through a dedicated `chat.cron.wakeup` event, emitted once when an occurrence is accepted and carrying the real chat and turn identifiers, the cron and occurrence ids, the scheduled and delivered times, the prompt, the target mode and the dispatch mode (`turn_started` when it opens a new turn, `turn_injected` when it joins the active one). An injected wakeup emits no second `turn.started`; `turn.started` carries `source: cron` only when it opens a new turn, absence means a human message, and the public messages API cannot set the source.
 
 ### Event sequencing
 
@@ -100,8 +116,8 @@ Request bodies lose the routing identifiers (`workspace_id`, `chat_id`) which mo
 
 ### Contracts and documentation
 
-- `packages/contracts/openapi.yaml` and `packages/contracts/events.json` describe only chat based operations. Envelope and schema fields rename `run_id` to `chat_id` and add the turn completion id where correlation is needed. The OpenAPI major version bumps because the endpoint set breaks.
-- `docs/agent-team-protocol.md` is rewritten around chat and turn vocabulary.
+- `packages/contracts/openapi.yaml` and `packages/contracts/events.json` describe only chat based operations. Envelope and schema fields rename `run_id` to `chat_id` and add the turn completion id where correlation is needed. The OpenAPI major version bumps because the endpoint set breaks. The contract adds the `chat.cron.wakeup` event and the optional `source` on `turn.started`.
+- `docs/agent-team-protocol.md` is rewritten around chat and turn vocabulary and documents `chat.cron.wakeup` and the optional `source` on `turn.started`.
 - `docs/envai-aaas-progetto.md`, `docs/envai-aaas-infra.md`, `docs/envai-aaas-orchestrazione.md` and `docs/envai-aaas-subagent-lab.md` lose every run and session lifecycle reference.
 
 ## Inputs & Outputs
@@ -109,6 +125,7 @@ Request bodies lose the routing identifiers (`workspace_id`, `chat_id`) which mo
 Inputs:
 
 - Message: the user input payload previously sent to run open or input, minus the routing identifiers moved to the path.
+- Cron wakeup: an internal control plane delivery, in `same_chat` mode against the origin chat or in `new_chat` mode creating one fresh chat.
 - Restore: `orchestrator_context` in the body, the compacted context first followed by orchestrator assistant messages.
 - Fork: `destination_chat_id` referencing a freshly created chat.
 - Steer, cancel, tool output, approval: unchanged payloads, addressed to the chat.
@@ -116,6 +133,7 @@ Inputs:
 Outputs:
 
 - SSE event stream with the existing envelope shape, renamed identifiers and the turn completion id.
+- `chat.cron.wakeup` on the stream once per accepted cron occurrence, with the real chat and turn and the dispatch mode.
 - Durable event trace per chat: every event, metadata only, append only.
 - Durable conversation context per chat: orchestrator messages with content, compacted on trigger.
 - Errors: 401 unauthenticated, 404 unknown or foreign chat, 409 `turn_in_progress`, 422 validation including invalid fork destination.
@@ -159,12 +177,18 @@ create table chat_contexts (
 - Gateway restart during a turn: terminal interruption event is emitted before new messages are accepted, and the chat is hydrated from the persisted context on the next connection.
 - Gateway restart after the idle window: the runtime state is gone but the persisted context remains, so the chat hydrates and continues as if never evicted.
 - Trace or context write failure: the turn continues, the failure is logged and surfaced through observability; a lost trace entry degrades audit, a lost context entry degrades the next hydration and must be retried.
+- Cron occurrence while the origin chat is busy: accepted into the active turn immediately in `same_chat` mode, while a public message still answers 409 and one active turn remains.
+- Occurrence pending at `until` or at the horizon: it may still deliver, and after the initial attempt plus three retries that single occurrence is permanently failed and not recovered while later independent dates keep running.
+- Ambiguous failure while creating the destination chat of a `new_chat` occurrence: the retry reuses the already created chat and never creates a second one.
+- Delete or prune racing an active source guard: the operation fails closed while an active schedule or a pending deliverable occurrence exists; `DELETE` fences unadmitted occurrences and leaves an admitted turn to the cancel API.
 
 ## Constraints / Non-goals
 
-- `completions` remains metadata only with no content; the trace adds an event level audit trail without content, and the context is the only durable place holding conversation content.
+- `completions` remains metadata only with no content; the trace adds an event level audit trail without content, and the context is the only durable place holding conversation content, with the narrow cron exception defined under Persistence layers.
 - `delegate_task` semantics, depth, permissions and billing are untouched.
 - The Fly.io Sprite code sandbox keeps its own internal session type; the naming ban targets the conversation lifecycle concept only.
+- Cron adds no chat or workspace delete endpoint and no public alias for the internal wakeup; source protection is a domain and database guard, and the public message rules keep their 409 behavior.
+- Cron adds no new SQL grants for the gateway and no internal route through the edge; the control plane keeps ownership of migrations, CRUD and writes.
 
 ## Acceptance Criteria
 
@@ -178,3 +202,12 @@ create table chat_contexts (
 - [ ] A chat is evicted after 24 hours since its last non ping event; ping heartbeats do not reset the window.
 - [ ] Fork into a fresh chat replays the source history and the two chats diverge independently afterwards.
 - [ ] `make test-go` passes with no run named package, type or function remaining.
+- [ ] A public message during an active turn still answers 409 `turn_in_progress`, while a `same_chat` cron wakeup is accepted immediately into the active turn or opens the next turn, and one active turn per chat remains.
+- [ ] `new_chat` occurrences create one fresh chat per occurrence in the same workspace with the explicitly inherited origin team and empty history, never a fork, and a retry reuses the created chat.
+- [ ] Schedules are finite through `CHAT_CRON_MAX_DURATION_DAYS` (default 30, anchored to `created_at`, not renewable by updates) plus an optional `until`, and support a positive interval or a daily `daily_at` time (`HH:mm`) in an IANA timezone with daylight saving awareness.
+- [ ] Pending occurrences may deliver after `until` or the horizon within an initial attempt plus three retries; a permanently failed occurrence is not recovered while later independent dates keep running.
+- [ ] Prompt configuration and occurrence snapshots live only in control plane owned tables, are cleaned up within a bounded window on terminal state, and `completions`, the event trace and the logs stay metadata only with the prompt stripped from the trace.
+- [ ] The gateway receives no new SQL grants; the cron path uses scoped internal authenticated HTTP in both directions, and the native `cron` tool is exposed only through `tools_enabled` and derived native permissions for the orchestrator and subagents.
+- [ ] Active source guards block chat deletion, cascade and pruning until no active schedule and no pending deliverable occurrence remain, and no chat or workspace delete endpoint is added.
+- [ ] The workspace-scoped list, detail, `PATCH` and `DELETE` cron endpoints update only future occurrences, keep pending snapshots frozen, fence unadmitted jobs on delete and never cancel an already admitted turn.
+- [ ] `chat.cron.wakeup` is emitted once per accepted occurrence with the real chat and turn and `dispatch_mode` `turn_started` or `turn_injected`; an injected wakeup emits no second `turn.started`, and `turn.started` carries `source: cron` only when it opens a new turn.

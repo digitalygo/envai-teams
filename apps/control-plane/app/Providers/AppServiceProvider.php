@@ -15,6 +15,8 @@ use App\Policies\AgentPolicy;
 use App\Policies\ApiKeyPolicy;
 use App\Policies\LlmModelPolicy;
 use App\Policies\TeamPolicy;
+use App\Services\ChatCron\CronServiceClient;
+use App\Services\ChatCron\CronServiceSignature;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -25,6 +27,12 @@ use Illuminate\Support\ServiceProvider;
 
 final class AppServiceProvider extends ServiceProvider
 {
+    public function register(): void
+    {
+        $this->app->singleton(CronServiceSignature::class, static fn (): CronServiceSignature => CronServiceSignature::fromConfig());
+        $this->app->bind(CronServiceClient::class, static fn (): CronServiceClient => CronServiceClient::fromConfig());
+    }
+
     public function boot(): void
     {
         if ($this->app->environment('production')) {

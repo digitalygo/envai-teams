@@ -49,6 +49,25 @@ return [
         'context_retention_days' => (int) env('ENVAI_CHAT_CONTEXT_RETENTION_DAYS', 14),
     ],
 
+    'crons' => [
+        'max_duration_days' => (int) env('CHAT_CRON_MAX_DURATION_DAYS', 30),
+        'gateway_url' => env('CRON_GATEWAY_URL', 'http://gateway:8081'),
+        'service_secret' => env('ENVAI_CRON_SERVICE_SECRET'),
+        'body_limit_bytes' => 131072,
+        'signature_skew_seconds' => 60,
+        'nonce_ttl_seconds' => 120,
+        'http_timeout_seconds' => 5,
+        'scan_batch_size' => 100,
+        'scan_slot_batch_size' => 50,
+        'dispatch_batch_size' => 200,
+        'delivery_lease_seconds' => 120,
+        'delivery_retry_delays' => [15, 30, 60],
+        'admission_grace_seconds' => 300,
+        'terminal_retention_days' => (int) env('CHAT_CRON_TERMINAL_RETENTION_DAYS', 30),
+        'prompt_max_characters' => 16000,
+        'prompt_max_bytes' => 65536,
+    ],
+
     'model_catalog' => [
         'connect_timeout_seconds' => (int) env('ENVAI_MODEL_CATALOG_CONNECT_TIMEOUT', 5),
         'timeout_seconds' => (int) env('ENVAI_MODEL_CATALOG_TIMEOUT', 30),

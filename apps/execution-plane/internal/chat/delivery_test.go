@@ -118,7 +118,8 @@ func TestDeliverSyntheticInjectsInActiveTurnAndMirrorsHistoryOnce(t *testing.T) 
 	var callbackTurnID string
 	event := orchestrator.NewEvent(orchestrator.EventAgentArtifact, nil, map[string]any{"turn_id": "stale", "name": "cron", "dispatch_mode": "premature"})
 	gotID, injected, err := c.DeliverSynthetic(ctx, "synthetic prompt", DeliveryOptions{
-		Event: &event,
+		Event:  &event,
+		Source: "cron",
 		Admission: func(got context.Context, id string, gotMode DeliveryMode, acceptedEvent *orchestrator.Event) error {
 			if got.Value(deliveryContextKey{}) != "trace" {
 				t.Errorf("callback context value = %v, want trace", got.Value(deliveryContextKey{}))
@@ -180,6 +181,9 @@ func TestDeliverSyntheticInjectsInActiveTurnAndMirrorsHistoryOnce(t *testing.T) 
 		switch buffered.Type {
 		case orchestrator.EventTurnStarted:
 			starts++
+			if _, exists := buffered.Payload["source"]; exists {
+				t.Errorf("injected wakeup added a source to the human turn: %+v", buffered.Payload)
+			}
 		case orchestrator.EventTurnCompleted, orchestrator.EventTurnCancelled, orchestrator.EventTurnFailed:
 			terminals++
 		case orchestrator.EventAgentArtifact:
@@ -199,7 +203,8 @@ func TestDeliverSyntheticStartsIdleTurnAndOrdersEventAfterStart(t *testing.T) {
 	var gotCallbackID string
 	event := orchestrator.NewEvent(orchestrator.EventAgentArtifact, nil, map[string]any{"turn_id": "stale", "dispatch_mode": "premature"})
 	turnID, injected, err := c.DeliverSynthetic(context.Background(), "scheduled prompt", DeliveryOptions{
-		Event: &event,
+		Event:  &event,
+		Source: "cron",
 		Admission: func(_ context.Context, id string, mode DeliveryMode, acceptedEvent *orchestrator.Event) error {
 			if _, exists := acceptedEvent.Payload["dispatch_mode"]; exists {
 				t.Errorf("dispatch_mode was set before admission: %v", acceptedEvent.Payload["dispatch_mode"])
@@ -221,7 +226,7 @@ func TestDeliverSyntheticStartsIdleTurnAndOrdersEventAfterStart(t *testing.T) {
 	if len(events) < 2 || events[0].Type != orchestrator.EventTurnStarted || events[1].Type != orchestrator.EventAgentArtifact {
 		t.Fatalf("first events = %+v, want turn.started then supplied event", events)
 	}
-	if events[0].Payload["input"] != "scheduled prompt" || events[1].Seq != events[0].Seq+1 || events[1].TurnID == nil || *events[1].TurnID != turnID || events[1].Payload["turn_id"] != turnID {
+	if events[0].Payload["input"] != "scheduled prompt" || events[0].Payload["source"] != "cron" || events[1].Seq != events[0].Seq+1 || events[1].TurnID == nil || *events[1].TurnID != turnID || events[1].Payload["turn_id"] != turnID {
 		t.Fatalf("start or supplied event identity mismatch: %+v", events[:2])
 	}
 	if events[1].Payload["dispatch_mode"] != string(DeliveryModeNewTurn) {

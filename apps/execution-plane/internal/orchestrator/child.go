@@ -135,6 +135,12 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					history = append(history, Message{Role: "tool", Content: output, ToolCallID: tc.ID})
 					continue
 				}
+				if tc.Name == cronToolName {
+					result := rt.executeCronTool(ctx, child.st, child.agent, child.member.Agent, PermissionSet(child.derived), tc)
+					child.addToolCall()
+					history = append(history, Message{Role: "tool", Content: result.content, ToolCallID: tc.ID})
+					continue
+				}
 				callID := NewCallID()
 				if err := child.st.emit(EventAgentToolStart, child.agent, map[string]any{
 					"call_id":   callID,
