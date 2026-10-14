@@ -42,7 +42,7 @@ func choiceRequest() Request {
 	return Request{State: map[string]any{"source": "complete raw text"}, Questions: map[string]Question{"source": {Type: "choice", Instructions: "Choose", Criteria: map[string]string{"cat_a": "Category A", "new_category": "None fits"}}}}
 }
 
-const goodResponse = `{"id":"req_1","model":"openai/gpt-6-luna-decisions","provider":"OpenAI","answers":{"source":{"type":"choice","choice":"cat_a","probabilities":{"cat_a":0.9,"new_category":0.1}}},"usage":{"input_tokens":120,"output_tokens":0,"cost":0.00000000123}}`
+const goodResponse = `{"id":"req_1","model":"scaledown/classify-1","provider":"ScaleDown","answers":{"source":{"type":"choice","choice":"cat_a","probabilities":{"cat_a":0.9,"new_category":0.1}}},"usage":{"input_tokens":120,"output_tokens":0,"cost":0.00000000123}}`
 
 func TestDecisionsDedicatedWireAndLedger(t *testing.T) {
 	recorded := &ledger{}

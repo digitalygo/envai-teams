@@ -8,7 +8,7 @@ import (
 	"math"
 )
 
-const Model = "openai/gpt-6-luna-decisions"
+const Model = "scaledown/classify-1"
 const MaxQuestions = 200
 
 type Question struct {

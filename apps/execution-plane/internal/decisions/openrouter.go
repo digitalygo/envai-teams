@@ -37,7 +37,7 @@ func (c *Client) Decide(ctx context.Context, request Request) (Response, error) 
 	if strings.TrimSpace(c.APIKey) == "" {
 		return Response{}, errors.New("decisions: API key not configured")
 	}
-	policy := openrouter.Policy()
+	policy := openrouter.ProviderRouting{Only: []string{"scaledown"}, AllowFallbacks: new(bool)}
 	wire := struct {
 		Model     string                     `json:"model"`
 		State     any                        `json:"state"`

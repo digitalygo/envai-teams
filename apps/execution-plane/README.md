@@ -119,12 +119,19 @@ sono soggetti anche ai loro permessi di lettura/scrittura.
 `wiki_get_category_index` è deterministico: `all:true`, filtro `type`, oppure
 intervallo inclusivo `from`/`to` a base 1. Le continuazioni portano la revisione
 del catalogo e ripartono in caso di conflitto. `wiki_query_category_index` usa
-esclusivamente `openai/gpt-6-luna-decisions` su `/api/alpha/decisions`, con gruppi
-massimi di 200 domande. Non usa Chat come fallback. I risultati dichiarano
+esclusivamente `scaledown/classify-1` su `/api/alpha/decisions`, anche per
+classificazione e riclassificazione delle sorgenti. Il routing del classificatore
+è limitato a `provider.only=["scaledown"]`, senza fallback; l'allowlist degli
+altri modelli resta separata. I gruppi hanno un limite applicativo di 200 domande.
+Non usa Chat come fallback. I risultati dichiarano
 completezza, candidati valutati, probabilità e soglia; GET rimane disponibile
 per controllare anche le voci escluse. La soglia predefinita 0.5 è una policy
 configurabile non calibrata: non garantisce recall. La calibrazione sul corpus
 primario e uno smoke autorizzato sull'account OpenRouter sono gate di rilascio.
+Lo smoke deve anche verificare distribuzioni complete per ogni `choice`:
+lo schema upstream le rende opzionali, mentre la wiki rifiuta risposte mancanti
+o parziali. Prezzi, limiti e verifica del contratto sono documentati in
+[`docs/scaledown-classifier-validation.md`](docs/scaledown-classifier-validation.md).
 
 RAW è immutabile; ogni lettura controlla ownership e lifecycle correnti anche
 attraverso i tool legacy. Le namespace riservate restano bloccate con
