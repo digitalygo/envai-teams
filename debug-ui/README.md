@@ -77,6 +77,20 @@ addEvent({ v: 2, id: 'evt_demo_1', seq: 1, ts: '2026-10-12T10:00:00Z', chat_id: 
    compare una card pending con args e signature.
 5. Incolla il risultato a mano nella textarea della card e premi Resolve.
 
+## Contratto ATP v3 e costi
+
+Le cinque operazioni ATP della pagina (messages, events, cancel, steer e
+tool-output) usano `/api/v1/atp/v3/chats/...` con
+`X-Envai-Contract-Version: 3`. Il proxy inoltra il selettore e la pagina
+accetta una risposta riuscita solo quando lo stesso header di risposta vale
+esattamente `3`, prima di leggere il JSON o gli eventi SSE. Le API di gestione
+restano sotto `/api/v1`.
+
+Le mutazioni legacy restano bloccate con `426`. Un replay legacy finito con
+acknowledgment `2` non viene mostrato come connessione live. Costi mancanti,
+null o non numerici sono mostrati come `Unknown`, anche nei totali turno/chat
+e nei riepiloghi degli agenti. Uno zero numerico esplicito resta `$0.00`.
+
 ## Note di sicurezza
 
 Il bearer jwt incollato resta in `localStorage` del browser sotto la chiave
@@ -102,6 +116,22 @@ senza dipendenze npm. Comando dalla root del repo:
 ```bash
 node --test debug-ui/*.test.mjs
 ```
+
+Il test HTTP end-to-end richiede anche Go nella versione di
+`apps/execution-plane/go.mod`:
+
+```bash
+node debug-ui/gateway-contract.mjs -race
+```
+
+Il comando carica `gateway-fixture.go` con un overlay Go temporaneo, senza
+modificare il package gateway o aggiungere Node ai requisiti dei test Go
+ordinari. Esegue le funzioni inline reali attraverso `server.mjs` e gli
+handler HTTP Go reali, con provider sintetici e senza chiamate a pagamento.
+Verifica tutti e cinque i caller, selettore e acknowledgment, replay e
+consegna live v3, cancellazione, costi sconosciuti e zero noto. Controlla
+anche che le mutazioni legacy non invochino il provider e che un replay
+legacy finito non venga accettato come stream live.
 
 Gli stessi test si eseguono con `make test-debug-ui`; `make test` esegue in
 sequenza Go, Laravel e debug UI.

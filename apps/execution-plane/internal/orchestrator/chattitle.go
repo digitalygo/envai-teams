@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 	"strings"
 	"time"
 	"unicode"
@@ -259,10 +260,12 @@ func (rt *Runtime) generateChatTitle(st *turnState) (string, ProviderResponse, e
 	}
 	ctx, cancel := context.WithTimeout(st.ctx, timeout)
 	defer cancel()
-	res, err := rt.provider.Chat(ctx, st.model, []Message{
+	finishCost := usage.BeginCost(st.ctx)
+	res, err := rt.provider.Chat(usage.WithPurpose(ctx, "title", st.team.Orchestrator.ID), st.model, []Message{
 		{Role: "system", Content: chatTitleSystemPrompt},
 		{Role: "user", Content: input},
 	}, nil)
+	finishCost(providerCostObservation(res, err))
 	if err != nil {
 		return "", res, err
 	}

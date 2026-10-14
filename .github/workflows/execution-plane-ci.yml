@@ -59,3 +59,31 @@ jobs:
           version: v2.13.2
           working-directory: apps/execution-plane
           args: ./...
+
+  debug-ui-contract:
+    name: Execution plane / debug UI contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: apps/execution-plane/go.mod
+          cache-dependency-path: apps/execution-plane/go.sum
+
+      - name: Set up Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Run debug UI tests
+        run: node --test debug-ui/*.test.mjs
+
+      - name: Verify debug UI through the real proxy and gateway
+        run: node debug-ui/gateway-contract.mjs -race -count=5

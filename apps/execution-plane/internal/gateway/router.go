@@ -47,7 +47,12 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 
 	subCfg := subagent.ConfigFromEnv()
 	provider := orchestrator.NewOpenRouterClient(os.Getenv("OPENROUTER_API_KEY"), os.Getenv("OPENROUTER_BASE_URL"))
-	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	poolConfig, err := pgxpool.ParseConfig(cfg.DatabaseURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	poolConfig.ConnConfig.RuntimeParams["timezone"] = "UTC"
+	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
 		return nil, nil, fmt.Errorf("orchestrator db: %w", err)
 	}
@@ -72,7 +77,12 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	// Completion metadata persists for every turn: one record per turn
 	// (orchestrator + subagents), written best-effort by the runtime.
 	rt.SetWriter(completions.NewPGWriter(pool))
+	wikiShutdown, err := wireWiki(ctx, rt, provider, pool)
+	if err != nil {
+		return nil, nil, err
+	}
 	mgrCfg := chat.DefaultConfig()
+	mgrCfg.OnClose = wikiShutdown
 	// Event trace: every buffered event, sanitized, metadata only, written
 	// best-effort by an async writer with a bounded queue and a background
 	// flusher, so a slow database never blocks the stream. Conversation
@@ -110,6 +120,15 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	r.Post("/api/v1/chats/{chat_id}/fork", authMW.Wrap(bodyLimit(http.HandlerFunc(api.forkChat))).ServeHTTP)
 	r.Post("/api/v1/chats/{chat_id}/restore", authMW.Wrap(bodyLimit(http.HandlerFunc(api.restoreChat))).ServeHTTP)
 	r.Get("/api/v1/capabilities", authMW.Wrap(http.HandlerFunc(api.capabilities)).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/messages", authMW.Wrap(bodyLimit(http.HandlerFunc(api.messagesChat))).ServeHTTP)
+	r.Get("/api/v1/atp/v3/chats/{chat_id}/events", authMW.Wrap(http.HandlerFunc(api.eventsChat)).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/cancel", authMW.Wrap(http.HandlerFunc(api.cancelChat)).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/steer", authMW.Wrap(bodyLimit(http.HandlerFunc(api.steerChat))).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/tool-output", authMW.Wrap(bodyLimit(http.HandlerFunc(api.toolOutputChat))).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/approval", authMW.Wrap(bodyLimit(http.HandlerFunc(api.approvalChat))).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/fork", authMW.Wrap(bodyLimit(http.HandlerFunc(api.forkChat))).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/restore", authMW.Wrap(bodyLimit(http.HandlerFunc(api.restoreChat))).ServeHTTP)
+	r.Get("/api/v1/atp/v3/capabilities", authMW.Wrap(http.HandlerFunc(api.capabilities)).ServeHTTP)
 
 	return r, mgr, nil
 }

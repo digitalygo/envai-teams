@@ -5,8 +5,10 @@ declare(strict_types=1);
 use App\Exceptions\MediaPipelineException;
 use App\Jobs\AI\PollImageGenerationRequest;
 use App\Models\ImageGenerationAttemptRecord;
+use App\Models\ImageGenerationDeliveryEvent;
 use App\Models\ImageGenerationProviderEvent;
 use App\Models\ImageGenerationRequestRecord;
+use App\Services\AI\Enums\ClientWebhookDeliveryStatus;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Helpers\ProviderEventRecorder;
 use App\Services\AI\Lifecycle\FallbackOrchestrator;
@@ -359,6 +361,7 @@ it('finalizes the parent when a terminal failure has no fallback candidate', fun
 
     Http::fake([
         'queue.fal.run/*' => Http::response(['request_id' => 'req-int-poll', 'status' => 'ERROR', 'error' => 'boom'], 200),
+        'https://example.com/webhook' => Http::response('', 204),
     ]);
 
     $job = new PollImageGenerationRequest((string) $record->getKey());
@@ -373,6 +376,9 @@ it('finalizes the parent when a terminal failure has no fallback candidate', fun
 
     expect($attempt->refresh()->status)->toBe(GenerationStatus::Failed);
     expect($record->refresh()->status)->toBe(GenerationStatus::Failed);
+    $delivery = ImageGenerationDeliveryEvent::query()->where('request_id', (string) $record->getKey())->sole();
+    expect($delivery->status)->toBe(ClientWebhookDeliveryStatus::Delivered);
+    expect($delivery->response_status_code)->toBe(204);
 });
 
 it('reaches the finalizer on a retried identical terminal polling payload', function (): void {
@@ -380,6 +386,7 @@ it('reaches the finalizer on a retried identical terminal polling payload', func
 
     Http::fake([
         'queue.fal.run/*' => Http::response(['request_id' => 'req-int-poll', 'status' => 'ERROR', 'error' => 'boom'], 200),
+        'https://example.com/webhook' => Http::response('', 204),
     ]);
 
     $recorder = app(ProviderEventRecorder::class);
@@ -411,5 +418,8 @@ it('reaches the finalizer on a retried identical terminal polling payload', func
     );
 
     expect($record->refresh()->status)->toBe(GenerationStatus::Failed);
+    $delivery = ImageGenerationDeliveryEvent::query()->where('request_id', (string) $record->getKey())->sole();
+    expect($delivery->status)->toBe(ClientWebhookDeliveryStatus::Delivered);
+    expect($delivery->response_status_code)->toBe(204);
     expect(ImageGenerationProviderEvent::query()->where('event_kind', 'polling')->count())->toBeGreaterThanOrEqual(2);
 });

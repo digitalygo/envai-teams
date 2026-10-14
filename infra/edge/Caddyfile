@@ -23,7 +23,7 @@
 		respond "OK" 200
 	}
 
-	@execution path /api/v1/chats* /api/v1/capabilities
+	@execution path /api/v1/chats* /api/v1/capabilities /api/v1/atp/v3/*
 	handle @execution {
 		reverse_proxy {$EXECUTION_UPSTREAM:gateway:8081} {
 			flush_interval -1
@@ -31,7 +31,7 @@
 		}
 	}
 
-	@control_plane path /api/v1/api-keys* /api/v1/agents* /api/v1/teams* /api/v1/workspaces* /api/v1/tools* /api/v1/models* /api/v1/memory* /api/v1/wiki* /api/v1/skills* /api/v1/images* /.well-known/jwks.json
+	@control_plane path /api/v1/api-keys* /api/v1/agents* /api/v1/teams* /api/v1/workspaces* /api/v1/tools* /api/v1/models* /api/v1/memory* /api/v1/wiki* /api/v1/internal/wiki* /api/v1/skills* /api/v1/images* /.well-known/jwks.json /.well-known/wiki-webhook-jwks.json
 	handle @control_plane {
 		reverse_proxy {$CONTROL_UPSTREAM:control-plane:80}
 	}

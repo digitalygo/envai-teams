@@ -172,6 +172,7 @@ func respondUsageCost(content string, promptTokens, completionTokens int, costUS
 			PromptTokens:     promptTokens,
 			CompletionTokens: completionTokens,
 			CostUSD:          costUSD,
+			CostPresent:      true,
 			Model:            call.model,
 		}, nil
 	}

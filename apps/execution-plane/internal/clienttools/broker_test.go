@@ -438,46 +438,100 @@ func TestResolveLateOutputRejected(t *testing.T) {
 	}
 }
 
-// TestResolveTimeoutRace covers the in-flight race: a Resolve landing while
-// the timer is about to fire either resolves or times out, but exactly one
-// result event is emitted and the waiter always resumes.
 func TestResolveTimeoutRace(t *testing.T) {
 	t.Parallel()
 	for i := 0; i < 20; i++ {
+		clock := &fakeClock{t: time.Date(2026, 8, 25, 12, 0, 0, 0, time.UTC)}
 		signer := &fakeSigner{sig: brokerTestSig, kid: brokerTestKID}
 		emit := &fakeEmit{}
-		b := newTestBroker(signer)
-		resCh := runRequest(t, b, testDefinition("send_email", 10*time.Millisecond), json.RawMessage(`{}`), emit.emit)
-
-		// Wait for the request event (and its call id) from the test
-		// goroutine, then race the deadline with a Resolve. The Resolve
-		// goroutine emits the result event BEFORE it returns, so waiting
-		// for both sides to finish makes the final count race-free.
-		callID := waitForRequestCallID(t, emit)
-		resolved := make(chan struct{})
+		b := newTestBroker(signer, WithBrokerClock(clock.now))
+		requestEmitted := make(chan string, 1)
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		resCh := runRequestCtx(t, ctx, b, testDefinition("send_email", time.Hour), json.RawMessage(`{}`), func(typ string, payload map[string]any) error {
+			if err := emit.emit(typ, payload); err != nil {
+				return err
+			}
+			if typ == EventToolRequest {
+				requestEmitted <- payload["call_id"].(string)
+			}
+			return nil
+		})
+		var callID string
+		select {
+		case callID = <-requestEmitted:
+		case <-time.After(5 * time.Second):
+			t.Fatal("request event was not emitted")
+		}
+		b.mu.Lock()
+		entry := b.pending[callID]
+		b.mu.Unlock()
+		if entry == nil {
+			t.Fatal("request was emitted before registration")
+		}
+		ready := make(chan struct{}, 2)
+		start := make(chan struct{})
+		resolved := make(chan error, 1)
+		expired := make(chan bool, 1)
 		go func() {
-			defer close(resolved)
-			_ = b.Resolve(callID, `{"sent":true}`, false)
+			ready <- struct{}{}
+			<-start
+			resolved <- b.Resolve(callID, `{"sent":true}`, false)
 		}()
-
+		go func() {
+			ready <- struct{}{}
+			<-start
+			clock.advance(time.Hour)
+			_, changed := b.expire(entry)
+			expired <- changed
+		}()
+		<-ready
+		<-ready
+		close(start)
+		var resolveErr error
+		var expiryWon bool
 		select {
-		case res := <-resCh:
-			if res.err != nil {
-				t.Fatalf("Request() err = %v, want nil", res.err)
-			}
-			if res.isError && !strings.Contains(res.out, "tool_timeout") {
-				t.Errorf("Request() = (%q, true), want the tool_timeout output on timeout", res.out)
-			}
+		case resolveErr = <-resolved:
 		case <-time.After(5 * time.Second):
-			t.Fatal("Request() never returned in the resolve/timeout race")
+			t.Fatal("Resolve never returned")
 		}
 		select {
-		case <-resolved:
+		case expiryWon = <-expired:
 		case <-time.After(5 * time.Second):
-			t.Fatal("Resolve() never returned in the race")
+			t.Fatal("expire never returned")
 		}
-		if n := len(eventsOfType(emit.Events(), EventToolResult)); n != 1 {
-			t.Errorf("iteration %d: agent.tool.result count = %d, want exactly 1", i, n)
+		var result requestOutcome
+		select {
+		case result = <-resCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Request never returned")
+		}
+		cancel()
+		if result.err != nil {
+			t.Fatalf("Request error = %v", result.err)
+		}
+		b.mu.Lock()
+		finalStatus := entry.status
+		b.mu.Unlock()
+		switch {
+		case resolveErr == nil:
+			if expiryWon || finalStatus != statusResolved || result.isError || result.out != `{"sent":true}` {
+				t.Fatalf("resolution disagrees with waiter/expiry: changed=%v status=%v result=%+v", expiryWon, finalStatus, result)
+			}
+		case errors.Is(resolveErr, ErrTimedOut):
+			if finalStatus != statusTimedOut || !result.isError || result.out != timeoutResult().output {
+				t.Fatalf("timeout disagrees with waiter: status=%v result=%+v", finalStatus, result)
+			}
+		default:
+			t.Fatalf("unexpected Resolve error: %v", resolveErr)
+		}
+		requests := eventsOfType(emit.Events(), EventToolRequest)
+		results := eventsOfType(emit.Events(), EventToolResult)
+		if len(requests) != 1 || len(results) != 1 {
+			t.Fatalf("iteration %d: request/result event counts = %d/%d, want 1/1", i, len(requests), len(results))
+		}
+		if results[0].payload["output"] != result.out || results[0].payload["is_error"] != result.isError || results[0].payload["call_id"] != callID {
+			t.Fatalf("event disagrees with settled result: %+v / %+v", results[0].payload, result)
 		}
 	}
 }

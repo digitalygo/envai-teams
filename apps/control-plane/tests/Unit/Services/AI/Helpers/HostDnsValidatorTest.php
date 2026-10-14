@@ -65,7 +65,7 @@ describe('HostDnsValidator isDeniedIp', function (): void {
     });
 
     it('allows public IPv6', function () use ($method): void {
-        expect($method->invoke(null, '2001:db8::1'))->toBeFalse();
+        expect($method->invoke(null, '2606:4700:4700::1111'))->toBeFalse();
         expect($method->invoke(null, '2a00:1450:4001:82b::200e'))->toBeFalse();
     });
 

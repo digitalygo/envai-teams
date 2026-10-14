@@ -56,6 +56,7 @@ var (
 // Config tunes the chat manager. The zero value is normalized by NewManager
 // to DefaultConfig.
 type Config struct {
+	OnClose func()
 	// MaxBufferedEvents bounds the per-chat replay buffer; the oldest events
 	// are dropped when the bound is exceeded. Default 10000.
 	MaxBufferedEvents int
@@ -155,6 +156,10 @@ func NewManager(rt *orchestrator.Runtime, resolver orchestrator.TeamResolver, cf
 // flushed and closed. Idle chats are left in the map (the process is
 // shutting down).
 func (m *Manager) Close() {
+	m.draining.Store(true)
+	if m.cfg.OnClose != nil {
+		m.cfg.OnClose()
+	}
 	if m.trace != nil {
 		m.trace.Close()
 	}
@@ -198,6 +203,12 @@ func (m *Manager) GetOrCreate(ctx context.Context, userID, workspaceID, chatID s
 	m.mu.Lock()
 	if c, ok := m.chats[chatID]; ok {
 		m.mu.Unlock()
+		if c.userID != userID {
+			return nil, ErrChatNotFound
+		}
+		if c.workspaceID != workspaceID {
+			return nil, ErrWorkspaceMismatch
+		}
 		return c, nil
 	}
 	lock, ok := m.flight[chatID]
@@ -215,6 +226,12 @@ func (m *Manager) GetOrCreate(ctx context.Context, userID, workspaceID, chatID s
 	m.mu.Lock()
 	if c, ok := m.chats[chatID]; ok {
 		m.mu.Unlock()
+		if c.userID != userID {
+			return nil, ErrChatNotFound
+		}
+		if c.workspaceID != workspaceID {
+			return nil, ErrWorkspaceMismatch
+		}
 		return c, nil
 	}
 	m.mu.Unlock()

@@ -11,6 +11,7 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
 // subscriberBuffer is the capacity of every subscriber channel; a slow
@@ -24,13 +25,14 @@ const subscriberBuffer = 256
 // ?after=<seq> returns the full chat tail regardless of how many turns have
 // passed. All methods are safe for concurrent use.
 type Chat struct {
-	manager     *Manager
-	cfg         Config
-	chatID      string
-	userID      string
-	workspaceID string
-	teamID      string
-	model       string
+	chatCostUnknown bool
+	manager         *Manager
+	cfg             Config
+	chatID          string
+	userID          string
+	workspaceID     string
+	teamID          string
+	model           string
 	// fs is the workspace-scoped fake filesystem adapter of this chat,
 	// created by Manager.GetOrCreate and handed to every CompletionRequest.
 	fs fakesystem.Filesystem
@@ -174,12 +176,17 @@ func (c *Chat) StartTurn(ctx context.Context, message string) error {
 		c.mu.Unlock()
 		return err
 	}
+	turnID := orchestrator.NewCompletionID()
+	claim, err := c.manager.rt.AcceptTurn(ctx, orchestrator.CompletionRequest{ProtocolVersion: 3, UserID: c.userID, WorkspaceID: c.workspaceID, ChatID: c.chatID, TeamID: c.teamID, CompletionID: turnID})
+	if err != nil {
+		c.mu.Unlock()
+		return err
+	}
 	c.turnInProgress = true
 	c.terminalDone = false
 	c.turnStarted = false
-	c.currentTurnID = orchestrator.NewCompletionID()
+	c.currentTurnID = turnID
 	c.turnStart = time.Now()
-	turnID := c.currentTurnID
 	turnInstanceID := orchestrator.NewInstanceID()
 	// A fresh broker per turn: pending client tool calls of the previous
 	// turn are dropped at its terminal event and can no longer be resolved.
@@ -189,6 +196,9 @@ func (c *Chat) StartTurn(ctx context.Context, message string) error {
 	turnCtx, turnCancel := context.WithCancel(context.Background())
 	c.turnCancel = turnCancel
 	req := orchestrator.CompletionRequest{
+		ProtocolVersion:  3,
+		PrepareTerminal:  c.prepareTerminal,
+		Claim:            claim,
 		UserID:           c.userID,
 		WorkspaceID:      c.workspaceID,
 		ChatID:           c.chatID,
@@ -236,7 +246,11 @@ func (c *Chat) StartTurn(ctx context.Context, message string) error {
 		})
 		_, _ = c.manager.rt.ExecuteTurn(turnCtx, req, sink)
 
-		c.closeTurnWithoutRuntimeTerminal(turnID, "internal_error", "turn ended without a terminal event")
+		if c.manager.rt.HasJournal() {
+			c.recoverTerminal(req, finalText)
+		} else {
+			c.closeTurnWithoutRuntimeTerminal(turnID, "internal_error", "turn ended without a terminal event")
+		}
 		turnCancel()
 	}()
 
@@ -310,6 +324,9 @@ func (c *Chat) terminalForLocked(e orchestrator.Event, turnID string) bool {
 }
 
 func (c *Chat) closeTurnWithoutRuntimeTerminal(turnID, code, message string) {
+	if c.manager.rt != nil && c.manager.rt.HasJournal() {
+		return
+	}
 	c.mu.Lock()
 	if turnID != c.currentTurnID || !c.turnInProgress || c.terminalDone {
 		c.mu.Unlock()
@@ -331,7 +348,7 @@ func (c *Chat) closeTurnWithoutRuntimeTerminal(turnID, code, message string) {
 		"code":    code,
 		"message": message,
 		"usage":   c.fallbackUsageLocked(),
-		"cost":    float64(0),
+		"cost":    nil,
 	})
 	c.accumulateLocked(e)
 	c.appendEventLocked(e, turnID)
@@ -351,7 +368,11 @@ func (c *Chat) fallbackUsageLocked() map[string]any {
 			elapsed = d
 		}
 	}
-	return orchestrator.UsageObject(orchestrator.Usage{}, 0, elapsed)
+	result := orchestrator.UsageObject(orchestrator.Usage{}, 0, elapsed)
+	result["cost_usd"] = nil
+	result["billing"] = map[string]string{"status": "inactive"}
+	result["usage_cost"] = usage.Summary{Status: "pending", Basis: "none", ScopeStatus: "open", AsOf: time.Now().UTC(), PricedSubtotals: []usage.Money{}}
+	return result
 }
 
 func (c *Chat) interruptActiveTurn() {
@@ -389,6 +410,8 @@ func (c *Chat) accumulateLocked(e orchestrator.Event) {
 	c.chatDurationMS += usageInt64(usage, "duration_ms")
 	if cost, ok := e.Payload["cost"].(float64); ok {
 		c.chatCostUSD += cost
+	} else {
+		c.chatCostUnknown = true
 	}
 	c.injectChatTotalsLocked(e)
 }
@@ -404,6 +427,10 @@ func (c *Chat) injectChatTotalsLocked(e orchestrator.Event) {
 		SpriteRAMGBMs:    c.chatSpriteRAMGBMs,
 	}, c.chatCostUSD, c.chatDurationMS)
 	e.Payload["chat_cost"] = c.chatCostUSD
+	if c.chatCostUnknown {
+		e.Payload["chat_cost"] = nil
+		e.Payload["chat_usage"].(map[string]any)["cost_usd"] = nil
+	}
 }
 
 // usageInt reads an int-valued usage field tolerating int, int64 and float64
@@ -581,7 +608,6 @@ func (c *Chat) appendEventForTurn(e orchestrator.Event, turnID string) {
 }
 
 func (c *Chat) appendEventLocked(e orchestrator.Event, turnID string) int64 {
-	e.V = 2
 	e.Seq = c.nextSeq
 	c.nextSeq++
 	e.ChatID = c.chatID

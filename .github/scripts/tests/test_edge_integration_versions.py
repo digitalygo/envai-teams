@@ -17,7 +17,7 @@ GO_DIRECTIVE_PATTERN = re.compile(r"^go\s+(?P<version>\S+)\s*$", re.MULTILINE)
 CADDY_REQUIRE_PATTERN = re.compile(r"^\s*(?:require\s+)?github\.com/caddyserver/caddy/v2\s+(?P<version>\S+)\s*$", re.MULTILINE)
 GOLANG_IMAGE_PATTERN = re.compile(r"FROM golang:(?P<version>[0-9]+\.[0-9]+\.[0-9]+)-alpine[0-9.]+@sha256:[0-9a-f]{64}")
 
-VALID_GO_MOD = "module example.com/edge\n\ngo 1.26.8\n\nrequire github.com/caddyserver/caddy/v2 v2.11.7\n"
+VALID_GO_MOD = "module example.com/edge\n\ngo 1.26.9\n\nrequire github.com/caddyserver/caddy/v2 v2.11.7\n"
 PROVENANCE_START = 'log "first-party caddy build provenance"'
 PROVENANCE_END = 'log "runtime metadata and context hygiene"'
 
@@ -63,12 +63,12 @@ class GomodEntryParsingTests(unittest.TestCase):
     def test_go_directive_with_prefix(self):
         result = self.run_entry(VALID_GO_MOD, "go", "go")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "go1.26.8")
+        self.assertEqual(result.stdout, "go1.26.9")
 
     def test_go_directive_without_prefix(self):
         result = self.run_entry(VALID_GO_MOD, "go")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "1.26.8")
+        self.assertEqual(result.stdout, "1.26.9")
 
     def test_single_line_require(self):
         result = self.run_entry(VALID_GO_MOD, "github.com/caddyserver/caddy/v2")
@@ -76,18 +76,18 @@ class GomodEntryParsingTests(unittest.TestCase):
         self.assertEqual(result.stdout, "v2.11.7")
 
     def test_block_require(self):
-        gomod = "module example.com/edge\n\ngo 1.26.8\n\nrequire (\n\tgithub.com/caddyserver/caddy/v2 v2.11.7\n)\n"
+        gomod = "module example.com/edge\n\ngo 1.26.9\n\nrequire (\n\tgithub.com/caddyserver/caddy/v2 v2.11.7\n)\n"
         result = self.run_entry(gomod, "github.com/caddyserver/caddy/v2")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "v2.11.7")
 
     def test_missing_entry_fails(self):
-        result = self.run_entry("module example.com/edge\n\ngo 1.26.8\n", "github.com/caddyserver/caddy/v2")
+        result = self.run_entry("module example.com/edge\n\ngo 1.26.9\n", "github.com/caddyserver/caddy/v2")
         self.assertEqual(result.returncode, 1)
         self.assertIn("exactly one", result.stderr)
 
     def test_duplicate_entry_fails(self):
-        gomod = "module example.com/edge\n\ngo 1.26.8\ngo 1.26.9\n"
+        gomod = "module example.com/edge\n\ngo 1.26.9\ngo 1.26.10\n"
         result = self.run_entry(gomod, "go", "go")
         self.assertEqual(result.returncode, 1)
         self.assertIn("exactly one", result.stderr)
@@ -126,15 +126,16 @@ class EdgeProvenanceAssertionsTests(unittest.TestCase):
         self.assertIn('"${expected_caddy}" "caddy module version matches', self.script_text)
         self.assertNotIn('"go1.26.6" "caddy build-info', self.script_text)
         self.assertNotIn('"go1.26.8" "caddy build-info', self.script_text)
+        self.assertNotIn('"go1.26.9" "caddy build-info', self.script_text)
         self.assertNotIn('"v2.11.4" "caddy module version', self.script_text)
         self.assertNotIn('"v2.11.7" "caddy module version', self.script_text)
 
     def test_security_floors_remain_enforced(self):
         for fragment in (
-            'require_ge "${expected_go#go}" "1.26.6"',
+            'require_ge "${expected_go#go}" "1.26.9"',
             'require_ge "${expected_caddy}" "v2.11.4"',
             'require_ge "$(module_version golang.org/x/crypto)" "v0.55.0"',
-            'require_ge "$(module_version golang.org/x/net)" "v0.56.0"',
+            'require_ge "$(module_version golang.org/x/net)" "v0.60.0"',
             'require_ge "$(module_version golang.org/x/text)" "v0.39.0"',
             'require_ge "$(module_version google.golang.org/grpc)" "v1.83.2"',
         ):
@@ -156,8 +157,8 @@ class ProvenanceGateTests(unittest.TestCase):
         cls.harness = (
             "set -euo pipefail\n"
             + functions
-            + f'\nCONTEXT_DIR="{context_dir}"\nIMAGE="stub"\n'
-            + 'docker() { printf "go\\t%s\\npath\\texample.com/stub\\nmod\\texample.com/stub\\t(devel)\\ndep\\tgithub.com/caddyserver/caddy/v2\\t%s\\ndep\\tgolang.org/x/crypto\\tv0.57.0\\ndep\\tgolang.org/x/net\\tv0.59.0\\ndep\\tgolang.org/x/text\\tv0.42.0\\ndep\\tgoogle.golang.org/grpc\\tv1.83.2\\n" "${STUB_GO}" "${STUB_CADDY}"; }\n'
+            + f'\nCONTEXT_DIR="${{STUB_CONTEXT_DIR:-{context_dir}}}"\nIMAGE="stub"\n'
+            + 'docker() { printf "go\\t%s\\npath\\texample.com/stub\\nmod\\texample.com/stub\\t(devel)\\ndep\\tgithub.com/caddyserver/caddy/v2\\t%s\\ndep\\tgolang.org/x/crypto\\tv0.57.0\\ndep\\tgolang.org/x/net\\t%s\\ndep\\tgolang.org/x/text\\tv0.42.0\\ndep\\tgoogle.golang.org/grpc\\tv1.83.2\\n" "${STUB_GO}" "${STUB_CADDY}" "${STUB_NET}"; }\n'
             + block
         )
         manifest = EDGE_GOMOD_PATH.read_text(encoding="utf-8")
@@ -166,8 +167,10 @@ class ProvenanceGateTests(unittest.TestCase):
         major, minor, patch = cls.declared_go[2:].split(".")
         cls.stale_go = f"go{major}.{minor}.{int(patch) + 1}"
 
-    def run_gate(self, stub_go: str, stub_caddy: str):
-        environment = dict(os.environ, STUB_GO=stub_go, STUB_CADDY=stub_caddy)
+    def run_gate(self, stub_go: str, stub_caddy: str, context_dir: Path | None = None, net_version: str = "v0.60.0"):
+        environment = dict(os.environ, STUB_GO=stub_go, STUB_CADDY=stub_caddy, STUB_NET=net_version)
+        if context_dir is not None:
+            environment["STUB_CONTEXT_DIR"] = str(context_dir)
         return subprocess.run(["bash", "-c", self.harness], text=True, capture_output=True, env=environment)
 
     def test_gate_accepts_build_matching_manifest(self):
@@ -181,6 +184,24 @@ class ProvenanceGateTests(unittest.TestCase):
         self.assertIn("FAIL", result.stderr)
         self.assertIn(self.declared_go, result.stderr)
 
+    def test_gate_rejects_matching_but_vulnerable_go_toolchain(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            context_dir = Path(tmp)
+            manifest = EDGE_GOMOD_PATH.read_text(encoding="utf-8")
+            (context_dir / "go.mod").write_text(
+                GO_DIRECTIVE_PATTERN.sub("go 1.26.8", manifest), encoding="utf-8"
+            )
+            result = self.run_gate("go1.26.8", self.declared_caddy, context_dir)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("declared go toolchain is not older than 1.26.9", result.stderr)
+        self.assertIn("got '1.26.8'", result.stderr)
+
+    def test_gate_rejects_vulnerable_network_module(self):
+        result = self.run_gate(self.declared_go, self.declared_caddy, net_version="v0.59.0")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("x/net is not older than v0.60.0", result.stderr)
+        self.assertIn("got 'v0.59.0'", result.stderr)
+
     def test_gate_rejects_stale_caddy_module(self):
         result = self.run_gate(self.declared_go, "v2.11.4")
         self.assertEqual(result.returncode, 1)
@@ -189,6 +210,21 @@ class ProvenanceGateTests(unittest.TestCase):
 
 
 class GoToolchainPinAlignmentTests(unittest.TestCase):
+    def test_module_toolchains_meet_security_floor(self):
+        for path in (EXECUTION_PLANE_GOMOD_PATH, EDGE_GOMOD_PATH):
+            with self.subTest(module=path):
+                directive = GO_DIRECTIVE_PATTERN.search(path.read_text(encoding="utf-8"))
+                self.assertIsNotNone(directive)
+                version = tuple(map(int, directive.group("version").split(".")))
+                self.assertGreaterEqual(version, (1, 26, 9))
+
+    def test_edge_network_module_meets_security_floor(self):
+        manifest = EDGE_GOMOD_PATH.read_text(encoding="utf-8")
+        requirement = re.search(r"^\s*golang\.org/x/net\s+v([0-9]+\.[0-9]+\.[0-9]+)\s", manifest, re.MULTILINE)
+        self.assertIsNotNone(requirement)
+        version = tuple(map(int, requirement.group(1).split(".")))
+        self.assertGreaterEqual(version, (0, 60, 0))
+
     def test_execution_plane_dockerfile_matches_go_mod(self):
         directive = GO_DIRECTIVE_PATTERN.search(EXECUTION_PLANE_GOMOD_PATH.read_text(encoding="utf-8"))
         self.assertIsNotNone(directive)

@@ -36,6 +36,7 @@ func newOKProvider() *fakeProvider {
 		resp: orchestrator.ProviderResponse{
 			Message:          orchestrator.AssistantMessage{Role: "assistant", Content: "ok"},
 			PromptTokens:     5,
+			CostPresent:      true,
 			CompletionTokens: 3,
 			Model:            testModel,
 		},

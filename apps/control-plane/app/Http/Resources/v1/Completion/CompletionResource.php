@@ -4,8 +4,13 @@ declare(strict_types=1);
 
 namespace App\Http\Resources\v1\Completion;
 
+use App\Models\AiUsageScope;
+use App\Services\Wiki\UsageRecorder;
+use App\Services\Wiki\WikiException;
+use App\Support\ContractVersion;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
+use Illuminate\Support\Facades\DB;
 
 final class CompletionResource extends JsonResource
 {
@@ -14,7 +19,30 @@ final class CompletionResource extends JsonResource
      */
     public function toArray(Request $request): array
     {
-        return [
+        $scope = AiUsageScope::query()->where('origin_type', 'turn')->where('origin_id', $this->id)->first();
+        if ($scope !== null && ($scope->user_id !== $this->user_id || $scope->workspace_id !== $this->workspace_id || $scope->chat_id !== $this->chat_id)) {
+            throw new WikiException('forbidden_scope', 403);
+        }
+        $usageCost = $scope === null ? null : app(UsageRecorder::class)->project('turn', $this->id);
+        $costUsd = $this->cost_usd === null ? null : (float) $this->cost_usd;
+        if ($scope !== null) {
+            $costUsd = null;
+            if ($usageCost['status'] === 'complete') {
+                $totals = $usageCost['totals'];
+                if ($usageCost['invocation_count'] === 0) {
+                    $costUsd = 0.0;
+                } elseif (count($totals) === 1 && $totals[0]['currency'] === 'USD') {
+                    $costUsd = (float) $totals[0]['amount'];
+                }
+            }
+        }
+        $journal = DB::table('execution_turn_journal')->where('turn_id', $this->id)->where('user_id', $this->user_id)->where('workspace_id', $this->workspace_id)->where('chat_id', $this->chat_id)->where('team_id', $this->team_id)->whereIn('status', ['completed', 'failed', 'cancelled'])->first();
+        $terminalSnapshot = $journal?->terminal_payload === null ? null : json_decode($journal->terminal_payload, true, 512, JSON_THROW_ON_ERROR);
+        if ($terminalSnapshot !== null) {
+            $terminalSnapshot['event_type'] = $journal->terminal_event_type;
+        }
+
+        $data = [
             'id' => $this->id,
             'workspace_id' => $this->workspace_id,
             'chat_id' => $this->chat_id,
@@ -26,12 +54,21 @@ final class CompletionResource extends JsonResource
             'finished_at' => $this->finished_at,
             'duration_ms' => $this->duration_ms,
             'usage' => $this->usage,
-            'cost_usd' => (float) $this->cost_usd,
+            'cost_usd' => $costUsd,
+            'terminal_snapshot' => $terminalSnapshot,
+            'billing' => ['status' => 'inactive'],
+            ...($usageCost === null ? [] : ['usage_cost' => $usageCost]),
             'status' => $this->status,
             'finish_reason' => $this->finish_reason,
             'content_hash' => $this->content_hash,
             'created_at' => $this->created_at,
             'updated_at' => $this->updated_at,
         ];
+        if (ContractVersion::selected($request) === 2) {
+            ContractVersion::assertNumericCosts(['cost_usd' => $costUsd, 'usage' => $this->usage]);
+            unset($data['terminal_snapshot'], $data['billing'], $data['usage_cost']);
+        }
+
+        return $data;
     }
 }

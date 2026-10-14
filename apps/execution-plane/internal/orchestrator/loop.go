@@ -8,6 +8,7 @@ import (
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
 type turnState struct {
@@ -90,6 +91,9 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		if err := rt.maybeCompact(st); err != nil {
 			return err
 		}
+		if st.ctx.Err() != nil || st.lifecycle.isClosed() {
+			return errTurnCancelled
+		}
 
 		delegateTool := DelegateTaskTool(invocableNames(st.team), strings.Join(invocableDescriptions(st.team), ", "))
 		msgs := rt.buildParentMessages(st)
@@ -104,6 +108,7 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		var res ProviderResponse
 		var err error
 		var streamed string
+		finishCost := usage.BeginCost(st.ctx)
 		if sp, ok := rt.provider.(StreamingProvider); ok {
 			res, err = sp.ChatStream(st.ctx, st.model, msgs, tools, func(delta string) error {
 				streamed += delta
@@ -112,13 +117,14 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		} else {
 			res, err = rt.provider.Chat(st.ctx, st.model, msgs, tools)
 		}
+		finishCost(providerCostObservation(res, err))
+		st.lifecycle.addUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
 		if err != nil {
 			if st.ctx.Err() != nil {
 				return errTurnCancelled
 			}
 			return err
 		}
-		st.lifecycle.addUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
 		if st.ctx.Err() != nil {
 			return errTurnCancelled
 		}
@@ -217,14 +223,14 @@ func invocableDescriptions(team TeamDefinition) []string {
 func resolveClientTools(authorized []ToolSpec, registered []clienttools.Definition) ([]clienttools.Definition, []clienttools.Warning) {
 	auth := make([]clienttools.AuthorizedTool, 0, len(authorized))
 	for _, spec := range authorized {
-		if spec.Name == setChatTitleToolName {
+		if reservedTool(spec.Name) {
 			continue
 		}
 		auth = append(auth, clienttools.AuthorizedTool{Name: spec.Name})
 	}
 	known := make([]clienttools.Definition, 0, len(registered))
 	for _, def := range registered {
-		if def.Name == setChatTitleToolName {
+		if reservedTool(def.Name) {
 			continue
 		}
 		known = append(known, def)

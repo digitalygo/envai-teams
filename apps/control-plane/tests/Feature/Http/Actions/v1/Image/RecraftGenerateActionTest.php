@@ -2,13 +2,16 @@
 
 declare(strict_types=1);
 
+use App\Models\ImageGenerationDeliveryEvent;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\User;
+use App\Services\AI\Enums\ClientWebhookDeliveryStatus;
 use App\Services\AI\Enums\GenerationStatus;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 
 beforeEach(function (): void {
+    Http::fake(['https://example.com/webhook' => Http::response('', 204)]);
     config()->set('services.recraft.api_key', 'test-recraft-key');
     config()->set('services.recraft.base_url', 'https://external.api.recraft.ai');
     $this->actingAs(User::factory()->create());
@@ -87,6 +90,10 @@ describe('Recraft Image Generate endpoint', function (): void {
 
         expect($record)->not->toBeNull();
         expect($record->provider)->toBe('recraft');
+        $delivery = ImageGenerationDeliveryEvent::query()->where('request_id', $record->id)->firstOrFail();
+        expect($delivery->status)->toBe(ClientWebhookDeliveryStatus::Delivered)
+            ->and($delivery->response_status_code)->toBe(204);
+        Http::assertSent(fn (Request $request): bool => $request->method() === 'POST' && $request->url() === 'https://example.com/webhook');
     });
 
     it('sends correct raster payload to Recraft API', function (): void {

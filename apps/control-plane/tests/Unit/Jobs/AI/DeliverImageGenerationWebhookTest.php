@@ -220,7 +220,7 @@ describe('DeliverImageGenerationWebhook resolveValidatedIp', function (): void {
     });
 
     it('returns the IP for allowed bracketed literal IPv6', function (): void {
-        expect($this->method->invoke($this->job, 'https://[2001:db8::1]/webhook'))->toBe('2001:db8::1');
+        expect($this->method->invoke($this->job, 'https://[2606:4700:4700::1111]/webhook'))->toBe('2606:4700:4700::1111');
     });
 
     it('returns null for unresolved hostname', function (): void {
@@ -325,7 +325,7 @@ describe('DeliverImageGenerationWebhook IP deny logic', function (): void {
     it('allows public IPv6 addresses', function (): void {
         $method = $this->ref->getMethod('isDeniedIpv6');
 
-        expect($method->invoke($this->job, '2001:db8::1'))->toBeFalse();
+        expect($method->invoke($this->job, '2606:4700:4700::1111'))->toBeFalse();
         expect($method->invoke($this->job, '2a00:1450:4001:82b::200e'))->toBeFalse();
     });
 
@@ -619,7 +619,7 @@ describe('DeliverImageGenerationWebhook selectPreferredIp', function (): void {
     });
 
     it('prefers IPv4 over IPv6 when both present', function (): void {
-        $ips = ['2001:db8::1', '93.184.216.34', '2a00:1450::1'];
+        $ips = ['2606:4700:4700::1111', '93.184.216.34', '2a00:1450::1'];
 
         $result = $this->method->invoke($this->job, $ips);
 
@@ -627,11 +627,11 @@ describe('DeliverImageGenerationWebhook selectPreferredIp', function (): void {
     });
 
     it('returns IPv6 when no IPv4 addresses present', function (): void {
-        $ips = ['2001:db8::1', '2a00:1450::1'];
+        $ips = ['2606:4700:4700::1111', '2a00:1450::1'];
 
         $result = $this->method->invoke($this->job, $ips);
 
-        expect($result)->toBe('2001:db8::1');
+        expect($result)->toBe('2606:4700:4700::1111');
     });
 
     it('returns IPv4 when only IPv4 present', function (): void {

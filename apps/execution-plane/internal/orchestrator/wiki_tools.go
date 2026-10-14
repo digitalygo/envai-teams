@@ -1,0 +1,104 @@
+package orchestrator
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/wiki"
+)
+
+func WikiTools(role string) []Tool {
+	definitions := []struct {
+		Name, Description string
+		Required          []string
+		Properties        map[string]any
+	}{
+		{"wiki_list_categories", "List current database catalog categories; no AI call.", nil, nil},
+		{"wiki_get_category_index", "Get exact deterministic catalog entries, type raw/artifact or both. Use all:true or inclusive 1-based from/to. Supply catalog_revision when continuing; restart on revision change. No AI call.", []string{"category_id"}, map[string]any{"category_id": stringSchema(), "type": map[string]any{"type": "string", "enum": []string{"raw", "artifact"}}, "from": map[string]any{"type": "integer", "minimum": 1}, "to": map[string]any{"type": "integer", "minimum": 1}, "all": map[string]any{"type": "boolean"}, "catalog_revision": map[string]any{"type": "integer"}}},
+		{"wiki_query_category_index", "Use Decisions to score relevance. Results are probabilistic and may be incomplete; GET remains available to inspect excluded entries.", []string{"category_id", "query"}, map[string]any{"category_id": stringSchema(), "query": stringSchema(), "type": stringSchema(), "catalog_revision": map[string]any{"type": "integer"}}},
+		{"wiki_read_source", "Read complete immutable RAW after checking current lifecycle and ownership. Withdrawn sources cannot be reread by retrieval.", nil, map[string]any{"file_id": stringSchema(), "path": stringSchema()}},
+		{"wiki_create_category_with_raw", "Create category and first RAW reference atomically; inbox only.", []string{"file_id", "name", "description", "entry_description"}, stringsSchema("file_id", "name", "description", "entry_description")},
+		{"wiki_upsert_raw_reference", "Add or update the assigned source's catalog reference; inbox only.", []string{"file_id", "category_id", "description"}, stringsSchema("file_id", "category_id", "description")},
+		{"wiki_confirm_inbox_file", "Synchronously confirm original assigned path after catalog reference; processed only after durable FFS and DB confirmation.", []string{"path"}, stringsSchema("path")},
+		{"wiki_confirm_outbox_file", "Confirm cleanup and delete the assigned source by file_id; success only after FFS and original S3 deletion verified.", []string{"file_id"}, stringsSchema("file_id")},
+		{"wiki_search_artifacts", "Search all artifact content and paths for a literal substring. Empty query inventories all. Follow next_cursor until is_complete; restart on revision_conflict.", nil, stringsSchema("query", "cursor")},
+		{"wiki_read_artifact", "Read current exact artifact Markdown and revision. Cite sources and distinguish inferences from documented facts.", []string{"artifact_id"}, stringsSchema("artifact_id")},
+		{"wiki_create_artifact", "Optionally create an artifact under artifacts/ with create-if-absent. Supply unique mutation_id, then request catalog references separately.", []string{"mutation_id", "path", "content"}, stringsSchema("mutation_id", "path", "content")},
+		{"wiki_update_artifact", "CAS update current artifact. On conflict reread and reevaluate; changed content needs new mutation_id. No blind merge or stale retry.", []string{"mutation_id", "artifact_id", "expected_revision", "content"}, revisionSchema("mutation_id", "artifact_id", "content")},
+		{"wiki_delete_artifact", "Delete artifact and references synchronously with identity/revision CAS; outbox only.", []string{"mutation_id", "artifact_id", "expected_revision"}, revisionSchema("mutation_id", "artifact_id")},
+		{"wiki_request_artifact_reference", "Request association to an existing category. Retrieval receives queued, not applied. Query mutation status for durable outcome.", []string{"mutation_id", "artifact_id", "category_id", "expected_revision", "description"}, revisionSchema("mutation_id", "artifact_id", "category_id", "description")},
+		{"wiki_remove_artifact_reference", "Synchronously remove artifact reference; outbox only.", []string{"artifact_id", "category_id"}, stringsSchema("artifact_id", "category_id")},
+		{"wiki_mutation_status", "Retrieve durable mutation status; reconcile uncertain outcomes before proposing another write.", []string{"mutation_id"}, stringsSchema("mutation_id")},
+	}
+	out := []Tool{}
+	for _, definition := range definitions {
+		if !wiki.Allowed(role, definition.Name) {
+			continue
+		}
+		properties := definition.Properties
+		if properties == nil {
+			properties = map[string]any{}
+		}
+		parameters := map[string]any{"type": "object", "additionalProperties": false, "properties": properties}
+		if len(definition.Required) > 0 {
+			parameters["required"] = definition.Required
+		}
+		out = append(out, Tool{Name: definition.Name, Kind: ToolKindKnowledge, Description: definition.Description, Parameters: parameters})
+	}
+	return out
+}
+func stringSchema() map[string]any { return map[string]any{"type": "string"} }
+func stringsSchema(names ...string) map[string]any {
+	properties := map[string]any{}
+	for _, name := range names {
+		properties[name] = stringSchema()
+	}
+	return properties
+}
+func revisionSchema(names ...string) map[string]any {
+	properties := stringsSchema(names...)
+	properties["expected_revision"] = map[string]any{"type": "integer", "minimum": 1}
+	return properties
+}
+
+func (rt *Runtime) SetWiki(service *wiki.Service) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.wiki = service
+}
+func (rt *Runtime) wikiService() *wiki.Service { rt.mu.Lock(); defer rt.mu.Unlock(); return rt.wiki }
+func (st *turnState) wikiActor() wiki.Actor {
+	actor := wiki.Actor{UserID: st.req.UserID, WorkspaceID: st.req.WorkspaceID, ChatID: st.req.ChatID, TurnID: st.turnID}
+	if st.req.Claim != nil {
+		actor.ClaimToken = st.req.Claim.Token
+		actor.Fence = st.req.Claim.Fence
+	}
+	return actor
+}
+func (rt *Runtime) executeWikiTool(ctx context.Context, st *turnState, call ToolCall) (string, bool) {
+	args, err := ParseToolArguments(call.Arguments)
+	if err != nil {
+		return StructuredToolError("invalid_args", ErrInvalidArgsMessage), true
+	}
+	service := rt.wikiService()
+	if service == nil {
+		return StructuredToolError("not_configured", "wiki is not configured"), true
+	}
+	result, err := service.Execute(ctx, st.wikiActor(), call.Name, args)
+	if err != nil {
+		return StructuredToolError(wiki.ErrorCode(err), err.Error()), true
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		return StructuredToolError("invalid_result", "wiki result could not be encoded"), true
+	}
+	return string(encoded), false
+}
+func reservedTool(name string) bool {
+	if name == setChatTitleToolName || name == "delegate_task" || strings.HasPrefix(name, "wiki_") {
+		return true
+	}
+	_, ok := toolKindRegistry[name]
+	return ok
+}

@@ -10,6 +10,7 @@ use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Enums\ClientWebhookDeliveryStatus;
 use App\Services\AI\Enums\GenerationStatus;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 
 function deliveryEventFor(ImageGenerationRequestRecord $record, ClientWebhookDeliveryStatus $status): ImageGenerationDeliveryEvent
@@ -125,6 +126,8 @@ it('redispatches the ids-only projection job for active terminal current attempt
 });
 
 it('recovers a cancelled terminal attempt onto its non-terminal parent with an obligation', function (): void {
+    Http::fake(['https://example.com/webhook' => Http::response('', 204)]);
+
     $record = ImageGenerationRequestRecord::factory()->expiringAt(now()->addHour())->create();
     $attempt = new ImageGenerationAttemptRecord;
     $attempt->request_id = (string) $record->getKey();
@@ -141,9 +144,14 @@ it('recovers a cancelled terminal attempt onto its non-terminal parent with an o
     expect($record->refresh()->status)->toBe(GenerationStatus::Cancelled);
     expect($record->completed_at)->not->toBeNull();
     expect(ImageGenerationDeliveryEvent::query()->where('request_id', (string) $record->getKey())->exists())->toBeTrue();
+    $delivery = ImageGenerationDeliveryEvent::query()->where('request_id', (string) $record->getKey())->sole();
+    expect($delivery->status)->toBe(ClientWebhookDeliveryStatus::Delivered);
+    expect($delivery->response_status_code)->toBe(204);
 });
 
 it('completes a parent whose first projection failed once recovery runs', function (): void {
+    Http::fake(['https://example.com/webhook' => Http::response('', 204)]);
+
     $record = ImageGenerationRequestRecord::factory()->expiringAt(now()->addHour())->create();
     $attempt = new ImageGenerationAttemptRecord;
     $attempt->request_id = (string) $record->getKey();
@@ -162,4 +170,7 @@ it('completes a parent whose first projection failed once recovery runs', functi
 
     expect($record->refresh()->status)->toBe(GenerationStatus::Succeeded);
     expect(ImageGenerationDeliveryEvent::query()->where('request_id', (string) $record->getKey())->exists())->toBeTrue();
+    $delivery = ImageGenerationDeliveryEvent::query()->where('request_id', (string) $record->getKey())->sole();
+    expect($delivery->status)->toBe(ClientWebhookDeliveryStatus::Delivered);
+    expect($delivery->response_status_code)->toBe(204);
 });

@@ -6,6 +6,7 @@ use App\Models\ImageGenerationDeliveryEvent;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
 use App\Models\User;
+use App\Services\AI\Enums\ClientWebhookDeliveryStatus;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\Media\Contracts\MediaKeyStore;
 use Illuminate\Http\Client\ConnectionException;
@@ -16,6 +17,7 @@ use Illuminate\Testing\TestResponse;
 use Tests\Support\InMemoryMediaKeyStore;
 
 beforeEach(function (): void {
+    Http::fake(['https://example.com/webhook' => Http::response('', 204)]);
     Storage::fake('local');
     config()->set('envai.media.encryption_enabled', true);
     config()->set('filesystems.default', 'local');
@@ -57,6 +59,9 @@ it('finalizes the generation when the provider rejects the initial submission', 
 
     expect($record->status)->toBe(GenerationStatus::Failed);
     expect($record->error_code)->not->toBeNull();
+    $delivery = ImageGenerationDeliveryEvent::query()->where('request_id', $record->id)->firstOrFail();
+    expect($delivery->status)->toBe(ClientWebhookDeliveryStatus::Delivered)
+        ->and($delivery->response_status_code)->toBe(204);
 });
 
 it('finalizes the generation when the provider transport fails', function (): void {

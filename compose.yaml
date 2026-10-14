@@ -194,9 +194,24 @@ services:
             SPRITE_ORG: "${SPRITE_ORG:-personal}"
             OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
             OPENROUTER_BASE_URL: "${OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}"
+            OPENROUTER_ACCOUNT_ID: "${OPENROUTER_ACCOUNT_ID:-default}"
+            OPENROUTER_DECISIONS_URL: "${OPENROUTER_DECISIONS_URL:-https://openrouter.ai/api/alpha/decisions}"
+            WIKI_ENABLED: "${WIKI_ENABLED:-false}"
+            EXECUTION_USAGE_SPOOL_DIR: "${EXECUTION_USAGE_SPOOL_DIR:-/var/lib/envai/usage}"
+            WIKI_CONTROL_PLANE_URL: "${WIKI_CONTROL_PLANE_URL:-http://control-plane}"
+            WIKI_SERVICE_TOKEN: "${WIKI_SERVICE_TOKEN:-}"
+            FAKESYSTEM_MANAGED_TOKEN: "${FAKESYSTEM_MANAGED_TOKEN:-}"
+            FAKESYSTEM_OUTBOX_TOKEN: "${FAKESYSTEM_OUTBOX_TOKEN:-}"
+            WIKI_MAINTENANCE_MODEL: "${WIKI_MAINTENANCE_MODEL:-}"
+            WIKI_OPERATION_LEASE: "${WIKI_OPERATION_LEASE:-90s}"
+            WIKI_POLL_INTERVAL: "${WIKI_POLL_INTERVAL:-1s}"
+            WIKI_DECISIONS_MAX_INPUT_BYTES: "${WIKI_DECISIONS_MAX_INPUT_BYTES:-8388608}"
+            WIKI_QUERY_THRESHOLD: "${WIKI_QUERY_THRESHOLD:-0.5}"
             EXA_API_KEY: "${EXA_API_KEY:-}"
             CHAT_CONTEXT_WINDOW_TOKENS: "${CHAT_CONTEXT_WINDOW_TOKENS:-128000}"
             EXECUTION_SIGNING_KEK: "${EXECUTION_SIGNING_KEK:-}"
+        volumes:
+            - envai-usage-spool:/var/lib/envai/usage
         networks:
             - sail
         depends_on:
@@ -269,6 +284,8 @@ networks:
         driver: bridge
 
 volumes:
+    envai-usage-spool:
+        driver: local
     sail-pgsql:
         driver: local
     gateway-dev-gomod:

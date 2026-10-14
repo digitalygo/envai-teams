@@ -97,10 +97,11 @@ export function flattenText(node) {
   return own + (node.children || []).map(flattenText).join('');
 }
 
-export function jsonResponse(status, body) {
+export function jsonResponse(status, body, headers = { 'X-Envai-Contract-Version': '3' }) {
   return {
     ok: status >= 200 && status < 300,
     status,
+    headers: new Headers(headers),
     async text() {
       return body === null || body === undefined ? '' : JSON.stringify(body);
     }
@@ -121,12 +122,13 @@ export function deferred() {
   return { promise, resolve, reject };
 }
 
-export function sseResponse(chunks) {
+export function sseResponse(chunks, headers = { 'X-Envai-Contract-Version': '3' }) {
   const encoder = new TextEncoder();
   let index = 0;
   return {
     ok: true,
     status: 200,
+    headers: new Headers(headers),
     async text() {
       return '';
     },

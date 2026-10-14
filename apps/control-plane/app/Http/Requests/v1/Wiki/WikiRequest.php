@@ -1,0 +1,23 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Http\Requests\v1\Wiki;
+
+use App\Models\Workspace;
+use Illuminate\Foundation\Http\FormRequest;
+
+abstract class WikiRequest extends FormRequest
+{
+    public function authorize(): bool
+    {
+        $workspace = $this->route('workspace');
+
+        return config('wiki.enabled', false) && $workspace instanceof Workspace && $this->user()?->getAuthIdentifier() === $workspace->user_id;
+    }
+
+    protected function prepareForValidation(): void
+    {
+        $this->merge(['idempotency_key' => $this->header('Idempotency-Key')]);
+    }
+}

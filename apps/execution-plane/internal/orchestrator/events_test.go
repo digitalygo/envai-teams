@@ -23,8 +23,8 @@ func TestNewEvent(t *testing.T) {
 	if e.Type != EventAgentTextDelta {
 		t.Errorf("Type = %q, want %q", e.Type, EventAgentTextDelta)
 	}
-	if e.V != 2 {
-		t.Errorf("V = %d, want 2", e.V)
+	if e.V != 3 {
+		t.Errorf("V = %d, want 3", e.V)
 	}
 	if e.Timestamp.IsZero() || e.Timestamp.Before(before) || e.Timestamp.After(after) {
 		t.Errorf("Timestamp = %v, want within [%v, %v]", e.Timestamp, before, after)

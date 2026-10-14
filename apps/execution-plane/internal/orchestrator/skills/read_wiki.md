@@ -1,16 +1,14 @@
 # How to read the wiki
 
-The wiki is the workspace's knowledge base: interlinked markdown pages in `/wiki`, read by all agents.
+The managed wiki uses a database catalog and immutable documentary RAW sources. Markdown content lives in the existing FFS, never in category index or log files.
 
-## Orientation (do this before any search)
+1. Use `wiki_list_categories` for names and descriptions.
+2. Use `wiki_get_category_index` for deterministic entries. Choose raw, artifact, or both. Ranges start at 1 and include both endpoints. `all: true` retrieves every eligible entry without AI selection. Keep the catalog revision when paging and restart if it changes.
+3. `wiki_query_category_index` optionally scores relevance with Decisions. Scores are probabilistic; inspect completeness and evaluated counts. GET can retrieve entries excluded by the classifier.
+4. Read sources with `wiki_read_source` and artifacts with `wiki_read_artifact`. Artifacts are optional derived material, not the documentary authority. Cite pertinent sources and distinguish inferences from documented facts.
 
-1. `wiki_ls` to list the NAMES of the available pages (one per line). Each name is the exact identifier to use.
-2. If an index page exists (e.g. `index`, `index.md`, `README`) read it first: it summarizes and catalogs the contents.
-3. `wiki_read(page)` to read the relevant page, passing the EXACT name returned by `wiki_ls` (it may contain spaces or colons).
+Sources in inbox, outbox or deleted states are not accessible to ordinary retrieval. A source withdrawn since a previous read cannot be read again. Information already present in a conversation may still influence an answer; do not claim a semantic erasure guarantee.
 
-## Rules
+Follow artifact search continuations until `is_complete` is true. Never treat a partial search or provider failure as proof no relevant source exists.
 
-- Before answering a domain question, search the wiki: if a page already exists, rely on it rather than on your own recollection.
-- Follow cross-references: a page may reference another by name; read it if relevant.
-- "No such file or directory" means the page does not exist yet: it is a fact to report, not an error — do not retry the read indefinitely.
-- A listing is a complete answer: report the names obtained and stop, do not re-list the same directory.
+Legacy wiki pages outside managed namespaces remain readable through the legacy tools when the workspace has not activated a managed wiki. Never use legacy paths to bypass the catalog or lifecycle gates.
