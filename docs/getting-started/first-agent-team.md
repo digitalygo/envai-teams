@@ -1,53 +1,33 @@
 # First agent team
 
-This tutorial walks through creating a two-agent team (`starter-orchestrator` and `starter-writer`), binding it to a chat inside a workspace, sending a message over Agent Team Protocol v3 (ATP v3), and reading the multiplexed Server-Sent Events (SSE) stream.
+This tutorial walks through selecting a tool-capable model, creating a two-agent team (`starter-orchestrator` and `starter-writer`), binding the team to a chat inside a workspace, starting a turn over Agent Team Protocol v3 (ATP v3), and reading the multiplexed Server-Sent Events (SSE) stream.
 
-A team can run with an orchestrator alone (`members: []`), but adding a `subagent` member shows how the orchestrator delegates work through its built-in `delegate_task` tool and synthesizes the result. Neither agent in this walkthrough needs filesystem, code execution, web search, or client tools.
+Both [Hosted quickstart](hosted.md) and [Self-hosted overview](self-hosted.md) lead here. Every step uses standard HTTP calls with Bash, `curl` (`7.76` or newer), and `jq`. Neither agent in this walkthrough needs workspace files, code execution, web search, or client tools.
 
-Run every code block in order inside the same Bash shell from the repository root, after completing [Local installation](installation.md) and starting the stack with `up-edge`. If you exported port overrides such as `APP_PORT=8080` during installation, keep them exported in this shell. As in the installation guide, the `make` commands below include `COMPOSE="podman compose"` and `DC="podman compose exec"`; omit both overrides if you use Docker.
+## 1. Prepare your shell session
 
-Start the shell session with `set -o pipefail` so a failing `curl` is not hidden by the `jq` after it. If any step prints an error or an empty value, stop and fix it before you continue, because later steps depend on earlier IDs.
+Run all commands in the same Bash session. Start with `set -o pipefail` so a failing `curl` command is not hidden by `jq`. If you have not already exported `BASE_URL` (the service origin without `/api/v1`) and `ENVAI_API_KEY` (`envai_sk_<ulid><jwt>`) in [Hosted quickstart](hosted.md) or [Self-hosted overview](self-hosted.md), the block below prompts for them:
 
 ```bash
 set -o pipefail
-```
-
-## 1. Issue a local developer API key
-
-All control-plane CRUD endpoints and execution-plane endpoints require authentication. Because `POST /api/v1/api-keys` itself requires an authenticated caller, bootstrap your first local user and Ed25519-signed API key with the `dev:api-key` Artisan command:
-
-```bash
-make COMPOSE="podman compose" DC="podman compose exec" artisan ARGS="dev:api-key"
-```
-
-In `local` and `testing` environments, `dev:api-key` creates a user (`dev+<ulid>@example.com`, password `password`) and a 30-day API key, prints a metadata table (`user id`, `email`, `password`, `api key id`, `key name`, and `expires_at`), and prints a sample `curl` command containing the one-time bearer token (`envai_sk_<ulid><jwt>`).
-
-> [!warning]
-> The token printed by `dev:api-key` is a live credential shown only once. Do not paste the command output into issues, commits, or shared logs.
-
-Each run of `dev:api-key` without `--email` creates a new user. Because every agent, team, workspace, and chat is scoped to its owner, resources created under one key are invisible (`404` or `422`) to a key owned by a different user. If you need another key for the same local user later, pass `--email=<printed-email>` inside `ARGS`.
-
-Set `BASE_URL` to the Caddy edge proxy and read the `envai_sk_...` token (only the token value itself, without the `Bearer` prefix or quotes) plus the `api key id` (`key_...`) into shell variables:
-
-```bash
-export BASE_URL="http://localhost:8111"
-read -r -s -p "Paste envai_sk_ token: " ENVAI_API_KEY && echo
+if [ -z "${BASE_URL:-}" ]; then
+  read -r -p "Service origin (without /api/v1): " BASE_URL
+fi
+BASE_URL="${BASE_URL%/}"
+export BASE_URL
+if [ -z "${ENVAI_API_KEY:-}" ]; then
+  read -r -s -p "Paste envai_sk_ token: " ENVAI_API_KEY && echo
+fi
 export ENVAI_API_KEY
-read -r -p "Paste api key id (key_...): " API_KEY_ID
-export API_KEY_ID
 ```
 
-## 2. Synchronize and select a tool-capable model
+If any command in this tutorial returns an error or an empty identifier, stop and resolve the problem before running later commands. Every agent definition, team, workspace, and chat you create is owned by the user associated with `ENVAI_API_KEY` and belongs to that user only. Another user's key cannot use it: direct control-plane requests are commonly denied with `403`, foreign IDs in a request body fail with `422`, and execution-plane chat lookups return `404`. See [Errors reference](../reference/errors.md).
 
-Before creating agent definitions, synchronize the local model catalog with your OpenRouter account so `GET /api/v1/models` reflects current upstream availability and pricing:
+## 2. Select a tool-capable model
 
-```bash
-make COMPOSE="podman compose" DC="podman compose exec" artisan ARGS="models:sync-openrouter"
-```
+`GET /api/v1/models` returns `{ "object": "list", "data": [...], "defaults": { "orchestrator": ..., "subagent": ... } }`. The `.data` array mixes language model catalog entries (`"type": "llm"`) and your saved teams (`"type": "team"`), and automatically excludes models that are upstream-unavailable or past their sunset date.
 
-`GET /api/v1/models` returns `{ "object": "list", "data": [...], "defaults": { "orchestrator": ..., "subagent": ... } }`. The `.data` array mixes LLM catalog entries (`"type": "llm"`) and your saved teams (`"type": "team"`), and automatically excludes models that are upstream-unavailable or past their sunset date.
-
-Because the orchestrator uses tool calling to invoke `delegate_task` and `set_chat_title`, list non-deprecated LLM entries that declare `"tools"` in `supported_parameters`:
+Because the orchestrator uses tool calling to invoke `delegate_task` and `set_chat_title`, list non-deprecated LLM entries that include `"tools"` in `supported_parameters`:
 
 ```bash
 curl --fail-with-body --silent --show-error \
@@ -59,9 +39,9 @@ curl --fail-with-body --silent --show-error \
     | {id, display_name, pricing}'
 ```
 
-Review the `pricing` fields in the output and choose a model identifier that fits your OpenRouter budget. Every turn you run in steps 6 and 8 makes live, billable OpenRouter requests.
+If this query returns no models on a self-hosted instance, an operator must synchronize the model catalog first (see [Self-hosted overview](self-hosted.md) and [Models reference](../reference/models.md)).
 
-Store your chosen model ID in `MODEL_ID` and confirm it passes the same filter as the listing. The command must print `true`:
+Review the `pricing` object in the output and pick a model ID that fits your usage budget. Enter that ID into `MODEL_ID` and verify with the same filter that it evaluates to `true`:
 
 ```bash
 read -r -p "Model id for both agents: " MODEL_ID
@@ -73,15 +53,15 @@ curl --fail-with-body --silent --show-error \
   | jq -e --arg id "$MODEL_ID" 'any(.data[]; .type == "llm" and .id == $id and (.deprecated | not) and ((.supported_parameters // []) | index("tools")))'
 ```
 
-Setting `model` on both agent definitions requests that model for the orchestrator and the subagent. The gateway can still fall back later if the model becomes unavailable.
+The command must print `true`. Passing `model` explicitly on both agent definitions requests `MODEL_ID` for both the orchestrator and the subagent, while still allowing the runtime model cascade to fall back later if that model becomes unavailable (see [Agents and teams](../concepts/agents-and-teams.md)).
 
 ## 3. Create the subagent and orchestrator definitions
 
-`POST /api/v1/agents` creates an `agent_definition` and returns HTTP `201` with the record inside `.data`. Keep these validation rules in mind:
+`POST /api/v1/agents` creates an `agent_definition` and returns HTTP `201 Created` with the resource inside `.data`. Keep three rules in mind:
 
-- `name` is required and must be unique among your agent definitions.
+- `name` is required and unique per owner.
 - `mode` must be `"subagent"` for specialists invoked via `delegate_task`, and `"primary"` for team orchestrators.
-- Leave `external_tools_enabled` as `[]`. The execution plane still gives the orchestrator the built-in `delegate_task` and `set_chat_title` server tools.
+- Setting `external_tools_enabled` to `[]` disables external client tools while keeping the orchestrator's built-in `delegate_task` and `set_chat_title` server tools active.
 
 First, create the `starter-writer` subagent and capture `SUBAGENT_ID`:
 
@@ -111,7 +91,7 @@ export SUBAGENT_ID
 echo "SUBAGENT_ID=$SUBAGENT_ID"
 ```
 
-Next, create the `starter-orchestrator` primary agent and capture `ORCHESTRATOR_ID`. When the gateway resolves `delegate_task(subagent_type, ...)`, it matches `subagent_type` against the member agent definition's `name` (`starter-writer`), not the member's `role` string on the team:
+Next, create the `starter-orchestrator` primary agent and capture `ORCHESTRATOR_ID`. When the gateway resolves `delegate_task(subagent_type, ...)`, it matches `subagent_type` against the member agent definition's exact `name` (`starter-writer`), not the member's `role` label on the team:
 
 ```bash
 ORCHESTRATOR_ID="$(
@@ -139,9 +119,11 @@ export ORCHESTRATOR_ID
 echo "ORCHESTRATOR_ID=$ORCHESTRATOR_ID"
 ```
 
+If you re-run this tutorial under the same user account, creating an agent or team with an existing `name` fails with HTTP `422 Unprocessable Entity`. Either change the `--arg name` value or look up the existing resource ID with `GET $BASE_URL/api/v1/agents` (or `GET $BASE_URL/api/v1/teams`) and export it directly.
+
 ## 4. Create the team
 
-`POST /api/v1/teams` binds one `primary` agent (`orchestrator_id`) and an array of `members`. A member entry takes `agent_definition_id` and an optional `role` label; the orchestrator cannot also appear in `members`.
+`POST /api/v1/teams` pairs one `primary` orchestrator (`orchestrator_id`) with an array of `members` and returns HTTP `201 Created`. A team can run with `members: []`, or include subagent definitions that the orchestrator can invoke. Each member entry takes `agent_definition_id` and an optional descriptive `role` label (`writer` below); the orchestrator cannot appear in `members`.
 
 Create `starter-team` and capture `TEAM_ID`:
 
@@ -176,7 +158,7 @@ echo "TEAM_ID=$TEAM_ID"
 
 ## 5. Create a workspace and a chat
 
-Workspaces isolate files and conversations per user and never take a `team_id`. Create a workspace with `POST /api/v1/workspaces` and capture `WORKSPACE_ID`:
+Workspaces isolate chats and workspace knowledge files per user and never accept a `team_id`. Create a workspace with `POST /api/v1/workspaces` and capture `WORKSPACE_ID`:
 
 ```bash
 WORKSPACE_ID="$(
@@ -195,7 +177,7 @@ export WORKSPACE_ID
 echo "WORKSPACE_ID=$WORKSPACE_ID"
 ```
 
-Now create a chat inside that workspace with `POST /api/v1/workspaces/$WORKSPACE_ID/chats`. Every chat requires `team_id` in the request body and prohibits `workspace_id` and `user_id` in the body:
+Create a chat inside that workspace with `POST /api/v1/workspaces/$WORKSPACE_ID/chats`. Every chat requires `team_id` in the request body and rejects `workspace_id` or `user_id` in the body:
 
 ```bash
 CHAT_ID="$(
@@ -216,9 +198,9 @@ echo "CHAT_ID=$CHAT_ID"
 
 ## 6. Start a turn over ATP v3
 
-All execution-plane requests under `/api/v1/atp/v3/*` require the header `X-Envai-Contract-Version: 3`. Calling legacy `/api/v1/chats/{chat_id}/*` mutation paths or omitting the version header fails before turn admission with HTTP `426 Upgrade Required` (`contract_upgrade_required`).
+Canonical ATP v3 execution requests live under `/api/v1/atp/v3/*` and require the header `X-Envai-Contract-Version: 3`. Omitting the version header or calling legacy `/api/v1/chats/{chat_id}/*` mutation paths fails before turn admission with HTTP `426 Upgrade Required` (`contract_upgrade_required`).
 
-Send your first message to `POST /api/v1/atp/v3/chats/$CHAT_ID/messages` and capture `TURN_ID`:
+Send a message to `POST /api/v1/atp/v3/chats/$CHAT_ID/messages` and capture `TURN_ID`:
 
 ```bash
 TURN_RESPONSE="$(
@@ -240,13 +222,13 @@ echo "$TURN_RESPONSE" | jq -e '.status == "accepted"' \
   && echo "TURN_ID=$TURN_ID"
 ```
 
-The command must print `true` and a `TURN_ID` starting with `cmpl_`. An accepted response (`{ "status": "accepted", "turn_id": "cmpl_..." }`) means the gateway admitted the message. A zero `curl` exit code or a `202` status is never proof that the turn has finished. Only a terminal event does that.
+The command prints `true` and a `TURN_ID` prefixed with `cmpl_`. HTTP `202 Accepted` (`{ "status": "accepted", "turn_id": "cmpl_..." }`) confirms only that the gateway admitted the turn. It does not mean the turn finished; completion is signaled only by a terminal event on the SSE stream.
 
-On the first turn of a chat without a title, the gateway also runs title generation (persisting the title and emitting `chat.title.updated`), so a delegated first turn performs multiple upstream model calls (title generation, orchestrator planning, subagent execution, and orchestrator synthesis).
+On the first turn of a chat without a title, the gateway also runs title generation (persisting the title and emitting `chat.title.updated`), which makes an additional model call and contributes to turn usage and cost. If that title request fails, the gateway uses a fallback title and the turn continues.
 
 ## 7. Stream and replay turn events
 
-Because the gateway buffers up to 10,000 events in memory per resident chat, you can attach to `GET /api/v1/atp/v3/chats/$CHAT_ID/events?after=0` in the same shell right after `POST .../messages` to replay every event from sequence `1` and continue streaming live:
+While a chat runtime remains resident in memory, the gateway buffers up to 10,000 events. Connect to `GET /api/v1/atp/v3/chats/$CHAT_ID/events?after=0` right after starting the turn to replay buffered events from `seq: 1` and continue tailing live events:
 
 ```bash
 curl --fail-with-body --silent --show-error --no-buffer -i \
@@ -256,34 +238,34 @@ curl --fail-with-body --silent --show-error --no-buffer -i \
   "$BASE_URL/api/v1/atp/v3/chats/$CHAT_ID/events?after=0"
 ```
 
-Before you read any events, confirm the response headers include `HTTP/1.1 200 OK`, `X-Envai-Contract-Version: 3`, and `Content-Type: text/event-stream`. If the version header is missing, stop. The body is a series of `data: {...}` lines, each a JSON envelope with `v: 3`. The [ATP v3 event JSON Schema](../../packages/contracts/events.json) defines every payload.
+Before consuming `data:` lines from the stream, check the response headers at the top of the output and confirm HTTP `200`, `X-Envai-Contract-Version: 3`, and `Content-Type: text/event-stream`. Each `data:` line is a JSON envelope with `"v": 3` validated by the [ATP v3 event JSON Schema](../../packages/contracts/events.json).
 
-### How to read the events
+### How to interpret the event stream
 
-Models are nondeterministic, so wording, tool choices, and whether the orchestrator delegates at all vary by run. Do not expect a fixed order. Look for these events:
+Language models are nondeterministic, so whether the orchestrator calls `delegate_task` on a given prompt is not guaranteed. Evaluate the stream using these rules:
 
-| Event | What it tells you |
+| Event | Meaning |
 | --- | --- |
-| `turn.started` | The turn began. |
-| `agent.started` | An agent instance started. Use `agent.name` and `parent_id` to tell the root orchestrator (`parent_id: null`) from a child, for example `starter-writer`. |
-| `agent.delegated` | The orchestrator handed work to a subagent. Seen only if the model delegates. |
-| `agent.text.delta` and `agent.text.done` | Streamed and final text from an agent. |
-| `agent.done` | One agent finished. A child's `agent.done` closes only that child. |
-| `chat.title.updated` | Optional. Appears when the first turn generates a chat title. |
-| `agent.tool.start` and `agent.tool.complete` | Tool activity. The root orchestrator may emit these for `set_chat_title`. `delegate_task` does not emit them. |
-| `turn.completed`, `turn.failed`, or `turn.cancelled` | Exactly one of these ends the turn. |
+| `turn.started` | The turn opened with your input message (`turn_id` matches `TURN_ID`). |
+| `agent.started` | An agent instance started. Check `agent.name` and `agent.parent_id`: the root orchestrator has `parent_id: null`, whereas a delegated child carries the orchestrator's `instance_id` in `parent_id`. |
+| `agent.delegated` | The orchestrator invoked `delegate_task`. Together with a matching child `agent.started` (`agent.name: "starter-writer"`), this proves delegation occurred. |
+| `agent.text.delta` and `agent.text.done` | Streamed chunks and final text from the agent identified in the envelope's `agent` object (`agent.name` and `agent.parent_id`). |
+| `agent.tool.start` and `agent.tool.complete` | Built-in server, knowledge, or code tool activity. The root orchestrator may emit these for `set_chat_title` or other tools, and child agents may emit them for their own tools, but `delegate_task` itself emits `agent.delegated` rather than `agent.tool.start` or `agent.tool.complete`. |
+| `chat.title.updated` | Emitted after the gateway persists a new chat title (`agent: null`). |
+| `agent.done` | One agent instance finished. A child subagent's `agent.done` closes only that child branch, never the turn. |
+| `turn.completed`, `turn.cancelled`, or `turn.failed` | Exactly one terminal event closes the turn after the root orchestrator finishes. |
 
-The turn succeeded when the orchestrator's final response arrives and the stream then emits `turn.completed`. The subagent path is visible only when you see `agent.delegated` followed by a child `agent.started`.
+A turn succeeded when the root orchestrator emits its final answer and the stream closes the turn with `turn.completed`.
 
-Keep three stream rules in mind:
+Keep three operational details in mind when reading the stream:
 
-- A child subagent's `agent.done` closes only that child branch. The turn remains active until the gateway emits `turn.completed`, `turn.cancelled`, or `turn.failed` after the root orchestrator finishes.
-- The SSE stream stays open after `turn.completed` and emits `ping` (`seq: 0`) every 15 seconds. Once you see `turn.completed`, `turn.failed`, or `turn.cancelled`, press `Ctrl+C` to stop `curl`. Closing your SSE client only unsubscribes your reader. It never cancels an in-flight turn.
-- `?after=<seq>` replays events from the gateway's bounded in-memory window (10,000 events while the chat runtime stays resident before 24-hour idle eviction or a gateway restart). It is not a permanent full-text transcript endpoint.
+- The SSE connection stays open after `turn.completed` and emits `ping` (`seq: 0`) every 15 seconds. Once you see `turn.completed`, `turn.cancelled`, or `turn.failed`, press `Ctrl+C` to disconnect `curl`. Disconnecting an SSE reader only unsubscribes that client; it never cancels a running turn.
+- `?after=<seq>` replays from a bounded in-memory buffer of 10,000 events while the chat runtime stays resident. Idle eviction after 24 hours without non-ping events or a gateway restart clears the buffer and resets `seq` to `1`, so `?after=<seq>` is not a permanent history API.
+- Durable completion records at `GET $BASE_URL/api/v1/workspaces/$WORKSPACE_ID/chats/$CHAT_ID/completions` (pass `X-Envai-Contract-Version: 3`) store turn usage metadata and an optional immutable `terminal_snapshot` of terminal metadata, not full message transcripts.
 
-## 8. Send a follow-up message or cancel a turn
+## 8. Send a follow-up message or cancel an active turn
 
-One chat holds one continuous conversation history across many turns. After the first turn reaches `turn.completed`, send a follow-up message to the same `$CHAT_ID`:
+A chat preserves one conversation history across multiple turns. After the first turn emits `turn.completed`, send a follow-up message to the same `$CHAT_ID`:
 
 ```bash
 jq -n \
@@ -299,10 +281,10 @@ jq -n \
 | jq .
 ```
 
-To read only the new events, replace `0` in the events URL with the last positive `seq` you saw. Ignore `ping` events (`seq: 0`), and keep using the same chat:
+To stream only events from the new turn onward, pass the last positive `seq` number you observed (ignoring `ping` events where `seq` is `0`):
 
 ```bash
-read -r -p "Last seq seen: " LAST_SEQ
+read -r -p "Last positive seq seen: " LAST_SEQ
 curl --fail-with-body --silent --show-error --no-buffer \
   -H "Authorization: Bearer $ENVAI_API_KEY" \
   -H "Accept: text/event-stream" \
@@ -310,7 +292,7 @@ curl --fail-with-body --silent --show-error --no-buffer \
   "$BASE_URL/api/v1/atp/v3/chats/$CHAT_ID/events?after=$LAST_SEQ"
 ```
 
-If you ever need to stop an active turn before it completes, call `POST /api/v1/atp/v3/chats/$CHAT_ID/cancel`:
+If you need to stop an in-flight turn before it finishes, call `POST /api/v1/atp/v3/chats/$CHAT_ID/cancel`:
 
 ```bash
 curl --fail-with-body --silent --show-error \
@@ -320,34 +302,32 @@ curl --fail-with-body --silent --show-error \
   -H "X-Envai-Contract-Version: 3"
 ```
 
-When a turn is running, `/cancel` returns `202 Accepted` and propagates cancellation to the orchestrator and any running subagents, closing the turn with `turn.cancelled`. When the chat is already idle, `/cancel` returns `409 Conflict` with code `no_turn_in_progress`.
+When a turn is active, `/cancel` returns `202 Accepted`, cancels the orchestrator and any running subagents, and closes the turn with `turn.cancelled`. Calling `/cancel` when no turn is running returns `409 Conflict` with code `no_turn_in_progress`. Sending a new message while a turn is still running returns `409 Conflict` with code `turn_in_progress`.
 
-## Troubleshooting common errors
+## Troubleshooting common client errors
 
-| Status or event | Code or error type | Cause and fix |
-| --- | --- | --- |
-| `401 Unauthorized` | `unauthenticated` | Missing, malformed, expired, or revoked `Authorization: Bearer <token>` header. Verify `$ENVAI_API_KEY` contains the full `envai_sk_...` token. |
-| `404 Not Found` | `not_found` | The chat, workspace, or resource does not exist or belongs to a different user (for example, after running `dev:api-key` a second time without `--email`). |
-| `409 Conflict` | `turn_in_progress` / `no_turn_in_progress` | `POST .../messages` arrived while a turn was still active on the chat, or `POST .../cancel` was called after the turn already finished. Wait for the terminal `turn.*` event before sending the next message. |
-| `422 Unprocessable Entity` | `validation_error` | Invalid payload: duplicate agent or team `name` for the same user, missing `team_id` on chat creation, prohibited `team_id` on workspace creation, prohibited `user_id` or `workspace_id` in body, or a `model` ID absent from the synced catalog. |
-| `426 Upgrade Required` | `contract_upgrade_required` | Missing `X-Envai-Contract-Version: 3` header or calling a legacy `/api/v1/chats/...` mutation path instead of `/api/v1/atp/v3/chats/...`. |
-| `503 Service Unavailable` | `unavailable` or `gateway_draining` | `unavailable` means a service behind authentication (JWKS, Redis, or the database) could not be reached. `gateway_draining` means the gateway is shutting down. Check `make ... ps`. Some backing-store failures can surface as other statuses such as `404`, so read the error code. |
-| SSE `turn.failed` | for example `model_resolution_failed`, `team_resolution_failed`, or `provider_error` | The turn was accepted but failed while running. `.data.message` is generic (`turn failed`), so read `.data.code` and check the local gateway logs (`make ... gateway-logs`) without sharing credentials. |
+- `401 Unauthorized` (`unauthenticated`): missing, malformed, expired, or revoked `Authorization: Bearer <token>` header.
+- `403 Forbidden` (`access_denied`), `404 Not Found` (`not_found`), or `422`: the target ID does not exist or belongs to a different user account. The status depends on the route, so see [Errors reference](../reference/errors.md).
+- `409 Conflict` (`turn_in_progress` or `no_turn_in_progress`): wait for the active turn's terminal `turn.*` event before posting a new message, or only call `/cancel` while a turn is active.
+- `422 Unprocessable Entity` (`validation_error`): duplicate agent or team `name` for your user, missing `team_id` on chat creation, prohibited `team_id` on workspace creation, or a `model` ID absent from `GET /api/v1/models`.
+- `426 Upgrade Required` (`contract_upgrade_required`): missing `X-Envai-Contract-Version: 3` header or calling a legacy `/api/v1/chats/...` mutation route.
+- `503 Service Unavailable` (`unavailable` or `gateway_draining`): an HTTP response. Inspect `.error.code` (or `.error.type` when no code is present) in the JSON body.
+- SSE `turn.failed` (`model_resolution_failed`, `team_resolution_failed`, `provider_error`, `title_update_failed`): an event on the stream after `202 Accepted`. Inspect `.data.code` in the event payload.
 
-## Cleanup
+See [Errors reference](../reference/errors.md), and [Troubleshooting](../self-hosting/troubleshooting.md) if you operate the server.
 
-When you finish testing, you can revoke the local API key (returns `204 No Content`) and clear the shell variables:
+## Optional shell cleanup
+
+When you finish your session, you can clear the token from your current shell environment without revoking the server-side API key:
 
 ```bash
-curl --fail-with-body --silent --show-error \
-  -X DELETE "$BASE_URL/api/v1/api-keys/$API_KEY_ID" \
-  -H "Authorization: Bearer $ENVAI_API_KEY" \
-  -H "Accept: application/json"
-unset ENVAI_API_KEY API_KEY_ID
+unset ENVAI_API_KEY
 ```
 
-## Where to go next
+If you created a disposable key specifically for testing and want to revoke it permanently, see [Authentication reference](../reference/authentication.md).
 
-- Read the [Agent Team Protocol specification](../agent-team-protocol.md) for full details on event envelopes, background delegation, context compaction, restore, and fork.
-- Browse the [Combined OpenAPI 3.1 specification](../../packages/contracts/openapi.yaml) and [ATP v3 event JSON Schema](../../packages/contracts/events.json) for all endpoints and payload schemas.
-- Return to the [documentation index](../index.md).
+## Next steps
+
+- Read [Architecture](../concepts/architecture.md), [Agents and teams](../concepts/agents-and-teams.md), and [Chats and turns](../concepts/chats-and-turns.md) for the rules behind delegation, permissions, and turn state.
+- Explore [Client tools](../guides/client-tools.md), [Workspace knowledge](../guides/workspace-knowledge.md), and [Image generation](../guides/image-generation.md).
+- Check the [HTTP API reference](../reference/api.md) and [Agent Team Protocol specification](../agent-team-protocol.md).

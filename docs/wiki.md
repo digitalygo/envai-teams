@@ -1,5 +1,7 @@
 # Wiki V1 integration
 
+**Status:** Current technical specification for Wiki V1 source lifecycle, queued inbox/outbox/sync operations, catalog reads, usage cost reporting, and `envai-webhook-v1` signature verification. For guide and reference material, see the [documentation index](index.md), [workspace knowledge](guides/workspace-knowledge.md), [API reference](reference/api.md), [wiki document conversion](wiki-conversion.md), and [wiki verification](wiki-verification.md).
+
 The public contract is `packages/contracts/openapi.yaml`; `wiki.json` describes public metadata and the discriminated webhook union. `fixtures/wiki` contains synthetic, cross-repository examples and the exact-byte Ed25519 signature vector. PHP, Go, Python and TypeScript SDKs expose the same public wiki contract and default to explicit contract 3.
 
 ## Document lifecycle

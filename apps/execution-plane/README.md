@@ -1,234 +1,145 @@
-# execution-plane (Envai AaaS)
+# Execution plane (`apps/execution-plane`)
 
-Piano di esecuzione Go del monorepo Envai AaaS: gateway `chi`/`pgx`/`nhooyr/websocket` +
-spike **live subagent lab**. Per visione d'insieme del monorepo vedi il
-[README di root](../../README.md) e `AGENTS.md`.
+Go 1.26 execution plane for Envai Teams. This module runs the production HTTP and Server-Sent Events (SSE) gateway (`cmd/gateway`), the multi-agent orchestrator and subagent runtime, the managed Wiki V1 worker, and the isolated local subagent feasibility harness (`cmd/subagent-lab` and `cmd/subagent-lab-load`).
 
-## Contenuto
+For repository orientation and public guides, see the [root README](../../README.md), the [documentation index](../../docs/index.md), [system architecture](../../docs/concepts/architecture.md), [configuration reference](../../docs/reference/configuration.md), [development workflow](../../docs/contributing/development.md), and [testing](../../docs/contributing/testing.md).
 
+## Package layout
+
+```text
+cmd/gateway/                 # HTTP and SSE entrypoint (:8081 by default, GATEWAY_ADDR)
+cmd/subagent-lab/            # Isolated local HTTP spike (/lab/v1, SQLite + live OpenRouter)
+cmd/subagent-lab-load/       # Concurrent load driver for the local subagent lab
+internal/atp/                # ATP schema validation and wire helpers
+internal/auth/               # JWKS cache, Redis jti denylist, and PostgreSQL ownership checks
+internal/chat/               # In-memory chat runtime: active turn, event buffer, monotonic sequence
+internal/chatcontext/        # Asynchronous best-effort chat context persistence and hydration
+internal/clienttools/        # User-scoped client tool registry cache, EdDSA signing, and call broker
+internal/completions/        # Metadata-only PostgreSQL completion writer
+internal/decisions/          # OpenRouter /api/alpha/decisions client for managed wiki queries
+internal/fakesystem/         # HTTP client for fake-filesystem-for-agents
+internal/gateway/            # HTTP router, ATP v3 contract negotiation, SSE/WebSocket handlers
+internal/lab/                # Local subagent lab runtime, SQLite store, virtual files, metrics
+internal/openrouter/         # Shared 36-provider trusted allowlist policy
+internal/orchestrator/       # Root orchestrator loop, delegate_task, set_chat_title, compaction, tools
+internal/orchestrator/skills/# Embedded prompt-level subagent skill instructions (go:embed)
+internal/protocol/           # Contract version selectors and legacy v2 schema validation
+internal/sprites/            # Ephemeral Fly.io Sprites client (one sandbox per subagent session)
+internal/subagent/           # Derived permission intersection and subagent depth checks
+internal/testredis/          # Isolated Redis test helper
+internal/trace/              # Sanitized metadata-only event trace writer
+internal/usage/              # Shared Redis execution spool, PostgreSQL usage ledger, and turn recovery
+internal/wiki/               # Managed Wiki V1 queue worker, classifier, and actor-bound tools
+docs/                        # Internal engineering validation records for execution-plane subsystems
 ```
-cmd/gateway/             # http entrypoint production :8081 (scheletro: /health ok, completion 501)
-cmd/subagent-lab/        # server HTTP live del lab (spike locale, /lab/v1, OpenRouter reale)
-cmd/subagent-lab-load/   # driver di carico reale con report JSON (git-ignored)
-internal/gateway/        # router production, sse/ws, jwks validation
-internal/lab/            # runtime del lab: actor, foreground/background, task runtime, store SQLite, metriche
-internal/orchestrator/   # stub production
-internal/subagent/       # stub production
-internal/fakesystem/     # stub production
-internal/sprites/        # stub production
-internal/completions/    # stub production (writer Postgres metadata-only)
-Dockerfile               # target builder+final (immagine minima, no toolchain Go) + target dev
-```
 
-## Quick start
+Built-in prompt instructions injected into runtime subagent system prompts live in [`internal/orchestrator/skills/README.md`](internal/orchestrator/skills/README.md). They are compiled into the Go binary via `go:embed` and are distinct from workspace-scoped `/skills` files stored in the fake filesystem.
 
-Il toolchain Go non sta nell'immagine production minimale (`gateway`); tutti i comandi
-Go girano nel container dev **`gateway-dev`** (bind-mount del working tree, uid/gid
-host tramite `WWWUSER`/`WWWGROUP`) via Makefile, oppure direttamente con Go 1.26.9
-(il modulo mantiene compatibilità linguistica
-`go 1.26`). Non usare `vendor/bin/sail`.
+## Build and test commands
+
+The minimal production `gateway` container image does not include the Go toolchain. Local Go builds and tests run either inside the `gateway-dev` toolchain container through the root `Makefile` (which maps the host UID/GID via `WWWUSER` and `WWWGROUP`) or directly on the host with Go `1.26.9`. Do not use `vendor/bin/sail`.
+
+From the repository root, use these `make` targets:
+
+| Command | Purpose |
+| --- | --- |
+| `make test-go` | Run `go test ./... $(ARGS)` inside `gateway-dev`; `ARGS` adds flags but cannot narrow packages |
+| `make go ARGS="vet ./..."` | Run any `go` subcommand inside `gateway-dev` |
+| `make gateway` | Rebuild and recreate the gateway container |
+| `make test-go-live-compile` | Compile the live lab suite without sending provider requests (a cold module cache can still download dependencies) |
+| `make test-go-live` | Run the paid live lab acceptance suite (`-timeout 20m`, requires `OPENROUTER_API_KEY`) |
+| `make test-go-live-m7` | Run live VFS and Fly.io Sprites integration tests |
+| `make subagent-lab` | Run the isolated `/lab/v1` HTTP server |
+
+To run a scoped set of packages, pass the full `go` command line, for example `make go ARGS="test -race -count=1 ./internal/gateway ./internal/orchestrator"`.
+
+Direct Go commands from `apps/execution-plane/`:
 
 ```bash
-# dalla root del monorepo
-make test-go                # go test ./... nel toolchain dev
-make test-go-live           # suite live di accettazione (richiede OPENROUTER_API_KEY)
-make go ARGS="vet ./..."    # comando go generico nel toolchain dev
-make subagent-lab           # server HTTP del lab (live OpenRouter, /lab/v1)
-```
-
-Comandi manuali (dalla directory corrente):
-
-```bash
-go build ./... && go test ./...    # offline
-go run ./cmd/subagent-lab           # server lab: http://127.0.0.1:8090/health e /lab/v1
-go run ./cmd/subagent-lab-load \
-  -sessions=1,3,6 -background-ratio=0 -max-provider-concurrency=4 \
-  -max-concurrent-sessions=4 -max-requests=40 -max-cost-usd=0.05 \
-  -timeout=8m -report=tmp/lab-reports/final-load.json
-```
-
-## Lab subagent
-
-Per architettura runtime (actor persistente, goroutine child, foreground/background,
-scheduler FIFO, cancellation/state machine), configurazione e limiti, endpoint `/lab/v1`,
-storage SQLite, tool file, budget/costi, metriche, comandi live, evidenza della run e
-limiti noti, vedi:
-
-**[`docs/envai-aaas-subagent-lab.md`](../../docs/envai-aaas-subagent-lab.md)**
-
-Punti chiave:
-
-- è uno **spike locale isolato**, **non** l'API di produzione: prefisso `/lab/v1`,
-  storage **solo SQLite**, nessun cambio alla semantica del gateway production.
-- parent e child sono **goroutine dello stesso processo**, mai `exec.Command`/fork.
-- la chiave `OPENROUTER_API_KEY` è letta solo da env e passata solo per nome nei
-  target Make; `.env`, DB SQLite locali e report di carico sono git-ignored.
-- `make test-go-live` esegue la suite reale con `-timeout 20m` (il default 10m di
-  `go test` è troppo corto per la suite completa).
-- body di risposta **2xx** del provider capped a **4 MiB** per byte letto (chat e
-  `/models`, anche chunked senza `Content-Length`; errore permanente non ritentato),
-  body **non-2xx** bounded/redacted a **4 KiB**; chi è pinnato a **5.3.0** con
-  `govulncheck` finale a 0 vulnerabilità affette.
-
-## Allowlist provider OpenRouter
-
-Ogni richiesta di inferenza OpenRouter porta sempre il campo `provider.only` con la
-policy condivisa definita in
-[`internal/openrouter/policy.go`](internal/openrouter/policy.go) (36 provider
-fidati). La lista non ha override da env: si modifica solo con una modifica al
-codice passata da review. La policy vale per Chat e ChatStream, per i turni di
-orchestratore e subagent, per la compaction del contesto e per il lab
-(`make subagent-lab` e `make subagent-lab-load`).
-
-- produzione e default del lab inviano `allow_fallbacks: true` in modo esplicito;
-- il lab rispetta la configurazione locale esistente (`LAB_PROVIDER_ORDER` più
-  stretto e `LAB_PROVIDER_ALLOW_FALLBACKS=false`) senza allargare la allowlist
-  globale;
-- se nessun provider ammesso può servire la richiesta, l'errore HTTP del provider
-  viene propagato: nessuna sostituzione silenziosa di host o modello.
-
-Le GET di metadata e catalogo (`/models`) restano invariate e il catalogo non viene
-nascosto: un modello listato può comunque fallire sotto la policy. Gli slug base
-coprono varianti regionali e ordinarie dei provider, non i service tier premium o
-flex opt-in; questa modifica non aggiunge `service_tier`, `quantization` o altre
-opzioni di routing. La policy è un confine di fiducia, non una garanzia di qualità,
-cache hit o precisione dell'inferenza.
-
-Criteri e contesto della lista nel
-[trace operativo](../../substrate/traces/operations/2026-10-06-openrouter-trusted-provider-policy.md);
-semantica dei campi nella
-[documentazione ufficiale OpenRouter sul provider routing](https://openrouter.ai/docs/features/provider-routing).
-
-## Wiki gestita
-
-La wiki usa il catalogo relazionale del control plane e il Markdown del fake
-filesystem tramite API managed. Nessun file `index.md`, log o YAML viene creato
-per il catalogo. Il worker Go prende operazioni FIFO con claim, lease e fencing
-PostgreSQL; una sola operazione può essere attiva per workspace. Una `sync`
-esegue inbox e poi acquisisce lo snapshot outbox anche se la fase inbox fallisce.
-I batch persistiti hanno default inbox 25 e outbox 10. Le chiamate paid con esito
-ambiguo non vengono ripetute automaticamente durante il recupero.
-
-I team inbox/outbox sono definiti dal runtime, non configurabili dal cliente.
-Ogni delega è foreground e attesa prima della successiva. Il dispatcher applica
-l'allowlist effettiva dei tool, oltre allo schema inviato al modello. Inbox può
-solo indicizzare RAW e creare categorie; outbox può pulire o eliminare artifact
-ma non crearli. I team ordinari conservano foreground/background; i tool wiki
-sono soggetti anche ai loro permessi di lettura/scrittura.
-
-`wiki_get_category_index` è deterministico: `all:true`, filtro `type`, oppure
-intervallo inclusivo `from`/`to` a base 1. Le continuazioni portano la revisione
-del catalogo e ripartono in caso di conflitto. `wiki_query_category_index` usa
-il client separato su `/api/alpha/decisions` con il modello configurato da
-`WIKI_DECISIONS_MODEL` (default `openai/gpt-6-luna-decisions` se assente o
-vuoto dopo il trim degli spazi), impiegato anche per classificazione e
-riclassificazione delle sorgenti. Il routing del classificatore
-riusa l'allowlist condivisa dei provider (`provider.only`, 36 provider incluso
-`openai`), senza fallback (`allow_fallbacks=false`); la composizione
-dell'allowlist non cambia e limita i modelli effettivamente utilizzabili. I
-gruppi hanno un limite applicativo di 200 domande.
-Non esiste fallback automatico verso Chat o verso un modello alternativo. I
-risultati dichiarano
-completezza, candidati valutati, probabilità e soglia; GET rimane disponibile
-per controllare anche le voci escluse. La soglia predefinita 0.5 è una policy
-configurabile non calibrata: non garantisce recall. La calibrazione sul corpus
-primario e uno smoke autorizzato sull'account OpenRouter sono gate di rilascio.
-Lo smoke deve anche verificare distribuzioni complete per ogni `choice`:
-lo schema upstream le rende opzionali, mentre la wiki rifiuta risposte mancanti
-o parziali. Prezzi, limiti e verifica del contratto sono documentati in
-[`docs/scaledown-classifier-validation.md`](docs/scaledown-classifier-validation.md).
-
-RAW è immutabile; ogni lettura controlla ownership e lifecycle correnti anche
-attraverso i tool legacy. Le namespace riservate restano bloccate con
-`WIKI_ENABLED=false`: disabilitare la feature non riapre l'accesso. I contenuti
-già letti possono restare nel contesto di una chat durante una rimozione; non
-esiste una barriera semantica sui contesti o un validatore dei riferimenti nel
-Markdown. Gli artifact usano identità, revisioni CAS, lease con fencing e
-ricevute idempotenti. Un conflitto richiede rilettura e rivalutazione; le
-associazioni retrieval alle categorie sono asincrone e ritornano `queued`.
-
-Configurazione del worker: `WIKI_ENABLED`, `WIKI_CONTROL_PLANE_URL`,
-`WIKI_SERVICE_TOKEN`, `FAKESYSTEM_API_URL`, `FAKESYSTEM_MANAGED_TOKEN`,
-`FAKESYSTEM_OUTBOX_TOKEN`, `WIKI_SUPERVISOR_MODEL`, `WIKI_SUBAGENT_MODEL`,
-`WIKI_MAINTENANCE_MODEL` (fallback legacy), `WIKI_DECISIONS_MODEL`
-(`openai/gpt-6-luna-decisions`), `OPENROUTER_API_KEY`,
-`OPENROUTER_ACCOUNT_ID`, `OPENROUTER_DECISIONS_URL`,
-`WIKI_OPERATION_LEASE` (90s, minimo 6s), `WIKI_POLL_INTERVAL` (1s),
-`WIKI_DECISIONS_MAX_INPUT_BYTES` (8388608), `WIKI_QUERY_THRESHOLD` (0.5).
-I token scoped e l'abilitazione dei modelli sull'account sono prerequisiti di
-deployment da verificare; il codice non genera credenziali. Un input troppo
-grande fallisce esplicitamente prima del provider, senza troncamento.
-
-### Modelli per ruolo della wiki
-
-I modelli del runtime gestito sono separati per ruolo e si applicano in modo
-identico ai team interni `inbox` e `outbox` (non riguardano i team chat del
-cliente, `agent_definitions` o `models_defaults` di `/api/v1/models`):
-
-- `WIKI_SUPERVISOR_MODEL` configura l'orchestratore (supervisor) di `inbox` e
-  `outbox`.
-- `WIKI_SUBAGENT_MODEL` configura il subagent (child) delegato dal supervisor
-  di `inbox` e `outbox`.
-- `WIKI_DECISIONS_MODEL` configura il client separato `/api/alpha/decisions`
-  per `wiki_query_category_index`, classificazione e riclassificazione; dopo il
-  trim degli spazi usa `openai/gpt-6-luna-decisions` come default se non
-  impostato o vuoto.
-
-Tutti i valori vengono normalizzati con trim degli spazi iniziali e finali. Con
-`WIKI_ENABLED=true` entrambi i ruoli chat (`WIKI_SUPERVISOR_MODEL` e
-`WIKI_SUBAGENT_MODEL`) sono obbligatori e non hanno un default paid cablato nel
-codice o in `compose.yaml`. `WIKI_MAINTENANCE_MODEL` resta supportato solo come
-fallback indipendente per ciascun ruolo chat mancante o vuoto: una variabile
-specifica di ruolo ha sempre precedenza su `WIKI_MAINTENANCE_MODEL`, e
-impostare solo `WIKI_SUPERVISOR_MODEL` non fa ereditare il modello a
-`WIKI_SUBAGENT_MODEL`. Tutte le chiamate restano vincolate alla allowlist
-condivisa di 36 provider (`provider.only`, senza modifiche alla lista e con
-`allow_fallbacks=false` su Decisions).
-
-Le impostazioni runtime non segrete non vanno mai scritte nel file `.env` di
-root (riservato ai soli segreti, senza `env_file` in Compose): si passano
-tramite variabili esportate nella shell interpolata da `compose.yaml` o un file
-Compose di override locale non tracciato. Il gateway Go legge la configurazione
-solo all'avvio del processo: dopo aver modificato le variabili occorre ricreare
-il container `gateway` (un semplice `restart` del processo riusa l'ambiente
-del container esistente). Dalla root del monorepo, `make gateway` ricostruisce
-e ricrea `gateway` avviando le dipendenze dichiarate in Compose (`pgbouncer`,
-`redis`, `control-plane`) senza resettare il database. All'avvio il worker può
-riprendere eventuali operazioni wiki già in coda:
-
-```bash
-export WIKI_SUPERVISOR_MODEL="deepseek/deepseek-v4-flash-vision-exp"
-export WIKI_SUBAGENT_MODEL="deepseek/deepseek-v4-flash-vision-exp"
-export WIKI_DECISIONS_MODEL="openai/gpt-6-luna-decisions"
-make gateway
-```
-
-Applicare tutte le migration Laravel prima di aggiornare il gateway, anche
-quando la wiki è disabilitata: il ledger dei costi riguarda tutti i provider.
-Le osservazioni e i terminali in attesa usano il Redis effimero condiviso, con
-`EXECUTION_USAGE_REDIS_PREFIX` specifico del deployment e `REDIS_URL` (oppure
-`REDIS_ADDR`). L'avvio e le nuove ammissioni falliscono se lo spool non è
-disponibile. Nessun volume, backup, RDB o AOF; PostgreSQL e S3 sono gli unici
-store durevoli. La perdita Redis può lasciare costi sconosciuti/pending e turni
-interrotti; i commit PostgreSQL restano validi. Vedi
-[`execution-usage-recovery.md`](../../docs/execution-usage-recovery.md). `billing.status` resta
-`inactive`; prezzo sconosciuto significa `pending` con `totals:null`, non zero.
-
-Test senza chiamate provider reali:
-
-```bash
-cd apps/execution-plane
+go build ./... && go test ./...
 go test -race ./internal/wiki ./internal/decisions ./internal/fakesystem ./internal/orchestrator ./internal/chat
 golangci-lint run ./...
 ```
 
-I test `TestPG*` richiedono `TEST_DATABASE_URL` verso PostgreSQL 18 con migration
-Laravel applicate in un database isolato. Coprono claim concorrenti, scadenza
-durante attesa del row lock, snapshot, recupero e assenza di replay paid ambiguo.
-Lo smoke documentato in [`scripts/wiki-integration/README.md`](../../scripts/wiki-integration/README.md) usa transport reali Laravel/FFS e
-provider HTTP scripted; non sostituisce la verifica live autorizzata dell'account.
+PostgreSQL integration tests (`TestPG*`) require `TEST_DATABASE_URL` pointing to an isolated PostgreSQL 18 database with all Laravel migrations applied. Run real-PostgreSQL race suites with serial package execution (`-p 1`) so cross-package expired-owner recovery workers do not interfere with another package's fixtures:
 
-Protocollo FFS richiesto: branch `feat/envai-wiki-managed-v1` di
-`digitalygo/fake-filesystem-for-agents`, commit
-`16b3781b03a1b0faf05c7d7b41fd2cd87160dfde`. Il commit pubblicato non implica
-che il servizio in produzione sia già aggiornato.
+```bash
+TEST_DATABASE_URL=postgres://... TEST_REDIS_ADDR=127.0.0.1:6379 \
+  go test -p 1 -count=1 -race -timeout=180s ./...
+```
+
+For the opt-in cross-runtime test that starts real Laravel and `fake-filesystem-for-agents` HTTP servers against disposable PostgreSQL databases with scripted provider responses, see [`scripts/wiki-integration/README.md`](../../scripts/wiki-integration/README.md).
+
+## OpenRouter trusted provider allowlist
+
+Every OpenRouter inference request sends `provider.only` populated from the shared 36-provider allowlist defined in [`internal/openrouter/policy.go`](internal/openrouter/policy.go). There is no environment variable override; changing the allowlist requires a reviewed code change. The policy applies to `Chat` and `ChatStream`, orchestrator and subagent turns, context compaction, managed wiki classification/queries, and the local subagent lab (`make subagent-lab` and `make subagent-lab-load`).
+
+- Production chat calls and the subagent lab default send `allow_fallbacks: true` explicitly within the 36 allowed providers.
+- The subagent lab honors narrower local `LAB_PROVIDER_ORDER` and `LAB_PROVIDER_ALLOW_FALLBACKS=false` settings on top of the global allowlist without widening it.
+- Managed wiki Decisions requests (`/api/alpha/decisions`) send the same 36-provider `provider.only` list with `allow_fallbacks: false`.
+- If no allowed provider can serve a requested model, the upstream HTTP error is propagated without silent host or model substitution.
+
+Catalog and metadata `GET /models` requests are not filtered by the gateway, so a model returned by the catalog can still fail at execution time if no allowed provider serves it. Base provider slugs cover standard and regional endpoints, not opt-in premium or flex service tiers (`service_tier` and `quantization` routing fields are not set). The allowlist is a data-handling trust boundary, not a guarantee of model quality, cache hits, or numerical precision.
+
+For selection criteria and operational history, see the [OpenRouter trusted provider policy operation record](../../substrate/traces/operations/2026-10-06-openrouter-trusted-provider-policy.md) and the [OpenRouter provider routing documentation](https://openrouter.ai/docs/features/provider-routing).
+
+## Execution usage spool and turn recovery
+
+Apply all control-plane Laravel migrations before starting or updating the gateway, even when `WIKI_ENABLED=false`, because the usage ledger and `execution_turn_journal` apply to all turns and providers.
+
+- Pending usage observations and turn terminals use the shared nonpersistent Redis instance configured by `REDIS_URL` (or `REDIS_ADDR`, default `localhost:6379`) and a required deployment-specific `EXECUTION_USAGE_REDIS_PREFIX` (`envai:local:execution-usage` in `compose.yaml`).
+- At startup, `usage.NewSpool` probes write and compare-delete access on Redis. Missing prefix configuration or an unreachable Redis spool fails gateway startup, and subsequent spool admission failures block new paid work even when PostgreSQL is reachable.
+- Redis runs without volumes, RDB, AOF, snapshots, or backups; PostgreSQL and S3 are the only durable stores. Losing Redis can leave in-flight provider costs `pending` and active turns interrupted, while records already committed to PostgreSQL remain authoritative.
+- `billing.status` remains `inactive`. Unknown provider prices are reported as `pending` with `totals: null` (`cost_usd: null` in ATP v3), never fabricated as zero.
+
+Full operational requirements and failure semantics are documented in [`docs/execution-usage-recovery.md`](../../docs/execution-usage-recovery.md).
+
+## Managed wiki worker and VFS compatibility
+
+The managed wiki runtime uses the relational catalog in the Laravel control plane and stores Markdown in `fake-filesystem-for-agents` (FFS) through its managed HTTP API. No `index.md`, log file, or YAML catalog file is written into the workspace filesystem.
+
+- **Queue and fencing**: the Go worker claims FIFO operations from PostgreSQL with renewable leases and fencing tokens (`WIKI_OPERATION_LEASE`, default `90s`, minimum `6s`; `WIKI_POLL_INTERVAL`, default `1s`). At most one operation runs per workspace at a time. A `sync` operation runs `inbox` and then snapshots and runs `outbox` even if the `inbox` phase fails. Default persisted batch sizes are 25 for `inbox` and 10 for `outbox`. Ambiguous paid provider submissions are never replayed automatically during recovery.
+- **Runtime teams and permissions**: `inbox` and `outbox` teams are defined by the Go runtime and cannot be customized by callers. Every delegation is foreground and sequential. The tool dispatcher enforces the per-phase tool allowlist in addition to the tool schema sent to the model: `inbox` can only index RAW sources and create categories, while `outbox` can rewrite or delete artifacts but cannot create them.
+- **Deterministic GET vs Decisions QUERY**: `wiki_get_category_index` is deterministic (`all: true`, optional `type` filter, or 1-based inclusive `from`/`to` range) and checks `catalog_revision` on continuation. `wiki_query_category_index` calls `/api/alpha/decisions` (`OPENROUTER_DECISIONS_URL`, `OPENROUTER_ACCOUNT_ID`, `WIKI_DECISIONS_MAX_INPUT_BYTES` default `8388608`) with at most 200 questions per batch, `allow_fallbacks: false`, and no fallback to chat completions. The default `WIKI_QUERY_THRESHOLD` (`0.5`) is an uncalibrated policy threshold and does not guarantee recall; deterministic `GET` remains available to inspect excluded entries.
+- **RAW immutability and artifact CAS**: RAW sources are immutable, and every read rechecks current ownership and lifecycle even through legacy tools. Reserved managed wiki namespaces remain blocked when `WIKI_ENABLED=false`. Artifacts use stable identities, compare-and-swap (CAS) revisions, fenced leases, and idempotent receipts; category reference updates are queued asynchronously.
+- **Required FFS protocol version**: branch `feat/envai-wiki-managed-v1` of `digitalygo/fake-filesystem-for-agents`, commit `16b3781b03a1b0faf05c7d7b41fd2cd87160dfde`. Having that commit in source control does not imply a deployed environment has already upgraded its FFS service.
+
+### Wiki role models
+
+Managed wiki model settings are separated by role and apply identically to the internal `inbox` and `outbox` teams (they do not affect customer chat teams, `agent_definitions`, or `/api/v1/models` defaults):
+
+- `WIKI_SUPERVISOR_MODEL` configures the orchestrator (supervisor) for `inbox` and `outbox`.
+- `WIKI_SUBAGENT_MODEL` configures the delegated child subagent for `inbox` and `outbox`.
+- `WIKI_DECISIONS_MODEL` configures the `/api/alpha/decisions` client used for `wiki_query_category_index`, source classification, and reclassification; if unset or blank after whitespace trimming, it defaults to `openai/gpt-6-luna-decisions`.
+
+All values are trimmed of leading and trailing whitespace. When `WIKI_ENABLED=true`, both chat roles (`WIKI_SUPERVISOR_MODEL` and `WIKI_SUBAGENT_MODEL`) are required and have no hardcoded paid default in code or `compose.yaml`. `WIKI_MAINTENANCE_MODEL` is supported only as an independent fallback for either missing chat role; setting `WIKI_SUPERVISOR_MODEL` alone does not populate `WIKI_SUBAGENT_MODEL`.
+
+Never write non-secret runtime settings into the root `.env` file (which is reserved for secrets and not loaded via `env_file` in `compose.yaml`). Export them in the shell interpolated by `compose.yaml` or use an untracked local Compose override, then recreate the `gateway` container so the Go process reads the updated environment at startup:
+
+```bash
+read -r -p "Supervisor model id (see GET /api/v1/models): " WIKI_SUPERVISOR_MODEL
+read -r -p "Subagent model id (see GET /api/v1/models): " WIKI_SUBAGENT_MODEL
+export WIKI_SUPERVISOR_MODEL WIKI_SUBAGENT_MODEL
+make gateway
+```
+
+Pick model IDs from the live catalog (see the [models reference](../../docs/reference/models.md)). Leave `WIKI_DECISIONS_MODEL` unset to use its default, or export it the same way to override it.
+
+For the full environment variable catalog, see the [configuration reference](../../docs/reference/configuration.md) and [workspace knowledge guide](../../docs/guides/workspace-knowledge.md).
+
+## Subagent lab spike
+
+`cmd/subagent-lab` and `cmd/subagent-lab-load` implement an isolated local feasibility and load harness under `/lab/v1` backed by local SQLite (`modernc.org/sqlite`). It is not the production Envai Teams API.
+
+- Parent and child agents run as goroutines in a single Go process, never OS subprocesses.
+- Provider responses on 2xx are capped at 4 MiB per byte read (`io.LimitReader`, permanent non-retried error on overflow), and non-2xx error bodies are bounded and redacted at 4 KiB.
+- Architecture, `/lab/v1` endpoints, SQLite schema, budget guards, and recorded run evidence are documented in [`docs/envai-aaas-subagent-lab.md`](../../docs/envai-aaas-subagent-lab.md).
+
+## Internal validation records
+
+The `docs/` directory inside `apps/execution-plane/` holds internal engineering validation reports for specific execution-plane changes. Treat these files as point-in-time verification evidence, not public API contracts or production readiness guarantees:
+
+- [`docs/cost-presence-validation.md`](docs/cost-presence-validation.md) covers distinguishing reported zero cost from unknown/missing provider cost.
+- [`docs/protocol-v3-validation.md`](docs/protocol-v3-validation.md) covers ATP v3 selector negotiation, legacy v2 finite replay, and `426` upgrade enforcement.
+- [`docs/scaledown-classifier-validation.md`](docs/scaledown-classifier-validation.md) covers `/api/alpha/decisions` classifier routing, pricing, and pre-release calibration gates.
+- [`docs/wiki-validation.md`](docs/wiki-validation.md) covers managed wiki queue recovery, CAS/fencing, and execution-plane test coverage.

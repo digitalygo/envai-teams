@@ -6,6 +6,8 @@ area: infrastructure
 
 # Deploy definitivo di PostgreSQL e Redis per Envai AaaS
 
+**Status:** Current infrastructure runbook (Italian) for PostgreSQL and Redis provisioning, least-privilege grants, and migration ordering. This document records binding repository contracts alongside deployment-specific `alpha` observations and unresolved pre-production decisions (including the demo-data migration blocker); it does not describe a turnkey production stack. For canonical infrastructure invariants, see [DRC-envai-aaas-control-execution-plane.md](../apps/control-plane/substrate/directives/infrastructure/DRC-envai-aaas-control-execution-plane.md). For public self-hosting guidance, see the [documentation index](index.md), [deployment](self-hosting/deployment.md), [upgrades](self-hosting/upgrades.md), [troubleshooting](self-hosting/troubleshooting.md), and [execution usage and turn recovery](execution-usage-recovery.md).
+
 > Handoff operativo durevole per portare PostgreSQL e Redis di Envai AaaS da alpha verificato a deploy definitivo non alpha. Separa il contratto di repository vincolante, l'implementazione alpha effettivamente verificata e le decisioni ancora obbligatorie. Non contiene valori segreti, password o token.
 
 ## Scopo e limiti

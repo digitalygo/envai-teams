@@ -1,5 +1,7 @@
 # Agent Team Protocol
 
+**Status:** Current normative specification for the Agent Team Protocol (ATP `v: 3`). For reader-oriented entry paths and overviews, see the [documentation index](index.md), [chats and turns](concepts/chats-and-turns.md), and the [API reference](reference/api.md).
+
 Version 0.3, working draft. This document revision defines wire envelope version
 `v: 3` of the Agent Team Protocol (ATP): the transport, envelope, endpoint set,
 event taxonomy, and state model for streaming multi-agent team execution over

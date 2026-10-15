@@ -1,5 +1,7 @@
 # Wiki V1 verification and review guide
 
+**Status:** Current engineering verification record and review map for Wiki V1 and ATP contract v3. Test counts and coverage figures in this document record verified local and CI runs rather than live paid-provider or production S3 readiness. See the [documentation index](index.md), [workspace knowledge](guides/workspace-knowledge.md), [testing](contributing/testing.md), [Wiki V1 integration](wiki.md), and [wiki document conversion](wiki-conversion.md).
+
 The coordinated change implements the approved wiki lifecycle across Envai Teams,
 its existing FFS, and the PHP SDK. Markdown remains authoritative in FFS PostgreSQL;
 Envai stores identities, lifecycle/catalog projections, invocation evidence and

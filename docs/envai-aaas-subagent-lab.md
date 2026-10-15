@@ -1,5 +1,7 @@
 # Envai AaaS — live subagent lab
 
+**Status:** Technical record for the isolated `/lab/v1` subagent feasibility and load harness (Italian, v1.1). This harness is an internal local spike backed by SQLite and is not the production Envai Teams API or an onboarding path. For user and operator onboarding, see the [documentation index](index.md), [hosted getting started](getting-started/hosted.md), [self-hosted getting started](getting-started/self-hosted.md), and [testing](contributing/testing.md).
+
 > documento lab — v1.1 — 11 agosto 2026
 > spike isolato di fattibilità, NON l'API di produzione Envai AaaS
 

@@ -1,5 +1,7 @@
 # Wiki document conversion
 
+**Status:** Current technical specification and operator gate reference for Wiki V1 document conversion, provider limits, callback authentication, and durable recovery commands. For public usage and deployment guides, see the [documentation index](index.md), [workspace knowledge](guides/workspace-knowledge.md), [configuration](reference/configuration.md), [deployment](self-hosting/deployment.md), and [Wiki V1 integration](wiki.md).
+
 ## Scope and deployment gates
 
 The original upload limit is exactly **1,000,000,000 bytes, inclusive**. Upload durability and conversion completion are separate. Native Markdown/text, deterministic CSV, native XLSX, PDF/DOCX OCR, MP3, and audio-only MP4 are supported. Image uploads, legacy DOC/XLS, XLSM, PPTX, and other media containers are rejected.

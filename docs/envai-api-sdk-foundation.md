@@ -1,5 +1,7 @@
 # Base tecnica per gli SDK Envai API
 
+**Status:** Internal multi-language SDK design and conformance specification (Italian), not documentation for a published SDK package in this repository. Earlier sections capture an ATP `v: 2` baseline snapshot before the ATP v3 contract upgrade noted in later sections. For current public API integration, see the [documentation index](index.md), [hosted getting started](getting-started/hosted.md), [API reference](reference/api.md), [authentication](reference/authentication.md), [errors](reference/errors.md), and [Agent Team Protocol](agent-team-protocol.md).
+
 ## 1. Scopo
 
 Questo documento definisce il comportamento che gli SDK ufficiali Envai devono esporre in modo coerente nei diversi linguaggi. Descrive l'API presente sul branch `alpha`, il modello Agent Team Protocol (ATP), il trasporto HTTP e SSE, la gestione degli errori, i client tool, le responsabilità degli SDK e una suite minima di conformità.

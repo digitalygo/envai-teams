@@ -1,5 +1,7 @@
 # Execution usage and turn recovery
 
+**Status:** Current operational runbook for execution usage accounting, shared ephemeral Redis spool configuration (`EXECUTION_USAGE_REDIS_PREFIX`), and PostgreSQL turn recovery. For canonical infrastructure invariants, see [DRC-envai-aaas-control-execution-plane.md](../apps/control-plane/substrate/directives/infrastructure/DRC-envai-aaas-control-execution-plane.md). For broader operator and reference guidance, see the [documentation index](index.md), [configuration](reference/configuration.md), [deployment](self-hosting/deployment.md), [upgrades](self-hosting/upgrades.md), and [troubleshooting](self-hosting/troubleshooting.md).
+
 The gateway persists metadata before admitting an ordinary turn and before each tracked provider request. PostgreSQL migrations belong exclusively to Laravel. Go performs DML only.
 
 ## Deployment requirements

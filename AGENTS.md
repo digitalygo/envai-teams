@@ -22,96 +22,67 @@ When edits touch the codebase, run the tests that cover the changed files before
 - If code seems to need a comment, simplify it or split it into smaller files instead.
 - Use descriptive names for variables, functions, and files in place of annotation.
 
-## Envai AaaS — agents as a service
+## Repository map and governance authorities
 
-Monorepo con due piani su un solo Postgres. Lo stream non passa mai da php.
+Envai Teams is a two-plane monorepo backed by a single PostgreSQL database. See the [documentation index](docs/index.md) ([hosted quickstart](docs/getting-started/hosted.md), [self-hosted overview](docs/getting-started/self-hosted.md), and [architecture overview](docs/concepts/architecture.md)) for full system context:
 
-- **Control plane** — `apps/control-plane/` (Laravel 13, php 8.5, action-first con `digitalygo/laravel-action-request`). Owner delle migration, CRUD per agenti, team, workspace, chat, wiki, skills, memory, gestione api key e `GET /api/v1/models`.
-- **Execution plane** — `apps/execution-plane/` (Go 1.26, `chi`, `pgx`, `nhooyr/websocket`, `errgroup`). Riceve lo stream, orchestra il team e parla con fake filesystem e Fly.io Sprites.
-- **Shared** — `packages/contracts/` (OpenAPI + tipi eventi), `infra/edge/Caddyfile` (routing per path), `compose.yaml` + `Makefile` a root, `docs/envai-aaas-*.md`.
+- **Control plane** (`apps/control-plane/`): Laravel 13 on PHP 8.5 (`digitalygo/laravel-action-request`). Owns all PostgreSQL schema migrations (`database/migrations/`), action-first CRUD endpoints (`routes/api.php`, `app/Actions/v1/`), API key management, `GET /.well-known/jwks.json`, and `GET /api/v1/models`.
+- **Execution plane** (`apps/execution-plane/`): Go 1.26 gateway (`cmd/gateway`, `internal/gateway`, `internal/chat`, `internal/chatcontext`, `internal/orchestrator`, `internal/subagent`, `internal/fakesystem`, `internal/sprites`, `internal/completions`, `internal/usage`, `internal/trace`, `internal/wiki`, `internal/clienttools`). Serves Agent Team Protocol v3 (ATP v3) streams, orchestrates teams, and talks to the fake filesystem API and Fly.io Sprites.
+- **Shared contracts and edge**: `packages/contracts/` (`openapi.yaml`, `events.json`, `wiki.json`), `infra/edge/Caddyfile` (path routing), and root `compose.yaml` + `Makefile`.
+- **Governance and specs**: Developer directives (`DRC-*`) live in `apps/control-plane/substrate/directives/` and client expectations (`EXP-*`) live in `apps/control-plane/substrate/expectations/` (execution traces live under `substrate/traces/` and `apps/control-plane/substrate/traces/`; there are no root `substrate/directives/` or `substrate/expectations/` folders). Always align with [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md) and the relevant `DRC-*` and `EXP-*` files before planning or implementing changes, and verify current contracts against live source and `packages/contracts/` rather than older Italian design notes (`docs/envai-aaas-*.md`).
+- **Product runtime prompts vs coding-agent instructions**: Runtime system prompts and built-in skills for product agents live in Go under `apps/execution-plane/internal/orchestrator/systemprompts.go` and `apps/execution-plane/internal/orchestrator/skills/`. The file `docs/envai-aaas-direttive.md` is historical product runtime background, not instructions for coding agents working on this repository.
 
-### Com'è composto
+## Core architecture and data constraints
 
-```text
-envai-teams/                             # monorepo root
-├── apps/control-plane/                  # Laravel — control plane
-│   ├── app/Actions/v1/Image/            # generazione immagini (7 provider)
-│   ├── app/Actions/v1/System/           # health
-│   ├── routes/api.php                   # route -> Action, no controller
-│   ├── database/migrations/             # unica fonte per Postgres
-│   └── docker/8.5/                      # Sail php image
-├── apps/execution-plane/                # Go — execution plane
-│   ├── cmd/gateway/main.go              # http entrypoint :8081
-│   ├── internal/gateway/                # router, sse, ws, jwks validation
-│   ├── internal/chat/                   # stato chat in memoria: turno attivo, buffer eventi, sequenza
-│   ├── internal/orchestrator/           # loop orchestratore, delegate_task handling
-│   ├── internal/subagent/               # loop subagent, permessi, depth, modello
-│   ├── internal/fakesystem/             # client per fake-filesystem api
-│   ├── internal/sprites/                # client Fly.io Sprites
-│   ├── internal/completions/            # writer Postgres (metadata only)
-│   └── Dockerfile
-├── packages/contracts/                  # OpenAPI 3.1 + events.json
-├── infra/edge/Caddyfile                 # edge path routing
-├── compose.yaml                         # root: pgsql, redis, pgbouncer, control-plane, gateway, edge
-├── Makefile                             # unico entrypoint per comandi (sostituisce sail)
-└── docs/
-    ├── envai-aaas-progetto.md           # product v0.7
-    ├── envai-aaas-infra.md              # infra v1.0
-    ├── envai-aaas-orchestrazione.md     # delegate_task, foreground/background
-    └── envai-aaas-direttive.md          # direttive di prodotto (non per questo agent)
-```
+Detailed architectural and operational rules live in [DRC-envai-aaas-control-execution-plane.md](apps/control-plane/substrate/directives/infrastructure/DRC-envai-aaas-control-execution-plane.md), [DRC-envai-aaas-chat-execution-model.md](apps/control-plane/substrate/directives/streaming/DRC-envai-aaas-chat-execution-model.md), [DRC-envai-aaas-team-orchestration.md](apps/control-plane/substrate/directives/orchestration/DRC-envai-aaas-team-orchestration.md), and [DRC-envai-aaas-auth-and-workspace-isolation.md](apps/control-plane/substrate/directives/auth/DRC-envai-aaas-auth-and-workspace-isolation.md):
 
-`compose.yaml` a root espone `control-plane` :80, `gateway` :8081, `pgbouncer` :6432 (per Go), `pgsql` :5432, `redis` :6379, `edge` :8080 (profile `edge`, Caddy). Non usare `vendor/bin/sail`.
+- **Single PostgreSQL and schema migrations**: Tables and columns are created or altered exclusively via incremental Laravel schema migrations in `apps/control-plane/database/migrations`. Test and demo data must use Laravel seeders (`db:seed`), never data migrations, and seeders creating known credentials must be a no-op outside local environments.
+- **Database roles and pooling**: Laravel connects directly to `pgsql:5432`. The Go gateway connects through `pgbouncer:6432` with a restricted role, never runs migrations or DDL, and executes only scoped DML (`SELECT`, `INSERT`, `UPDATE`) on runtime tables plus a column-granted `UPDATE (title, updated_at)` on `chats` scoped to user, workspace, and chat.
+- **Edge routing and canonical paths**: Streaming bytes never pass through PHP. Control-plane CRUD uses `/api/v1/*`, and execution-plane ATP v3 routes use `/api/v1/atp/v3/*` with header `X-Envai-Contract-Version: 3` ([docs/agent-team-protocol.md](docs/agent-team-protocol.md), [infra/edge/Caddyfile](infra/edge/Caddyfile)). Legacy `/v1` paths are rejected without aliases or redirects. Public root exceptions are `/.well-known/jwks.json` and `/.well-known/wiki-webhook-jwks.json`; internal health probes are Go `/health` and Laravel `/up`.
+- **Knowledge, sandboxes, and persistence**: Runtime agents never run direct SQL. Workspace knowledge (`/wiki`, `/skills`, `/MEMORY.md`) flows through the internal HTTP fake-filesystem API (`internal/fakesystem`), and code execution uses ephemeral Fly.io Sprites (`internal/sprites`). The `completions` table stores turn metadata, usage, and cost only (no prompt, delta, or tool output content), while orchestrator conversation context is persisted separately for chat hydration and compaction. For Redis spooling, turn recovery, and migration ordering, follow [DRC-envai-aaas-control-execution-plane.md](apps/control-plane/substrate/directives/infrastructure/DRC-envai-aaas-control-execution-plane.md) and [docs/execution-usage-recovery.md](docs/execution-usage-recovery.md).
+- **Workspaces, chats, and agent bounds**: Workspaces own `/wiki`, `/skills`, and `/MEMORY.md` (current state only, no versioning, 12k cap on `MEMORY.md` prioritizing recent facts). Every chat requires an explicit `team_id` at creation with a foreign key to `teams`, no platform default fallback, and no per-turn team override ([EXP-every-chat-is-bound-to-a-team.md](apps/control-plane/substrate/expectations/orchestration/EXP-every-chat-is-bound-to-a-team.md)). Agent definitions never expose `MAX_TOKENS`; limits apply per turn.
+- **Auth, subagents, and client tools**: Long-lived EdDSA JWT API keys (`envai_sk_<ulid><jwt>`) are verified by Go via cached JWKS and Redis `jti` denylist revocation (`kid` rotation). Subagents run as Go goroutines coordinated with `errgroup` and `context` cancellation, never OS subprocesses. Client tools (`kind: "client"`) are authorized per agent via `external_tools_enabled` against the user's registered tools without derived parent-child restriction ([DRC-envai-aaas-client-tools.md](apps/control-plane/substrate/directives/streaming/DRC-envai-aaas-client-tools.md), [docs/guides/client-tools.md](docs/guides/client-tools.md)).
 
-### Come funziona
+## Commands and testing workflow
 
-1. **Configurazione** — l'utente crea `agent_definition`, `team_definition`, `workspace` e `chat` su Laravel (`apps/control-plane`); la chat seleziona il team alla creazione via `team_id`. I modelli si risolvono con `GET /api/v1/models` (default per orchestratore e per subagent, vedi `docs/envai-aaas-progetto.md` §6.4).
+Use the root [Makefile](Makefile) for all container, build, Artisan, and test workflows; never use `vendor/bin/sail`. Prefer Podman over Docker when available and compatible by overriding `COMPOSE="podman compose"` and `DC="podman compose exec"` on the command line without altering socket paths or container privileges. See [docs/contributing/development.md](docs/contributing/development.md), [docs/contributing/testing.md](docs/contributing/testing.md), and `make help` for full options:
 
-2. **Auth** — `POST /api/v1/api-keys` su Laravel crea api key jwt a scadenza lunga (fino a mai), con `kid` e `jti`. Laravel espone `GET /.well-known/jwks.json`. Go valida al handshake via JWKS cache + Redis denylist dei `jti` revocati. Niente ticket breve, stream non passa da php.
+- **Stack lifecycle and Laravel tools**:
 
-3. **Esecuzione** — il client invia un messaggio direttamente su Go con `POST /api/v1/chats/{chat_id}/messages` (Agent Team Protocol, SSE): il messaggio apre un turno, che termina solo con l'evento terminale dell'orchestratore (`turn.completed`, `turn.cancelled` o `turn.failed`). Gli eventi si leggono da `GET /api/v1/chats/{chat_id}/events` (replay con `?after=<seq>`). Go risolve il team persistito su `chat.team_id` (obbligatorio, nessun default di piattaforma) e carica gli agenti da Postgres (ruolo limitato via pgbouncer), inizializza il fake filesystem api con wiki, skills e `MEMORY.md` del workspace e avvia il team.
+  ```bash
+  make up
+  make up-edge
+  make down
+  make artisan ARGS="migrate --help"
+  make migrate
+  make pint ARGS="--test"
+  ```
 
-4. **Orchestrazione** — `docs/envai-aaas-orchestrazione.md` §3-5. L'orchestratore vede `delegate_task(description, prompt, subagent_type, task_id?, background?)` più i client tool autorizzati: per ogni nome in `agent_definitions.external_tools_enabled` dell'orchestratore, intersecato col registro `user_tools` dell'utente (letto da Go direttamente da Postgres con cache TTL 60s per utente), valido per tutti i workspace dell'utente, viene esposto un tool kind `client`. Anche i subagent vedono i propri client tool autorizzati (nessuna restrizione derivata per i client tool). Il gateway Go intercetta `delegate_task`, controlla `depth < subagent_depth` (default 1), deriva permessi ristretti, risolve modello (`request > config > default`), lancia il subagent in goroutine. Foreground blocca e ritorna `<task><task_result>`, background ritorna subito `state=running` e poi inietta un messaggio sintetico `state=completed` nella coda del parent. Più task nello stesso turno partono in parallelo con `errgroup`. Cancel propaga via `context`. Il fake filesystem è api http, gli Sprite Fly.io sono effimeri e vuoti all'avvio. I prompt di sistema degli agenti runtime sono definiti in `docs/envai-aaas-direttive.md` e implementati in Go, non qui.
+- **Podman override** (when Podman is available and compatible):
 
-5. **Persistenza** — `docs/envai-aaas-infra.md` §6. Un solo Postgres (migration solo da control-plane). Go legge `workspaces`, `chats`, `teams`, `agent_definitions` e wiki/skills/memory via fake filesystem api, scrive `completions` solo metadata senza contenuto (usage, `cost_usd` da OpenRouter `usage.cost` + Sprite `durata × tariffe` + tool, `content_hash` opzionale). Lo storico è `GET /api/v1/workspaces/{id}/chats/{chat_id}/completions`.
+  ```bash
+  make COMPOSE="podman compose" DC="podman compose exec" ps
+  ```
 
-6. **Routing** — `infra/edge/Caddyfile` §4. Edge su `/api/v1/api-keys*`, `/api/v1/agents*`, `/api/v1/teams*`, `/api/v1/workspaces*`, `/api/v1/tools*`, `/api/v1/models*`, `/api/v1/memory*`, `/api/v1/wiki*`, `/api/v1/skills*`, `/.well-known/jwks.json` verso `control-plane:80`; `/api/v1/chats*`, `/api/v1/capabilities` verso `gateway:8081`. In dev puoi chiamare i due direttamente senza edge.
+- **Go execution-plane tests** (`test-go` runs `go test ./...` inside `gateway-dev`; use `go` for package-scoped runs):
 
-### Comandi (Makefile a root, non sail)
+  ```bash
+  make test-go ARGS="-race"
+  make go ARGS="test -race -count=1 ./internal/gateway ./internal/orchestrator"
+  ```
 
-- `make help` — lista comandi
-- `make up` / `make up-edge` / `make down` / `make restart` / `make ps` / `make logs`
-- `make artisan ARGS="migrate --help"` / `make php ARGS="--version"` / `make tinker`
-- `make migrate` — `artisan migrate`
-- `make migrate-fresh` / `make fresh` — `artisan migrate:fresh --seed` (distrugge tabelle)
-- `make composer ARGS="require ..."` / `make npm ARGS="install"`
-- `make test-laravel` / `make test-php` — solo pest Laravel
-- `make test-go` — solo `go test ./...` dentro gateway
-- `make test` / `make test-all` — tutti e due (Go poi Laravel)
-- `make pint` / `make gateway` / `make gateway-logs` / `make go ARGS="version"`
-- `make build` / `make rebuild` / `make clean`
+- **Laravel Pest tests and full suite** (`make test` runs `test-go`, `test-laravel`, and host `test-debug-ui` via `node --test debug-ui/*.test.mjs`):
 
-Esempio: `make artisan ARGS="migrate:fresh --seed"` invece di `vendor/bin/sail artisan migrate:fresh --seed`.
+  ```bash
+  make DC="docker compose exec -e DB_DATABASE=testing" test-laravel ARGS="--filter=StoreTeamActionTest"
+  make DC="docker compose exec -e DB_DATABASE=testing" test
+  ```
 
-### Regole
+- **Database safety for Pest**: `RefreshDatabase` resets the active connection. Always pass `-e DB_DATABASE=testing` and follow the preflight checks in [docs/contributing/testing.md](docs/contributing/testing.md) (dedicated `testing` database exists, `DB_URL` unset, no cached `bootstrap/cache/config.php`) before running Pest to avoid running `RefreshDatabase` against local application data.
+- **Documentation-only changes**: Executable test runs and coverage are N/A; verify with static checks (`markdownlint`, link targets, and `git diff --check`).
 
-- Un solo Postgres, tabelle create sempre e soltanto con migration Laravel (`apps/control-plane/database/migrations`, unica fonte per Postgres): nessun altro piano o servizio crea o altera tabelle. Go non migra mai e non esegue DDL, solo `SELECT`/`INSERT`/`UPDATE` con utente limitato via `pgbouncer:6432` (Laravel via `pgsql:5432`). Eccezione autorizzata: Go scrive `title` e `updated_at` su `chats` con grant di colonna, sempre scoped a user/workspace/chat, nessun `UPDATE` di tabella intera.
-- Edge by path: lo stream non passa da php.
-- Path pubblici canonici sotto `/api/v1` (Laravel e Go). I path legacy `/v1`
-  non sono alias supportati e non ricevono redirect, in particolare per POST e
-  stream. `/.well-known/jwks.json` resta eccezione pubblica. Go `/health` e
-  Laravel framework `/up` sono probe interni e non hanno prefisso.
-- Fake filesystem è api, non vista sul db. Gli agenti runtime non fanno sql diretto.
-- `completions` senza contenuto — metadata only.
-- Nessun `MAX_TOKENS` su `agent_definitions`. Limiti solo a livello di turno.
-- Nessun `versionamento` per wiki/skills/memory — solo stato corrente (12k cap per `MEMORY.md`, priorità ai fatti recenti).
-- Workspace possiede lo stato wiki/skills/MEMORY, non un team. Chat seleziona il team alla creazione (`team_id` obbligatorio, con FK verso `teams`). Go risolve `chat.team_id` e dà errore se assente; nessun override team per singolo turno o messaggio.
-- Jwt lungo, revoca via Redis `jti` denylist, `kid` per rotazione.
-- Subagent come goroutine + `errgroup` + `context`, non sottoprocesso OS.
+## Development and git conventions
 
-### Conventions per chi sviluppa questo repo
-
-- Git: conventional commits; push diretto sul branch di default risolto solo quando l'utente lo autorizza esplicitamente e l'appartenenza repo-admin corrente dell'account autenticato che pubblica e il bypass configurato applicabile sono entrambi verificati attivi, altrimenti topic branch e PR. Gate e check restano obbligatori; sync fast-forward pulito prima del lavoro e refetch prima della pubblicazione; nessun force push e nessuna modifica alle policy.
-- php: `digitalygo/laravel-action-request`, 1 action = 1 YouTrack issue, usa `make` non sail.
-- Go: `chi` + `nhooyr/websocket`, SSE via `http.Flusher`, `errgroup` per parallelo, `context` per cancel.
-- I prompt runtime degli agenti del prodotto non stanno in questo file. Vedi `docs/envai-aaas-direttive.md` e `apps/execution-plane/internal/orchestrator/` per quelli.
+- **PHP (`apps/control-plane/`)**: Action-first endpoints with `digitalygo/laravel-action-request` (`lorisleiva/laravel-actions`), 1 Action = 1 endpoint = 1 YouTrack issue. Scaffold new endpoints exclusively with `make artisan ARGS="make:action-request {model} {name} {version=v1}"` and follow the mandatory workflow in [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md).
+- **Go (`apps/execution-plane/`)**: Idiomatic Go with `chi`, `nhooyr/websocket`, SSE via `http.Flusher`, `errgroup` for parallel delegation, and `context` for cancellation propagation.
+- **Git**: Use Conventional Commits. Push directly to the resolved default branch only when the user explicitly authorizes it and all of the following are verified active: the current membership of the authenticated publishing account in the `repo-admin` team (repository permission alone is not sufficient), the applicable configured bypass, and the explicit user authorization; otherwise use a topic branch and pull request. Required gates and checks remain mandatory, sync with a clean fast-forward before work and refetch before publication, and never force-push or modify repository policies. Never assume any admin can bypass branch protection or permanently cache membership across sessions.

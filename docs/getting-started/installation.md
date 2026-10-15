@@ -1,6 +1,8 @@
 # Local installation
 
-This guide sets up the Envai Teams stack on a Linux or macOS workstation for local API development (`APP_ENV=local`). All PHP and Go processes build and run inside containers managed from the repository root, so you do not need PHP, Composer, Go, Node.js, or Bun installed on your host machine to complete the getting-started guides.
+This guide sets up the Envai Teams server stack on a Linux or macOS workstation for local development and evaluation (`APP_ENV=local`). All PHP and Go processes build and run inside containers managed from the repository root, so you do not need PHP, Composer, Go, Node.js, or Bun installed on your host machine to run the stack and complete the starter tutorial.
+
+If you are connecting to an Envai-hosted workspace or a cluster operated by someone else, skip this page and start at [Hosted getting started](hosted.md). Hosted API consumers never clone the repository, configure `.env`, or run `make` and `artisan` commands. If you are planning a multi-node or internet-facing server rollout, read [Self-hosted getting started](self-hosted.md) and [Production deployment](../self-hosting/deployment.md) first.
 
 > [!warning]
 > The local Compose configuration publishes PostgreSQL, PgBouncer, Redis, Mailpit, the Laravel control plane, the Go execution gateway, and the Caddy edge proxy on host ports using development credentials. Run this stack only on a trusted local machine, never expose its ports to untrusted networks, and never treat `compose.yaml` as a production deployment.
@@ -9,12 +11,12 @@ This guide sets up the Envai Teams stack on a Linux or macOS workstation for loc
 
 Install these tools on your host before cloning the repository:
 
-- A container runtime with Compose support: either Podman with an external Compose provider (`podman compose` backed by `podman-compose` or Docker Compose v2) or Docker Engine with Docker Compose v2 (`docker compose`). Prefer Podman when it is available and compatible on your workstation, without replacing Docker daemon sockets or altering host security privileges. Confirm the Compose provider works: run `podman compose version` for Podman or `docker compose version` for Docker.
+- A container runtime with Compose support: either Podman with an external Compose provider (`podman compose` backed by `podman-compose` or Docker Compose v2) or Docker Engine with Docker Compose v2 (`docker compose`). Prefer Podman when it is available and compatible on your workstation, without replacing Docker daemon sockets or altering host security privileges. Confirm the Compose provider works by running `podman compose version` for Podman or `docker compose version` for Docker.
 - Bash, `git`, and GNU `make`.
-- `curl` `7.76` or newer (the tutorials use `--fail-with-body`).
-- `jq` for building JSON payloads and extracting resource identifiers.
-- Outbound HTTPS access to pull container images, install Composer and Go dependencies, and call OpenRouter.
-- An OpenRouter API key (`OPENROUTER_API_KEY`) with credits or access to a tool-capable model.
+- `curl` `7.76` or newer (`--fail-with-body` is used in the API walkthrough).
+- `jq` for formatting JSON responses and constructing request payloads.
+- Outbound HTTPS access to pull container images, install Composer and Go dependencies, and reach OpenRouter.
+- An OpenRouter API key (`OPENROUTER_API_KEY`) with available credits or access to a tool-capable model.
 
 Verify your local tool versions in Bash:
 
@@ -34,26 +36,26 @@ git clone https://github.com/digitalygo/envai-teams.git
 cd envai-teams
 ```
 
-Run every command from the repository root through `make`. Do not run `vendor/bin/sail`.
+Run every lifecycle and operational command from the repository root through `make`. Do not run `vendor/bin/sail`.
 
 ## Choose your container command and host ports
 
 The root `Makefile` defaults to `COMPOSE="docker compose"` and `DC="docker compose exec"`. To use Podman without editing tracked files, pass `COMPOSE="podman compose"` and `DC="podman compose exec"` on each `make` invocation. If you use Docker, omit both overrides and run the same `make` targets directly.
 
-Podman needs the bind-mounted repository files, including `.env`, to be readable inside the containers, which depends on a compatible rootless UID and GID mapping. If a container cannot read `.env` with mode `600`, use a runtime setup with compatible UID mapping. Do not loosen the file permissions or switch to rootful containers to work around it.
+Podman requires the bind-mounted repository files, including `.env` with mode `600`, to be readable inside the containers. That depends on a compatible rootless UID and GID mapping (`WWWUSER` and `WWWGROUP` default to `id -u` and `id -g` in `Makefile`). If a container cannot read `.env` with mode `600`, fix the rootless UID and GID mapping in your container runtime rather than widening file permissions or switching to rootful containers.
 
-By default, `compose.yaml` maps the control-plane HTTP container to host port `80` (`APP_PORT=80`), the Go execution gateway to `8081` (`GATEWAY_PORT=8081`), and the Caddy edge proxy to `8111` (`EDGE_PORT=8111`). Rootless Podman on Linux and many macOS configurations reject binding privileged ports below `1024`. Export unprivileged overrides in your shell before running `make`. Compose interpolates these variables for every service that uses them, not only the gateway, and they are not secrets, so keep them out of `.env`:
+By default, `compose.yaml` maps the control-plane HTTP container to host port `80` (`APP_PORT=80`), the Go execution gateway to `8081` (`GATEWAY_PORT=8081`), and the Caddy edge proxy to `8111` (`EDGE_PORT=8111`). Rootless Podman on Linux and many macOS setups reject binding privileged ports below `1024`. Export unprivileged overrides in your shell before running `make`. Compose interpolates these variables across every service that references them, and because they are runtime settings rather than secrets, keep them in your shell environment rather than `.env`:
 
 ```bash
 export APP_PORT=8080
 export APP_URL=http://localhost:8080
 ```
 
-Keep those exports active in every shell where you run `make` lifecycle targets (`install`, `up-edge`, `up`, `down`, or `ps`). If you also change `EDGE_PORT`, set `BASE_URL` in [First agent team](first-agent-team.md) to match.
+Keep those exports active in every new shell where you run `make` lifecycle commands (`install`, `up-edge`, `up`, `down`, or `ps`).
 
 ## Configure the root environment file
 
-Envai Teams uses a single `.env` file at the repository root. `compose.yaml` interpolates root `.env` variables for the Go gateway and bind-mounts the same file into `/var/www/html/.env` inside `control-plane`, `scheduler`, and `queue-worker`. Do not create a second `.env` file under `apps/control-plane/`.
+Envai Teams uses a single `.env` file at the repository root. `compose.yaml` interpolates variables from root `.env` for the Go gateway and bind-mounts the same file to `/var/www/html/.env` inside `control-plane`, `scheduler`, and `queue-worker`. Do not create a second `.env` file under `apps/control-plane/`.
 
 Create `.env` from `.env.example` without overwriting an existing file, and restrict its permissions to your user account:
 
@@ -62,57 +64,59 @@ cp -n .env.example .env
 chmod 600 .env
 ```
 
-Check these settings in `.env` before starting the containers:
+Open `.env` in your text editor and check these values before starting the stack:
 
-- Leave `APP_ENV=local`. The local developer key command used in [First agent team](first-agent-team.md) refuses to run outside `local` and `testing` environments.
-- Leave `APP_KEY=` empty on a fresh clone so `make ... install` generates it automatically. If you already have a non-empty `APP_KEY` in `.env`, keep it unchanged so existing encrypted database rows remain readable.
+- Keep `APP_ENV=local`. The local developer key command (`dev:api-key`) refuses to run outside `local` and `testing` environments.
+- Leave `APP_KEY=` empty on a fresh clone so `make ... install` generates it once. If your `.env` already has a non-empty `APP_KEY`, keep it unchanged so existing encrypted database values remain readable.
 - Set `OPENROUTER_API_KEY` to your OpenRouter secret key.
 
-Edit the `OPENROUTER_API_KEY` line in `.env` privately in your text editor. Do not put the key in shell commands, which expose it to shell history and process listings.
+Edit `OPENROUTER_API_KEY` directly in your text editor. Do not pass secret keys as shell command arguments or inline scripting snippets, which leak credentials into shell history and process listings.
 
 ### Minimal versus optional runtime settings
 
-The minimal demo needs a valid OpenRouter key and the full local stack running (`pgsql`, `redis`, `pgbouncer`, `control-plane`, and `gateway`). Keep `WIKI_ENABLED=false` and leave the optional service secrets empty.
+A minimal local text-agent evaluation requires only a valid `OPENROUTER_API_KEY` and the core containers (`pgsql`, `redis`, `pgbouncer`, `control-plane`, `gateway`, and `edge`). Keep `WIKI_ENABLED=false` and leave the optional subsystem credentials blank:
 
-- Workspace filesystem (`FAKESYSTEM_API_URL`): when empty, the gateway creates a separate in-memory filesystem for each chat. It is enough for text-only turns. Files written to `/wiki`, `/skills`, or `/MEMORY.md` exist only in that chat's gateway memory, are lost on eviction or gateway restart, and are not shared with other chats or the control plane. If you set `FAKESYSTEM_API_URL`, it must point to a separate compatible HTTP service; `compose.yaml` does not start one.
-- Managed wiki (`WIKI_ENABLED`): defaults to `false`. Keep it `false` unless a remote workspace filesystem and wiki worker tokens are configured.
-- Code execution (`SPRITES_TOKEN`): needed only when agents use the sandboxed `execute` tool.
-- Client tool signing (`EXECUTION_SIGNING_KEK`): needed only for signed client tool requests. When empty, the gateway starts with client-tool signing disabled.
-- Search and media provider keys (for example `EXA_API_KEY` and `REPLICATE_API_TOKEN`): optional and unused in the starter tutorial.
+- `FAKESYSTEM_API_URL`: when empty, the Go gateway falls back to an isolated in-memory filesystem created per chat. That fallback is sufficient for text-only turns, but files written to `/wiki`, `/skills`, or `/MEMORY.md` exist only inside that single chat's resident memory, disappear on idle eviction or gateway restart, and are never shared across chats or visible to the control plane. `compose.yaml` does not start a remote fake-filesystem service.
+- `WIKI_ENABLED`: defaults to `false`. Leave it `false` unless you have deployed a compatible remote fake-filesystem service, private S3 storage, and scoped wiki service tokens.
+- `SPRITES_TOKEN`: required only when subagents invoke the sandboxed `execute` tool on Fly.io Sprites.
+- `EXECUTION_SIGNING_KEK`: required only to sign outgoing client-tool invocations. When empty, the gateway starts normally with client-tool signing disabled.
+- `EXA_API_KEY` and media provider keys (such as `REPLICATE_API_TOKEN` or `OPENAI_API_KEY`): optional and unused in the starter tutorial.
+
+See [Configuration reference](../reference/configuration.md) for the full list of environment variables and defaults.
 
 ### What local persistence stores
 
-Both services share the `laravel` database in the `pgsql` container. Only the control plane runs migrations; the gateway connects through `pgbouncer`. Completion records hold metadata, and conversation context is saved asynchronously so a restarted chat can rehydrate it. See [execution usage and recovery](../execution-usage-recovery.md) for the exact guarantees.
+The control plane and execution plane share the `laravel` database inside `pgsql`. Only the Laravel control plane runs schema migrations; the Go gateway connects through `pgbouncer` on port `6432` and performs DML only. Turn journal rows and completion records store metadata without prompt or response text, while conversation context is persisted to `chat_contexts` on a best-effort, asynchronous basis, so a chat can usually rehydrate across restarts but full history is not guaranteed. See [Execution usage and turn recovery](../execution-usage-recovery.md) for durability details.
 
 ## Install dependencies and run migrations
 
-Run the `install` target from the repository root. It builds and starts `pgsql`, `redis`, and `control-plane`, runs `composer install` inside the PHP container, generates `APP_KEY` if empty, and executes `php artisan migrate`:
+Run the `install` target from the repository root. It builds and starts `pgsql`, `redis`, and `control-plane`, runs `composer install` inside the PHP container, generates `APP_KEY` if empty, and runs `php artisan migrate`:
 
 ```bash
 make COMPOSE="podman compose" DC="podman compose exec" install
 ```
 
-Docker users can run `make install` without the `COMPOSE` and `DC` variables. You do not need to run `db:seed` or `migrate:fresh` during installation.
+Docker users run `make install` without the `COMPOSE` and `DC` overrides. Do not run `db:seed` or `migrate:fresh` during setup.
 
 ## Start the full stack with the edge proxy
 
-Start all services including the Caddy edge router on port `8111`:
+Start all services, including the Caddy edge router on host port `8111`:
 
 ```bash
 make COMPOSE="podman compose" DC="podman compose exec" up-edge
 ```
 
-Inspect the running containers:
+Confirm all containers are running:
 
 ```bash
 make COMPOSE="podman compose" DC="podman compose exec" ps
 ```
 
-You should see `pgsql`, `redis`, `mailpit`, `pgbouncer`, `control-plane`, `scheduler`, `queue-worker`, `gateway`, and `edge` running.
+You should see `pgsql`, `redis`, `mailpit`, `pgbouncer`, `control-plane`, `scheduler`, `queue-worker`, `gateway`, and `edge` in the running state.
 
 ## Verify health probes
 
-Check the Caddy edge proxy, the Laravel control plane (routed through the edge), and the Go execution gateway:
+Check the Caddy edge proxy, the Laravel control plane (through the edge proxy), and the Go execution gateway:
 
 ```bash
 curl --fail-with-body --silent --show-error http://localhost:8111/healthz && echo
@@ -120,36 +124,77 @@ curl --fail-with-body --silent --show-error http://localhost:8111/api/v1/up | jq
 curl --fail-with-body --silent --show-error http://localhost:8081/health | jq -e '.status == "up"'
 ```
 
-The first command prints `OK`, and both `jq -e` assertions print `true` with exit code `0`.
+The first command prints `OK`, and both `jq -e` checks print `true` with exit status `0`.
 
-These probes verify HTTP routing and container liveness only. The Go gateway initializes database, Redis, JWKS, and OpenRouter connections lazily when API traffic arrives, so passing `/health` does not verify that `OPENROUTER_API_KEY` is valid. You will validate OpenRouter connectivity by syncing the model catalog in the next guide.
+During process initialization, the Go gateway configures the execution-usage Redis spool (`EXECUTION_USAGE_REDIS_PREFIX`, set to `envai:local:execution-usage` in `compose.yaml`) and executes a startup write-and-delete probe against Redis. If Redis is unreachable or the prefix is invalid, the gateway fails closed before listening on `:8081`. By contrast, PostgreSQL pool connections, JWKS key fetches, and OpenRouter requests run on demand when API requests arrive. Passing `/health` therefore confirms container liveness and Redis spool initialization, not PostgreSQL query permissions or `OPENROUTER_API_KEY` validity.
+
+## Synchronize the OpenRouter model catalog
+
+Populate the control-plane model catalog from your OpenRouter account so `GET /api/v1/models` can validate model selections when you create agents:
+
+```bash
+make COMPOSE="podman compose" DC="podman compose exec" artisan ARGS="models:sync-openrouter"
+```
+
+The command prints how many models were created, updated, or marked upstream-unavailable. If `models:sync-openrouter` fails, stop here: verify `OPENROUTER_API_KEY` in `.env`, re-run `make COMPOSE="podman compose" DC="podman compose exec" up-edge` so Compose recreates the containers with the updated environment, and repeat the sync command until it succeeds.
+
+## Issue a local API key and export client variables
+
+The CRUD and execution endpoints require a bearer token (public health checks, the JWKS documents, provider callbacks, and browser-session routes are exceptions), and `POST /api/v1/api-keys` itself requires an authenticated caller. For local development (`APP_ENV=local`), bootstrap a test user and a 30-day Ed25519-signed API key with `dev:api-key`:
+
+```bash
+make COMPOSE="podman compose" DC="podman compose exec" artisan ARGS="dev:api-key"
+```
+
+`dev:api-key` creates a local user (`dev+<ulid>@example.com`), prints a metadata table (`user id`, `email`, `password`, `api key id`, `key name`, and `expires_at`), and prints a sample `curl` command containing the one-time bearer token (`envai_sk_<ulid><jwt>`).
+
+> [!warning]
+> The `envai_sk_...` value printed by `dev:api-key` is a live credential displayed only once. Do not paste the command output into issues, commits, or shared terminal logs.
+
+Running `dev:api-key` again without `--email` creates a brand-new user account. Because agents, teams, workspaces, and chats are strictly scoped to their owner user, resources created under one user's key are not accessible to a different user's key. Depending on the route, the response is `403`, `422`, or `404`; see [Errors reference](../reference/errors.md). To issue an additional key for the same local user later, pass `--email=<printed-email>` inside `ARGS`.
+
+You can also provision a local user interactively for the bundled Filament admin panel (`make COMPOSE="podman compose" DC="podman compose exec" artisan ARGS="make:filament-user --panel=admin"`), sign in at `http://localhost:8111/admin/login`, and create a key at `/admin/api-keys`. See [Production deployment](../self-hosting/deployment.md) and [Authentication reference](../reference/authentication.md) for panel details.
+
+Export `BASE_URL` (the full origin without `/api/v1`, matching `EDGE_PORT` if you changed it) and store your `envai_sk_...` token (without the `Bearer` word or quotes) in `ENVAI_API_KEY`:
+
+```bash
+export BASE_URL="http://localhost:8111"
+read -r -s -p "Paste envai_sk_ token: " ENVAI_API_KEY && echo
+export ENVAI_API_KEY
+```
+
+Confirm your client variables work against the synced catalog through the edge proxy:
+
+```bash
+curl --fail-with-body --silent --show-error \
+  -H "Authorization: Bearer $ENVAI_API_KEY" \
+  -H "Accept: application/json" \
+  "$BASE_URL/api/v1/models" \
+  | jq -e '.object == "list" and (.data | length > 0)'
+```
+
+When that command prints `true`, your local server is ready for client API traffic.
 
 ## Stopping and managing the stack
 
-To stop the containers while keeping your PostgreSQL volume intact:
+To stop all containers while preserving your PostgreSQL data volume:
 
 ```bash
 make COMPOSE="podman compose --profile edge" DC="podman compose exec" down
 ```
 
-The `--profile edge` override makes sure the optional `edge` container stops too. With Docker, run `make COMPOSE="docker compose --profile edge" down`.
+Passing `--profile edge` ensures the optional `edge` container is stopped alongside the default services. Docker users run `make COMPOSE="docker compose --profile edge" down`.
 
-Avoid `make ... clean` (`compose down -v`) and `make ... fresh` (`php artisan migrate:fresh --seed`) unless you intentionally want to destroy your local database and all created API keys, agents, teams, workspaces, and chats.
+Avoid `make ... clean` and `make ... fresh` unless you intend to erase local data. `clean` runs `compose down -v`, which removes the volumes. `fresh` (alias `migrate-fresh`) runs `php artisan migrate:fresh --seed`, which drops and recreates every table but leaves the volume in place. Either way, all API keys, agents, teams, workspaces, and chats are lost.
 
-## Troubleshooting
+If `scheduler` or `queue-worker` exited during the very first boot before `composer install` finished, do not run `make ... restart`, which stops the `edge` profile. Instead, restart the PHP containers directly with the `edge` profile enabled:
 
-- Port `80` bind error (`rootlessport cannot expose privileged port 80` or `address already in use`): export `APP_PORT=8080` and `APP_URL=http://localhost:8080` in your shell as described above, then re-run `make COMPOSE="podman compose" DC="podman compose exec" up-edge`.
-- Changes to `.env` are not picked up by running containers: restarting a container does not re-evaluate `compose.yaml` environment interpolation. Re-run `make COMPOSE="podman compose" DC="podman compose exec" up-edge` so Compose recreates any container whose environment changed.
-- `scheduler` or `queue-worker` exited during first boot before `vendor/autoload.php` existed: `make ... restart` runs `compose down` and `compose up -d` without `--profile edge`, which stops the `edge` proxy. Restart the PHP workers directly with the `edge` profile enabled instead:
+```bash
+podman compose --profile edge restart control-plane scheduler queue-worker
+```
 
-  ```bash
-  podman compose --profile edge restart control-plane scheduler queue-worker
-  ```
-
-  Docker users replace `podman` with `docker` in that command.
-
-- Composer fails to fetch `digitalygo/laravel-action-request`: `apps/control-plane/composer.json` installs `digitalygo/laravel-action-request` (`dev-alpha`) from `https://github.com/digitalygo/laravel-action-request.git`. If `composer install` cannot clone that repository, check your outbound network and GitHub credentials for access to that VCS URL.
+Docker users replace `podman` with `docker` in that command. For additional startup, port, and permission diagnostics, see [Self-hosting troubleshooting](../self-hosting/troubleshooting.md).
 
 ## Next step
 
-Continue to [First agent team](first-agent-team.md) to issue a local API key, sync the OpenRouter model catalog, create an orchestrator and subagent team, and stream your first turn over ATP v3.
+With `BASE_URL` and `ENVAI_API_KEY` exported in your shell, continue to [First agent team](first-agent-team.md) to create an orchestrator and subagent team, bind a chat, and stream your first turn over Agent Team Protocol v3.

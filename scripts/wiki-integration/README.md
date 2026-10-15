@@ -1,5 +1,7 @@
 # Cross-runtime wiki integration
 
+**Scope:** Opt-in local cross-runtime integration harness for contributors verifying managed Wiki V1 behavior across Laravel, the Go execution gateway, and `fake-filesystem-for-agents` (FFS). For public documentation and contributor guides, see the [documentation index](../../docs/index.md), [workspace knowledge](../../docs/guides/workspace-knowledge.md), [testing](../../docs/contributing/testing.md), [Wiki V1 integration](../../docs/wiki.md), [wiki verification](../../docs/wiki-verification.md), and the [execution-plane README](../../apps/execution-plane/README.md).
+
 This opt-in test exercises the actual FFS managed HTTP server, Laravel internal HTTP dispatch, native source conversion, PostgreSQL scheduling and the Go managed team runtime. Paid provider responses are served by a local scripted HTTP server. It does not contact real AI providers, deliver third-party webhooks or provision credentials.
 
 ## Prerequisites

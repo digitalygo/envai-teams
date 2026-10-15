@@ -1,262 +1,211 @@
 # Contributing
 
-Thank you for your interest in contributing to this project.  This document explains how to set up your environment, the coding rules, and the workflow to follow for issues, branches, commits, and pull requests.
+This document defines the canonical contributor workflow and engineering rules for the Envai Teams monorepo. Read it alongside [AGENTS.md](../AGENTS.md) and the relevant developer directives in [`apps/control-plane/substrate/directives/`](../apps/control-plane/substrate/directives/) and client expectations in [`apps/control-plane/substrate/expectations/`](../apps/control-plane/substrate/expectations/). For practical command recipes and subsystem guides, see the [Documentation index](../docs/index.md), [Local installation](../docs/getting-started/installation.md), [Development workflow](../docs/contributing/development.md), and [Testing guide](../docs/contributing/testing.md).
 
-## Code of Conduct
+## Development setup and container workflow
 
-This project is governed by the project’s Code of Conduct, which applies to all spaces including issues, pull requests, discussions, and any community channels.  By participating, you agree to treat all contributors with respect, assume good faith, and follow the reporting and enforcement processes described in the Code of Conduct.
+Run all build, lifecycle, Artisan, Composer, Go, and test commands from the repository root through [Makefile](../Makefile) and [compose.yaml](../compose.yaml). Never use `vendor/bin/sail`, host `php artisan serve`, or legacy `docker-compose exec app` commands.
 
-If you witness or experience unacceptable behavior, follow the reporting instructions in the Code of Conduct so the maintainers can investigate and take appropriate action.
+### Prerequisites and container runtime
 
-## Development Setup
+- Install Podman with `podman compose` (preferred when available and compatible on your workstation) or Docker with `docker compose`.
+- Install Node.js on the host only when running `make test-debug-ui` or the combined `make test` target (`node --test debug-ui/*.test.mjs`).
+- You do not need PHP, Composer, Bun, or Go installed on the host for container-based API tutorials or normal container development; control-plane commands run inside `control-plane` and Go toolchain commands run inside `gateway-dev`.
 
-### Prerequisites
-
-- PHP 8.5+
-- Composer 2.x
-- PostgreSQL
-- Redis
-- Node.js and bun (for front-end assets)
-- Docker and Docker Compose
-
-### Local Setup
+Because `Makefile` defines `COMPOSE := docker compose` and `DC := docker compose exec` with `:=` (which ignores environment exports), pass `COMPOSE` and `DC` as command-line arguments on `make` when using Podman:
 
 ```bash
-# Install PHP dependencies
-composer install
-
-# Install JavaScript dependencies
-bun install
-
-# Copy environment file
-cp .env.example .env
-
-# Generate application key
-php artisan key:generate
-
-# Run migrations
-php artisan migrate
-
-# Seed database (if applicable)
-php artisan db:seed
-
-# Start development server
-php artisan serve
-
-# Compile assets (in a separate terminal)
-bun dev
+make COMPOSE="podman compose" DC="podman compose exec" ps
 ```
 
-### Docker Setup (Optional)
+Docker users omit `COMPOSE` and `DC`. For first-time `.env` initialization, rootless port exports (`APP_PORT=8080` and `APP_URL=http://localhost:8080`), and starting the local stack (`make ... install`, `make ... up`, `make ... up-edge`), follow [Local installation](../docs/getting-started/installation.md). For daily PHP and Go container recipes, see [Development workflow](../docs/contributing/development.md).
+
+### Environment configuration and secrets
+
+- `.env` files must store **only secrets** (API keys, passwords, salts, tokens). Runtime settings such as `APP_URL`, `APP_DEBUG`, locales, log channels, service URLs, and toggles must live in versioned configuration or explicit `environment` entries in [compose.yaml](../compose.yaml).
+- `compose.yaml` must **never** use `env_file`. Declare each variable explicitly under `environment` so contributors immediately see which secrets they must provide via `${VAR_NAME}` placeholders in their local `.env`.
+- A single root `.env` is shared by Compose and bind-mounted into the Laravel control-plane containers.
+- The tracked `.env.example` template retains some legacy non-secret entries; do not silently modify or clear `.env.example` unless your task explicitly scopes that file.
+- Never commit, log, pass inline in shell command arguments, or print secrets or tokens in source code, documentation, test output, or git history.
+
+### Database migrations and seeders
+
+- A single PostgreSQL database serves the monorepo, and `apps/control-plane/database/migrations/` is the sole source of schema changes. Migrations must be incremental and schema-only; the Go execution plane and other services never run migrations or DDL.
+- Test and demo data must live in Laravel seeder classes (`db:seed`), never in data migrations. Seeders that create known credentials must be a no-op outside `local` environments (`APP_ENV=local`).
+- Never run or recommend `migrate:fresh` (`make fresh` / `make migrate-fresh`) or `db:seed` as part of normal or production startup.
+
+## Quality baseline and code standards
+
+### Delta tests and coverage
+
+- Map every executable behavior change to at least one delta test and run those tests, plus any upstream suites they exercise, before finishing.
+- All mapped delta tests must pass. Never weaken, skip, or delete a test to make a run green.
+- Failures outside the delta do not block; report them as out-of-scope signals rather than fixing them inside an unrelated change.
+- Keep line coverage between 80% and 100% on executable lines added or modified by the delta, and report the coverage result with the change. For control-plane endpoints (`Action`, `FormRequest`, and `Resource` classes), maintain at least 90% coverage per action suite, targeting 100%.
+- For non-executable changes such as Markdown documentation, configuration files, or generated artifacts, mark executable tests and coverage N/A with a short justification.
+
+### Contextual file length
+
+- Treat file length as a contextual maintainability control judged together with cohesion and separability, not a numerical cap.
+- Production code normally falls in the 500 to 700 line range. Cohesive tests may reasonably approach 1000 lines.
+- Never thin tests, drop cases, or split cohesive fixtures or long inputs merely to reduce length.
+- Split a file across multiple files only when navigation or maintainability is materially poor and a meaningful boundary by behavior or responsibility exists.
+
+### No-comments policy
+
+This repository enforces a strict no-comments policy across all source code, including PHP, Go, and JavaScript, with no exceptions:
+
+- Never write code comments in any source file (no inline comments, no docblocks, and no `TODO`, `FIXME`, or `HACK` placeholders).
+- Remove commented-out code, dead code, unused imports, and temporary debugging calls (`dd()`, `dump()`, `var_dump()`).
+- Self-explanatory naming, strict types, and small focused functions explain the code. If code seems to need a comment, simplify it or split it into smaller units; document architectural decisions and protocols in Markdown under `docs/`.
+
+### Code style and naming
+
+- Follow PSR-1, PSR-12, and PSR-4 for PHP code, enforced with Laravel Pint via root `make`, and idiomatic package design for Go (`go vet ./...`). Do not change coding style or tooling configurations without prior discussion.
+- Prioritize readability first and follow SOLID, DRY, KISS, and YAGNI.
+- Use `PascalCase` for classes and enums, `camelCase` for methods and variables, `snake_case` for API payload fields, `slug-case` for endpoint paths, and `UPPER_SNAKE_CASE` for constants.
+- Use `declare(strict_types=1);` and declare parameter, return, and property types in PHP.
+
+Verify or apply PHP formatting through the root `Makefile`:
 
 ```bash
-# Start all services
-docker-compose up -d
-
-# Install dependencies inside the app container
-docker-compose exec app composer install
-
-# Run migrations
-docker-compose exec app php artisan migrate
+make COMPOSE="podman compose" DC="podman compose exec" pint ARGS="--test"
+make COMPOSE="podman compose" DC="podman compose exec" pint
 ```
 
-### Environment configuration
+## Action-first API workflow
 
-- `.env` files must store **only secrets** (API keys, passwords, salts, tokens). Runtime settings such as `APP_URL`, `APP_DEBUG`, locales, log channels, and similar toggles must live in versioned configuration (for example, our Docker Compose files).
-- Docker Compose files **must not** use `env_file`. Declare each variable explicitly under `environment` so contributors immediately see which secrets they must provide in their personal `.env`.
-- Non-secret defaults should be hard-coded in Compose (for example, `APP_ENV=production`), while secrets must reference `${VAR_NAME}` placeholders and be documented in `.env.example`.
-- The repository uses a single root `.env` shared by Docker Compose and the Laravel control plane via container bind mount.
+The Laravel control plane (`apps/control-plane/`) uses a strict action-first architecture powered by `digitalygo/laravel-action-request` (with `Lorisleiva\Actions\Concerns\AsAction`):
 
-## No-Comments Policy
+- **1 Action = 1 Endpoint = 1 YouTrack issue**.
+- API routes in `apps/control-plane/routes/api.php` bind directly to Action classes; never create controllers.
+- Avoid N+1 queries by using eager loading and focused queries, use Form Requests for validation and policies/gates for authorization, and return API Resources (or resource-appropriate responses) for consistent JSON output.
 
-This project maintains a strict no-comments policy for all source code (PHP and Go), inspired by the same rule in the Node project.
+### Route-to-action binding and action structure
 
-### What This Means
-
-- No commented-out code; remove it instead of keeping it “just in case”.
-- No dead code; delete unused classes, methods, imports, and variables.
-- No temporary debug code such as `dd()`, `dump()`, `var_dump()`, or logging added only for debugging.
-- No inline comments explaining what code does, and no PHPDoc or Go doc comments for trivial methods and functions where type hints and naming are enough.
-- No placeholder comments like “TODO”, “FIXME”, or “HACK” in source files.
-
-### Why
-
-- Code should be self-explanatory through good naming and structure rather than comments.
-- Comments tend to become outdated and misleading over time, creating maintenance debt.
-- Version control already preserves history, so commented-out code does not need to be kept in files.
-
-### Allowed Exceptions
-
-- Configuration files such as `.env.example` or `config/*.php` where short comments help clarify usage.
-- Doc comments (PHPDoc or Go doc comments) for complex interfaces, public APIs, or where needed for static analysis.
-- Database seeders where brief explanations clarify generated test data.
-- Markdown documentation in `docs/` or similar directories.
-
-### If Code Needs Explanation
-
-- Refactor to improve naming of classes, methods, and variables.
-- Extract smaller, focused methods or classes to clarify intent.
-- Use appropriate patterns (e.g., actions, services) to separate concerns.
-- Document complex decisions in dedicated markdown files (for example, `docs/architecture/` or `docs/security-decisions.md`).
-
-Pull requests that introduce comments outside the allowed exceptions may be rejected or requested to remove those comments.
-
-## Code Style Guidelines
-
-### Standards and Tools
-
-- Follow PSR-1, PSR-12, and PSR-4 for PHP code.
-- Use Laravel Pint to enforce coding standards.
-- Do not change the project’s coding style or tooling configuration without prior discussion.
-
-Run style checks before committing:
-
-```bash
-./vendor/bin/pint --test
-./vendor/bin/pint
-```
-
-### Structure and Size
-
-- Prefer small, focused classes and methods for better readability and maintainability.
-- When files become large or complex, extract logic into services, actions, traits, or additional classes instead of exceeding agreed limits.
-
-### General Principles
-
-- Readability first: Code is read more often than it is written.
-- Follow SOLID, DRY, KISS, and YAGNI to keep the codebase clean and maintainable.
-- Use clear, descriptive names; avoid abbreviations that are not obvious.
-
-### Naming and Types
-
-- Use `PascalCase` for classes and enums, `camelCase` for methods and variables, `snake_case` for api variables, `slug-case` for endpoint path, and `UPPER_SNAKE_CASE` for constants.
-- Use strict typing and declare parameter, return, and property types whenever possible.
-- Keep public interfaces stable and documented when they are part of the project’s public API.
-
-## Laravel Best Practices
-
-- Keep controllers thin: validate input, delegate to actions/services, and return responses.
-- Move domain logic to service classes, actions, or domain models rather than controllers.
-- Use Form Request classes for validation and policies/gates for authorization.
-- Use API Resources for consistent JSON responses in APIs.
-- Avoid N+1 queries by using eager loading and lean, focused queries.
-- Use Action instead of Controllers methods
-- Use one Action for one Endpoint and one Endpoint for one Action
-- Create at least one test file for each Action
-
-Tests should cover critical business flows, edge cases, and any behavior added or changed by your contribution.  Use feature and unit tests as appropriate, and keep them fast and deterministic.
-
-## Action-First API Workflow
-
-This project follows a strict action-first architecture where API routes bind directly to Action classes, completely bypassing controllers. Controllers are being phased out in favor of this streamlined approach.
-
-### Route-to-Action Binding
-
-API routes (e.g., users v1 in `routes/api.php`) must bind directly to Action classes using class references:
+Routes in `apps/control-plane/routes/api.php` reference Action classes directly:
 
 ```php
-Route::group(['prefix' => 'v1'], function () {
-    Route::group(['prefix' => 'users'], function () {
-        Route::get('/', \App\Actions\v1\User\Index::class);
-        Route::get('/{user}', \App\Actions\v1\User\Get::class);
-    });
+Route::prefix('v1')->group(function (): void {
+    Route::get('teams', IndexTeamAction::class);
+    Route::get('teams/{team}', GetTeamAction::class);
 });
 ```
 
-This eliminates the controller layer entirely, with Actions serving as the HTTP entry point.
+Every Action separates domain logic from HTTP transport:
 
-### Action Structure
+- `handle()` contains the domain logic and receives validated input as an `Illuminate\Support\Collection` (never a `FormRequest`), plus any resolved models or dependencies.
+- `asController()` serves as the HTTP entry point, accepts the versioned Form Request, passes `collect($request->validated())` to `handle()`, and returns an API Resource or resource-appropriate HTTP response.
 
-Every Action follows the standard shape using the `lorisleiva/actions` package:
-
-- **`handle()` method** - Contains the core business logic, receives the data as a Collection (never as FormRequest) and any additional dependencies (like authenticated User models)
-- **`asController()` method** - Serves as the HTTP entry point, delegates to `handle()`, and returns API Resources
+The following existing Action (`apps/control-plane/app/Actions/v1/Workspace/UpdateWorkspaceAction.php`) illustrates the structure:
 
 ```php
+<?php
+
+declare(strict_types=1);
+
+namespace App\Actions\v1\Workspace;
+
+use App\Http\Requests\v1\Workspace\UpdateWorkspaceRequest;
+use App\Http\Resources\v1\Workspace\WorkspaceResource;
+use App\Models\Workspace;
 use Illuminate\Support\Collection;
-use AsAction;
-class Index
+use Lorisleiva\Actions\Concerns\AsAction;
+
+final class UpdateWorkspaceAction
 {
-    
-    public function handle(Collection $data, User $user): LengthAwarePaginator
+    use AsAction;
+
+    public function handle(Collection $data, Workspace $workspace): Workspace
     {
-        // Business logic implementation
-        return User::query()->paginate($data->per_page);
+        $workspace->update($data->only(['name', 'metadata'])->all());
+
+        return $workspace;
     }
 
-    public function asController(IndexRequest $request): ResourceCollection
+    public function asController(UpdateWorkspaceRequest $request, Workspace $workspace): WorkspaceResource
     {
-        $users = $this->handle(collect($request->validated()), auth()->user());
-        return new UserCollection($users);
+        return new WorkspaceResource($this->handle(collect($request->validated()), $workspace));
     }
 }
 ```
 
-### Required Components
+### Exclusive scaffolding and mandatory endpoint steps
 
-Each Action MUST include:
-
-1. **Versioned Form Request** - Located in `app/Http/Requests/{version}/{Model}/`, handles validation and authorization
-2. **Pest Feature Test** - Located in `tests/Feature/Http/Actions/{version}/{Model}/`, covers all HTTP scenarios
-3. **API Resource** - Transforms data for consistent JSON responses
-
-Services are optional and should only be created when business logic becomes complex enough to warrant additional orchestration layers.
-
-### Scaffolding Requirements
-
-The exclusive and only supported way to create new Actions/FormRequests/tests is the custom command:
+Generate new Actions, versioned Form Requests, and Pest feature tests exclusively with `make:action-request` via the root `Makefile`. **Manual creation of these files is strictly prohibited.**
 
 ```bash
-php artisan make:action-request {model} {name} {version=v1}
+make COMPOSE="podman compose" DC="podman compose exec" artisan ARGS="make:action-request Workspace Archive v1"
 ```
 
-This command automatically generates:
+The command is illustrative: it generates an Action, a versioned Form Request, and a Pest feature test under the configured folders. Inspect the actual generator output for exact file names and paths, and see the [action-request-development skill](../.agents/skills/action-request-development/SKILL.md) for the configured `{Name}Action` pattern.
 
-- Action class with proper structure and stub
-- Versioned Form Request with base inheritance
-- Pest feature test with initial setup
+Every new control-plane endpoint must follow these steps in order:
 
-**Manual creation of these files is strictly prohibited.**
+1. Run `make COMPOSE="podman compose" DC="podman compose exec" artisan ARGS="make:action-request {Model} {Name} {version}"`.
+2. Register the route in `apps/control-plane/routes/api.php` bound directly to the Action class.
+3. Add authorization (via policies/gates) and validation rules in the generated Form Request.
+4. Create or update the corresponding API Resource under `apps/control-plane/app/Http/Resources/`.
+5. Implement `handle(Collection $data, ...)` and `asController(...)` in the Action (extracting a Service only when complex orchestration warrants it).
+6. Expand the generated Pest feature test to cover all HTTP scenarios and edge cases, maintaining at least 90% coverage for the Action, Form Request, and Resource, targeting 100%.
 
-### Implementation Patterns
+## Shared contracts
 
-When implementing new endpoints, mirror existing patterns:
+`packages/contracts/` holds the canonical schemas and fixtures shared by both planes (see [Shared contracts overview](../packages/contracts/README.md)):
 
-- **Actions**: `app/Actions/v1/User/*` - See `Index.php` and `Get.php` for reference
-- **Form Requests**: `app/Http/Requests/v1/User/*` - Extend versioned base classes for consistency
-- **Tests**: `tests/Feature/Http/Actions/v1/User/*` - Follow the comprehensive testing approach with datasets for edge cases
+- Keep `packages/contracts/openapi.yaml`, `packages/contracts/events.json`, `packages/contracts/wiki.json`, and `packages/contracts/terminal-snapshot.json` synchronized with route and payload changes.
+- Keep `docs/openapi.yaml` byte-identical to `packages/contracts/openapi.yaml`.
+- Never modify `packages/contracts/events-v2.json`; it is a frozen historical ATP v2 schema verified by SHA-256. Current event contracts and examples (`packages/contracts/EXAMPLES.md`) target ATP v3 (`v: 3`).
 
-This architecture ensures consistency, testability, small files, and clear separation of concerns across all API endpoints.
+## Testing and verification
 
-### New Endpoint Workflow
+See [Testing guide](../docs/contributing/testing.md) for full database preflight checks, scoped test commands, and real-PostgreSQL recovery suites.
 
-Every new endpoint must follow these mandatory steps in order:
+### Laravel Pest tests
 
-1. Run `php artisan make:action-request {model} {name} {version=v1}`.
-2. Register the new Action in routes/api.php so the route binds directly to the Action (no controllers).
-3. Edit the generated Form Request to add authorization (via policies) and validation rules.
-4. Create or update the relevant API Resource(s) if the payload needs adjustments.
-5. Implement the Action logic (invoking Services if orchestration is needed) so handle()/asController() stay aligned with the architecture.
-6. Expand the generated Pest feature test to cover all HTTP scenarios and ensure at least 90% coverage for the Action, Form Request, and Resource, targeting 100%.
+`RefreshDatabase` resets the target database, and `apps/control-plane/phpunit.xml` declares `DB_DATABASE=testing` without `force="true"`, so an inherited `DB_DATABASE=laravel` from the bind-mounted root `.env` can wipe your local `laravel` database. Pass `-e DB_DATABASE=testing` in `DC` for `test-laravel` and `test-php`:
 
-<ins>**THIS WORKFLOW IS MANDATORY FOR EVERY NEW ENDPOINT AND MUST BE FOLLOWED WITHOUT DEVIATION.**</ins>
+```bash
+make COMPOSE="podman compose" DC="podman compose exec -e DB_DATABASE=testing" test-laravel
+```
 
-## Git Workflow
+Passing `-e DB_DATABASE=testing` is not by itself a complete guarantee. Before running destructive fixtures, confirm that the dedicated `testing` database exists in `pgsql`, that `db:show --database=pgsql` resolves to `testing`, and that neither an inherited `DB_URL` nor a cached `bootstrap/cache/config.php` overrides the connection target (follow the preflight commands in [Testing guide](../docs/contributing/testing.md)).
 
-### Branching
+### Go execution-plane tests
 
-- `main` is always stable and ready for release.
-- `beta` may be unstable and is used for testing.
-- `alpha` is unstable and intended for development only.
-- Use topic branches: `feature/description`, `fix/description`, `refactor/description`, or `hotfix/description`.
-- Avoid committing directly to `main`, `beta`, `alpha`.
-- A maintainer may push conventional commits directly to the resolved default branch only when the user explicitly authorizes it and both the authenticated publishing account's current repo-admin membership and the applicable configured bypass are verified active. Otherwise the maintainer follows the topic branch and pull request flow. All checks and gates remain required, with a clean fast-forward sync before work, a refetch before publication, and no force pushes or repository policy changes.
+`make test-go` runs `go test ./... $(ARGS)` inside `gateway-dev`, so `ARGS` adds flags across all packages:
 
-### Commit Messages
+```bash
+make COMPOSE="podman compose" test-go ARGS="-race"
+```
 
-This project uses the Conventional Commits specification.
+Because `test-go` fixes the package pattern to `./...`, run scoped package tests through the `go` target:
 
-Format:
+```bash
+make COMPOSE="podman compose" go ARGS="test -race -count=1 ./internal/gateway ./internal/orchestrator"
+```
+
+### Combined, live-provider, and documentation checks
+
+- Run `make COMPOSE="podman compose" DC="podman compose exec -e DB_DATABASE=testing" test` (or `test-all`) to execute `test-go`, `test-laravel`, and `test-debug-ui` (`node --test debug-ui/*.test.mjs` on the host, which requires host Node.js).
+- Run live-provider suites (`test-go-live`, `test-go-live-m7`, `subagent-lab`, `subagent-lab-load`) only on explicit opt-in, forwarding secret keys by environment variable name only:
+  - `test-go-live`, `subagent-lab`, and `subagent-lab-load` call the live OpenRouter API and honor the budget caps `LAB_LIVE_MAX_REQUESTS` and `LAB_LIVE_MAX_COST_USD`.
+  - `test-go-live-m7` is a separate opt-in. It only forwards `ENVAI_VFS_TEST=1` and `ENVAI_SPRITES_TEST=1` and runs the `internal/fakesystem` and `internal/sprites` tests, which may create billable Fly.io Sprites or remote calls. The `LAB_*` caps do not apply to it, so run it only with deliberate authorization and provider-side budget controls.
+  - `test-go-live-compile` compiles the tagged live suite without executing it, so it sends no provider requests, although dependency downloads may use the network.
+- Validate documentation-only changes statically (Markdown linting, relative link checks, `bash -n` on shell snippets, and `git diff --check`) without database mutations or paid API calls.
+
+## Git workflow and pull requests
+
+### Branching and publication
+
+- `main` tracks stable releases, `beta` is used for pre-release testing, and `alpha` is used for active development. Always resolve the repository's configured default branch dynamically rather than hardcoding `alpha` when publishing.
+- Use topic branches (`feature/description`, `fix/description`, `refactor/description`, or `hotfix/description`) and open a pull request instead of committing directly to `main`, `beta`, or `alpha`.
+- Perform a clean fast-forward sync before starting work and refetch before publication. Never force-push, never modify repository branch or protection policies, and never skip required gates or checks.
+- Pushing conventional commits directly to the resolved default branch is permitted only when the user explicitly authorizes it and all of the following are verified active: the authenticated publishing account's current membership in the `repo-admin` team (repository permission alone is not sufficient, and membership is never assumed from earlier sessions), the applicable configured bypass, and the explicit user authorization; otherwise, use a topic branch and pull request.
+
+### Commit messages
+
+Format commit messages according to Conventional Commits:
 
 ```text
 <type>[optional scope]: <description>
@@ -266,74 +215,12 @@ Format:
 [optional footer(s)]
 ```
 
-Common types include:
+Supported types: `feat:`, `fix:`, `docs:`, `style:`, `refactor:`, `perf:`, `test:`, `build:`, `ci:`, and `chore:`. Reference related issues in the footer (for example, `Closes #123` or the YouTrack issue ID).
 
-- `feat:` for new features.
-- `fix:` for bug fixes.
-- `docs:` for documentation-only changes.
-- `style:` for formatting or style changes without logic changes.
-- `refactor:` for restructuring code without changing its behavior (No build needed).
-- `perf:` for performance improvements.
-- `test:` for adding or modifying test files.
-- `build:` for changes that affect the build system or dependencies.
-- `ci:` for continuous integration and deployment configuration changes.
-- `chore:` for routine maintenance tasks or minor updates that don’t affect source code or tests.
+Reserve `docs:` strictly for documentation-only changes. In release automation, `docs:` commits are not release-eligible on their own, although normal CI workflows still run on the push or pull request and any commit range that also contains release-eligible commits will still cut a release. Never add CI skip markers to commits.
 
-Mention related issues (for example, `Closes #123` or `Fixes #456`) in the footer so automation and maintainers can track progress.
+### Pull request process
 
-## Pull Request Process
-
-### Before Submitting
-
-- Ensure your branch is up to date with the target branch and resolve conflicts locally.
-- Run style checks, static analysis, and the test suite (for example, `./vendor/bin/pint --test`, `./vendor/bin/phpstan analyse`, `php artisan test`).
-- Remove debugging statements and any commented or dead code.
-- Update documentation and example configuration files when behavior or requirements change.
-
-### PR Description
-
-Use a clear description that explains:
-
-- What changed and why.
-- Any breaking changes or migration steps required.
-- How reviewers can test the changes (commands, environment, sample requests).
-
-Include checklists such as tests run, documentation updated, and adherence to coding standards to make review easier. Follow the template in the repository.
-
-### Review
-
-- Be respectful and constructive when reviewing others’ work; focus on code and behavior, not the person.
-- As a contributor, respond to all review comments, apply requested changes, and ask for clarification when something is unclear.
-- Maintainers may request additional tests, refactors, or documentation updates before merging.
-
-## Testing
-
-Every action's test suite must maintain at least 90% coverage, with 100% as the target. Contributors should expand the generated Pest tests until that bar is met.
-
-- Write unit tests for pure logic and service classes, and feature tests for HTTP endpoints or user flows.
-- Aim for good coverage on critical paths rather than chasing a specific numeric coverage target.
-
-Common commands:
-
-```bash
-# Run all tests
-php artisan test
-
-# Run with coverage (if configured)
-php artisan test --coverage
-
-# Run tests in parallel
-php artisan test --parallel
-```
-
-When fixing a bug, add a test that fails before your change and passes after, to prevent regressions.
-
-## Questions and Support
-
-If you are unsure about something:
-
-- Check the existing documentation (for example, `README.md`, `docs/` and `thoughts/` directory).
-- Review previous issues and pull requests for similar topics or patterns.
-- Open a new issue or discussion with a clear description of your question or proposal.
-
-Thank you for taking the time to contribute and for helping keep the project healthy, consistent, and welcoming.
+- Before submitting a pull request, sync your branch cleanly with the target branch, run the mapped delta tests and `make ... pint ARGS="--test"`, remove any debug or dead code, and update shared contracts (`packages/contracts/` and `docs/openapi.yaml`) and documentation when behavior changes.
+- In the pull request description, explain what changed and why, note any migration or contract considerations, and record the verification commands executed (or the N/A justification for non-executable changes).
+- During review, keep feedback constructive and focused on code and behavior, respond to review comments before merge, and check [Documentation index](../docs/index.md), [Development workflow](../docs/contributing/development.md), and existing issues or pull requests when questions arise.
