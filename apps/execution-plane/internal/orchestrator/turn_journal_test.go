@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/testredis"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -42,7 +43,7 @@ func journalRuntimeFixture(t *testing.T) (*pgxpool.Pool, *Runtime, CompletionReq
 			t.Fatal(err)
 		}
 	}
-	spool, err := usage.NewSpool(t.TempDir() + "/spool")
+	spool, err := usage.NewSpool(testredis.Options(t), usage.ID("test_"))
 	if err != nil {
 		t.Fatal(err)
 	}

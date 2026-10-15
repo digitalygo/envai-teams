@@ -23,7 +23,7 @@ func NewDurableRecorder(db DB, spool *Spool) *DurableRecorder {
 	return &DurableRecorder{PGRecorder: &PGRecorder{DB: db}, Spool: spool, active: map[string]Intent{}}
 }
 func (r *DurableRecorder) Begin(ctx context.Context, intent Intent) error {
-	if err := r.Spool.Put("invocation_"+intent.ID, observationEnvelope{Intent: intent}); err != nil {
+	if err := r.Spool.Put(ctx, "invocation_"+intent.ID, observationEnvelope{Intent: intent}); err != nil {
 		return err
 	}
 	if err := r.PGRecorder.Begin(ctx, intent); err != nil {
@@ -35,7 +35,7 @@ func (r *DurableRecorder) Begin(ctx context.Context, intent Intent) error {
 	return nil
 }
 func (r *DurableRecorder) Finish(ctx context.Context, intent Intent, observed Observation) error {
-	spoolErr := r.Spool.Put("invocation_"+intent.ID, observationEnvelope{intent, &observed})
+	spoolErr := r.Spool.Put(ctx, "invocation_"+intent.ID, observationEnvelope{intent, &observed})
 	if spoolErr == nil {
 		r.mu.Lock()
 		delete(r.active, intent.ID)
@@ -51,15 +51,16 @@ func (r *DurableRecorder) Finish(ctx context.Context, intent Intent, observed Ob
 	r.mu.Lock()
 	delete(r.active, intent.ID)
 	r.mu.Unlock()
-	_ = r.Spool.Delete("invocation_" + intent.ID)
+	data, _ := json.Marshal(observationEnvelope{intent, &observed})
+	_ = r.Spool.DeleteIf(ctx, "invocation_"+intent.ID, data)
 	return nil
 }
 func (r *DurableRecorder) Recover(ctx context.Context) error {
-	entries, failures := r.Spool.Entries("invocation")
+	entries, failures := r.Spool.Entries(ctx, "invocation")
 	for key, data := range entries {
 		var e observationEnvelope
-		if err := json.Unmarshal(data, &e); err != nil {
-			failures = errors.Join(failures, errors.New("usage: corrupt observation quarantined"), r.Spool.Quarantine(key, data))
+		if err := json.Unmarshal(data, &e); err != nil || key != "invocation_"+e.Intent.ID || e.Intent.OwnerToken == "" || e.Intent.Scope.UserID == "" || e.Intent.Scope.WorkspaceID == "" || e.Intent.Scope.OriginID == "" {
+			failures = errors.Join(failures, errors.New("usage: corrupt observation quarantined"), r.Spool.Quarantine(ctx, key, data))
 			continue
 		}
 		if e.Observation == nil {
@@ -75,18 +76,18 @@ func (r *DurableRecorder) Recover(ctx context.Context) error {
 				continue
 			}
 			if !pending {
-				failures = errors.Join(failures, r.Spool.DeleteIf(key, data))
+				failures = errors.Join(failures, r.Spool.DeleteIf(ctx, key, data))
 			}
 			continue
 		}
 		if err := r.PGRecorder.Finish(ctx, e.Intent, *e.Observation); err != nil {
 			failures = errors.Join(failures, err)
 			if errors.Is(err, ErrObservationConflict) {
-				failures = errors.Join(failures, r.Spool.Quarantine(key, data))
+				failures = errors.Join(failures, r.Spool.Quarantine(ctx, key, data))
 			}
 			continue
 		}
-		failures = errors.Join(failures, r.Spool.DeleteIf(key, data))
+		failures = errors.Join(failures, r.Spool.DeleteIf(ctx, key, data))
 	}
 	return errors.Join(failures, r.RecoverAbandoned(ctx))
 }

@@ -12,7 +12,7 @@ import (
 
 func configureWikiTest(t *testing.T) {
 	t.Helper()
-	for key, value := range map[string]string{"WIKI_ENABLED": "true", "WIKI_CONTROL_PLANE_URL": "http://127.0.0.1:1", "WIKI_SERVICE_TOKEN": "fixture", "FAKESYSTEM_API_URL": "http://127.0.0.1:1", "FAKESYSTEM_MANAGED_TOKEN": "fixture", "FAKESYSTEM_OUTBOX_TOKEN": "fixture", "WIKI_MAINTENANCE_MODEL": "fixture/model", "WIKI_SUPERVISOR_MODEL": "", "WIKI_SUBAGENT_MODEL": "", "WIKI_DECISIONS_MODEL": "", "OPENROUTER_API_KEY": "fixture-not-a-credential", "EXECUTION_USAGE_SPOOL_DIR": t.TempDir() + "/spool"} {
+	for key, value := range map[string]string{"WIKI_ENABLED": "true", "WIKI_CONTROL_PLANE_URL": "http://127.0.0.1:1", "WIKI_SERVICE_TOKEN": "fixture", "FAKESYSTEM_API_URL": "http://127.0.0.1:1", "FAKESYSTEM_MANAGED_TOKEN": "fixture", "FAKESYSTEM_OUTBOX_TOKEN": "fixture", "WIKI_MAINTENANCE_MODEL": "fixture/model", "WIKI_SUPERVISOR_MODEL": "", "WIKI_SUBAGENT_MODEL": "", "WIKI_DECISIONS_MODEL": "", "OPENROUTER_API_KEY": "fixture-not-a-credential", "EXECUTION_USAGE_REDIS_PREFIX": "test:wiki"} {
 		t.Setenv(key, value)
 	}
 }
@@ -160,8 +160,17 @@ func TestWikiWiringRecoveryShutdownAndRequiredSpool(t *testing.T) {
 		t.Fatal(err)
 	}
 	stop()
-	t.Setenv("EXECUTION_USAGE_SPOOL_DIR", "")
+	t.Setenv("EXECUTION_USAGE_REDIS_PREFIX", "")
 	if _, err = wireWiki(ctx, rt, provider, pool); err == nil {
-		t.Fatal("missing durable volume silently accepted")
+		t.Fatal("missing Redis prefix silently accepted")
+	}
+}
+
+func TestUsageSpoolRejectsInvalidRedisURLWithWikiDisabled(t *testing.T) {
+	configureWikiTest(t)
+	t.Setenv("WIKI_ENABLED", "false")
+	t.Setenv("REDIS_URL", "://invalid")
+	if _, err := wireWiki(context.Background(), nil, nil, nil); err == nil {
+		t.Fatal("invalid Redis URL accepted")
 	}
 }

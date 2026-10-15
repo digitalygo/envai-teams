@@ -27,6 +27,7 @@ Queste regole valgono per il deploy definitivo così come per alpha, salvo decis
 - Un solo DBMS PostgreSQL. Per il database AaaS, Laravel è l'unico owner dello schema: le tabelle si creano sempre e soltanto con migration Laravel in `apps/control-plane/database/migrations`. Nessun altro piano o servizio crea o altera quelle tabelle.
 - Go non esegue mai DDL e non migra: solo `SELECT`, `INSERT` e `UPDATE` con un ruolo limitato.
 - Go si connette tramite PgBouncer in modalità transazionale su `pgbouncer:6432`; Laravel si connette direttamente a `pgsql:5432`.
+- Lo spool di execution usage e terminali usa `REDIS_URL` o `REDIS_ADDR` e un `EXECUTION_USAGE_REDIS_PREFIX` distinto per deployment (ad esempio `envai:alpha:execution-usage`), identico su tutte le repliche. Non usa più directory o volumi. La perdita Redis può lasciare costi pending e turni interrotti; i record già committati su PostgreSQL sopravvivono. Vedi [il runbook](execution-usage-recovery.md).
 - Redis è uno solo, condiviso. Nessun secondo Redis, nessun datastore di chiavi durevole, nessun KMS o Vault.
 - Redis gira senza RDB, AOF, volumi, snapshot e backup. Le chiavi di unwrapping dei media vivono solo in Redis con TTL assoluto, senza refresh.
 - I backup di PostgreSQL sono ammessi e attesi. La riservatezza dei media dopo due ore dipende dalla cifratura dei dati su database e S3 più la scadenza volatile delle chiavi Redis, non dall'assenza di backup Postgres.

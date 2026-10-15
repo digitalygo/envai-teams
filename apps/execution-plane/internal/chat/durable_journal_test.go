@@ -4,17 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
-	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
-	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"os"
 	"path/filepath"
 	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/testredis"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func reviewChatJournal(t *testing.T) (*pgxpool.Pool, *completions.Journal, *Manager, *fakeProvider, *Chat) {
@@ -39,7 +41,7 @@ func reviewChatJournal(t *testing.T) (*pgxpool.Pool, *completions.Journal, *Mana
 			t.Fatal(err)
 		}
 	}
-	spool, err := usage.NewSpool(t.TempDir() + "/spool")
+	spool, err := usage.NewSpool(testredis.Options(t), usage.ID("test_"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +192,7 @@ func TestChatDoesNotPublishLocalTerminalBeforeDatabaseAuthority(t *testing.T) {
 	if !c.TurnInProgress() {
 		t.Fatal("turn stopped waiting before canonical terminal")
 	}
-	bSpool, err := usage.NewSpool(t.TempDir() + "/node-b")
+	bSpool, err := usage.NewSpool(testredis.Options(t), usage.ID("test_"))
 	if err != nil {
 		t.Fatal(err)
 	}

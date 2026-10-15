@@ -43,7 +43,7 @@ func TestAcceptedProtocolSurvivesSpoolTerminalAndRecovery(t *testing.T) {
 		if err := json.Unmarshal(raw, &record); err != nil || record.ProtocolVersion != 3 {
 			t.Fatal(string(raw), err)
 		}
-		entry, err := rt.journal.Spool.Entry("turn_" + request.CompletionID)
+		entry, err := rt.journal.Spool.Entry(ctx, "turn_"+request.CompletionID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -134,7 +134,11 @@ func TestExpiredLegacyTurnProducesV3RecoveryWithAcceptedProvenance(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err = rt.journal.Spool.Delete("turn_" + request.CompletionID); err != nil {
+			entry, err := rt.journal.Spool.Entry(context.Background(), "turn_"+request.CompletionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = rt.journal.Spool.DeleteIf(context.Background(), "turn_"+request.CompletionID, entry); err != nil {
 				t.Fatal(err)
 			}
 			record := completions.Record{ProtocolVersion: version, ID: request.CompletionID, UserID: request.UserID, WorkspaceID: request.WorkspaceID, ChatID: request.ChatID, TeamID: request.TeamID, StartedAt: claim.StartedAt, CostUnknown: true}

@@ -197,7 +197,7 @@ services:
             OPENROUTER_ACCOUNT_ID: "${OPENROUTER_ACCOUNT_ID:-default}"
             OPENROUTER_DECISIONS_URL: "${OPENROUTER_DECISIONS_URL:-https://openrouter.ai/api/alpha/decisions}"
             WIKI_ENABLED: "${WIKI_ENABLED:-false}"
-            EXECUTION_USAGE_SPOOL_DIR: "${EXECUTION_USAGE_SPOOL_DIR:-/var/lib/envai/usage}"
+            EXECUTION_USAGE_REDIS_PREFIX: "envai:local:execution-usage"
             WIKI_CONTROL_PLANE_URL: "${WIKI_CONTROL_PLANE_URL:-http://control-plane}"
             WIKI_SERVICE_TOKEN: "${WIKI_SERVICE_TOKEN:-}"
             FAKESYSTEM_MANAGED_TOKEN: "${FAKESYSTEM_MANAGED_TOKEN:-}"
@@ -213,8 +213,6 @@ services:
             EXA_API_KEY: "${EXA_API_KEY:-}"
             CHAT_CONTEXT_WINDOW_TOKENS: "${CHAT_CONTEXT_WINDOW_TOKENS:-128000}"
             EXECUTION_SIGNING_KEK: "${EXECUTION_SIGNING_KEK:-}"
-        volumes:
-            - envai-usage-spool:/var/lib/envai/usage
         networks:
             - sail
         depends_on:
@@ -287,8 +285,6 @@ networks:
         driver: bridge
 
 volumes:
-    envai-usage-spool:
-        driver: local
     sail-pgsql:
         driver: local
     gateway-dev-gomod:

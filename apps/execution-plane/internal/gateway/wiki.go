@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/decisions"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
@@ -92,7 +93,14 @@ func wireWiki(ctx context.Context, rt *orchestrator.Runtime, provider *orchestra
 	if err != nil {
 		return nil, err
 	}
-	spool, err := usage.NewSpool(os.Getenv("EXECUTION_USAGE_SPOOL_DIR"))
+	redisClient, err := auth.NewRedisClient(auth.ConfigFromEnv())
+	if err != nil {
+		return nil, err
+	}
+	options := *redisClient.Options()
+	options.Dialer = nil
+	_ = redisClient.Close()
+	spool, err := usage.NewSpool(&options, os.Getenv("EXECUTION_USAGE_REDIS_PREFIX"))
 	if err != nil {
 		return nil, err
 	}
@@ -110,12 +118,24 @@ func wireWiki(ctx context.Context, rt *orchestrator.Runtime, provider *orchestra
 		defer close(journalDone)
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
+		lastBacklog := time.Time{}
 		for {
 			runCtx, cancel := context.WithTimeout(recoveryCtx, 10*time.Second)
 			err := journal.Recover(runCtx)
 			cancel()
 			if err != nil {
 				log.Printf("turn recovery pending")
+			}
+			if time.Since(lastBacklog) >= 30*time.Second {
+				lastBacklog = time.Now()
+				backlogCtx, backlogCancel := context.WithTimeout(recoveryCtx, time.Second)
+				backlog, backlogErr := spool.Backlog(backlogCtx)
+				backlogCancel()
+				if backlogErr != nil {
+					log.Printf("execution spool backlog unavailable")
+				} else {
+					log.Printf("execution spool backlog invocations=%d turns=%d quarantined=%d", backlog.Invocations, backlog.Turns, backlog.Quarantined)
+				}
 			}
 			select {
 			case <-recoveryCtx.Done():

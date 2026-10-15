@@ -21,7 +21,7 @@ func TestReviewKnownTerminalBeyondSpoolBatch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = j.Spool.Put("turn_"+rec.ID, terminalFixture(rec, claim)); err != nil {
+		if err = j.Spool.Put(ctx, "turn_"+rec.ID, terminalFixture(rec, claim)); err != nil {
 			t.Fatal(err)
 		}
 	}

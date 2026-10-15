@@ -2,13 +2,14 @@ package gateway
 
 import (
 	"context"
-	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 
+	"encoding/base64"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/pashagolub/pgxmock/v4"
 )
 
@@ -206,14 +207,17 @@ func TestNewRouterClientToolsEnv(t *testing.T) {
 }
 
 func TestMain(m *testing.M) {
-	dir, err := os.MkdirTemp("", "envai-gateway-spool-")
+	server, err := miniredis.Run()
 	if err != nil {
 		panic(err)
 	}
-	if err = os.Setenv("EXECUTION_USAGE_SPOOL_DIR", dir); err != nil {
+	if err = os.Setenv("REDIS_URL", "redis://"+server.Addr()); err != nil {
+		panic(err)
+	}
+	if err = os.Setenv("EXECUTION_USAGE_REDIS_PREFIX", "test:gateway"); err != nil {
 		panic(err)
 	}
 	code := m.Run()
-	_ = os.RemoveAll(dir)
+	server.Close()
 	os.Exit(code)
 }

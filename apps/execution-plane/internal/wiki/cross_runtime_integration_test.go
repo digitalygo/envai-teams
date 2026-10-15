@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,6 +17,7 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/decisions"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/testredis"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/wiki"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -242,7 +242,7 @@ func TestCrossRuntimeWikiLifecycle(t *testing.T) {
 	if providerFailure.Load() != nil {
 		t.Fatal(providerFailure.Load())
 	}
-	spool, err := usage.NewSpool(filepath.Join(t.TempDir(), "spool"))
+	spool, err := usage.NewSpool(testredis.Options(t), usage.ID("test_"))
 	if err != nil {
 		t.Fatal(err)
 	}

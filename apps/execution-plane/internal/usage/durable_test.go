@@ -3,11 +3,11 @@ package usage
 import (
 	"context"
 	"errors"
-	"os"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/testredis"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -26,7 +26,7 @@ func TestDurableObservationRecoversAfterDatabaseOutageAndRestart(t *testing.T) {
 	pool, scope := usageDB(t)
 	ctx := WithScope(context.Background(), scope)
 	db := &outageDB{DB: pool}
-	spool, err := NewSpool(t.TempDir() + "/spool")
+	spool, err := NewSpool(testredis.Options(t), ID("test_"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestDurableObservationRecoversAfterDatabaseOutageAndRestart(t *testing.T) {
 	if _, err = Prepare(ctx, r, "openrouter", "account", "model", ""); !errors.Is(err, ErrUntracked) {
 		t.Fatal(err)
 	}
-	entries, err := spool.Entries("invocation")
+	entries, err := spool.Entries(ctx, "invocation")
 	if err != nil || len(entries) != 2 {
 		t.Fatal(entries, err)
 	}
@@ -74,7 +74,7 @@ func TestDurableObservationRecoversAfterDatabaseOutageAndRestart(t *testing.T) {
 func TestDurableAbandonedCallStaysUnknownAndLateResultReconciles(t *testing.T) {
 	pool, scope := usageDB(t)
 	ctx := WithScope(context.Background(), scope)
-	spool, err := NewSpool(t.TempDir() + "/spool")
+	spool, err := NewSpool(testredis.Options(t), ID("test_"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestOpenScopeAndRevisionAndOwnership(t *testing.T) {
 func TestInvocationLeaseCannotRenewAfterWaitingPastDatabaseExpiry(t *testing.T) {
 	pool, scope := usageDB(t)
 	ctx := WithScope(context.Background(), scope)
-	spool, err := NewSpool(t.TempDir() + "/spool")
+	spool, err := NewSpool(testredis.Options(t), ID("test_"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +197,7 @@ func TestDurableRunReportsStorageFailureAndStops(t *testing.T) {
 	pool, _ := usageDB(t)
 	db := &outageDB{DB: pool}
 	db.offline.Store(true)
-	spool, err := NewSpool(t.TempDir() + "/spool")
+	spool, err := NewSpool(testredis.Options(t), ID("test_"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,10 +227,10 @@ func TestDurableRunReportsStorageFailureAndStops(t *testing.T) {
 	}
 }
 
-func TestDurableCorruptAndConflictingFilesDoNotBlockOtherObservations(t *testing.T) {
+func TestDurableCorruptAndConflictingRecordsDoNotBlockOtherObservations(t *testing.T) {
 	pool, scope := usageDB(t)
 	ctx := WithScope(context.Background(), scope)
-	spool, err := NewSpool(t.TempDir() + "/spool")
+	spool, err := NewSpool(testredis.Options(t), ID("test_"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,13 +250,13 @@ func TestDurableCorruptAndConflictingFilesDoNotBlockOtherObservations(t *testing
 	}
 	different := o
 	different.RequestID = "conflict"
-	if err = spool.Put("invocation_"+a.ID, observationEnvelope{a, &different}); err != nil {
+	if err = spool.Put(ctx, "invocation_"+a.ID, observationEnvelope{a, &different}); err != nil {
 		t.Fatal(err)
 	}
-	if err = spool.Put("invocation_"+b.ID, observationEnvelope{b, &o}); err != nil {
+	if err = spool.Put(ctx, "invocation_"+b.ID, observationEnvelope{b, &o}); err != nil {
 		t.Fatal(err)
 	}
-	if err = spool.Put("invocation_corrupt", []string{"unexpected"}); err != nil {
+	if err = spool.Put(ctx, "invocation_corrupt", []string{"unexpected"}); err != nil {
 		t.Fatal(err)
 	}
 	if err = r.Recover(ctx); err == nil {
@@ -273,8 +273,7 @@ func TestDurableCorruptAndConflictingFilesDoNotBlockOtherObservations(t *testing
 func TestDurableStorageFailureFallsBackToKnownDatabaseOnly(t *testing.T) {
 	pool, scope := usageDB(t)
 	ctx := WithScope(context.Background(), scope)
-	dir := t.TempDir() + "/spool"
-	spool, err := NewSpool(dir)
+	spool, err := NewSpool(testredis.Options(t), ID("test_"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,9 +283,7 @@ func TestDurableStorageFailureFallsBackToKnownDatabaseOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = os.RemoveAll(dir); err != nil {
-		t.Fatal(err)
-	}
+	spool.Close()
 	if err = Complete(ctx, r, a, Observation{Status: "completed"}); err != nil {
 		t.Fatal(err)
 	}

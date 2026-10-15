@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/testredis"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -53,7 +54,7 @@ func journalFixture(t *testing.T) (*pgxpool.Pool, *Journal, Record) {
 			t.Fatal(err)
 		}
 	}
-	spool, err := usage.NewSpool(t.TempDir() + "/spool")
+	spool, err := usage.NewSpool(testredis.Options(t), usage.ID("test_"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +149,7 @@ func TestJournalKnownTerminalRecoversAfterDatabaseOutage(t *testing.T) {
 	if err = pool.QueryRow(ctx, `SELECT status FROM execution_turn_journal WHERE turn_id=$1`, r.ID).Scan(&status); err != nil || status != "completed" {
 		t.Fatal(status, err)
 	}
-	entries, err := j.Spool.Entries("turn")
+	entries, err := j.Spool.Entries(ctx, "turn")
 	if err != nil || len(entries) != 0 {
 		t.Fatal(entries, err)
 	}
@@ -260,7 +261,7 @@ func TestJournalStorageAndDatabaseFailuresFailClosedAndKnownTerminalSurvives(t *
 		t.Fatal("running snapshot")
 	}
 	terminal := terminalFixture(r, claim)
-	if err = j.Spool.Put("turn_corrupt", []string{"invalid"}); err != nil {
+	if err = j.Spool.Put(ctx, "turn_corrupt", []string{"invalid"}); err != nil {
 		t.Fatal(err)
 	}
 	if err = j.Finish(ctx, terminal); err != nil {
@@ -283,8 +284,7 @@ func TestJournalStorageAndDatabaseFailuresFailClosedAndKnownTerminalSurvives(t *
 		t.Fatal("offline snapshot")
 	}
 	db.offline.Store(false)
-	dir := t.TempDir() + "/spool"
-	j.Spool, err = usage.NewSpool(dir)
+	j.Spool, err = usage.NewSpool(testredis.Options(t), usage.ID("test_"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,9 +295,7 @@ func TestJournalStorageAndDatabaseFailuresFailClosedAndKnownTerminalSurvives(t *
 		t.Fatal(err)
 	}
 	nextTerminal := terminalFixture(next, nextClaim)
-	if err = os.RemoveAll(dir); err != nil {
-		t.Fatal(err)
-	}
+	j.Spool.Close()
 	if err = j.Finish(ctx, nextTerminal); err != nil {
 		t.Fatal("database durable terminal should survive spool failure", err)
 	}
@@ -311,7 +309,7 @@ func TestSeparateNodeSpoolsKeepOneCanonicalTerminalAndReconcileLateCost(t *testi
 	ctx := context.Background()
 	dbA := &journalDB{DB: pool}
 	a.DB = dbA
-	spoolB, err := usage.NewSpool(t.TempDir() + "/node-b")
+	spoolB, err := usage.NewSpool(testredis.Options(t), usage.ID("test_"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,7 +367,7 @@ func TestSeparateNodeSpoolsKeepOneCanonicalTerminalAndReconcileLateCost(t *testi
 func TestSeparateNodeTerminalRecoveryRaceIsCanonical(t *testing.T) {
 	pool, a, r := journalFixture(t)
 	ctx := context.Background()
-	spoolB, err := usage.NewSpool(t.TempDir() + "/node-b")
+	spoolB, err := usage.NewSpool(testredis.Options(t), usage.ID("test_"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,7 +377,7 @@ func TestSeparateNodeTerminalRecoveryRaceIsCanonical(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = a.Spool.Put("turn_"+r.ID, terminalFixture(r, claim)); err != nil {
+	if err = a.Spool.Put(ctx, "turn_"+r.ID, terminalFixture(r, claim)); err != nil {
 		t.Fatal(err)
 	}
 	_, err = pool.Exec(ctx, `UPDATE execution_turn_journal SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE turn_id=$1`, r.ID)

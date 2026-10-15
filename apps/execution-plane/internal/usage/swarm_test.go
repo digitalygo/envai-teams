@@ -2,17 +2,17 @@ package usage
 
 import (
 	"context"
-	"os"
 	"testing"
 	"time"
+
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/testredis"
 )
 
-func TestDurableLostNodeVolumeLeavesUnknownPending(t *testing.T) {
+func TestDurableRedisDataLossLeavesUnknownPending(t *testing.T) {
 	pool, scope := usageDB(t)
 	ctx := WithScope(context.Background(), scope)
 	dbA := &outageDB{DB: pool}
-	dir := t.TempDir() + "/node-a"
-	spoolA, err := NewSpool(dir)
+	spoolA, err := NewSpool(testredis.Options(t), ID("test_"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,11 +26,11 @@ func TestDurableLostNodeVolumeLeavesUnknownPending(t *testing.T) {
 	if err = Complete(ctx, a, intent, Observation{Status: "completed", Cost: &cost, Currency: "USD", FinishedAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
-	spoolA.Close()
-	if err = os.RemoveAll(dir); err != nil {
+	if err = spoolA.client.Del(ctx, spoolA.keys("invocation")...).Err(); err != nil {
 		t.Fatal(err)
 	}
-	spoolB, err := NewSpool(t.TempDir() + "/node-b")
+	spoolA.Close()
+	spoolB, err := NewSpool(testredis.Options(t), ID("test_"))
 	if err != nil {
 		t.Fatal(err)
 	}

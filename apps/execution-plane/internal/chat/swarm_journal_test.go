@@ -4,14 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
-	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
-	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
-	"github.com/jackc/pgx/v5"
 	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/testredis"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
+	"github.com/jackc/pgx/v5"
 )
 
 type swarmPartitionDB struct {
@@ -30,7 +32,15 @@ func TestDurableSwarmChatDoesNotEmitLocalOnlyTerminal(t *testing.T) {
 	ctx := context.Background()
 	dbA := &swarmPartitionDB{DB: pool}
 	a.DB = dbA
-	bSpool, err := usage.NewSpool(t.TempDir() + "/node-b")
+	options := testredis.Options(t)
+	prefix := usage.ID("shared_")
+	shared, err := usage.NewSpool(options, prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shared.Close()
+	a.Spool = shared
+	bSpool, err := usage.NewSpool(options, prefix)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +56,7 @@ func TestDurableSwarmChatDoesNotEmitLocalOnlyTerminal(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	localKnown := false
 	for time.Now().Before(deadline) {
-		raw, e := a.Spool.Entry("turn_" + id)
+		raw, e := a.Spool.Entry(ctx, "turn_"+id)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -58,7 +68,7 @@ func TestDurableSwarmChatDoesNotEmitLocalOnlyTerminal(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	if !localKnown {
-		t.Fatal("node A did not persist local terminal evidence")
+		t.Fatal("node A did not persist shared terminal evidence")
 	}
 	time.Sleep(100 * time.Millisecond)
 	for _, e := range c.Replay(0) {
@@ -80,7 +90,7 @@ func TestDurableSwarmChatDoesNotEmitLocalOnlyTerminal(t *testing.T) {
 	if err = json.Unmarshal(canonical, &stored); err != nil {
 		t.Fatal(err)
 	}
-	if stored["event_type"] != orchestrator.EventTurnFailed {
+	if stored["event_type"] != orchestrator.EventTurnCompleted {
 		t.Fatal(stored)
 	}
 	dbA.offline.Store(false)
@@ -139,7 +149,7 @@ func TestDurableSwarmLostCommitAcknowledgmentKeepsCommittedTerminal(t *testing.T
 	ctx := context.Background()
 	db := &swarmLostCommitAckDB{DB: pool}
 	a.DB = db
-	spoolB, err := usage.NewSpool(t.TempDir() + "/other-node")
+	spoolB, err := usage.NewSpool(testredis.Options(t), usage.ID("test_"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -42,7 +42,7 @@ func (j *Journal) Accept(ctx context.Context, r Record) (Claim, error) {
 		return Claim{}, protocol.ErrUpgradeRequired
 	}
 	claim := Claim{ProtocolVersion: r.ProtocolVersion, TurnID: r.ID, Token: usage.ID("claim_"), Fence: 1, StartedAt: r.StartedAt}
-	if err := j.Spool.Put("turn_"+r.ID, Terminal{Claim: claim, Record: r}); err != nil {
+	if err := j.Spool.Put(ctx, "turn_"+r.ID, Terminal{Claim: claim, Record: r}); err != nil {
 		return Claim{}, err
 	}
 	tx, err := j.DB.Begin(ctx)
@@ -106,7 +106,7 @@ func (j *Journal) Finish(ctx context.Context, t Terminal) error {
 	if err := j.checkTerminalClaim(ctx, t); errors.Is(err, ErrTurnClaim) {
 		return err
 	}
-	if err := j.Spool.Put("turn_"+t.Claim.TurnID, t); err != nil {
+	if err := j.Spool.Put(ctx, "turn_"+t.Claim.TurnID, t); err != nil {
 		if dbErr := j.persist(ctx, t, false); dbErr != nil {
 			return errors.Join(err, dbErr)
 		}
@@ -118,7 +118,7 @@ func (j *Journal) Finish(ctx context.Context, t Terminal) error {
 		}
 		return errors.Join(ErrTurnPending, err)
 	}
-	_ = j.Spool.Delete("turn_" + t.Claim.TurnID)
+	_ = j.Spool.DeleteIf(ctx, "turn_"+t.Claim.TurnID, mustJSON(t))
 	return nil
 }
 func (j *Journal) persist(ctx context.Context, t Terminal, recovery bool) error {
@@ -193,11 +193,11 @@ func (j *Journal) writeTerminal(ctx context.Context, tx pgx.Tx, t Terminal) erro
 }
 
 func (j *Journal) Recover(ctx context.Context) error {
-	entries, failures := j.Spool.Entries("turn")
+	entries, failures := j.Spool.Entries(ctx, "turn")
 	for key, data := range entries {
 		var terminal Terminal
-		if err := json.Unmarshal(data, &terminal); err != nil {
-			failures = errors.Join(failures, errors.New("completions: corrupt terminal quarantined"), j.Spool.Quarantine(key, data))
+		if err := json.Unmarshal(data, &terminal); err != nil || !validSpoolTerminal(key, terminal) {
+			failures = errors.Join(failures, errors.New("completions: corrupt terminal quarantined"), j.Spool.Quarantine(ctx, key, data))
 			continue
 		}
 		if terminal.EventType == "" {
@@ -213,18 +213,18 @@ func (j *Journal) Recover(ctx context.Context) error {
 				continue
 			}
 			if !running {
-				failures = errors.Join(failures, j.Spool.DeleteIf(key, data))
+				failures = errors.Join(failures, j.Spool.DeleteIf(ctx, key, data))
 			}
 			continue
 		}
 		if err := j.persist(ctx, terminal, true); err != nil {
 			failures = errors.Join(failures, err)
 			if errors.Is(err, ErrTurnClaim) {
-				failures = errors.Join(failures, j.Spool.Quarantine(key, data))
+				failures = errors.Join(failures, j.Spool.Quarantine(ctx, key, data))
 			}
 			continue
 		}
-		failures = errors.Join(failures, j.Spool.DeleteIf(key, data))
+		failures = errors.Join(failures, j.Spool.DeleteIf(ctx, key, data))
 	}
 	return errors.Join(failures, j.recoverExpired(ctx))
 }
@@ -234,7 +234,7 @@ func (j *Journal) recoverExpired(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	rows, err := tx.Query(ctx, `SELECT turn_id,claim_token,fence,completion_payload FROM execution_turn_journal WHERE status='running' AND lease_expires_at<=clock_timestamp() FOR UPDATE SKIP LOCKED LIMIT 100`)
+	rows, err := tx.Query(ctx, `SELECT turn_id,claim_token,fence,completion_payload FROM execution_turn_journal WHERE status='running' AND lease_expires_at<=clock_timestamp() ORDER BY lease_expires_at,turn_id LIMIT 100`)
 	if err != nil {
 		return err
 	}
@@ -257,72 +257,102 @@ func (j *Journal) recoverExpired(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err = tx.Rollback(ctx); err != nil {
+		return err
+	}
 	for _, t := range terminals {
-		var expired bool
-		if err = tx.QueryRow(ctx, `SELECT lease_expires_at<=clock_timestamp() FROM execution_turn_journal WHERE turn_id=$1`, t.Claim.TurnID).Scan(&expired); err != nil {
-			return err
-		}
-		if !expired {
-			continue
-		}
-		raw, readErr := j.Spool.Entry("turn_" + t.Claim.TurnID)
+		raw, readErr := j.Spool.Entry(ctx, "turn_"+t.Claim.TurnID)
 		if readErr != nil {
 			return readErr
 		}
-		if len(raw) > 0 {
-			var known Terminal
-			if decodeErr := json.Unmarshal(raw, &known); decodeErr == nil && known.EventType != "" && known.Claim.TurnID == t.Claim.TurnID && known.Claim.Token == t.Claim.Token && known.Claim.Fence == t.Claim.Fence && known.Record.UserID == t.Record.UserID && known.Record.WorkspaceID == t.Record.WorkspaceID && known.Record.ChatID == t.Record.ChatID && known.Record.TeamID == t.Record.TeamID {
-				if err = j.writeTerminal(ctx, tx, known); err != nil {
-					return err
-				}
-				continue
-			}
-		}
-		_, err = tx.Exec(ctx, `UPDATE ai_usage_scopes SET close_requested_at=COALESCE(close_requested_at,clock_timestamp()),status=CASE WHEN EXISTS(SELECT 1 FROM ai_invocations i WHERE i.origin_type='turn' AND i.origin_id=$1 AND i.status IN ('prepared','submitting','running')) THEN 'open' ELSE 'closed' END,revision=revision+1,updated_at=clock_timestamp() WHERE origin_type='turn' AND origin_id=$1 AND user_id=$2 AND workspace_id=$3`, t.Claim.TurnID, t.Record.UserID, t.Record.WorkspaceID)
-		if err != nil {
+		if err = j.recoverExpiredTurn(ctx, t, raw); err != nil {
 			return err
 		}
-		snapshot, err := usage.ReadSummary(ctx, tx, usage.Scope{UserID: t.Record.UserID, WorkspaceID: t.Record.WorkspaceID, ChatID: t.Record.ChatID, OriginType: "turn", OriginID: t.Claim.TurnID})
-		if err != nil {
-			return err
-		}
-		if err = tx.QueryRow(ctx, `SELECT COALESCE(SUM((usage->>'input_tokens')::bigint),0),COALESCE(SUM((usage->>'output_tokens')::bigint),0) FROM ai_invocations WHERE origin_type='turn' AND origin_id=$1 AND user_id=$2 AND workspace_id=$3`, t.Claim.TurnID, t.Record.UserID, t.Record.WorkspaceID).Scan(&t.Record.Usage.PromptTokens, &t.Record.Usage.CompletionTokens); err != nil {
-			return err
-		}
-		now := time.Now().UTC()
-		duration := now.Sub(t.Record.StartedAt).Milliseconds()
-		t.Record.Status = StatusFailed
-		t.Record.FinishReason = FinishError
-		t.Record.FinishedAt = &now
-		t.Record.DurationMs = &duration
-		t.Record.CostUnknown = true
-		t.EventType = "turn.failed"
-		t.ErrorCode = "owner_lease_expired"
-		recoveredUsage := map[string]any{"input_tokens": t.Record.Usage.PromptTokens, "output_tokens": t.Record.Usage.CompletionTokens, "duration_ms": duration, "sprite_ms": t.Record.Usage.SpriteCPUMs, "sprite_ram_gb_ms": t.Record.Usage.SpriteRAMGBMs, "tool_calls": t.Record.Usage.ToolCalls, "cost_usd": nil, "billing": map[string]string{"status": "inactive"}, "usage_cost": snapshot}
-		chatUsage := map[string]any{"input_tokens": t.Record.Usage.PromptTokens, "output_tokens": t.Record.Usage.CompletionTokens, "duration_ms": duration, "sprite_ms": t.Record.Usage.SpriteCPUMs, "sprite_ram_gb_ms": t.Record.Usage.SpriteRAMGBMs, "tool_calls": t.Record.Usage.ToolCalls, "cost_usd": nil}
-		var previousInput, previousOutput, previousDuration, previousSprite, previousRAM int64
-		if err = tx.QueryRow(ctx, `SELECT COALESCE(SUM((usage->>'prompt_tokens')::bigint),0),COALESCE(SUM((usage->>'completion_tokens')::bigint),0),COALESCE(SUM(duration_ms),0),COALESCE(SUM((usage->>'sprite_cpu_ms')::bigint),0),COALESCE(SUM((usage->>'sprite_ram_gb_ms')::bigint),0) FROM completions WHERE user_id=$1 AND workspace_id=$2 AND chat_id=$3 AND id<>$4 AND status<>'running'`, t.Record.UserID, t.Record.WorkspaceID, t.Record.ChatID, t.Claim.TurnID).Scan(&previousInput, &previousOutput, &previousDuration, &previousSprite, &previousRAM); err != nil {
-			return err
-		}
-		chatUsage["input_tokens"] = previousInput + int64(t.Record.Usage.PromptTokens)
-		chatUsage["output_tokens"] = previousOutput + int64(t.Record.Usage.CompletionTokens)
-		chatUsage["duration_ms"] = previousDuration + duration
-		chatUsage["sprite_ms"] = previousSprite + t.Record.Usage.SpriteCPUMs
-		chatUsage["sprite_ram_gb_ms"] = previousRAM + t.Record.Usage.SpriteRAMGBMs
-		acceptedVersion := t.Record.ProtocolVersion
-		if acceptedVersion == 0 {
-			acceptedVersion = protocol.Legacy
-		}
-		t.Payload = mustJSON(map[string]any{"v": protocol.Current, "accepted_protocol_version": acceptedVersion, "event_id": usage.ID("evt_"), "event_type": t.EventType, "occurred_at": now, "data": map[string]any{"turn_id": t.Claim.TurnID, "code": t.ErrorCode, "message": "turn interrupted by gateway restart", "cost": nil, "usage": recoveredUsage, "chat_cost": nil, "chat_usage": chatUsage}})
-		_, err = tx.Exec(ctx, `UPDATE execution_turn_journal SET fence=fence+1,status='failed',finished_at=$2,terminal_event_type=$3,terminal_payload=$4,completion_payload=$5,error_code=$6,updated_at=clock_timestamp() WHERE turn_id=$1`, t.Claim.TurnID, now, t.EventType, []byte(t.Payload), mustJSON(t.Record), t.ErrorCode)
-		if err != nil {
-			return err
-		}
-		if err = NewPGWriter(tx).Write(ctx, t.Record); err != nil {
-			return err
-		}
-
 	}
+	return nil
+}
+
+func validSpoolTerminal(key string, t Terminal) bool {
+	if key != "turn_"+t.Claim.TurnID || t.Record.ID != t.Claim.TurnID || t.Claim.Token == "" || t.Claim.Fence < 1 || t.Record.UserID == "" || t.Record.WorkspaceID == "" || t.Record.ChatID == "" || t.Record.TeamID == "" {
+		return false
+	}
+	if t.EventType == "" {
+		return t.Record.Status == StatusRunning
+	}
+	return t.Record.FinishedAt != nil && json.Valid(t.Payload) && ((t.EventType == "turn.completed" && t.Record.Status == StatusSucceeded) || (t.EventType == "turn.failed" && t.Record.Status == StatusFailed) || (t.EventType == "turn.cancelled" && t.Record.Status == StatusCanceled))
+}
+
+func (j *Journal) recoverExpiredTurn(ctx context.Context, t Terminal, raw []byte) error {
+	tx, err := j.DB.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var token string
+	var fence int64
+	err = tx.QueryRow(ctx, `SELECT claim_token,fence FROM execution_turn_journal WHERE turn_id=$1 AND status='running' AND lease_expires_at<=clock_timestamp() FOR UPDATE SKIP LOCKED`, t.Claim.TurnID).Scan(&token, &fence)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if token != t.Claim.Token || fence != t.Claim.Fence {
+		return nil
+	}
+	if len(raw) > 0 {
+		var known Terminal
+		if decodeErr := json.Unmarshal(raw, &known); decodeErr == nil && validSpoolTerminal("turn_"+t.Claim.TurnID, known) && known.EventType != "" && known.Claim.TurnID == t.Claim.TurnID && known.Claim.Token == t.Claim.Token && known.Claim.Fence == t.Claim.Fence && known.Record.UserID == t.Record.UserID && known.Record.WorkspaceID == t.Record.WorkspaceID && known.Record.ChatID == t.Record.ChatID && known.Record.TeamID == t.Record.TeamID {
+			if err = j.writeTerminal(ctx, tx, known); err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
+		}
+	}
+	_, err = tx.Exec(ctx, `UPDATE ai_usage_scopes SET close_requested_at=COALESCE(close_requested_at,clock_timestamp()),status=CASE WHEN EXISTS(SELECT 1 FROM ai_invocations i WHERE i.origin_type='turn' AND i.origin_id=$1 AND i.status IN ('prepared','submitting','running')) THEN 'open' ELSE 'closed' END,revision=revision+1,updated_at=clock_timestamp() WHERE origin_type='turn' AND origin_id=$1 AND user_id=$2 AND workspace_id=$3`, t.Claim.TurnID, t.Record.UserID, t.Record.WorkspaceID)
+	if err != nil {
+		return err
+	}
+	snapshot, err := usage.ReadSummary(ctx, tx, usage.Scope{UserID: t.Record.UserID, WorkspaceID: t.Record.WorkspaceID, ChatID: t.Record.ChatID, OriginType: "turn", OriginID: t.Claim.TurnID})
+	if err != nil {
+		return err
+	}
+	if err = tx.QueryRow(ctx, `SELECT COALESCE(SUM((usage->>'input_tokens')::bigint),0),COALESCE(SUM((usage->>'output_tokens')::bigint),0) FROM ai_invocations WHERE origin_type='turn' AND origin_id=$1 AND user_id=$2 AND workspace_id=$3`, t.Claim.TurnID, t.Record.UserID, t.Record.WorkspaceID).Scan(&t.Record.Usage.PromptTokens, &t.Record.Usage.CompletionTokens); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	duration := now.Sub(t.Record.StartedAt).Milliseconds()
+	t.Record.Status = StatusFailed
+	t.Record.FinishReason = FinishError
+	t.Record.FinishedAt = &now
+	t.Record.DurationMs = &duration
+	t.Record.CostUnknown = true
+	t.EventType = "turn.failed"
+	t.ErrorCode = "owner_lease_expired"
+	recoveredUsage := map[string]any{"input_tokens": t.Record.Usage.PromptTokens, "output_tokens": t.Record.Usage.CompletionTokens, "duration_ms": duration, "sprite_ms": t.Record.Usage.SpriteCPUMs, "sprite_ram_gb_ms": t.Record.Usage.SpriteRAMGBMs, "tool_calls": t.Record.Usage.ToolCalls, "cost_usd": nil, "billing": map[string]string{"status": "inactive"}, "usage_cost": snapshot}
+	chatUsage := map[string]any{"input_tokens": t.Record.Usage.PromptTokens, "output_tokens": t.Record.Usage.CompletionTokens, "duration_ms": duration, "sprite_ms": t.Record.Usage.SpriteCPUMs, "sprite_ram_gb_ms": t.Record.Usage.SpriteRAMGBMs, "tool_calls": t.Record.Usage.ToolCalls, "cost_usd": nil}
+	var previousInput, previousOutput, previousDuration, previousSprite, previousRAM int64
+	if err = tx.QueryRow(ctx, `SELECT COALESCE(SUM((usage->>'prompt_tokens')::bigint),0),COALESCE(SUM((usage->>'completion_tokens')::bigint),0),COALESCE(SUM(duration_ms),0),COALESCE(SUM((usage->>'sprite_cpu_ms')::bigint),0),COALESCE(SUM((usage->>'sprite_ram_gb_ms')::bigint),0) FROM completions WHERE user_id=$1 AND workspace_id=$2 AND chat_id=$3 AND id<>$4 AND status<>'running'`, t.Record.UserID, t.Record.WorkspaceID, t.Record.ChatID, t.Claim.TurnID).Scan(&previousInput, &previousOutput, &previousDuration, &previousSprite, &previousRAM); err != nil {
+		return err
+	}
+	chatUsage["input_tokens"] = previousInput + int64(t.Record.Usage.PromptTokens)
+	chatUsage["output_tokens"] = previousOutput + int64(t.Record.Usage.CompletionTokens)
+	chatUsage["duration_ms"] = previousDuration + duration
+	chatUsage["sprite_ms"] = previousSprite + t.Record.Usage.SpriteCPUMs
+	chatUsage["sprite_ram_gb_ms"] = previousRAM + t.Record.Usage.SpriteRAMGBMs
+	acceptedVersion := t.Record.ProtocolVersion
+	if acceptedVersion == 0 {
+		acceptedVersion = protocol.Legacy
+	}
+	t.Payload = mustJSON(map[string]any{"v": protocol.Current, "accepted_protocol_version": acceptedVersion, "event_id": usage.ID("evt_"), "event_type": t.EventType, "occurred_at": now, "data": map[string]any{"turn_id": t.Claim.TurnID, "code": t.ErrorCode, "message": "turn interrupted by gateway restart", "cost": nil, "usage": recoveredUsage, "chat_cost": nil, "chat_usage": chatUsage}})
+	_, err = tx.Exec(ctx, `UPDATE execution_turn_journal SET fence=fence+1,status='failed',finished_at=$2,terminal_event_type=$3,terminal_payload=$4,completion_payload=$5,error_code=$6,updated_at=clock_timestamp() WHERE turn_id=$1`, t.Claim.TurnID, now, t.EventType, []byte(t.Payload), mustJSON(t.Record), t.ErrorCode)
+	if err != nil {
+		return err
+	}
+	if err = NewPGWriter(tx).Write(ctx, t.Record); err != nil {
+		return err
+	}
+
 	return tx.Commit(ctx)
 }
 

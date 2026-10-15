@@ -54,7 +54,6 @@ class TestWikiRuntimeConfiguration(unittest.TestCase):
         compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
         expected = {
             "WIKI_ENABLED": "false",
-            "EXECUTION_USAGE_SPOOL_DIR": "/var/lib/envai/usage",
             "WIKI_CONTROL_PLANE_URL": "http://control-plane",
             "WIKI_SERVICE_TOKEN": "",
             "FAKESYSTEM_MANAGED_TOKEN": "",
@@ -109,15 +108,22 @@ class TestWikiRuntimeConfiguration(unittest.TestCase):
             self.assertIn(path, line)
         self.assertIn("replace signature REDACTED", edge)
 
-    def test_usage_observations_have_a_private_persistent_volume(self):
+    def test_usage_spool_reuses_ephemeral_redis_without_filesystem_storage(self):
         compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
         gateway = compose.split("\n    gateway:\n", 1)[1].split("\n    gateway-dev:\n", 1)[0]
-        self.assertIn("- envai-usage-spool:/var/lib/envai/usage", gateway)
-        self.assertIn("\n    envai-usage-spool:\n        driver: local", compose)
+        self.assertIn('EXECUTION_USAGE_REDIS_PREFIX: "envai:local:execution-usage"', gateway)
+        self.assertIn('REDIS_URL: "redis://redis:6379/0"', gateway)
+        self.assertNotIn("envai-usage-spool", compose)
+        self.assertNotIn("volumes:", gateway)
+        self.assertNotIn("EXECUTION_USAGE_SPOOL_DIR", compose)
+        example = (ROOT / ".env.example").read_text(encoding="utf-8")
+        self.assertIn("# EXECUTION_USAGE_REDIS_PREFIX is deployment-specific", example)
+        self.assertNotRegex(example, r"(?m)^EXECUTION_USAGE_REDIS_PREFIX=")
+        redis = compose.split("\n    redis:\n", 1)[1].split("\n    mailpit:\n", 1)[0]
+        self.assertIn('["redis-server", "--save", "", "--appendonly", "no"]', redis)
+        self.assertNotIn("volumes:", redis)
         dockerfile = (ROOT / "Dockerfile.execution-plane").read_text(encoding="utf-8")
-        self.assertIn("mkdir -p /var/lib/envai/usage", dockerfile)
-        self.assertIn("chown gateway:gateway /var/lib/envai/usage", dockerfile)
-        self.assertIn("chmod 700 /var/lib/envai/usage", dockerfile)
+        self.assertNotIn("/var/lib/envai/usage", dockerfile)
 
 
 if __name__ == "__main__":

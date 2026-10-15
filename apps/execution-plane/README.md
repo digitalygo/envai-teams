@@ -205,8 +205,13 @@ make gateway
 
 Applicare tutte le migration Laravel prima di aggiornare il gateway, anche
 quando la wiki è disabilitata: il ledger dei costi riguarda tutti i provider.
-La persistenza delle osservazioni usa `EXECUTION_USAGE_SPOOL_DIR` su volume
-durevole; l'avvio fallisce se non è disponibile. `billing.status` resta
+Le osservazioni e i terminali in attesa usano il Redis effimero condiviso, con
+`EXECUTION_USAGE_REDIS_PREFIX` specifico del deployment e `REDIS_URL` (oppure
+`REDIS_ADDR`). L'avvio e le nuove ammissioni falliscono se lo spool non è
+disponibile. Nessun volume, backup, RDB o AOF; PostgreSQL e S3 sono gli unici
+store durevoli. La perdita Redis può lasciare costi sconosciuti/pending e turni
+interrotti; i commit PostgreSQL restano validi. Vedi
+[`execution-usage-recovery.md`](../../docs/execution-usage-recovery.md). `billing.status` resta
 `inactive`; prezzo sconosciuto significa `pending` con `totals:null`, non zero.
 
 Test senza chiamate provider reali:

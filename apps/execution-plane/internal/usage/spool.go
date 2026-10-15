@@ -1,241 +1,177 @@
 package usage
 
 import (
-	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
-	"io"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
-	"syscall"
+	"time"
+
+	"github.com/redis/go-redis/v9"
 )
 
+const spoolTimeout = time.Second
+const spoolBatch = 100
+
+var spoolName = regexp.MustCompile(`^(invocation|turn|probe)_[A-Za-z0-9_-]+$`)
+var spoolPrefix = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$`)
+
 type Spool struct {
-	dir     string
-	mu      sync.Mutex
-	readers map[string]*os.File
+	client *redis.Client
+	prefix string
 }
 
-var spoolName = regexp.MustCompile(`^[a-z]+_[A-Za-z0-9_-]+$`)
+type Backlog struct {
+	Invocations int64
+	Turns       int64
+	Quarantined int64
+}
 
-func NewSpool(dir string) (*Spool, error) {
-	if dir == "" || !filepath.IsAbs(dir) {
-		return nil, errors.New("usage: absolute durable spool directory required")
+func NewSpool(options *redis.Options, prefix string) (*Spool, error) {
+	if options == nil || !spoolPrefix.MatchString(prefix) {
+		return nil, errors.New("usage: Redis options and deployment spool prefix required")
 	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	bounded := *options
+	bounded.DialTimeout = spoolTimeout
+	bounded.DialerRetries = 1
+	bounded.ReadTimeout = spoolTimeout
+	bounded.WriteTimeout = spoolTimeout
+	bounded.PoolTimeout = spoolTimeout
+	bounded.ContextTimeoutEnabled = true
+	bounded.MaxRetries = -1
+	s := &Spool{client: redis.NewClient(&bounded), prefix: prefix}
+	ctx := context.Background()
+	key := "probe_" + ID("")
+	if err := s.Put(ctx, key, struct{}{}); err != nil {
+		s.Close()
 		return nil, err
 	}
-	info, err := os.Lstat(dir)
-	if err != nil {
-		return nil, err
-	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("usage: spool requires private directory")
-	}
-	s := &Spool{dir: dir, readers: map[string]*os.File{}}
-	key := "probe_" + ID("ready_")
-	if err = s.Put(key, struct{}{}); err != nil {
-		return nil, err
-	}
-	if err = s.Delete(key); err != nil {
+	if err := s.DeleteIf(ctx, key, []byte(`{}`)); err != nil {
+		s.Close()
 		return nil, err
 	}
 	return s, nil
 }
-func (s *Spool) lock() (func(), error) {
-	s.mu.Lock()
-	file, err := os.OpenFile(filepath.Join(s.dir, ".lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
-	if err != nil {
-		s.mu.Unlock()
-		return nil, err
-	}
-	if err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
-		_ = file.Close()
-		s.mu.Unlock()
-		return nil, err
-	}
-	return func() { _ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN); _ = file.Close(); s.mu.Unlock() }, nil
+
+func (s *Spool) keys(kind string) []string {
+	base := "{" + s.prefix + "}:"
+	return []string{base + kind + ":records", base + kind + ":replay", base + "sequence", base + "quarantine"}
 }
-func (s *Spool) Put(key string, value any) error {
+
+func (s *Spool) recordKeys(key string) ([]string, error) {
 	if !spoolName.MatchString(key) {
-		return errors.New("usage: invalid spool key")
+		return nil, errors.New("usage: invalid spool key")
+	}
+	kind, _, _ := strings.Cut(key, "_")
+	return s.keys(kind), nil
+}
+
+var spoolPut = redis.NewScript(`
+local sequence = redis.call('INCR', KEYS[3])
+redis.call('ZADD', KEYS[2], 'NX', sequence, ARGV[1])
+redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+return 1
+`)
+
+func (s *Spool) Put(ctx context.Context, key string, value any) error {
+	keys, err := s.recordKeys(key)
+	if err != nil {
+		return err
 	}
 	data, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	unlock, err := s.lock()
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	file, err := os.CreateTemp(s.dir, ".pending-")
-	if err != nil {
-		return err
-	}
-	name := file.Name()
-	defer func() { _ = os.Remove(name) }()
-	if _, err = file.Write(data); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if err = file.Sync(); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if err = file.Close(); err != nil {
-		return err
-	}
-	if err = os.Rename(name, filepath.Join(s.dir, key+".json")); err != nil {
-		return err
-	}
-	return syncDirectory(s.dir)
+	ctx, cancel := context.WithTimeout(ctx, spoolTimeout)
+	defer cancel()
+	return spoolPut.Run(ctx, s.client, keys, key, data).Err()
 }
-func (s *Spool) Delete(key string) error                      { return s.remove(key, nil, false) }
-func (s *Spool) DeleteIf(key string, expected []byte) error   { return s.remove(key, expected, false) }
-func (s *Spool) Quarantine(key string, expected []byte) error { return s.remove(key, expected, true) }
-func (s *Spool) remove(key string, expected []byte, quarantine bool) error {
-	if !spoolName.MatchString(key) {
-		return errors.New("usage: invalid spool key")
-	}
-	unlock, err := s.lock()
+
+var spoolRemove = redis.NewScript(`
+local current = redis.call('HGET', KEYS[1], ARGV[1])
+if not current or current ~= ARGV[2] then return 0 end
+if ARGV[3] ~= '' then redis.call('HSET', KEYS[4], ARGV[3], current) end
+redis.call('HDEL', KEYS[1], ARGV[1])
+redis.call('ZREM', KEYS[2], ARGV[1])
+return 1
+`)
+
+func (s *Spool) DeleteIf(ctx context.Context, key string, expected []byte) error {
+	return s.remove(ctx, key, expected, "")
+}
+
+func (s *Spool) Quarantine(ctx context.Context, key string, expected []byte) error {
+	return s.remove(ctx, key, expected, key+":"+ID(""))
+}
+
+func (s *Spool) remove(ctx context.Context, key string, expected []byte, rejected string) error {
+	keys, err := s.recordKeys(key)
 	if err != nil {
 		return err
 	}
-	defer unlock()
-	path := filepath.Join(s.dir, key+".json")
-	if expected != nil {
-		current, err := os.ReadFile(path)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if !bytes.Equal(current, expected) {
-			return nil
-		}
-	}
-	if quarantine {
-		err = os.Rename(path, filepath.Join(s.dir, ".rejected-"+key+"-"+ID("")))
-	} else {
-		err = os.Remove(path)
-	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return syncDirectory(s.dir)
+	ctx, cancel := context.WithTimeout(ctx, spoolTimeout)
+	defer cancel()
+	return spoolRemove.Run(ctx, s.client, keys, key, expected, rejected).Err()
 }
-func (s *Spool) Entries(prefix string) (map[string]json.RawMessage, error) {
-	if !regexp.MustCompile(`^[a-z]+$`).MatchString(prefix) {
-		return nil, errors.New("usage: invalid spool prefix")
+
+var spoolEntries = redis.NewScript(`
+local entries = redis.call('ZRANGE', KEYS[2], 0, ARGV[1]-1)
+local result = {}
+for _, key in ipairs(entries) do
+    local data = redis.call('HGET', KEYS[1], key)
+    if data then
+        local sequence = redis.call('INCR', KEYS[3])
+        redis.call('ZADD', KEYS[2], sequence, key)
+        table.insert(result, key)
+        table.insert(result, data)
+    else
+        redis.call('ZREM', KEYS[2], key)
+    end
+end
+return result
+`)
+
+func (s *Spool) Entries(ctx context.Context, kind string) (map[string]json.RawMessage, error) {
+	if kind != "invocation" && kind != "turn" {
+		return nil, errors.New("usage: invalid spool kind")
 	}
-	unlock, err := s.lock()
+	ctx, cancel := context.WithTimeout(ctx, spoolTimeout)
+	defer cancel()
+	values, err := spoolEntries.Run(ctx, s.client, s.keys(kind), spoolBatch).StringSlice()
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
-	dir := s.readers[prefix]
-	if dir == nil {
-		dir, err = os.Open(s.dir)
-		if err != nil {
-			return nil, err
-		}
-		s.readers[prefix] = dir
+	result := make(map[string]json.RawMessage, len(values)/2)
+	for n := 0; n < len(values); n += 2 {
+		result[values[n]] = json.RawMessage(values[n+1])
 	}
-	result := map[string]json.RawMessage{}
-	var failures error
-	for len(result) < 100 {
-		entries, err := dir.ReadDir(100)
-		if err != nil && !errors.Is(err, io.EOF) {
-			return result, err
-		}
-		if len(entries) == 0 {
-			_ = dir.Close()
-			delete(s.readers, prefix)
-			break
-		}
-		for _, entry := range entries {
-			if strings.HasPrefix(entry.Name(), ".pending-") {
-				if err = os.Remove(filepath.Join(s.dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
-					failures = errors.Join(failures, err)
-				}
-				continue
-			}
-			if !strings.HasPrefix(entry.Name(), prefix+"_") || !strings.HasSuffix(entry.Name(), ".json") {
-				continue
-			}
-			key := strings.TrimSuffix(entry.Name(), ".json")
-			if !spoolName.MatchString(key) {
-				continue
-			}
-			path := filepath.Join(s.dir, entry.Name())
-			info, e := os.Lstat(path)
-			if errors.Is(e, os.ErrNotExist) {
-				continue
-			}
-			if e != nil {
-				return result, e
-			}
-			if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 1<<20 {
-				if e = os.Rename(path, filepath.Join(s.dir, ".rejected-"+entry.Name()+"-"+ID(""))); e != nil {
-					return result, e
-				}
-				failures = errors.Join(failures, errors.New("usage: invalid spool entry quarantined"))
-				continue
-			}
-			data, e := os.ReadFile(path)
-			if e != nil {
-				return result, e
-			}
-			result[key] = data
-		}
-	}
-	if failures != nil {
-		_ = syncDirectory(s.dir)
-	}
-	return result, failures
-}
-func syncDirectory(path string) error {
-	dir, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = dir.Close() }()
-	return dir.Sync()
+	return result, nil
 }
 
-func (s *Spool) Close() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for key, file := range s.readers {
-		_ = file.Close()
-		delete(s.readers, key)
-	}
-}
-
-func (s *Spool) Entry(key string) (json.RawMessage, error) {
-	if !spoolName.MatchString(key) {
-		return nil, errors.New("usage: invalid spool key")
-	}
-	unlock, err := s.lock()
+func (s *Spool) Entry(ctx context.Context, key string) (json.RawMessage, error) {
+	keys, err := s.recordKeys(key)
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
-	path := filepath.Join(s.dir, key+".json")
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
+	ctx, cancel := context.WithTimeout(ctx, spoolTimeout)
+	defer cancel()
+	data, err := s.client.HGet(ctx, keys[0], key).Bytes()
+	if errors.Is(err, redis.Nil) {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Size() > 1<<20 || info.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("usage: invalid spool entry")
-	}
-	return os.ReadFile(path)
+	return data, err
 }
+
+func (s *Spool) Backlog(ctx context.Context) (Backlog, error) {
+	ctx, cancel := context.WithTimeout(ctx, spoolTimeout)
+	defer cancel()
+	pipe := s.client.Pipeline()
+	invocations := pipe.HLen(ctx, s.keys("invocation")[0])
+	turns := pipe.HLen(ctx, s.keys("turn")[0])
+	quarantined := pipe.HLen(ctx, s.keys("turn")[3])
+	_, err := pipe.Exec(ctx)
+	return Backlog{Invocations: invocations.Val(), Turns: turns.Val(), Quarantined: quarantined.Val()}, err
+}
+
+func (s *Spool) Close() { _ = s.client.Close() }

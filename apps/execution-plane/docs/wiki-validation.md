@@ -167,7 +167,8 @@ linux/amd64 and linux/arm64 configuration blobs were checked; each declares
 `GOLANG_VERSION=1.26.9` and `GOTOOLCHAIN=local`.
 The edge provenance gate rejects toolchains older than 1.26.9. Apply Laravel
 migrations before gateway upgrade even with wiki disabled, and configure the
-durable usage spool volume.
+shared ephemeral Redis spool with a deployment-specific
+`EXECUTION_USAGE_REDIS_PREFIX`; see [the recovery runbook](../../../docs/execution-usage-recovery.md).
 The required FFS managed protocol is published at commit
 `16b3781b03a1b0faf05c7d7b41fd2cd87160dfde` on
 `digitalygo/fake-filesystem-for-agents:feat/envai-wiki-managed-v1`; publication is
