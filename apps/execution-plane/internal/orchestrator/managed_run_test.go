@@ -75,7 +75,7 @@ func TestManagedRuntimeSequentialForegroundAndInjectedDispatch(t *testing.T) {
 		}
 		return ProviderResponse{Message: AssistantMessage{Content: "indexed"}}, nil
 	})
-	runner := &ManagedRunner{Provider: provider, Wiki: &wiki.Service{Domain: domain}, Model: "fixture-model"}
+	runner := &ManagedRunner{Provider: provider, Wiki: &wiki.Service{Domain: domain}, SupervisorModel: "supervisor-model", SubagentModel: "subagent-model"}
 	err := runner.RunFile(context.Background(), managedActor(), wiki.AssignedFile{ID: "file", Path: "inbox/file.md"})
 	if err == nil || !strings.Contains(err.Error(), "already been delegated") {
 		t.Fatalf("multiple delegation not explicitly rejected: %v", err)
@@ -99,7 +99,7 @@ func TestManagedBackgroundDeniedBeforeAnySubagent(t *testing.T) {
 		}
 		return ProviderResponse{Message: AssistantMessage{Content: "done"}}, nil
 	})
-	runner := &ManagedRunner{Provider: provider, Wiki: &wiki.Service{Domain: domain}, Model: "fixture-model"}
+	runner := &ManagedRunner{Provider: provider, Wiki: &wiki.Service{Domain: domain}, SupervisorModel: "supervisor-model", SubagentModel: "subagent-model"}
 	if err := runner.RunFile(context.Background(), managedActor(), wiki.AssignedFile{ID: "file"}); err == nil || len(domain.calls) != 0 {
 		t.Fatal("background delegation accepted", err)
 	}
@@ -131,10 +131,60 @@ func TestManagedValidRuntimeAndDomainFailure(t *testing.T) {
 				}
 				return ProviderResponse{Message: AssistantMessage{Content: "done"}}, nil
 			})
-			runner := &ManagedRunner{Provider: provider, Wiki: &wiki.Service{Domain: domain}, Model: "fixture"}
+			runner := &ManagedRunner{Provider: provider, Wiki: &wiki.Service{Domain: domain}, SupervisorModel: "supervisor-model", SubagentModel: "subagent-model"}
 			err := runner.RunFile(context.Background(), managedActor(), wiki.AssignedFile{ID: "file", Path: "inbox/file.md"})
 			if (err != nil) != fail {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestManagedRuntimeUsesRoleModelsWithUsageScopes(t *testing.T) {
+	for _, role := range []string{"inbox", "outbox"} {
+		t.Run(role, func(t *testing.T) {
+			calls := []string{}
+			supervisorCalls := 0
+			provider := managedProviderFunc(func(ctx context.Context, model string, _ []Message, _ []Tool) (ProviderResponse, error) {
+				scope, _ := usage.FromContext(ctx)
+				calls = append(calls, scope.Purpose+":"+model)
+				if scope.Purpose == "orchestrator" {
+					supervisorCalls++
+					if supervisorCalls == 1 {
+						return ProviderResponse{Message: AssistantMessage{ToolCalls: []ToolCall{{ID: "d", Name: "delegate_task", Arguments: `{"file_id":"file"}`}}}}, nil
+					}
+					return ProviderResponse{Message: AssistantMessage{Content: "done"}}, nil
+				}
+				return ProviderResponse{Message: AssistantMessage{Content: "indexed"}}, nil
+			})
+			actor := managedActor()
+			actor.Phase = role
+			runner := &ManagedRunner{Provider: provider, Wiki: &wiki.Service{Domain: &managedDomain{}}, SupervisorModel: "supervisor-model", SubagentModel: "subagent-model"}
+			if err := runner.RunFile(context.Background(), actor, wiki.AssignedFile{ID: "file", Path: "inbox/file.md"}); err != nil {
+				t.Fatal(err)
+			}
+			want := "orchestrator:supervisor-model,subagent:subagent-model,orchestrator:supervisor-model"
+			if strings.Join(calls, ",") != want {
+				t.Fatal(calls)
+			}
+		})
+	}
+}
+
+func TestManagedRuntimeRejectsMissingRoleModelsBeforeProvider(t *testing.T) {
+	provider := managedProviderFunc(func(context.Context, string, []Message, []Tool) (ProviderResponse, error) {
+		t.Fatal("provider called with an incomplete role model pair")
+		return ProviderResponse{}, nil
+	})
+	for name, runner := range map[string]*ManagedRunner{
+		"no roles":        {Provider: provider, Wiki: &wiki.Service{Domain: &managedDomain{}}},
+		"no subagent":     {Provider: provider, Wiki: &wiki.Service{Domain: &managedDomain{}}, SupervisorModel: "supervisor-model"},
+		"no supervisor":   {Provider: provider, Wiki: &wiki.Service{Domain: &managedDomain{}}, SubagentModel: "subagent-model"},
+		"no wiki service": {Provider: provider, SupervisorModel: "supervisor-model", SubagentModel: "subagent-model"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := runner.RunFile(context.Background(), managedActor(), wiki.AssignedFile{ID: "file"}); err == nil {
+				t.Fatal("incomplete managed runtime accepted")
 			}
 		})
 	}

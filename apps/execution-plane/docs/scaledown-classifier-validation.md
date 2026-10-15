@@ -3,6 +3,23 @@
 Contract verification: 2026-10-14. Source baseline: the current files published
 at `a56a8ecb2e1bdabdda4f2e0d8d738419616baf7d`, snapshotted before this change.
 
+## Current selection notice
+
+Since 2026-10-15 the wiki Decisions classifier (`wiki_query_category_index`,
+source classification, and reclassification on `/api/alpha/decisions`) is
+configured by `WIKI_DECISIONS_MODEL` and defaults to
+`openai/gpt-6-luna-decisions` when unset or blank after trimming whitespace.
+Managed wiki chat roles are configured separately via `WIKI_SUPERVISOR_MODEL`
+and `WIKI_SUBAGENT_MODEL` across both `inbox` and `outbox`, with legacy
+`WIKI_MAINTENANCE_MODEL` retained only as an independent fallback for each
+missing or blank chat role. Decisions requests still reuse the unchanged
+36-provider `provider.only` allowlist with `allow_fallbacks=false`, without
+Chat or alternate-model fallback, and still enforce complete choice probability
+distributions. The rest of this document is the historical
+`scaledown/classify-1` validation of 2026-10-14; its recorded results are
+preserved and it is not a corpus calibration or live provider validation of
+`openai/gpt-6-luna-decisions` or any configured override model.
+
 ## Provider contract
 
 - [OpenRouter's model page](https://openrouter.ai/scaledown/classify-1) identifies

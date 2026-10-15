@@ -119,11 +119,16 @@ sono soggetti anche ai loro permessi di lettura/scrittura.
 `wiki_get_category_index` è deterministico: `all:true`, filtro `type`, oppure
 intervallo inclusivo `from`/`to` a base 1. Le continuazioni portano la revisione
 del catalogo e ripartono in caso di conflitto. `wiki_query_category_index` usa
-esclusivamente `scaledown/classify-1` su `/api/alpha/decisions`, anche per
-classificazione e riclassificazione delle sorgenti. Il routing del classificatore
-è limitato a `provider.only=["scaledown"]`, senza fallback; l'allowlist degli
-altri modelli resta separata. I gruppi hanno un limite applicativo di 200 domande.
-Non usa Chat come fallback. I risultati dichiarano
+il client separato su `/api/alpha/decisions` con il modello configurato da
+`WIKI_DECISIONS_MODEL` (default `openai/gpt-6-luna-decisions` se assente o
+vuoto dopo il trim degli spazi), impiegato anche per classificazione e
+riclassificazione delle sorgenti. Il routing del classificatore
+riusa l'allowlist condivisa dei provider (`provider.only`, 36 provider incluso
+`openai`), senza fallback (`allow_fallbacks=false`); la composizione
+dell'allowlist non cambia e limita i modelli effettivamente utilizzabili. I
+gruppi hanno un limite applicativo di 200 domande.
+Non esiste fallback automatico verso Chat o verso un modello alternativo. I
+risultati dichiarano
 completezza, candidati valutati, probabilità e soglia; GET rimane disponibile
 per controllare anche le voci escluse. La soglia predefinita 0.5 è una policy
 configurabile non calibrata: non garantisce recall. La calibrazione sul corpus
@@ -144,13 +149,59 @@ associazioni retrieval alle categorie sono asincrone e ritornano `queued`.
 
 Configurazione del worker: `WIKI_ENABLED`, `WIKI_CONTROL_PLANE_URL`,
 `WIKI_SERVICE_TOKEN`, `FAKESYSTEM_API_URL`, `FAKESYSTEM_MANAGED_TOKEN`,
-`FAKESYSTEM_OUTBOX_TOKEN`, `WIKI_MAINTENANCE_MODEL`, `OPENROUTER_API_KEY`,
+`FAKESYSTEM_OUTBOX_TOKEN`, `WIKI_SUPERVISOR_MODEL`, `WIKI_SUBAGENT_MODEL`,
+`WIKI_MAINTENANCE_MODEL` (fallback legacy), `WIKI_DECISIONS_MODEL`
+(`openai/gpt-6-luna-decisions`), `OPENROUTER_API_KEY`,
 `OPENROUTER_ACCOUNT_ID`, `OPENROUTER_DECISIONS_URL`,
 `WIKI_OPERATION_LEASE` (90s, minimo 6s), `WIKI_POLL_INTERVAL` (1s),
 `WIKI_DECISIONS_MAX_INPUT_BYTES` (8388608), `WIKI_QUERY_THRESHOLD` (0.5).
-I token scoped e l'abilitazione del modello/account sono prerequisiti di
+I token scoped e l'abilitazione dei modelli sull'account sono prerequisiti di
 deployment da verificare; il codice non genera credenziali. Un input troppo
 grande fallisce esplicitamente prima del provider, senza troncamento.
+
+### Modelli per ruolo della wiki
+
+I modelli del runtime gestito sono separati per ruolo e si applicano in modo
+identico ai team interni `inbox` e `outbox` (non riguardano i team chat del
+cliente, `agent_definitions` o `models_defaults` di `/api/v1/models`):
+
+- `WIKI_SUPERVISOR_MODEL` configura l'orchestratore (supervisor) di `inbox` e
+  `outbox`.
+- `WIKI_SUBAGENT_MODEL` configura il subagent (child) delegato dal supervisor
+  di `inbox` e `outbox`.
+- `WIKI_DECISIONS_MODEL` configura il client separato `/api/alpha/decisions`
+  per `wiki_query_category_index`, classificazione e riclassificazione; dopo il
+  trim degli spazi usa `openai/gpt-6-luna-decisions` come default se non
+  impostato o vuoto.
+
+Tutti i valori vengono normalizzati con trim degli spazi iniziali e finali. Con
+`WIKI_ENABLED=true` entrambi i ruoli chat (`WIKI_SUPERVISOR_MODEL` e
+`WIKI_SUBAGENT_MODEL`) sono obbligatori e non hanno un default paid cablato nel
+codice o in `compose.yaml`. `WIKI_MAINTENANCE_MODEL` resta supportato solo come
+fallback indipendente per ciascun ruolo chat mancante o vuoto: una variabile
+specifica di ruolo ha sempre precedenza su `WIKI_MAINTENANCE_MODEL`, e
+impostare solo `WIKI_SUPERVISOR_MODEL` non fa ereditare il modello a
+`WIKI_SUBAGENT_MODEL`. Tutte le chiamate restano vincolate alla allowlist
+condivisa di 36 provider (`provider.only`, senza modifiche alla lista e con
+`allow_fallbacks=false` su Decisions).
+
+Le impostazioni runtime non segrete non vanno mai scritte nel file `.env` di
+root (riservato ai soli segreti, senza `env_file` in Compose): si passano
+tramite variabili esportate nella shell interpolata da `compose.yaml` o un file
+Compose di override locale non tracciato. Il gateway Go legge la configurazione
+solo all'avvio del processo: dopo aver modificato le variabili occorre ricreare
+il container `gateway` (un semplice `restart` del processo riusa l'ambiente
+del container esistente). Dalla root del monorepo, `make gateway` ricostruisce
+e ricrea `gateway` avviando le dipendenze dichiarate in Compose (`pgbouncer`,
+`redis`, `control-plane`) senza resettare il database. All'avvio il worker può
+riprendere eventuali operazioni wiki già in coda:
+
+```bash
+export WIKI_SUPERVISOR_MODEL="deepseek/deepseek-v4-flash-vision-exp"
+export WIKI_SUBAGENT_MODEL="deepseek/deepseek-v4-flash-vision-exp"
+export WIKI_DECISIONS_MODEL="openai/gpt-6-luna-decisions"
+make gateway
+```
 
 Applicare tutte le migration Laravel prima di aggiornare il gateway, anche
 quando la wiki è disabilitata: il ledger dei costi riguarda tutti i provider.

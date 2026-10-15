@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/decisions"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -11,10 +12,109 @@ import (
 
 func configureWikiTest(t *testing.T) {
 	t.Helper()
-	for key, value := range map[string]string{"WIKI_ENABLED": "true", "WIKI_CONTROL_PLANE_URL": "http://127.0.0.1:1", "WIKI_SERVICE_TOKEN": "fixture", "FAKESYSTEM_API_URL": "http://127.0.0.1:1", "FAKESYSTEM_MANAGED_TOKEN": "fixture", "FAKESYSTEM_OUTBOX_TOKEN": "fixture", "WIKI_MAINTENANCE_MODEL": "fixture/model", "OPENROUTER_API_KEY": "fixture-not-a-credential", "EXECUTION_USAGE_SPOOL_DIR": t.TempDir() + "/spool"} {
+	for key, value := range map[string]string{"WIKI_ENABLED": "true", "WIKI_CONTROL_PLANE_URL": "http://127.0.0.1:1", "WIKI_SERVICE_TOKEN": "fixture", "FAKESYSTEM_API_URL": "http://127.0.0.1:1", "FAKESYSTEM_MANAGED_TOKEN": "fixture", "FAKESYSTEM_OUTBOX_TOKEN": "fixture", "WIKI_MAINTENANCE_MODEL": "fixture/model", "WIKI_SUPERVISOR_MODEL": "", "WIKI_SUBAGENT_MODEL": "", "WIKI_DECISIONS_MODEL": "", "OPENROUTER_API_KEY": "fixture-not-a-credential", "EXECUTION_USAGE_SPOOL_DIR": t.TempDir() + "/spool"} {
 		t.Setenv(key, value)
 	}
 }
+
+func configureWikiModels(t *testing.T) {
+	t.Helper()
+	for key, value := range map[string]string{"WIKI_ENABLED": "true", "WIKI_CONTROL_PLANE_URL": "http://127.0.0.1:1", "WIKI_SERVICE_TOKEN": "fixture", "FAKESYSTEM_API_URL": "http://127.0.0.1:1", "FAKESYSTEM_MANAGED_TOKEN": "fixture", "FAKESYSTEM_OUTBOX_TOKEN": "fixture", "OPENROUTER_API_KEY": "fixture-not-a-credential", "WIKI_SUPERVISOR_MODEL": "", "WIKI_SUBAGENT_MODEL": "", "WIKI_MAINTENANCE_MODEL": "", "WIKI_DECISIONS_MODEL": ""} {
+		t.Setenv(key, value)
+	}
+}
+
+func TestWikiRoleModelResolution(t *testing.T) {
+	t.Run("disabled mode requires no role models", func(t *testing.T) {
+		configureWikiModels(t)
+		t.Setenv("WIKI_ENABLED", "false")
+		config, err := wikiConfigFromEnv()
+		if err != nil || config.SupervisorModel != "" || config.SubagentModel != "" {
+			t.Fatal(config, err)
+		}
+		if config.DecisionsModel != decisions.Model {
+			t.Fatal(config)
+		}
+	})
+	t.Run("enabled mode requires both role models", func(t *testing.T) {
+		configureWikiModels(t)
+		if _, err := wikiConfigFromEnv(); err == nil {
+			t.Fatal("missing roles accepted")
+		}
+		t.Setenv("WIKI_SUPERVISOR_MODEL", "supervisor/model")
+		if _, err := wikiConfigFromEnv(); err == nil {
+			t.Fatal("missing subagent model accepted")
+		}
+		t.Setenv("WIKI_SUPERVISOR_MODEL", "")
+		t.Setenv("WIKI_SUBAGENT_MODEL", "subagent/model")
+		if _, err := wikiConfigFromEnv(); err == nil {
+			t.Fatal("missing supervisor model accepted")
+		}
+	})
+	t.Run("legacy model feeds both roles independently", func(t *testing.T) {
+		configureWikiModels(t)
+		t.Setenv("WIKI_MAINTENANCE_MODEL", "legacy/model")
+		config, err := wikiConfigFromEnv()
+		if err != nil || config.SupervisorModel != "legacy/model" || config.SubagentModel != "legacy/model" {
+			t.Fatal(config, err)
+		}
+	})
+	t.Run("explicit role models win and trim whitespace", func(t *testing.T) {
+		configureWikiModels(t)
+		t.Setenv("WIKI_MAINTENANCE_MODEL", "legacy/model")
+		t.Setenv("WIKI_SUPERVISOR_MODEL", "  supervisor/model  ")
+		t.Setenv("WIKI_SUBAGENT_MODEL", "\tsubagent/model\n")
+		config, err := wikiConfigFromEnv()
+		if err != nil || config.SupervisorModel != "supervisor/model" || config.SubagentModel != "subagent/model" {
+			t.Fatal(config, err)
+		}
+	})
+	t.Run("whitespace only role falls back independently", func(t *testing.T) {
+		configureWikiModels(t)
+		t.Setenv("WIKI_MAINTENANCE_MODEL", "legacy/model")
+		t.Setenv("WIKI_SUPERVISOR_MODEL", "   ")
+		t.Setenv("WIKI_SUBAGENT_MODEL", "  subagent/model  ")
+		config, err := wikiConfigFromEnv()
+		if err != nil || config.SupervisorModel != "legacy/model" || config.SubagentModel != "subagent/model" {
+			t.Fatal(config, err)
+		}
+	})
+	t.Run("partial explicit role never inherits the sibling role", func(t *testing.T) {
+		configureWikiModels(t)
+		t.Setenv("WIKI_MAINTENANCE_MODEL", "legacy/model")
+		t.Setenv("WIKI_SUPERVISOR_MODEL", "supervisor/model")
+		config, err := wikiConfigFromEnv()
+		if err != nil || config.SupervisorModel != "supervisor/model" || config.SubagentModel != "legacy/model" {
+			t.Fatal(config, err)
+		}
+		configureWikiModels(t)
+		t.Setenv("WIKI_MAINTENANCE_MODEL", "legacy/model")
+		t.Setenv("WIKI_SUBAGENT_MODEL", "subagent/model")
+		config, err = wikiConfigFromEnv()
+		if err != nil || config.SupervisorModel != "legacy/model" || config.SubagentModel != "subagent/model" {
+			t.Fatal(config, err)
+		}
+	})
+	t.Run("decisions model defaults only when blank and trims", func(t *testing.T) {
+		configureWikiModels(t)
+		t.Setenv("WIKI_MAINTENANCE_MODEL", "legacy/model")
+		config, err := wikiConfigFromEnv()
+		if err != nil || config.DecisionsModel != decisions.Model {
+			t.Fatal(config, err)
+		}
+		t.Setenv("WIKI_DECISIONS_MODEL", "  decisions/model  ")
+		config, err = wikiConfigFromEnv()
+		if err != nil || config.DecisionsModel != "decisions/model" {
+			t.Fatal(config, err)
+		}
+		t.Setenv("WIKI_DECISIONS_MODEL", "   ")
+		config, err = wikiConfigFromEnv()
+		if err != nil || config.DecisionsModel != decisions.Model {
+			t.Fatal(config, err)
+		}
+	})
+}
+
 func TestWikiConfigurationRejectsInvalidDurationsAndNonfiniteThreshold(t *testing.T) {
 	configureWikiTest(t)
 	for key, values := range map[string][]string{"WIKI_OPERATION_LEASE": {"bad", "1s", "0s"}, "WIKI_POLL_INTERVAL": {"bad", "0s"}, "WIKI_DECISIONS_MAX_INPUT_BYTES": {"bad", "0"}, "WIKI_QUERY_THRESHOLD": {"NaN", "+Inf", "-0.1", "1.1", "bad"}} {

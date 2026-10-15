@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
@@ -26,7 +27,9 @@ type wikiConfig struct {
 	FilesystemURL   string
 	RetrievalToken  string
 	OutboxToken     string
-	Model           string
+	SupervisorModel string
+	SubagentModel   string
+	DecisionsModel  string
 	ProviderAccount string
 	DecisionsURL    string
 	OperationLease  time.Duration
@@ -35,16 +38,27 @@ type wikiConfig struct {
 	QueryThreshold  float64
 }
 
+func resolveWikiRoleModel(explicit, legacy string) string {
+	if model := strings.TrimSpace(explicit); model != "" {
+		return model
+	}
+	return strings.TrimSpace(legacy)
+}
+
 func wikiConfigFromEnv() (wikiConfig, error) {
-	config := wikiConfig{Enabled: os.Getenv("WIKI_ENABLED") == "true", ControlURL: os.Getenv("WIKI_CONTROL_PLANE_URL"), ServiceToken: os.Getenv("WIKI_SERVICE_TOKEN"), FilesystemURL: os.Getenv("FAKESYSTEM_API_URL"), RetrievalToken: os.Getenv("FAKESYSTEM_MANAGED_TOKEN"), OutboxToken: os.Getenv("FAKESYSTEM_OUTBOX_TOKEN"), Model: os.Getenv("WIKI_MAINTENANCE_MODEL"), ProviderAccount: os.Getenv("OPENROUTER_ACCOUNT_ID"), DecisionsURL: os.Getenv("OPENROUTER_DECISIONS_URL"), OperationLease: 90 * time.Second, PollInterval: time.Second, MaxInputBytes: 8 << 20, QueryThreshold: 0.5}
+	legacyModel := os.Getenv("WIKI_MAINTENANCE_MODEL")
+	config := wikiConfig{Enabled: os.Getenv("WIKI_ENABLED") == "true", ControlURL: os.Getenv("WIKI_CONTROL_PLANE_URL"), ServiceToken: os.Getenv("WIKI_SERVICE_TOKEN"), FilesystemURL: os.Getenv("FAKESYSTEM_API_URL"), RetrievalToken: os.Getenv("FAKESYSTEM_MANAGED_TOKEN"), OutboxToken: os.Getenv("FAKESYSTEM_OUTBOX_TOKEN"), SupervisorModel: resolveWikiRoleModel(os.Getenv("WIKI_SUPERVISOR_MODEL"), legacyModel), SubagentModel: resolveWikiRoleModel(os.Getenv("WIKI_SUBAGENT_MODEL"), legacyModel), DecisionsModel: strings.TrimSpace(os.Getenv("WIKI_DECISIONS_MODEL")), ProviderAccount: os.Getenv("OPENROUTER_ACCOUNT_ID"), DecisionsURL: os.Getenv("OPENROUTER_DECISIONS_URL"), OperationLease: 90 * time.Second, PollInterval: time.Second, MaxInputBytes: 8 << 20, QueryThreshold: 0.5}
+	if config.DecisionsModel == "" {
+		config.DecisionsModel = decisions.Model
+	}
 	if config.ProviderAccount == "" {
 		config.ProviderAccount = "default"
 	}
 	if !config.Enabled {
 		return config, nil
 	}
-	if config.ControlURL == "" || config.ServiceToken == "" || config.FilesystemURL == "" || config.RetrievalToken == "" || config.OutboxToken == "" || config.Model == "" || os.Getenv("OPENROUTER_API_KEY") == "" {
-		return config, errors.New("wiki enabled but required service URLs, scoped service tokens, model or provider key are not configured")
+	if config.ControlURL == "" || config.ServiceToken == "" || config.FilesystemURL == "" || config.RetrievalToken == "" || config.OutboxToken == "" || config.SupervisorModel == "" || config.SubagentModel == "" || os.Getenv("OPENROUTER_API_KEY") == "" {
+		return config, errors.New("wiki enabled but required service URLs, scoped service tokens, role models or provider key are not configured")
 	}
 	var err error
 	for key, target := range map[string]*time.Duration{"WIKI_OPERATION_LEASE": &config.OperationLease, "WIKI_POLL_INTERVAL": &config.PollInterval} {
@@ -116,7 +130,7 @@ func wireWiki(ctx context.Context, rt *orchestrator.Runtime, provider *orchestra
 	if !config.Enabled {
 		return stopRecovery, nil
 	}
-	classifier := &wiki.Classifier{Provider: decisions.NewClient(os.Getenv("OPENROUTER_API_KEY"), config.DecisionsURL, config.ProviderAccount, recorder), MaxInputBytes: config.MaxInputBytes}
+	classifier := &wiki.Classifier{Provider: decisions.NewClient(os.Getenv("OPENROUTER_API_KEY"), config.DecisionsURL, config.ProviderAccount, config.DecisionsModel, recorder), MaxInputBytes: config.MaxInputBytes}
 	service := &wiki.Service{Domain: wiki.NewDomainClient(config.ControlURL, config.ServiceToken), Classifier: classifier, QueryThreshold: config.QueryThreshold}
 	service.Filesystem = func(actor wiki.Actor) (wiki.ManagedFS, error) {
 		token := config.RetrievalToken
@@ -126,7 +140,7 @@ func wireWiki(ctx context.Context, rt *orchestrator.Runtime, provider *orchestra
 		return fakesystem.NewManagedClient(actor.WorkspaceID, config.FilesystemURL, token, &http.Client{Timeout: 30 * time.Second})
 	}
 	rt.SetWiki(service)
-	worker := &wiki.Worker{Queue: &wiki.Queue{DB: pool, Lease: config.OperationLease}, Service: service, Runner: &orchestrator.ManagedRunner{Provider: provider, Wiki: service, Model: config.Model}, PollInterval: config.PollInterval, OnError: func(err error) { log.Printf("wiki worker: %s", wiki.ErrorCode(err)) }}
+	worker := &wiki.Worker{Queue: &wiki.Queue{DB: pool, Lease: config.OperationLease}, Service: service, Runner: &orchestrator.ManagedRunner{Provider: provider, Wiki: service, SupervisorModel: config.SupervisorModel, SubagentModel: config.SubagentModel}, PollInterval: config.PollInterval, OnError: func(err error) { log.Printf("wiki worker: %s", wiki.ErrorCode(err)) }}
 	workerCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); worker.Run(workerCtx) }()
