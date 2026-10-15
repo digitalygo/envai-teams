@@ -20,14 +20,18 @@ type Client struct {
 	Endpoint string
 	APIKey   string
 	Account  string
+	Model    string
 	Recorder usage.Recorder
 }
 
-func NewClient(apiKey, endpoint, account string, recorder usage.Recorder) *Client {
+func NewClient(apiKey, endpoint, account, model string, recorder usage.Recorder) *Client {
 	if endpoint == "" {
 		endpoint = "https://openrouter.ai/api/alpha/decisions"
 	}
-	return &Client{HTTP: &http.Client{Timeout: 120 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, Endpoint: endpoint, APIKey: apiKey, Account: account, Recorder: recorder}
+	if model = strings.TrimSpace(model); model == "" {
+		model = Model
+	}
+	return &Client{HTTP: &http.Client{Timeout: 120 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, Endpoint: endpoint, APIKey: apiKey, Account: account, Model: model, Recorder: recorder}
 }
 
 func (c *Client) Decide(ctx context.Context, request Request) (Response, error) {
@@ -37,13 +41,16 @@ func (c *Client) Decide(ctx context.Context, request Request) (Response, error) 
 	if strings.TrimSpace(c.APIKey) == "" {
 		return Response{}, errors.New("decisions: API key not configured")
 	}
-	policy := openrouter.ProviderRouting{Only: []string{"scaledown"}, AllowFallbacks: new(bool)}
+	if strings.TrimSpace(c.Model) == "" {
+		return Response{}, errors.New("decisions: model not configured")
+	}
+	policy := openrouter.ProviderRouting{Only: openrouter.Policy().Only, AllowFallbacks: new(bool)}
 	wire := struct {
 		Model     string                     `json:"model"`
 		State     any                        `json:"state"`
 		Questions map[string]Question        `json:"questions"`
 		Provider  openrouter.ProviderRouting `json:"provider"`
-	}{Model, request.State, request.Questions, policy}
+	}{c.Model, request.State, request.Questions, policy}
 	body, err := json.Marshal(wire)
 	if err != nil {
 		return Response{}, err
@@ -54,7 +61,7 @@ func (c *Client) Decide(ctx context.Context, request Request) (Response, error) 
 	}
 	req.Header.Set("Authorization", "Bearer "+c.APIKey)
 	req.Header.Set("Content-Type", "application/json")
-	intent, err := usage.Prepare(ctx, c.Recorder, "openrouter", c.Account, Model, request.LogicalID)
+	intent, err := usage.Prepare(ctx, c.Recorder, "openrouter", c.Account, c.Model, request.LogicalID)
 	if err != nil {
 		return Response{}, err
 	}

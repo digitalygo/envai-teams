@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
@@ -42,7 +45,7 @@ func choiceRequest() Request {
 	return Request{State: map[string]any{"source": "complete raw text"}, Questions: map[string]Question{"source": {Type: "choice", Instructions: "Choose", Criteria: map[string]string{"cat_a": "Category A", "new_category": "None fits"}}}}
 }
 
-const goodResponse = `{"id":"req_1","model":"scaledown/classify-1","provider":"ScaleDown","answers":{"source":{"type":"choice","choice":"cat_a","probabilities":{"cat_a":0.9,"new_category":0.1}}},"usage":{"input_tokens":120,"output_tokens":0,"cost":0.00000000123}}`
+const goodResponse = `{"id":"req_1","model":"openai/gpt-6-luna-decisions","provider":"OpenAI","answers":{"source":{"type":"choice","choice":"cat_a","probabilities":{"cat_a":0.9,"new_category":0.1}}},"usage":{"input_tokens":120,"output_tokens":0,"cost":0.00000000123}}`
 
 func TestDecisionsDedicatedWireAndLedger(t *testing.T) {
 	recorded := &ledger{}
@@ -62,7 +65,7 @@ func TestDecisionsDedicatedWireAndLedger(t *testing.T) {
 		_, _ = io.WriteString(w, goodResponse)
 	}))
 	defer server.Close()
-	client := NewClient("fixture-key", server.URL+"/api/alpha/decisions", "account", recorded)
+	client := NewClient("fixture-key", server.URL+"/api/alpha/decisions", "account", "", recorded)
 	result, err := client.Decide(decisionContext(), choiceRequest())
 	if err != nil {
 		t.Fatal(err)
@@ -101,7 +104,7 @@ func TestDecisionsMissingZeroFailuresAndNoBlindReplay(t *testing.T) {
 				_, _ = io.WriteString(w, test.body)
 			}))
 			defer server.Close()
-			_, err := NewClient("fixture-key", server.URL, "account", recorded).Decide(decisionContext(), choiceRequest())
+			_, err := NewClient("fixture-key", server.URL, "account", "", recorded).Decide(decisionContext(), choiceRequest())
 			if (err != nil) != (test.wantErr != nil) {
 				t.Fatalf("err=%v", err)
 			}
@@ -130,21 +133,21 @@ func TestDecisionsIntentFailurePreventsCallAndObservationRetriesOnly(t *testing.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++; _, _ = io.WriteString(w, goodResponse) }))
 	defer server.Close()
 	broken := &ledger{beginErr: errors.New("db unavailable")}
-	if _, err := NewClient("fixture", server.URL, "account", broken).Decide(decisionContext(), choiceRequest()); !errors.Is(err, usage.ErrUntracked) {
+	if _, err := NewClient("fixture", server.URL, "account", "", broken).Decide(decisionContext(), choiceRequest()); !errors.Is(err, usage.ErrUntracked) {
 		t.Fatal(err)
 	}
 	if calls != 0 {
 		t.Fatal("untracked provider call")
 	}
 	recovering := &ledger{finishFailures: 2}
-	if _, err := NewClient("fixture", server.URL, "account", recovering).Decide(decisionContext(), choiceRequest()); err != nil {
+	if _, err := NewClient("fixture", server.URL, "account", "", recovering).Decide(decisionContext(), choiceRequest()); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 1 || len(recovering.observed) != 3 {
 		t.Fatalf("calls=%d observations=%d", calls, len(recovering.observed))
 	}
 	permanent := &ledger{finishFailures: 3}
-	if _, err := NewClient("fixture", server.URL, "account", permanent).Decide(decisionContext(), choiceRequest()); !errors.Is(err, usage.ErrPending) {
+	if _, err := NewClient("fixture", server.URL, "account", "", permanent).Decide(decisionContext(), choiceRequest()); !errors.Is(err, usage.ErrPending) {
 		t.Fatal(err)
 	}
 	if calls != 2 {
@@ -172,13 +175,13 @@ func TestDecisionsValidationAndTransport(t *testing.T) {
 		_ = connection.Close()
 	}))
 	defer server.Close()
-	if _, err := NewClient("fixture", server.URL, "account", recorder).Decide(decisionContext(), choiceRequest()); !errors.Is(err, ErrOutcomeUnknown) {
+	if _, err := NewClient("fixture", server.URL, "account", "", recorder).Decide(decisionContext(), choiceRequest()); !errors.Is(err, ErrOutcomeUnknown) {
 		t.Fatal(err)
 	}
 	if len(recorder.observed) != 1 || recorder.observed[0].Status != "outcome_unknown" {
 		t.Fatal("unknown attempt not tracked")
 	}
-	if _, err := NewClient("", server.URL, "account", recorder).Decide(decisionContext(), choiceRequest()); err == nil {
+	if _, err := NewClient("", server.URL, "account", "", recorder).Decide(decisionContext(), choiceRequest()); err == nil {
 		t.Fatal("missing key accepted")
 	}
 	noul := Request{State: "x", Questions: map[string]Question{"a": {Type: "noul", Instructions: "Relevant?", Criteria: map[string]string{"true": "yes", "false": "no"}}}}
@@ -192,4 +195,136 @@ func TestDecisionsValidationAndTransport(t *testing.T) {
 		}
 	}
 }
+func TestDecisionsCustomModelWireLedgerAndDefault(t *testing.T) {
+	var mu sync.Mutex
+	wireModels := []string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var wire struct {
+			Model string `json:"model"`
+		}
+		if json.NewDecoder(r.Body).Decode(&wire) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		wireModels = append(wireModels, wire.Model)
+		mu.Unlock()
+		_, _ = io.WriteString(w, strings.Replace(goodResponse, `"model":"`+Model+`"`, fmt.Sprintf(`"model":%q`, wire.Model+"-served"), 1))
+	}))
+	defer server.Close()
+	custom := &ledger{}
+	client := NewClient("fixture-key", server.URL, "account", "  custom/model-7  ", custom)
+	if client.Model != "custom/model-7" || client.Endpoint != server.URL {
+		t.Fatal(client)
+	}
+	result, err := client.Decide(decisionContext(), choiceRequest())
+	if err != nil || result.Model != "custom/model-7-served" {
+		t.Fatal(result, err)
+	}
+	if len(custom.intents) != 1 || custom.intents[0].Model != "custom/model-7" || custom.intents[0].Account != "account" || custom.intents[0].Provider != "openrouter" {
+		t.Fatalf("requested model missing from ledger: %+v", custom.intents)
+	}
+	observed := custom.observed[0]
+	if observed.Model != "custom/model-7-served" || observed.Cost == nil || *observed.Cost != "0.000000001230" || observed.Status != "completed" || observed.RequestID != "req_1" {
+		t.Fatalf("served provenance changed: %+v", observed)
+	}
+	defaulted := &ledger{}
+	client = NewClient("fixture-key", server.URL, "account", "   ", defaulted)
+	if client.Model != Model {
+		t.Fatal(client.Model)
+	}
+	if _, err = client.Decide(decisionContext(), choiceRequest()); err != nil {
+		t.Fatal(err)
+	}
+	if len(defaulted.intents) != 1 || defaulted.intents[0].Model != Model {
+		t.Fatalf("default model not applied: %+v", defaulted.intents)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(wireModels) != 2 || wireModels[0] != "custom/model-7" || wireModels[1] != Model {
+		t.Fatalf("wire models: %v", wireModels)
+	}
+}
+
+func TestDecisionsIndependentClientsDoNotCrossContaminate(t *testing.T) {
+	var mu sync.Mutex
+	wireModels := []string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var wire struct {
+			Model string `json:"model"`
+		}
+		if json.NewDecoder(r.Body).Decode(&wire) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		wireModels = append(wireModels, wire.Model)
+		mu.Unlock()
+		_, _ = io.WriteString(w, strings.Replace(goodResponse, `"model":"`+Model+`"`, fmt.Sprintf(`"model":%q`, wire.Model+"-served"), 1))
+	}))
+	defer server.Close()
+	type run struct {
+		model string
+		rec   *ledger
+	}
+	runs := []run{{"alpha/model", &ledger{}}, {"beta/model", &ledger{}}}
+	results := make(chan string, len(runs))
+	var wg sync.WaitGroup
+	for _, item := range runs {
+		wg.Add(1)
+		go func(item run) {
+			defer wg.Done()
+			client := NewClient("fixture-key", server.URL, "account", item.model, item.rec)
+			response, err := client.Decide(decisionContext(), choiceRequest())
+			if err != nil {
+				results <- "error: " + err.Error()
+				return
+			}
+			results <- response.Model
+		}(item)
+	}
+	wg.Wait()
+	close(results)
+	for _, item := range runs {
+		if len(item.rec.intents) != 1 || item.rec.intents[0].Model != item.model {
+			t.Fatalf("requested model cross-contaminated: %+v", item.rec.intents)
+		}
+		if len(item.rec.observed) != 1 || item.rec.observed[0].Model != item.model+"-served" {
+			t.Fatalf("served model cross-contaminated: %+v", item.rec.observed)
+		}
+	}
+	served := []string{}
+	for value := range results {
+		served = append(served, value)
+	}
+	sort.Strings(served)
+	if len(served) != 2 || served[0] != "alpha/model-served" || served[1] != "beta/model-served" {
+		t.Fatal(served)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	sort.Strings(wireModels)
+	if len(wireModels) != 2 || wireModels[0] != "alpha/model" || wireModels[1] != "beta/model" {
+		t.Fatalf("wire models: %v", wireModels)
+	}
+}
+
+func TestDecisionsEmptyModelInstanceRejectedBeforeProvider(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++; _, _ = io.WriteString(w, goodResponse) }))
+	defer server.Close()
+	recorded := &ledger{}
+	client := &Client{HTTP: server.Client(), Endpoint: server.URL, APIKey: "fixture-key", Account: "account", Recorder: recorded}
+	if _, err := client.Decide(decisionContext(), choiceRequest()); err == nil || !strings.Contains(err.Error(), "model not configured") {
+		t.Fatal(err)
+	}
+	client.Model = "   "
+	if _, err := client.Decide(decisionContext(), choiceRequest()); err == nil {
+		t.Fatal("blank model accepted")
+	}
+	if calls != 0 || len(recorded.intents) != 0 || len(recorded.observed) != 0 {
+		t.Fatalf("provider or ledger touched before model validation: calls=%d intents=%d observations=%d", calls, len(recorded.intents), len(recorded.observed))
+	}
+}
+
 func pointer(value string) *string { return &value }

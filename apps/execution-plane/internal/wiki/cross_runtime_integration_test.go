@@ -216,12 +216,12 @@ func TestCrossRuntimeWikiLifecycle(t *testing.T) {
 	recorder := &usage.PGRecorder{DB: pool}
 	chatProvider := orchestrator.NewOpenRouterClient("synthetic-provider", provider.URL)
 	chatProvider.SetUsageRecorder(recorder, "synthetic-account")
-	service := &wiki.Service{Domain: wiki.NewDomainClient(os.Getenv("WIKI_SMOKE_CP_URL"), os.Getenv("WIKI_SERVICE_TOKEN")), Classifier: &wiki.Classifier{Provider: decisions.NewClient("synthetic-provider", provider.URL+"/api/alpha/decisions", "synthetic-account", recorder)}, QueryThreshold: 0.5}
+	service := &wiki.Service{Domain: wiki.NewDomainClient(os.Getenv("WIKI_SMOKE_CP_URL"), os.Getenv("WIKI_SERVICE_TOKEN")), Classifier: &wiki.Classifier{Provider: decisions.NewClient("synthetic-provider", provider.URL+"/api/alpha/decisions", "synthetic-account", "", recorder)}, QueryThreshold: 0.5}
 	service.Filesystem = func(actor wiki.Actor) (wiki.ManagedFS, error) {
 		return fakesystem.NewManagedClient(actor.WorkspaceID, os.Getenv("WIKI_SMOKE_FFS_URL"), os.Getenv("WIKI_FFS_SERVICE_TOKEN"), nil)
 	}
 	queue := &wiki.Queue{DB: pool, Lease: 90 * time.Second}
-	worker := &wiki.Worker{Queue: queue, Service: service, Runner: &orchestrator.ManagedRunner{Provider: chatProvider, Wiki: service, Model: "fixture"}}
+	worker := &wiki.Worker{Queue: queue, Service: service, Runner: &orchestrator.ManagedRunner{Provider: chatProvider, Wiki: service, SupervisorModel: "fixture-supervisor", SubagentModel: "fixture-subagent"}}
 	run := func(expected string) {
 		t.Helper()
 		operation, claimErr := queue.Claim(ctx)

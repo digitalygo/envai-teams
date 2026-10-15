@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/decisions"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/openrouter"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
@@ -58,8 +59,8 @@ func TestScaleDownWikiClassificationAndIndependentRelevance(t *testing.T) {
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
-				if r.URL.Path != "/api/alpha/decisions" || wire.Model != "scaledown/classify-1" || !slices.Equal(wire.Provider.Only, []string{"scaledown"}) || wire.Provider.AllowFallbacks == nil || *wire.Provider.AllowFallbacks {
-					t.Error("wiki did not use the pinned ScaleDown Decisions adapter")
+				if r.URL.Path != "/api/alpha/decisions" || wire.Model != "openai/gpt-6-luna-decisions" || len(wire.Provider.Only) != 36 || !slices.Contains(wire.Provider.Only, "openai") || !slices.Equal(wire.Provider.Only, openrouter.Policy().Only) || wire.Provider.AllowFallbacks == nil || *wire.Provider.AllowFallbacks {
+					t.Error("wiki did not use the shared provider policy for Decisions")
 				}
 				answers := map[string]any{}
 				isQuery := false
@@ -86,10 +87,10 @@ func TestScaleDownWikiClassificationAndIndependentRelevance(t *testing.T) {
 						delete(answers, "entry_0000")
 					}
 				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"id": fmt.Sprintf("decision-%d", len(recorded.intents)), "model": "scaledown/classify-1-20260928", "provider": "ScaleDown", "answers": answers, "usage": map[string]any{"input_tokens": 120, "output_tokens": 0, "cost": 0.0000048}})
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": fmt.Sprintf("decision-%d", len(recorded.intents)), "model": "openai/gpt-6-luna-decisions-20261014", "provider": "OpenAI", "answers": answers, "usage": map[string]any{"input_tokens": 120, "output_tokens": 0, "cost": 0.0000048}})
 			}))
 			defer server.Close()
-			classifier := &Classifier{Provider: decisions.NewClient("fixture-key", server.URL+"/api/alpha/decisions", "fixture-account", recorded)}
+			classifier := &Classifier{Provider: decisions.NewClient("fixture-key", server.URL+"/api/alpha/decisions", "fixture-account", "", recorded)}
 			catalog := Categories{Revision: 7, Categories: []Category{{ID: "cat", Name: "Category", Description: "Source material"}}}
 			for _, reclassify := range []bool{false, true} {
 				classified, err := classifier.Classify(context.Background(), actor("inbox"), catalog, []ClassificationDocument{{FileID: "source", Content: source}}, reclassify)
@@ -131,7 +132,7 @@ func TestScaleDownWikiClassificationAndIndependentRelevance(t *testing.T) {
 			for n, intent := range recorded.intents {
 				purpose := []string{"classification", "reclassification", "category_query", "category_query", "category_query"}[n]
 				observed := recorded.observations[n]
-				if intent.Model != "scaledown/classify-1" || intent.Scope.Purpose != purpose || observed.Model != "scaledown/classify-1-20260928" || observed.Cost == nil || *observed.Cost != "0.000004800000" {
+				if intent.Model != "openai/gpt-6-luna-decisions" || intent.Scope.Purpose != purpose || observed.Model != "openai/gpt-6-luna-decisions-20261014" || observed.Cost == nil || *observed.Cost != "0.000004800000" {
 					t.Fatalf("lost cost/provenance: %+v %+v", intent, observed)
 				}
 			}

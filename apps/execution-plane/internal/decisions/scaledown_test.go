@@ -15,6 +15,7 @@ import (
 
 func TestScaleDownPinnedDecisionsWireAndProvenance(t *testing.T) {
 	recorded := &ledger{}
+	sharedOnly := openrouter.Policy().Only
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var wire struct {
 			Model     string                     `json:"model"`
@@ -30,16 +31,16 @@ func TestScaleDownPinnedDecisionsWireAndProvenance(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if wire.Model != "scaledown/classify-1" || wire.State["source"] != "complete raw text" || len(wire.Questions) != 1 {
+		if wire.Model != "openai/gpt-6-luna-decisions" || wire.State["source"] != "complete raw text" || len(wire.Questions) != 1 {
 			t.Errorf("incorrect classifier request: %+v", wire)
 		}
-		if !slices.Equal(wire.Provider.Only, []string{"scaledown"}) || wire.Provider.AllowFallbacks == nil || *wire.Provider.AllowFallbacks || len(wire.Provider.Order) != 0 {
-			t.Errorf("classifier routing is not restricted to ScaleDown: %+v", wire.Provider)
+		if !slices.Equal(wire.Provider.Only, sharedOnly) || len(wire.Provider.Only) != 36 || !slices.Contains(wire.Provider.Only, "openai") || wire.Provider.AllowFallbacks == nil || *wire.Provider.AllowFallbacks || len(wire.Provider.Order) != 0 {
+			t.Errorf("classifier routing is not the shared provider allowlist: %+v", wire.Provider)
 		}
-		_, _ = io.WriteString(w, strings.Replace(goodResponse, `"model":"scaledown/classify-1"`, `"model":"scaledown/classify-1-20260928"`, 1))
+		_, _ = io.WriteString(w, strings.Replace(goodResponse, `"model":"openai/gpt-6-luna-decisions"`, `"model":"openai/gpt-6-luna-decisions-20261014"`, 1))
 	}))
 	defer server.Close()
-	client := NewClient("fixture-key", "", "account", recorded)
+	client := NewClient("fixture-key", "", "account", "", recorded)
 	if client.Endpoint != "https://openrouter.ai/api/alpha/decisions" {
 		t.Fatal(client.Endpoint)
 	}
@@ -49,11 +50,15 @@ func TestScaleDownPinnedDecisionsWireAndProvenance(t *testing.T) {
 		t.Fatalf("result=%+v error=%v ledger=%+v", result, err, recorded)
 	}
 	intent, observed := recorded.intents[0], recorded.observed[0]
-	if intent.Model != "scaledown/classify-1" || intent.Provider != "openrouter" || intent.Account != "account" || result.Provider != "ScaleDown" || observed.Model != "scaledown/classify-1-20260928" || result.InvocationID != intent.ID || observed.RequestID != "req_1" {
+	if intent.Model != "openai/gpt-6-luna-decisions" || intent.Provider != "openrouter" || intent.Account != "account" || result.Provider != "OpenAI" || observed.Model != "openai/gpt-6-luna-decisions-20261014" || result.InvocationID != intent.ID || observed.RequestID != "req_1" {
 		t.Fatalf("requested/served provenance changed: %+v %+v %+v", intent, observed, result)
 	}
-	if slices.Contains(openrouter.Policy().Only, "scaledown") {
-		t.Fatal("classifier changed the shared provider allowlist")
+	shared := openrouter.Policy()
+	if shared.AllowFallbacks == nil || !*shared.AllowFallbacks {
+		t.Fatalf("shared policy default fallback changed: %v", shared.AllowFallbacks)
+	}
+	if len(shared.Only) != 36 || !slices.Contains(shared.Only, "openai") || !slices.Equal(shared.Only, sharedOnly) {
+		t.Fatalf("classifier mutated the shared provider allowlist: %v", shared.Only)
 	}
 }
 
@@ -72,10 +77,10 @@ func TestScaleDownRejectsIncompleteChoiceDistributions(t *testing.T) {
 			recorded := &ledger{}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
-				_, _ = io.WriteString(w, `{"id":"rejected","model":"scaledown/classify-1","answers":{"source":`+answer+`},"usage":{"input_tokens":120,"output_tokens":0,"cost":0.0000048}}`)
+				_, _ = io.WriteString(w, `{"id":"rejected","model":"openai/gpt-6-luna-decisions","answers":{"source":`+answer+`},"usage":{"input_tokens":120,"output_tokens":0,"cost":0.0000048}}`)
 			}))
 			defer server.Close()
-			_, err := NewClient("fixture-key", server.URL, "account", recorded).Decide(decisionContext(), choiceRequest())
+			_, err := NewClient("fixture-key", server.URL, "account", "", recorded).Decide(decisionContext(), choiceRequest())
 			if !errors.Is(err, ErrInvalidResponse) || calls != 1 || len(recorded.observed) != 1 {
 				t.Fatalf("invalid answer accepted or replayed: %v calls=%d", err, calls)
 			}

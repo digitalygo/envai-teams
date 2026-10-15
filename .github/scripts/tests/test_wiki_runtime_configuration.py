@@ -72,6 +72,28 @@ class TestWikiRuntimeConfiguration(unittest.TestCase):
                 self.assertIn(f"{name}={default}\n", example)
                 self.assertIn(f'{name}: "${{{name}:-{default}}}"', compose)
 
+    def test_wiki_role_models_are_forwarded_without_example_values(self):
+        compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+        gateway = compose.split("\n    gateway:\n", 1)[1].split("\n    gateway-dev:\n", 1)[0]
+        expected = {
+            "WIKI_SUPERVISOR_MODEL": "",
+            "WIKI_SUBAGENT_MODEL": "",
+            "WIKI_DECISIONS_MODEL": "openai/gpt-6-luna-decisions",
+        }
+        for name, default in expected.items():
+            with self.subTest(setting=name):
+                self.assertIn(f'{name}: "${{{name}:-{default}}}"', gateway)
+
+    def test_wiki_role_models_are_documented_without_active_example_assignments(self):
+        example = (ROOT / ".env.example").read_text(encoding="utf-8")
+        for name in ("WIKI_SUPERVISOR_MODEL", "WIKI_SUBAGENT_MODEL", "WIKI_DECISIONS_MODEL"):
+            with self.subTest(setting=name):
+                self.assertIsNotNone(re.search(rf"^#.*\b{name}\b", example, flags=re.MULTILINE))
+                self.assertIsNone(re.search(rf"^{name}\s*=", example, flags=re.MULTILINE))
+        self.assertIn("compose.yaml", example)
+        self.assertIn("apps/execution-plane/README.md", example)
+        self.assertIn("apps/execution-plane/docs/scaledown-classifier-validation.md", example)
+
     def test_sensitive_provider_configuration_is_empty_and_gated(self):
         example = (ROOT / ".env.example").read_text(encoding="utf-8")
         for name in ("MISTRAL_API_KEY", "ELEVENLABS_API_KEY", "WIKI_ELEVENLABS_WEBHOOK_SECRET", "WIKI_FFS_SERVICE_TOKEN"):
