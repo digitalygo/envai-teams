@@ -11,6 +11,7 @@ return [
     'ffmpeg' => env('WIKI_FFMPEG_BINARY', 'ffmpeg'),
     'ffprobe' => env('WIKI_FFPROBE_BINARY', 'ffprobe'),
     'pdfinfo' => env('WIKI_PDFINFO_BINARY', 'pdfinfo'),
+    'qpdf' => env('WIKI_QPDF_BINARY', 'qpdf'),
     'callback_max_bytes' => (int) env('WIKI_CALLBACK_MAX_BYTES', 8388608),
     'provider_response_max_bytes' => 8388608,
     'xlsx' => [

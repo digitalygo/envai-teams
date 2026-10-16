@@ -14,6 +14,13 @@ use App\Actions\v1\Artifact\Download as ArtifactDownload;
 use App\Actions\v1\Chat\GetChatAction;
 use App\Actions\v1\Chat\IndexChatAction;
 use App\Actions\v1\Chat\StoreChatAction;
+use App\Actions\v1\ChatAttachment\DeleteChatAttachmentAction;
+use App\Actions\v1\ChatAttachment\DownloadChatAttachmentAction;
+use App\Actions\v1\ChatAttachment\GetChatAttachmentAction;
+use App\Actions\v1\ChatAttachment\IndexChatAttachmentAction;
+use App\Actions\v1\ChatAttachment\ResolveChatAttachmentAction;
+use App\Actions\v1\ChatAttachment\RetryChatAttachmentAction;
+use App\Actions\v1\ChatAttachment\UploadChatAttachmentAction;
 use App\Actions\v1\Completion\GetCompletionAction;
 use App\Actions\v1\Completion\IndexCompletionAction;
 use App\Actions\v1\Image\Generate as ImageGenerate;
@@ -116,6 +123,14 @@ Route::group(['prefix' => 'v1'], function () {
             Route::group(['prefix' => 'chats'], function () {
                 Route::post('/', StoreChatAction::class);
                 Route::get('/', IndexChatAction::class);
+                Route::group(['prefix' => '{chat}/attachments', 'middleware' => 'contract:3'], function (): void {
+                    Route::post('/', UploadChatAttachmentAction::class);
+                    Route::get('/', IndexChatAttachmentAction::class);
+                    Route::get('/{attachment_id}', GetChatAttachmentAction::class);
+                    Route::get('/{attachment_id}/download', DownloadChatAttachmentAction::class);
+                    Route::post('/{attachment_id}/retry', RetryChatAttachmentAction::class);
+                    Route::delete('/{attachment_id}', DeleteChatAttachmentAction::class);
+                });
                 Route::get('/{chat}', GetChatAction::class)->scopeBindings();
                 Route::get('/{chat}/completions', IndexCompletionAction::class)->scopeBindings()->middleware('contract');
                 Route::get('/{chat}/completions/{completion}', GetCompletionAction::class)->scopeBindings()->middleware('contract');
@@ -170,3 +185,5 @@ Route::group(['prefix' => 'v1'], function () {
 Route::post('/v1/internal/wiki/dispatch', DispatchWikiAction::class);
 
 Route::post('/v1/wiki/providers/elevenlabs/callback', ReceiveElevenLabsCallbackAction::class);
+
+Route::post('/v1/internal/chat-attachments/resolve', ResolveChatAttachmentAction::class);

@@ -27,6 +27,8 @@ Pick the path that matches your role. Both entry guides prepare `BASE_URL` and `
 
 ## Integration guides
 
+- [Chat attachments](guides/chat-attachments.md) covers private uploads, asynchronous conversion, retry, text-only input and retention.
+
 - [Client tools](guides/client-tools.md) covers registering user-scoped tools (`POST /api/v1/tools`), enabling them on agents, verifying EdDSA request signatures against `/.well-known/jwks.json`, and submitting outputs to `/api/v1/atp/v3/chats/{chat_id}/tool-output`.
 - [Workspace knowledge](guides/workspace-knowledge.md) covers managing `/wiki`, `/skills`, and `/MEMORY.md` through the workspace files API and wiki ingestion endpoints.
 - [Image generation](guides/image-generation.md) covers asynchronous image generation and editing: the API returns an accepted job that you poll or receive through a webhook.

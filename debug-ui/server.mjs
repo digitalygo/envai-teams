@@ -8,7 +8,7 @@ const host = process.env.HOST || '127.0.0.1';
 const edgeUrl = new URL(process.env.EDGE_URL || 'http://localhost:8111');
 const upstreamTransport = edgeUrl.protocol === 'https:' ? https : http;
 const indexPath = fileURLToPath(new URL('./index.html', import.meta.url));
-const proxyHeaders = ['authorization', 'content-type', 'accept', 'x-envai-contract-version'];
+const proxyHeaders = ['authorization', 'content-type', 'accept', 'x-envai-contract-version', 'idempotency-key'];
 const requestTargetBase = new URL('http://debug-ui.invalid');
 
 function copyHeaders(request) {

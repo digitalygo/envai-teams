@@ -42,9 +42,10 @@ type ContextStore interface {
 // role/content shape, so a hydrated chat restarts a turn without the tool
 // loop context of the previous turn.
 type contextEntry struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-	Compact bool   `json:"compact,omitempty"`
+	Role       string `json:"role"`
+	Content    string `json:"content"`
+	Compact    bool   `json:"compact,omitempty"`
+	Attachment bool   `json:"attachment,omitempty"`
 }
 
 // encodeContext serializes the orchestrator history into the chat_contexts
@@ -52,7 +53,7 @@ type contextEntry struct {
 func encodeContext(history []orchestrator.Message) ([]byte, error) {
 	entries := make([]contextEntry, 0, len(history))
 	for _, m := range history {
-		entries = append(entries, contextEntry{Role: m.Role, Content: m.Content, Compact: m.Compact})
+		entries = append(entries, contextEntry{Role: m.Role, Content: m.Content, Compact: m.Compact, Attachment: m.Attachment})
 	}
 	return json.Marshal(entries)
 }
@@ -67,7 +68,7 @@ func decodeContext(raw []byte) ([]orchestrator.Message, error) {
 	}
 	msgs := make([]orchestrator.Message, 0, len(entries))
 	for _, e := range entries {
-		msgs = append(msgs, orchestrator.Message{Role: e.Role, Content: e.Content, Compact: e.Compact})
+		msgs = append(msgs, orchestrator.Message{Role: e.Role, Content: e.Content, Compact: e.Compact, Attachment: e.Attachment})
 	}
 	return msgs, nil
 }

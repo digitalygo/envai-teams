@@ -12,16 +12,20 @@ import (
 )
 
 type Scope struct {
-	ClaimToken  string
-	ClaimFence  int64
-	ChatID      string
-	UserID      string
-	WorkspaceID string
-	OriginType  string
-	OriginID    string
-	Phase       string
-	Purpose     string
-	AgentID     string
+	FileID           string
+	LogicalRequestID string
+	FileAttemptID    string
+	AttemptFence     int64
+	ClaimToken       string
+	ClaimFence       int64
+	ChatID           string
+	UserID           string
+	WorkspaceID      string
+	OriginType       string
+	OriginID         string
+	Phase            string
+	Purpose          string
+	AgentID          string
 }
 
 type scopeKey struct{}
@@ -105,6 +109,9 @@ func Prepare(ctx context.Context, recorder Recorder, provider, account, model, l
 	intent := Intent{OwnerToken: ID("owner_"), ID: ID("ainv_"), AttemptID: ID("att_"), LogicalRequestID: logicalID, Scope: scope, Provider: provider, Account: account, Model: model, StartedAt: time.Now().UTC()}
 	if intent.LogicalRequestID == "" {
 		intent.LogicalRequestID = intent.ID
+	}
+	if scope.LogicalRequestID != "" {
+		intent.LogicalRequestID = scope.LogicalRequestID
 	}
 	if err := recorder.Begin(ctx, intent); err != nil {
 		return Intent{}, fmt.Errorf("%w: %v", ErrUntracked, err)

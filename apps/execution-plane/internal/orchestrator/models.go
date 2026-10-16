@@ -2,8 +2,20 @@ package orchestrator
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 )
+
+func (s *Store) ModelContextWindow(ctx context.Context, model string) (int, error) {
+	var window sql.NullInt64
+	if err := s.db.QueryRow(ctx, `SELECT context_length FROM models WHERE id=$1 AND upstream_available=true`, model).Scan(&window); err != nil {
+		return 0, err
+	}
+	if !window.Valid || window.Int64 <= 0 {
+		return 0, fmt.Errorf("model context window unavailable")
+	}
+	return int(window.Int64), nil
+}
 
 const (
 	RoleOrchestrator = "orchestrator"

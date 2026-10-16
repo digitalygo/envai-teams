@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -44,6 +45,16 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		// A StartSession error falls back to the shared executor: the child
 		// keeps working with one-shot ephemeral Sprites, so a session-open
 		// failure never blocks the task.
+	}
+	hasAttachments := false
+	for _, message := range child.st.req.Messages {
+		if message.Attachment {
+			hasAttachments = true
+			prompt += "\n\nAttached source context:\n" + message.Content
+		}
+	}
+	if hasAttachments && len(prompt)+16384 > rt.compactionConfig().ContextWindowTokens {
+		return "", errors.New("attachment_context_limit_exceeded")
 	}
 	history := []Message{
 		{Role: "system", Content: SubagentPrompt(member.Agent, member.Role, derived)},
@@ -92,6 +103,11 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		}
 		iter++
 
+		if hasAttachments {
+			if err := rt.checkAttachmentProviderInput(ctx, c.Model, history, tools); err != nil {
+				return "", err
+			}
+		}
 		var res ProviderResponse
 		var err error
 		var streamed string

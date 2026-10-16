@@ -10,17 +10,25 @@ final class PdfPageInspector
 {
     public function pages(string $path): int
     {
-        $process = new Process([(string) config('wiki_conversion.pdfinfo', 'pdfinfo'), $path], null, ['LC_ALL' => 'C']);
+        return $this->inspect($path)['pages'];
+    }
+
+    public function inspect(string $path): array
+    {
+        $process = new Process([(string) config('wiki_conversion.pdfinfo', 'pdfinfo'), '-upw', '', $path], null, ['LC_ALL' => 'C']);
         $process->setTimeout(60);
         $process->run();
         $output = $process->getOutput();
-        if (! $process->isSuccessful() || preg_match('/^Encrypted:\s+yes/m', $output) === 1) {
+        if (! $process->isSuccessful() && preg_match('/incorrect password|password required/i', $process->getErrorOutput()) === 1) {
+            throw new ConversionException('pdf_password_required');
+        }
+        if (! $process->isSuccessful()) {
             throw new ConversionException('invalid_or_encrypted_pdf');
         }
         if (preg_match('/^Pages:\s+([1-9][0-9]*)\s*$/m', $output, $matches) !== 1) {
             throw new ConversionException('pdf_page_count_unavailable', true);
         }
 
-        return (int) $matches[1];
+        return ['pages' => (int) $matches[1], 'encrypted' => preg_match('/^Encrypted:\s+yes/m', $output) === 1];
     }
 }

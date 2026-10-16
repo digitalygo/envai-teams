@@ -432,8 +432,6 @@ func TestPGWorkerFailureOutcomesRemainTerminal(t *testing.T) {
 				expected := 1
 				if outcome == "exhausted" {
 					expected = 0
-				} else if outcome == "missing_confirmation" && phase == "inbox" {
-					expected = 2
 				}
 				if runs != expected {
 					t.Fatalf("runs=%d expected=%d", runs, expected)
@@ -575,5 +573,79 @@ func TestPGQueueDatabaseUnavailableFailsClosed(t *testing.T) {
 		if err := check(); err == nil {
 			t.Fatal("database failure accepted")
 		}
+	}
+}
+
+func TestPGInboxCommittedAfterFailureIsReconciledBeforeAnotherInvocation(t *testing.T) {
+	for _, alreadyCommitted := range []bool{false, true} {
+		t.Run(fmt.Sprint(alreadyCommitted), func(t *testing.T) {
+			q, user, workspace := queueFixture(t)
+			seedOperation(t, q, user, workspace, "inbox", 1)
+			id := seedSource(t, q, user, workspace, "inbox")
+			op := claimOperation(t, q)
+			files, err := q.Snapshot(context.Background(), op, "inbox")
+			if err != nil {
+				t.Fatal(err)
+			}
+			fixture := pipeline(t, q)
+			fixture.references[id] = alreadyCommitted
+			worker := fixture.worker()
+			runs := 0
+			worker.Runner = runnerFunc(func(context.Context, Actor, AssignedFile) error {
+				runs++
+				fixture.references[id] = true
+				return &DomainError{Code: "storage_outcome_unknown"}
+			})
+			if err = worker.runInboxFile(context.Background(), op.Actor, files[0]); err != nil {
+				t.Fatal(err)
+			}
+			want := 1
+			if alreadyCommitted {
+				want = 0
+			}
+			if runs != want {
+				t.Fatal("paid assignment repeated", runs, want)
+			}
+			latest, err := q.Files(context.Background(), op.Actor)
+			if err != nil || latest[0].Status != "succeeded" {
+				t.Fatal(latest, err)
+			}
+		})
+	}
+}
+func TestPGOutboxReceiptReconciliationPrecedesRetryExhaustion(t *testing.T) {
+	for _, exhausted := range []bool{false, true} {
+		t.Run(fmt.Sprint(exhausted), func(t *testing.T) {
+			q, user, workspace := queueFixture(t)
+			seedOperation(t, q, user, workspace, "outbox", 1)
+			id := seedSource(t, q, user, workspace, "outbox")
+			op := claimOperation(t, q)
+			if _, err := q.Snapshot(context.Background(), op, "outbox"); err != nil {
+				t.Fatal(err)
+			}
+			pool := q.DB.(*pgxpool.Pool)
+			if exhausted {
+				mustExec(t, pool, `UPDATE wiki_operation_files SET cleaning_confirmed_at=clock_timestamp() WHERE file_id=$1`, id)
+			}
+			fixture := pipeline(t, q)
+			worker := fixture.worker()
+			runs := 0
+			worker.Runner = runnerFunc(func(context.Context, Actor, AssignedFile) error {
+				runs++
+				mustExec(t, pool, `UPDATE wiki_operation_files SET cleaning_confirmed_at=clock_timestamp() WHERE file_id=$1`, id)
+				return &DomainError{Code: "storage_outcome_unknown"}
+			})
+			op.Exhausted = exhausted
+			if err := worker.Process(context.Background(), op); err != nil {
+				t.Fatal(err)
+			}
+			want := 1
+			if exhausted {
+				want = 0
+			}
+			if runs != want || fixture.finishedStatus != "completed" || op.Phases["outbox"].Succeeded != 1 {
+				t.Fatal(runs, fixture.finishedStatus, op.Phases)
+			}
+		})
 	}
 }

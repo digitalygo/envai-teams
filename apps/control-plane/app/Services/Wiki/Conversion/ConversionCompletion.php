@@ -4,13 +4,15 @@ declare(strict_types=1);
 
 namespace App\Services\Wiki\Conversion;
 
+use App\Models\ChatAttachment;
+use App\Models\ConversionSource;
 use App\Models\FileConversionAttempt;
 use App\Models\FileConversionJob;
-use App\Models\WikiSource;
+use App\Services\ChatAttachments\AttachmentPublisher;
+use App\Services\ChatAttachments\AttachmentService;
 use App\Services\Wiki\ManagedFilesystem;
 use App\Services\Wiki\UsageRecorder;
 use App\Services\Wiki\WikiException;
-use App\Services\Wiki\WikiState;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -20,8 +22,11 @@ final class ConversionCompletion
 
     public function __construct(private ManagedFilesystem $filesystem, private ConversionClaims $claims, private UsageRecorder $usage, private ConversionAttempts $attempts) {}
 
-    public function receipt(WikiSource $source, FileConversionJob $job): ?array
+    public function receipt(ConversionSource $source, FileConversionJob $job): ?array
     {
+        if ($source instanceof ChatAttachment) {
+            return null;
+        }
         if (! isset($this->registeredWorkspaces[$source->workspace_id])) {
             $this->filesystem->registerScope($source->workspace_id);
             $this->registeredWorkspaces[$source->workspace_id] = true;
@@ -34,14 +39,19 @@ final class ConversionCompletion
         return $receipt;
     }
 
-    public function publish(WikiSource $source, FileConversionJob $claim, ConvertedDocument $document): void
+    public function publish(ConversionSource $source, FileConversionJob $claim, ConvertedDocument $document): void
     {
+        if ($source instanceof ChatAttachment) {
+            app(AttachmentPublisher::class)->publish($source, $claim, $document);
+
+            return;
+        }
         $receipt = $this->receipt($source, $claim);
         if ($receipt === null) {
             $expectedFence = $this->filesystem->leaseFence($source->workspace_id, 'path:inbox/'.$source->id.'.md');
             $lease = DB::transaction(function () use ($source, $claim, $document, $expectedFence): ?array {
-                app(WikiState::class)->lock($source->workspace_id);
-                $currentSource = WikiSource::query()->lockForUpdate()->findOrFail($source->id);
+                ConversionOwner::lock($source);
+                $currentSource = $source->newQuery()->lockForUpdate()->findOrFail($source->id);
                 $current = FileConversionJob::query()->lockForUpdate()->findOrFail($claim->id);
                 $this->claims->assertCurrent($claim, $current);
                 if ($this->claims->withdrawn($currentSource)) {
@@ -72,15 +82,15 @@ final class ConversionCompletion
         $this->completeReceipt($source, $claim, $receipt, $document->metadata);
     }
 
-    public function completeReceipt(WikiSource $source, FileConversionJob $claim, array $receipt, array $metadata = []): void
+    public function completeReceipt(ConversionSource $source, FileConversionJob $claim, array $receipt, array $metadata = []): void
     {
         $withdrawn = DB::transaction(function () use ($source, $claim, $receipt, $metadata): bool {
-            app(WikiState::class)->lock($source->workspace_id);
-            $currentSource = WikiSource::query()->lockForUpdate()->findOrFail($source->id);
+            ConversionOwner::lock($source);
+            $currentSource = $source->newQuery()->lockForUpdate()->findOrFail($source->id);
             $current = FileConversionJob::query()->lockForUpdate()->findOrFail($claim->id);
             FileConversionAttempt::query()->where('conversion_job_id', $claim->id)->lockForUpdate()->get();
             $this->attempts->cancelUnsubmitted($current);
-            $this->usage->closeScope('upload', $source->id);
+            $this->usage->closeScope('upload', ConversionOwner::scopeId($source));
             $this->claims->assertCurrent($claim, $current);
             $withdrawn = $this->claims->withdrawn($currentSource);
             if ($currentSource->ffs_handle !== null && $currentSource->ffs_handle !== $receipt['handle']) {
@@ -104,27 +114,39 @@ final class ConversionCompletion
         }
     }
 
-    public function withdraw(WikiSource $source, FileConversionJob $claim): void
+    public function withdraw(ConversionSource $source, FileConversionJob $claim): void
     {
         DB::transaction(function () use ($source, $claim): void {
-            app(WikiState::class)->lock($source->workspace_id);
-            WikiSource::query()->lockForUpdate()->findOrFail($source->id);
+            ConversionOwner::lock($source);
+            $source->newQuery()->lockForUpdate()->findOrFail($source->id);
             $current = FileConversionJob::query()->lockForUpdate()->findOrFail($claim->id);
             FileConversionAttempt::query()->where('conversion_job_id', $claim->id)->lockForUpdate()->get();
             $this->attempts->cancelUnsubmitted($current);
-            $this->usage->closeScope('upload', $source->id);
+            $this->usage->closeScope('upload', ConversionOwner::scopeId($source));
             $this->claims->assertCurrent($claim, $current);
             $current->update(['status' => 'withdrawn']);
         });
         $this->cleanupWithdrawn($source, $claim->fresh());
     }
 
-    public function cleanupWithdrawn(WikiSource $source, FileConversionJob $job): void
+    public function cleanupWithdrawn(ConversionSource $source, FileConversionJob $job): void
     {
+        if ($source instanceof ChatAttachment) {
+            DB::transaction(function () use ($source, $job): void {
+                ConversionOwner::lock($source);
+                $source->newQuery()->lockForUpdate()->findOrFail($source->id);
+                $current = FileConversionJob::query()->lockForUpdate()->findOrFail($job->id);
+                $this->claims->assertCurrent($job, $current);
+                $current->update(['claim_token' => null, 'lease_expires_at' => null]);
+            });
+            app(AttachmentService::class)->cleanup($source);
+
+            return;
+        }
         if ($job->output_handle === null || ($job->metadata['withdrawn_output_deleted'] ?? false)) {
             DB::transaction(function () use ($source, $job): void {
-                app(WikiState::class)->lock($source->workspace_id);
-                WikiSource::query()->lockForUpdate()->findOrFail($source->id);
+                ConversionOwner::lock($source);
+                $source->newQuery()->lockForUpdate()->findOrFail($source->id);
                 $current = FileConversionJob::query()->lockForUpdate()->findOrFail($job->id);
                 $this->claims->assertCurrent($job, $current);
                 $current->update(['claim_token' => null, 'lease_expires_at' => null]);
@@ -140,8 +162,8 @@ final class ConversionCompletion
             if ($receipt === null) {
                 $expectedFence = $this->filesystem->leaseFence($source->workspace_id, 'handle:'.$job->output_handle);
                 $metadata = DB::transaction(function () use ($source, $job, $metadata, $expectedFence): array {
-                    app(WikiState::class)->lock($source->workspace_id);
-                    WikiSource::query()->lockForUpdate()->findOrFail($source->id);
+                    ConversionOwner::lock($source);
+                    $source->newQuery()->lockForUpdate()->findOrFail($source->id);
                     $current = FileConversionJob::query()->lockForUpdate()->findOrFail($job->id);
                     $this->claims->assertCurrent($job, $current);
                     $currentMetadata = $current->metadata;
@@ -175,8 +197,8 @@ final class ConversionCompletion
             }
         }
         DB::transaction(function () use ($source, $job): void {
-            app(WikiState::class)->lock($source->workspace_id);
-            $currentSource = WikiSource::query()->lockForUpdate()->findOrFail($source->id);
+            ConversionOwner::lock($source);
+            $currentSource = $source->newQuery()->lockForUpdate()->findOrFail($source->id);
             $current = FileConversionJob::query()->lockForUpdate()->findOrFail($job->id);
             $this->claims->assertCurrent($job, $current);
             $current->update(['metadata' => [...$current->metadata, 'withdrawn_output_deleted' => true], 'claim_token' => null, 'lease_expires_at' => null]);

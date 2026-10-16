@@ -33,6 +33,14 @@ final class WikiActor
             throw new WikiException('lease_lost');
         }
         $this->assertUnexpired($operation);
+        if (isset($this->proof['attempt_id'])) {
+            $valid = DB::table('wiki_file_attempts as a')->join('wiki_operation_files as f', function ($join): void {
+                $join->on('f.operation_id', '=', 'a.operation_id')->on('f.file_id', '=', 'a.file_id')->on('f.phase', '=', 'a.phase');
+            })->where('a.id', $this->proof['attempt_id'])->where('a.operation_id', $operation->id)->where('a.file_id', $this->proof['file_id'] ?? '')->where('a.phase', $operation->phase)->where('a.fence', $this->proof['attempt_fence'] ?? -1)->where('a.status', 'running')->where('a.lease_expires_at', '>', DB::raw(DB::getDriverName() === 'pgsql' ? 'clock_timestamp()' : 'CURRENT_TIMESTAMP'))->whereColumn('f.active_attempt_id', 'a.id')->whereColumn('f.attempt_fence', 'a.fence')->exists();
+            if (! $valid) {
+                throw new WikiException('file_attempt_superseded');
+            }
+        }
 
         return $operation;
     }
@@ -73,6 +81,9 @@ final class WikiActor
         if ($operation === null || $operation->phase !== $phase) {
             throw new WikiException('forbidden_wiki_action', 403);
         }
+        if (isset($this->proof['file_id']) && $this->proof['file_id'] !== $fileId) {
+            throw new WikiException('file_not_assigned', 403);
+        }
         $assignment = WikiOperationFile::query()->where('operation_id', $operation->id)->where('phase', $phase)->where('file_id', $fileId)->first();
         if ($assignment === null) {
             throw new WikiException('file_not_assigned', 403);
@@ -83,7 +94,7 @@ final class WikiActor
 
     public function holder(): string
     {
-        return (string) ($this->proof['claim_token'] ?? $this->proof['turn_id'] ?? '');
+        return (string) ($this->proof['attempt_id'] ?? $this->proof['claim_token'] ?? $this->proof['turn_id'] ?? '');
     }
 
     public function originId(): string

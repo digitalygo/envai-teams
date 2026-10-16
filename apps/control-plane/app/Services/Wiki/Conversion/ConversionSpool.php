@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 namespace App\Services\Wiki\Conversion;
 
+use App\Models\ConversionSource;
 use App\Models\FileConversionAttempt;
-use App\Models\WikiSource;
 use Illuminate\Support\Facades\Storage;
 
 final class ConversionSpool
 {
-    public function store(WikiSource $source, FileConversionAttempt $attempt, string $body): array
+    public function store(ConversionSource $source, FileConversionAttempt $attempt, string $body): array
     {
         $hash = hash('sha256', $body);
         $key = 'wiki-conversion-spool/'.$source->workspace_id.'/'.$source->id.'/'.$attempt->id.'/'.$hash.'.json';
@@ -21,7 +21,7 @@ final class ConversionSpool
         return ['key' => $key, 'sha256' => $hash];
     }
 
-    public function read(WikiSource $source, FileConversionAttempt $attempt): array
+    public function read(ConversionSource $source, FileConversionAttempt $attempt): array
     {
         if ($attempt->callback_storage_key === null || $attempt->callback_sha256 === null) {
             throw new ConversionException('conversion_result_unavailable', true);
@@ -46,14 +46,14 @@ final class ConversionSpool
         return $payload;
     }
 
-    public function remove(WikiSource $source, FileConversionAttempt $attempt): void
+    public function remove(ConversionSource $source, FileConversionAttempt $attempt): void
     {
         if ($attempt->callback_storage_key !== null && ! Storage::disk($source->storage_disk)->delete($attempt->callback_storage_key)) {
             throw new ConversionException('conversion_spool_cleanup_pending', true);
         }
     }
 
-    public function recover(WikiSource $source, FileConversionAttempt $attempt): bool
+    public function recover(ConversionSource $source, FileConversionAttempt $attempt): bool
     {
         if ($attempt->callback_storage_key !== null || ! in_array($attempt->status, ['submitting', 'accepted', 'outcome_unknown'], true)) {
             return false;

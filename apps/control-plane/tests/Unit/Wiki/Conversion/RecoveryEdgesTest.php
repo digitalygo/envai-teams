@@ -240,3 +240,31 @@ it('records partial provider usage on failure without converting it into a fabri
     expect($job->fresh()->error_code)->toBe('provider_attempt_failed_requires_explicit_retry');
     Http::assertSentCount(1);
 });
+
+it('sends the prepared private PDF to OCR while preserving the original upload', function (): void {
+    $original = "\xEF\xBB\xBF\r\n".preparationPdf();
+    [$source, $job] = conversionSource($original, 'pdf');
+    Storage::disk('s3')->buildTemporaryUrlsUsing(fn (string $key) => 'https://signed.example/'.rawurlencode($key));
+    Http::fake(['api.mistral.ai/*' => Http::response(['model' => 'mistral-ocr-latest', 'pages' => [['index' => 0, 'markdown' => 'complete synthetic PDF']], 'usage_info' => ['pages_processed' => 1]])]);
+    app(ConversionRunner::class)->run($job->id);
+    expect($job->fresh()->status)->toBe('completed')->and(Storage::disk('s3')->get($source->storage_key))->toBe($original);
+    $prepared = $source->fresh()->metadata['prepared_objects'];
+    expect($prepared)->toHaveCount(1);
+    $key = array_key_first($prepared);
+    expect(Storage::disk('s3')->get($key))->toStartWith('%PDF-');
+    Http::assertSent(fn ($request) => $request['document']['document_url'] === 'https://signed.example/'.rawurlencode($key));
+    Http::assertSentCount(1);
+    app(ConversionRunner::class)->run($job->id);
+    Http::assertSentCount(1);
+});
+
+it('cleans the new OCR attempt spool immediately after an explicit fresh retry', function () {
+    [$source, $job] = conversionSource('docx-source', 'docx');
+    $job->update(['metadata' => ['new_attempt' => true]]);
+    Storage::disk('s3')->buildTemporaryUrlsUsing(fn () => 'https://signed.example/private');
+    Http::fake(['api.mistral.ai/*' => Http::response(['model' => 'ocr-4-1', 'pages' => [['index' => 0, 'markdown' => 'complete OCR']], 'usage_info' => ['pages_processed' => 1]])]);
+    app(ConversionRunner::class)->run($job->id);
+    expect($job->fresh()->status)->toBe('completed')->and(FileConversionAttempt::query()->sole()->callback_storage_key)->toBeNull();
+    expect(Storage::disk('s3')->allFiles('wiki-conversion-spool'))->toBe([]);
+    Http::assertSentCount(1);
+});

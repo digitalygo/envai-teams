@@ -56,3 +56,21 @@ it('fails explicitly on checksum size access denial and ambiguous deletes', func
     $this->disk->deleteFailure = 403;
     expect(fn () => $this->store->delete('s3', 'original-key', $this->disk->version))->toThrow(WikiException::class, 'original delete unconfirmed');
 });
+
+it('discovers nested orphan objects with their exact S3 version inside the owner prefix', function (): void {
+    $this->disk->keys = ['chat/owner/derived/orphan.md', 'chat/foreign/derived/private.md'];
+    expect($this->store->objects('s3', 'chat/owner'))->toBe([
+        ['key' => 'chat/owner/derived/orphan.md', 'version_id' => $this->disk->version],
+    ]);
+    expect($this->disk->calls)->toBe([
+        ['head', ['Bucket' => 'private-originals', 'Key' => 'chat/owner/derived/orphan.md']],
+    ]);
+});
+
+it('tolerates concurrently removed orphan objects but preserves access failures for retry', function (): void {
+    $this->disk->keys = ['chat/owner/derived/orphan.md'];
+    $this->disk->headFailure = 404;
+    expect($this->store->objects('s3', 'chat/owner'))->toBe([]);
+    $this->disk->headFailure = 403;
+    expect(fn () => $this->store->objects('s3', 'chat/owner'))->toThrow(WikiException::class, 'original storage unavailable');
+});

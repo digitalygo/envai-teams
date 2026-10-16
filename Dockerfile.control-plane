@@ -68,6 +68,7 @@ RUN apt-get update \
         curl \
         ffmpeg \
         poppler-utils \
+        qpdf \
         libcap2-bin \
         procps \
         tini \

@@ -4,12 +4,12 @@ declare(strict_types=1);
 
 namespace App\Services\Wiki\Conversion;
 
+use App\Models\ChatAttachment;
+use App\Models\ConversionSource;
 use App\Models\FileConversionAttempt;
 use App\Models\FileConversionJob;
-use App\Models\WikiSource;
 use App\Services\Wiki\UsageRecorder;
 use App\Services\Wiki\WikiException;
-use App\Services\Wiki\WikiState;
 use Illuminate\Support\Facades\DB;
 
 final class ConversionRunner
@@ -39,7 +39,7 @@ final class ConversionRunner
         if ($claim === null) {
             return;
         }
-        $source = WikiSource::query()->findOrFail($claim->file_id);
+        $source = ConversionOwner::find($claim);
         $inputPath = null;
         $document = null;
         try {
@@ -106,7 +106,7 @@ final class ConversionRunner
             if (in_array($format, ['pdf', 'docx'], true)) {
                 $document = $this->submitOcr($source, $claim, $inputPath, $format);
                 $this->completion->publish($source, $claim, $document);
-                $this->cleanSpool($source, $this->attempts->latest($claim));
+                $this->cleanSpool($source, $this->attempts->latest($claim->fresh()));
 
                 return;
             }
@@ -131,7 +131,7 @@ final class ConversionRunner
         }
     }
 
-    private function submitAudio(WikiSource $source, FileConversionJob $claim, string $path, string $format): void
+    private function submitAudio(ConversionSource $source, FileConversionJob $claim, string $path, string $format): void
     {
         $this->elevenlabs->assertConfigured();
         $audio = $this->audio->prepare($path, $format, $this->heartbeat($source, $claim));
@@ -158,20 +158,27 @@ final class ConversionRunner
         }
     }
 
-    private function submitOcr(WikiSource $source, FileConversionJob $claim, string $path, string $format): ConvertedDocument
+    private function submitOcr(ConversionSource $source, FileConversionJob $claim, string $path, string $format): ConvertedDocument
     {
         $this->mistral->assertConfigured($source->byte_size);
-        $expectedPages = $format === 'pdf' ? $this->pdf->pages($path) : null;
-        $url = $this->originals->temporaryUrl($source);
+        $prepared = $format === 'pdf' ? app(PdfDocumentPreparer::class)->prepare($path) : null;
+        try {
+            $expectedPages = $prepared?->metadata['pages'];
+            $providerBytes = $prepared?->bytes() ?? $source->byte_size;
+            $this->mistral->assertConfigured($providerBytes);
+            $url = ($prepared?->metadata['prepared'] ?? false) ? $this->originals->preparedUrl($source, $prepared) : $this->originals->temporaryUrl($source);
+        } finally {
+            $prepared?->remove();
+        }
         $attempt = $this->attempts->prepare($source, $claim, 'mistral', ['expected_pdf_pages' => $expectedPages, 'completeness_basis' => $expectedPages === null ? 'provider_all_pages' : 'original_pdf_page_count']);
         $this->attempts->begin($source, $claim, $attempt);
-        $response = $this->mistral->submit($url, $source->byte_size);
+        $response = $this->mistral->submit($url, $providerBytes);
         $this->persistResult($source, $attempt, ['ocr_response' => $response['response'], 'provider_request_id' => $response['request_id']]);
 
         return $this->result($source, $attempt->fresh());
     }
 
-    private function result(WikiSource $source, FileConversionAttempt $attempt): ConvertedDocument
+    private function result(ConversionSource $source, FileConversionAttempt $attempt): ConvertedDocument
     {
         $payload = $this->spool->read($source, $attempt);
         if ($attempt->provider === 'mistral') {
@@ -197,13 +204,13 @@ final class ConversionRunner
         $this->attempts->recordResult($attempt, $usage, $response['model'] ?? null);
     }
 
-    private function persistResult(WikiSource $source, FileConversionAttempt $attempt, array $result): void
+    private function persistResult(ConversionSource $source, FileConversionAttempt $attempt, array $result): void
     {
         $stored = $this->spool->store($source, $attempt, json_encode($result, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
         $attempt->update(['status' => 'result_received', 'callback_storage_key' => $stored['key'], 'callback_sha256' => $stored['sha256'], 'callback_received_at' => now(), 'request_id' => $result['provider_request_id'] ?? $attempt->request_id]);
     }
 
-    private function download(WikiSource $source, FileConversionJob $claim): string
+    private function download(ConversionSource $source, FileConversionJob $claim): string
     {
         $input = $this->originals->readStream($source);
         if (! is_resource($input)) {
@@ -255,7 +262,7 @@ final class ConversionRunner
         });
     }
 
-    private function fail(WikiSource $source, FileConversionJob $claim, ConversionException|WikiException $exception): void
+    private function fail(ConversionSource $source, FileConversionJob $claim, ConversionException|WikiException $exception): void
     {
         $reason = $exception instanceof ConversionException ? $exception->reason : $exception->errorCode;
         if ($reason === 'conversion_claim_lost') {
@@ -263,8 +270,8 @@ final class ConversionRunner
         }
         try {
             DB::transaction(function () use ($source, $claim, $reason, $exception): void {
-                app(WikiState::class)->lock($source->workspace_id);
-                $currentSource = WikiSource::query()->lockForUpdate()->findOrFail($source->id);
+                ConversionOwner::lock($source);
+                $currentSource = $source->newQuery()->lockForUpdate()->findOrFail($source->id);
                 $job = FileConversionJob::query()->lockForUpdate()->findOrFail($claim->id);
                 $attempt = FileConversionAttempt::query()->where('conversion_job_id', $job->id)->orderByDesc('id')->lockForUpdate()->first();
                 $this->claims->assertCurrent($claim, $job);
@@ -292,12 +299,12 @@ final class ConversionRunner
                 $retry = $recoverable && (! $withdrawn || $job->output_handle !== null || isset($job->metadata['result_sha256'])) && (! $unknown || $knownRetrieval) && $failureCount < (int) config('wiki_conversion.max_technical_attempts', 3) && $reason !== 'transcript_not_retrievable';
                 if (! $retry) {
                     $this->attempts->cancelUnsubmitted($job);
-                    $this->usage->closeScope('upload', $source->id);
+                    $this->usage->closeScope('upload', ConversionOwner::scopeId($source));
                 }
                 $this->claims->assertCurrent($claim, $job);
                 $job->update(['status' => $withdrawn ? 'withdrawn' : ($unknown ? 'outcome_unknown' : 'failed'), 'error_code' => $reason, 'claim_token' => null, 'lease_expires_at' => null, 'next_retry_at' => $retry ? $this->claims->databaseNow()->addSeconds(15 * (2 ** min($failureCount - 1, 6))) : null, 'metadata' => [...$job->metadata, 'recoverable' => $recoverable, 'failure_count' => $failureCount, 'technical_retry_exhausted' => $recoverable && $failureCount >= (int) config('wiki_conversion.max_technical_attempts', 3)]]);
                 if (! $withdrawn) {
-                    $currentSource->update(['conversion_status' => $unknown ? 'running' : 'failed', 'indexing_status' => $unknown ? 'pending_conversion' : 'failed']);
+                    $currentSource->update($currentSource instanceof ChatAttachment ? ['conversion_status' => $unknown ? 'running' : 'failed'] : ['conversion_status' => $unknown ? 'running' : 'failed', 'indexing_status' => $unknown ? 'pending_conversion' : 'failed']);
                 }
             });
         } catch (ConversionException $failure) {
@@ -307,7 +314,7 @@ final class ConversionRunner
         }
     }
 
-    private function cleanSpool(WikiSource $source, ?FileConversionAttempt $attempt): void
+    private function cleanSpool(ConversionSource $source, ?FileConversionAttempt $attempt): void
     {
         if ($attempt?->callback_storage_key !== null) {
             $this->spool->remove($source, $attempt);
@@ -315,7 +322,7 @@ final class ConversionRunner
         }
     }
 
-    private function heartbeat(WikiSource $source, FileConversionJob $claim): \Closure
+    private function heartbeat(ConversionSource $source, FileConversionJob $claim): \Closure
     {
         $lastHeartbeat = 0;
 

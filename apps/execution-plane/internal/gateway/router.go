@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chat"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chatcontext"
@@ -98,6 +99,17 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	mgr := chat.NewManager(rt, store, mgrCfg)
 
 	api := &api{mgr: mgr, authDB: db}
+	base := os.Getenv("CHAT_ATTACHMENTS_CONTROL_URL")
+	token := os.Getenv("CHAT_ATTACHMENTS_SERVICE_TOKEN")
+	if base != "" && token != "" {
+		api.messageInputs = attachments.NewClient(base, token)
+	}
+	if os.Getenv("CHAT_ATTACHMENTS_ENABLED") == "true" {
+		if api.messageInputs == nil {
+			return nil, nil, fmt.Errorf("chat attachments enabled without internal service configuration")
+		}
+		api.attachments = api.messageInputs
+	}
 
 	r := chi.NewRouter()
 

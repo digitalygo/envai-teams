@@ -100,6 +100,29 @@ class RawObjectStore
         return ['version_id' => null];
     }
 
+    public function objects(string $disk, string $prefix): array
+    {
+        $storage = Storage::disk($disk);
+        $objects = [];
+        foreach ($storage->allFiles($prefix) as $key) {
+            $version = null;
+            if (method_exists($storage, 'getClient')) {
+                try {
+                    $result = $storage->getClient()->headObject(['Bucket' => config('filesystems.disks.'.$disk.'.bucket'), 'Key' => $key]);
+                    $version = isset($result['VersionId']) ? (string) $result['VersionId'] : null;
+                } catch (AwsException $error) {
+                    if ($error->getStatusCode() === 404) {
+                        continue;
+                    }
+                    throw new WikiException('original_storage_unavailable', 503);
+                }
+            }
+            $objects[] = ['key' => $key, 'version_id' => $version];
+        }
+
+        return $objects;
+    }
+
     public function delete(string $disk, string $key, ?string $version): void
     {
         $storage = Storage::disk($disk);

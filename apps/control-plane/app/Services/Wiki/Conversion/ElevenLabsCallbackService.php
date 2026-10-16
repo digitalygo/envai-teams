@@ -5,10 +5,9 @@ declare(strict_types=1);
 namespace App\Services\Wiki\Conversion;
 
 use App\Jobs\Wiki\ConvertWikiSource;
+use App\Models\ConversionSource;
 use App\Models\FileConversionAttempt;
 use App\Models\FileConversionJob;
-use App\Models\WikiSource;
-use App\Services\Wiki\WikiState;
 use Illuminate\Support\Facades\DB;
 
 final class ElevenLabsCallbackService
@@ -28,7 +27,7 @@ final class ElevenLabsCallbackService
             throw new ConversionException('callback_attempt_not_found');
         }
         $job = FileConversionJob::query()->findOrFail($attempt->conversion_job_id);
-        $source = WikiSource::query()->findOrFail($job->file_id);
+        $source = ConversionOwner::find($job);
         $this->assertCorrelation($event, $attempt, $source);
         $hash = hash('sha256', $rawBody);
         $resultHash = hash('sha256', json_encode($event['transcript'], JSON_THROW_ON_ERROR));
@@ -41,11 +40,14 @@ final class ElevenLabsCallbackService
         }
         $stored = $this->spool->store($source, $attempt, $rawBody);
         DB::transaction(function () use ($event, $source, $job, $attempt, $stored, $resultHash): void {
-            app(WikiState::class)->lock($source->workspace_id);
-            WikiSource::query()->lockForUpdate()->findOrFail($source->id);
+            ConversionOwner::lock($source);
+            $source->newQuery()->lockForUpdate()->findOrFail($source->id);
             $currentJob = FileConversionJob::query()->lockForUpdate()->findOrFail($job->id);
             $current = FileConversionAttempt::query()->lockForUpdate()->findOrFail($attempt->id);
             $this->assertCorrelation($event, $current, $source);
+            if ($currentJob->active_attempt_id !== null && $currentJob->active_attempt_id !== $current->id) {
+                throw new ConversionException('callback_attempt_superseded');
+            }
             if ($current->callback_sha256 !== null) {
                 if (! hash_equals($current->callback_sha256, $stored['sha256']) && ! hash_equals($current->metadata['callback_result_sha256'] ?? '', $resultHash)) {
                     throw new ConversionException('callback_result_conflict');
@@ -62,7 +64,7 @@ final class ElevenLabsCallbackService
         return ['accepted' => true, 'duplicate' => false];
     }
 
-    private function assertCorrelation(array $event, FileConversionAttempt $attempt, WikiSource $source): void
+    private function assertCorrelation(array $event, FileConversionAttempt $attempt, ConversionSource $source): void
     {
         $metadata = $event['metadata'];
         $allowedStatus = in_array($attempt->status, ['submitting', 'accepted', 'outcome_unknown', 'result_received', 'completed'], true) || ($attempt->status === 'failed' && $attempt->callback_sha256 !== null);

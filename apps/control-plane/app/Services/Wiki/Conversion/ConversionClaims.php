@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace App\Services\Wiki\Conversion;
 
+use App\Models\ChatAttachment;
+use App\Models\ConversionSource;
 use App\Models\FileConversionJob;
-use App\Models\WikiSource;
-use App\Services\Wiki\WikiState;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -18,9 +18,9 @@ final class ConversionClaims
         $lookup = FileConversionJob::query()->findOrFail($id);
 
         return DB::transaction(function () use ($lookup): ?FileConversionJob {
-            $workspaceId = WikiSource::query()->findOrFail($lookup->file_id)->workspace_id;
-            app(WikiState::class)->lock($workspaceId);
-            $source = WikiSource::query()->lockForUpdate()->findOrFail($lookup->file_id);
+            $source = ConversionOwner::find($lookup);
+            ConversionOwner::lock($source);
+            $source = $source->newQuery()->lockForUpdate()->findOrFail($source->id);
             $job = FileConversionJob::query()->lockForUpdate()->findOrFail($lookup->id);
             $databaseNow = $this->databaseNow();
             if ($job->status === 'completed' || ($job->status === 'withdrawn' && ($job->metadata['withdrawn_output_deleted'] ?? false)) || ($job->claim_token !== null && $job->lease_expires_at?->gt($databaseNow))) {
@@ -62,8 +62,8 @@ final class ConversionClaims
         return CarbonImmutable::parse(DB::scalar(DB::getDriverName() === 'pgsql' ? 'SELECT clock_timestamp()' : 'SELECT CURRENT_TIMESTAMP'));
     }
 
-    public function withdrawn(WikiSource $source): bool
+    public function withdrawn(ConversionSource $source): bool
     {
-        return $source->withdrawn_at !== null || in_array($source->lifecycle, ['outbox', 'deleting', 'deleted'], true);
+        return $source->withdrawn_at !== null || in_array($source->lifecycle, ['outbox', 'deleting', 'deleted'], true) || $source instanceof ChatAttachment && $source->expires_at->isPast();
     }
 }

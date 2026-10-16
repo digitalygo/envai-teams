@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
@@ -76,6 +77,10 @@ var (
 // falls back to the adapter installed with SetFilesystem.
 type CompletionRequest struct {
 	ProtocolVersion int
+	InputID         string
+	ContextSnapshot []byte
+	DisplayInput    string
+	Attachments     []attachments.Manifest
 	PrepareTerminal func(Event) Event
 	Claim           *completions.Claim
 	UserID          string
@@ -438,10 +443,11 @@ func (rt *Runtime) validateTurn(req CompletionRequest, sink EventSink) error {
 }
 
 func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
-	if err := st.emit(EventTurnStarted, nil, map[string]any{
-		"turn_id": st.turnID,
-		"input":   lastUserMessage(st),
-	}); err != nil {
+	payload := map[string]any{"turn_id": st.turnID, "input": turnDisplayInput(st)}
+	if len(st.req.Attachments) > 0 {
+		payload["attachments"] = st.req.Attachments
+	}
+	if err := st.emit(EventTurnStarted, nil, payload); err != nil {
 		return rt.finish(st, err)
 	}
 
@@ -693,4 +699,46 @@ func legacyCost(completion *Completion) any {
 		return nil
 	}
 	return completion.CostUSD
+}
+
+func turnDisplayInput(st *turnState) string {
+	if st.req.DisplayInput != "" {
+		return st.req.DisplayInput
+	}
+	return lastUserMessage(st)
+}
+
+func (rt *Runtime) ValidateAttachmentContext(ctx context.Context, user, workspace, chat, model string, history []Message) error {
+	cfg := rt.compactionConfig()
+	if !cfg.Enabled() {
+		return errors.New("context budget is not configured")
+	}
+	team, err := rt.resolver.ResolveTeam(ctx, user, workspace, chat)
+	if err != nil {
+		return err
+	}
+	resolved, err := rt.resolver.ResolveOrchestratorModel(ctx, model, team.Orchestrator)
+	if err != nil {
+		return err
+	}
+	window, err := rt.attachmentWindow(ctx, resolved)
+	if err != nil {
+		return err
+	}
+	for _, member := range team.Subagents() {
+		childModel, err := rt.resolver.ResolveMemberModel(ctx, member.Agent, resolved)
+		if err != nil {
+			return err
+		}
+		childWindow, err := rt.attachmentWindow(ctx, childModel)
+		if err != nil {
+			return err
+		}
+		window = min(window, childWindow)
+	}
+	size := len(OrchestratorPrompt(team.Orchestrator, invocableDescriptions(team))) + estimateBytes(history)
+	if size > maxContextBytes || size+16384 > window {
+		return errors.New("complete input exceeds conservative context budget")
+	}
+	return nil
 }
