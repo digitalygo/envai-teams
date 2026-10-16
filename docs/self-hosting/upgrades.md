@@ -47,6 +47,27 @@ Run upgrades with application consumers stopped during schema and privilege chan
 6. **Start the execution gateway and edge proxy**: Start the new pinned `execution-plane` and `edge` images. Verify that the gateway passes its startup Redis spool probe and begins listening on `:8081`.
 7. **Sync the model catalog and verify probes**: Run `php artisan models:sync-openrouter` in the control-plane `app` container and run the post-deploy checks from [Production deployment](deployment.md).
 
+## Next alpha: shared conversion and chat attachments
+
+The next release adds private chat attachments and improves Wiki PDF preparation and managed-file retry. Execution remains ATP contract `3`. Update coordinated SDKs before enabling attachments and check the `chat_attachments` capability. Wiki operation file outcomes also support `deferred`: that assignment could not complete, while its converted source remains resumable in inbox without repeating OCR. Deferred files count toward failed phases; pending/running files still prohibit terminal completion.
+
+Apply `2026_10_15_100000_add_chat_attachments_and_wiki_attempts` after existing migrations and before starting new consumers. It adds chat-owned conversion inputs, immutable message snapshots, active attempt authority and persisted retry state. Existing Wiki identities are preserved. Do not roll back the schema after creating chat-owned jobs: retire those obligations first or retain the additive schema when rolling back binaries.
+
+Grant the actual provisioned Go runtime role only the additional DML it uses:
+
+```sql
+GRANT SELECT ON chat_attachments, chat_message_inputs TO :"runtime_role";
+GRANT UPDATE (attached_at, expires_at, updated_at) ON chat_attachments TO :"runtime_role";
+GRANT UPDATE (accepted_at, updated_at) ON chat_message_inputs TO :"runtime_role";
+GRANT SELECT, INSERT, UPDATE ON wiki_file_attempts TO :"runtime_role";
+```
+
+Existing scoped access on Wiki operations/files must cover `retry_state`, `active_attempt_id` and `attempt_fence`; extend column-restricted grants where needed. Go still performs no DDL/deletion; `chats` retains its existing column-only update grant. Cleanup remains Laravel work.
+
+Leave `CHAT_ATTACHMENTS_ENABLED=false` until both planes, grants, private storage, queue, scheduler and SDKs are ready. Configure the internal token and limits in [chat attachments](../guides/chat-attachments.md). Rebuilt PHP images require `qpdf`. No FFS schema or new managed namespace is needed for chat attachments.
+
+Wiki retries use the configured primary and optional `WIKI_FALLBACK_SUBAGENT_MODEL`, with no implicit paid fallback model. Defaults: `WIKI_FILE_MAX_ATTEMPTS=3`, `WIKI_FILE_TIMEOUT=3m`, `WIKI_RETRY_BACKOFF=1s`, `WIKI_FALLBACK_COOLDOWN=30s`, `WIKI_CIRCUIT_FAILURES=3`. Successful fallback persists for subsequent documents in the same operation. Its failure schedules cooldown before returning to primary. Generic HTTP 400, document/policy/ownership errors and credential rejection do not alternate models. Supervisor unavailability reports `wiki_orchestrator_unavailable` without paid probes. Reconciliation precedes retry/exhaustion, preserving committed RAW and pending cost evidence.
+
 ## Client behavior across gateway restarts
 
 Understand what survives a gateway restart and what clients must handle themselves:

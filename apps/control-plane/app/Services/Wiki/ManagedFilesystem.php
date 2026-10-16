@@ -154,14 +154,22 @@ class ManagedFilesystem
             throw new WikiException('storage_unavailable', 503);
         }
         $url = rtrim($base, '/').'/v1/managed/'.rawurlencode((string) config('wiki.ffs.namespace', 'envai')).'/'.rawurlencode($workspaceId).$path;
-        try {
-            $response = Http::withToken($token)->acceptJson()->timeout((int) config('wiki.ffs.timeout', 20))->withOptions(['allow_redirects' => false])->send($method, $url, [$method === 'GET' ? 'query' : 'json' => $payload]);
-        } catch (ConnectionException) {
-            throw new WikiException('storage_unavailable', 503);
+        for ($attempt = 0; ; $attempt++) {
+            try {
+                $response = Http::withToken($token)->acceptJson()->timeout((int) config('wiki.ffs.timeout', 20))->withOptions(['allow_redirects' => false])->send($method, $url, [$method === 'GET' ? 'query' : 'json' => $payload]);
+                if ($method !== 'GET' || ! $response->serverError() || $attempt >= 2) {
+                    break;
+                }
+            } catch (ConnectionException) {
+                if ($method !== 'GET' || $attempt >= 2) {
+                    throw new WikiException('storage_unavailable', 503);
+                }
+            }
+            usleep(25000 * (2 ** $attempt));
         }
         if (! $response->successful()) {
             $code = $response->json('error.code');
-            throw new WikiException(is_string($code) ? $code : 'storage_unavailable', $response->status() >= 500 ? 503 : $response->status());
+            throw new WikiException(is_string($code) && preg_match('/^[a-z][a-z0-9_]{0,119}$/D', $code) ? $code : 'storage_unavailable', $response->status() >= 500 ? 503 : $response->status());
         }
         $data = $response->json();
         if (! is_array($data)) {

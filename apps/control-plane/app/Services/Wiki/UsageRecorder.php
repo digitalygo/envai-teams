@@ -147,6 +147,37 @@ final class UsageRecorder
         return DB::transaction(fn (): array => $this->lockedProjection($originType, $originId));
     }
 
+    public function projectUploads(array $ids): array
+    {
+        $results = array_map(fn (string $id): array => $this->project('upload', $id), array_values(array_unique($ids)));
+        $totals = [];
+        $complete = true;
+        $closed = true;
+        $count = 0;
+        $pending = 0;
+        $revision = 0;
+        $basis = [];
+        foreach ($results as $result) {
+            $complete = $complete && $result['status'] === 'complete';
+            $closed = $closed && $result['scope_status'] === 'closed';
+            $count += $result['invocation_count'];
+            $pending += $result['pending_invocation_count'];
+            $revision += $result['revision'];
+            $basis[$result['basis']] = true;
+            foreach ($result['priced_subtotals'] as $money) {
+                $totals[$money['currency']] = DecimalAmount::add($totals[$money['currency']] ?? '0', $money['amount']);
+            }
+        }
+        ksort($totals);
+        $money = [];
+        foreach ($totals as $currency => $amount) {
+            $money[] = compact('currency', 'amount');
+        }
+        unset($basis['none']);
+
+        return ['status' => $complete ? 'complete' : 'pending', 'basis' => count($basis) > 1 ? 'mixed' : (array_key_first($basis) ?? 'none'), 'scope_status' => $closed ? 'closed' : 'open', 'revision' => $revision, 'as_of' => now()->toISOString(), 'invocation_count' => $count, 'pending_invocation_count' => $pending, 'totals' => $complete ? $money : null, 'priced_subtotals' => $money];
+    }
+
     private function lockedProjection(string $originType, string $originId): array
     {
         $scope = AiUsageScope::query()->where('origin_type', $originType)->where('origin_id', $originId)->lockForUpdate()->first();

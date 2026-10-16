@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
@@ -159,12 +160,26 @@ func (c *Chat) TurnInProgress() bool {
 // turn. A message arriving while a turn is active is rejected with
 // ErrTurnInProgress; a blank message is rejected with ErrInvalidMessage.
 func (c *Chat) StartTurn(ctx context.Context, message string) error {
+	return c.startTurn(ctx, message, nil)
+}
+
+func (c *Chat) StartPreparedTurn(ctx context.Context, input attachments.Prepared) error {
+	return c.startTurn(ctx, input.Input, &input)
+}
+
+var ErrAttachmentContext = errors.New("complete attachment context does not fit")
+
+func (c *Chat) startTurn(ctx context.Context, message string, prepared *attachments.Prepared) error {
 	if strings.TrimSpace(message) == "" {
 		return ErrInvalidMessage
 	}
 
 	c.mu.Lock()
 	if c.turnInProgress {
+		if prepared != nil && c.currentTurnID == prepared.TurnID {
+			c.mu.Unlock()
+			return nil
+		}
 		c.mu.Unlock()
 		return ErrTurnInProgress
 	}
@@ -177,10 +192,35 @@ func (c *Chat) StartTurn(ctx context.Context, message string) error {
 		return err
 	}
 	turnID := orchestrator.NewCompletionID()
-	claim, err := c.manager.rt.AcceptTurn(ctx, orchestrator.CompletionRequest{ProtocolVersion: 3, UserID: c.userID, WorkspaceID: c.workspaceID, ChatID: c.chatID, TeamID: c.teamID, CompletionID: turnID})
+	inputID := ""
+	if prepared != nil {
+		turnID = prepared.TurnID
+		inputID = prepared.InputID
+	}
+	history := append(append([]orchestrator.Message(nil), c.history...), orchestrator.Message{Role: "user", Content: message, Attachment: prepared != nil && len(prepared.Manifest) > 0})
+	strict := false
+	for _, entry := range history {
+		strict = strict || entry.Attachment
+	}
+	if strict {
+		if err := c.manager.rt.ValidateAttachmentContext(ctx, c.userID, c.workspaceID, c.chatID, c.model, history); err != nil {
+			c.mu.Unlock()
+			return fmt.Errorf("%w: %v", ErrAttachmentContext, err)
+		}
+	}
+	snapshot, err := encodeContext(history)
 	if err != nil {
 		c.mu.Unlock()
 		return err
+	}
+	claim, err := c.manager.rt.AcceptTurn(ctx, orchestrator.CompletionRequest{ProtocolVersion: 3, UserID: c.userID, WorkspaceID: c.workspaceID, ChatID: c.chatID, TeamID: c.teamID, CompletionID: turnID, InputID: inputID, ContextSnapshot: snapshot})
+	if err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	if claim != nil && claim.Replayed {
+		c.mu.Unlock()
+		return nil
 	}
 	c.turnInProgress = true
 	c.terminalDone = false
@@ -191,7 +231,7 @@ func (c *Chat) StartTurn(ctx context.Context, message string) error {
 	// A fresh broker per turn: pending client tool calls of the previous
 	// turn are dropped at its terminal event and can no longer be resolved.
 	c.broker = clienttools.NewBroker(c.signer, turnID)
-	c.history = append(c.history, orchestrator.Message{Role: "user", Content: message})
+	c.history = history
 	c.lastActivity = time.Now()
 	turnCtx, turnCancel := context.WithCancel(context.Background())
 	c.turnCancel = turnCancel
@@ -211,6 +251,11 @@ func (c *Chat) StartTurn(ctx context.Context, message string) error {
 		PromptTokensHint: c.lastTurnPromptTokens,
 		HintHistoryLen:   c.lastTurnHistoryLen,
 		ClientTools:      c.broker,
+		InputID:          inputID,
+	}
+	if prepared != nil {
+		req.DisplayInput = prepared.Message
+		req.Attachments = prepared.Manifest
 	}
 	snap := c.snapshotContextLocked()
 	c.mu.Unlock()

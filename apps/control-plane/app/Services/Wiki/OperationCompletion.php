@@ -37,7 +37,7 @@ final class OperationCompletion
                     throw new WikiException('phase_not_attempted');
                 }
                 $items = $files->where('phase', $phase);
-                $failed = $items->where('status', 'failed')->count();
+                $failed = $items->whereIn('status', ['failed', 'deferred'])->count();
                 $phaseError = ($arguments['phases'][$phase]['status'] ?? $operation->phase_results[$phase]['status'] ?? null) === 'failed';
                 $phases[$phase] = ['status' => $failed > 0 || $phaseError ? 'failed' : ($items->isEmpty() ? 'skipped_empty' : 'completed'), 'selected' => $items->count(), 'succeeded' => $items->where('status', 'succeeded')->count(), 'withdrawn' => $items->where('status', 'withdrawn')->count(), 'failed' => $failed, 'files' => $items->map(fn ($file) => ['file_id' => $file->file_id, 'status' => $file->status, 'error_code' => $file->error_code])->values()->all()];
             }

@@ -1,5 +1,7 @@
 package gateway
 
+import "os"
+
 import "github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 
 type CapabilitiesResponse struct {
@@ -47,6 +49,9 @@ func Capabilities() CapabilitiesResponse {
 func CapabilitiesFor(version int) CapabilitiesResponse {
 	response := Capabilities()
 	if version == 3 {
+		if os.Getenv("CHAT_ATTACHMENTS_ENABLED") == "true" {
+			response.Features = append(response.Features, "chat_attachments")
+		}
 		response.ProtocolVersion = 3
 		response.ContractVersion = 3
 		response.SupportedContractVersions = []int{2, 3}

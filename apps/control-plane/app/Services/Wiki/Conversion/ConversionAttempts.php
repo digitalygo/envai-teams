@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 namespace App\Services\Wiki\Conversion;
 
+use App\Models\ChatAttachment;
+use App\Models\ConversionSource;
 use App\Models\FileConversionAttempt;
 use App\Models\FileConversionJob;
-use App\Models\WikiSource;
 use App\Services\Wiki\UsageRecorder;
-use App\Services\Wiki\WikiState;
 use Illuminate\Support\Facades\DB;
 
 final class ConversionAttempts
@@ -17,14 +17,21 @@ final class ConversionAttempts
 
     public function latest(FileConversionJob $job): ?FileConversionAttempt
     {
+        if ($job->metadata['new_attempt'] ?? false) {
+            return null;
+        }
+        if ($job->active_attempt_id !== null) {
+            return FileConversionAttempt::query()->where('conversion_job_id', $job->id)->findOrFail($job->active_attempt_id);
+        }
+
         return FileConversionAttempt::query()->where('conversion_job_id', $job->id)->orderByDesc('id')->first();
     }
 
-    public function prepare(WikiSource $source, FileConversionJob $claim, string $provider, array $metadata): FileConversionAttempt
+    public function prepare(ConversionSource $source, FileConversionJob $claim, string $provider, array $metadata): FileConversionAttempt
     {
         return DB::transaction(function () use ($source, $claim, $provider, $metadata): FileConversionAttempt {
-            app(WikiState::class)->lock($source->workspace_id);
-            $currentSource = WikiSource::query()->lockForUpdate()->findOrFail($source->id);
+            ConversionOwner::lock($source);
+            $currentSource = $source->newQuery()->lockForUpdate()->findOrFail($source->id);
             $current = FileConversionJob::query()->lockForUpdate()->findOrFail($claim->id);
             $this->claims->assertCurrent($claim, $current);
             if ($this->claims->withdrawn($currentSource)) {
@@ -36,20 +43,22 @@ final class ConversionAttempts
             }
             $account = (string) config('wiki_conversion.'.$provider.'.account_id');
             $attempt = FileConversionAttempt::query()->create(['conversion_job_id' => $current->id, 'provider' => $provider, 'provider_account' => $account, 'raw_result_mutation_id' => $current->mutation_id, 'status' => 'prepared', 'metadata' => [...$metadata, 'callback_nonce' => bin2hex(random_bytes(24)), 'tariff' => config('wiki_conversion.'.$provider.'.tariff')]]);
-            $invocation = $this->usage->prepare(['origin_type' => 'upload', 'origin_id' => $source->id, 'user_id' => $source->user_id, 'workspace_id' => $source->workspace_id, 'purpose' => $provider === 'mistral' ? 'ocr' : 'transcription', 'provider' => $provider, 'provider_account' => $account, 'requested_model' => $provider === 'mistral' ? 'mistral-ocr-latest' : 'scribe_v2', 'logical_request_id' => $current->id, 'attempt_id' => $attempt->id]);
+            $invocation = $this->usage->prepare(['origin_type' => 'upload', 'origin_id' => ConversionOwner::scopeId($source), 'chat_id' => $source instanceof ChatAttachment ? $source->chat_id : null, 'user_id' => $source->user_id, 'workspace_id' => $source->workspace_id, 'purpose' => $provider === 'mistral' ? 'ocr' : 'transcription', 'provider' => $provider, 'provider_account' => $account, 'requested_model' => $provider === 'mistral' ? 'mistral-ocr-latest' : 'scribe_v2', 'logical_request_id' => $current->id, 'attempt_id' => $attempt->id]);
             $attempt->update(['invocation_id' => $invocation->id]);
-            $current->update(['invocation_id' => $invocation->id]);
+            $metadata = $current->metadata;
+            unset($metadata['new_attempt']);
+            $current->update(['invocation_id' => $invocation->id, 'active_attempt_id' => $attempt->id, 'metadata' => $metadata]);
             $this->claims->assertCurrent($claim, $current);
 
             return $attempt;
         });
     }
 
-    public function begin(WikiSource $source, FileConversionJob $claim, FileConversionAttempt $attempt): void
+    public function begin(ConversionSource $source, FileConversionJob $claim, FileConversionAttempt $attempt): void
     {
         DB::transaction(function () use ($source, $claim, $attempt): void {
-            app(WikiState::class)->lock($source->workspace_id);
-            $currentSource = WikiSource::query()->lockForUpdate()->findOrFail($source->id);
+            ConversionOwner::lock($source);
+            $currentSource = $source->newQuery()->lockForUpdate()->findOrFail($source->id);
             $current = FileConversionJob::query()->lockForUpdate()->findOrFail($claim->id);
             $currentAttempt = FileConversionAttempt::query()->lockForUpdate()->findOrFail($attempt->id);
             $this->claims->assertCurrent($claim, $current);

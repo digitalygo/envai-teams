@@ -13,6 +13,8 @@ final class VersionedObjectDisk
 {
     public array $calls = [];
 
+    public array $keys = [];
+
     public string $content = 'text';
 
     public string $version = 'long-version-identifier';
@@ -32,6 +34,11 @@ final class VersionedObjectDisk
     public function getClient(): self
     {
         return $this;
+    }
+
+    public function allFiles(string $prefix): array
+    {
+        return array_values(array_filter($this->keys, fn (string $key): bool => str_starts_with($key, $prefix.'/')));
     }
 
     public function putObject(array $arguments): array

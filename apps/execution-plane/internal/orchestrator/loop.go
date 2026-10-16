@@ -105,6 +105,11 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			tools = append(tools, clientToolToTool(def))
 		}
 
+		if hasAttachmentContext(st.history) {
+			if err := rt.checkAttachmentProviderInput(st.ctx, st.model, msgs, tools); err != nil {
+				return err
+			}
+		}
 		var res ProviderResponse
 		var err error
 		var streamed string
@@ -193,7 +198,15 @@ func (rt *Runtime) buildParentMessages(st *turnState) []Message {
 		Role:    "system",
 		Content: OrchestratorPrompt(st.team.Orchestrator, invocableDescriptions(st.team)),
 	})
-	out = append(out, boundHistory(st.history)...)
+	strict := false
+	for _, message := range st.history {
+		strict = strict || message.Attachment
+	}
+	if strict {
+		out = append(out, st.history...)
+	} else {
+		out = append(out, boundHistory(st.history)...)
+	}
 	return out
 }
 

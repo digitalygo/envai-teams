@@ -7,8 +7,8 @@ namespace App\Console\Commands;
 use App\Jobs\Wiki\ConvertWikiSource;
 use App\Models\FileConversionAttempt;
 use App\Models\FileConversionJob;
-use App\Models\WikiSource;
 use App\Services\Wiki\Conversion\ConversionClaims;
+use App\Services\Wiki\Conversion\ConversionOwner;
 use App\Services\Wiki\Conversion\ConversionSpool;
 use Illuminate\Console\Command;
 
@@ -28,7 +28,7 @@ final class RecoverWikiConversions extends Command
         FileConversionAttempt::query()->where('status', 'completed')->whereNotNull('callback_storage_key')->orderBy('id')->chunkById(100, function ($attempts): void {
             foreach ($attempts as $attempt) {
                 $job = FileConversionJob::query()->find($attempt->conversion_job_id);
-                $source = $job === null ? null : WikiSource::query()->find($job->file_id);
+                $source = $job === null ? null : ConversionOwner::find($job);
                 if ($source !== null) {
                     app(ConversionSpool::class)->remove($source, $attempt);
                     $attempt->update(['callback_storage_key' => null]);

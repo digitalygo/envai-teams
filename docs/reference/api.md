@@ -113,6 +113,21 @@ See [Workspace knowledge](../guides/workspace-knowledge.md) for `/wiki`, `/skill
 | `GET` | `/api/v1/workspaces/{workspace_id}/files/download` | `downloadWorkspaceFile` | Control | Bearer or session | Download raw bytes of a workspace file (`?path=/...`). |
 | `POST` | `/api/v1/workspaces/{workspace_id}/files/convert-to-pdf` | `convertWorkspaceFileToPdf` | Control | Bearer or session | Convert a `.md`, `.markdown`, or `.txt` file to PDF (`path`). |
 
+### Chat attachments
+
+These control-plane routes require authentication, `X-Envai-Contract-Version: 3`, and an enabled `chat_attachments` capability. Upload and retry require separate `Idempotency-Key` values. See [chat attachments](../guides/chat-attachments.md).
+
+| Method | Path from `$BASE_URL` | `operationId` | Summary |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/workspaces/{workspace_id}/chats/{chat_id}/attachments` | `uploadChatAttachment` | Upload one immutable original; return asynchronous conversion metadata. |
+| `GET` | `/api/v1/workspaces/{workspace_id}/chats/{chat_id}/attachments` | `listChatAttachments` | Recover attachment metadata for this chat. |
+| `GET` | `/api/v1/workspaces/{workspace_id}/chats/{chat_id}/attachments/{attachment_id}` | `getChatAttachment` | Read lifecycle, conversion diagnostics and attributed cost. |
+| `DELETE` | `/api/v1/workspaces/{workspace_id}/chats/{chat_id}/attachments/{attachment_id}` | `deleteChatAttachment` | Withdraw immediately and clean private objects. |
+| `POST` | `/api/v1/workspaces/{workspace_id}/chats/{chat_id}/attachments/{attachment_id}/retry` | `retryChatAttachment` | Explicitly retry an eligible failed conversion. |
+| `GET` | `/api/v1/workspaces/{workspace_id}/chats/{chat_id}/attachments/{attachment_id}/download?kind=original` | `downloadChatAttachment` | Download the original; choose `kind=derived` for canonical Markdown. |
+
+Send ready ordered `attachment_ids` with the message and a stable message `Idempotency-Key`. Pending or failed selected files block the turn. The acknowledgment confirms the same IDs and turn; `turn.started` adds an attachment manifest while its displayed input remains the user's text. There is no automatic Wiki indexing or multimodal model routing.
+
 ### Managed Wiki V1
 
 All authenticated routes in this table require `X-Envai-Contract-Version: 3`. See [Workspace knowledge](../guides/workspace-knowledge.md) and [Wiki V1 integration](../wiki.md).

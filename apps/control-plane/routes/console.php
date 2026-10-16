@@ -33,3 +33,4 @@ Schedule::command(RecoverWikiWork::class)->everyMinute()->withoutOverlapping(10)
 Schedule::command(RecoverWikiConversions::class)->everyMinute()->withoutOverlapping(10);
 
 Schedule::command('wiki:prune-conversion-spools')->daily()->withoutOverlapping(60);
+Schedule::command('chat-attachments:cleanup')->everyTenMinutes()->withoutOverlapping(10);

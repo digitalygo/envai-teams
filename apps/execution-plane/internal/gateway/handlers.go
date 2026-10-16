@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chat"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
@@ -15,8 +16,9 @@ import (
 
 // api carries the chat manager and the auth database into the HTTP handlers.
 type api struct {
-	mgr    *chat.Manager
-	authDB chatTargetResolver
+	mgr         *chat.Manager
+	authDB      chatTargetResolver
+	attachments attachments.Resolver
 }
 
 // chatTargetResolver resolves the workspace/team target of one chat for the
@@ -95,14 +97,46 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Message string `json:"message"`
+		Message     string   `json:"message"`
+		Attachments []string `json:"attachment_ids"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
 		return
 	}
 
-	if err := c.StartTurn(r.Context(), req.Message); err != nil {
+	if req.Attachments == nil {
+		req.Attachments = []string{}
+	}
+	var prepared *attachments.Prepared
+	if len(req.Attachments) > 0 || r.Header.Get("Idempotency-Key") != "" {
+		if a.attachments == nil {
+			writeErrorCode(w, 426, "invalid_request", "chat_attachments_unavailable", "chat attachments are unavailable")
+			return
+		}
+		if r.Header.Get("Idempotency-Key") == "" {
+			writeErrorCode(w, 422, "validation_error", "idempotency_key_required", "Idempotency-Key is required")
+			return
+		}
+		value, err := a.attachments.Prepare(r.Context(), attachments.Request{UserID: c.UserID(), WorkspaceID: c.WorkspaceID(), ChatID: c.ChatID(), Message: req.Message, IDs: req.Attachments, Key: r.Header.Get("Idempotency-Key")})
+		if err != nil {
+			var failure *attachments.Error
+			if errors.As(err, &failure) {
+				writeErrorCode(w, failure.Status, "validation_error", failure.Code, "attachment preparation failed")
+			} else {
+				writeErrorCode(w, 503, "server_error", "attachment_preparation_failed", "attachment preparation failed")
+			}
+			return
+		}
+		prepared = &value
+	}
+	var startErr error
+	if prepared != nil && !prepared.Accepted {
+		startErr = c.StartPreparedTurn(r.Context(), *prepared)
+	} else if prepared == nil {
+		startErr = c.StartTurn(r.Context(), req.Message)
+	}
+	if err := startErr; err != nil {
 		switch {
 		case errors.Is(err, chat.ErrInvalidMessage):
 			writeError(w, http.StatusUnprocessableEntity, "validation_error", "message is required")
@@ -110,6 +144,8 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			writeErrorCode(w, http.StatusConflict, "conflict", "turn_in_progress", "turn already in progress")
 		case errors.Is(err, chat.ErrDraining):
 			writeErrorCode(w, http.StatusServiceUnavailable, "server_error", "gateway_draining", "gateway draining")
+		case errors.Is(err, chat.ErrAttachmentContext):
+			writeErrorCode(w, 422, "validation_error", "attachment_context_limit_exceeded", "complete attachment context does not fit")
 		default:
 			writeError(w, http.StatusInternalServerError, "internal_error", "internal error")
 		}
@@ -117,7 +153,11 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
-	_ = json.NewEncoder(w).Encode(map[string]any{"status": "accepted", "turn_id": c.TurnID()})
+	turnID := c.TurnID()
+	if prepared != nil {
+		turnID = prepared.TurnID
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"status": "accepted", "turn_id": turnID, "attachment_ids": req.Attachments})
 }
 
 // eventsChat serves the Agent Team Protocol SSE stream of one chat, replaying

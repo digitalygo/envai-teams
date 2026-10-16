@@ -19,9 +19,19 @@ func (rt *Runtime) AcceptTurn(ctx context.Context, req CompletionRequest) (*comp
 		return nil, protocol.ErrUpgradeRequired
 	}
 	if rt.journal == nil {
+		if req.InputID != "" {
+			return nil, completions.ErrTurnClaim
+		}
 		return nil, nil
 	}
-	claim, err := rt.journal.Accept(ctx, completions.Record{ProtocolVersion: req.ProtocolVersion, ID: req.CompletionID, UserID: req.UserID, WorkspaceID: req.WorkspaceID, ChatID: req.ChatID, TeamID: req.TeamID, StartedAt: time.Now().UTC(), Status: StatusRunning, CostUnknown: true})
+	record := completions.Record{ProtocolVersion: req.ProtocolVersion, ID: req.CompletionID, UserID: req.UserID, WorkspaceID: req.WorkspaceID, ChatID: req.ChatID, TeamID: req.TeamID, StartedAt: time.Now().UTC(), Status: StatusRunning, CostUnknown: true}
+	var claim completions.Claim
+	var err error
+	if req.InputID != "" {
+		claim, err = rt.journal.AcceptInput(ctx, record, req.InputID, req.ContextSnapshot)
+	} else {
+		claim, err = rt.journal.Accept(ctx, record)
+	}
 	if err != nil {
 		return nil, err
 	}

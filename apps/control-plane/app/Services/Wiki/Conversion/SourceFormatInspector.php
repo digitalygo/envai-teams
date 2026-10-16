@@ -38,8 +38,10 @@ final class SourceFormatInspector
                 $archive->close();
             }
             $mime = $format === 'xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-        } elseif ($format === 'pdf' && ($mime !== 'application/pdf' || ! str_starts_with($prefix, '%PDF-'))) {
-            throw new ConversionException('source_mime_mismatch');
+        } elseif ($format === 'pdf') {
+            $prepared = app(PdfDocumentPreparer::class)->prepare($path);
+            $prepared->remove();
+            $mime = 'application/pdf';
         } elseif ($format === 'mp3' && (! in_array($mime, ['audio/mpeg', 'audio/mp3'], true) || (! str_starts_with($prefix, 'ID3') && (strlen($prefix) < 2 || ord($prefix[0]) !== 255 || (ord($prefix[1]) & 224) !== 224)))) {
             throw new ConversionException('source_mime_mismatch');
         } elseif ($format === 'mp4' && (! in_array($mime, ['video/mp4', 'audio/mp4', 'application/mp4'], true) || substr($prefix, 4, 4) !== 'ftyp')) {

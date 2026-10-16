@@ -7,8 +7,9 @@ import (
 )
 
 type Message struct {
-	Role    string
-	Content string
+	Role       string
+	Content    string
+	Attachment bool
 	// ToolCalls carries the assistant tool calls of this message: the
 	// provider wire format serializes them as tool_calls so a multi-turn
 	// tool loop keeps the provider's call ids stable across requests.

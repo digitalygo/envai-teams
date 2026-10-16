@@ -45,7 +45,7 @@ func (r *PGRecorder) Begin(ctx context.Context, intent Intent) error {
 	if scopeTag.RowsAffected() != 1 {
 		return ErrUntracked
 	}
-	metadata, _ := json.Marshal(map[string]string{"agent_id": s.AgentID})
+	metadata, _ := json.Marshal(map[string]string{"agent_id": s.AgentID, "file_attempt_id": s.FileAttemptID, "file_id": s.FileID})
 	_, err = tx.Exec(ctx, `INSERT INTO ai_invocations (id,attempt_id,logical_request_id,user_id,workspace_id,origin_type,origin_id,phase,purpose,provider,provider_account,requested_model,status,usage,metadata,started_at,owner_token,lease_expires_at,revision,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,NULLIF($8,''),$9,$10,$11,$12,'submitting','{}',$13,$14,$15,clock_timestamp()+interval '90 seconds',1,clock_timestamp(),clock_timestamp())`, intent.ID, intent.AttemptID, intent.LogicalRequestID, s.UserID, s.WorkspaceID, s.OriginType, s.OriginID, s.Phase, s.Purpose, intent.Provider, intent.Account, intent.Model, metadata, intent.StartedAt, intent.OwnerToken)
 	if err != nil {
 		return err
@@ -118,6 +118,9 @@ func (r *PGRecorder) Finish(ctx context.Context, intent Intent, observed Observa
 
 func checkScopeClaim(ctx context.Context, tx pgx.Tx, s Scope, lock bool) error {
 	if s.ClaimToken == "" {
+		if s.FileAttemptID != "" {
+			return ErrUntracked
+		}
 		return nil
 	}
 	var query string
@@ -153,6 +156,15 @@ func checkScopeClaim(ctx context.Context, tx pgx.Tx, s Scope, lock bool) error {
 	}
 	if !live {
 		return ErrUntracked
+	}
+	if s.FileAttemptID != "" {
+		var id string
+		if err := tx.QueryRow(ctx, `SELECT a.id FROM wiki_file_attempts a JOIN wiki_operation_files f ON f.operation_id=a.operation_id AND f.file_id=a.file_id AND f.phase=a.phase WHERE a.id=$1 AND a.operation_id=$2 AND a.file_id=$3 AND a.fence=$4 AND a.status='running' AND f.active_attempt_id=a.id AND f.attempt_fence=a.fence FOR SHARE OF a,f`, s.FileAttemptID, s.OriginID, s.FileID, s.AttemptFence).Scan(&id); err != nil {
+			return ErrUntracked
+		}
+		if err := tx.QueryRow(ctx, `SELECT lease_expires_at>clock_timestamp() FROM wiki_file_attempts WHERE id=$1`, id).Scan(&live); err != nil || !live {
+			return ErrUntracked
+		}
 	}
 	return nil
 }

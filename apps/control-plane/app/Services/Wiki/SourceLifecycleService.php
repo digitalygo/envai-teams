@@ -133,6 +133,12 @@ final class SourceLifecycleService
         $source = $this->fenceConversion($actor, $source);
         if ($source->original_deleted_at === null) {
             $actor->operation();
+            foreach ($this->objects->objects($source->storage_disk, 'conversion-prepared/'.$source->workspace_id.'/'.$source->id) as $object) {
+                $this->objects->delete($source->storage_disk, $object['key'], $object['version_id']);
+            }
+            foreach ($source->metadata['prepared_objects'] ?? [] as $key => $version) {
+                $this->objects->delete($source->storage_disk, $key, $version);
+            }
             $this->objects->delete($source->storage_disk, $source->storage_key, $source->storage_version_id);
             $this->checkpoint($actor, $fileId, ['original_deleted_at' => now()]);
         }

@@ -74,8 +74,16 @@ it('exposes safe metadata lease resource and inventory structured responses', fu
 });
 
 it('resolves path identity without content and distinguishes absence from storage failure', function (): void {
-    Http::fake(['*' => Http::sequence()->push(['handle' => 'opaque', 'path' => 'artifacts/a.md', 'revision' => 1, 'content' => 'text'])->push(['error' => ['code' => 'not_found']], 404)->push(['error' => ['code' => 'storage_unavailable']], 503)]);
+    Http::fake(['*' => Http::sequence()->push(['handle' => 'opaque', 'path' => 'artifacts/a.md', 'revision' => 1, 'content' => 'text'])->push(['error' => ['code' => 'not_found']], 404)->push(['error' => ['code' => 'storage_unavailable']], 503)->push(['error' => ['code' => 'storage_unavailable']], 503)->push(['error' => ['code' => 'storage_unavailable']], 503)]);
     expect($this->filesystem->statPath('wsp_test', 'artifacts/a.md'))->toBe(['handle' => 'opaque', 'path' => 'artifacts/a.md', 'revision' => 1]);
     expect($this->filesystem->statPath('wsp_test', 'artifacts/missing.md'))->toBeNull();
     expect(fn () => $this->filesystem->statPath('wsp_test', 'artifacts/a.md'))->toThrow(WikiException::class, 'storage unavailable');
+});
+
+it('retries bounded transient reads and never replays mutations', function (): void {
+    Http::fake(['*' => Http::sequence()->push(['error' => ['code' => 'storage_unavailable']], 503)->push(['handle' => 'opaque', 'revision' => 1])->push(['error' => ['code' => 'storage_unavailable']], 503)]);
+    expect($this->filesystem->stat('wsp_test', 'opaque')['handle'])->toBe('opaque');
+    Http::assertSentCount(2);
+    expect(fn () => $this->filesystem->registerScope('wsp_test'))->toThrow(WikiException::class, 'storage unavailable');
+    Http::assertSentCount(3);
 });

@@ -87,7 +87,25 @@ func (w *Worker) Process(ctx context.Context, operation *Operation) error {
 		if operation.Exhausted {
 			for _, file := range files {
 				if file.Status != "succeeded" && file.Status != "withdrawn" {
-					if err = w.Queue.SetFileStatus(runCtx, operation.Actor, file.ID, "failed", "technical_attempts_exhausted"); err != nil {
+					if phase == "inbox" {
+						recovered, recoverErr := w.recoverInbox(runCtx, operation.Actor, file)
+						if recoverErr == nil && recovered {
+							continue
+						}
+					}
+					if phase == "outbox" {
+						cleaned, cleanErr := w.Queue.CleaningConfirmed(runCtx, operation.Actor, file.ID)
+						if cleanErr == nil && cleaned {
+							var result Outcome
+							if confirmErr := w.Service.Domain.Call(runCtx, operation.Actor, "confirm_outbox_file", map[string]any{"file_id": file.ID}, &result); confirmErr == nil {
+								if err = w.Queue.SetFileStatus(runCtx, operation.Actor, file.ID, "succeeded", ""); err != nil {
+									return err
+								}
+								continue
+							}
+						}
+					}
+					if err = w.Queue.SetFileStatus(runCtx, operation.Actor, file.ID, "deferred", "technical_attempts_exhausted"); err != nil {
 						return err
 					}
 				}
@@ -110,7 +128,13 @@ func (w *Worker) Process(ctx context.Context, operation *Operation) error {
 			}
 			for _, file := range latest {
 				if file.Status == "pending" || file.Status == "running" {
-					if updateErr := w.Queue.SetFileStatus(runCtx, operation.Actor, file.ID, "failed", ErrorCode(err)); updateErr != nil {
+					if phase == "inbox" {
+						recovered, recoverErr := w.recoverInbox(runCtx, operation.Actor, file)
+						if recoverErr == nil && recovered {
+							continue
+						}
+					}
+					if updateErr := w.Queue.SetFileStatus(runCtx, operation.Actor, file.ID, "deferred", ErrorCode(err)); updateErr != nil {
 						return updateErr
 					}
 				}
@@ -137,7 +161,7 @@ func (w *Worker) Process(ctx context.Context, operation *Operation) error {
 func (w *Worker) inbox(ctx context.Context, operation *Operation, files []AssignedFile) error {
 	pending := []AssignedFile{}
 	for _, file := range files {
-		if file.Status == "succeeded" || file.Status == "withdrawn" || file.Status == "failed" {
+		if file.Status == "succeeded" || file.Status == "withdrawn" {
 			continue
 		}
 		recovered, err := w.recoverInbox(ctx, operation.Actor, file)
@@ -151,7 +175,7 @@ func (w *Worker) inbox(ctx context.Context, operation *Operation, files []Assign
 			continue
 		}
 		if file.Status == "running" || file.ClassificationStatus == "submitting" {
-			if err = w.Queue.SetFileStatus(ctx, operation.Actor, file.ID, "failed", "provider_outcome_unknown"); err != nil {
+			if err = w.Queue.SetFileStatus(ctx, operation.Actor, file.ID, "deferred", "provider_outcome_unknown"); err != nil {
 				return err
 			}
 			continue
@@ -200,17 +224,11 @@ func (w *Worker) inbox(ctx context.Context, operation *Operation, files []Assign
 			}
 			classified, err := w.Service.Classifier.Classify(ctx, operation.Actor, catalog, documents, reclassify)
 			if err != nil {
-				code := "classification_failed"
+				code := "classification_unavailable"
 				if errors.Is(err, decisions.ErrOutcomeUnknown) {
-					code = "provider_outcome_unknown"
+					code = "classification_outcome_unknown"
 				}
-				for _, index := range indices {
-					if updateErr := w.Queue.SetFileStatus(ctx, operation.Actor, pending[index].ID, "failed", code); updateErr != nil {
-						return updateErr
-					}
-					pending[index].Status = "failed"
-				}
-				continue
+				return &DomainError{Code: code, Message: "classification batch could not be evaluated; sources remain resumable in inbox"}
 			}
 			if err = w.Queue.SaveClassifications(ctx, operation.Actor, classified); err != nil {
 				return err
@@ -275,23 +293,33 @@ func (w *Worker) recoverInbox(ctx context.Context, actor Actor, file AssignedFil
 }
 
 func (w *Worker) runInboxFile(ctx context.Context, actor Actor, file AssignedFile) error {
+	if recovered, err := w.recoverInbox(ctx, actor, file); err != nil {
+		return err
+	} else if recovered {
+		return nil
+	}
 	if err := w.Queue.SetFileStatus(ctx, actor, file.ID, "running", ""); err != nil {
 		return err
 	}
-	for correction := 0; correction < 2; correction++ {
-		err := w.Runner.RunFile(ctx, actor, file)
-		if err != nil {
-			return w.Queue.SetFileStatus(ctx, actor, file.ID, "failed", "agent_failed")
-		}
-		recovered, err := w.recoverInbox(ctx, actor, file)
-		if err != nil {
-			return w.Queue.SetFileStatus(ctx, actor, file.ID, "failed", ErrorCode(err))
-		}
-		if recovered {
-			return nil
-		}
+	runErr := w.Runner.RunFile(ctx, actor, file)
+	recovered, err := w.recoverInbox(ctx, actor, file)
+	if err == nil && recovered {
+		return nil
 	}
-	return w.Queue.SetFileStatus(ctx, actor, file.ID, "failed", "missing_confirmation")
+	if runErr != nil {
+		code := ErrorCode(runErr)
+		if code == "wiki_orchestrator_unavailable" {
+			return runErr
+		}
+		if code == "internal_error" {
+			code = "agent_failed"
+		}
+		return w.Queue.SetFileStatus(ctx, actor, file.ID, "deferred", code)
+	}
+	if err != nil {
+		return w.Queue.SetFileStatus(ctx, actor, file.ID, "deferred", ErrorCode(err))
+	}
+	return w.Queue.SetFileStatus(ctx, actor, file.ID, "deferred", "missing_confirmation")
 }
 
 func (w *Worker) outbox(ctx context.Context, operation *Operation, files []AssignedFile) error {
@@ -312,14 +340,14 @@ func (w *Worker) outbox(ctx context.Context, operation *Operation, files []Assig
 					err = w.Queue.SetFileStatus(ctx, operation.Actor, file.ID, "succeeded", "")
 				}
 				if err != nil {
-					if updateErr := w.Queue.SetFileStatus(ctx, operation.Actor, file.ID, "failed", ErrorCode(err)); updateErr != nil {
+					if updateErr := w.Queue.SetFileStatus(ctx, operation.Actor, file.ID, "deferred", ErrorCode(err)); updateErr != nil {
 						return updateErr
 					}
 				}
 				continue
 			}
 			if file.Status == "running" {
-				if err = w.Queue.SetFileStatus(ctx, operation.Actor, file.ID, "failed", "provider_outcome_unknown"); err != nil {
+				if err = w.Queue.SetFileStatus(ctx, operation.Actor, file.ID, "deferred", "provider_outcome_unknown"); err != nil {
 					return err
 				}
 				continue
@@ -329,7 +357,19 @@ func (w *Worker) outbox(ctx context.Context, operation *Operation, files []Assig
 			}
 			err = w.Runner.RunFile(ctx, operation.Actor, file)
 			if err != nil {
-				if err = w.Queue.SetFileStatus(ctx, operation.Actor, file.ID, "failed", "agent_failed"); err != nil {
+				if confirmed, checkErr := w.Queue.CleaningConfirmed(ctx, operation.Actor, file.ID); checkErr == nil && confirmed {
+					var result Outcome
+					if confirmErr := w.Service.Domain.Call(ctx, operation.Actor, "confirm_outbox_file", map[string]any{"file_id": file.ID}, &result); confirmErr == nil {
+						if statusErr := w.Queue.SetFileStatus(ctx, operation.Actor, file.ID, "succeeded", ""); statusErr != nil {
+							return statusErr
+						}
+						continue
+					}
+				}
+				if ErrorCode(err) == "wiki_orchestrator_unavailable" {
+					return err
+				}
+				if err = w.Queue.SetFileStatus(ctx, operation.Actor, file.ID, "deferred", "agent_failed"); err != nil {
 					return err
 				}
 				continue
@@ -340,7 +380,7 @@ func (w *Worker) outbox(ctx context.Context, operation *Operation, files []Assig
 			}
 			for _, current := range refreshed {
 				if current.ID == file.ID && current.Status != "succeeded" {
-					if err = w.Queue.SetFileStatus(ctx, operation.Actor, file.ID, "failed", "missing_confirmation"); err != nil {
+					if err = w.Queue.SetFileStatus(ctx, operation.Actor, file.ID, "deferred", "missing_confirmation"); err != nil {
 						return err
 					}
 				}

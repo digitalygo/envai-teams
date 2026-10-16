@@ -166,3 +166,19 @@ Not every failed or timed-out HTTP request can be safely repeated:
 - **`POST /api/v1/workspaces/{workspace_id}/files/sources` and `/wiki/{inbox/runs,outbox/runs,syncs}`**: **idempotent when you reuse the same `Idempotency-Key`**. Always generate one `Idempotency-Key` per logical upload or operation and reuse that exact header value when retrying a network failure or `5xx` error. Reusing an `Idempotency-Key` with a different request payload returns `409 idempotency_conflict`.
 - **`POST /api/v1/images/generations`**: **not idempotent**. Each accepted POST creates a new `igr_<ulid>` generation and dispatches a new provider job (and binds any referenced `upload_id`, causing a second POST with the same `upload_id` to fail with `422`).
 - **Read-only `GET` requests and SSE replay**: `GET` endpoints and `GET /api/v1/atp/v3/chats/{chat_id}/events?after=<seq>` are safe to retry because they do not start work, but a retry does not guarantee retained history: it only returns events still held in the gateway's 24-hour resident window and 10,000-event replay buffer.
+
+## Chat attachment failures
+
+With `chat_attachments` enabled, retain the message idempotency key and exact text/ordered IDs for explicit reconciliation. An accepted replay returns the same turn while the input snapshot is retained. The SDK still never automatically resubmits mutations. This guarantee does not apply to historical unkeyed messages.
+
+| Code | Meaning |
+| --- | --- |
+| `attachment_not_ready` (`409`) | A selected conversion is pending; wait before sending. |
+| `attachment_failed` (`409`) | Resolve the failed conversion or explicitly remove that file. |
+| `attachment_retry_not_permitted` (`409`) | Conversion is successful, still scheduled, uncertain, withdrawn, expired, or not eligible for a new attempt. |
+| `attachment_context_limit_exceeded` (`422`) | Complete text does not fit; no turn starts and no implicit truncation occurs. |
+| `idempotency_conflict` (`409`) | The key was reused with changed input. |
+| `chat_attachments_unavailable` (`426`) | The gateway does not support enabled attachment preparation. |
+| `attachment_preparation_failed` (`503`) | Preparation could not be completed; preserve the key and reconcile. |
+
+Wiki infrastructure failures may leave a file outcome `deferred` while the converted source remains in the inbox for another explicit operation. `wiki_orchestrator_unavailable` identifies supervisor unavailability; it does not prove a defective document. Provider diagnostics expose stable sanitized codes, without raw bodies or signed URLs.

@@ -221,7 +221,7 @@ func TestCrossRuntimeWikiLifecycle(t *testing.T) {
 		return fakesystem.NewManagedClient(actor.WorkspaceID, os.Getenv("WIKI_SMOKE_FFS_URL"), os.Getenv("WIKI_FFS_SERVICE_TOKEN"), nil)
 	}
 	queue := &wiki.Queue{DB: pool, Lease: 90 * time.Second}
-	worker := &wiki.Worker{Queue: queue, Service: service, Runner: &orchestrator.ManagedRunner{Provider: chatProvider, Wiki: service, SupervisorModel: "fixture-supervisor", SubagentModel: "fixture-subagent"}}
+	worker := &wiki.Worker{Queue: queue, Service: service, Runner: &orchestrator.ManagedRunner{Provider: chatProvider, Wiki: service, Queue: queue, SupervisorModel: "fixture-supervisor", SubagentModel: "fixture-subagent"}}
 	run := func(expected string) {
 		t.Helper()
 		operation, claimErr := queue.Claim(ctx)

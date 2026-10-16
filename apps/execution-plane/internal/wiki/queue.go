@@ -51,8 +51,9 @@ type AssignedFile struct {
 }
 
 type Queue struct {
-	DB    QueueDB
-	Lease time.Duration
+	DB        QueueDB
+	Lease     time.Duration
+	MaxClaims int
 }
 
 func (q *Queue) leaseSeconds() int {
@@ -98,7 +99,11 @@ func (q *Queue) Claim(ctx context.Context) (*Operation, error) {
 	if op.Phases == nil {
 		op.Phases = map[string]PhaseResult{}
 	}
-	op.Exhausted = op.Attempt >= 3
+	maxClaims := q.MaxClaims
+	if maxClaims <= 0 {
+		maxClaims = 3
+	}
+	op.Exhausted = op.Attempt >= maxClaims
 	op.Actor.ClaimToken = usage.ID("claim_")
 	op.Actor.Fence++
 	if !op.Exhausted {

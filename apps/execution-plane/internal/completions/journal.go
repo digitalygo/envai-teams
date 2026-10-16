@@ -16,6 +16,7 @@ var ErrTurnClaim = errors.New("completions: turn claim unavailable")
 var ErrTurnPending = errors.New("completions: authoritative terminal commit pending")
 
 type Claim struct {
+	Replayed        bool
 	ProtocolVersion int `json:"protocol_version,omitempty"`
 	TurnID          string
 	Token           string
@@ -35,6 +36,14 @@ type Journal struct {
 }
 
 func (j *Journal) Accept(ctx context.Context, r Record) (Claim, error) {
+	return j.accept(ctx, r, "", nil)
+}
+
+func (j *Journal) AcceptInput(ctx context.Context, r Record, inputID string, snapshot []byte) (Claim, error) {
+	return j.accept(ctx, r, inputID, snapshot)
+}
+
+func (j *Journal) accept(ctx context.Context, r Record, inputID string, snapshot []byte) (Claim, error) {
 	if r.ProtocolVersion == 0 {
 		r.ProtocolVersion = protocol.Current
 	}
@@ -42,8 +51,10 @@ func (j *Journal) Accept(ctx context.Context, r Record) (Claim, error) {
 		return Claim{}, protocol.ErrUpgradeRequired
 	}
 	claim := Claim{ProtocolVersion: r.ProtocolVersion, TurnID: r.ID, Token: usage.ID("claim_"), Fence: 1, StartedAt: r.StartedAt}
-	if err := j.Spool.Put(ctx, "turn_"+r.ID, Terminal{Claim: claim, Record: r}); err != nil {
-		return Claim{}, err
+	if inputID == "" {
+		if err := j.Spool.Put(ctx, "turn_"+r.ID, Terminal{Claim: claim, Record: r}); err != nil {
+			return Claim{}, err
+		}
 	}
 	tx, err := j.DB.Begin(ctx)
 	if err != nil {
@@ -54,6 +65,45 @@ func (j *Journal) Accept(ctx context.Context, r Record) (Claim, error) {
 	err = tx.QueryRow(ctx, `SELECT id FROM chats WHERE id=$1 AND user_id=$2 AND workspace_id=$3 AND team_id=$4 FOR UPDATE`, r.ChatID, r.UserID, r.WorkspaceID, r.TeamID).Scan(&chat)
 	if err != nil {
 		return Claim{}, ErrTurnClaim
+	}
+	if inputID != "" {
+		var accepted *time.Time
+		var manifest []byte
+		var retention int
+		if err = tx.QueryRow(ctx, `SELECT accepted_at,manifest,retention_days FROM chat_message_inputs WHERE id=$1 AND turn_id=$2 AND chat_id=$3 AND user_id=$4 AND workspace_id=$5 FOR UPDATE`, inputID, r.ID, r.ChatID, r.UserID, r.WorkspaceID).Scan(&accepted, &manifest, &retention); err != nil {
+			return Claim{}, ErrTurnClaim
+		}
+		if accepted != nil {
+			return Claim{TurnID: r.ID, Replayed: true}, nil
+		}
+		var files []struct {
+			ID       string `json:"attachment_id"`
+			Revision int64  `json:"revision"`
+		}
+		if json.Unmarshal(manifest, &files) != nil {
+			return Claim{}, ErrTurnClaim
+		}
+		for _, file := range files {
+			var id string
+			if err = tx.QueryRow(ctx, `SELECT id FROM chat_attachments WHERE id=$1 AND chat_id=$2 AND user_id=$3 AND workspace_id=$4 AND source_revision=$5 AND lifecycle='ready' AND withdrawn_at IS NULL AND expires_at>clock_timestamp() FOR SHARE`, file.ID, r.ChatID, r.UserID, r.WorkspaceID, file.Revision).Scan(&id); err != nil {
+				return Claim{}, ErrTurnClaim
+			}
+			if retention < 1 || retention > 3650 {
+				return Claim{}, ErrTurnClaim
+			}
+			if _, err = tx.Exec(ctx, `UPDATE chat_attachments SET attached_at=COALESCE(attached_at,clock_timestamp()),expires_at=clock_timestamp()+make_interval(days=>$2),updated_at=clock_timestamp() WHERE id=$1`, file.ID, retention); err != nil {
+				return Claim{}, err
+			}
+		}
+		if err = j.Spool.Put(ctx, "turn_"+r.ID, Terminal{Claim: claim, Record: r}); err != nil {
+			return Claim{}, err
+		}
+		if _, err = tx.Exec(ctx, `UPDATE chat_message_inputs SET accepted_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1`, inputID); err != nil {
+			return Claim{}, err
+		}
+		if _, err = tx.Exec(ctx, `INSERT INTO chat_contexts(chat_id,workspace_id,context,updated_at) VALUES($1,$2,$3,clock_timestamp()) ON CONFLICT(chat_id) DO UPDATE SET context=EXCLUDED.context,updated_at=EXCLUDED.updated_at`, r.ChatID, r.WorkspaceID, snapshot); err != nil {
+			return Claim{}, err
+		}
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO execution_turn_journal(turn_id,chat_id,user_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,completion_payload,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,clock_timestamp()+interval '90 seconds','running',$7,$8,clock_timestamp(),clock_timestamp())`, r.ID, r.ChatID, r.UserID, r.WorkspaceID, r.TeamID, claim.Token, r.StartedAt, mustJSON(r))
 	if err != nil {

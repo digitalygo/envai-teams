@@ -67,6 +67,10 @@ When an agent invokes a client tool, the gateway emits `agent.tool.request` (`ki
 
 Send `X-Envai-Contract-Version: 3` on all canonical `/api/v1/atp/v3/*` execution routes, all authenticated Wiki V1 and source routes, and completion metadata reads (`/api/v1/workspaces/{workspace_id}/chats/{chat_id}/completions*`), and require `X-Envai-Contract-Version: 3` in the response headers before decoding payloads. Legacy `/api/v1/chats/{chat_id}/*` mutations and unversioned wiki requests fail before side effects with `426 Upgrade Required` (`contract_upgrade_required` and `X-Envai-Required-Contract-Version: 3`). See [`docs/wiki.md`](../../docs/wiki.md) and [Workspace knowledge guide](../../docs/guides/workspace-knowledge.md).
 
+## Chat attachment preparation
+
+`openapi.yaml` defines the six chat attachment operations and their private metadata resources. `fixtures/chat-attachments/` contains synthetic ready, queued, failed and scheduled-recovery examples. Attachments reuse conversion without creating Wiki sources or indexes. Messages carry ordered IDs plus a stable idempotency key; `events.json` adds an optional manifest to `turn.started`. This requires the separately advertised `chat_attachments` capability even when contract 3 is selected. See [chat attachments](../../docs/guides/chat-attachments.md).
+
 ## Durable completion terminal snapshots
 
 `terminal-snapshot.json` defines `CompletionTerminalSnapshot`, the optional metadata-only `terminal_snapshot` returned on `GET /api/v1/workspaces/{workspace_id}/chats/{chat_id}/completions/{completion_id}` (and list entries) when `X-Envai-Contract-Version: 3` is negotiated. It records `event_id`, `occurred_at`, `event_type` (`turn.completed`, `turn.cancelled`, or `turn.failed`), optional `v` and `accepted_protocol_version`, and frozen terminal `data` (including `turn_id`, `usage`, `cost`, optional `chat_usage` and `chat_cost`, and the finish/cancel/failure metadata). It is not a replayable ATP event envelope and never stores prompt or assistant text.

@@ -3,8 +3,10 @@ package wiki
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -15,14 +17,17 @@ import (
 )
 
 type Actor struct {
-	UserID      string `json:"-"`
-	WorkspaceID string `json:"-"`
-	OperationID string `json:"operation_id,omitempty"`
-	ClaimToken  string `json:"claim_token,omitempty"`
-	Fence       int64  `json:"fence,omitempty"`
-	Phase       string `json:"phase,omitempty"`
-	TurnID      string `json:"turn_id,omitempty"`
-	ChatID      string `json:"chat_id,omitempty"`
+	UserID       string `json:"-"`
+	WorkspaceID  string `json:"-"`
+	OperationID  string `json:"operation_id,omitempty"`
+	ClaimToken   string `json:"claim_token,omitempty"`
+	Fence        int64  `json:"fence,omitempty"`
+	Phase        string `json:"phase,omitempty"`
+	TurnID       string `json:"turn_id,omitempty"`
+	ChatID       string `json:"chat_id,omitempty"`
+	FileID       string `json:"file_id,omitempty"`
+	AttemptID    string `json:"attempt_id,omitempty"`
+	AttemptFence int64  `json:"attempt_fence,omitempty"`
 }
 
 func (a Actor) Role() string {
@@ -43,6 +48,13 @@ func (a Actor) Scope(purpose string) usage.Scope {
 	scope := usage.Scope{UserID: a.UserID, WorkspaceID: a.WorkspaceID, ChatID: a.ChatID, OriginType: origin, OriginID: id, Phase: a.Phase, Purpose: purpose}
 	scope.ClaimToken = a.ClaimToken
 	scope.ClaimFence = a.Fence
+	scope.FileID = a.FileID
+	scope.FileAttemptID = a.AttemptID
+	scope.AttemptFence = a.AttemptFence
+	if a.FileID != "" {
+		sum := sha256.Sum256([]byte(a.OperationID + "|" + a.Phase + "|" + a.FileID))
+		scope.LogicalRequestID = fmt.Sprintf("wreq_%x", sum[:16])
+	}
 	return scope
 }
 
@@ -78,6 +90,27 @@ func NewDomainClient(baseURL, token string) *DomainClient {
 	return &DomainClient{Endpoint: strings.TrimRight(baseURL, "/") + "/api/v1/internal/wiki/dispatch", Token: token, HTTP: &http.Client{Timeout: 120 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 func (c *DomainClient) Call(ctx context.Context, actor Actor, action string, args, output any) error {
+	read := action == "resolve_source" || action == "resolve_artifact" || action == "list_categories" || action == "get_category_index" || action == "mutation_status"
+	for attempt := 0; ; attempt++ {
+		err := c.callOnce(ctx, actor, action, args, output)
+		if err == nil || !read || attempt >= 2 || ctx.Err() != nil {
+			return err
+		}
+		code := ErrorCode(err)
+		if code != "transient_failure" && code != "storage_unavailable" {
+			return err
+		}
+		timer := time.NewTimer(time.Duration(25*(1<<attempt)) * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func (c *DomainClient) callOnce(ctx context.Context, actor Actor, action string, args, output any) error {
 	if c.Token == "" || actor.Role() == "" || actor.UserID == "" || actor.WorkspaceID == "" {
 		return &DomainError{Code: "forbidden", Message: "trusted wiki actor required"}
 	}

@@ -22,21 +22,23 @@ import (
 )
 
 type wikiConfig struct {
-	Enabled         bool
-	ControlURL      string
-	ServiceToken    string
-	FilesystemURL   string
-	RetrievalToken  string
-	OutboxToken     string
-	SupervisorModel string
-	SubagentModel   string
-	DecisionsModel  string
-	ProviderAccount string
-	DecisionsURL    string
-	OperationLease  time.Duration
-	PollInterval    time.Duration
-	MaxInputBytes   int
-	QueryThreshold  float64
+	Enabled               bool
+	ControlURL            string
+	ServiceToken          string
+	FilesystemURL         string
+	RetrievalToken        string
+	OutboxToken           string
+	SupervisorModel       string
+	SubagentModel         string
+	FallbackSubagentModel string
+	RetryPolicy           orchestrator.ManagedRetryPolicy
+	DecisionsModel        string
+	ProviderAccount       string
+	DecisionsURL          string
+	OperationLease        time.Duration
+	PollInterval          time.Duration
+	MaxInputBytes         int
+	QueryThreshold        float64
 }
 
 func resolveWikiRoleModel(explicit, legacy string) string {
@@ -48,7 +50,11 @@ func resolveWikiRoleModel(explicit, legacy string) string {
 
 func wikiConfigFromEnv() (wikiConfig, error) {
 	legacyModel := os.Getenv("WIKI_MAINTENANCE_MODEL")
-	config := wikiConfig{Enabled: os.Getenv("WIKI_ENABLED") == "true", ControlURL: os.Getenv("WIKI_CONTROL_PLANE_URL"), ServiceToken: os.Getenv("WIKI_SERVICE_TOKEN"), FilesystemURL: os.Getenv("FAKESYSTEM_API_URL"), RetrievalToken: os.Getenv("FAKESYSTEM_MANAGED_TOKEN"), OutboxToken: os.Getenv("FAKESYSTEM_OUTBOX_TOKEN"), SupervisorModel: resolveWikiRoleModel(os.Getenv("WIKI_SUPERVISOR_MODEL"), legacyModel), SubagentModel: resolveWikiRoleModel(os.Getenv("WIKI_SUBAGENT_MODEL"), legacyModel), DecisionsModel: strings.TrimSpace(os.Getenv("WIKI_DECISIONS_MODEL")), ProviderAccount: os.Getenv("OPENROUTER_ACCOUNT_ID"), DecisionsURL: os.Getenv("OPENROUTER_DECISIONS_URL"), OperationLease: 90 * time.Second, PollInterval: time.Second, MaxInputBytes: 8 << 20, QueryThreshold: 0.5}
+	policy, policyErr := orchestrator.ManagedRetryPolicyFromEnv()
+	if policyErr != nil {
+		return wikiConfig{}, policyErr
+	}
+	config := wikiConfig{RetryPolicy: policy, FallbackSubagentModel: strings.TrimSpace(os.Getenv("WIKI_FALLBACK_SUBAGENT_MODEL")), Enabled: os.Getenv("WIKI_ENABLED") == "true", ControlURL: os.Getenv("WIKI_CONTROL_PLANE_URL"), ServiceToken: os.Getenv("WIKI_SERVICE_TOKEN"), FilesystemURL: os.Getenv("FAKESYSTEM_API_URL"), RetrievalToken: os.Getenv("FAKESYSTEM_MANAGED_TOKEN"), OutboxToken: os.Getenv("FAKESYSTEM_OUTBOX_TOKEN"), SupervisorModel: resolveWikiRoleModel(os.Getenv("WIKI_SUPERVISOR_MODEL"), legacyModel), SubagentModel: resolveWikiRoleModel(os.Getenv("WIKI_SUBAGENT_MODEL"), legacyModel), DecisionsModel: strings.TrimSpace(os.Getenv("WIKI_DECISIONS_MODEL")), ProviderAccount: os.Getenv("OPENROUTER_ACCOUNT_ID"), DecisionsURL: os.Getenv("OPENROUTER_DECISIONS_URL"), OperationLease: 90 * time.Second, PollInterval: time.Second, MaxInputBytes: 8 << 20, QueryThreshold: 0.5}
 	if config.DecisionsModel == "" {
 		config.DecisionsModel = decisions.Model
 	}
@@ -160,7 +166,8 @@ func wireWiki(ctx context.Context, rt *orchestrator.Runtime, provider *orchestra
 		return fakesystem.NewManagedClient(actor.WorkspaceID, config.FilesystemURL, token, &http.Client{Timeout: 30 * time.Second})
 	}
 	rt.SetWiki(service)
-	worker := &wiki.Worker{Queue: &wiki.Queue{DB: pool, Lease: config.OperationLease}, Service: service, Runner: &orchestrator.ManagedRunner{Provider: provider, Wiki: service, SupervisorModel: config.SupervisorModel, SubagentModel: config.SubagentModel}, PollInterval: config.PollInterval, OnError: func(err error) { log.Printf("wiki worker: %s", wiki.ErrorCode(err)) }}
+	queue := &wiki.Queue{DB: pool, Lease: config.OperationLease}
+	worker := &wiki.Worker{Queue: queue, Service: service, Runner: &orchestrator.ManagedRunner{Provider: provider, Wiki: service, SupervisorModel: config.SupervisorModel, SubagentModel: config.SubagentModel, FallbackSubagentModel: config.FallbackSubagentModel, Queue: queue, RetryPolicy: config.RetryPolicy}, PollInterval: config.PollInterval, OnError: func(err error) { log.Printf("wiki worker: %s", wiki.ErrorCode(err)) }}
 	workerCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); worker.Run(workerCtx) }()
