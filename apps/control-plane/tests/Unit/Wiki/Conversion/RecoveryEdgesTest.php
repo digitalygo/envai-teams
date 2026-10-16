@@ -257,3 +257,14 @@ it('sends the prepared private PDF to OCR while preserving the original upload',
     app(ConversionRunner::class)->run($job->id);
     Http::assertSentCount(1);
 });
+
+it('cleans the new OCR attempt spool immediately after an explicit fresh retry', function () {
+    [$source, $job] = conversionSource('docx-source', 'docx');
+    $job->update(['metadata' => ['new_attempt' => true]]);
+    Storage::disk('s3')->buildTemporaryUrlsUsing(fn () => 'https://signed.example/private');
+    Http::fake(['api.mistral.ai/*' => Http::response(['model' => 'ocr-4-1', 'pages' => [['index' => 0, 'markdown' => 'complete OCR']], 'usage_info' => ['pages_processed' => 1]])]);
+    app(ConversionRunner::class)->run($job->id);
+    expect($job->fresh()->status)->toBe('completed')->and(FileConversionAttempt::query()->sole()->callback_storage_key)->toBeNull();
+    expect(Storage::disk('s3')->allFiles('wiki-conversion-spool'))->toBe([]);
+    Http::assertSentCount(1);
+});

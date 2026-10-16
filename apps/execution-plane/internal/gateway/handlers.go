@@ -16,9 +16,10 @@ import (
 
 // api carries the chat manager and the auth database into the HTTP handlers.
 type api struct {
-	mgr         *chat.Manager
-	authDB      chatTargetResolver
-	attachments attachments.Resolver
+	mgr           *chat.Manager
+	authDB        chatTargetResolver
+	attachments   attachments.Resolver
+	messageInputs attachments.Resolver
 }
 
 // chatTargetResolver resolves the workspace/team target of one chat for the
@@ -110,15 +111,23 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 	}
 	var prepared *attachments.Prepared
 	if len(req.Attachments) > 0 || r.Header.Get("Idempotency-Key") != "" {
-		if a.attachments == nil {
-			writeErrorCode(w, 426, "invalid_request", "chat_attachments_unavailable", "chat attachments are unavailable")
+		resolver := a.attachments
+		if len(req.Attachments) == 0 && a.messageInputs != nil {
+			resolver = a.messageInputs
+		}
+		if resolver == nil {
+			if len(req.Attachments) > 0 {
+				writeErrorCode(w, 426, "invalid_request", "chat_attachments_unavailable", "chat attachments are unavailable")
+			} else {
+				writeErrorCode(w, 503, "server_error", "message_idempotency_unavailable", "message preparation is unavailable")
+			}
 			return
 		}
 		if r.Header.Get("Idempotency-Key") == "" {
 			writeErrorCode(w, 422, "validation_error", "idempotency_key_required", "Idempotency-Key is required")
 			return
 		}
-		value, err := a.attachments.Prepare(r.Context(), attachments.Request{UserID: c.UserID(), WorkspaceID: c.WorkspaceID(), ChatID: c.ChatID(), Message: req.Message, IDs: req.Attachments, Key: r.Header.Get("Idempotency-Key")})
+		value, err := resolver.Prepare(r.Context(), attachments.Request{UserID: c.UserID(), WorkspaceID: c.WorkspaceID(), ChatID: c.ChatID(), Message: req.Message, IDs: req.Attachments, Key: r.Header.Get("Idempotency-Key")})
 		if err != nil {
 			var failure *attachments.Error
 			if errors.As(err, &failure) {

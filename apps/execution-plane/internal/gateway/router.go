@@ -99,13 +99,16 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	mgr := chat.NewManager(rt, store, mgrCfg)
 
 	api := &api{mgr: mgr, authDB: db}
+	base := os.Getenv("CHAT_ATTACHMENTS_CONTROL_URL")
+	token := os.Getenv("CHAT_ATTACHMENTS_SERVICE_TOKEN")
+	if base != "" && token != "" {
+		api.messageInputs = attachments.NewClient(base, token)
+	}
 	if os.Getenv("CHAT_ATTACHMENTS_ENABLED") == "true" {
-		base := os.Getenv("CHAT_ATTACHMENTS_CONTROL_URL")
-		token := os.Getenv("CHAT_ATTACHMENTS_SERVICE_TOKEN")
-		if base == "" || token == "" {
+		if api.messageInputs == nil {
 			return nil, nil, fmt.Errorf("chat attachments enabled without internal service configuration")
 		}
-		api.attachments = attachments.NewClient(base, token)
+		api.attachments = api.messageInputs
 	}
 
 	r := chi.NewRouter()

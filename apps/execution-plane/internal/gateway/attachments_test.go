@@ -92,3 +92,43 @@ func TestAttachmentCapabilityAndStartupConfigurationAreExplicit(t *testing.T) {
 	}
 	manager.Close()
 }
+
+func TestTextMessageIdempotencyDoesNotRequireAttachmentFeature(t *testing.T) {
+	api, manager, _ := newToolAPI(t, time.Hour)
+	calls := 0
+	api.messageInputs = attachmentPrepareFunc(func(_ context.Context, r attachments.Request) (attachments.Prepared, error) {
+		calls++
+		if len(r.IDs) != 0 || r.Key != "stable" || r.UserID != "usr_1" {
+			t.Fatal(r)
+		}
+		return attachments.Prepared{InputID: "input", TurnID: "cmpl_stable", Message: r.Message, Input: r.Message, Accepted: true}, nil
+	})
+	router := chi.NewRouter()
+	router.Post("/api/v1/atp/v3/chats/{chat_id}/messages", api.messagesChat)
+	for i := 0; i < 2; i++ {
+		request := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/cht_1/messages", strings.NewReader(`{"message":"text only"}`))
+		request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+		request.Header.Set("Idempotency-Key", "stable")
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		if response.Code != 202 || !strings.Contains(response.Body.String(), `"turn_id":"cmpl_stable"`) {
+			t.Fatal(response.Code, response.Body.String())
+		}
+	}
+	if calls != 2 {
+		t.Fatal(calls)
+	}
+	c, _ := manager.Get("cht_1")
+	if c.TurnInProgress() {
+		t.Fatal("replayed text started a turn")
+	}
+	api.messageInputs = nil
+	request := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/cht_1/messages", strings.NewReader(`{"message":"text only"}`))
+	request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+	request.Header.Set("Idempotency-Key", "stable")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	if response.Code != 503 || !strings.Contains(response.Body.String(), "message_idempotency_unavailable") {
+		t.Fatal(response.Code, response.Body.String())
+	}
+}

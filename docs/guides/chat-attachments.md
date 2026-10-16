@@ -10,6 +10,8 @@ Check `GET /api/v1/atp/v3/capabilities` for `chat_attachments` before sending at
 2. Poll `GET .../attachments/{attachment_id}` until conversion completes. Upload acceptance is asynchronous and opens no chat turn. A polling timeout neither cancels conversion nor authorizes another paid submission.
 3. Send text and ordered `attachment_ids` to `/api/v1/atp/v3/chats/{chat_id}/messages` with a stable message `Idempotency-Key`. The acknowledgment confirms the same ordered IDs and `turn_id`. Open the event stream before sending, as for ordinary turns.
 
+Text-only messages with an `Idempotency-Key` use the same durable input preparation even when `CHAT_ATTACHMENTS_ENABLED` is false. Configure `CHAT_ATTACHMENTS_CONTROL_URL` and `CHAT_ATTACHMENTS_SERVICE_TOKEN` on the gateway and the matching service token on the control plane. Missing preparation service returns `503 message_idempotency_unavailable` before any turn starts; attachment IDs still require the enabled feature.
+
 All public attachment requests require Bearer authentication and `X-Envai-Contract-Version: 3`.
 
 ```sh
@@ -62,7 +64,7 @@ An ID alone grants no access. Upload, status, retry, download and preparation ve
 
 `GET .../attachments` recovers attachment metadata. `GET .../{attachment_id}/download?kind=original` downloads the original; `kind=derived` downloads canonical Markdown after conversion. `DELETE .../{attachment_id}` withdraws access immediately and retries physical cleanup. Removal does not erase information already present in messages, compaction summaries or authorized forks.
 
-Defaults are 24 hours for drafts and 14 days for accepted attachments. `chat-attachments:cleanup` runs every ten minutes and retries cleanup of originals, derivatives, prepared objects and transport spools. Live conversion leases delay physical deletion while access stays withdrawn. Input snapshots have matching configured retention.
+Defaults are 24 hours for drafts and 14 days for accepted attachments. `chat-attachments:cleanup` runs every ten minutes and retries cleanup of originals, derivatives, prepared objects and transport spools. Live conversion leases, checked against database time under the owner lock, delay physical deletion while access stays withdrawn. Recognized transient object or spool cleanup failures return `202` with lifecycle `deleting`; the scheduled cleanup retries physical removal. Input snapshots have matching configured retention.
 
 OCR/transcription costs belong to upload scopes linked to the attachment. Team inference and compaction belong to the turn. Derivative reuse does not bill conversion again. Explicit conversion retries create linked accounting cycles; prior observations remain attributable. Missing tariffs and uncertain outcomes remain `pending` with null totals, never an invented zero. Customer billing remains inactive.
 

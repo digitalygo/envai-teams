@@ -11,6 +11,7 @@ use App\Models\ChatAttachment;
 use App\Models\FileConversionAttempt;
 use App\Models\FileConversionJob;
 use App\Services\Wiki\Conversion\ConversionAttempts;
+use App\Services\Wiki\Conversion\ConversionClaims;
 use App\Services\Wiki\Conversion\ConversionException;
 use App\Services\Wiki\Conversion\ConversionOwner;
 use App\Services\Wiki\Conversion\ConversionSpool;
@@ -20,6 +21,7 @@ use App\Services\Wiki\UsageRecorder;
 use App\Services\Wiki\WikiException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
@@ -136,7 +138,19 @@ final class AttachmentService
                 $current->update(['lifecycle' => 'deleting', 'withdrawn_at' => $current->withdrawn_at ?? now()]);
             }
         });
-        $this->cleanup($source->fresh());
+        try {
+            $this->cleanup($source->fresh());
+        } catch (ConversionException $error) {
+            if ($error->reason !== 'conversion_spool_cleanup_pending' || ! $error->recoverable) {
+                throw $error;
+            }
+            Log::warning('attachment_cleanup_pending', ['attachment_id' => $source->id, 'error_code' => $error->reason]);
+        } catch (WikiException $error) {
+            if (! in_array($error->errorCode, ['original_storage_unavailable', 'original_delete_unconfirmed'], true)) {
+                throw $error;
+            }
+            Log::warning('attachment_cleanup_pending', ['attachment_id' => $source->id, 'error_code' => $error->errorCode]);
+        }
 
         return $source->fresh();
     }
@@ -147,7 +161,7 @@ final class AttachmentService
             ConversionOwner::lock($source);
             $source = $source->newQuery()->lockForUpdate()->findOrFail($source->id);
             $job = FileConversionJob::query()->where('chat_attachment_id', $source->id)->lockForUpdate()->first();
-            if ($job?->claim_token !== null && $job->lease_expires_at?->isFuture()) {
+            if ($job?->claim_token !== null && $job->lease_expires_at?->gt(app(ConversionClaims::class)->databaseNow())) {
                 return;
             }
             $objects = [$source->storage_key => $source->storage_version_id, ...($source->metadata['prepared_objects'] ?? [])];

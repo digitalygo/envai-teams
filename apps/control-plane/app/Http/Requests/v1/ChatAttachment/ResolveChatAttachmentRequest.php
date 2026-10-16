@@ -12,7 +12,7 @@ final class ResolveChatAttachmentRequest extends FormRequest
     {
         $token = (string) config('chat_attachments.service_token');
 
-        return config('chat_attachments.enabled') && $token !== '' && hash_equals($token, (string) $this->bearerToken());
+        return $token !== '' && hash_equals($token, (string) $this->bearerToken());
     }
 
     public function rules(): array

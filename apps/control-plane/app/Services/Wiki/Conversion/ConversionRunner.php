@@ -106,7 +106,7 @@ final class ConversionRunner
             if (in_array($format, ['pdf', 'docx'], true)) {
                 $document = $this->submitOcr($source, $claim, $inputPath, $format);
                 $this->completion->publish($source, $claim, $document);
-                $this->cleanSpool($source, $this->attempts->latest($claim));
+                $this->cleanSpool($source, $this->attempts->latest($claim->fresh()));
 
                 return;
             }
