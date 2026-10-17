@@ -6,7 +6,7 @@ This is useful for testing a UI, SDK integration, or backend tool dispatcher wit
 
 ## Start the local stack
 
-Run these commands from the repository root. You need Node.js 22 or later and Docker Compose, or a compatible Podman Compose installation. The container build installs the PHP and Go dependencies. You do not need a host PHP or Go installation.
+Run these commands from the repository root. You need Node.js 22 or later and Docker Engine 28 or later with Compose, or a compatible Podman Compose installation. Docker versions before 28 have a [localhost port-publishing isolation caveat](https://docs.docker.com/engine/network/port-publishing/#publishing-ports). The container build installs the PHP and Go dependencies. You do not need a host PHP or Go installation.
 
 ```bash
 make scenario-up
@@ -29,6 +29,8 @@ The host listeners bind to loopback:
 - `http://127.0.0.1:18080`: control-plane API and public JWKS
 - `http://127.0.0.1:18081`: normal ATP v3 gateway endpoints
 - `http://127.0.0.1:18082`: authenticated scenario controller
+
+Run the Node consumer on the Docker or Podman host where those loopback ports are published. A remote Docker context or nested container environment can have a different loopback interface from your shell. Verify local port access before running the example; do not expose the controller publicly to work around a host-networking limitation.
 
 The fixture seeder creates a synthetic user, workspace, team, chat and `scenario/scripted` model. The `coordinator` orchestrator can delegate to `researcher`. Only `researcher` has the registered `lookup_order` client tool. The chat starts with a nonempty title, so this example does not make a title-generation provider call.
 
@@ -172,6 +174,8 @@ The controller supports:
 - `POST /runs/{run_id}/barriers/{name}/release` to unblock a named barrier
 - `DELETE /runs/{run_id}` to remove an inactive run; active runs are refused
 
+Reports describe provider-script progress, not the ATP turn lifecycle. Use the stream's terminal event to determine whether a turn completed, failed or was cancelled. Cancellation can leave pending steps in the report; after the turn stops, delete the inactive run before registering a replacement.
+
 Every controller request requires its own Bearer credential. Keep the listener on loopback and do not expose it through a public reverse proxy. Controller routes are absent from the normal gateway binary and public API contract.
 
 ## Stop or reset
@@ -199,6 +203,8 @@ make scenario-example
 The scenario gateway shares the production router, auth, PostgreSQL stores, tool registry and signing broker, orchestration and child loops, context persistence, completion recording and usage journal. Scripted provider calls replace model inference. They do not establish model quality or verify a live provider's billing.
 
 SSE replay is bounded and held in memory. It does not survive gateway restart or chat eviction. The consumer's executed-call cache is also process-local. The example proves reconnect deduplication within one process, not durable exactly-once application side effects. A production application should persist its own idempotency records before executing mutating tools, and use the documented restore flow when replay has a gap.
+
+The reference consumer retains received events to make test assertions. For a long-running application, replace that test history with your application's bounded or persisted event storage.
 
 Approvals remain capability-gated. The scenario gateway does not manufacture successful approvals or unlock unsupported endpoints. Query `/api/v1/atp/v3/capabilities` and test only the features the server advertises.
 

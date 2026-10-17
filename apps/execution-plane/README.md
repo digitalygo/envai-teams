@@ -10,6 +10,7 @@ For deterministic external-application tests without live model keys, use the se
 
 ```text
 cmd/gateway/                 # HTTP and SSE entrypoint (:8081 by default, GATEWAY_ADDR)
+cmd/scenario-gateway/        # Isolated scripted gateway and authenticated local controller
 cmd/subagent-lab/            # Isolated local HTTP spike (/lab/v1, SQLite + live OpenRouter)
 cmd/subagent-lab-load/       # Concurrent load driver for the local subagent lab
 internal/atp/                # ATP schema validation and wire helpers
@@ -25,6 +26,8 @@ internal/lab/                # Local subagent lab runtime, SQLite store, virtual
 internal/openrouter/         # Shared 36-provider trusted allowlist policy
 internal/orchestrator/       # Root orchestrator loop, delegate_task, set_chat_title, compaction, tools
 internal/orchestrator/skills/# Embedded prompt-level subagent skill instructions (go:embed)
+internal/scenario/           # Strict JSON/YAML scenarios and scoped provider execution
+internal/scenariohttp/       # Test-only scenario registration, reports and barriers
 internal/protocol/           # Contract version selectors and legacy v2 schema validation
 internal/sprites/            # Ephemeral Fly.io Sprites client (one sandbox per subagent session)
 internal/subagent/           # Derived permission intersection and subagent depth checks
