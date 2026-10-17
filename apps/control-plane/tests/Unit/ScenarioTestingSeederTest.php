@@ -102,7 +102,7 @@ it('creates private synthetic fixtures with real API credentials and signing env
         ->and($parent->external_tools_enabled)->toBe([])
         ->and($child->name)->toBe('researcher')
         ->and($child->mode)->toBe('subagent')
-        ->and($child->external_tools_enabled)->toBe(['lookup_order'])
+        ->and($child->external_tools_enabled)->toBe([['name' => 'lookup_order']])
         ->and($child->permissions)->toBe([])
         ->and($child->tools_enabled)->toBe([])
         ->and($child->can_write_knowledge)->toBeFalse()

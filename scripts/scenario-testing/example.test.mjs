@@ -30,15 +30,15 @@ function fixtureEvents() {
     ['agent.tool.request', child, request],
     ['agent.tool.result', child, { call_id: request.call_id, output: '{"order_id":"ORD-1001","status":"shipped","tracking":"TRACK-1001"}', is_error: false }],
     ['agent.text.done', child, { text: 'Order ORD-1001 is shipped; tracking TRACK-1001.' }],
-    ['agent.done', child, { status: 'succeeded' }],
+    ['agent.done', child, { status: 'completed' }],
     ['agent.text.delta', root, { delta: firstAnswer }],
     ['agent.text.done', root, { text: firstAnswer }],
-    ['agent.done', root, { status: 'succeeded' }],
+    ['agent.done', root, { status: 'completed' }],
     ['turn.completed', null, {}],
     ['turn.started', null, {}],
     ['agent.started', root, {}],
     ['agent.text.done', root, { text: secondAnswer }],
-    ['agent.done', root, { status: 'succeeded' }],
+    ['agent.done', root, { status: 'completed' }],
     ['turn.completed', null, {}],
   ];
   return rows.map(([type, agent, data], index) => ({
@@ -190,6 +190,7 @@ test('fixture loader enforces private permissions and validates the manifest', a
   const path = join(directory, 'fixtures.json');
   await assert.rejects(loadFixtures(directory), /private file/);
   await writeFile(path, '{}', { mode: 0o644 });
+  await chmod(path, 0o644);
   await assert.rejects(loadFixtures(path), /private file/);
   await chmod(path, 0o600);
   await assert.rejects(loadFixtures(path), /missing required/);

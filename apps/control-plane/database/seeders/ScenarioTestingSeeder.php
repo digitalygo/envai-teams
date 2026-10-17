@@ -70,7 +70,7 @@ final class ScenarioTestingSeeder extends Seeder
             ]);
             $workspace = $user->workspaces()->firstOrCreate(['name' => self::NAME]);
             $parent = $this->agent($user, 'coordinator', 'orchestrator', []);
-            $child = $this->agent($user, 'researcher', 'subagent', ['lookup_order']);
+            $child = $this->agent($user, 'researcher', 'subagent', [['name' => 'lookup_order']]);
             $team = Team::query()->firstOrNew(['user_id' => $user->id, 'name' => self::NAME]);
 
             if (! $team->exists) {

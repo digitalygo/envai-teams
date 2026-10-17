@@ -89,7 +89,7 @@ export async function runExample({ fixture, scenario, fetchImpl = fetch, signal 
   const childStart = firstEvents.find(event => event.type === 'agent.started' && event.agent?.instance_id === childId);
   const childDone = firstEvents.find(event => event.type === 'agent.done' && event.agent?.instance_id === childId);
   assert.ok(childStart && childDone, 'The real child lifecycle must open and close');
-  assert.equal(childDone.data.status, 'succeeded');
+  assert.equal(childDone.data.status, 'completed');
   assert.ok(firstEvents.some(event => event.type === 'agent.delegated' && event.data.child_instance_id === childId));
   assert.ok(firstEvents.some(event => event.type === 'agent.tool.result'
     && event.data.call_id === toolRequest.data.call_id && event.data.is_error === false));
