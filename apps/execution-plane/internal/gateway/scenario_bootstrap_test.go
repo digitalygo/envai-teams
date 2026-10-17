@@ -253,7 +253,9 @@ func TestScenarioRouterValidatesJWKSAndRedisRevocation(t *testing.T) {
 	t.Setenv("REDIS_URL", "redis://"+redis.Addr())
 	t.Setenv("DENY_LIST_KEY", "scenario:denied")
 	const keyID = "key_01ARZ3NDEKTSV4RRFFQ69G5FAV"
-	redis.SAdd("scenario:denied", keyID)
+	if _, err := redis.SAdd("scenario:denied", keyID); err != nil {
+		t.Fatal(err)
+	}
 	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)

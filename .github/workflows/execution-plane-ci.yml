@@ -85,5 +85,8 @@ jobs:
       - name: Run debug UI tests
         run: node --test debug-ui/*.test.mjs
 
+      - name: Run scenario consumer tests
+        run: make test-scenario-example
+
       - name: Verify debug UI through the real proxy and gateway
         run: node debug-ui/gateway-contract.mjs -race -count=5

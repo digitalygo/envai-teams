@@ -76,9 +76,6 @@ func TestEngineStreamReportsAndIsolatesCopies(t *testing.T) {
 	if report.Status != "running" || report.ConsumedSteps != 1 || report.PendingSteps != 1 || report.Turns[0].Lanes[0].InstanceID != "root-instance" {
 		t.Fatalf("partial report: %+v", report)
 	}
-	if err := engine.Delete("run"); !errors.Is(err, ErrConflict) {
-		t.Fatalf("deleted unfinished run: %v", err)
-	}
 	response, err = engine.Chat(rootContext(binding), "model", userMessages("hello"), nil)
 	if err != nil || response.Message.Content != "done" {
 		t.Fatalf("final call: %+v %v", response, err)
@@ -251,6 +248,88 @@ func TestEngineDelaysAndCallbackErrors(t *testing.T) {
 	cancel()
 	if _, err := engine.Chat(ctx, "model", nil, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("pre-cancelled call: %v", err)
+	}
+}
+
+func TestEngineCancelledIncompleteRunCanBeDeletedAndRegisteredAgain(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name          string
+		remainingStep bool
+		remainingTurn bool
+	}{
+		{name: "remaining step", remainingStep: true},
+		{name: "remaining turn", remainingTurn: true},
+		{name: "remaining step and turn", remainingStep: true, remainingTurn: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			binding := engineFixture(Step{Chunks: []string{"partial"}, WaitFor: "gate"})
+			if test.remainingStep {
+				binding.Scenario.Turns[0].Lanes[0].Steps = append(binding.Scenario.Turns[0].Lanes[0].Steps, Step{Chunks: []string{"finished"}})
+			}
+			if test.remainingTurn {
+				binding.Scenario.Turns = append(binding.Scenario.Turns, engineFixture(Step{Chunks: []string{"next turn"}}).Scenario.Turns[0])
+			}
+			engine := registerEngine(t, binding)
+			initial := getReport(t, engine, binding.RunID)
+			ctx, cancel := context.WithCancel(rootContext(binding))
+			defer cancel()
+			started := make(chan struct{})
+			done := make(chan error, 1)
+			go func() {
+				_, err := engine.ChatStream(ctx, "model", userMessages("hello"), nil, func(string) error {
+					close(started)
+					return nil
+				})
+				done <- err
+			}()
+			<-started
+			if err := engine.Delete(binding.RunID); !errors.Is(err, ErrConflict) {
+				t.Fatalf("deleted call still in flight: %v", err)
+			}
+			cancel()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("cancelled call: %v", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("cancelled provider call did not finish")
+			}
+			report := getReport(t, engine, binding.RunID)
+			if report.InFlight != 0 || report.ConsumedSteps != 1 || report.PendingSteps != initial.PendingSteps-1 || report.PendingSteps == 0 || report.Turns[0].Lanes[0].Steps[0].Outcome != "cancelled" {
+				t.Fatalf("cancelled incomplete report: %+v", report)
+			}
+			if err := engine.Delete(binding.RunID); err != nil {
+				t.Fatalf("could not discard cancelled incomplete run: %v", err)
+			}
+			if _, err := engine.Get(binding.RunID); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("deleted run still exists: %v", err)
+			}
+			reset, err := engine.Register(binding)
+			if err != nil {
+				t.Fatalf("could not register the same run and owner again: %v", err)
+			}
+			if reset.Status != "pending" || reset.ConsumedSteps != 0 || reset.PendingSteps != initial.PendingSteps || reset.InFlight != 0 || reset.Turns[0].OriginID != "" || reset.Turns[0].Lanes[0].InstanceID != "" || len(reset.ReleasedBarriers) != 0 {
+				t.Fatalf("new registration retained old execution state: %+v", reset)
+			}
+			if err := engine.Release(binding.RunID, "gate"); err != nil {
+				t.Fatal(err)
+			}
+			for turnIndex, turn := range binding.Scenario.Turns {
+				freshContext := invocationContext(binding, fmt.Sprintf("fresh-turn-%d", turnIndex), PurposeOrchestrator, fmt.Sprintf("fresh-root-%d", turnIndex), "leader", turn.Message)
+				for _, step := range turn.Lanes[0].Steps {
+					response, err := engine.Chat(freshContext, "model", userMessages(turn.Message), nil)
+					if err != nil || response.Message.Content != strings.Join(step.Chunks, "") {
+						t.Fatalf("registered scenario could not run again: %+v %v", response, err)
+					}
+				}
+			}
+			if report := getReport(t, engine, binding.RunID); report.Status != "completed" || report.PendingSteps != 0 || report.ConsumedSteps != initial.PendingSteps {
+				t.Fatalf("registered scenario did not complete: %+v", report)
+			}
+		})
 	}
 }
 

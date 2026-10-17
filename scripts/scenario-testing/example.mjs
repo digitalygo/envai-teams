@@ -26,13 +26,13 @@ export async function loadFixtures(path) {
   return fixture;
 }
 
-export function createScenarioController({ fixture, fetchImpl = fetch, signal = AbortSignal.timeout(10_000) }) {
+export function createScenarioController({ fixture, fetchImpl = fetch, signal }) {
   const origin = serviceUrl(fixture.controller_url);
   return async function controller(path, { method = 'GET', body } = {}) {
     const response = await fetchImpl(new URL(path, origin), {
       method,
       redirect: 'error',
-      signal,
+      signal: signal === undefined ? AbortSignal.timeout(10_000) : signal,
       headers: {
         Authorization: `Bearer ${fixture.controller_token}`,
         ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),

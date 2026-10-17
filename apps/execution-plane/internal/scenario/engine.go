@@ -213,9 +213,6 @@ func (e *Engine) Delete(runID string) error {
 	if run.inFlight > 0 {
 		return fmt.Errorf("%w: run has calls in flight", ErrConflict)
 	}
-	if report(run).Status == "running" {
-		return fmt.Errorf("%w: started run still has pending steps", ErrConflict)
-	}
 	delete(e.owners, owner{run.binding.UserID, run.binding.WorkspaceID, run.binding.ChatID})
 	delete(e.runs, runID)
 	return nil

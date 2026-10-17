@@ -139,6 +139,51 @@ test('scenario controller propagates HTTP failure without printing credentials',
   await assert.rejects(controller('/runs/none'), /^Error: Scenario controller request failed: HTTP 403$/);
 });
 
+test('scenario controller starts a fresh timeout for each request', async t => {
+  const timeouts = [];
+  t.mock.method(AbortSignal, 'timeout', milliseconds => {
+    assert.equal(milliseconds, 10_000);
+    const timeout = new AbortController();
+    timeouts.push(timeout);
+    return timeout.signal;
+  });
+  const signals = [];
+  const controller = createScenarioController({
+    fixture: { controller_url: 'http://localhost:18082', controller_token: 'private-value' },
+    fetchImpl: async (url, { signal }) => {
+      signals.push(signal);
+      signal.throwIfAborted();
+      return new Response(JSON.stringify({ run_id: 'timeout-check' }));
+    },
+  });
+  assert.equal(timeouts.length, 0);
+  await controller('/runs/timeout-check');
+  timeouts[0].abort(new DOMException('Request timed out', 'TimeoutError'));
+  assert.deepEqual(await controller('/runs/timeout-check'), { run_id: 'timeout-check' });
+  assert.equal(timeouts.length, 2);
+  assert.notEqual(signals[0], signals[1]);
+  assert.equal(signals[1].aborted, false);
+});
+
+test('scenario controller preserves an explicit shared signal across requests', async t => {
+  t.mock.method(AbortSignal, 'timeout', () => assert.fail('An explicit signal must not create a default timeout'));
+  const shared = new AbortController();
+  const controller = createScenarioController({
+    fixture: { controller_url: 'http://localhost:18082', controller_token: 'private-value' },
+    signal: shared.signal,
+    fetchImpl: async (url, { signal }) => {
+      assert.equal(signal, shared.signal);
+      signal.throwIfAborted();
+      return new Response(null, { status: 204 });
+    },
+  });
+  await controller('/runs/shared-check');
+  await controller('/runs/shared-check');
+  const reason = new Error('The caller cancelled its shared deadline');
+  shared.abort(reason);
+  await assert.rejects(controller('/runs/shared-check'), error => error === reason);
+});
+
 test('fixture loader enforces private permissions and validates the manifest', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'envai-scenario-example-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

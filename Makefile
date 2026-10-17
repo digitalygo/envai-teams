@@ -121,13 +121,15 @@ test-edge: ## Run edge image integration tests (builds envai-edge locally)
 test-debug-ui: ## Run debug UI Node tests (node --test)
 	node --test debug-ui/*.test.mjs
 
-test: ## Run all tests (Go + Laravel + debug UI)
+test: ## Run all tests (Go + Laravel + consumer contracts)
 	@echo "==> Go tests"
 	@$(MAKE) test-go || (echo "Go tests failed" && exit 1)
 	@echo "==> Laravel tests"
 	@$(MAKE) test-laravel || (echo "Laravel tests failed" && exit 1)
 	@echo "==> debug UI tests"
 	@$(MAKE) test-debug-ui || (echo "debug UI tests failed" && exit 1)
+	@echo "==> scenario consumer tests"
+	@$(MAKE) test-scenario-example || (echo "Scenario consumer tests failed" && exit 1)
 
 test-all: ## Alias for test (all)
 	@$(MAKE) test $(if $(ARGS),ARGS="$(ARGS)",)

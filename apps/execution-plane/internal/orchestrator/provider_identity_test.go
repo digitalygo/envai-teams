@@ -112,3 +112,28 @@ func TestProviderIdentitySeparatesParallelChildrenAndAuxiliaryCalls(t *testing.T
 		t.Fatalf("child prompts = %+v", prompts)
 	}
 }
+
+func TestProviderIdentitySurvivesCompactionBeforeRootCall(t *testing.T) {
+	t.Parallel()
+	current := longMessage("user", "c", 120)
+	var compactIdentity, rootIdentity ProviderIdentity
+	runtime, provider, events := newCompactRuntime(t, 180, .5, func(ctx context.Context, call providerCall) (ProviderResponse, error) {
+		var ok bool
+		compactIdentity, ok = ProviderIdentityFromContext(ctx)
+		scope, scoped := usage.FromContext(ctx)
+		if !ok || !scoped || scope.Purpose != "compaction" {
+			t.Errorf("compaction context = %+v, %+v", compactIdentity, scope)
+		}
+		return respond("compact summary")(ctx, call)
+	})
+	provider.parentHandlers = []providerHandler{func(ctx context.Context, call providerCall) (ProviderResponse, error) {
+		rootIdentity, _ = ProviderIdentityFromContext(ctx)
+		return respond("final answer")(ctx, call)
+	}}
+	if _, err := runtime.ExecuteTurn(testCtx(t), testRequest("cht_compact_identity", longMessage("user", "a", 120), longMessage("assistant", "b", 120), current), events); err != nil {
+		t.Fatal(err)
+	}
+	if compactIdentity.InstanceID == "" || compactIdentity != rootIdentity || compactIdentity.TaskPrompt != current.Content {
+		t.Fatalf("compaction identity = %+v, root identity = %+v", compactIdentity, rootIdentity)
+	}
+}

@@ -141,12 +141,12 @@ func TestServeCoordinatesSuccessAndListenerFailure(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer apiListener.Close()
+			defer func() { _ = apiListener.Close() }()
 			adminListener, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer adminListener.Close()
+			defer func() { _ = adminListener.Close() }()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			var requests, drained, closed atomic.Int32
@@ -166,7 +166,9 @@ func TestServeCoordinatesSuccessAndListenerFailure(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					response.Body.Close()
+					if err := response.Body.Close(); err != nil {
+						t.Fatal(err)
+					}
 					if response.StatusCode != 204 {
 						t.Fatal(response.StatusCode)
 					}

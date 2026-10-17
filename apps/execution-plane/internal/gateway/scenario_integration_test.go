@@ -21,6 +21,7 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/scenario"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/scenariohttp"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 	"github.com/go-chi/chi/v5"
 )
@@ -104,7 +105,11 @@ func (f *scenarioHandlerFixture) post(t *testing.T, path string, body any, wantS
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer response.Body.Close()
+	defer func() {
+		if err := response.Body.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	raw, err := io.ReadAll(response.Body)
 	if err != nil {
 		t.Fatal(err)
@@ -440,4 +445,92 @@ func TestScenarioHTTPRejectsUnexpectedConsumerOutput(t *testing.T) {
 	if err != nil || report.Status != "failed" || report.Failure == nil || report.Failure.Code != "input_mismatch" || report.Failure.LaneID != "child" {
 		t.Fatalf("consumer output mismatch report = %+v, %v", report, err)
 	}
+}
+
+const scenarioControllerTestToken = "synthetic-controller-token-for-gateway-tests"
+
+func scenarioControllerRequest(t *testing.T, server *httptest.Server, method, path string, body any, wantStatus int) {
+	t.Helper()
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequest(method, server.URL+path, bytes.NewReader(encoded))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+scenarioControllerTestToken)
+	request.Header.Set("Content-Type", "application/json")
+	response, err := server.Client().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := response.Body.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	raw, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != wantStatus {
+		t.Fatalf("controller %s %s = %d %s, want %d", method, path, response.StatusCode, raw, wantStatus)
+	}
+}
+
+func TestScenarioHTTPCancelledRunCanBeDeletedAndChatRebound(t *testing.T) {
+	t.Parallel()
+	fixture := newScenarioHandlerFixture(t, scenario.Scenario{Version: 1, Turns: []scenario.Turn{
+		{Message: "Start", Lanes: []scenario.Lane{{ID: "root", Purpose: scenario.PurposeOrchestrator, Steps: []scenario.Step{
+			{Chunks: []string{"partial"}, WaitFor: "hold"},
+			{Chunks: []string{"unconsumed step"}},
+		}}}},
+		{Message: "Unused turn", Lanes: []scenario.Lane{{ID: "root", Purpose: scenario.PurposeOrchestrator, Steps: []scenario.Step{{Chunks: []string{"unconsumed turn"}}}}}},
+	}})
+	handler, err := scenariohttp.New(fixture.engine, scenarioControllerTestToken, func(chatID string) bool {
+		chat, exists := fixture.manager.Get(chatID)
+		return exists && chat.TurnInProgress()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller := httptest.NewServer(handler)
+	controller.Client().Timeout = 5 * time.Second
+	t.Cleanup(controller.Close)
+	fixture.post(t, "messages", map[string]any{"message": "Start"}, http.StatusAccepted)
+	scanner, stream := fixture.events(t, 0)
+	scenarioEventsUntil(t, scanner, orchestrator.EventAgentTextDelta)
+	scenarioControllerRequest(t, controller, http.MethodDelete, "/runs/run_http", nil, http.StatusConflict)
+	replacement := scenario.Binding{RunID: "run_http", UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1", Scenario: scenario.Scenario{Version: 1, Turns: []scenario.Turn{{
+		Message: "Restart", Lanes: []scenario.Lane{{ID: "root", Purpose: scenario.PurposeOrchestrator, Steps: []scenario.Step{{Chunks: []string{"fresh run complete"}}}}},
+	}}}}
+	scenarioControllerRequest(t, controller, http.MethodPost, "/runs", replacement, http.StatusConflict)
+	fixture.post(t, "cancel", map[string]any{}, http.StatusAccepted)
+	cancelled := scenarioEventsUntil(t, scanner, orchestrator.EventTurnCancelled)
+	terminal := cancelled[len(cancelled)-1]
+	if err := stream.Close(); err != nil {
+		t.Fatal(err)
+	}
+	report := fixture.reportWhen(t, func(report scenario.Report) bool { return report.InFlight == 0 && report.ConsumedSteps == 1 })
+	if report.PendingSteps != 2 || report.Turns[0].Lanes[0].Steps[0].Outcome != "cancelled" {
+		t.Fatalf("cancelled run did not retain unused work: %+v", report)
+	}
+	scenarioControllerRequest(t, controller, http.MethodDelete, "/runs/run_http", nil, http.StatusNoContent)
+	scenarioControllerRequest(t, controller, http.MethodGet, "/runs/run_http", nil, http.StatusNotFound)
+	scenarioControllerRequest(t, controller, http.MethodPost, "/runs", replacement, http.StatusCreated)
+	pending := fixture.reportWhen(t, func(report scenario.Report) bool { return report.Status == "pending" })
+	if pending.ConsumedSteps != 0 || pending.PendingSteps != 1 || len(pending.Turns) != 1 {
+		t.Fatalf("replacement retained cancelled run state: %+v", pending)
+	}
+	accepted := fixture.post(t, "messages", map[string]any{"message": "Restart"}, http.StatusAccepted)
+	if terminal.TurnID == nil || accepted["turn_id"] == *terminal.TurnID {
+		t.Fatal("replacement run reused the cancelled turn ID")
+	}
+	restarted, _ := fixture.events(t, terminal.Seq)
+	finished := scenarioEventsUntil(t, restarted, orchestrator.EventTurnCompleted)
+	if finished[len(finished)-1].TurnID == nil || *finished[len(finished)-1].TurnID != accepted["turn_id"] {
+		t.Fatalf("replacement terminal belongs to a different turn: %+v", finished[len(finished)-1])
+	}
+	fixture.reportWhen(t, func(report scenario.Report) bool { return report.Status == "completed" && report.ConsumedSteps == 1 })
 }

@@ -53,12 +53,12 @@ func start(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("scenario API listener: %w", err)
 	}
-	defer apiListener.Close()
+	defer func() { _ = apiListener.Close() }()
 	adminListener, err := net.Listen("tcp", address("SCENARIO_ADMIN_ADDR", "127.0.0.1:8082"))
 	if err != nil {
 		return fmt.Errorf("scenario controller listener: %w", err)
 	}
-	defer adminListener.Close()
+	defer func() { _ = adminListener.Close() }()
 	handler, manager, err := gateway.NewScenarioRouter(ctx, engine)
 	if err != nil {
 		return errors.New("scenario gateway initialization failed; verify the isolated database, Redis and disabled external integrations")
@@ -136,7 +136,7 @@ func readSecret(name string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("cannot open %s_FILE", name)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
 		return "", fmt.Errorf("%s_FILE must be a regular file readable only by its owner", name)
