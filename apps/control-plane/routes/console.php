@@ -11,6 +11,7 @@ use App\Console\Commands\SyncApiKeyDenyList;
 use App\Console\Commands\SyncOpenRouterModels;
 use App\Jobs\PruneChatContexts;
 use App\Jobs\PruneChatEvents;
+use App\Jobs\PrunePiiDictionaries;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
@@ -24,6 +25,7 @@ Schedule::command(ReclaimMediaStorageObjects::class)->everyMinute()->withoutOver
 Schedule::command(RecoverImageGenerationDeliveries::class)->everyMinute()->withoutOverlapping(10);
 Schedule::job(PruneChatEvents::class)->daily()->withoutOverlapping();
 Schedule::job(PruneChatContexts::class)->daily()->withoutOverlapping();
+Schedule::job(PrunePiiDictionaries::class)->daily()->withoutOverlapping();
 Schedule::command(DispatchImageGenerationPolling::class)->everyMinute();
 Schedule::command(RefreshImageRoutingSnapshots::class)->everyMinute()->withoutOverlapping();
 Schedule::command(SyncApiKeyDenyList::class)->everyMinute()->withoutOverlapping();

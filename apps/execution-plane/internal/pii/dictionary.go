@@ -1,0 +1,302 @@
+package pii
+
+import (
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"golang.org/x/text/cases"
+)
+
+var (
+	placeholderPattern      = regexp.MustCompile(`^\[([A-Za-z0-9_]+)_([1-9][0-9]{0,8})\]$`)
+	placeholderTokenPattern = regexp.MustCompile(`\[([A-Za-z0-9_]+)_([1-9][0-9]{0,8})\]`)
+)
+
+var categoryLabels = [...]string{
+	"AGE",
+	"AMOUNT",
+	"BUILDINGNUM",
+	"CATASTO",
+	"CF",
+	"CITY",
+	"CREDITCARDNUMBER",
+	"DATE",
+	"DOCID",
+	"EMAIL",
+	"FULLNAME",
+	"GENDER",
+	"IBAN",
+	"ID_DOC",
+	"IPADDR",
+	"ORG",
+	"PIVA",
+	"PROVINCE",
+	"STREET",
+	"TARGA",
+	"TELEPHONENUM",
+	"TIME",
+	"URL",
+	"ZIPCODE",
+}
+
+func CanonicalCategories() []string {
+	return append([]string(nil), categoryLabels[:]...)
+}
+
+func ValidateDictionary(dictionary map[string]string) error {
+	return validateMapping(dictionary)
+}
+
+func isCanonicalCategory(label string) bool {
+	return slices.Contains(categoryLabels[:], label)
+}
+
+func parsePlaceholder(key string) (string, int64, bool) {
+	match := placeholderPattern.FindStringSubmatch(key)
+	if match == nil {
+		return "", 0, false
+	}
+	label := match[1]
+	if !isCanonicalCategory(label) {
+		return "", 0, false
+	}
+	index, err := strconv.ParseInt(match[2], 10, 64)
+	if err != nil || index < 1 || index > 999999999 {
+		return "", 0, false
+	}
+	return label, index, true
+}
+
+func pySpace(r rune) bool {
+	return unicode.IsSpace(r) || (r >= 0x1c && r <= 0x1f)
+}
+
+func normalizeOriginal(value string) string {
+	if value == "" {
+		return ""
+	}
+	tokens := make([]string, 0, 8)
+	start := -1
+	for offset, r := range value {
+		if pySpace(r) {
+			if start >= 0 {
+				tokens = append(tokens, value[start:offset])
+				start = -1
+			}
+			continue
+		}
+		if start < 0 {
+			start = offset
+		}
+	}
+	if start >= 0 {
+		tokens = append(tokens, value[start:])
+	}
+	if len(tokens) == 0 {
+		return ""
+	}
+	return cases.Fold().String(strings.Join(tokens, " "))
+}
+
+func hasNonSpace(value string) bool {
+	for _, r := range value {
+		if !pySpace(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func validateMapping(dictionary map[string]string) error {
+	if len(dictionary) > MaxEntries {
+		return ErrDictionaryLimit
+	}
+	normalized := make(map[string]string, len(dictionary))
+	aggregate := 0
+	for key, value := range dictionary {
+		if _, _, ok := parsePlaceholder(key); !ok {
+			return ErrInvalidDictionary
+		}
+		if !utf8.ValidString(value) || !hasNonSpace(value) {
+			return ErrInvalidDictionary
+		}
+		length := utf8.RuneCountInString(value)
+		if length > MaxOriginalRunes {
+			return ErrDictionaryLimit
+		}
+		aggregate += length
+		if aggregate > MaxAggregateRunes {
+			return ErrDictionaryLimit
+		}
+		identity := normalizeOriginal(value)
+		if identity == "" {
+			return ErrInvalidDictionary
+		}
+		if existing, found := normalized[identity]; found && existing != key {
+			return ErrDictionaryConflict
+		}
+		normalized[identity] = key
+	}
+	return nil
+}
+
+func mergeMappings(base, overlay map[string]string) (map[string]string, error) {
+	if err := validateMapping(base); err != nil {
+		return nil, err
+	}
+	if err := validateMapping(overlay); err != nil {
+		return nil, err
+	}
+	merged := copyMapping(base)
+	normalized := make(map[string]string, len(base)+len(overlay))
+	for key, value := range base {
+		normalized[normalizeOriginal(value)] = key
+	}
+	keys := make([]string, 0, len(overlay))
+	for key := range overlay {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		value := overlay[key]
+		if existing, found := merged[key]; found {
+			if existing != value {
+				return nil, ErrDictionaryConflict
+			}
+			continue
+		}
+		identity := normalizeOriginal(value)
+		if existing, found := normalized[identity]; found && existing != key {
+			return nil, ErrDictionaryConflict
+		}
+		merged[key] = value
+		normalized[identity] = key
+	}
+	if err := validateMapping(merged); err != nil {
+		return nil, err
+	}
+	return merged, nil
+}
+
+func seedCompatible(seed, overlay map[string]string) error {
+	if err := validateMapping(overlay); err != nil {
+		return err
+	}
+	for key, value := range overlay {
+		existing, found := seed[key]
+		if !found || existing != value {
+			return ErrDictionaryConflict
+		}
+	}
+	return nil
+}
+
+func validateDelta(current, delta map[string]string) error {
+	if err := validateMapping(current); err != nil {
+		return err
+	}
+	if err := validateMapping(delta); err != nil {
+		return err
+	}
+	known := make(map[string]string, len(current))
+	for key, value := range current {
+		known[key] = value
+	}
+	identities := make(map[string]string, len(current))
+	for _, value := range current {
+		identities[normalizeOriginal(value)] = value
+	}
+	for key, value := range delta {
+		if _, found := known[key]; found {
+			return ErrDictionaryConflict
+		}
+		if _, found := identities[normalizeOriginal(value)]; found {
+			return ErrDictionaryConflict
+		}
+	}
+	return nil
+}
+
+func placeholderSet(text string) map[string]struct{} {
+	result := make(map[string]struct{})
+	for _, token := range placeholderTokenPattern.FindAllString(text, -1) {
+		if _, _, ok := parsePlaceholder(token); ok {
+			result[token] = struct{}{}
+		}
+	}
+	return result
+}
+
+func maximumPlaceholderIndexes(dictionary map[string]string, text string, excluded map[string]string) map[string]int64 {
+	result := make(map[string]int64, len(categoryLabels))
+	consider := func(key string) {
+		if _, found := excluded[key]; found {
+			return
+		}
+		label, index, ok := parsePlaceholder(key)
+		if ok && index > result[label] {
+			result[label] = index
+		}
+	}
+	for key := range dictionary {
+		consider(key)
+	}
+	for token := range placeholderSet(text) {
+		consider(token)
+	}
+	return result
+}
+
+func validateTurnMapping(current map[string]string, input, anonymized string, delta map[string]string) (map[string]string, error) {
+	if !utf8.ValidString(input) || !utf8.ValidString(anonymized) {
+		return nil, ErrInvalidResponse
+	}
+	next, err := mergeMappings(current, delta)
+	if err != nil {
+		return nil, err
+	}
+	if err = validateDelta(current, delta); err != nil {
+		return nil, err
+	}
+	inputTokens := placeholderSet(input)
+	for key := range delta {
+		if _, present := inputTokens[key]; present {
+			return nil, ErrPlaceholder
+		}
+	}
+	maximum := maximumPlaceholderIndexes(current, input, delta)
+	for key := range delta {
+		label, index, ok := parsePlaceholder(key)
+		if !ok {
+			return nil, ErrInvalidDictionary
+		}
+		if index <= maximum[label] {
+			return nil, ErrPlaceholder
+		}
+	}
+	outputTokens := placeholderSet(anonymized)
+	for key := range delta {
+		if _, present := outputTokens[key]; !present {
+			return nil, ErrPlaceholder
+		}
+	}
+	for token := range outputTokens {
+		if _, known := next[token]; known {
+			continue
+		}
+		if _, present := inputTokens[token]; !present {
+			return nil, ErrPlaceholder
+		}
+	}
+	for token := range inputTokens {
+		if _, preserved := outputTokens[token]; !preserved {
+			return nil, ErrPlaceholder
+		}
+	}
+	return next, nil
+}

@@ -29,7 +29,7 @@ Motivation: with a persistent one-to-one mapping between chat and run, exposing 
 
 ### Persistence layers
 
-Three durable layers per chat, all owned by control plane migrations under `apps/control-plane`. `completions` stays as it is: one metadata row per turn with no content.
+Three durable layers per chat, all owned by control plane migrations under `apps/control-plane` (plus the opt-in encrypted PII dictionary tables `pii_dictionary_scopes` and `pii_dictionary_turns` when a turn enables PII anonymization under [DRC-opt-in-pii-anonymization.md](../security/DRC-opt-in-pii-anonymization.md)). `completions` stays as it is: one metadata row per turn with no content.
 
 #### Event trace
 
@@ -56,7 +56,7 @@ Three durable layers per chat, all owned by control plane migrations under `apps
 
 - A chat's runtime state (the in memory object, its subscribers and its loaded history) is evicted after 24 hours since the last recorded non ping event. Ping heartbeats never reset this window.
 - The trace and the persisted context are not deleted on eviction: eviction frees memory only. The chat is hydrated again from the persisted context when the client reconnects or sends the next message.
-- Durable pruning is control plane work: dedicated Laravel queued jobs on a cron schedule prune the event trace and the conversation context past the configured retention windows. The gateway never deletes persisted rows.
+- Durable pruning is control plane work: dedicated Laravel queued jobs on a cron schedule prune the event trace, the conversation context, and expired opt-in PII dictionary rows (`pii_dictionary_scopes` and `pii_dictionary_turns`) past the configured retention windows. The gateway never deletes persisted rows.
 - No cumulative per chat budget exists: a chat is never expired, throttled or refused because of its accumulated turns, usage or history. Usage per chat is display only, aggregated over its completions.
 
 ### Endpoint mapping
@@ -162,7 +162,7 @@ create table chat_contexts (
 
 ## Constraints / Non-goals
 
-- `completions` remains metadata only with no content; the trace adds an event level audit trail without content, and the context is the only durable place holding conversation content.
+- `completions` remains metadata only with no content; the trace adds an event level audit trail without content, and the context is the only durable place holding conversation content, apart from the named opt-in AES-256-GCM encrypted PII dictionary tables (`pii_dictionary_scopes` and `pii_dictionary_turns`) governed by [DRC-opt-in-pii-anonymization.md](../security/DRC-opt-in-pii-anonymization.md).
 - `delegate_task` semantics, depth, permissions and billing are untouched.
 - The Fly.io Sprite code sandbox keeps its own internal session type; the naming ban targets the conversation lifecycle concept only.
 

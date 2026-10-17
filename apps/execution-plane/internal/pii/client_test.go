@@ -1,0 +1,285 @@
+package pii
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestClientAnalyzeContract(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodPost || request.URL.Path != "/prefix/api/v1/analyses" {
+			t.Errorf("request = %s %s", request.Method, request.URL.Path)
+		}
+		if request.Header.Get("Authorization") != "Bearer secret-token" || request.Header.Get("Content-Type") != "application/json" {
+			t.Errorf("headers = %v", request.Header)
+		}
+		var payload analysisRequest
+		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		if payload.Text != "Ciao a@example.com" || payload.Dictionary["[FULLNAME_7]"] != "Mario Rossi" {
+			t.Errorf("payload = %+v", payload)
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(writer, `{"results":[{"input_id":"text","anonymized_text":"Ciao [EMAIL_1]","statistics":{"placeholder_count":1}}],"dictionary_delta":{"[EMAIL_1]":"a@example.com"}}`)
+	}))
+	defer server.Close()
+	client, err := NewClient(ClientConfig{BaseURL: server.URL + "/prefix", Token: "secret-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	anonymized, delta, err := client.Analyze(context.Background(), "Ciao a@example.com", map[string]string{"[FULLNAME_7]": "Mario Rossi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if anonymized != "Ciao [EMAIL_1]" || delta["[EMAIL_1]"] != "a@example.com" {
+		t.Fatal(anonymized, delta)
+	}
+}
+
+func TestClientHTTPSWithCustomTransport(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		_, _ = io.WriteString(writer, `{"results":[{"input_id":"text","anonymized_text":"ok"}],"dictionary_delta":{}}`)
+	}))
+	defer server.Close()
+	client, err := NewClient(ClientConfig{BaseURL: server.URL, Token: "token", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	anonymized, delta, err := client.Analyze(context.Background(), "ok", nil)
+	if err != nil || anonymized != "ok" || len(delta) != 0 {
+		t.Fatal(anonymized, delta, err)
+	}
+}
+
+func TestClientHTTPErrorSanitization(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		status int
+		code   string
+		want   error
+	}{
+		{http.StatusUnauthorized, "unauthorized", ErrUnauthorized},
+		{http.StatusTooManyRequests, "busy", ErrBusy},
+		{http.StatusServiceUnavailable, "unavailable", ErrUnavailable},
+		{http.StatusRequestEntityTooLarge, "payload_too_large", ErrRequestTooLarge},
+		{http.StatusBadRequest, "invalid_request", ErrStatus},
+		{http.StatusInternalServerError, "internal_error", ErrStatus},
+	}
+	for _, testCase := range cases {
+		testCase := testCase
+		t.Run(http.StatusText(testCase.status), func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				writer.WriteHeader(testCase.status)
+				_, _ = io.WriteString(writer, `{"error":"Mario Rossi secret-token","code":"`+testCase.code+`"}`)
+			}))
+			defer server.Close()
+			client, err := NewClient(ClientConfig{BaseURL: server.URL, Token: "secret-token"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = client.Analyze(context.Background(), "Mario Rossi", nil)
+			if !errors.Is(err, testCase.want) {
+				t.Fatalf("error = %v, want %v", err, testCase.want)
+			}
+			for _, forbidden := range []string{"Mario Rossi", "secret-token"} {
+				if strings.Contains(err.Error(), forbidden) {
+					t.Fatalf("error leaked %q: %v", forbidden, err)
+				}
+			}
+			var httpError *HTTPError
+			if !errors.As(err, &httpError) || httpError.Status != testCase.status || httpError.Code != testCase.code {
+				t.Fatalf("http error = %+v", httpError)
+			}
+		})
+	}
+}
+
+func TestClientDoesNotFollowRedirects(t *testing.T) {
+	t.Parallel()
+	var followed atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		followed.Add(1)
+		_, _ = io.WriteString(writer, `{}`)
+	}))
+	defer target.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		http.Redirect(writer, request, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer server.Close()
+	client, err := NewClient(ClientConfig{BaseURL: server.URL, Token: "token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = client.Analyze(context.Background(), "Hello", nil)
+	if !errors.Is(err, ErrStatus) || followed.Load() != 0 {
+		t.Fatalf("redirect followed=%d err=%v", followed.Load(), err)
+	}
+}
+
+func TestClientRejectsMalformedResponses(t *testing.T) {
+	t.Parallel()
+	cases := []string{
+		`not json`,
+		`{"results":[],"dictionary_delta":{}}`,
+		`{"results":[{"input_id":"file_1","anonymized_text":"[EMAIL_1]"}],"dictionary_delta":{"[EMAIL_1]":"a@example.com"}}`,
+		`{"results":[{"input_id":"text","anonymized_text":"[EMAIL_1]"}]}`,
+		`{"results":[{"input_id":"text","anonymized_text":"[EMAIL_1]"}],"dictionary_delta":null}`,
+		`{"results":[{"input_id":"text","anonymized_text":"[EMAIL_1]","extra":true}],"dictionary_delta":{"[EMAIL_1]":"a@example.com"}}`,
+		`{"results":[{"input_id":"text","anonymized_text":"[EMAIL_1]"}],"dictionary_delta":{"[EMAIL_1]":"a@example.com"}} trailing`,
+		`{"results":[{"input_id":"text","anonymized_text":"[EMAIL_1]"}],"dictionary_delta":{"[EMAIL_1]":"a@example.com"},"extra":true}`,
+		`{"results":[{"input_id":"text","anonymized_text":"[EMAIL_1]"}],"dictionary_delta":{"[EMAIL_0]":"a@example.com"}}`,
+		`{"results":[{"input_id":"text","anonymized_text":"[EMAIL_9]"}],"dictionary_delta":{"[EMAIL_1]":"a@example.com"}}`,
+		string([]byte{0xff}),
+	}
+	for index, body := range cases {
+		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			_, _ = io.WriteString(writer, body)
+		}))
+		client, err := NewClient(ClientConfig{BaseURL: server.URL, Token: "token"})
+		if err != nil {
+			server.Close()
+			t.Fatal(err)
+		}
+		_, _, err = client.Analyze(context.Background(), "a@example.com", nil)
+		server.Close()
+		if !errors.Is(err, ErrInvalidResponse) {
+			t.Fatalf("case %d error = %v", index, err)
+		}
+	}
+}
+
+func TestClientResponseSizeCap(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Length", "8388609")
+		_, _ = io.WriteString(writer, strings.Repeat("a", MaxResponseBytes+1))
+	}))
+	defer server.Close()
+	client, err := NewClient(ClientConfig{BaseURL: server.URL, Token: "token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = client.Analyze(context.Background(), "Hello", nil)
+	if !errors.Is(err, ErrResponseTooLarge) {
+		t.Fatal(err)
+	}
+}
+
+func TestClientRequestSizeCap(t *testing.T) {
+	t.Parallel()
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests.Add(1)
+		_, _ = io.WriteString(writer, `{}`)
+	}))
+	defer server.Close()
+	client, err := NewClient(ClientConfig{BaseURL: server.URL, Token: "token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = client.Analyze(context.Background(), strings.Repeat("a", MaxRequestBytes+1), nil)
+	if !errors.Is(err, ErrRequestTooLarge) || requests.Load() != 0 {
+		t.Fatal(err, requests.Load())
+	}
+}
+
+func TestClientCancellationAndTimeout(t *testing.T) {
+	t.Parallel()
+	t.Run("cancel", func(t *testing.T) {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			close(started)
+			<-release
+		}))
+		client, err := NewClient(ClientConfig{BaseURL: server.URL, Token: "token"})
+		if err != nil {
+			server.Close()
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			_, _, analyzeErr := client.Analyze(ctx, "Hello", nil)
+			done <- analyzeErr
+		}()
+		<-started
+		cancel()
+		err = <-done
+		close(release)
+		server.Close()
+		if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrTransport) {
+			t.Fatal(err)
+		}
+	})
+	t.Run("timeout", func(t *testing.T) {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			close(started)
+			<-release
+		}))
+		client, err := NewClient(ClientConfig{BaseURL: server.URL, Token: "token", Timeout: 20 * time.Millisecond})
+		if err != nil {
+			server.Close()
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, _, analyzeErr := client.Analyze(context.Background(), "Hello", nil)
+			done <- analyzeErr
+		}()
+		<-started
+		err = <-done
+		close(release)
+		server.Close()
+		if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrTransport) {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestClientConfigurationAndInputValidation(t *testing.T) {
+	t.Parallel()
+	invalidConfigs := []ClientConfig{
+		{BaseURL: "http://127.0.0.1", Token: ""},
+		{BaseURL: "http://127.0.0.1", Token: " token"},
+		{BaseURL: "ftp://127.0.0.1", Token: "token"},
+		{BaseURL: "/relative", Token: "token"},
+		{BaseURL: "http://user@127.0.0.1", Token: "token"},
+		{BaseURL: "http://127.0.0.1?query=1", Token: "token"},
+		{BaseURL: "http://127.0.0.1#fragment", Token: "token"},
+		{BaseURL: "http://127.0.0.1", Token: "token", Timeout: -time.Second},
+	}
+	for _, config := range invalidConfigs {
+		if _, err := NewClient(config); err == nil {
+			t.Fatalf("accepted config %+v", config)
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		t.Fatal("request sent for invalid input")
+	}))
+	defer server.Close()
+	client, err := NewClient(ClientConfig{BaseURL: server.URL, Token: "token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = client.Analyze(context.Background(), "", nil); !errors.Is(err, ErrInvalidText) {
+		t.Fatal(err)
+	}
+	if _, _, err = client.Analyze(context.Background(), "Hello", map[string]string{"[EMAIL_0]": "x"}); !errors.Is(err, ErrInvalidDictionary) {
+		t.Fatal(err)
+	}
+}
