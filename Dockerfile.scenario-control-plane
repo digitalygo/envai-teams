@@ -35,8 +35,9 @@ COPY scripts/scenario-testing/bootstrap.php scripts/scenario-testing/control-pla
 RUN mkdir -p bootstrap/cache storage/app/private storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs /scenario /scenario-postgres \
     && composer dump-autoload --optimize --no-dev --no-scripts \
     && APP_KEY="base64:$(php -r 'echo base64_encode(random_bytes(32));')" APP_ENV=build php artisan package:discover --ansi \
+    && touch /scenario/.scenario-volume /scenario-postgres/.scenario-volume \
     && chmod 0700 /scenario /scenario-postgres \
-    && chown -R www-data:www-data /app/storage /app/bootstrap/cache /scenario /scenario-postgres \
+    && chown -R www-data:www-data /app /opt/scenario /scenario /scenario-postgres \
     && chmod +x /opt/scenario/control-plane.sh
 
 USER www-data

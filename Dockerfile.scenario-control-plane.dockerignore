@@ -7,4 +7,5 @@
 **/public/storage
 **/*.log
 scenario-fixtures.json
+scenario-fixtures.json.*
 .scenario-testing
