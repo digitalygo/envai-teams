@@ -14,6 +14,7 @@ import (
 )
 
 func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member Member, derived subagent.PermissionSet, prompt, parentModel string, child *childTask) (string, error) {
+	ctx = WithProviderIdentity(ctx, ProviderIdentity{AgentName: member.Agent.Name, InstanceID: child.completion.InstanceID, TaskPrompt: prompt})
 	ctx = usage.WithPurpose(ctx, "subagent", member.Agent.ID)
 	ctx = usage.WithCostObserver(ctx, &child.costs)
 	c := child.completion

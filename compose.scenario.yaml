@@ -1,0 +1,239 @@
+name: envai-scenario
+
+x-control-environment: &control-environment
+    APP_DEBUG: "false"
+    APP_ENV: local
+    APP_NAME: Scenario
+    APP_URL: http://127.0.0.1:18080
+    BROADCAST_CONNECTION: "null"
+    CACHE_STORE: array
+    CHAT_ATTACHMENTS_ENABLED: "false"
+    DB_CONNECTION: pgsql
+    DB_DATABASE: scenario
+    DB_HOST: pgsql
+    DB_PORT: "5432"
+    DB_USERNAME: scenario_owner
+    FAKESYSTEM_API_URL: ""
+    LOG_CHANNEL: stderr
+    LOG_LEVEL: warning
+    MAIL_MAILER: array
+    QUEUE_CONNECTION: sync
+    REDIS_HOST: redis
+    REDIS_PREFIX: ""
+    SCENARIO_ADMIN_TOKEN_FILE: /scenario/controller-token
+    SCENARIO_FIXTURES_PATH: /scenario/fixtures.json
+    SCENARIO_TESTING_ENABLED: "true"
+    SESSION_DRIVER: array
+    WIKI_ENABLED: "false"
+
+x-limits: &limits
+    resources:
+        limits:
+            memory: 512M
+            cpus: '1.0'
+
+x-logging: &logging
+    driver: json-file
+    options:
+        max-size: 10m
+        max-file: '3'
+
+services:
+    scenario-init:
+        build:
+            context: .
+            dockerfile: Dockerfile.scenario-control-plane
+        image: envai-scenario-control-plane:local
+        user: "33:33"
+        entrypoint: ["php", "/opt/scenario/bootstrap.php"]
+        volumes:
+            - scenario-state:/scenario
+            - scenario-postgres:/scenario-postgres
+        networks:
+            - scenario
+        restart: "no"
+        deploy: *limits
+        security_opt: ["no-new-privileges:true"]
+        cap_drop: [ALL]
+        read_only: true
+        logging: *logging
+
+    pgsql:
+        image: postgres:18-alpine
+        user: "33:33"
+        environment:
+            PGDATA: /var/lib/postgresql/data
+            POSTGRES_DB: scenario
+            POSTGRES_PASSWORD_FILE: /scenario/database-password
+            POSTGRES_USER: scenario_owner
+        volumes:
+            - scenario-postgres:/var/lib/postgresql
+            - scenario-state:/scenario:ro
+        tmpfs:
+            - /tmp:uid=33,gid=33,mode=0700
+            - /var/run/postgresql:uid=33,gid=33,mode=0700
+        networks:
+            - scenario
+        depends_on:
+            scenario-init:
+                condition: service_completed_successfully
+        healthcheck:
+            test: ["CMD", "pg_isready", "-q", "-d", "scenario", "-U", "scenario_owner"]
+            interval: 3s
+            timeout: 3s
+            retries: 20
+        restart: unless-stopped
+        deploy: *limits
+        security_opt: ["no-new-privileges:true"]
+        cap_drop: [ALL]
+        read_only: true
+        logging: *logging
+
+    redis:
+        image: redis:8.2-alpine
+        user: "33:33"
+        command: ["redis-server", "--save", "", "--appendonly", "no"]
+        tmpfs:
+            - /data:uid=33,gid=33,mode=0700
+        networks:
+            - scenario
+        healthcheck:
+            test: ["CMD", "redis-cli", "ping"]
+            interval: 3s
+            timeout: 3s
+            retries: 20
+        restart: unless-stopped
+        deploy: *limits
+        security_opt: ["no-new-privileges:true"]
+        cap_drop: [ALL]
+        read_only: true
+        logging: *logging
+
+    scenario-seed:
+        image: envai-scenario-control-plane:local
+        user: "33:33"
+        command:
+            - sh
+            - -ec
+            - APP_ENV=testing php artisan migrate --force --no-interaction; php artisan db:seed --class=ScenarioTestingSeeder --force --no-interaction; php /opt/scenario/provision-role.php
+        environment: *control-environment
+        volumes:
+            - scenario-state:/scenario
+        tmpfs:
+            - /tmp:uid=33,gid=33,mode=0700
+            - /app/storage:uid=33,gid=33,mode=0700
+        networks:
+            - scenario
+        depends_on:
+            pgsql:
+                condition: service_healthy
+            redis:
+                condition: service_healthy
+        restart: "no"
+        deploy: *limits
+        security_opt: ["no-new-privileges:true"]
+        cap_drop: [ALL]
+        read_only: true
+        logging: *logging
+
+    control-plane:
+        image: envai-scenario-control-plane:local
+        user: "33:33"
+        environment: *control-environment
+        ports:
+            - "127.0.0.1:18080:8080"
+        volumes:
+            - scenario-state:/scenario:ro
+        tmpfs:
+            - /tmp:uid=33,gid=33,mode=0700
+            - /app/storage:uid=33,gid=33,mode=0700
+        networks:
+            - scenario
+        depends_on:
+            scenario-seed:
+                condition: service_completed_successfully
+        healthcheck:
+            test: ["CMD", "php", "-r", "exit(@file_get_contents('http://127.0.0.1:8080/up') === false ? 1 : 0);"]
+            interval: 3s
+            timeout: 3s
+            retries: 20
+        restart: unless-stopped
+        deploy: *limits
+        security_opt: ["no-new-privileges:true"]
+        cap_drop: [ALL]
+        read_only: true
+        logging: *logging
+
+    pgbouncer:
+        image: edoburu/pgbouncer:v1.25.2-p0
+        user: "33:33"
+        entrypoint: ["pgbouncer", "/scenario/pgbouncer.ini"]
+        volumes:
+            - scenario-state:/scenario:ro
+        tmpfs:
+            - /tmp:uid=33,gid=33,mode=0700
+        networks:
+            - scenario
+        depends_on:
+            scenario-seed:
+                condition: service_completed_successfully
+        healthcheck:
+            test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "6432", "-U", "scenario_gateway", "-d", "scenario"]
+            interval: 3s
+            timeout: 3s
+            retries: 20
+        restart: unless-stopped
+        deploy: *limits
+        security_opt: ["no-new-privileges:true"]
+        cap_drop: [ALL]
+        read_only: true
+        logging: *logging
+
+    scenario-gateway:
+        build:
+            context: ./apps/execution-plane
+            dockerfile: ../../Dockerfile.scenario-gateway
+        image: envai-scenario-gateway:local
+        user: "33:33"
+        environment:
+            CHAT_ATTACHMENTS_ENABLED: "false"
+            DATABASE_URL_FILE: /scenario/database-url
+            EXECUTION_SIGNING_KEK_FILE: /scenario/execution-signing-kek
+            EXECUTION_USAGE_REDIS_PREFIX: envai:scenario:execution-usage
+            GATEWAY_ADDR: ":8081"
+            JWKS_URL: http://control-plane:8080/.well-known/jwks.json
+            REDIS_URL: redis://redis:6379/0
+            SCENARIO_ADMIN_ADDR: ":8082"
+            SCENARIO_ADMIN_TOKEN_FILE: /scenario/controller-token
+            SUBAGENT_DEPTH: "1"
+            WIKI_ENABLED: "false"
+        ports:
+            - "127.0.0.1:18081:8081"
+            - "127.0.0.1:18082:8082"
+        volumes:
+            - scenario-state:/scenario:ro
+        tmpfs:
+            - /tmp:uid=33,gid=33,mode=0700
+        networks:
+            - scenario
+        depends_on:
+            control-plane:
+                condition: service_healthy
+            pgbouncer:
+                condition: service_healthy
+            redis:
+                condition: service_healthy
+        restart: unless-stopped
+        deploy: *limits
+        security_opt: ["no-new-privileges:true"]
+        cap_drop: [ALL]
+        read_only: true
+        logging: *logging
+
+networks:
+    scenario:
+        internal: true
+
+volumes:
+    scenario-state:
+    scenario-postgres:

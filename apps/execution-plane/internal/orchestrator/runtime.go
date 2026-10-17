@@ -456,6 +456,7 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 		return rt.finish(st, &codedError{code: "team_resolution_failed", err: err})
 	}
 	st.team = team
+	st.ctx = WithProviderIdentity(st.ctx, ProviderIdentity{AgentName: team.Orchestrator.Name, InstanceID: st.parentInstanceID, TaskPrompt: latestUserPrompt(st.req.Messages)})
 	if !st.lifecycle.updateParent(func(c *Completion) {
 		c.TeamID = team.ID
 		c.AgentID = team.Orchestrator.ID

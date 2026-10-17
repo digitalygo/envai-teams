@@ -187,3 +187,34 @@ rebuild: ## Rebuild without cache
 
 clean: ## Stop and remove volumes (destroys db data)
 	$(COMPOSE) down -v
+
+SCENARIO_COMPOSE := $(COMPOSE) --env-file /dev/null -p envai-scenario -f compose.scenario.yaml
+FIXTURES ?= ./scenario-fixtures.json
+
+.PHONY: scenario-up scenario-down scenario-reset scenario-logs scenario-export scenario-example test-scenario-example test-scenario-bootstrap
+
+scenario-up: ## Build and start the isolated deterministic scenario stack
+	$(SCENARIO_COMPOSE) up -d --build --wait --wait-timeout 180
+
+scenario-down: ## Stop the scenario stack and retain its disposable fixture data
+	$(SCENARIO_COMPOSE) down
+
+scenario-reset: ## Remove only scenario containers and disposable volumes
+	$(SCENARIO_COMPOSE) down --volumes --remove-orphans
+
+scenario-logs: ## Read isolated scenario stack logs
+	$(SCENARIO_COMPOSE) logs --tail=100 $(ARGS)
+
+scenario-export: ## Export the generated fixture manifest to a private local file
+	@set -eu; umask 077; temporary=$$(mktemp "$(FIXTURES).XXXXXX"); trap 'rm -f "$$temporary"' EXIT; \
+	$(SCENARIO_COMPOSE) exec -T control-plane cat /scenario/fixtures.json > "$$temporary"; \
+	ln "$$temporary" "$(FIXTURES)"
+
+scenario-example: ## Run the external client-tool scenario example
+	SCENARIO_FIXTURES="$(FIXTURES)" node scripts/scenario-testing/example.mjs $(ARGS)
+
+test-scenario-example: ## Test the external scenario example without a live provider
+	node --test --experimental-test-coverage scripts/scenario-testing/example*.test.mjs
+
+test-scenario-bootstrap: ## Test private scenario secret generation
+	$(DC) $(CP) php artisan test --compact tests/Unit/ScenarioTestingBootstrapTest.php $(ARGS)

@@ -4,6 +4,8 @@ Go 1.26 execution plane for Envai Teams. This module runs the production HTTP an
 
 For repository orientation and public guides, see the [root README](../../README.md), the [documentation index](../../docs/index.md), [system architecture](../../docs/concepts/architecture.md), [configuration reference](../../docs/reference/configuration.md), [development workflow](../../docs/contributing/development.md), and [testing](../../docs/contributing/testing.md).
 
+For deterministic external-application tests without live model keys, use the separate local [scenario testing gateway](../../docs/guides/scenario-testing.md). It keeps the production ATP v3 routes and client-tool verification path; scenario controls are available only in its dedicated binary and listener.
+
 ## Package layout
 
 ```text

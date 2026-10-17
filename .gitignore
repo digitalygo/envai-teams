@@ -44,3 +44,6 @@ tmp/
 /apps/execution-plane/tmp/lab-reports/
 
 __pycache__/
+
+/scenario-fixtures.json
+/.scenario-testing/
