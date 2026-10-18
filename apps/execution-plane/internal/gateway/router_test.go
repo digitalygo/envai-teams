@@ -36,6 +36,7 @@ func TestRouterStatusCodes(t *testing.T) {
 		{"fork unauthenticated", http.MethodPost, "/api/v1/chats/cht_x/fork", http.StatusUnauthorized},
 		{"restore unauthenticated", http.MethodPost, "/api/v1/chats/cht_x/restore", http.StatusUnauthorized},
 		{"capabilities unauthenticated", http.MethodGet, "/api/v1/capabilities", http.StatusUnauthorized},
+		{"dictionary recovery unauthenticated", http.MethodGet, "/api/v1/atp/v3/chats/cht_x/dictionary", http.StatusUnauthorized},
 		{"health", http.MethodGet, "/health", http.StatusOK},
 		{"legacy chat completions", http.MethodPost, "/v1/chat/completions", http.StatusNotFound},
 		{"removed canonical chat completions", http.MethodPost, "/api/v1/chat/completions", http.StatusNotFound},
@@ -88,6 +89,7 @@ func TestRouterUnauthenticatedBody(t *testing.T) {
 		{"fork", http.MethodPost, "/api/v1/chats/cht_x/fork"},
 		{"restore", http.MethodPost, "/api/v1/chats/cht_x/restore"},
 		{"capabilities", http.MethodGet, "/api/v1/capabilities"},
+		{"dictionary recovery", http.MethodGet, "/api/v1/atp/v3/chats/cht_x/dictionary"},
 	}
 
 	for _, test := range append(tests[:0:0], tests...) {

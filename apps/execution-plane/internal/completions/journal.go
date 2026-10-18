@@ -36,14 +36,18 @@ type Journal struct {
 }
 
 func (j *Journal) Accept(ctx context.Context, r Record) (Claim, error) {
-	return j.accept(ctx, r, "", nil)
+	return j.accept(ctx, r, "", nil, false)
 }
 
 func (j *Journal) AcceptInput(ctx context.Context, r Record, inputID string, snapshot []byte) (Claim, error) {
-	return j.accept(ctx, r, inputID, snapshot)
+	return j.accept(ctx, r, inputID, snapshot, false)
 }
 
-func (j *Journal) accept(ctx context.Context, r Record, inputID string, snapshot []byte) (Claim, error) {
+func (j *Journal) AcceptProtectedInput(ctx context.Context, r Record, inputID string) (Claim, error) {
+	return j.accept(ctx, r, inputID, nil, true)
+}
+
+func (j *Journal) accept(ctx context.Context, r Record, inputID string, snapshot []byte, skipContext bool) (Claim, error) {
 	if r.ProtocolVersion == 0 {
 		r.ProtocolVersion = protocol.Current
 	}
@@ -101,8 +105,10 @@ func (j *Journal) accept(ctx context.Context, r Record, inputID string, snapshot
 		if _, err = tx.Exec(ctx, `UPDATE chat_message_inputs SET accepted_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1`, inputID); err != nil {
 			return Claim{}, err
 		}
-		if _, err = tx.Exec(ctx, `INSERT INTO chat_contexts(chat_id,workspace_id,context,updated_at) VALUES($1,$2,$3,clock_timestamp()) ON CONFLICT(chat_id) DO UPDATE SET context=EXCLUDED.context,updated_at=EXCLUDED.updated_at`, r.ChatID, r.WorkspaceID, snapshot); err != nil {
-			return Claim{}, err
+		if !skipContext {
+			if _, err = tx.Exec(ctx, `INSERT INTO chat_contexts(chat_id,workspace_id,context,updated_at) VALUES($1,$2,$3,clock_timestamp()) ON CONFLICT(chat_id) DO UPDATE SET context=EXCLUDED.context,updated_at=EXCLUDED.updated_at`, r.ChatID, r.WorkspaceID, snapshot); err != nil {
+				return Claim{}, err
+			}
 		}
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO execution_turn_journal(turn_id,chat_id,user_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,completion_payload,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,clock_timestamp()+interval '90 seconds','running',$7,$8,clock_timestamp(),clock_timestamp())`, r.ID, r.ChatID, r.UserID, r.WorkspaceID, r.TeamID, claim.Token, r.StartedAt, mustJSON(r))
@@ -394,7 +400,12 @@ func (j *Journal) recoverExpiredTurn(ctx context.Context, t Terminal, raw []byte
 	if acceptedVersion == 0 {
 		acceptedVersion = protocol.Legacy
 	}
-	t.Payload = mustJSON(map[string]any{"v": protocol.Current, "accepted_protocol_version": acceptedVersion, "event_id": usage.ID("evt_"), "event_type": t.EventType, "occurred_at": now, "data": map[string]any{"turn_id": t.Claim.TurnID, "code": t.ErrorCode, "message": "turn interrupted by gateway restart", "cost": nil, "usage": recoveredUsage, "chat_cost": nil, "chat_usage": chatUsage}})
+	terminalData := map[string]any{"turn_id": t.Claim.TurnID, "code": t.ErrorCode, "message": "turn interrupted by gateway restart", "cost": nil, "usage": recoveredUsage, "chat_cost": nil, "chat_usage": chatUsage}
+	if t.Record.Anonymize {
+		terminalData["anonymize"] = true
+		terminalData["dictionary_revision"] = t.Record.DictionaryRevision
+	}
+	t.Payload = mustJSON(map[string]any{"v": protocol.Current, "accepted_protocol_version": acceptedVersion, "event_id": usage.ID("evt_"), "event_type": t.EventType, "occurred_at": now, "data": terminalData})
 	_, err = tx.Exec(ctx, `UPDATE execution_turn_journal SET fence=fence+1,status='failed',finished_at=$2,terminal_event_type=$3,terminal_payload=$4,completion_payload=$5,error_code=$6,updated_at=clock_timestamp() WHERE turn_id=$1`, t.Claim.TurnID, now, t.EventType, []byte(t.Payload), mustJSON(t.Record), t.ErrorCode)
 	if err != nil {
 		return err

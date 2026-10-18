@@ -1,11 +1,13 @@
 package chat
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 )
 
 // ErrInvalidRestoreContext reports an orchestrator_context that does not
@@ -30,9 +32,27 @@ type RestoreEntry struct {
 // replaced (compact_at_seq null). With an active turn it answers
 // ErrTurnInProgress; a malformed context answers ErrInvalidRestoreContext.
 func (c *Chat) Restore(entries []RestoreEntry) error {
+	return c.RestoreWithContext(context.Background(), entries)
+}
+
+func (c *Chat) RestoreWithContext(ctx context.Context, entries []RestoreEntry) error {
 	msgs, err := mapRestoreEntries(entries)
 	if err != nil {
 		return err
+	}
+	var dictionary map[string]string
+	if c.manager.cfg.PIIService != nil {
+		snapshot, recoverErr := c.manager.cfg.PIIService.Recover(ctx, pii.Scope{UserID: c.userID, WorkspaceID: c.workspaceID, ChatID: c.chatID}, "")
+		if recoverErr == nil {
+			dictionary = snapshot.Dictionary
+		} else if !errors.Is(recoverErr, pii.ErrNotFound) {
+			return ErrInvalidRestoreContext
+		}
+	}
+	for _, message := range msgs {
+		if err := pii.ValidatePlaceholderReferences(message.Content, dictionary); err != nil {
+			return ErrInvalidRestoreContext
+		}
 	}
 	c.mu.Lock()
 	if c.turnInProgress {

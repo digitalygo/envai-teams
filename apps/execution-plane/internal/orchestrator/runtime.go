@@ -13,6 +13,7 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/protocol"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
@@ -75,6 +76,8 @@ var (
 // the turn; when empty the runtime generates one. Filesystem is the
 // workspace-scoped fake filesystem adapter of the chat; when nil the runtime
 // falls back to the adapter installed with SetFilesystem.
+type TurnAdmissionFunc func(context.Context, CompletionRequest) (*completions.Claim, error)
+
 type CompletionRequest struct {
 	ProtocolVersion int
 	InputID         string
@@ -101,7 +104,11 @@ type CompletionRequest struct {
 	// HintHistoryLen is the number of history messages covered by
 	// PromptTokensHint (the history length at the previous terminal): the
 	// estimate counts only the messages appended after them.
-	HintHistoryLen int
+	HintHistoryLen     int
+	Anonymize          bool
+	PrivacyTurn        *pii.Turn
+	PreflightError     error
+	DictionaryRevision int64
 	// ClientTools is the per-turn broker of pending client tool calls: it is
 	// created by the chat at StartTurn (DRC client tools §timeout and
 	// §idempotency) and handed to the runtime so the parent and every
@@ -128,10 +135,12 @@ type Completion struct {
 	// SubagentModels collects the effective model of every finished subagent
 	// of the turn (foreground and background), deduplicated, for the
 	// completions.models_subagents column.
-	SubagentModels []string
-	Status         string
-	FinishReason   string
-	Usage          Usage
+	SubagentModels     []string
+	Status             string
+	FinishReason       string
+	Anonymize          bool
+	DictionaryRevision int64
+	Usage              Usage
 	// CostUSD is the total turn cost in USD, computed in finish() from the
 	// aggregated LLM and Sprite usage.
 	UsageCost   *usage.Summary
@@ -156,10 +165,12 @@ type TeamResolver interface {
 type Runtime struct {
 	journalInterval time.Duration
 	journal         *completions.Journal
+	turnAdmission   TurnAdmissionFunc
 	usageReporter   usage.Reporter
 	wiki            *wiki.Service
 	resolver        TeamResolver
 	provider        Provider
+	piiService      *pii.Service
 	cfg             subagent.Config
 	primaryTools    []string
 	compaction      CompactionConfig
@@ -290,14 +301,16 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 		return Completion{}, err
 	}
 	parent := &Completion{
-		ProtocolVersion: req.ProtocolVersion,
-		ID:              req.CompletionID,
-		InstanceID:      req.InstanceID,
-		WorkspaceID:     req.WorkspaceID,
-		ChatID:          req.ChatID,
-		TeamID:          req.TeamID,
-		Status:          StatusRunning,
-		StartedAt:       time.Now().UTC(),
+		ProtocolVersion:    req.ProtocolVersion,
+		ID:                 req.CompletionID,
+		Anonymize:          req.Anonymize,
+		DictionaryRevision: req.DictionaryRevision,
+		InstanceID:         req.InstanceID,
+		WorkspaceID:        req.WorkspaceID,
+		ChatID:             req.ChatID,
+		TeamID:             req.TeamID,
+		Status:             StatusRunning,
+		StartedAt:          time.Now().UTC(),
 	}
 	if parent.ID == "" {
 		parent.ID = NewCompletionID()
@@ -313,6 +326,9 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 		scope.ClaimToken = req.Claim.Token
 		scope.ClaimFence = req.Claim.Fence
 	}
+	if req.PrivacyTurn != nil {
+		ctx = pii.WithTurn(ctx, req.PrivacyTurn)
+	}
 	ctx = usage.WithScope(ctx, scope)
 	turnCtx, cancel := context.WithCancel(ctx)
 	st := &turnState{
@@ -325,6 +341,10 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 		parentInstanceID: parent.InstanceID,
 		inject:           make(chan string, maxRunningBackground+maxQueuedBackground),
 		clientTools:      req.ClientTools,
+		provider:         rt.provider,
+	}
+	if req.PrivacyTurn != nil {
+		st.provider = wrapPrivacyProvider(rt.provider, req.PrivacyTurn)
 	}
 	st.lifecycle = newTurnLifecycle(turnCtx, sink, parent)
 	st.ctx = usage.WithCostObserver(st.ctx, &st.lifecycle.costs)
@@ -357,6 +377,18 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 					completion.CostUSD += amount
 				}
 			}
+		}
+	}
+	beforeTerminal := st.lifecycle.beforeTerminal
+	st.lifecycle.beforeTerminal = func(completion *Completion) {
+		if beforeTerminal != nil {
+			beforeTerminal(completion)
+		}
+		completion.Anonymize = req.Anonymize
+		if req.PrivacyTurn != nil {
+			completion.DictionaryRevision = req.PrivacyTurn.Revision()
+		} else {
+			completion.DictionaryRevision = req.DictionaryRevision
 		}
 	}
 	if rt.finalizationGrace > 0 {
@@ -449,6 +481,28 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 	}
 	if err := st.emit(EventTurnStarted, nil, payload); err != nil {
 		return rt.finish(st, err)
+	}
+	if st.req.Anonymize {
+		delta := map[string]string{}
+		revision := st.req.DictionaryRevision
+		if st.req.PrivacyTurn != nil {
+			snapshot := st.req.PrivacyTurn.Snapshot()
+			delta = snapshot.Delta
+			revision = snapshot.Revision
+		}
+		if err := st.emit(EventTurnDictionaryDelta, nil, map[string]any{
+			"turn_id":             st.turnID,
+			"dictionary_delta":    delta,
+			"dictionary_revision": revision,
+		}); err != nil {
+			return rt.finish(st, err)
+		}
+	}
+	if st.ctx.Err() != nil {
+		return rt.finish(st, errTurnCancelled)
+	}
+	if st.req.PreflightError != nil {
+		return rt.finish(st, &codedError{code: "pii_preflight_failed", err: errors.New("privacy preflight failed")})
 	}
 
 	team, err := rt.resolver.ResolveTeam(st.ctx, st.req.UserID, st.req.WorkspaceID, st.req.ChatID)
@@ -585,6 +639,9 @@ func outcomeForTurnError(turnErr error) turnOutcome {
 		}
 		var coded *codedError
 		switch {
+		case errors.Is(turnErr, ErrPrivacyBoundary):
+			out.code = "pii_protection_failed"
+			out.message = "privacy protection failed"
 		case errors.As(turnErr, &coded):
 			out.code = coded.code
 		case errors.Is(turnErr, errMaxIterations):
@@ -694,6 +751,18 @@ func sanitizeError(err error) string {
 }
 
 func (rt *Runtime) SetUsageReporter(reporter usage.Reporter) { rt.usageReporter = reporter }
+
+func (rt *Runtime) SetTurnAdmission(admission TurnAdmissionFunc) {
+	rt.mu.Lock()
+	rt.turnAdmission = admission
+	rt.mu.Unlock()
+}
+
+func (rt *Runtime) SetPIIService(service *pii.Service) {
+	rt.mu.Lock()
+	rt.piiService = service
+	rt.mu.Unlock()
+}
 func legacyCost(completion *Completion) any {
 	if completion.CostUnknown {
 		return nil

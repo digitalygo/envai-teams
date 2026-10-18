@@ -1,0 +1,617 @@
+package chat
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
+)
+
+type chatPrivacyStore struct {
+	mu         sync.Mutex
+	scopes     map[string]map[string]string
+	turns      map[string]pii.Snapshot
+	rev        map[string]int64
+	recoverErr error
+	forkErr    error
+}
+
+func newChatPrivacyStore() *chatPrivacyStore {
+	return &chatPrivacyStore{scopes: map[string]map[string]string{}, turns: map[string]pii.Snapshot{}, rev: map[string]int64{}}
+}
+
+func (s *chatPrivacyStore) Begin(ctx context.Context, scope pii.Scope, claim pii.Claim, seed map[string]string) (pii.Snapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return pii.Snapshot{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if snapshot, ok := s.turns[claim.TurnID]; ok {
+		return snapshot, nil
+	}
+	dictionary := s.scopes[scope.ChatID]
+	if dictionary == nil {
+		dictionary = map[string]string{}
+		s.scopes[scope.ChatID] = dictionary
+		s.rev[scope.ChatID] = 1
+	}
+	for key, value := range seed {
+		if current, ok := dictionary[key]; ok && current != value {
+			return pii.Snapshot{}, pii.ErrDictionaryConflict
+		}
+		dictionary[key] = value
+	}
+	seedCopy := copyMap(dictionary)
+	snapshot := pii.Snapshot{TurnID: claim.TurnID, Dictionary: copyMap(dictionary), Delta: map[string]string{}, Seed: seedCopy, Revision: s.rev[scope.ChatID], TurnRevision: 1}
+	s.turns[claim.TurnID] = snapshot
+	return snapshot, nil
+}
+
+func (s *chatPrivacyStore) Save(ctx context.Context, scope pii.Scope, claim pii.Claim, expected pii.Snapshot, dictionary, delta map[string]string) (pii.Snapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return pii.Snapshot{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, ok := s.turns[claim.TurnID]
+	if !ok || current.Revision != expected.Revision || current.TurnRevision != expected.TurnRevision {
+		return pii.Snapshot{}, pii.ErrRevision
+	}
+	for key, value := range delta {
+		s.scopes[scope.ChatID][key] = value
+		current.Delta[key] = value
+	}
+	if !equalStringMap(s.scopes[scope.ChatID], dictionary) {
+		return pii.Snapshot{}, pii.ErrDictionaryConflict
+	}
+	s.rev[scope.ChatID]++
+	current.Dictionary = copyMap(s.scopes[scope.ChatID])
+	current.Delta = copyMap(current.Delta)
+	current.Revision = s.rev[scope.ChatID]
+	current.TurnRevision++
+	s.turns[claim.TurnID] = current
+	return current, nil
+}
+
+func (s *chatPrivacyStore) Recover(ctx context.Context, scope pii.Scope, turnID string) (pii.Snapshot, error) {
+	if s.recoverErr != nil {
+		return pii.Snapshot{}, s.recoverErr
+	}
+	if err := ctx.Err(); err != nil {
+		return pii.Snapshot{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if turnID == "" {
+		dictionary, ok := s.scopes[scope.ChatID]
+		if !ok {
+			return pii.Snapshot{}, pii.ErrNotFound
+		}
+		return pii.Snapshot{Dictionary: copyMap(dictionary), Delta: map[string]string{}, Seed: map[string]string{}, Revision: s.rev[scope.ChatID]}, nil
+	}
+	snapshot, ok := s.turns[turnID]
+	if !ok {
+		return pii.Snapshot{}, pii.ErrNotFound
+	}
+	return snapshot, nil
+}
+
+func (s *chatPrivacyStore) Fork(ctx context.Context, source, destination pii.Scope) (pii.Snapshot, error) {
+	if s.forkErr != nil {
+		return pii.Snapshot{}, s.forkErr
+	}
+	if err := ctx.Err(); err != nil {
+		return pii.Snapshot{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dictionary, ok := s.scopes[source.ChatID]
+	if !ok {
+		return pii.Snapshot{}, pii.ErrNotFound
+	}
+	if _, exists := s.scopes[destination.ChatID]; exists {
+		return pii.Snapshot{}, pii.ErrForkConflict
+	}
+	s.scopes[destination.ChatID] = copyMap(dictionary)
+	s.rev[destination.ChatID] = 1
+	return pii.Snapshot{Dictionary: copyMap(dictionary), Delta: map[string]string{}, Seed: map[string]string{}, Revision: 1}, nil
+}
+
+func copyMap(source map[string]string) map[string]string {
+	result := make(map[string]string, len(source))
+	for key, value := range source {
+		result[key] = value
+	}
+	return result
+}
+
+func equalStringMap(left, right map[string]string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for key, value := range left {
+		if right[key] != value {
+			return false
+		}
+	}
+	return true
+}
+
+type chatPrivacyAnalyzerRequest struct {
+	Text       string            `json:"text"`
+	Dictionary map[string]string `json:"dictionary"`
+}
+
+type chatPrivacyAnalyzerResponse struct {
+	Results []struct {
+		InputID        string `json:"input_id"`
+		AnonymizedText string `json:"anonymized_text"`
+		Statistics     struct {
+			PlaceholderCount int `json:"placeholder_count"`
+		} `json:"statistics"`
+	} `json:"results"`
+	DictionaryDelta map[string]string `json:"dictionary_delta"`
+}
+
+func chatPrivacyServer(t *testing.T, mode string, entered chan struct{}) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if entered != nil {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+		}
+		if mode == "cancel" {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(3 * time.Second):
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"code":"unavailable"}`))
+				return
+			}
+		}
+		if mode == "error" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"code":"unavailable"}`))
+			return
+		}
+		var request chatPrivacyAnalyzerRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		text := strings.ReplaceAll(request.Text, "alice@example.test", "[EMAIL_1]")
+		delta := map[string]string{}
+		if strings.Contains(request.Text, "alice@example.test") && request.Dictionary["[EMAIL_1]"] != "alice@example.test" {
+			delta["[EMAIL_1]"] = "alice@example.test"
+		}
+		response := chatPrivacyAnalyzerResponse{DictionaryDelta: delta}
+		response.Results = append(response.Results, struct {
+			InputID        string `json:"input_id"`
+			AnonymizedText string `json:"anonymized_text"`
+			Statistics     struct {
+				PlaceholderCount int `json:"placeholder_count"`
+			} `json:"statistics"`
+		}{InputID: "text", AnonymizedText: text})
+		response.Results[0].Statistics.PlaceholderCount = strings.Count(text, "[EMAIL_1]")
+		_ = json.NewEncoder(w).Encode(response)
+	}))
+}
+
+type chatPrivacyProvider struct {
+	mu       sync.Mutex
+	calls    int
+	messages []orchestrator.Message
+}
+
+func (p *chatPrivacyProvider) Chat(_ context.Context, _ string, messages []orchestrator.Message, _ []orchestrator.Tool) (orchestrator.ProviderResponse, error) {
+	p.mu.Lock()
+	p.calls++
+	p.messages = append([]orchestrator.Message(nil), messages...)
+	p.mu.Unlock()
+	return orchestrator.ProviderResponse{Message: orchestrator.AssistantMessage{Role: "assistant", Content: "Contact alice@example.test"}, PromptTokens: 1, CompletionTokens: 1, CostPresent: true}, nil
+}
+
+func newPrivacyChat(t *testing.T, provider orchestrator.Provider, mode string, entered chan struct{}) (*Manager, *Chat, *chatPrivacyProvider, *chatPrivacyStore) {
+	t.Helper()
+	server := chatPrivacyServer(t, mode, entered)
+	t.Cleanup(server.Close)
+	analyzer, err := pii.NewClient(pii.ClientConfig{BaseURL: server.URL, Token: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := newChatPrivacyStore()
+	service, err := pii.NewService(analyzer, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := DefaultConfig()
+	config.PIIService = service
+	config.IdleEvictAfter = 0
+	manager, _ := newTestManager(t, provider, config)
+	manager.rt.SetPIIService(service)
+	manager.rt.SetTurnAdmission(func(_ context.Context, request orchestrator.CompletionRequest) (*completions.Claim, error) {
+		return &completions.Claim{ProtocolVersion: 3, TurnID: request.CompletionID, Token: "claim_1", Fence: 1, StartedAt: time.Now().UTC()}, nil
+	})
+	currentChat := getTestChat(t, manager)
+	capture, _ := provider.(*chatPrivacyProvider)
+	return manager, currentChat, capture, store
+}
+
+func TestAnonymizedTurnProtectsAdmissionProviderAndTerminalWire(t *testing.T) {
+	provider := &chatPrivacyProvider{}
+	manager, currentChat, capture, store := newPrivacyChat(t, provider, "success", nil)
+	if err := currentChat.StartAnonymizedTurn(context.Background(), "Please contact alice@example.test", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	terminal := waitForEventType(t, currentChat, orchestrator.EventTurnCompleted)
+	events := currentChat.Replay(0)
+	if len(events) < 4 || events[0].Type != orchestrator.EventTurnStarted || events[1].Type != orchestrator.EventTurnDictionaryDelta || events[1].Payload["dictionary_delta"].(map[string]string)["[EMAIL_1]"] != "alice@example.test" {
+		t.Fatalf("initial protected event order/payload: %+v", events)
+	}
+	if input := events[0].Payload["input"].(string); strings.Contains(input, "alice@example.test") || !strings.Contains(input, "[EMAIL_1]") {
+		t.Fatalf("turn.started input = %q", input)
+	}
+	if capture == nil || capture.calls == 0 {
+		t.Fatal("provider was not called")
+	}
+	for _, message := range capture.messages {
+		if strings.Contains(message.Content, "alice@example.test") {
+			t.Fatalf("provider received raw content: %q", message.Content)
+		}
+	}
+	if strings.Contains(terminal.Payload["dictionary_delta"].(map[string]string)["[EMAIL_1]"], "[EMAIL_1]") || terminal.Payload["dictionary_revision"].(int64) < 2 {
+		t.Fatalf("terminal wire delta or revision = %+v", terminal.Payload)
+	}
+	if len(store.scopes[testChatID]) != 1 {
+		t.Fatalf("stored dictionary = %+v", store.scopes[testChatID])
+	}
+	currentChat.mu.Lock()
+	history := append([]orchestrator.Message(nil), currentChat.history...)
+	currentChat.mu.Unlock()
+	for _, message := range history {
+		if strings.Contains(message.Content, "alice@example.test") {
+			t.Fatalf("chat history retained raw content: %+v", history)
+		}
+	}
+
+	destination, err := manager.GetOrCreate(context.Background(), testUserID, testWSPID, "cht_forked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = manager.Fork(context.Background(), testUserID, testWSPID, testChatID, "cht_forked"); err != nil {
+		t.Fatal(err)
+	}
+	if err = destination.RestoreWithContext(context.Background(), []RestoreEntry{{Kind: "compacted", Content: "Known [EMAIL_1]"}}); err != nil {
+		t.Fatalf("restore with known token: %v", err)
+	}
+	if err = destination.RestoreWithContext(context.Background(), []RestoreEntry{{Kind: "compacted", Content: "Unknown [EMAIL_2]"}}); !errors.Is(err, ErrInvalidRestoreContext) {
+		t.Fatalf("restore unknown token error = %v", err)
+	}
+}
+
+func TestAnonymizedAdmissionCleanupBranches(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		fn   orchestrator.TurnAdmissionFunc
+		want error
+	}{
+		{name: "claim failure", fn: func(context.Context, orchestrator.CompletionRequest) (*completions.Claim, error) {
+			return nil, errors.New("claim failed")
+		}, want: errors.New("claim failed")},
+		{name: "replay", fn: func(_ context.Context, request orchestrator.CompletionRequest) (*completions.Claim, error) {
+			return &completions.Claim{TurnID: request.CompletionID, Replayed: true}, nil
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			manager, currentChat, _, _ := newPrivacyChat(t, &chatPrivacyProvider{}, "success", nil)
+			manager.rt.SetTurnAdmission(test.fn)
+			err := currentChat.StartAnonymizedTurn(context.Background(), "hello", nil, nil)
+			if test.want != nil && (err == nil || err.Error() != test.want.Error()) || test.want == nil && err != nil {
+				t.Fatalf("start error=%v want=%v", err, test.want)
+			}
+			if currentChat.TurnInProgress() {
+				t.Fatal("reservation was not released")
+			}
+		})
+	}
+	manager, currentChat, _, _ := newPrivacyChat(t, &chatPrivacyProvider{}, "success", nil)
+	manager.cfg.PIIService = nil
+	if err := currentChat.StartAnonymizedTurn(context.Background(), "hello", nil, nil); !errors.Is(err, ErrPrivacyUnavailable) {
+		t.Fatalf("missing service error=%v", err)
+	}
+	if err := currentChat.StartAnonymizedTurn(context.Background(), "   ", nil, nil); !errors.Is(err, ErrInvalidMessage) {
+		t.Fatalf("blank message error=%v", err)
+	}
+}
+
+func TestProtectedTextRejectsBinaryPayloads(t *testing.T) {
+	server := chatPrivacyServer(t, "success", nil)
+	defer server.Close()
+	analyzer, err := pii.NewClient(pii.ClientConfig{BaseURL: server.URL, Token: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := pii.NewService(analyzer, newChatPrivacyStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := service.Begin(context.Background(), pii.Scope{UserID: testUserID, WorkspaceID: testWSPID, ChatID: testChatID}, pii.Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value, err := protectText(context.Background(), turn, "   "); err != nil || value != "   " {
+		t.Fatalf("blank value=%q error=%v", value, err)
+	}
+	if _, err := protectText(context.Background(), turn, "data:image/png;base64,AAECAw=="); !errors.Is(err, pii.ErrUnsupportedJSON) {
+		t.Fatalf("data URI error=%v", err)
+	}
+	if !base64Payload("aGVsbG8=") || !base64Payload(strings.Repeat("A", 128)) {
+		t.Fatal("base64 classifier mismatch")
+	}
+	if _, err := protectText(context.Background(), turn, strings.Repeat("A", 128)); !errors.Is(err, pii.ErrUnsupportedJSON) {
+		t.Fatalf("base64 payload error=%v", err)
+	}
+}
+
+func TestDefaultTurnDoesNotCallPIIAnalyzer(t *testing.T) {
+	provider := &chatPrivacyProvider{}
+	entered := make(chan struct{}, 1)
+	_, currentChat, capture, _ := newPrivacyChat(t, provider, "success", entered)
+	if err := currentChat.StartTurn(context.Background(), "Please contact alice@example.test"); err != nil {
+		t.Fatal(err)
+	}
+	waitForEventType(t, currentChat, orchestrator.EventTurnCompleted)
+	if capture == nil || capture.calls == 0 {
+		t.Fatal("default turn did not call the provider")
+	}
+	select {
+	case <-entered:
+		t.Fatal("default turn called the PII analyzer")
+	default:
+	}
+}
+
+func TestAnonymizedTurnRejectsUnknownHistoricalPlaceholder(t *testing.T) {
+	provider := &chatPrivacyProvider{}
+	_, currentChat, capture, _ := newPrivacyChat(t, provider, "success", nil)
+	if err := currentChat.StartAnonymizedTurn(context.Background(), "Use [EMAIL_9]", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	terminal := waitForEventType(t, currentChat, orchestrator.EventTurnFailed)
+	started := waitForEventType(t, currentChat, orchestrator.EventTurnStarted)
+	if started.Payload["input"] != "" || terminal.Payload["code"] != "pii_preflight_failed" || capture.calls != 0 {
+		t.Fatalf("start=%+v terminal=%+v providerCalls=%d", started.Payload, terminal.Payload, capture.calls)
+	}
+}
+
+func TestAnonymizedAttachmentManifestIsProtectedBeforeStart(t *testing.T) {
+	provider := &chatPrivacyProvider{}
+	_, currentChat, capture, _ := newPrivacyChat(t, provider, "success", nil)
+	prepared := attachments.Prepared{
+		InputID: "input_1",
+		TurnID:  "cmpl_attachment",
+		Message: "Read the report",
+		Input:   "Read alice@example.test/report.md",
+		Manifest: []attachments.Manifest{{
+			ID:         "file_1",
+			Name:       "alice@example.test.md",
+			Revision:   1,
+			SHA256:     strings.Repeat("a", 64),
+			Conversion: map[string]any{"extracted_text": "alice@example.test"},
+		}},
+	}
+	if err := currentChat.StartAnonymizedTurn(context.Background(), prepared.Message, nil, &prepared); err != nil {
+		t.Fatal(err)
+	}
+	started := waitForEventType(t, currentChat, orchestrator.EventTurnStarted)
+	encoded, err := json.Marshal(started.Payload["attachments"])
+	if err != nil || strings.Contains(string(encoded), "alice@example.test") {
+		t.Fatalf("attachment manifest retained raw PII: %s error=%v", encoded, err)
+	}
+	waitForEventType(t, currentChat, orchestrator.EventTurnCompleted)
+	if capture == nil || capture.calls == 0 {
+		t.Fatal("provider did not receive the prepared attachment turn")
+	}
+}
+
+func TestAnonymizedTurnWithoutAdmissionFailsSafe(t *testing.T) {
+	provider := &chatPrivacyProvider{}
+	manager, currentChat, capture, _ := newPrivacyChat(t, provider, "success", nil)
+	manager.rt.SetTurnAdmission(nil)
+	if err := currentChat.StartAnonymizedTurn(context.Background(), "alice@example.test", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	terminal := waitForEventType(t, currentChat, orchestrator.EventTurnFailed)
+	started := waitForEventType(t, currentChat, orchestrator.EventTurnStarted)
+	if started.Payload["input"] != "" || terminal.Payload["code"] != "pii_preflight_failed" || capture.calls != 0 {
+		t.Fatalf("start=%+v terminal=%+v providerCalls=%d", started.Payload, terminal.Payload, capture.calls)
+	}
+}
+
+func TestProtectedCompactionKeepsContextMasked(t *testing.T) {
+	provider := &chatPrivacyProvider{}
+	manager, currentChat, _, _ := newPrivacyChat(t, provider, "success", nil)
+	manager.rt.SetCompaction(orchestrator.CompactionConfig{ContextWindowTokens: 64, Threshold: 0.5})
+	currentChat.mu.Lock()
+	currentChat.history = []orchestrator.Message{{Role: "user", Content: "Old contact alice@example.test " + strings.Repeat("x", 128)}, {Role: "assistant", Content: "Previous answer"}}
+	currentChat.mu.Unlock()
+	if err := currentChat.StartAnonymizedTurn(context.Background(), "Continue", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitForEventType(t, currentChat, orchestrator.EventTurnCompleted)
+	compacted := waitForEventType(t, currentChat, orchestrator.EventAgentContextCompacted)
+	if strings.Contains(compacted.Payload["new_context"].(string), "alice@example.test") {
+		t.Fatalf("compaction context retained raw PII: %+v", compacted.Payload)
+	}
+}
+
+func TestProviderResponseDictionaryDeltaPrecedesDependentText(t *testing.T) {
+	provider := &chatPrivacyProvider{}
+	_, currentChat, _, _ := newPrivacyChat(t, provider, "success", nil)
+	if err := currentChat.StartAnonymizedTurn(context.Background(), "hello", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitForEventType(t, currentChat, orchestrator.EventTurnCompleted)
+	events := currentChat.Replay(0)
+	initialDelta := -1
+	allocatedDelta := -1
+	dependentText := -1
+	for index, event := range events {
+		if event.Type == orchestrator.EventTurnDictionaryDelta {
+			if initialDelta == -1 {
+				initialDelta = index
+			} else if len(event.Payload["dictionary_delta"].(map[string]string)) > 0 {
+				allocatedDelta = index
+			}
+		}
+		if event.Type == orchestrator.EventAgentTextDone {
+			dependentText = index
+		}
+	}
+	if initialDelta < 1 || allocatedDelta <= initialDelta || dependentText <= allocatedDelta {
+		t.Fatalf("delta ordering invalid: initial=%d allocated=%d text=%d events=%+v", initialDelta, allocatedDelta, dependentText, events)
+	}
+	if delta := events[allocatedDelta].Payload["dictionary_delta"].(map[string]string); delta["[EMAIL_1]"] != "alice@example.test" {
+		t.Fatalf("allocated delta=%v", delta)
+	}
+	if strings.Contains(events[dependentText].Payload["text"].(string), "alice@example.test") {
+		t.Fatalf("dependent output was not protected: %+v", events[dependentText].Payload)
+	}
+}
+
+func TestForkWithoutDictionaryStaysOrdinaryAndRejectsUnknownTokens(t *testing.T) {
+	manager, source, _, _ := newPrivacyChat(t, &chatPrivacyProvider{}, "success", nil)
+	source.mu.Lock()
+	source.history = []orchestrator.Message{{Role: "user", Content: "ordinary context"}}
+	source.mu.Unlock()
+	if _, err := manager.GetOrCreate(context.Background(), testUserID, testWSPID, "cht_plain_fork"); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Fork(context.Background(), testUserID, testWSPID, testChatID, "cht_plain_fork"); err != nil {
+		t.Fatalf("ordinary fork with no PII scope: %v", err)
+	}
+	sourceUnknown, err := manager.GetOrCreate(context.Background(), testUserID, testWSPID, "cht_unknown_source")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceUnknown.mu.Lock()
+	sourceUnknown.history = []orchestrator.Message{{Role: "user", Content: "unknown [EMAIL_1]"}}
+	sourceUnknown.mu.Unlock()
+	if _, err = manager.GetOrCreate(context.Background(), testUserID, testWSPID, "cht_unknown_destination"); err != nil {
+		t.Fatal(err)
+	}
+	if err = manager.Fork(context.Background(), testUserID, testWSPID, "cht_unknown_source", "cht_unknown_destination"); !errors.Is(err, ErrInvalidForkDestination) {
+		t.Fatalf("fork unknown protected reference error=%v", err)
+	}
+}
+
+func TestPiiForkStateErrorsFailClosed(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		forkErr    error
+		recoverErr error
+	}{
+		{name: "expired source", forkErr: pii.ErrExpired},
+		{name: "corrupt destination", forkErr: pii.ErrNotFound, recoverErr: pii.ErrCorrupt},
+		{name: "database failure", forkErr: errors.New("database unavailable")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			manager, _, _, store := newPrivacyChat(t, &chatPrivacyProvider{}, "success", nil)
+			store.forkErr = test.forkErr
+			store.recoverErr = test.recoverErr
+			if _, err := manager.GetOrCreate(context.Background(), testUserID, testWSPID, "cht_fork_target"); err != nil {
+				t.Fatal(err)
+			}
+			err := manager.Fork(context.Background(), testUserID, testWSPID, testChatID, "cht_fork_target")
+			if err == nil {
+				t.Fatal("invalid PII fork state accepted")
+			}
+		})
+	}
+}
+
+func TestAnonymizedPreflightFailureAndCancellationNeverCallProvider(t *testing.T) {
+	for _, mode := range []string{"error", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			provider := &chatPrivacyProvider{}
+			entered := make(chan struct{}, 1)
+			_, currentChat, capture, _ := newPrivacyChat(t, provider, mode, entered)
+			if err := currentChat.StartAnonymizedTurn(context.Background(), "Please contact alice@example.test", nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("privacy preflight did not start")
+			}
+			if mode == "cancel" {
+				if err := currentChat.CancelTurn(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			terminalType := orchestrator.EventTurnFailed
+			if mode == "cancel" {
+				terminalType = orchestrator.EventTurnCancelled
+			}
+			terminal := waitForEventType(t, currentChat, terminalType)
+			if capture != nil && capture.calls != 0 {
+				t.Fatalf("provider calls=%d after preflight %s", capture.calls, mode)
+			}
+			terminalData, err := json.Marshal(terminal.Payload)
+			if err != nil || strings.Contains(string(terminalData), "alice@example.test") {
+				t.Fatalf("terminal retained raw request: %+v error=%v", terminal.Payload, err)
+			}
+			started := waitForEventType(t, currentChat, orchestrator.EventTurnStarted)
+			if strings.Contains(started.Payload["input"].(string), "alice@example.test") {
+				t.Fatalf("unsafe start input: %+v", started.Payload)
+			}
+		})
+	}
+}
+
+func TestTerminalDictionaryIsAddedOnlyToWireCopy(t *testing.T) {
+	manager, currentChat, _, _ := newPrivacyChat(t, &chatPrivacyProvider{}, "success", nil)
+	turn, err := manager.cfg.PIIService.Begin(context.Background(), pii.Scope{UserID: testUserID, WorkspaceID: testWSPID, ChatID: testChatID}, pii.Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = turn.Text(context.Background(), "alice@example.test"); err != nil {
+		t.Fatal(err)
+	}
+	currentChat.mu.Lock()
+	currentChat.privacyEnabled = true
+	currentChat.privacyTurn = turn
+	currentChat.privacyRevision = turn.Revision()
+	currentChat.mu.Unlock()
+	persisted := currentChat.prepareTerminal(orchestrator.NewEvent(orchestrator.EventTurnCompleted, nil, map[string]any{"turn_id": "cmpl_1", "usage": map[string]any{}, "cost": float64(0)}))
+	if persisted.Payload["anonymize"] != true || persisted.Payload["dictionary_revision"] != int64(2) {
+		t.Fatalf("terminal metadata = %+v", persisted.Payload)
+	}
+	if _, exists := persisted.Payload["dictionary_delta"]; exists {
+		t.Fatalf("persisted metadata contains dictionary: %+v", persisted.Payload)
+	}
+	wire := cloneEvent(persisted)
+	currentChat.mu.Lock()
+	currentChat.addPrivacyTerminalLocked(&wire)
+	currentChat.mu.Unlock()
+	if wire.Payload["dictionary_delta"].(map[string]string)["[EMAIL_1]"] != "alice@example.test" {
+		t.Fatalf("wire terminal delta = %+v", wire.Payload)
+	}
+	if _, exists := persisted.Payload["dictionary_delta"]; exists {
+		t.Fatalf("wire enrichment mutated persisted terminal: %+v", persisted.Payload)
+	}
+}

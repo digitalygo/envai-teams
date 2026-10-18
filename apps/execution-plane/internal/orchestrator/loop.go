@@ -12,11 +12,12 @@ import (
 )
 
 type turnState struct {
-	rt   *Runtime
-	ctx  context.Context
-	req  CompletionRequest
-	team TeamDefinition
-	sink EventSink
+	rt       *Runtime
+	ctx      context.Context
+	provider Provider
+	req      CompletionRequest
+	team     TeamDefinition
+	sink     EventSink
 
 	parent           *Completion
 	lifecycle        *turnLifecycle
@@ -114,13 +115,13 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		var err error
 		var streamed string
 		finishCost := usage.BeginCost(st.ctx)
-		if sp, ok := rt.provider.(StreamingProvider); ok {
+		if sp, ok := st.provider.(StreamingProvider); ok {
 			res, err = sp.ChatStream(st.ctx, st.model, msgs, tools, func(delta string) error {
 				streamed += delta
 				return st.emit(EventAgentTextDelta, orchestratorRef(st.team, st.parentInstanceID), map[string]any{"delta": delta})
 			})
 		} else {
-			res, err = rt.provider.Chat(st.ctx, st.model, msgs, tools)
+			res, err = st.provider.Chat(st.ctx, st.model, msgs, tools)
 		}
 		finishCost(providerCostObservation(res, err))
 		st.lifecycle.addUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)

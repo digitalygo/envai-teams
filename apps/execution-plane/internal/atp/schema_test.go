@@ -1,6 +1,7 @@
 package atp
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -98,6 +99,73 @@ func newAgentEnvelope(eventType, data string) string {
 	return `{"v":3,"id":"` + validEvtID + `","seq":1,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":"` + validTurnID + `","agent":{"instance_id":"` + validAgentID + `","name":"researcher","role":"member","parent_id":null},"type":"` + eventType + `","data":` + data + `}`
 }
 
+func TestOpenAPICopyContainsPrivacyContract(t *testing.T) {
+	path, err := eventsSchemaPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(filepath.Dir(path), "..", "..")
+	canonical, err := os.ReadFile(filepath.Join(filepath.Dir(path), "openapi.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy, err := os.ReadFile(filepath.Join(root, "docs", "openapi.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(canonical, copy) {
+		t.Fatal("generated docs OpenAPI copy differs from the canonical schema")
+	}
+	for _, contract := range []string{"/atp/v3/chats/{chat_id}/dictionary:", "anonymize:", "dictionary_delta:", "dictionary_revision:", "no-store"} {
+		if !strings.Contains(string(canonical), contract) {
+			t.Fatalf("OpenAPI contract missing %q", contract)
+		}
+	}
+}
+
+func TestPrivacyContractFixturesValidate(t *testing.T) {
+	path, err := eventsSchemaPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventFixture, err := os.ReadFile(filepath.Join(filepath.Dir(path), "fixtures", "atp", "pii-dictionary-delta.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = atpSchema(t).Validate(decodeJSON(t, string(eventFixture))); err != nil {
+		t.Fatalf("PII delta fixture rejected: %v", err)
+	}
+	terminalPath := filepath.Join(filepath.Dir(path), "terminal-snapshot.json")
+	terminalFile, err := os.Open(terminalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminalDocument, err := jsonschema.UnmarshalJSON(terminalFile)
+	closeErr := terminalFile.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	compiler := jsonschema.NewCompiler()
+	compiler.AssertFormat()
+	if err = compiler.AddResource("atp://terminal-snapshot.json", terminalDocument); err != nil {
+		t.Fatal(err)
+	}
+	terminalSchema, err := compiler.Compile("atp://terminal-snapshot.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminalFixture, err := os.ReadFile(filepath.Join(filepath.Dir(path), "fixtures", "completion-terminal", "pii-completed.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = terminalSchema.Validate(decodeJSON(t, string(terminalFixture))); err != nil {
+		t.Fatalf("PII terminal fixture rejected: %v", err)
+	}
+}
+
 func TestEventsSchemaCompiles(t *testing.T) {
 	t.Parallel()
 	if atpSchema(t) == nil {
@@ -113,10 +181,11 @@ func TestSchemaKnownEventTypesValidate(t *testing.T) {
 	cases := map[string]string{
 		"ping":                     `{"v":3,"id":"` + validEvtID + `","seq":0,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":null,"agent":null,"type":"ping","data":{}}`,
 		"turn.started":             newEnvelope("turn.started", `{"turn_id":"`+validTurnID+`","input":"x"}`),
-		"turn.completed":           newEnvelope("turn.completed", `{"turn_id":"`+validTurnID+`","usage":`+usage+`,"cost":0.5,"chat_usage":`+usage+`,"chat_cost":0.5,"finish_reason":"stop"}`),
+		"turn.completed":           newEnvelope("turn.completed", `{"turn_id":"`+validTurnID+`","usage":`+usage+`,"cost":0.5,"chat_usage":`+usage+`,"chat_cost":0.5,"finish_reason":"stop","anonymize":true,"dictionary_revision":2,"dictionary_delta":{"[EMAIL_1]":"alice@example.test"}}`),
 		"turn.cancelled":           newEnvelope("turn.cancelled", `{"turn_id":"`+validTurnID+`","reason":"user_cancelled","usage":`+usage+`,"cost":0.5,"chat_usage":`+usage+`,"chat_cost":0.5}`),
 		"turn.failed":              newEnvelope("turn.failed", `{"turn_id":"`+validTurnID+`","code":"provider_error","message":"boom","usage":`+usage+`,"cost":0.5,"chat_usage":`+usage+`,"chat_cost":0.5}`),
 		"turn.steered":             newEnvelope("turn.steered", `{"turn_id":"`+validTurnID+`","text":"vai","target_agent_id":"`+validAgentID+`"}`),
+		"turn.dictionary.delta":    newEnvelope("turn.dictionary.delta", `{"turn_id":"`+validTurnID+`","dictionary_delta":{"[EMAIL_1]":"alice@example.test"},"dictionary_revision":2}`),
 		"chat.title.updated":       newEnvelope("chat.title.updated", `{"title":"Titolo della chat"}`),
 		"agent.started":            newAgentEnvelope("agent.started", `{"name":"researcher","role":"member","model":"m","parent_id":null}`),
 		"agent.plan":               newAgentEnvelope("agent.plan", `{"plan":"p"}`),

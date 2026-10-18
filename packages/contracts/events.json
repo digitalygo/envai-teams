@@ -78,6 +78,18 @@
         }
       }
     },
+    "Dictionary": {
+      "type": "object",
+      "maxProperties": 10000,
+      "propertyNames": {
+        "pattern": "^\\[(AGE|AMOUNT|BUILDINGNUM|CATASTO|CF|CITY|CREDITCARDNUMBER|DATE|DOCID|EMAIL|FULLNAME|GENDER|IBAN|ID_DOC|IPADDR|ORG|PIVA|PROVINCE|STREET|TARGA|TELEPHONENUM|TIME|URL|ZIPCODE)_[1-9][0-9]{0,8}\\]$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4096
+      }
+    },
     "Agent": {
       "type": "object",
       "description": "A running agent instance, not a definition. A team may run two instances of the same role in parallel, so `instance_id` is unique per running agent, `name` identifies the role and `parent_id` links the tree. The root orchestrator has `parent_id: null`.",
@@ -274,6 +286,17 @@
           "type": "string",
           "description": "Why the turn ended, for example `completed`."
         },
+        "anonymize": {
+          "type": "boolean",
+          "const": true
+        },
+        "dictionary_revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dictionary_delta": {
+          "$ref": "#/$defs/Dictionary"
+        },
         "billing": {
           "$ref": "#/$defs/BillingState"
         },
@@ -302,6 +325,17 @@
         "reason": {
           "type": "string",
           "description": "Why the turn was cancelled, for example `user_cancelled`."
+        },
+        "anonymize": {
+          "type": "boolean",
+          "const": true
+        },
+        "dictionary_revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dictionary_delta": {
+          "$ref": "#/$defs/Dictionary"
         },
         "usage": {
           "$ref": "#/$defs/Usage",
@@ -361,6 +395,17 @@
           "type": "string",
           "description": "Human-readable failure message."
         },
+        "anonymize": {
+          "type": "boolean",
+          "const": true
+        },
+        "dictionary_revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dictionary_delta": {
+          "$ref": "#/$defs/Dictionary"
+        },
         "usage": {
           "$ref": "#/$defs/Usage",
           "description": "Turn totals up to the failure."
@@ -390,6 +435,28 @@
         },
         "usage_cost": {
           "$ref": "#/$defs/UsageCost"
+        }
+      }
+    },
+    "turn.dictionary.delta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "turn_id",
+        "dictionary_delta",
+        "dictionary_revision"
+      ],
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "pattern": "^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJ-KMNP-TV-Z]{25}$"
+        },
+        "dictionary_delta": {
+          "$ref": "#/$defs/Dictionary"
+        },
+        "dictionary_revision": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     },
@@ -1042,6 +1109,7 @@
                   "turn.cancelled",
                   "turn.failed",
                   "turn.steered",
+                  "turn.dictionary.delta",
                   "chat.title.updated",
                   "agent.started",
                   "agent.plan",
@@ -1215,6 +1283,26 @@
                 },
                 "data": {
                   "$ref": "#/$defs/turn.steered"
+                },
+                "agent": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "turn.dictionary.delta"
+                },
+                "data": {
+                  "$ref": "#/$defs/turn.dictionary.delta"
                 },
                 "agent": {
                   "type": "null"
@@ -1679,6 +1767,7 @@
                       "turn.cancelled",
                       "turn.failed",
                       "turn.steered",
+                      "turn.dictionary.delta",
                       "chat.title.updated",
                       "agent.started",
                       "agent.plan",

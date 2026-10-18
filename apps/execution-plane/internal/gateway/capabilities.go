@@ -56,6 +56,7 @@ func CapabilitiesFor(version int) CapabilitiesResponse {
 		response.ContractVersion = 3
 		response.SupportedContractVersions = []int{2, 3}
 		response.LegacyV2Mode = "historical_reads_replay_only"
+		return response
 	}
 	return response
 }

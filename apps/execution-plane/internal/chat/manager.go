@@ -19,6 +19,7 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 )
 
 // Sentinel errors returned by the chat package. The gateway maps them to
@@ -80,6 +81,7 @@ type Config struct {
 	// it, client tool calls fail closed with a structured error at request
 	// time.
 	RequestSigner clienttools.RequestSigner
+	PIIService    *pii.Service
 }
 
 // DefaultIdleEvictAfter is the idle eviction window: a chat whose last
@@ -347,6 +349,35 @@ func (m *Manager) Fork(ctx context.Context, userID, workspaceID, sourceChatID, d
 	}
 	if dst.userID != userID || dst.workspaceID != workspaceID {
 		return fmt.Errorf("%w: destination chat %s belongs to another user or workspace", ErrWorkspaceMismatch, destinationChatID)
+	}
+	if m.cfg.PIIService != nil {
+		_, forkErr := m.cfg.PIIService.Fork(ctx,
+			pii.Scope{UserID: userID, WorkspaceID: workspaceID, ChatID: sourceChatID},
+			pii.Scope{UserID: userID, WorkspaceID: workspaceID, ChatID: destinationChatID},
+		)
+		if forkErr != nil && !errors.Is(forkErr, pii.ErrNotFound) {
+			if errors.Is(forkErr, pii.ErrForkConflict) || errors.Is(forkErr, pii.ErrCorrupt) || errors.Is(forkErr, pii.ErrExpired) {
+				return fmt.Errorf("%w: privacy dictionary fork failed", ErrInvalidForkDestination)
+			}
+			return fmt.Errorf("chat: privacy dictionary fork failed")
+		}
+		if errors.Is(forkErr, pii.ErrNotFound) {
+			_, destinationErr := m.cfg.PIIService.Recover(ctx, pii.Scope{UserID: userID, WorkspaceID: workspaceID, ChatID: destinationChatID}, "")
+			if destinationErr == nil || !errors.Is(destinationErr, pii.ErrNotFound) {
+				return fmt.Errorf("%w: privacy dictionary destination is not fresh", ErrInvalidForkDestination)
+			}
+			for _, message := range src.history {
+				if err := pii.ValidatePlaceholderReferences(message.Content, nil); err != nil {
+					return fmt.Errorf("%w: privacy dictionary unavailable", ErrInvalidForkDestination)
+				}
+			}
+		}
+	} else {
+		for _, message := range src.history {
+			if err := pii.ValidatePlaceholderReferences(message.Content, nil); err != nil {
+				return fmt.Errorf("%w: privacy dictionary unavailable", ErrInvalidForkDestination)
+			}
+		}
 	}
 
 	dst.history = cloneMessages(src.history)

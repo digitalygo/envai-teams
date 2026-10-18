@@ -15,6 +15,7 @@ import (
 var (
 	placeholderPattern      = regexp.MustCompile(`^\[([A-Za-z0-9_]+)_([1-9][0-9]{0,8})\]$`)
 	placeholderTokenPattern = regexp.MustCompile(`\[([A-Za-z0-9_]+)_([1-9][0-9]{0,8})\]`)
+	placeholderCandidate    = regexp.MustCompile(`\[[A-Za-z0-9_]+_[1-9][0-9]{0,8}\]`)
 )
 
 var categoryLabels = [...]string{
@@ -50,6 +51,24 @@ func CanonicalCategories() []string {
 
 func ValidateDictionary(dictionary map[string]string) error {
 	return validateMapping(dictionary)
+}
+
+func ValidatePlaceholderReferences(text string, dictionary map[string]string) error {
+	if !utf8.ValidString(text) {
+		return ErrInvalidText
+	}
+	if err := validateMapping(dictionary); err != nil {
+		return err
+	}
+	for _, token := range placeholderCandidate.FindAllString(text, -1) {
+		if _, _, ok := parsePlaceholder(token); !ok {
+			return ErrPlaceholder
+		}
+		if _, ok := dictionary[token]; !ok {
+			return ErrPlaceholder
+		}
+	}
+	return nil
 }
 
 func isCanonicalCategory(label string) bool {

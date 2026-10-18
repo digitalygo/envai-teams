@@ -42,6 +42,7 @@ var (
 	ErrRequestTooLarge    = errors.New("pii: analysis request too large")
 	ErrResponseTooLarge   = errors.New("pii: analysis response too large")
 	ErrTransport          = errors.New("pii: analysis transport failure")
+	ErrPrivacyBoundary    = errors.New("pii: privacy boundary failure")
 )
 
 type Scope struct {

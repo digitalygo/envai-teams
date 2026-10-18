@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/wiki"
@@ -87,6 +88,10 @@ func (rt *Runtime) executeWikiTool(ctx context.Context, st *turnState, call Tool
 	}
 	result, err := service.Execute(ctx, st.wikiActor(), call.Name, args)
 	if err != nil {
+		if errors.Is(err, ErrPrivacyBoundary) {
+			st.failPrivacy()
+			return StructuredToolError("pii_protection_failed", "privacy protection failed"), true
+		}
 		return StructuredToolError(wiki.ErrorCode(err), err.Error()), true
 	}
 	encoded, err := json.Marshal(result)

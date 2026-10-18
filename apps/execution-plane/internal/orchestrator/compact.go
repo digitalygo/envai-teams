@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"errors"
 	"fmt"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 	"log"
@@ -92,6 +93,9 @@ func (rt *Runtime) maybeCompact(st *turnState) error {
 		return err
 	}
 	compact, err := rt.compactHistory(st, idx)
+	if errors.Is(err, ErrPrivacyBoundary) {
+		return err
+	}
 	if err != nil {
 		// Compaction failure must not kill the turn: log, skip, retry at the
 		// next boundary once the estimated tokens grow.
@@ -123,7 +127,7 @@ func (rt *Runtime) compactHistory(st *turnState, idx int) (string, error) {
 		{Role: "user", Content: renderConversation(st.history[:idx])},
 	}
 	finishCost := usage.BeginCost(st.ctx)
-	res, err := rt.provider.Chat(usage.WithPurpose(st.ctx, "compaction", st.team.Orchestrator.ID), st.model, msgs, nil)
+	res, err := st.provider.Chat(usage.WithPurpose(st.ctx, "compaction", st.team.Orchestrator.ID), st.model, msgs, nil)
 	finishCost(providerCostObservation(res, err))
 	st.lifecycle.addUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
 	if err != nil {

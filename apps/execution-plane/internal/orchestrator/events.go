@@ -13,6 +13,7 @@ const (
 	EventTurnCancelled          = "turn.cancelled"
 	EventTurnFailed             = "turn.failed"
 	EventTurnSteered            = "turn.steered"
+	EventTurnDictionaryDelta    = "turn.dictionary.delta"
 	EventChatTitleUpdated       = "chat.title.updated"
 	EventAgentStarted           = "agent.started"
 	EventAgentPlan              = "agent.plan"

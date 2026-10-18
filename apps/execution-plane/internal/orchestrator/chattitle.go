@@ -220,6 +220,9 @@ func (rt *Runtime) ensureChatTitle(st *turnState) error {
 	if st.ctx.Err() != nil {
 		return errTurnCancelled
 	}
+	if errors.Is(callErr, ErrPrivacyBoundary) {
+		return &codedError{code: "pii_protection_failed", err: errors.New("privacy protection failed")}
+	}
 	if callErr != nil || title == "" {
 		input := lastUserMessage(st)
 		title = fallbackChatTitle(input)
@@ -261,7 +264,7 @@ func (rt *Runtime) generateChatTitle(st *turnState) (string, ProviderResponse, e
 	ctx, cancel := context.WithTimeout(st.ctx, timeout)
 	defer cancel()
 	finishCost := usage.BeginCost(st.ctx)
-	res, err := rt.provider.Chat(usage.WithPurpose(ctx, "title", st.team.Orchestrator.ID), st.model, []Message{
+	res, err := st.provider.Chat(usage.WithPurpose(ctx, "title", st.team.Orchestrator.ID), st.model, []Message{
 		{Role: "system", Content: chatTitleSystemPrompt},
 		{Role: "user", Content: input},
 	}, nil)

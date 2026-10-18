@@ -112,17 +112,21 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		var err error
 		var streamed string
 		finishCost := usage.BeginCost(ctx)
-		if sp, ok := rt.provider.(StreamingProvider); ok {
+		if sp, ok := child.st.provider.(StreamingProvider); ok {
 			res, err = sp.ChatStream(ctx, c.Model, history, tools, func(delta string) error {
 				streamed += delta
 				return child.st.emit(EventAgentTextDelta, child.agent, map[string]any{"delta": delta})
 			})
 		} else {
-			res, err = rt.provider.Chat(ctx, c.Model, history, tools)
+			res, err = child.st.provider.Chat(ctx, c.Model, history, tools)
 		}
 		finishCost(providerCostObservation(res, err))
 		child.addProviderUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
 		if err != nil {
+			if errors.Is(err, ErrPrivacyBoundary) {
+				child.st.failPrivacy()
+				return "", err
+			}
 			if ctx.Err() != nil {
 				return "", errChildCancelled
 			}
@@ -173,6 +177,14 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					history = append(history, Message{Role: "tool", Content: output, ToolCallID: tc.ID})
 					continue
 				}
+				toolCall := tc
+				if child.st.req.PrivacyTurn != nil {
+					toolCall, err = resolveLocalToolReferences(child.st.req.PrivacyTurn, tc)
+					if err != nil {
+						child.st.failPrivacy()
+						return "", PrivacyBoundaryError(err)
+					}
+				}
 				callID := NewCallID()
 				if err := child.st.emit(EventAgentToolStart, child.agent, map[string]any{
 					"call_id":   callID,
@@ -189,9 +201,12 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 				var isError bool
 				var usage map[string]any
 				if rt.wikiService() != nil && wiki.Allowed("retrieval", tc.Name) {
-					content, isError = rt.executeWikiTool(toolCtx, child.st, tc)
+					content, isError = rt.executeWikiTool(toolCtx, child.st, toolCall)
 				} else {
-					content, _, isError, usage = rt.executeSubagentTool(ctx, child.st.fs, ce, tc)
+					content, _, isError, usage = rt.executeSubagentTool(ctx, child.st.fs, ce, toolCall)
+				}
+				if ctx.Err() != nil {
+					return "", errChildCancelled
 				}
 				cost, unknown, _ := toolCosts.freeze()
 				if usage == nil {

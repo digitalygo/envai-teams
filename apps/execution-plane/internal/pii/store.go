@@ -108,6 +108,9 @@ func (s *PostgresStore) Begin(ctx context.Context, scope Scope, claim Claim, see
 		if !mappingSubset(existingTurn.state.Seed, current.dictionary) || !mappingSubset(existingTurn.state.Delta, current.dictionary) {
 			return Snapshot{}, ErrCorrupt
 		}
+		if err = updateJournalPrivacyMetadata(ctx, tx, scope, claim, current.revision); err != nil {
+			return Snapshot{}, err
+		}
 		if err = tx.Commit(ctx); err != nil {
 			return Snapshot{}, fmt.Errorf("pii: commit begin replay: %w", err)
 		}
@@ -161,6 +164,9 @@ func (s *PostgresStore) Begin(ctx context.Context, scope Scope, claim Claim, see
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO pii_dictionary_turns(turn_id,chat_id,user_id,workspace_id,claim_token,claim_fence,revision,envelope,expires_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,$7,$8,clock_timestamp(),clock_timestamp())`, claim.TurnID, scope.ChatID, scope.UserID, scope.WorkspaceID, claim.Token, claim.Fence, sealedTurn, expires); err != nil {
 		return Snapshot{}, fmt.Errorf("pii: insert turn: %w", err)
+	}
+	if err = updateJournalPrivacyMetadata(ctx, tx, scope, claim, scopeRevision); err != nil {
+		return Snapshot{}, err
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return Snapshot{}, fmt.Errorf("pii: commit begin: %w", err)
@@ -263,6 +269,9 @@ func (s *PostgresStore) Save(ctx context.Context, scope Scope, claim Claim, expe
 	if tag.RowsAffected() != 1 {
 		return Snapshot{}, ErrRevision
 	}
+	if err = updateJournalPrivacyMetadata(ctx, tx, scope, claim, scopeRevision); err != nil {
+		return Snapshot{}, err
+	}
 	if err = tx.Commit(ctx); err != nil {
 		return Snapshot{}, fmt.Errorf("pii: commit save: %w", err)
 	}
@@ -364,6 +373,13 @@ func (s *PostgresStore) Fork(ctx context.Context, source, destination Scope) (Sn
 		return Snapshot{}, err
 	}
 	if !sourceState.exists {
+		history, historyErr := hasTurnHistory(ctx, tx, source)
+		if historyErr != nil {
+			return Snapshot{}, historyErr
+		}
+		if history {
+			return Snapshot{}, ErrCorrupt
+		}
 		return Snapshot{}, ErrNotFound
 	}
 	if !sourceState.live {
@@ -510,6 +526,17 @@ func lockJournal(ctx context.Context, tx pgx.Tx, scope Scope, claim Claim) error
 		return fmt.Errorf("pii: lock turn journal: %w", err)
 	}
 	if token != claim.Token || fence != claim.Fence || status != "running" || !live {
+		return ErrClaim
+	}
+	return nil
+}
+
+func updateJournalPrivacyMetadata(ctx context.Context, tx pgx.Tx, scope Scope, claim Claim, revision int64) error {
+	tag, err := tx.Exec(ctx, `UPDATE execution_turn_journal SET completion_payload=jsonb_set(jsonb_set(COALESCE(completion_payload,'{}'::jsonb),'{anonymize}','true'::jsonb,true),'{dictionary_revision}',to_jsonb($5::bigint),true),updated_at=clock_timestamp() WHERE turn_id=$1 AND chat_id=$2 AND user_id=$3 AND workspace_id=$4 AND claim_token=$6 AND fence=$7 AND status='running' AND lease_expires_at>clock_timestamp()`, claim.TurnID, scope.ChatID, scope.UserID, scope.WorkspaceID, revision, claim.Token, claim.Fence)
+	if err != nil {
+		return fmt.Errorf("pii: update turn privacy metadata: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
 		return ErrClaim
 	}
 	return nil
