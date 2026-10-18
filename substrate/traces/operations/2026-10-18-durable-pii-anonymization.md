@@ -1,0 +1,85 @@
+---
+status: completed
+created_at: 2026-10-18
+files_edited:
+  - apps/execution-plane/internal/pii/service.go
+  - apps/execution-plane/internal/pii/store.go
+  - apps/execution-plane/internal/pii/crypto.go
+  - apps/execution-plane/internal/chat/privacy.go
+  - apps/execution-plane/internal/gateway/handlers.go
+  - apps/execution-plane/internal/gateway/pii.go
+  - apps/execution-plane/internal/orchestrator/privacy.go
+  - apps/execution-plane/internal/orchestrator/turn_journal.go
+  - apps/control-plane/database/migrations/2026_10_17_000001_create_pii_dictionary_tables.php
+  - apps/control-plane/app/Jobs/PrunePiiDictionaries.php
+  - apps/control-plane/app/Services/ChatAttachments/MessagePreparation.php
+  - apps/control-plane/config/pii.php
+  - packages/contracts/events.json
+  - packages/contracts/terminal-snapshot.json
+  - packages/contracts/openapi.yaml
+  - compose.yaml
+  - .env.example
+  - docs/guides/pii-anonymization.md
+rationale:
+  - Make anonymization optional and disabled by default while protecting every model-bound input in an opted-in turn.
+  - Recover reversible dictionaries after gateway crashes without placing mappings in agent context or metadata-only records.
+  - Reuse the alpha attachment intake, standard-library authenticated encryption and existing pgx instead of adding dependencies.
+supporting_docs:
+  - ../plans/2026-10-17-durable-pii-anonymization.md
+  - ../../../docs/guides/pii-anonymization.md
+  - ../../../docs/agent-team-protocol.md
+  - ../../../apps/control-plane/substrate/directives/security/DRC-opt-in-pii-anonymization.md
+---
+
+# Durable opt-in PII anonymization
+
+## Summary of changes
+
+Implemented opt-in `anonymize` and request `dictionary` in Envai Teams, with `false` as the default. Protected turns preprocess prompt, attachment projections, history and all model-bound paths, including title, compaction, subagents, tool results and in-turn wiki decisions. Initial and incremental ATP `turn.dictionary.delta` events and every terminal return the new mappings.
+
+The authoritative dictionary is encrypted in PostgreSQL and recoverable through the authenticated Go dictionary endpoint. The approved Envai PII fork upgrade adds bounded larger dictionaries and fixes seed-plus-delta reuse. The [living plan](../plans/2026-10-17-durable-pii-anonymization.md) contains the execution and gate history.
+
+## Technical reasoning
+
+- Reused `message` plus `attachment_ids` from alpha, including idempotent control-plane preparation. The opt-in path preserves seed identity in the payload hash, rejects known server-map conflicts before admission and keeps the transactional merge authoritative against concurrent changes.
+- Laravel alone owns the incremental schema for `pii_dictionary_scopes` and `pii_dictionary_turns`. Go uses claim-fenced, revision-checked DML and AES-256-GCM with scope-bound AAD, random nonces and a dedicated versioned `PII_DICTIONARY_KEK` keyring. Persistence completes before deltas or protected text are released.
+- Provider protection is per-turn, with deep copies and explicit propagation to children and wiki helpers. It never mutates a shared provider. Client tool arguments are protected before signing and remain unchanged afterward. Local resolution is limited to internal resource target identifiers and authorized subagent selection.
+- Journals, completions, traces and Redis spool remain mapping-free. Terminal dictionaries are added only to the wire or recovery copy. An explicit canonical revision zero plus a genuinely absent turn mapping can recover an empty delta; positive, unknown, expired, corrupted or unauthorized state remains fail-closed.
+- The service fork stays stateless. HTTP defaults are 10000 entries, 4096 characters per original, 1048576 aggregate characters and an 8 MiB JSON body, with documented bounded server overrides. Normalized originals keep their first placeholder across category ambiguity; a successful seed plus delta is reusable.
+- No new third-party dependency was added. The implementation reuses the existing intake, pgx, standard-library HTTP and AES-GCM, and the already-installed Unicode case-folding dependency.
+
+## Impact assessment
+
+- Teams work is on `feature/pii-anonymization`, created from `origin/alpha` at `b68653eff78ca81bfdb88d85cc2edd017b711be0`. The separate load-test branch was not used as the implementation baseline.
+- The fork is on `feature/teams-pii-integration` at the original `a3fe339` base. Its pre-existing dirty work was preserved and separated from this task through a working-copy snapshot; it was not incidentally committed.
+- Raw Mistral OCR is permitted before text preprocessing. Earlier uploads and independent background wiki ingestion cannot inherit a later message flag retroactively. This is a model-input pseudonymization boundary, not a certification of zero PII in arbitrary generated text.
+- Deployment is not performed. Activation requires compatible PII and control/execution images, draining all old gateways that ignore the new field, Laravel migration, restricted grants on the two tables, service credentials and the dedicated KEK. The guide documents key rotation, backups, limits, recovery and daily pruning; a retention-only refresh does not rewrap old envelopes.
+- The running VPN PII API and proxy remain unchanged and healthy. No push, production migration, training or live model/provider/OCR test was performed.
+
+## Validation steps
+
+The leader independently executed and inspected the deterministic checks, reviewed the actual changes and verified frozen-source continuity. Two isolated runtime candidates passed tests, build and vet; candidate B was selected for its more complete recovery path after bounded semantic corrections. Race worktrees and branches were removed after verified integration.
+
+| Check | Verified result |
+| --- | --- |
+| Full Go suite | PASS with race detector, real isolated PostgreSQL and Redis, and private Python HTTP fixture |
+| Cross-repository API | PASS with the current Python guardrail modules, a synthetic detector, seed 300, local validation and direct HTTP conflict checks |
+| Full Laravel suite | 2911 passed, 13479 assertions; 12 existing media-keyring Redis opt-in skips unchanged |
+| Laravel delta and contracts | 54 passed, 679 assertions |
+| Envai PII Python suite | 458 passed; the same suite passed with tracing active before imports |
+| Repository static tests | 254 passed |
+| Debug UI tests | 158 passed |
+| Formatting and builds | Go vet, build, gofmt, PHP Pint, OpenAPI copy equality and whitespace checks passed |
+
+Executable delta line coverage, independently mapped to current sources:
+
+- Go: 2289/2563, 89.31%; since the foundation cursor: 1445/1614, 89.53%.
+- PHP application delta: 111/112, 99.11%; the request and pruner are fully covered.
+- Python fork delta: 116/116, 100%.
+- Declarative schema, contracts, configuration and Markdown have coverage N/A; their migration, parsing, contract and static checks ran. Tests were not weakened, deleted or newly skipped to obtain a pass.
+
+The final quality judgment and focused runtime security review both returned PASS on the same frozen r3 source. Cursor manifest SHA256: `461eab059688136a0acb97ec5b5d73eedd5455d5f2756159d2b8315652597431`; whole-session manifest: `fabdfbf31ceb5b5bee051da0e423941a2adaf672abca3a137b7d0fa2488a6368`. The unchanged service-fork slice retains its earlier security PASS and source manifest `5fa8061f2290e4535edee670d6c6cda2519c5480f566c3af8721bb936d0cb972`.
+
+Detailed logs, frozen manifests, source snapshots and coverage reports remain under `/tmp/envai-pii-integration-20261017/`. The ledger records rejected early measurements and failed harness runs, including the corrected fixture IP collision and tracing before imports. Optional `goimports` was unavailable; repository-declared formatting, vet and build checks passed.
+
+All owned test containers, networks, volumes, copied toolchain, caches and synthetic credentials were removed. Only evidence and reproduction scripts remain. Shared images and pre-existing volumes were preserved. The original untracked binary and research files retain their initial hashes; the VPN API `e7b7be1530a9` and proxy `3acb9d9db113` remain healthy, with `GET /health` independently returning HTTP 200 and model readiness.

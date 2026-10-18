@@ -354,20 +354,14 @@ func protectText(ctx context.Context, turn *pii.Turn, text string) (string, erro
 	if pii.ContainsDataURI(text) {
 		return "", pii.ErrUnsupportedJSON
 	}
-	if len(text) >= 128 && base64Payload(text) {
+	if len(text) >= 128 && pii.IsBase64Payload(text) {
 		return "", pii.ErrUnsupportedJSON
 	}
 	return turn.Text(ctx, text)
 }
 
 func base64Payload(text string) bool {
-	for _, character := range text {
-		if (character >= 'A' && character <= 'Z') || (character >= 'a' && character <= 'z') || (character >= '0' && character <= '9') || character == '+' || character == '/' || character == '-' || character == '_' || character == '=' {
-			continue
-		}
-		return false
-	}
-	return true
+	return pii.IsBase64Payload(text)
 }
 
 func protectManifest(ctx context.Context, turn *pii.Turn, manifest []attachments.Manifest) ([]attachments.Manifest, error) {

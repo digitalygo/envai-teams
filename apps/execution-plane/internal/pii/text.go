@@ -2,6 +2,16 @@ package pii
 
 import "strings"
 
+func IsBase64Payload(value string) bool {
+	for _, character := range value {
+		if (character >= 'A' && character <= 'Z') || (character >= 'a' && character <= 'z') || (character >= '0' && character <= '9') || character == '+' || character == '/' || character == '-' || character == '_' || character == '=' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func ContainsDataURI(value string) bool {
 	lower := strings.ToLower(value)
 	for offset := 0; offset < len(lower); {

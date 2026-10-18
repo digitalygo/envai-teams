@@ -155,6 +155,7 @@ chat created (control plane) ──message──▶ turn in progress ──turn.
 
 ```text
 POST /api/v1/atp/v3/chats/{chat_id}/messages        send a message (starts a turn)
+GET  /api/v1/atp/v3/chats/{chat_id}/dictionary      recover chat dictionary or turn delta (?turn_id=<id>)
 GET  /api/v1/atp/v3/chats/{chat_id}/events          SSE stream; ?after=<seq> for replay
 POST /api/v1/atp/v3/chats/{chat_id}/cancel          stop the active turn
 POST /api/v1/atp/v3/chats/{chat_id}/restore         rehydrate from client-held context (after eviction)
@@ -169,13 +170,59 @@ GET  /api/v1/atp/v3/capabilities                    advertised protocol metadata
 
 ```json
 POST /api/v1/atp/v3/chats/{chat_id}/messages
-{ "message": "..." }
+{
+  "message": "...",
+  "attachment_ids": [],
+  "anonymize": false,
+  "dictionary": {}
+}
 ```
 
-The server emits `turn.started` with the message as the turn's input.
-Rejected with `409 turn_in_progress` when a turn is already in progress, and
-with `503 server_error` (code `gateway_draining`) while the gateway is
-draining for shutdown, in which case no turn starts.
+The server responds `202 Accepted` with `status`, `turn_id`, `attachment_ids`
+(defaulting to `[]` when omitted), and `"anonymize": true` when opt-in PII
+anonymization is enabled for the turn. It emits `turn.started` as the first
+event of the turn with the user message (sanitized with `[LABEL_N]`
+placeholders when `anonymize: true`) as `input`. When `anonymize: true`, the
+gateway commits any newly allocated mappings before `turn.started` and emits an
+initial `turn.dictionary.delta` event immediately after `turn.started` (even
+when `dictionary_delta` is `{}`) and before any model inference or agent
+events. Subsequent `turn.dictionary.delta` events are emitted immediately after
+durable commit and before dependent new content uses the newly allocated
+placeholders.
+
+`anonymize` defaults to `false`; non-boolean or duplicated values fail with
+`422 invalid_anonymize`, and a malformed `dictionary`, or a non-empty
+`dictionary` when `anonymize` is not `true`, fails with `422
+invalid_dictionary` (an empty `{}` is accepted). Any v3 message body may be up to
+8 MiB at the route; without `anonymize: true` the handler still enforces the
+configured `COMPLETION_BODY_LIMIT`. Rejected with `409 turn_in_progress` when
+a turn is already in progress, with `503 server_error` (code
+`gateway_draining`) while the gateway is draining for shutdown, and with `503
+server_error` (code `pii_unavailable`) when `anonymize: true` is requested but
+the PII service is not configured. See [opt-in PII anonymization](guides/pii-anonymization.md).
+
+### Recover dictionary
+
+```text
+GET /api/v1/atp/v3/chats/{chat_id}/dictionary
+GET /api/v1/atp/v3/chats/{chat_id}/dictionary?turn_id=cmpl_...
+```
+
+Returns `200 OK` with `Cache-Control: no-store` and the authenticated caller's
+current chat dictionary (`{ chat_id, dictionary, dictionary_revision }`) when
+`turn_id` is omitted, or the cumulative post-seed delta allocated during a
+specific turn (`{ chat_id, turn_id, dictionary_delta, dictionary_revision }`)
+when `?turn_id=<turn_id>` is supplied. Unknown or foreign chats and turns
+return `404 not_found`, a `turn_id` longer than 80 characters returns `422
+invalid_turn_id`, and unconfigured, expired, or corrupted dictionary state
+returns `503` (`pii_unavailable` or `dictionary_unavailable`). The route is
+read-only but still a v3 route: a request without
+`X-Envai-Contract-Version: 3` negotiates legacy version `2` and receives `426
+contract_upgrade_required`, and a malformed or unsupported header value
+receives `400 unsupported_contract_version`. Ownership is resolved before PII
+configuration, so an unknown or foreign chat returns `404` even when the PII
+service is not configured. Full request and response examples are in the
+[PII anonymization guide](guides/pii-anonymization.md#recovering-the-chat-dictionary-or-a-turn-delta).
 
 ### Stream events
 
@@ -270,6 +317,11 @@ Restore schedules persistence asynchronously and the accepted response does not
 acknowledge durable storage. Reconnection can hydrate from the gateway's stored
 context when available and readable; DB/JSON failures degrade to empty history.
 Restore is the explicit path for client-held context across an eviction window.
+When `orchestrator_context` contains no canonical `[LABEL_N]` placeholder
+references, restore completes without consulting PII dictionary storage; when
+any entry or assistant tool-call argument references a `[LABEL_N]` token, the
+gateway recovers the chat's active dictionary scope and rejects missing,
+expired, or unmapped references with `422 validation_error`.
 
 ### Fork
 
@@ -284,7 +336,11 @@ The client creates the destination chat first through the control plane
 gateway validates that the destination chat exists, belongs to the same
 workspace and user, and has no history and no active turn. The source must also
 be idle; an active source turn answers `409`, while destination validation
-violations answer `422`.
+violations answer `422`. When the source chat holds a live PII dictionary
+scope, fork re-encrypts the dictionary at `revision = 1` under the destination
+chat's additional authenticated data (AAD); if the source history contains
+`[LABEL_N]` placeholders without a valid live source dictionary, fork fails
+closed with `422`.
 
 After a successful fork, sending the first message to the destination chat
 starts execution from the copied history of the source chat at the fork point.
@@ -292,15 +348,18 @@ The two chats evolve independently afterwards.
 
 ### Capabilities
 
-Returns protocol metadata and positive feature discovery. The current Envai
-`alpha` response advertises exactly the 18 event types the gateway emits:
+Returns protocol metadata and positive feature discovery. The base Envai
+`alpha` response advertises 18 emitted event types:
 `ping`, `turn.started`, `chat.title.updated`, `turn.completed`, `turn.cancelled`,
 `turn.failed`, `turn.steered`, `agent.started`, `agent.text.delta`,
 `agent.text.done`, `agent.delegated`, `agent.tool.start`, `agent.tool.complete`,
 `agent.tool.request`, `agent.tool.result`, `agent.context.compacting`,
-`agent.context.compacted` and `agent.done`. `families` contains `turn`, `agent`
+`agent.context.compacted` and `agent.done` (plus `turn.dictionary.delta` when
+opt-in PII anonymization is configured on the gateway). `families` contains `turn`, `agent`
 and `chat`, and `features` lists `replay`, `fork`, `restore`, `ping`,
-`background_delegation`, `client_tools` and `chat_title`; `steer` and `approval`
+`background_delegation`, `client_tools` and `chat_title` (plus `chat_attachments`
+when `CHAT_ATTACHMENTS_ENABLED=true` and `pii_anonymization` when the PII
+service is configured); `steer` and `approval`
 are notably absent even though `turn.steered` and the `approval.*` shapes exist
 in the schema. Clients must use `features` to enable optional behavior, treat
 `event_types` as the current emitted union rather than a parser allowlist, and
@@ -308,22 +367,34 @@ never infer approval support from event names alone.
 
 ## 7. Events
 
-`events.json` declares 29 event types. The current gateway emits and advertises
-18 of them; the other declared types are reserved and schema-valid but not
-emitted. The sections below describe the full taxonomy.
+`events.json` declares 30 event types. The current gateway emits and advertises
+18 base types (19 when `pii_anonymization` is configured, adding
+`turn.dictionary.delta`); the other declared types are reserved and schema-valid
+but not emitted. The sections below describe the full taxonomy.
 
 ### Chat and turn
 
-- `turn.started`: `{ turn_id, input }`. The user message is the turn trigger.
-- `turn.completed`: `{ turn_id, usage, cost, chat_usage, chat_cost, finish_reason }`
-- `turn.cancelled`: `{ turn_id, reason, usage, cost, chat_usage, chat_cost }`
-- `turn.failed`: `{ turn_id, code, message, usage, cost, chat_usage, chat_cost }`
+- `turn.started`: `{ turn_id, input, attachments? }`. The user message is the turn trigger (sanitized with `[LABEL_N]` placeholders when `anonymize: true`).
+- `turn.dictionary.delta`: `{ turn_id, dictionary_delta, dictionary_revision }`. Emitted on `anonymize: true` turns immediately after `turn.started` (even when `dictionary_delta` is `{}`) and before any model inference or agent events, and again after each durable commit that allocates new post-seed placeholders before dependent content uses them.
+- `turn.completed`: `{ turn_id, usage, cost, chat_usage, chat_cost, finish_reason, anonymize?, dictionary_revision?, dictionary_delta?, billing?, usage_cost? }`
+- `turn.cancelled`: `{ turn_id, reason, usage, cost, chat_usage, chat_cost, anonymize?, dictionary_revision?, dictionary_delta?, billing?, usage_cost? }`
+- `turn.failed`: `{ turn_id, code, message, usage, cost, chat_usage, chat_cost, anonymize?, dictionary_revision?, dictionary_delta?, billing?, usage_cost? }`
 - `turn.steered`: `{ turn_id, text, target_agent_id? }`
 - `chat.title.updated`: `{ title }`. The persisted chat title changed. `agent`
   is null, `turn_id` is the current turn, and `title` is a nonblank single-line
   string of at most 255 Unicode code points. The event is emitted during the
   turn after the write succeeds and never for an unchanged title.
 - `ping`: `{}`
+
+On `anonymize: true` turns, all three terminal events (`turn.completed`,
+`turn.cancelled`, and `turn.failed`) include `anonymize: true`,
+`dictionary_revision`, and the cumulative post-seed `dictionary_delta` on the
+live wire and terminal recovery copies, while `chat_events` trace rows,
+`completions`, `execution_turn_journal`, and Redis spool keys never store
+dictionary mappings. The only durable privacy metadata is `anonymize: true` and
+`dictionary_revision` inside `execution_turn_journal.completion_payload` and the
+immutable `terminal_snapshot`; the `completions` table has no such columns, and
+trace rows drop the dictionary fields.
 
 Known payloads validate strictly; an unknown `type` still validates as a plain
 envelope. `Usage` is mandatory on every event that carries it; its provider cost may be unknown,
@@ -582,9 +653,15 @@ POST /api/v1/atp/v3/chats/{chat_id}/restore
 
 The first element is the compacted context from the last
 `agent.context.compacted`. Subsequent elements are the orchestrator's assistant
-messages. Subagents are not restored: they are ephemeral and their synthesis
-is already in the orchestrator output. After restore, the next message starts
-a turn from the reconstructed orchestrator state.
+messages (assistant entries may also carry optional `tool_calls` with `id`,
+`name`, and `arguments`, as documented by the OpenAPI
+`OrchestratorContextItem` schema). Legacy plain-text context without
+canonical `[LABEL_N]` placeholder tokens bypasses PII dictionary recovery;
+context containing `[LABEL_N]` references requires a valid non-expired chat
+dictionary mapping for every referenced placeholder. Subagents are not restored:
+they are ephemeral and their synthesis is already in the orchestrator output.
+After restore, the next message starts a turn from the reconstructed
+orchestrator state.
 
 ## 15. Fork
 
@@ -617,15 +694,17 @@ Three rules keep the protocol evolvable.
    deprecation window.
 
 `GET /api/v1/atp/v3/capabilities` tells a client which families and features a server
-emits, so it adapts without guessing. The current response lists exactly the 18
-emitted event types and the features `replay`, `fork`, `restore`, `ping`,
-`background_delegation`, `client_tools` and `chat_title`; declaration-only
+emits, so it adapts without guessing. The current response lists the 18 base
+emitted event types (plus `turn.dictionary.delta` when PII anonymization is
+configured) and the base features `replay`, `fork`, `restore`, `ping`,
+`background_delegation`, `client_tools` and `chat_title` (plus
+`chat_attachments` and `pii_anonymization` when enabled); declaration-only
 types in `events.json` are valid but not advertised.
 
 ## 17. Sequence examples
 
 The sequences below are normative protocol examples. The current gateway emits
-only the 18 types listed in section 7; for example it does not emit
+only the 18 base types (19 with `turn.dictionary.delta`) listed in section 7; for example it does not emit
 `agent.plan` or the approval family. The blocks omit `ping` and the first-turn
 `chat.title.updated` unless they are the subject.
 
@@ -673,6 +752,22 @@ agent.tool.request { call_id: "...", tool_name: "lookup_order", kind: "client", 
 agent.tool.result { call_id: "...", output: "..." }   // echoed from tool-output
 ```
 
+### Opted-in PII turn
+
+```text
+POST /api/v1/atp/v3/chats/cht_01.../messages { "message": "Email mario@example.com", "anonymize": true }
+→ 202 Accepted { "status": "accepted", "turn_id": "cmpl_01...", "attachment_ids": [], "anonymize": true }
+
+turn.started { input: "Email [EMAIL_1]" }
+turn.dictionary.delta { dictionary_delta: { "[EMAIL_1]": "mario@example.com" }, dictionary_revision: 1 }
+agent.started { role: "orchestrator" }
+agent.text.delta { delta: "...[EMAIL_1]..." }
+turn.completed { anonymize: true, dictionary_revision: 1, dictionary_delta: { "[EMAIL_1]": "mario@example.com" }, ... }
+```
+
+The dictionary events are wire-only. After a disconnect, recover the mapping
+through `GET /api/v1/atp/v3/chats/{chat_id}/dictionary`.
+
 ### Fork
 
 ```text
@@ -687,6 +782,6 @@ agent.started { role: "orchestrator" }
 
 ## Durable terminal metadata on completion GET
 
-The existing owner/workspace/chat-scoped completion GET may include `terminal_snapshot`: an immutable object with `event_id`, `occurred_at`, `event_type` (`turn.completed`, `turn.cancelled` or `turn.failed`) and `data`. Legacy records may omit it or return null. The data is terminal metadata only: `turn_id`, usage/cost, optional chat lifetime totals (`chat_usage`, `chat_cost`) and the applicable finish reason, cancellation reason or sanitized failure code/message. The chat totals use ATP usage fields with nullable USD costs and are frozen before the journal write, like the rest of the terminal data. Older crash-recovered snapshots may omit chat totals or have a smaller metadata set. The snapshot is not an ATP replay envelope and does not contain or recover assistant response text, input text or streamed deltas.
+The existing owner/workspace/chat-scoped completion GET may include `terminal_snapshot`: an immutable object with `event_id`, `occurred_at`, `event_type` (`turn.completed`, `turn.cancelled` or `turn.failed`) and `data`. Legacy records may omit it or return null. The data is terminal metadata only: `turn_id`, usage/cost, optional chat lifetime totals (`chat_usage`, `chat_cost`), optional `anonymize: true` and `dictionary_revision` on privacy-protected turns, and the applicable finish reason, cancellation reason or sanitized failure code/message. The chat totals use ATP usage fields with nullable USD costs and are frozen before the journal write, like the rest of the terminal data. Older crash-recovered snapshots may omit chat totals or have a smaller metadata set. The snapshot is not an ATP replay envelope and never contains or recovers assistant response text, input text, streamed deltas, or `dictionary_delta` mappings (recover mappings via `GET /api/v1/atp/v3/chats/{chat_id}/dictionary`).
 
 Late provider-cost reconciliation can advance the completion's current `usage_cost.revision` and `cost_usd` without altering snapshot identity, occurrence time or data. Read current costs from the completion, not from the immutable historical snapshot. For a tracked scope, legacy `cost_usd` is populated only for a complete USD-only total, or zero for a closed scope with no invocations; pending and non-USD/mixed-currency totals remain null. Historical records without a tracked scope preserve their existing legacy value. No currency conversion or customer charge is implied.

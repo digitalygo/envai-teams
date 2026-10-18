@@ -90,6 +90,10 @@ func (a *api) chatByRequest(w http.ResponseWriter, r *http.Request) (*chat.Chat,
 	return c, true
 }
 
+func invalidDictionaryError(err error) bool {
+	return errors.Is(err, pii.ErrDictionaryConflict) || errors.Is(err, pii.ErrInvalidDictionary) || errors.Is(err, pii.ErrInvalidKey) || errors.Is(err, pii.ErrDictionaryLimit)
+}
+
 // parseAfter reads the SSE replay cursor; a missing value means 0, and any
 // non-integer or negative value is rejected.
 func parseAfter(r *http.Request) (int64, bool) {
@@ -202,6 +206,17 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		prepared = &value
+	}
+	if anonymize && (prepared == nil || !prepared.Accepted) {
+		err := a.piiService.ValidateSeed(r.Context(), pii.Scope{UserID: c.UserID(), WorkspaceID: c.WorkspaceID(), ChatID: c.ChatID()}, dictionary)
+		if err != nil {
+			if invalidDictionaryError(err) {
+				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_dictionary", "dictionary is invalid or conflicts with existing chat state")
+			} else {
+				writeErrorCode(w, http.StatusServiceUnavailable, "server_error", "pii_unavailable", "privacy protection is unavailable")
+			}
+			return
+		}
 	}
 	var startErr error
 	if prepared != nil && !prepared.Accepted {

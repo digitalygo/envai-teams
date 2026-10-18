@@ -2,6 +2,27 @@ package pii
 
 import "testing"
 
+func TestIsBase64Payload(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name  string
+		value string
+		want  bool
+	}{
+		{name: "standard alphabet", value: "AAECAw==", want: true},
+		{name: "URL-safe alphabet", value: "___-", want: true},
+		{name: "invalid character", value: "AAECAw=!"},
+		{name: "unicode character", value: "é"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			if got := IsBase64Payload(test.value); got != test.want {
+				t.Fatalf("IsBase64Payload(%q) = %v, want %v", test.value, got, test.want)
+			}
+		})
+	}
+}
+
 func TestContainsDataURI(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

@@ -559,3 +559,146 @@ func TestBeginValidationRecoverForkAndJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type validateSeedStore struct {
+	Store
+	snapshot    Snapshot
+	recoverErr  error
+	recoverCall int
+	turnID      string
+}
+
+func (s *validateSeedStore) Recover(_ context.Context, _ Scope, turnID string) (Snapshot, error) {
+	s.recoverCall++
+	s.turnID = turnID
+	return s.snapshot, s.recoverErr
+}
+
+func TestValidateSeedTreatsMissingScopeAsFreshAndSkipsEmptyOverlay(t *testing.T) {
+	t.Parallel()
+	store := &validateSeedStore{recoverErr: ErrNotFound}
+	service, err := NewService(AnalyzerFunc(func(context.Context, string, map[string]string) (string, map[string]string, error) {
+		return "", nil, nil
+	}), store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}
+	seed := map[string]string{"[EMAIL_1]": "alice@example.test"}
+	if err = service.ValidateSeed(context.Background(), scope, seed); err != nil {
+		t.Fatal(err)
+	}
+	if store.recoverCall != 1 || store.turnID != "" {
+		t.Fatalf("recover calls=%d turnID=%q", store.recoverCall, store.turnID)
+	}
+	if err = service.ValidateSeed(context.Background(), scope, nil); err != nil {
+		t.Fatal(err)
+	}
+	if store.recoverCall != 1 {
+		t.Fatalf("empty seed made %d Recover calls", store.recoverCall-1)
+	}
+}
+
+func TestValidateSeedChecksCurrentScopeWithoutMutatingMappings(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{"[EMAIL_1]": "Alice@example.test"}
+	store := &validateSeedStore{snapshot: Snapshot{Dictionary: base, Revision: 4}}
+	service, err := NewService(AnalyzerFunc(func(context.Context, string, map[string]string) (string, map[string]string, error) {
+		return "", nil, nil
+	}), store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}
+	for _, test := range []struct {
+		name string
+		seed map[string]string
+		want error
+	}{
+		{name: "placeholder rebind", seed: map[string]string{"[EMAIL_1]": "bob@example.test"}, want: ErrDictionaryConflict},
+		{name: "normalized alias", seed: map[string]string{"[FULLNAME_1]": "  ALICE@example.test  "}, want: ErrDictionaryConflict},
+		{name: "valid extension", seed: map[string]string{"[ORG_1]": "Envai"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			before := cloneSnapshot(store.snapshot)
+			seedBefore := make(map[string]string, len(test.seed))
+			for key, value := range test.seed {
+				seedBefore[key] = value
+			}
+			err := service.ValidateSeed(context.Background(), scope, test.seed)
+			if test.want != nil && !errors.Is(err, test.want) {
+				t.Fatalf("validation error=%v, want %v", err, test.want)
+			}
+			if test.want == nil && err != nil {
+				t.Fatal(err)
+			}
+			if !maps.Equal(store.snapshot.Dictionary, before.Dictionary) || !maps.Equal(test.seed, seedBefore) {
+				t.Fatal("validation mutated an input mapping")
+			}
+		})
+	}
+}
+
+func TestValidateSeedRejectsInvalidInputBeforeRecovery(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name  string
+		scope Scope
+		seed  map[string]string
+		want  error
+	}{
+		{name: "invalid scope", scope: Scope{}, seed: map[string]string{"[EMAIL_1]": "alice@example.test"}, want: ErrInvalidScope},
+		{name: "invalid mapping", scope: Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, seed: map[string]string{"bad": "alice@example.test"}, want: ErrInvalidDictionary},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store := &validateSeedStore{}
+			service, err := NewService(AnalyzerFunc(func(context.Context, string, map[string]string) (string, map[string]string, error) {
+				return "", nil, nil
+			}), store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = service.ValidateSeed(context.Background(), test.scope, test.seed); !errors.Is(err, test.want) {
+				t.Fatalf("validation error=%v, want %v", err, test.want)
+			}
+			if store.recoverCall != 0 {
+				t.Fatalf("invalid input made %d Recover calls", store.recoverCall)
+			}
+		})
+	}
+}
+
+func TestValidateSeedFailsClosedOnUnavailableOrInvalidCurrentState(t *testing.T) {
+	t.Parallel()
+	storeFailure := errors.New("store unavailable")
+	for _, test := range []struct {
+		name     string
+		snapshot Snapshot
+		storeErr error
+		wantErr  error
+	}{
+		{name: "corrupt", storeErr: ErrCorrupt, wantErr: ErrCorrupt},
+		{name: "expired", storeErr: ErrExpired, wantErr: ErrExpired},
+		{name: "store failure", storeErr: storeFailure, wantErr: storeFailure},
+		{name: "invalid snapshot", snapshot: Snapshot{Dictionary: nil, Revision: 1}, wantErr: ErrCorrupt},
+		{name: "missing revision", snapshot: Snapshot{Dictionary: map[string]string{}}, wantErr: ErrCorrupt},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store := &validateSeedStore{snapshot: test.snapshot, recoverErr: test.storeErr}
+			service, err := NewService(AnalyzerFunc(func(context.Context, string, map[string]string) (string, map[string]string, error) {
+				return "", nil, nil
+			}), store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seed := map[string]string{"[EMAIL_1]": "alice@example.test"}
+			err = service.ValidateSeed(context.Background(), Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, seed)
+			if !errors.Is(err, test.wantErr) {
+				t.Fatalf("validation error=%v, want %v", err, test.wantErr)
+			}
+			if store.recoverCall != 1 {
+				t.Fatalf("recover calls=%d", store.recoverCall)
+			}
+		})
+	}
+}

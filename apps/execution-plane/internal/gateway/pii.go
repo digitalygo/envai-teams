@@ -187,7 +187,7 @@ func protectDecisionText(ctx context.Context, turn *pii.Turn, value string) (str
 	if strings.TrimSpace(value) == "" {
 		return value, nil
 	}
-	if pii.ContainsDataURI(value) {
+	if pii.ContainsDataURI(value) || (len(value) >= 128 && pii.IsBase64Payload(value)) {
 		return "", pii.ErrUnsupportedJSON
 	}
 	return turn.Text(ctx, value)

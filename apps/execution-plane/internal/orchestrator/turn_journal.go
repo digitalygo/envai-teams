@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
@@ -121,6 +122,15 @@ func (rt *Runtime) RenewClaim(ctx context.Context, claim *completions.Claim) err
 	}
 	return rt.journal.Renew(ctx, *claim)
 }
+func explicitZeroDictionaryRevision(payload map[string]any) bool {
+	revision, present := payload["dictionary_revision"]
+	if !present {
+		return false
+	}
+	value, numeric := revision.(float64)
+	return numeric && value == 0
+}
+
 func (rt *Runtime) RecoverTerminal(ctx context.Context, req CompletionRequest) (Event, error) {
 	_ = rt.journal.Recover(ctx)
 	raw, err := rt.journal.TerminalSnapshot(ctx, req.CompletionID, req.UserID, req.WorkspaceID, req.ChatID, req.TeamID)
@@ -156,10 +166,15 @@ func (rt *Runtime) RecoverTerminal(ctx context.Context, req CompletionRequest) (
 		}
 		state, recoverErr := service.Recover(ctx, pii.Scope{UserID: req.UserID, WorkspaceID: req.WorkspaceID, ChatID: req.ChatID}, req.CompletionID)
 		if recoverErr != nil {
-			return Event{}, recoverErr
+			if !errors.Is(recoverErr, pii.ErrNotFound) || !explicitZeroDictionaryRevision(event.Payload) {
+				return Event{}, recoverErr
+			}
+			event.Payload["dictionary_delta"] = map[string]string{}
+			event.Payload["dictionary_revision"] = int64(0)
+		} else {
+			event.Payload["dictionary_delta"] = state.Delta
+			event.Payload["dictionary_revision"] = state.Revision
 		}
-		event.Payload["dictionary_delta"] = state.Delta
-		event.Payload["dictionary_revision"] = state.Revision
 	}
 	if event.V == protocol.Legacy {
 		validation := event

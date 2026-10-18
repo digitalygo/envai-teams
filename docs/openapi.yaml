@@ -4445,6 +4445,23 @@ components:
           type: string
           description: Compacted context summary or assistant message content
           example: 'Ecco l''analisi del traffico: 12k visitatori, +8% rispetto alla scorsa settimana.'
+        tool_calls:
+          type: array
+          description: Optional provider tool calls retained for assistant entries; omit from the compacted entry.
+          items:
+            type: object
+            required:
+            - id
+            - name
+            - arguments
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+              arguments:
+                type: string
+            additionalProperties: false
     RestoreChatRequest:
       type: object
       description: 'Payload to restore a chat from client held context. The `orchestrator_context` lists the compacted

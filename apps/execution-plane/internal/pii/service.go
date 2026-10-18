@@ -76,6 +76,34 @@ func (s *Service) Begin(ctx context.Context, scope Scope, claim Claim, seed map[
 	}, nil
 }
 
+func (s *Service) ValidateSeed(ctx context.Context, scope Scope, seed map[string]string) error {
+	if s == nil || s.analyzer == nil || s.store == nil {
+		return ErrInvalidConfig
+	}
+	if err := scope.validate(); err != nil {
+		return err
+	}
+	if err := validateMapping(seed); err != nil {
+		return err
+	}
+	if len(seed) == 0 {
+		return nil
+	}
+	current, err := s.store.Recover(ctx, scope, "")
+	if errors.Is(err, ErrNotFound) {
+		current = Snapshot{Dictionary: map[string]string{}}
+	} else {
+		if err != nil {
+			return err
+		}
+		if current.Revision < 1 || current.Dictionary == nil {
+			return ErrCorrupt
+		}
+	}
+	_, err = mergeMappings(current.Dictionary, seed)
+	return err
+}
+
 func (s *Service) Recover(ctx context.Context, scope Scope, turnID string) (Snapshot, error) {
 	return s.store.Recover(ctx, scope, turnID)
 }

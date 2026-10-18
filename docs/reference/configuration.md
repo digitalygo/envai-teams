@@ -153,6 +153,22 @@ Defined in `apps/control-plane/config/services.php` and `apps/execution-plane/in
 
 Set `EXECUTION_SIGNING_KEK` before the control plane creates signing keys, or wrap keys that already exist by running `php artisan envai:rewrap-signing-keys` (add `--force` to recreate existing envelopes). After the control plane has the value, recreate the `gateway` container so it reads the same KEK. Provide the value through your secret manager or root `.env`, never as a literal in a command line.
 
+### Opt-in PII anonymization (`PII_*`)
+
+Defined in `apps/execution-plane/internal/gateway/pii.go` and `apps/control-plane/config/pii.php`. The feature is disabled while `PII_API_URL`, `PII_API_TOKEN`, and `PII_DICTIONARY_KEK` are all empty. A partial or malformed set keeps it disabled and logs `PII anonymization opt-in disabled: invalid configuration`, and `anonymize: true` then fails with `503 pii_unavailable`.
+
+| Variable | Secret | Default | Consumers | Purpose |
+| --- | --- | --- | --- | --- |
+| `PII_API_URL` | No | Empty | Gateway | Base URL of the private PII analysis service (the gateway appends `/api/v1/analyses`). Compose does not bind any VPN URL automatically |
+| `PII_API_TOKEN` | Yes | Empty | Gateway | Bearer token for the PII service |
+| `PII_DICTIONARY_KEK` | Yes | Empty | Gateway | Base64 of 32 bytes; AES-256-GCM key for `pii_dictionary_scopes` and `pii_dictionary_turns` |
+| `PII_DICTIONARY_KEY_ID` | No | `v1` | Gateway | Identifier of the active key |
+| `PII_DICTIONARY_PREVIOUS_KEYS` | Yes | Empty | Gateway | Optional JSON object of retired key IDs to base64 32-byte keys, used to decrypt older envelopes during rotation |
+| `PII_DICTIONARY_RETENTION_DAYS` | No | `14` | Gateway, queue worker, scheduler | Retention in days (`>= 1`); the daily `PrunePiiDictionaries` job deletes expired rows |
+| `PII_ANALYSIS_TIMEOUT` | No | `90s` | Gateway | Per analysis HTTP call timeout (`> 0`, at most `5m`) |
+
+`.env.example` lists only blank secrets (`PII_API_TOKEN`, `PII_DICTIONARY_KEK`, `PII_DICTIONARY_PREVIOUS_KEYS`); Compose supplies the non-secret defaults. Size limits (`10000` dictionary entries, `4096` characters per original, `1048576` aggregate characters, `8 MiB` protected bodies, `100000` characters per analyzer call) are code constants, so Laravel `pii.dictionary.*` values do not raise the Go limits. Back up the key separately from PostgreSQL and Redis. See [Opt-in PII anonymization](../guides/pii-anonymization.md) for the activation order and [Production deployment](../self-hosting/deployment.md) for the PostgreSQL grants.
+
 ### Web search, image generation, media custody, and S3 storage
 
 Defined in `apps/execution-plane/internal/orchestrator/exa.go`, `apps/control-plane/config/services.php`, `apps/control-plane/config/envai.php`, and `apps/control-plane/config/filesystems.php`:

@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -364,5 +366,275 @@ func TestWikiDecisionsProviderProtectsCapturedRequest(t *testing.T) {
 	}
 	if _, err = protectDecisionValue(pii.WithTurn(context.Background(), turn), turn, map[string]any{"alice@example.test": "first", "[EMAIL_1]": "second"}); !errors.Is(err, pii.ErrUnsupportedJSON) {
 		t.Fatalf("colliding protected keys error=%v", err)
+	}
+}
+
+type privacyAdmissionCounts struct {
+	mu       sync.Mutex
+	claims   int
+	analyzer int
+	provider int
+}
+
+func (c *privacyAdmissionCounts) addClaim() {
+	c.mu.Lock()
+	c.claims++
+	c.mu.Unlock()
+}
+
+func (c *privacyAdmissionCounts) addAnalyzer() {
+	c.mu.Lock()
+	c.analyzer++
+	c.mu.Unlock()
+}
+
+func (c *privacyAdmissionCounts) addProvider() {
+	c.mu.Lock()
+	c.provider++
+	c.mu.Unlock()
+}
+
+func (c *privacyAdmissionCounts) snapshot() (int, int, int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.claims, c.analyzer, c.provider
+}
+
+type privacyAdmissionAnalyzer struct {
+	counts *privacyAdmissionCounts
+}
+
+func (a privacyAdmissionAnalyzer) Analyze(_ context.Context, text string, _ map[string]string) (string, map[string]string, error) {
+	a.counts.addAnalyzer()
+	return text, map[string]string{}, nil
+}
+
+type privacyAdmissionProvider struct {
+	counts *privacyAdmissionCounts
+}
+
+func (p privacyAdmissionProvider) Chat(_ context.Context, model string, _ []orchestrator.Message, _ []orchestrator.Tool) (orchestrator.ProviderResponse, error) {
+	p.counts.addProvider()
+	return orchestrator.ProviderResponse{Message: orchestrator.AssistantMessage{Role: "assistant", Content: "ok"}, Model: model}, nil
+}
+
+type privacyAdmissionStore struct {
+	mu           sync.Mutex
+	scope        map[string]string
+	recoverErr   error
+	recoverCalls int
+	beginCalls   int
+}
+
+func (s *privacyAdmissionStore) Begin(_ context.Context, _ pii.Scope, claim pii.Claim, seed map[string]string) (pii.Snapshot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.beginCalls++
+	dictionary := cloneGatewayPrivacyMap(s.scope)
+	for key, value := range seed {
+		if existing, found := dictionary[key]; found && existing != value {
+			return pii.Snapshot{}, pii.ErrDictionaryConflict
+		}
+		dictionary[key] = value
+	}
+	s.scope = cloneGatewayPrivacyMap(dictionary)
+	return pii.Snapshot{TurnID: claim.TurnID, Dictionary: dictionary, Delta: map[string]string{}, Seed: cloneGatewayPrivacyMap(dictionary), Revision: 1, TurnRevision: 1}, nil
+}
+
+func (s *privacyAdmissionStore) Save(context.Context, pii.Scope, pii.Claim, pii.Snapshot, map[string]string, map[string]string) (pii.Snapshot, error) {
+	return pii.Snapshot{}, pii.ErrRevision
+}
+
+func (s *privacyAdmissionStore) Recover(_ context.Context, _ pii.Scope, turnID string) (pii.Snapshot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.recoverCalls++
+	if s.recoverErr != nil {
+		return pii.Snapshot{}, s.recoverErr
+	}
+	if turnID != "" {
+		return pii.Snapshot{}, pii.ErrNotFound
+	}
+	return pii.Snapshot{Dictionary: cloneGatewayPrivacyMap(s.scope), Revision: 1}, nil
+}
+
+func (s *privacyAdmissionStore) Fork(context.Context, pii.Scope, pii.Scope) (pii.Snapshot, error) {
+	return pii.Snapshot{}, pii.ErrNotFound
+}
+
+func (s *privacyAdmissionStore) SetScope(scope map[string]string) {
+	s.mu.Lock()
+	s.scope = cloneGatewayPrivacyMap(scope)
+	s.mu.Unlock()
+}
+
+func (s *privacyAdmissionStore) counts() (int, int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.recoverCalls, s.beginCalls
+}
+
+type privacySeedResolver struct {
+	mu     sync.Mutex
+	first  *attachments.Request
+	result attachments.Prepared
+}
+
+func (r *privacySeedResolver) Prepare(_ context.Context, request attachments.Request) (attachments.Prepared, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	request.Dictionary = cloneGatewayPrivacyMap(request.Dictionary)
+	if r.first != nil {
+		if request.Key != r.first.Key || request.Message != r.first.Message || request.Anonymize != r.first.Anonymize || !maps.Equal(request.Dictionary, r.first.Dictionary) {
+			return attachments.Prepared{}, &attachments.Error{Status: http.StatusConflict, Code: "idempotency_conflict"}
+		}
+		result := r.result
+		result.Accepted = true
+		return result, nil
+	}
+	r.first = &request
+	result := r.result
+	result.Message = request.Message
+	result.Input = request.Message
+	result.Anonymize = request.Anonymize
+	r.result = result
+	return result, nil
+}
+
+func cloneGatewayPrivacyMap(source map[string]string) map[string]string {
+	result := make(map[string]string, len(source))
+	for key, value := range source {
+		result[key] = value
+	}
+	return result
+}
+
+func newPrivacyAdmissionAPI(t *testing.T, scope map[string]string, resolver attachments.Resolver) (*api, http.Handler, *chat.Manager, *privacyAdmissionStore, *privacyAdmissionCounts) {
+	t.Helper()
+	counts := &privacyAdmissionCounts{}
+	store := &privacyAdmissionStore{scope: cloneGatewayPrivacyMap(scope)}
+	service, err := pii.NewService(privacyAdmissionAnalyzer{counts: counts}, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamResolver := &gwFakeResolver{team: gwTeam(), model: "model_test"}
+	runtime := orchestrator.NewRuntime(teamResolver, privacyAdmissionProvider{counts: counts}, subagent.Config{SubagentDepth: 1})
+	claims := counts
+	runtime.SetTurnAdmission(func(_ context.Context, request orchestrator.CompletionRequest) (*completions.Claim, error) {
+		claims.addClaim()
+		return &completions.Claim{ProtocolVersion: 3, TurnID: request.CompletionID, Token: "claim_1", Fence: 1, StartedAt: time.Now().UTC()}, nil
+	})
+	manager := chat.NewManager(runtime, teamResolver, chat.Config{PIIService: service})
+	t.Cleanup(manager.Close)
+	messageAPI := &api{mgr: manager, authDB: gwTargetResolver{}, piiService: service, attachments: resolver}
+	router := chi.NewRouter()
+	router.Post("/api/v1/atp/v3/chats/{chat_id}/messages", http.HandlerFunc(messageAPI.messagesChat))
+	return messageAPI, router, manager, store, counts
+}
+
+func sendPrivacyMessage(t *testing.T, router http.Handler, body, key string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/cht_1/messages", strings.NewReader(body))
+	if key != "" {
+		request.Header.Set("Idempotency-Key", key)
+	}
+	request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	return recorder
+}
+
+func privacyMessageBody(t *testing.T, seed map[string]string, anonymize bool) string {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"message": "hello", "anonymize": anonymize, "dictionary": seed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}
+
+func TestMessagesChatRejectsSeedRebindAndNormalizedAliasBeforeTurnClaim(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		seed map[string]string
+	}{
+		{name: "placeholder rebind", seed: map[string]string{"[EMAIL_1]": "bob@example.test"}},
+		{name: "normalized alias", seed: map[string]string{"[FULLNAME_1]": "  ALICE@example.test  "}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, router, _, store, counts := newPrivacyAdmissionAPI(t, map[string]string{"[EMAIL_1]": "Alice@example.test"}, nil)
+			recorder := sendPrivacyMessage(t, router, privacyMessageBody(t, test.seed, true), "")
+			if recorder.Code != http.StatusUnprocessableEntity || !strings.Contains(recorder.Body.String(), "invalid_dictionary") {
+				t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+			}
+			if strings.Contains(recorder.Body.String(), "Alice@example.test") || strings.Contains(recorder.Body.String(), "bob@example.test") {
+				t.Fatalf("response exposed a dictionary original: %s", recorder.Body.String())
+			}
+			claims, analyzerCalls, providerCalls := counts.snapshot()
+			recoverCalls, beginCalls := store.counts()
+			if claims != 0 || analyzerCalls != 0 || providerCalls != 0 || recoverCalls != 1 || beginCalls != 0 {
+				t.Fatalf("claims=%d analyzer=%d provider=%d recover=%d begin=%d", claims, analyzerCalls, providerCalls, recoverCalls, beginCalls)
+			}
+		})
+	}
+}
+
+func TestMessagesChatFailsClosedWhenSeedStateCannotBeRead(t *testing.T) {
+	_, router, _, store, counts := newPrivacyAdmissionAPI(t, map[string]string{}, nil)
+	store.recoverErr = pii.ErrExpired
+	recorder := sendPrivacyMessage(t, router, privacyMessageBody(t, map[string]string{"[ORG_1]": "Envai"}, true), "")
+	if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), "pii_unavailable") {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	claims, analyzerCalls, providerCalls := counts.snapshot()
+	recoverCalls, beginCalls := store.counts()
+	if claims != 0 || analyzerCalls != 0 || providerCalls != 0 || recoverCalls != 1 || beginCalls != 0 {
+		t.Fatalf("claims=%d analyzer=%d provider=%d recover=%d begin=%d", claims, analyzerCalls, providerCalls, recoverCalls, beginCalls)
+	}
+}
+
+func TestMessagesChatValidatesNewSeedAndPreservesIdempotentReplay(t *testing.T) {
+	seed := map[string]string{"[ORG_1]": "Envai"}
+	resolver := &privacySeedResolver{result: attachments.Prepared{InputID: "input_1", TurnID: "cmpl_seed", Accepted: false}}
+	_, router, manager, store, counts := newPrivacyAdmissionAPI(t, map[string]string{"[EMAIL_1]": "alice@example.test"}, resolver)
+	body := privacyMessageBody(t, seed, true)
+	first := sendPrivacyMessage(t, router, body, "idem_seed")
+	if first.Code != http.StatusAccepted {
+		t.Fatalf("first request status=%d body=%s", first.Code, first.Body.String())
+	}
+	waitForGatewayEvent(t, manager, orchestrator.EventTurnCompleted)
+	claimsBeforeReplay, analyzerBeforeReplay, providerBeforeReplay := counts.snapshot()
+	recoverBeforeReplay, beginBeforeReplay := store.counts()
+	if claimsBeforeReplay != 1 || analyzerBeforeReplay == 0 || providerBeforeReplay != 1 || recoverBeforeReplay != 1 || beginBeforeReplay != 1 {
+		t.Fatalf("first turn claims=%d analyzer=%d provider=%d recover=%d begin=%d", claimsBeforeReplay, analyzerBeforeReplay, providerBeforeReplay, recoverBeforeReplay, beginBeforeReplay)
+	}
+	store.SetScope(map[string]string{"[EMAIL_1]": "alice@example.test", "[ORG_1]": "Changed after acceptance"})
+	replay := sendPrivacyMessage(t, router, body, "idem_seed")
+	if replay.Code != http.StatusAccepted {
+		t.Fatalf("replay status=%d body=%s", replay.Code, replay.Body.String())
+	}
+	changedSeed := privacyMessageBody(t, map[string]string{"[ORG_1]": "Different seed"}, true)
+	conflict := sendPrivacyMessage(t, router, changedSeed, "idem_seed")
+	if conflict.Code != http.StatusConflict || !strings.Contains(conflict.Body.String(), "idempotency_conflict") {
+		t.Fatalf("changed-seed status=%d body=%s", conflict.Code, conflict.Body.String())
+	}
+	claimsAfterReplay, analyzerAfterReplay, providerAfterReplay := counts.snapshot()
+	recoverAfterReplay, beginAfterReplay := store.counts()
+	if claimsAfterReplay != claimsBeforeReplay || analyzerAfterReplay != analyzerBeforeReplay || providerAfterReplay != providerBeforeReplay || recoverAfterReplay != recoverBeforeReplay || beginAfterReplay != beginBeforeReplay {
+		t.Fatalf("replay effects claims=%d analyzer=%d provider=%d recover=%d begin=%d", claimsAfterReplay, analyzerAfterReplay, providerAfterReplay, recoverAfterReplay, beginAfterReplay)
+	}
+}
+
+func TestMessagesChatDefaultPathMakesNoPIIStateCalls(t *testing.T) {
+	_, router, manager, store, counts := newPrivacyAdmissionAPI(t, map[string]string{"[EMAIL_1]": "alice@example.test"}, nil)
+	recorder := sendPrivacyMessage(t, router, `{"message":"hello"}`, "")
+	if recorder.Code != http.StatusAccepted {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	waitForGatewayEvent(t, manager, orchestrator.EventTurnCompleted)
+	claims, analyzerCalls, providerCalls := counts.snapshot()
+	recoverCalls, beginCalls := store.counts()
+	if claims != 1 || analyzerCalls != 0 || providerCalls != 1 || recoverCalls != 0 || beginCalls != 0 {
+		t.Fatalf("claims=%d analyzer=%d provider=%d recover=%d begin=%d", claims, analyzerCalls, providerCalls, recoverCalls, beginCalls)
 	}
 }

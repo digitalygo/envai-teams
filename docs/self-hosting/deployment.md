@@ -47,7 +47,7 @@ Deploy the same pinned `ghcr.io/digitalygo/envai-teams-control-plane` image dige
 
 - `CONTAINER_ROLE=app` (default): runs `apache2-foreground` to serve the REST API, `/.well-known/jwks.json`, `/.well-known/wiki-webhook-jwks.json`, and the Filament admin panel at `/admin`. `/usr/local/bin/envai-healthcheck` curls `http://127.0.0.1:80/up`.
 - `CONTAINER_ROLE=queue-worker`: runs `php artisan queue:work --timeout="${QUEUE_WORKER_TIMEOUT:-180}"`. Required for asynchronous media generation, webhook delivery, and wiki source conversion. Wiki conversion requires one of the allowed asynchronous queue drivers (`database`, `redis`, `sqs`, or `beanstalkd`). Using the shared non-persistent Redis as the queue backend does not preserve queued jobs across a Redis restart, so choose the `database` queue or another persistent backend you already operate when restart durability matters. Healthcheck verifies `pgrep -f "artisan queue:work"`.
-- `CONTAINER_ROLE=scheduler`: runs `php artisan schedule:work` to execute scheduled maintenance (`api-keys:sync-deny-list` every minute, `models:sync-openrouter` hourly with `onOneServer()`, media and wiki recovery every minute, and daily chat/spool pruning). Healthcheck verifies `pgrep -f "artisan schedule:work"`.
+- `CONTAINER_ROLE=scheduler`: runs `php artisan schedule:work` to execute scheduled maintenance (`api-keys:sync-deny-list` every minute, `models:sync-openrouter` hourly with `onOneServer()`, media and wiki recovery every minute, and daily chat, spool, and PII dictionary pruning). Healthcheck verifies `pgrep -f "artisan schedule:work"`.
 - `CONTAINER_ROLE=migrate`: runs one-shot `php artisan migrate --force --no-interaction` and exits. Run this as a pre-deploy job using the schema-owner database credentials while application replicas are stopped or scaled to zero.
 
 ### Edge routing contract
@@ -86,6 +86,7 @@ After running the control-plane Laravel migrations (including `2026_10_13_100002
 | `chats` | `SELECT`, plus column-level `UPDATE (title, updated_at)` | Chat lookup and first-turn title persistence (`chat.title.updated`). PostgreSQL requires `UPDATE` on at least one column for `SELECT ... FOR UPDATE` (see the [PostgreSQL `SELECT` documentation](https://www.postgresql.org/docs/current/sql-select.html)), so the column-level grant is sufficient and whole-table `UPDATE` stays ungranted |
 | `chat_events` | `INSERT`, plus column-level `SELECT (chat_id, seq)` | `INSERT ... ON CONFLICT (chat_id, seq) DO NOTHING` requires `SELECT` on the conflict target columns, not the full table |
 | `chat_contexts`, `completions`, `ai_invocations`, `ai_usage_scopes`, `execution_turn_journal`, `wiki_operation_files` | `SELECT`, `INSERT`, `UPDATE` | Conversation context hydration, metadata-only completion upserts (`ON CONFLICT (id) DO UPDATE`), turn journal leases/fences, and per-invocation usage recovery |
+| `pii_dictionary_scopes`, `pii_dictionary_turns` | `SELECT`, `INSERT`, `UPDATE` (never `DELETE`) | Encrypted per-chat dictionary scopes and per-turn deltas for opt-in PII anonymization (`internal/pii`); reads and fork/recover use `SELECT`, new revisions use `INSERT`, and claim-fenced revision bumps use `UPDATE`. The role also relies on the existing `SELECT` on `chats` and the `SELECT`, `UPDATE` on `execution_turn_journal` for the claim-fence lock. Whole-table `UPDATE` on `chats` remains ungranted |
 | `usage_cost_observations`, `wiki_classifications` | `SELECT`, `INSERT` | Append-only provider cost observations and wiki classification records |
 | `wiki_operations`, `wiki_workspace_state` | `SELECT`, `UPDATE` | Managed wiki queue claiming (`FOR UPDATE` row locks use the `UPDATE` privilege) and workspace state updates |
 
@@ -112,6 +113,10 @@ GRANT SELECT, INSERT, UPDATE ON
   execution_turn_journal, wiki_operation_files
 TO :"runtime_role";
 
+GRANT SELECT, INSERT, UPDATE ON
+  pii_dictionary_scopes, pii_dictionary_turns
+TO :"runtime_role";
+
 GRANT SELECT, INSERT ON
   usage_cost_observations, wiki_classifications
 TO :"runtime_role";
@@ -120,6 +125,12 @@ GRANT SELECT, UPDATE ON
   wiki_operations, wiki_workspace_state
 TO :"runtime_role";
 ```
+
+Verify the PII tables with `has_table_privilege` after the grants: `SELECT`, `INSERT`, and `UPDATE` on `pii_dictionary_scopes` and `pii_dictionary_turns` must be true, `DELETE` must be false, and `has_table_privilege(runtime_role, 'chats', 'UPDATE')` must stay false. The `pii_dictionary_*` grants and migration `2026_10_17_000001_create_pii_dictionary_tables` are required only before you set the `PII_*` gateway variables, but granting them with the rest of the matrix is harmless because the tables stay unused while the feature is disabled.
+
+### Opt-in PII anonymization settings and backups
+
+Opt-in PII anonymization is disabled until the gateway receives `PII_API_URL` (non-secret), `PII_API_TOKEN` (secret), and `PII_DICTIONARY_KEK` (secret, base64 of 32 bytes). Optional settings are `PII_DICTIONARY_KEY_ID` (default `v1`), `PII_DICTIONARY_PREVIOUS_KEYS` (secret JSON object of retired key IDs to base64 keys), `PII_ANALYSIS_TIMEOUT` (default `90s`, maximum `5m`), and `PII_DICTIONARY_RETENTION_DAYS` (default `14`, read by the gateway, the queue worker, and the scheduler). Compose passes these values through, and `.env.example` ships only blank secrets; nothing binds a VPN URL or token automatically. Keep the dictionary key material in your secret manager and back it up separately from PostgreSQL dumps and WAL archives, never in Redis and never inside the volatile media keyring (`envai:media:key:*`). See [Opt-in PII anonymization](../guides/pii-anonymization.md) for rotation and the activation order.
 
 For the full parameterized `psql` provisioning scripts (Session A on the administration database, Session B on the control-plane database, and Session C on the fake-filesystem database, using `\getenv` and `ON_ERROR_STOP=1` so passwords never appear in process arguments), see [docs/envai-aaas-postgres-redis-deployment.md](../envai-aaas-postgres-redis-deployment.md). Because the repository has no automatic grant generator, re-verify the SQL sources in `apps/execution-plane/internal/` whenever a release adds migrations or queries.
 
@@ -203,6 +214,7 @@ After deploying the stack, verify each boundary before handing the service origi
 3. **Contract negotiation and authentication**:
    - `GET /api/v1/atp/v3/capabilities` with `Authorization: Bearer <token>` and `X-Envai-Contract-Version: 3` returns `200`, echoes `X-Envai-Contract-Version: 3` in the response headers, and returns `"contract_version": 3`.
    - Calling `GET /api/v1/atp/v3/capabilities` without `X-Envai-Contract-Version: 3` returns `426 Upgrade Required` (`contract_upgrade_required`).
+   - Only when you have enabled opt-in PII anonymization: the same capabilities response lists `pii_anonymization` in `features` and `turn.dictionary.delta` in `event_types`. When the `PII_*` settings are absent, both are omitted by design.
 4. **Owner isolation and revocation**:
    - Creating a test API key and revoking it via `DELETE /api/v1/api-keys/{id}` returns `204 No Content`, and subsequent requests using that token return `401 Unauthorized` on both the control plane and the execution gateway.
 5. **Model catalog and turn accounting**:

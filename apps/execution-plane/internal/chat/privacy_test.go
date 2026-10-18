@@ -827,3 +827,96 @@ func TestTerminalDictionaryIsAddedOnlyToWireCopy(t *testing.T) {
 		t.Fatalf("wire enrichment mutated persisted terminal: %+v", persisted.Payload)
 	}
 }
+
+func TestReplayAndSubscribersDeepCopyDictionaryDelta(t *testing.T) {
+	t.Parallel()
+
+	manager, _ := newTestManager(t, newOKProvider(), DefaultConfig())
+	currentChat := getTestChat(t, manager)
+	first, cancelFirst := currentChat.Subscribe()
+	defer cancelFirst()
+	second, cancelSecond := currentChat.Subscribe()
+	defer cancelSecond()
+
+	wantDelta := map[string]string{"[EMAIL_1]": "alice@example.test"}
+	wantNested := map[string]string{"[EMAIL_2]": "bob@example.test"}
+	currentChat.appendTestEvent(orchestrator.Event{
+		Type: orchestrator.EventTurnDictionaryDelta,
+		Payload: map[string]any{
+			"dictionary_delta": map[string]string{"[EMAIL_1]": "alice@example.test"},
+			"nested":           map[string]any{"dictionary_delta": map[string]string{"[EMAIL_2]": "bob@example.test"}},
+		},
+	})
+
+	receive := func(ch <-chan orchestrator.Event) orchestrator.Event {
+		t.Helper()
+		select {
+		case event, open := <-ch:
+			if !open {
+				t.Fatal("subscriber channel closed")
+			}
+			return event
+		case <-time.After(2 * time.Second):
+			t.Fatal("subscriber event missing")
+			return orchestrator.Event{}
+		}
+	}
+	dictionaryDelta := func(payload map[string]any) map[string]string {
+		t.Helper()
+		delta, ok := payload["dictionary_delta"].(map[string]string)
+		if !ok {
+			t.Fatalf("dictionary_delta type = %T", payload["dictionary_delta"])
+		}
+		return delta
+	}
+	nestedDictionaryDelta := func(payload map[string]any) map[string]string {
+		t.Helper()
+		nested, ok := payload["nested"].(map[string]any)
+		if !ok {
+			t.Fatalf("nested type = %T", payload["nested"])
+		}
+		delta, ok := nested["dictionary_delta"].(map[string]string)
+		if !ok {
+			t.Fatalf("nested dictionary_delta type = %T", nested["dictionary_delta"])
+		}
+		return delta
+	}
+	assertUntouched := func(payload map[string]any, source string) {
+		t.Helper()
+		if !equalStringMap(dictionaryDelta(payload), wantDelta) || !equalStringMap(nestedDictionaryDelta(payload), wantNested) {
+			t.Fatalf("%s dictionary delta was mutated: %+v", source, payload)
+		}
+	}
+
+	firstEvent := receive(first)
+	dictionaryDelta(firstEvent.Payload)["[EMAIL_1]"] = "mallory@example.test"
+	dictionaryDelta(firstEvent.Payload)["[INJECTED_1]"] = "mallory@example.test"
+	nestedDictionaryDelta(firstEvent.Payload)["[EMAIL_2]"] = "mallory@example.test"
+
+	assertUntouched(receive(second).Payload, "second subscriber")
+
+	currentChat.mu.Lock()
+	buffered := currentChat.events[len(currentChat.events)-1]
+	currentChat.mu.Unlock()
+	assertUntouched(buffered.Payload, "buffer")
+
+	replayed := currentChat.Replay(0)
+	if len(replayed) != 1 || replayed[0].Type != orchestrator.EventTurnDictionaryDelta {
+		t.Fatalf("replay = %+v", replayed)
+	}
+	assertUntouched(replayed[0].Payload, "replay")
+	dictionaryDelta(replayed[0].Payload)["[EMAIL_1]"] = "mallory@example.test"
+	dictionaryDelta(replayed[0].Payload)["[INJECTED_1]"] = "mallory@example.test"
+	nestedDictionaryDelta(replayed[0].Payload)["[EMAIL_2]"] = "mallory@example.test"
+
+	again := currentChat.Replay(0)
+	if len(again) != 1 {
+		t.Fatalf("subsequent replay length = %d", len(again))
+	}
+	assertUntouched(again[0].Payload, "subsequent replay")
+
+	currentChat.mu.Lock()
+	buffered = currentChat.events[len(currentChat.events)-1]
+	currentChat.mu.Unlock()
+	assertUntouched(buffered.Payload, "buffer after replay mutation")
+}

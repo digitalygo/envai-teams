@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -839,6 +840,8 @@ func cloneValue(v any) any {
 	switch t := v.(type) {
 	case map[string]any:
 		return clonePayload(t)
+	case map[string]string:
+		return maps.Clone(t)
 	case []any:
 		out := make([]any, len(t))
 		for i, e := range t {

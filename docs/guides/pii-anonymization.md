@@ -2,29 +2,33 @@
 
 Opt-in PII anonymization replaces personal data with deterministic category placeholders (`[LABEL_N]`) before any turn input reaches a language model. The gateway persists per-chat and per-turn dictionary mappings in PostgreSQL encrypted with AES-256-GCM under a dedicated key encryption key (`PII_DICTIONARY_KEK`) so active chats and crash recovery survive gateway restarts without placing raw PII or dictionary mappings in agent context, logs, traces, completions, or the metadata-only turn journal.
 
-> [!note]
-> **Implementation in progress:** the database schema (`pii_dictionary_scopes` and `pii_dictionary_turns`), control-plane input preparation and pruning (`App\Services\ChatAttachments\MessagePreparation` and `App\Jobs\PrunePiiDictionaries`), and the Go `internal/pii` package are in place. The Agent Team Protocol v3 (ATP v3) route and stream wiring examples below reflect the target contract while the gateway HTTP wiring is finalized.
-
 ## How opt-in anonymization works
 
-1. **Default off (`anonymize: false`):** when `anonymize` is omitted or `false`, the gateway creates no PII state, makes zero calls to the PII service, and requires neither `PII_DICTIONARY_KEK` nor the PII analyzer on that turn.
-2. **Server-authoritative dictionary with request overlay:** each opted-in chat maintains an encrypted dictionary scope in `pii_dictionary_scopes`. A caller may pass an optional `dictionary` object on message submission as an overlay on top of the server dictionary. Matching entries are idempotent; rebinding an existing `[LABEL_N]` placeholder to a different original or mapping the same normalized original to a second placeholder fails with `422`.
-3. **Cumulative turn delta only:** the effective turn seed is the server dictionary merged with the validated request overlay. The per-turn `delta` stored in `pii_dictionary_turns` and emitted over ATP v3 contains only new placeholder allocations created after that effective seed.
-4. **Synchronous claim-fenced persistence and stream ordering:** before sending anonymized text to any model, the gateway verifies the active turn lease and fence on `execution_turn_journal` (`FOR UPDATE`), increments the scope and turn revisions, and commits the re-encrypted AES-256-GCM envelopes to PostgreSQL. On the ATP v3 stream, `turn.started` is always emitted first with the sanitized initial `input` (which may already contain newly allocated `[LABEL_N]` placeholders); the initial `turn.dictionary.delta` follows immediately after `turn.started` and before any model inference or agent events, and any subsequent `turn.dictionary.delta` is emitted immediately after durable commit and before dependent new content is published or sent to a model.
-5. **All model-bound turn paths covered:** user message text, projected attachment Markdown, orchestrator and subagent (`delegate_task`) prompts, chat title generation, context compaction, in-turn wiki helpers, and client tool results (`tool-output`) pass through the turn anonymizer before reaching any model provider, with no raw fallback on analyzer or store failure.
+1. **Default off (`anonymize: false`):** when `anonymize` is omitted or `false`, the gateway creates no PII state, makes zero calls to the PII service, and requires neither `PII_DICTIONARY_KEK` nor the PII analyzer on that turn. Accepted responses always return `"attachment_ids": [...]` (default `[]` when omitted) and include `"anonymize": true` only when protection is enabled.
+2. **Server-authoritative dictionary with request overlay:** each opted-in chat maintains an encrypted dictionary scope in `pii_dictionary_scopes`. A caller may pass an optional `dictionary` object on message submission as an overlay on top of the server dictionary; an empty `{}` is accepted even without `anonymize: true`, and only a non-empty mapping without `anonymize: true` is rejected. Matching entries are idempotent; rebinding an existing `[LABEL_N]` placeholder to a different original or mapping the same normalized original to a second placeholder fails closed before any model call.
+3. **Cumulative turn delta only:** the effective turn seed is the server dictionary merged with the validated request overlay. The per-turn `delta` stored in `pii_dictionary_turns` and emitted over ATP v3 contains only new placeholder allocations created after that effective seed and never echoes seed entries.
+4. **Synchronous claim-fenced persistence and stream ordering:** before sending anonymized text to any model, the gateway verifies the active turn lease and fence on `execution_turn_journal` (`FOR UPDATE`), increments the scope and turn revisions, and commits the re-encrypted AES-256-GCM envelopes to PostgreSQL. On the ATP v3 stream, `turn.started` is always emitted first with the sanitized initial `input` (which may already contain newly allocated `[LABEL_N]` placeholders); the initial `turn.dictionary.delta` follows immediately after `turn.started` (even when `dictionary_delta` is `{}`) and before any model inference or agent events, and any subsequent `turn.dictionary.delta` is emitted immediately after durable commit and before dependent new content is published or sent to a model.
+5. **All model-bound turn paths covered:** user message text, projected attachment Markdown and manifest metadata, orchestrator and subagent (`delegate_task`) prompts, tool descriptions and JSON Schemas, chat title generation, context compaction, in-turn wiki helpers (including Decisions-backed `wiki_query_category_index` and classification helpers via `privacyDecisionProvider`), and client tool results (`tool-output`) pass through the turn anonymizer before reaching any model provider, with no raw fallback on analyzer or store failure.
 
-## Boundaries and non-goals
+## Boundaries, fail-closed checks, and non-goals
 
-- **Attachment OCR:** raw Mistral OCR during attachment upload conversion remains permitted. In an opted-in turn, anonymization runs on the extracted Markdown projection before `turn.started.input` and before any model call.
-- **No retroactive background opt-in:** independent background wiki ingestion jobs and earlier unprotected turns or uploads do not inherit a later turn's `anonymize: true` flag.
-- **No automatic external de-anonymization:** the gateway never automatically restores raw PII in model outputs or outbound external/client tool arguments. Local placeholder resolution is limited to internal workspace filesystem and wiki reference lookups when operationally required.
-- **Wire-only terminal enrichment:** `pii_dictionary_scopes` and `pii_dictionary_turns` are the only named storage exception for encrypted dictionary state; `execution_turn_journal`, `completions`, `chat_events`, and the Redis spool remain strictly metadata-only. Terminal enrichment with the cumulative turn dictionary delta is applied to all three terminal ATP v3 events (`turn.completed`, `turn.cancelled`, and `turn.failed`) on both the live stream and terminal recovery copies.
+- **Attachment OCR versus turn protection:** raw Mistral OCR during attachment upload conversion remains permitted. In an opted-in turn, anonymization runs on the extracted Markdown projection and attachment manifest before `turn.started.input` and before any model call.
+- **No retroactive background opt-in:** independent background wiki ingestion jobs (`inbox`, `outbox`, `sync`) and earlier unprotected turns or uploads do not inherit a later turn's `anonymize: true` flag.
+- **Fail-closed protected payloads (no truncation):** protected turns reject invalid or unsupported inputs explicitly rather than truncating or passing raw values through:
+  - Embedded `data:` URIs (`pii.ContainsDataURI`) and base64-like payloads of 128 bytes or longer fail closed (`ErrUnsupportedJSON`).
+  - JSON numbers with 7 or more digits (`longDigitSequence` / `decisionLongNumber`), or numbers that the analyzer would rewrite as PII, fail closed (`ErrUnsupportedJSON`).
+  - Tool JSON Schema structural keys, property names, and required identifiers that contain PII (where `protectText` would alter the identifier) fail closed (`ErrUnsupportedJSON`).
+  - Unknown or unmapped `[LABEL_N]` placeholder references in user input, history, tool arguments, or restored context fail closed (`ErrPlaceholder`).
+  - Inputs or serialized provider requests exceeding `MaxRequestBytes` (`8 MiB`) or `MaxResponseBytes` (`8 MiB`), or exceeding the upstream private PII service `100,000`-character per-call text limit, fail closed without silent truncation.
+- **Local resource identifier resolution only (`ResolveLocal`):** the gateway never automatically restores raw PII in model outputs, assistant titles, tool responses, search queries, code execution inputs, or outbound external/client tool arguments. During an active protected turn, `ResolveLocal` resolves known `[LABEL_N]` placeholders only on the internal workspace target identifier fields of `read`, `list`, `stat`, `write` (`path`), `wiki_read`, `wiki_write` (`page`), `skill_read` (`name`), `wiki_read_source` (`file_id`, `path`), and `wiki_confirm_inbox_file` (`path`), plus the `delegate_task` `subagent_type` selector (resolved before the authorized team lookup; an unknown placeholder fails closed, the selected agent must still be authorized, and depth and derived permissions are unchanged), and skips external URLs (`http`, `https`, `mailto:`, `data:`). This resolves the target path or page identifier after standard user, workspace, and agent permission checks without changing write permissions or de-anonymizing file content. `delegate_task` `prompt`, `description`, results, and context are never de-anonymized.
+- **Pseudonymized output boundary:** opt-in anonymization enforces an input boundary before model calls and re-checks complete assistant messages before terminal history commit, yielding pseudonymized outputs with `[LABEL_N]` placeholders. It is not a certified guarantee of zero PII in arbitrary model generations, and streamed `agent.text.delta` chunks are not buffered for full-turn post-hoc certification.
+- **Wire-only terminal enrichment:** `pii_dictionary_scopes` and `pii_dictionary_turns` are the only named storage exception for encrypted dictionary state. `chat_events` trace rows (which drop the dictionary fields), the `completions` table (which has no `anonymize` or revision column), `chat_contexts`, and the Redis spool never store dictionary mappings. The only durable metadata is the `anonymize: true` flag and `dictionary_revision` inside `execution_turn_journal.completion_payload` and the immutable `terminal_snapshot`, never `dictionary_delta` or any mapping. Terminal enrichment with `anonymize: true`, `dictionary_revision`, and `dictionary_delta` is applied to all three terminal ATP v3 events (`turn.completed`, `turn.cancelled`, and `turn.failed`) only on the live SSE stream and terminal recovery wire copies.
 
-## API examples (implementation in progress)
+## API examples
 
 ### Sending an opted-in message with a seed overlay
 
-All ATP v3 requests require `Authorization: Bearer <ENVAI_API_KEY>` and `X-Envai-Contract-Version: 3`. Non-boolean `anonymize` values return `422 invalid_anonymize`, and a non-empty `dictionary` when `anonymize` is not `true` returns `422 invalid_dictionary`.
+All ATP v3 requests require `Authorization: Bearer <ENVAI_API_KEY>` and `X-Envai-Contract-Version: 3`. Non-boolean `anonymize` values (or duplicate `anonymize` JSON keys) return `422 invalid_anonymize`, and a non-empty or malformed `dictionary` (or a `dictionary` supplied when `anonymize` is not `true`) returns `422 invalid_dictionary`. When `anonymize: true` is requested on a gateway without `piiService` configured, the gateway returns `503 pii_unavailable`.
 
 ```bash
 curl --fail-with-body "$BASE_URL/api/v1/atp/v3/chats/$CHAT_ID/messages" \
@@ -34,6 +38,7 @@ curl --fail-with-body "$BASE_URL/api/v1/atp/v3/chats/$CHAT_ID/messages" \
   -H 'Idempotency-Key: msg-pii-1' \
   -d '{
     "message": "Prepare a summary for Mario Rossi at mario.rossi@example.com.",
+    "attachment_ids": [],
     "anonymize": true,
     "dictionary": {
       "[FULLNAME_1]": "Mario Rossi"
@@ -41,25 +46,74 @@ curl --fail-with-body "$BASE_URL/api/v1/atp/v3/chats/$CHAT_ID/messages" \
   }'
 ```
 
-When `Idempotency-Key` is supplied with `anonymize: true`, `MessagePreparation` hashes `hash_version: 2` over `anonymize`, `message`, `attachment_ids`, and the canonical key-sorted `dictionary`. Unprotected messages (`anonymize: false` or omitted) keep the legacy `sha256([message, attachment_ids])` hash.
+Accepted response (`202 Accepted`):
+
+```json
+{
+  "status": "accepted",
+  "turn_id": "cmpl_01j5abcdefghjkmnpqrstvwxyz",
+  "attachment_ids": [],
+  "anonymize": true
+}
+```
+
+When `Idempotency-Key` is supplied with `anonymize: true`, `MessagePreparation` hashes `hash_version: 2` over `anonymize`, `message`, `attachment_ids`, and the canonical key-sorted `dictionary`. Unprotected messages (`anonymize: false` or omitted) keep the legacy `sha256([message, attachment_ids])` hash and the default `COMPLETION_BODY_LIMIT` (`1 MiB`), whereas `POST /api/v1/atp/v3/chats/{chat_id}/messages` accepts up to `8 MiB` when `anonymize: true`.
 
 ### Recovering the chat dictionary or a turn delta
 
-If a client disconnects or a gateway replica restarts, recover the persisted dictionary from the authenticated gateway endpoint without relying on in-RAM SSE replay:
+If a client disconnects or a gateway replica restarts, recover the persisted dictionary from the authenticated gateway endpoint (`GET /api/v1/atp/v3/chats/{chat_id}/dictionary`) without relying on in-RAM SSE replay. Responses always include `Cache-Control: no-store`, `X-Envai-Contract-Version: 3`, and `Vary: X-Envai-Contract-Version`:
 
 ```bash
-# Full authoritative dictionary map for the chat
+# Full authoritative dictionary map for the chat (`ChatDictionaryResponse`, operation `recoverChatDictionary`)
 curl --fail-with-body "$BASE_URL/api/v1/atp/v3/chats/$CHAT_ID/dictionary" \
   -H "Authorization: Bearer $ENVAI_API_KEY" \
   -H 'X-Envai-Contract-Version: 3'
 
-# Cumulative delta allocated during a single turn (excludes the effective turn seed)
+# Cumulative delta allocated during a single turn (`TurnDictionaryResponse`)
 curl --fail-with-body "$BASE_URL/api/v1/atp/v3/chats/$CHAT_ID/dictionary?turn_id=$TURN_ID" \
   -H "Authorization: Bearer $ENVAI_API_KEY" \
   -H 'X-Envai-Contract-Version: 3'
 ```
 
-Unknown, foreign, or expired (`expires_at <= clock_timestamp()`) records fail closed.
+Full chat dictionary response (`200 OK` without `turn_id`):
+
+```json
+{
+  "chat_id": "cht_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+  "dictionary": {
+    "[EMAIL_1]": "alice@example.test",
+    "[FULLNAME_1]": "Mario Rossi"
+  },
+  "dictionary_revision": 2
+}
+```
+
+Per-turn delta response (`200 OK` with `?turn_id=cmpl_...`):
+
+```json
+{
+  "chat_id": "cht_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+  "turn_id": "cmpl_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+  "dictionary_delta": {
+    "[EMAIL_1]": "alice@example.test"
+  },
+  "dictionary_revision": 2
+}
+```
+
+Error responses on `GET /api/v1/atp/v3/chats/{chat_id}/dictionary`:
+
+- `400 unsupported_contract_version`: malformed or unsupported `X-Envai-Contract-Version`.
+- `401 unauthenticated`: missing or invalid bearer token.
+- `404 not_found`: unknown or foreign `chat_id`, or no dictionary state recorded for the requested chat or `turn_id` (`ErrNotFound`).
+- `422 invalid_turn_id`: `turn_id` query parameter is longer than 80 bytes (the public OpenAPI schema further constrains `turn_id` to the `cmpl_<ulid>` pattern).
+- `426 contract_upgrade_required`: missing `X-Envai-Contract-Version` header (the request negotiates legacy version `2`, which `/api/v1/atp/v3/*` rejects) or an explicit `2`; the response carries `X-Envai-Required-Contract-Version: 3`.
+- `503 pii_unavailable` or `503 dictionary_unavailable`: PII service not configured on the gateway (checked after chat ownership, so unknown or foreign chats still return `404`), or the stored dictionary row is expired (`expires_at <= clock_timestamp()`), corrupted (`ErrCorrupt`), or unreachable.
+
+### Restore and fork behavior with placeholders
+
+- **Restore (`POST /api/v1/atp/v3/chats/{chat_id}/restore`):** if the submitted `orchestrator_context` (`content` or assistant `tool_calls[].arguments`) contains no reserved `[LABEL_N]` placeholder tokens (`pii.HasPlaceholderReferences`), restore succeeds as plain text without loading or requiring PII dictionary state. If any message or tool-call argument contains a canonical `[LABEL_N]` token, the gateway recovers the chat's active `pii_dictionary_scopes` mapping and verifies every placeholder reference; missing, expired, or unmapped placeholders fail closed with `422 validation_error` (`invalid orchestrator context`). Assistant entries may carry optional `tool_calls` (`id`, `name`, `arguments`), which the OpenAPI `OrchestratorContextItem` schema documents and which are scanned for placeholders like `content`.
+- **Fork (`POST /api/v1/atp/v3/chats/{chat_id}/fork`):** when the source chat has a live `pii_dictionary_scopes` row, the gateway decrypts it and re-encrypts a fresh scope row for the destination chat at `revision = 1` under the destination chat's AAD. If the source chat has no dictionary scope but its history contains `[LABEL_N]` placeholders, or if the source dictionary is expired or corrupt, fork fails closed with `422 invalid_fork_destination`.
 
 ## Canonical placeholder categories and limits
 
@@ -67,29 +121,76 @@ Placeholder keys must match `^\[([A-Za-z0-9_]+)_([1-9][0-9]{0,8})\]$` using one 
 
 `AGE`, `AMOUNT`, `BUILDINGNUM`, `CATASTO`, `CF`, `CITY`, `CREDITCARDNUMBER`, `DATE`, `DOCID`, `EMAIL`, `FULLNAME`, `GENDER`, `IBAN`, `ID_DOC`, `IPADDR`, `ORG`, `PIVA`, `PROVINCE`, `STREET`, `TARGA`, `TELEPHONENUM`, `TIME`, `URL`, `ZIPCODE`.
 
-| Limit | Value |
-| --- | --- |
-| Maximum dictionary entries (`MaxEntries`) | `10000` |
-| Maximum placeholder key length | `255` characters |
-| Maximum single original value (`MaxOriginalRunes`) | `4096` runes |
-| Maximum aggregate original values (`MaxAggregateRunes`) | `1048576` runes |
-| Maximum analysis HTTP request / response body | `8 MiB` (`8388608` bytes) |
-| Default dictionary retention (`PII_DICTIONARY_RETENTION_DAYS`) | `14` days |
+| Limit | Value | Scope |
+| --- | --- | --- |
+| Maximum dictionary entries (`MaxEntries`) | `10000` | Go `internal/pii`, OpenAPI `PIIDictionary`, and Laravel `config/pii.php` |
+| Maximum placeholder key length | `255` characters | Laravel `config/pii.php` (`pii.dictionary.max_key_length`) |
+| Maximum single original value (`MaxOriginalRunes`) | `4096` characters / runes | Go `internal/pii`, OpenAPI `PIIDictionary`, and Laravel `config/pii.php` |
+| Maximum aggregate original values (`MaxAggregateRunes`) | `1048576` characters (`1 MiB` runes) | Go `internal/pii` and Laravel `config/pii.php` |
+| Maximum gateway protected request / analyzer HTTP body (`MaxRequestBytes`, `MaxResponseBytes`) | `8 MiB` (`8388608` bytes) | Go `POST /api/v1/atp/v3/chats/{chat_id}/messages` (`anonymize: true`) and Go-to-PII HTTP client |
+| Private PII service per-call text limit | `100000` characters | Upstream `POST /api/v1/analyses` text payload limit |
+| Default dictionary retention (`PII_DICTIONARY_RETENTION_DAYS`) | `14` days | Go `piiServiceFromEnv` and Laravel `config/pii.php` |
 
-## Encryption, database grants, and retention
+> [!important]
+> **Coordinated limit updates:** raising `pii.dictionary.*` limits in a Laravel fork or configuration override does not raise the hardcoded Go constants (`MaxEntries = 10000`, `MaxOriginalRunes = 4096`, `MaxAggregateRunes = 1048576`, `MaxRequestBytes = 8 MiB`) or the upstream PII service `100000`-character text cap. Larger dictionary or text limits require a coordinated code update across both planes and the PII analyzer.
 
-Each row in `pii_dictionary_scopes` and `pii_dictionary_turns` stores a versioned AES-256-GCM envelope (`{"v":1,"kid":"...","nonce":"...","ct":"..."}`). The additional authenticated data (AAD) binds `"envai-pii-record-v1"`, the record kind (`"scope"` or `"turn"`), `user_id`, `workspace_id`, `chat_id`, `turn_id` (empty for scope records), and the 64-bit big-endian `revision`. Forking a chat decrypts the live source scope and re-encrypts it at `revision = 1` under the destination chat's AAD.
+## Configuration, encryption, database grants, and rollout order
 
-- **Dedicated KEK and rotation:** configure `PII_DICTIONARY_KEK` with a base64-encoded 32-byte key and key identifier (`kid`). `Keyring` supports decrypting previous key IDs during key rotation while sealing all new writes with the current key. Never reuse the volatile Redis media unwrap keyring (`envai:media:key:*`). Back up `PII_DICTIONARY_KEK` alongside `APP_KEY` and `EXECUTION_SIGNING_KEK`.
-- **Least-privilege PostgreSQL grants:** Laravel creates `pii_dictionary_scopes` and `pii_dictionary_turns` during `php artisan migrate`. Before starting `gateway` replicas, grant the Go runtime role `SELECT`, `INSERT`, and `UPDATE` (never `DELETE`) on both tables:
+### Runtime environment variables
+
+| Variable | Secret | Default | Consumer and validation |
+| --- | --- | --- | --- |
+| `PII_API_URL` | No | Empty (disables opt-in when unset with token and KEK) | Go gateway base URL for the private PII service (`http` or `https` with host, no userinfo, query, or fragment; gateway appends `/api/v1/analyses`) |
+| `PII_API_TOKEN` | Yes | Empty | Go gateway bearer token sent to `PII_API_URL` (non-empty, trimmed, no CR/LF) |
+| `PII_DICTIONARY_KEK` | Yes | Empty | Go gateway base64-encoded 32-byte AES-256 key encryption key for `pii_dictionary_scopes` and `pii_dictionary_turns` |
+| `PII_DICTIONARY_KEY_ID` | No | `v1` | Active key identifier (`kid`) sealed into new AES-256-GCM envelopes (must not duplicate a key in `PII_DICTIONARY_PREVIOUS_KEYS`) |
+| `PII_DICTIONARY_PREVIOUS_KEYS` | Yes | Empty (treated as no previous keys) | Optional JSON object (`{"old-kid":"<base64-32-byte-key>"}`) allowing the gateway to decrypt historical envelopes after key rotation |
+| `PII_DICTIONARY_RETENTION_DAYS` | No | `14` | Dictionary retention window in days (`>= 1`) read by both Go (`piiServiceFromEnv`) and Laravel (`config/pii.php`) |
+| `PII_ANALYSIS_TIMEOUT` | No | `90s` | Go duration per PII analysis HTTP call (`> 0` and `<= 5m`) |
+
+When `PII_API_URL`, `PII_API_TOKEN`, and `PII_DICTIONARY_KEK` are all empty, the gateway starts with opt-in PII anonymization disabled (`piiService == nil`): unprotected turns work normally, `GET /api/v1/atp/v3/capabilities` omits `pii_anonymization` and `turn.dictionary.delta`, and requests with `anonymize: true` fail closed with `503 pii_unavailable`. If only a subset of the required settings is set or any value is malformed, `piiServiceFromEnv` logs `PII anonymization opt-in disabled: invalid configuration` and keeps `piiService == nil`.
+
+### Encryption, key rotation, and retention
+
+Each row in `pii_dictionary_scopes` and `pii_dictionary_turns` stores a versioned AES-256-GCM envelope (`{"v":1,"kid":"...","nonce":"...","ct":"..."}`). The additional authenticated data (AAD) binds `"envai-pii-record-v1"`, the record kind (`"scope"` or `"turn"`), `user_id`, `workspace_id`, `chat_id`, `turn_id` (empty for scope records), and the 64-bit big-endian `revision`.
+
+- **Dedicated KEK, separate backups, and rotation:** `PII_DICTIONARY_KEK` and `PII_DICTIONARY_PREVIOUS_KEYS` are dedicated AES-256-GCM secrets and never share key material or Redis namespaces with the volatile media unwrap keyring (`envai:media:key:*`). Store and back up `PII_DICTIONARY_KEK` (and `PII_DICTIONARY_PREVIOUS_KEYS` during rotation) in your secret manager alongside `APP_KEY` and `EXECUTION_SIGNING_KEK`, kept separate from PostgreSQL dumps and WAL archives so a database backup alone cannot decrypt dictionary envelopes. To rotate keys, move the old key into `PII_DICTIONARY_PREVIOUS_KEYS` under its previous `kid`, set a new 32-byte base64 `PII_DICTIONARY_KEK` and a new `PII_DICTIONARY_KEY_ID`, and restart the gateway. Scope envelopes are re-sealed under the active `kid` when dictionary entries change; a retention-only refresh does not rewrap them. Keep previous keys while any retained scope, turn envelope, or required backup still depends on them. Changing the active key does not rewrap all records.
+- **Least-privilege PostgreSQL grants:** Laravel creates `pii_dictionary_scopes` and `pii_dictionary_turns` during `php artisan migrate` (`2026_10_17_000001_create_pii_dictionary_tables.php`). Before starting `gateway` replicas, grant the Go runtime role `SELECT`, `INSERT`, and `UPDATE` (never `DELETE`) on both tables:
 
 ```sql
 GRANT SELECT, INSERT, UPDATE ON TABLE
     public.pii_dictionary_scopes,
     public.pii_dictionary_turns
-TO envai_gateway;
+TO :"runtime_role";
 ```
 
-- **Retention and pruning:** rows expire after 14 days by default (`PII_DICTIONARY_RETENTION_DAYS=14` in `apps/control-plane/config/pii.php`). The control-plane job `App\Jobs\PrunePiiDictionaries` deletes expired rows from `pii_dictionary_turns` and `pii_dictionary_scopes` in chunks of 500. Because `PII_DICTIONARY_KEK` is a durable key backed up for crash recovery, row expiry and pruning enforce application-level retention and access control rather than cryptographic erasure of historical PostgreSQL backups or WAL archives.
+- **Verify grants:** run the following as an administrator. Expect `true` in `scopes_dml` and `turns_dml`, and `false` in `delete_granted` and `chats_whole_table_update`. `has_table_privilege` with a comma-separated list returns `true` when any listed privilege is held, so each privilege is checked separately:
 
-See [DRC-opt-in-pii-anonymization.md](../../apps/control-plane/substrate/directives/security/DRC-opt-in-pii-anonymization.md), [chat attachments](chat-attachments.md), and [deployment](../self-hosting/deployment.md).
+```sql
+SELECT
+    has_table_privilege(:'runtime_role', 'public.pii_dictionary_scopes', 'SELECT')
+        AND has_table_privilege(:'runtime_role', 'public.pii_dictionary_scopes', 'INSERT')
+        AND has_table_privilege(:'runtime_role', 'public.pii_dictionary_scopes', 'UPDATE') AS scopes_dml,
+    has_table_privilege(:'runtime_role', 'public.pii_dictionary_turns', 'SELECT')
+        AND has_table_privilege(:'runtime_role', 'public.pii_dictionary_turns', 'INSERT')
+        AND has_table_privilege(:'runtime_role', 'public.pii_dictionary_turns', 'UPDATE') AS turns_dml,
+    has_table_privilege(:'runtime_role', 'public.pii_dictionary_scopes', 'DELETE')
+        OR has_table_privilege(:'runtime_role', 'public.pii_dictionary_turns', 'DELETE') AS delete_granted,
+    has_table_privilege(:'runtime_role', 'public.chats', 'UPDATE') AS chats_whole_table_update;
+```
+
+- **Retention and pruning:** rows expire after 14 days by default (`PII_DICTIONARY_RETENTION_DAYS=14`). The control-plane job `App\Jobs\PrunePiiDictionaries` (scheduled daily in `routes/console.php` with `withoutOverlapping()`) deletes expired rows from `pii_dictionary_turns` and `pii_dictionary_scopes` in chunks of 500. Because `PII_DICTIONARY_KEK` is a durable key backed up for crash recovery, row expiry and pruning enforce application-level retention and access control (`ErrExpired` once `expires_at <= clock_timestamp()`) rather than cryptographic erasure of historical PostgreSQL backups or WAL archives.
+
+### Rollout and activation order
+
+Nothing in this repository auto-deploys runtime changes. Because an older gateway binary that predates `anonymize` ignores unknown JSON fields on `POST .../messages` and would run the turn unanonymized while returning a `202 Accepted` response without `"anonymize": true`, never send `anonymize: true` traffic to a mixed fleet containing pre-PII gateway replicas. Capability discovery (`pii_anonymization` in `GET /api/v1/atp/v3/capabilities`) or checking the `202` response after submission does not prevent an older replica behind a load balancer from accepting the POST request first.
+
+Activate opt-in PII anonymization in this exact order:
+
+1. **Upgrade both planes to compatible contract builds and drain all old gateway replicas:** stop or drain every pre-PII `gateway` replica so no replica that ignores `anonymize` remains in the load-balancer pool.
+2. **Run control-plane migrations:** run `php artisan migrate --force` (`CONTAINER_ROLE=migrate`) so `2026_10_17_000001_create_pii_dictionary_tables.php` creates `pii_dictionary_scopes` and `pii_dictionary_turns`.
+3. **Apply and verify PostgreSQL grants:** grant `SELECT, INSERT, UPDATE` on `pii_dictionary_scopes` and `pii_dictionary_turns` to the Go runtime role (with `DELETE` and `CREATE` still false) and verify with `has_table_privilege`.
+4. **Configure secrets and service URL:** provision `PII_API_URL`, `PII_API_TOKEN`, `PII_DICTIONARY_KEK`, optional `PII_DICTIONARY_KEY_ID` / `PII_DICTIONARY_PREVIOUS_KEYS`, `PII_DICTIONARY_RETENTION_DAYS`, and `PII_ANALYSIS_TIMEOUT` on the gateway (and `PII_DICTIONARY_RETENTION_DAYS` on the control plane, queue worker, and scheduler), then start the updated control-plane and gateway services.
+5. **Enable matched consumers:** verify that `GET /api/v1/atp/v3/capabilities` advertises `"pii_anonymization"` in `features` and `"turn.dictionary.delta"` in `event_types`, and require `"anonymize": true` in the `202 Accepted` response on every protected message submission.
+
+See [DRC-opt-in-pii-anonymization.md](../../apps/control-plane/substrate/directives/security/DRC-opt-in-pii-anonymization.md), [chat attachments](chat-attachments.md), [deployment](../self-hosting/deployment.md), and [upgrades](../self-hosting/upgrades.md).

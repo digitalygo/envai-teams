@@ -35,7 +35,7 @@ Each sequence below shows the Server-Sent Events wire format (`data: <json>`) se
 
 Unless a heading says it is a complete simple turn, the sequences below are excerpts with partial lifecycles: they do not show every `agent.done` or terminal event and are not fixed expected sequences. Signatures, hashes, and identifiers in them are synthetic, and the `sig` values are inert 64-byte base64url strings that do not verify against any live JWKS key.
 
-The schema declares 29 event types, of which the current gateway runtime emits and advertises 18. Sequences that include reserved declaration-only types (`agent.plan`, `agent.reasoning.delta`, `agent.escalate`, `approval.*`, `agent.escalation.result`) are explicitly labeled below.
+The schema declares 30 event types, of which the current gateway runtime emits and advertises 18 base types, plus `turn.dictionary.delta` when opt-in PII anonymization is configured. Sequences that include reserved declaration-only types (`agent.plan`, `agent.reasoning.delta`, `agent.escalate`, `approval.*`, `agent.escalation.result`) are explicitly labeled below.
 
 ### Complete simple turn (emitted runtime events)
 
@@ -192,6 +192,31 @@ Response (`202 Accepted` with `X-Envai-Contract-Version: 3`):
   "turn_id": "cmpl_01j5abcdefghjkmnpqrstvwxyz"
 }
 ```
+
+### Send an opted-in message with a seed overlay
+
+Requires the `pii_anonymization` capability. The `dictionary` seed is optional, an empty `{}` is accepted, and a non-empty one without `anonymize: true` fails with `422 invalid_dictionary`.
+
+```bash
+curl --fail-with-body -X POST "$BASE_URL/api/v1/atp/v3/chats/cht_01j5abcdefghjkmnpqrstvwxyz/messages" \
+  -H "Authorization: Bearer $ENVAI_API_KEY" \
+  -H "Content-Type: application/json" \
+  -H "X-Envai-Contract-Version: 3" \
+  -d '{"message":"Email alice@example.test","anonymize":true,"dictionary":{"[FULLNAME_1]":"Mario Rossi"}}'
+```
+
+Response (`202 Accepted`):
+
+```json
+{
+  "status": "accepted",
+  "turn_id": "cmpl_01j5abcdefghjkmnpqrstvwxyz",
+  "attachment_ids": [],
+  "anonymize": true
+}
+```
+
+Recover the dictionary after a disconnect with `GET /api/v1/atp/v3/chats/{chat_id}/dictionary` (full map) or `...?turn_id=cmpl_...` (turn delta). See [`fixtures/atp/pii-dictionary-delta.json`](fixtures/atp/pii-dictionary-delta.json), [`fixtures/atp/pii-dictionary-full.json`](fixtures/atp/pii-dictionary-full.json), and [`fixtures/atp/pii-dictionary-turn.json`](fixtures/atp/pii-dictionary-turn.json), and the [PII anonymization guide](../../docs/guides/pii-anonymization.md).
 
 ### Stream events
 
@@ -380,7 +405,7 @@ For additional schema-validated examples, inspect the JSON fixtures in [`fixture
 
 ## 6. Event type index
 
-`events.json` declares 29 event types; the `Emitted` column shows the 18 types emitted and advertised by the current gateway runtime.
+`events.json` declares 30 event types; the `Emitted` column shows the 18 base types emitted and advertised by the current gateway runtime, and `turn.dictionary.delta` is emitted only when PII anonymization is configured.
 
 | Family | Type | Key data fields | Emitted |
 | --- | --- | --- | --- |
@@ -388,6 +413,7 @@ For additional schema-validated examples, inspect the JSON fixtures in [`fixture
 | Turn | `turn.completed` | `turn_id`, `usage`, `cost`, `chat_usage`, `chat_cost`, `finish_reason`, optional `billing`, `usage_cost` | yes |
 | Turn | `turn.cancelled` | `turn_id`, `reason`, `usage`, `cost`, `chat_usage`, `chat_cost`, optional `billing`, `usage_cost` | yes |
 | Turn | `turn.failed` | `turn_id`, `code`, `message`, `usage`, `cost`, `chat_usage`, `chat_cost`, optional `billing`, `usage_cost` | yes |
+| Turn | `turn.dictionary.delta` | `turn_id`, `dictionary_delta`, `dictionary_revision` | only when PII is configured |
 | Turn | `turn.steered` | `turn_id`, `text`, `target_agent_id?` | yes |
 | Chat | `chat.title.updated` | `title` | yes |
 | System | `ping` | none | yes |

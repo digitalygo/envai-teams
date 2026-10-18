@@ -271,9 +271,12 @@ GRANT SELECT, INSERT, UPDATE ON chat_contexts TO :"runtime_role";
 GRANT INSERT ON chat_events TO :"runtime_role";
 GRANT SELECT (chat_id, seq) ON chat_events TO :"runtime_role";
 GRANT SELECT, INSERT, UPDATE ON completions TO :"runtime_role";
+GRANT SELECT, INSERT, UPDATE ON pii_dictionary_scopes, pii_dictionary_turns TO :"runtime_role";
 
 GRANT UPDATE (title, updated_at) ON TABLE public.chats TO :"runtime_role";
 ```
+
+Le tabelle `pii_dictionary_scopes` e `pii_dictionary_turns` (migration `2026_10_17_000001_create_pii_dictionary_tables`) ospitano i dizionari cifrati AES-256-GCM della anonimizzazione PII opt-in. Il ruolo Go riceve solo `SELECT`, `INSERT` e `UPDATE`, mai `DELETE` né DDL: la pulizia delle righe scadute è un job Laravel giornaliero. La chiave `PII_DICTIONARY_KEK` va custodita nel gestore dei segreti e salvata separatamente dai dump PostgreSQL e dagli archivi WAL, non in Redis e non nel keyring media volatile. La retention applicativa (14 giorni di default) non cancella crittograficamente i backup storici. Prima di attivare la funzione, drenare tutte le repliche gateway precedenti, perché un binario vecchio ignora `anonymize` ed eseguirebbe il turno senza protezione.
 
 Il grant di colonna su `chats` è additivo e idempotente, e va applicato dopo la migration Laravel che aggiunge `title` e prima del deploy del gateway: la migration crea la colonna, il gateway è il primo lettore e scrittore. Non concedere `UPDATE` sull'intera tabella `chats`.
 
@@ -340,7 +343,7 @@ Verifiche PostgreSQL:
 
 1. Attributi dei ruoli: `rolsuper`, `rolcreatedb`, `rolcreaterole`, `rolreplication` tutti falsi e `rolcanlogin` vero.
 2. Accesso `PUBLIC` ai database assente.
-3. Matrice dei privilegi con `has_table_privilege` e `has_column_privilege` per ogni tabella del set Go, confrontata con la tabella attesa. Per `chats`, `has_table_privilege(runtime_role, 'chats', 'UPDATE')` deve essere falso e `has_column_privilege(runtime_role, 'chats', 'title', 'UPDATE')` e `has_column_privilege(runtime_role, 'chats', 'updated_at', 'UPDATE')` veri. Per `chat_events`, `has_table_privilege(runtime_role, 'chat_events', 'SELECT')` deve essere falso, `has_column_privilege(runtime_role, 'chat_events', 'chat_id', 'SELECT')` e `has_column_privilege(runtime_role, 'chat_events', 'seq', 'SELECT')` veri. Per `completions`, `has_table_privilege(runtime_role, 'completions', 'SELECT')` vero.
+3. Matrice dei privilegi con `has_table_privilege` e `has_column_privilege` per ogni tabella del set Go, confrontata con la tabella attesa. Per `chats`, `has_table_privilege(runtime_role, 'chats', 'UPDATE')` deve essere falso e `has_column_privilege(runtime_role, 'chats', 'title', 'UPDATE')` e `has_column_privilege(runtime_role, 'chats', 'updated_at', 'UPDATE')` veri. Per `chat_events`, `has_table_privilege(runtime_role, 'chat_events', 'SELECT')` deve essere falso, `has_column_privilege(runtime_role, 'chat_events', 'chat_id', 'SELECT')` e `has_column_privilege(runtime_role, 'chat_events', 'seq', 'SELECT')` veri. Per `completions`, `has_table_privilege(runtime_role, 'completions', 'SELECT')` vero. Per `pii_dictionary_scopes` e `pii_dictionary_turns`, `has_table_privilege` con `SELECT`, `INSERT` e `UPDATE` vero e con `DELETE` falso.
 4. `has_schema_privilege(runtime_role, 'public', 'CREATE')` falso.
 5. Connessione del ruolo Go al database fake filesystem rifiutata e viceversa.
 6. `CREATE TABLE` come ruolo runtime rifiutato con errore di privilegio.
@@ -402,7 +405,7 @@ Regole operative:
 - [ ] Volume Redis rimosso del tutto, oppure direttiva critica superseded con motivazione.
 - [ ] Decisione TLS presa e applicata a Laravel e Go.
 - [ ] Decisione sul database separato del fake filesystem presa e registrata.
-- [ ] Grant Go rigenerati dalle fonti SQL correnti e verificati uno a uno, inclusi `SELECT (chat_id, seq)` su `chat_events` per il conflict target, `SELECT` di tabella su `completions` per l'upsert, il grant di colonna `UPDATE (title, updated_at)` su `chats` e nessun `UPDATE` di tabella intera.
+- [ ] Grant Go rigenerati dalle fonti SQL correnti e verificati uno a uno, inclusi `SELECT (chat_id, seq)` su `chat_events` per il conflict target, `SELECT` di tabella su `completions` per l'upsert, il grant di colonna `UPDATE (title, updated_at)` su `chats` e nessun `UPDATE` di tabella intera, più `SELECT`, `INSERT`, `UPDATE` (senza `DELETE`) su `pii_dictionary_scopes` e `pii_dictionary_turns` e backup della chiave dizionario separato da PostgreSQL e Redis.
 - [ ] Grant fake filesystem verificati su tabelle, sequenze, tipi e schema dopo la migrazione.
 - [ ] `ltree` di proprietà del ruolo di migrazione fake filesystem.
 - [ ] Migration eseguite a repliche applicative zero, in ordine: fake filesystem, Laravel, grant (incluso il grant di colonna su `chats`), repliche.

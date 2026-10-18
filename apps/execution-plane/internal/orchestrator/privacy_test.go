@@ -725,3 +725,151 @@ func TestRecoverTerminalLoadsDictionaryFromDedicatedStore(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type privacyRecoverFaultStore struct {
+	*privacyTestStore
+	err error
+}
+
+func (s *privacyRecoverFaultStore) Recover(context.Context, pii.Scope, string) (pii.Snapshot, error) {
+	return pii.Snapshot{}, s.err
+}
+
+func privacyTerminalSnapshotWithData(t *testing.T, data map[string]any) []byte {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{
+		"v":                         3,
+		"accepted_protocol_version": 3,
+		"event_id":                  NewEventID(),
+		"event_type":                EventTurnFailed,
+		"occurred_at":               time.Now().UTC(),
+		"data":                      data,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func recoverTerminalWithJournalFixture(t *testing.T, service *pii.Service, request CompletionRequest, raw []byte) (Event, error) {
+	t.Helper()
+	mock, err := pgxmock.NewPool()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mock.Close()
+	spool, err := usage.NewSpool(testredis.Options(t), "privacy:recovery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer spool.Close()
+	runtime := NewRuntime(&fakeResolver{team: testTeam(PermissionSet{}), defaults: map[string]string{RoleOrchestrator: "model"}}, newFakeProvider(nil, nil), subagent.Config{SubagentDepth: 1})
+	runtime.SetJournal(&completions.Journal{DB: mock, Spool: spool})
+	runtime.SetPIIService(service)
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT turn_id,claim_token,fence,completion_payload FROM execution_turn_journal WHERE status='running' AND lease_expires_at<=clock_timestamp() ORDER BY lease_expires_at,turn_id LIMIT 100`)).WillReturnRows(pgxmock.NewRows([]string{"turn_id", "claim_token", "fence", "completion_payload"}))
+	mock.ExpectRollback()
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT terminal_payload FROM execution_turn_journal WHERE turn_id=$1 AND user_id=$2 AND workspace_id=$3 AND chat_id=$4 AND team_id=$5 AND status<>'running'`)).WithArgs(request.CompletionID, request.UserID, request.WorkspaceID, request.ChatID, request.TeamID).WillReturnRows(pgxmock.NewRows([]string{"terminal_payload"}).AddRow(raw))
+	mock.ExpectRollback()
+	event, err := runtime.RecoverTerminal(context.Background(), request)
+	if expectationErr := mock.ExpectationsWereMet(); expectationErr != nil {
+		t.Fatal(expectationErr)
+	}
+	return event, err
+}
+
+func TestRecoverTerminalOnlyToleratesNotFoundForExplicitZeroRevision(t *testing.T) {
+	storageErr := errors.New("dictionary storage unavailable")
+	request := CompletionRequest{ProtocolVersion: 3, CompletionID: "cmpl_1", UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1", TeamID: "team_1"}
+	tests := []struct {
+		name           string
+		revision       any
+		omitRevision   bool
+		storeErr       error
+		wantEmptyDelta bool
+		wantErr        error
+	}{
+		{name: "explicit zero with missing state", revision: 0, wantEmptyDelta: true},
+		{name: "positive revision with missing state", revision: 2, wantErr: pii.ErrNotFound},
+		{name: "missing revision with missing state", omitRevision: true, wantErr: pii.ErrNotFound},
+		{name: "non numeric revision with missing state", revision: "0", wantErr: pii.ErrNotFound},
+		{name: "explicit zero with corrupt state", revision: 0, storeErr: pii.ErrCorrupt, wantErr: pii.ErrCorrupt},
+		{name: "explicit zero with expired state", revision: 0, storeErr: pii.ErrExpired, wantErr: pii.ErrExpired},
+		{name: "explicit zero with invalid scope", revision: 0, storeErr: pii.ErrInvalidScope, wantErr: pii.ErrInvalidScope},
+		{name: "explicit zero with storage failure", revision: 0, storeErr: storageErr, wantErr: storageErr},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			data := map[string]any{"turn_id": request.CompletionID, "anonymize": true, "code": "pii_preflight_failed"}
+			if !test.omitRevision {
+				data["dictionary_revision"] = test.revision
+			}
+			store := pii.Store(newPrivacyTestStore())
+			if test.storeErr != nil {
+				store = &privacyRecoverFaultStore{privacyTestStore: newPrivacyTestStore(), err: test.storeErr}
+			}
+			service, err := pii.NewService(privacyNumericAnalyzer{}, store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			event, err := recoverTerminalWithJournalFixture(t, service, request, privacyTerminalSnapshotWithData(t, data))
+			if test.wantErr != nil {
+				if !errors.Is(err, test.wantErr) {
+					t.Fatalf("error = %v, want %v", err, test.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			delta, ok := event.Payload["dictionary_delta"].(map[string]string)
+			if !test.wantEmptyDelta || !ok || len(delta) != 0 {
+				t.Fatalf("dictionary delta = %+v", event.Payload["dictionary_delta"])
+			}
+			if event.Payload["dictionary_revision"] != int64(0) {
+				t.Fatalf("dictionary revision = %v", event.Payload["dictionary_revision"])
+			}
+			if event.Type != EventTurnFailed || event.Payload["anonymize"] != true {
+				t.Fatalf("recovered terminal = %+v", event)
+			}
+		})
+	}
+}
+
+type privacyRecoverSnapshotStore struct {
+	*privacyTestStore
+	snapshot pii.Snapshot
+}
+
+func (s *privacyRecoverSnapshotStore) Recover(context.Context, pii.Scope, string) (pii.Snapshot, error) {
+	return s.snapshot, nil
+}
+
+func TestRecoverTerminalPrefersCommittedDictionaryForExplicitZeroMetadata(t *testing.T) {
+	request := CompletionRequest{ProtocolVersion: 3, CompletionID: "cmpl_1", UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1", TeamID: "team_1"}
+	store := &privacyRecoverSnapshotStore{
+		privacyTestStore: newPrivacyTestStore(),
+		snapshot: pii.Snapshot{
+			TurnID:   request.CompletionID,
+			Delta:    map[string]string{"[EMAIL_9]": "committed@example.test"},
+			Revision: 9,
+		},
+	}
+	service, err := pii.NewService(privacyNumericAnalyzer{}, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := map[string]any{"turn_id": request.CompletionID, "anonymize": true, "dictionary_revision": 0}
+	event, err := recoverTerminalWithJournalFixture(t, service, request, privacyTerminalSnapshotWithData(t, data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if event.Payload["dictionary_revision"] != int64(9) {
+		t.Fatalf("dictionary revision = %v", event.Payload["dictionary_revision"])
+	}
+	delta, ok := event.Payload["dictionary_delta"].(map[string]string)
+	if !ok || delta["[EMAIL_9]"] != "committed@example.test" {
+		t.Fatalf("dictionary delta = %+v", event.Payload["dictionary_delta"])
+	}
+}

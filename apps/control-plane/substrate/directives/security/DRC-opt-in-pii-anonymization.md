@@ -24,7 +24,7 @@ This directive defines the opt-in request contract, the authoritative per-chat a
 ### Default-off contract and idempotent input preparation
 
 - `anonymize` is an optional strict boolean on chat message intake (`POST /api/v1/atp/v3/chats/{chat_id}/messages`), defaulting to `false` when omitted. Non-boolean values fail with `422 invalid_anonymize`.
-- `dictionary` is an optional JSON object mapping canonical `[LABEL_N]` placeholders to non-empty UTF-8 original strings. Providing a non-empty `dictionary` when `anonymize` is `false` or omitted fails with `422 invalid_dictionary`.
+- `dictionary` is an optional JSON object mapping canonical `[LABEL_N]` placeholders to non-empty UTF-8 original strings. Providing a non-empty `dictionary` when `anonymize` is `false` or omitted fails with `422 invalid_dictionary`; an empty `{}` is accepted.
 - When `anonymize` is `false` or omitted, the execution plane instantiates no PII session or store state, makes zero calls to the PII service, and adds no runtime dependency on `PII_DICTIONARY_KEK` or the PII analyzer for unprotected turns.
 - `MessagePreparation` preserves the legacy idempotency payload hash (`sha256(json_encode([message, attachment_ids]))`) when `anonymize` is `false`. When `anonymize` is `true`, it computes `hash_version: 2` over `anonymize`, `message`, `attachment_ids`, and the key-sorted canonical `dictionary`, rejecting mismatched retries with `409 idempotency_conflict`.
 
@@ -57,7 +57,7 @@ This directive defines the opt-in request contract, the authoritative per-chat a
 - If a chat already has rows in `pii_dictionary_turns` but no scope row in `pii_dictionary_scopes`, `Begin` fails closed with `ErrCorrupt` rather than starting from an empty dictionary.
 - Every new allocation returned by the analyzer is persisted atomically to both `pii_dictionary_scopes` (incrementing scope `revision`) and `pii_dictionary_turns` (incrementing turn `revision`) before the `Turn` updates its in-memory snapshot, invokes the ATP stream `Observer` callback, or returns anonymized text to the caller.
 - `turn.started` remains the first ATP v3 stream event of every turn and carries the already sanitized initial `input` (so initial anonymized input may reference newly allocated `[LABEL_N]` placeholders before the initial delta event arrives). When initial input anonymization allocates new mappings, those allocations are durably committed before `turn.started` is emitted, and the initial `turn.dictionary.delta` event is emitted immediately after `turn.started` and before any model inference or agent/tool events. Subsequent `turn.dictionary.delta` events are emitted immediately after durable commit and before any dependent prompt, tool, or assistant output content uses the newly allocated placeholders.
-- Terminal event enrichment with the cumulative turn dictionary delta applies to all three terminal ATP v3 events (`turn.completed`, `turn.cancelled`, and `turn.failed`) on both the live stream and terminal recovery response copies after metadata-only persistence. `execution_turn_journal`, `completions`, `chat_events`, and the Redis spool never store plaintext PII, dictionary mappings, or encrypted dictionary envelopes.
+- Terminal event enrichment with the cumulative turn dictionary delta applies to all three terminal ATP v3 events (`turn.completed`, `turn.cancelled`, and `turn.failed`) on both the live stream and terminal recovery response copies after metadata-only persistence. `execution_turn_journal`, `completions`, `chat_events`, and the Redis spool never store plaintext PII, dictionary mappings, or encrypted dictionary envelopes. The only durable privacy metadata is `anonymize: true` and `dictionary_revision` in `execution_turn_journal.completion_payload` and the immutable `terminal_snapshot`; the `completions` table has no such columns and trace rows drop the dictionary fields.
 - No PII HTTP call may be executed while holding the chat-wide state mutex.
 
 ### Crash recovery, fork, restore, and retention
@@ -77,7 +77,7 @@ This directive defines the opt-in request contract, the authoritative per-chat a
   - Subagent (`delegate_task`) task descriptions, context, and results.
   - In-turn wiki helper invocations and client tool execution results (`POST .../tool-output`).
 - Independent background wiki ingestion jobs and earlier uploads or turns that ran outside the opted-in turn are not retroactively anonymized when a later chat turn sets `anonymize: true`.
-- The gateway never automatically de-anonymizes placeholders in model responses or outbound external/client tool arguments. Local placeholder resolution is restricted to internal workspace filesystem/wiki reference lookups when operationally required, preserving all user and workspace authorization checks.
+- The gateway never automatically de-anonymizes placeholders in model responses or outbound external/client tool arguments. Local placeholder resolution (`ResolveLocal`) is an explicit allow-list restricted to internal resource target identifiers (workspace filesystem `path`, wiki `page`, skill `name`, and wiki source `file_id` and `path`) and to the `delegate_task.subagent_type` selector, which is resolved before the authorized team lookup. It is not content restoration, and it preserves all user, workspace, and write permission checks. An unknown placeholder in `subagent_type` fails closed, the resolved agent must still be authorized for the team, and delegation depth and derived permissions are unchanged. The `delegate_task` `prompt`, `description`, results, and context are never de-anonymized. Query, code, external, and client tool arguments are never automatically de-anonymized.
 
 ## Inputs & outputs
 
@@ -123,6 +123,10 @@ This directive defines the opt-in request contract, the authoritative per-chat a
 - [ ] `App\Jobs\PrunePiiDictionaries` deletes only rows with `expires_at <= now()` in `pii_dictionary_turns` and `pii_dictionary_scopes`, while the Go database role holds `SELECT`, `INSERT`, and `UPDATE` only (no `DELETE`).
 
 ## Constraints / non-goals
+
+- Anonymization is pseudonymization at the model boundary, not a guarantee that arbitrary model output contains no personal data.
+- Activation requires draining every pre-PII gateway replica first, because an older binary ignores `anonymize` and a capability or acknowledgment check cannot protect a mixed load-balanced pool.
+- Dictionary retention is read by both planes (`PII_DICTIONARY_RETENTION_DAYS`, default 14) and pruned by a daily control-plane job.
 
 - Raw Mistral OCR during attachment upload conversion is permitted; this directive does not require local OCR or retroactive anonymization of prior uploads or independent background wiki ingestion jobs.
 - The gateway never performs automatic outbound de-anonymization for external or client tools.
