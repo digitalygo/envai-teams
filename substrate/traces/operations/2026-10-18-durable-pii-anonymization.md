@@ -3,6 +3,11 @@ status: completed
 created_at: 2026-10-18
 files_edited:
   - apps/execution-plane/internal/pii/service.go
+  - apps/execution-plane/internal/pii/client.go
+  - apps/execution-plane/internal/pii/client_test.go
+  - apps/execution-plane/internal/pii/cross_guardrail_test.go
+  - apps/execution-plane/internal/chat/chat.go
+  - apps/execution-plane/internal/chat/drain_test.go
   - apps/execution-plane/internal/pii/store.go
   - apps/execution-plane/internal/pii/crypto.go
   - apps/execution-plane/internal/chat/privacy.go
@@ -83,3 +88,13 @@ The final quality judgment and focused runtime security review both returned PAS
 Detailed logs, frozen manifests, source snapshots and coverage reports remain under `/tmp/envai-pii-integration-20261017/`. The ledger records rejected early measurements and failed harness runs, including the corrected fixture IP collision and tracing before imports. Optional `goimports` was unavailable; repository-declared formatting, vet and build checks passed.
 
 All owned test containers, networks, volumes, copied toolchain, caches and synthetic credentials were removed. Only evidence and reproduction scripts remain. Shared images and pre-existing volumes were preserved. The original untracked binary and research files retain their initial hashes; the VPN API `e7b7be1530a9` and proxy `3acb9d9db113` remain healthy, with `GET /health` independently returning HTTP 200 and model readiness.
+
+## Update 2026-10-18: PR 50 errcheck closure
+
+After publication, [Teams PR 50](https://github.com/digitalygo/envai-teams/pull/50) passed Go, PHPUnit and UI checks but its golangci-lint job reported unchecked error results. The user approved the bounded fix and republication. Inspection found seven call sites across the four reported files; the CI annotation cap exposed only five.
+
+The client uses the existing deferred cleanup convention and a new regression proves that a failing response-body Close still executes without invalidating an already successful analysis. The event sink captures and returns the append error after the unchanged final-text tracking, avoiding a success-path early return. Late/stale event tests assert nil append errors; the cross-repository fixture preserves read-error precedence and checks cleanup. No lint configuration, dependency, API, preview configuration or fork source was changed, and no test was deleted or newly skipped.
+
+The leader independently ran the canonical full Go 1.26.9 race suite through an isolated Make/Compose driver, Go vet, gofmt and exact CI golangci-lint v2.13.2 with the duplicate-issue cap disabled. All passed; lint reported zero issues. The four changed production executable lines were all covered, 100%. The optional live cross-repository test was not enabled for this mechanical cleanup. Verification logs and the five-file review manifest are under `/tmp/envai-pii-errcheck-20261018/` during execution.
+
+Quality judgment returned PASS on manifest SHA256 `273732ceafc6cf2a6e27f83b7db61d480e134b1216eb08806607fe84f007dd2b`. No new security-sensitive behavior was introduced, so no cumulative security review was added. The same feature branch and PR receive the correction; the PR checks are the authoritative publication-time CI result. The user preview, its data and keys, the PII fork and all pre-existing untracked files remain untouched.

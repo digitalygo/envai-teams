@@ -172,9 +172,14 @@ func TestCrossRepoGuardrailHTTPContractWithSeedBeyond256(t *testing.T) {
 		t.Fatal(err)
 	}
 	rawBody, err := io.ReadAll(io.LimitReader(rawResponse.Body, 4096))
-	rawResponse.Body.Close()
 	if err != nil {
+		if closeErr := rawResponse.Body.Close(); closeErr != nil {
+			t.Errorf("close raw response body: %v", closeErr)
+		}
 		t.Fatal(err)
+	}
+	if err = rawResponse.Body.Close(); err != nil {
+		t.Fatalf("close raw response body: %v", err)
 	}
 	if rawResponse.StatusCode != http.StatusBadRequest {
 		t.Fatalf("upstream seed conflict status = %d body=%q", rawResponse.StatusCode, rawBody)

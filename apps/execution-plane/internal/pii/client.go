@@ -116,7 +116,7 @@ func (c *Client) Analyze(ctx context.Context, text string, dictionary map[string
 		}
 		return "", nil, fmt.Errorf("%w: request failed", ErrTransport)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		return "", nil, readHTTPError(response)
 	}

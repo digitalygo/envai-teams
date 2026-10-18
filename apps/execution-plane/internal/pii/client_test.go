@@ -46,6 +46,44 @@ func TestClientAnalyzeContract(t *testing.T) {
 	}
 }
 
+type closeErrorBody struct {
+	io.Reader
+	closed bool
+}
+
+func (b *closeErrorBody) Close() error {
+	b.closed = true
+	return errors.New("close failed")
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return f(request)
+}
+
+func TestClientAnalyzeSucceedsWhenResponseBodyCloseFails(t *testing.T) {
+	t.Parallel()
+	body := &closeErrorBody{Reader: strings.NewReader(`{"results":[{"input_id":"text","anonymized_text":"Ciao [EMAIL_1]","statistics":{"placeholder_count":1}}],"dictionary_delta":{"[EMAIL_1]":"a@example.com"}}`)}
+	transport := roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: body, Header: make(http.Header)}, nil
+	})
+	client, err := NewClient(ClientConfig{BaseURL: "http://pii.test", Token: "token", HTTPClient: &http.Client{Transport: transport}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	anonymized, delta, err := client.Analyze(context.Background(), "Ciao a@example.com", nil)
+	if err != nil {
+		t.Fatalf("Analyze() error = %v", err)
+	}
+	if anonymized != "Ciao [EMAIL_1]" || delta["[EMAIL_1]"] != "a@example.com" {
+		t.Fatalf("anonymized = %q delta = %+v", anonymized, delta)
+	}
+	if !body.closed {
+		t.Fatal("response body was not closed")
+	}
+}
+
 func TestClientHTTPSWithCustomTransport(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {

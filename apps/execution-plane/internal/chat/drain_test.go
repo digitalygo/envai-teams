@@ -79,9 +79,15 @@ func TestInterruptFallbackAndClosedTurnOwnership(t *testing.T) {
 		t.Error("turn still in progress after interrupt fallback")
 	}
 
-	c.appendEventForTurn(orchestrator.NewEvent(orchestrator.EventTurnStarted, nil, map[string]any{"turn_id": turnID, "input": "late"}), turnID)
-	c.appendEventForTurn(orchestrator.NewEvent(orchestrator.EventAgentStarted, &orchestrator.AgentRef{InstanceID: "inst_late", Name: "late", Role: "leaf"}, map[string]any{"name": "late", "role": "leaf"}), turnID)
-	c.appendEventForTurn(orchestrator.NewEvent(orchestrator.EventTurnCompleted, nil, map[string]any{"turn_id": turnID}), turnID)
+	if err := c.appendEventForTurn(orchestrator.NewEvent(orchestrator.EventTurnStarted, nil, map[string]any{"turn_id": turnID, "input": "late"}), turnID); err != nil {
+		t.Fatalf("late appendEventForTurn() error = %v", err)
+	}
+	if err := c.appendEventForTurn(orchestrator.NewEvent(orchestrator.EventAgentStarted, &orchestrator.AgentRef{InstanceID: "inst_late", Name: "late", Role: "leaf"}, map[string]any{"name": "late", "role": "leaf"}), turnID); err != nil {
+		t.Fatalf("late appendEventForTurn() error = %v", err)
+	}
+	if err := c.appendEventForTurn(orchestrator.NewEvent(orchestrator.EventTurnCompleted, nil, map[string]any{"turn_id": turnID}), turnID); err != nil {
+		t.Fatalf("late appendEventForTurn() error = %v", err)
+	}
 	if got := len(c.Replay(0)); got != 2 {
 		t.Errorf("events after late runtime resume = %d, want 2 (no late agents)", got)
 	}
@@ -108,7 +114,9 @@ func TestInterruptFallbackAndClosedTurnOwnership(t *testing.T) {
 		t.Errorf("closed-turn fallbacks emitted %d extra events", got-before)
 	}
 
-	c.appendEventForTurn(orchestrator.NewEvent(orchestrator.EventAgentTextDelta, nil, map[string]any{"delta": "x"}), orchestrator.NewCompletionID())
+	if err := c.appendEventForTurn(orchestrator.NewEvent(orchestrator.EventAgentTextDelta, nil, map[string]any{"delta": "x"}), orchestrator.NewCompletionID()); err != nil {
+		t.Fatalf("stale appendEventForTurn() error = %v", err)
+	}
 	if got := len(c.Replay(0)); got != before {
 		t.Errorf("stale appendEventForTurn buffered an event")
 	}

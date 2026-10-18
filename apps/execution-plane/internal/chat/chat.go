@@ -284,6 +284,7 @@ func (c *Chat) startTurn(ctx context.Context, message string, prepared *attachme
 	go func() {
 		var finalText string
 		sink := orchestrator.EventSinkFunc(func(_ context.Context, e orchestrator.Event) error {
+			var appendErr error
 			switch e.Type {
 			case orchestrator.EventTurnCompleted:
 				c.appendTerminalTurn(e, finalText, true, turnID)
@@ -298,14 +299,14 @@ func (c *Chat) startTurn(ctx context.Context, message string, prepared *attachme
 				// the persisted context.
 				c.applyCompacted(e, turnID)
 			default:
-				c.appendEventForTurn(e, turnID)
+				appendErr = c.appendEventForTurn(e, turnID)
 			}
 			if e.Type == orchestrator.EventAgentTextDone && e.Agent != nil && e.Agent.InstanceID == turnInstanceID {
 				if text, _ := e.Payload["text"].(string); text != "" {
 					finalText = text
 				}
 			}
-			return nil
+			return appendErr
 		})
 		_, _ = c.manager.rt.ExecuteTurn(turnCtx, req, sink)
 
