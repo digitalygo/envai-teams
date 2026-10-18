@@ -9,7 +9,7 @@ Run all build, lifecycle, Artisan, Composer, Go, and test commands from the repo
 ### Prerequisites and container runtime
 
 - Install Podman with `podman compose` (preferred when available and compatible on your workstation) or Docker with `docker compose`.
-- Install Node.js on the host only when running `make test-debug-ui` or the combined `make test` target (`node --test debug-ui/*.test.mjs`).
+- Install Node.js 22 or later on the host when running the debug UI tests, scenario consumer example or tests, or the combined `make test` target.
 - You do not need PHP, Composer, Bun, or Go installed on the host for container-based API tutorials or normal container development; control-plane commands run inside `control-plane` and Go toolchain commands run inside `gateway-dev`.
 
 Because `Makefile` defines `COMPOSE := docker compose` and `DC := docker compose exec` with `:=` (which ignores environment exports), pass `COMPOSE` and `DC` as command-line arguments on `make` when using Podman:

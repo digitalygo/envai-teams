@@ -7,6 +7,7 @@ This package holds the shared HTTP and event contracts consumed by both the Lara
 - `events-v2.json`: immutable historical JSON Schema for ATP v2 (`v: 2`) events with required numeric costs.
 - `wiki.json`: JSON Schema for Wiki V1 public metadata (`WikiSource`, `WikiOperation`, `Categories`, `CategoryIndex`, `UsageCost`) and the discriminated outgoing webhook union (`WikiWebhookEvent`).
 - `terminal-snapshot.json`: JSON Schema for `CompletionTerminalSnapshot`, the optional immutable terminal metadata object returned on completion GET under contract version 3.
+- `scenario.json`: JSON Schema for version 1 deterministic provider scenarios used by the isolated local scenario gateway.
 - `EXAMPLES.md` and `fixtures/`: synthetic ATP v3 event sequences, HTTP requests and responses, completion terminal snapshots, control-plane HTTP responses, and Wiki V1 test vectors.
 
 The Agent Team Protocol itself is specified in [`docs/agent-team-protocol.md`](../../docs/agent-team-protocol.md). For narrative guides and endpoint references, start at the [documentation index](../../docs/index.md).
@@ -48,6 +49,7 @@ For a full table of operations by resource group, see [HTTP API reference](../..
 - **Public integration guides and references**:
   - [Documentation index](../../docs/index.md)
   - [Client tools guide](../../docs/guides/client-tools.md)
+  - [Scenario testing guide](../../docs/guides/scenario-testing.md)
   - [Workspace knowledge guide](../../docs/guides/workspace-knowledge.md)
   - [Image generation guide](../../docs/guides/image-generation.md)
   - [HTTP API reference](../../docs/reference/api.md)
@@ -76,6 +78,12 @@ Send `X-Envai-Contract-Version: 3` on all canonical `/api/v1/atp/v3/*` execution
 `terminal-snapshot.json` defines `CompletionTerminalSnapshot`, the optional metadata-only `terminal_snapshot` returned on `GET /api/v1/workspaces/{workspace_id}/chats/{chat_id}/completions/{completion_id}` (and list entries) when `X-Envai-Contract-Version: 3` is negotiated. It records `event_id`, `occurred_at`, `event_type` (`turn.completed`, `turn.cancelled`, or `turn.failed`), optional `v` and `accepted_protocol_version`, and frozen terminal `data` (including `turn_id`, `usage`, `cost`, optional `chat_usage` and `chat_cost`, and the finish/cancel/failure metadata). It is not a replayable ATP event envelope and never stores prompt or assistant text.
 
 `fixtures/completion-terminal/` contains both synthetic pending-cost examples (`completed.json`, `recovered.json`) and byte-exact journal outputs captured from execution-plane tests against a disposable PostgreSQL database with synthetic providers (`actual-completed.json`, `actual-recovered.json`, recorded in `provenance.json`). `fixtures/control-plane-http/` contains byte-exact authenticated GET responses (`completion-legacy.json`, `source-conversion-retry.json`, and `provenance.json`) captured from the control-plane test harness.
+
+## Deterministic provider scenarios
+
+`scenario.json` validates the JSON representation of a version 1 scenario. The scenario gateway accepts the same structure as JSON or YAML, then validates lane selectors, bounds and provider assertions before registering a run. See [Scenario testing](../../docs/guides/scenario-testing.md) for the local stack, application example and controller routes.
+
+The scenario controller is a test-only listener in a separate binary. Its routes are not part of the public OpenAPI contract and are unavailable on hosted Envai and the normal self-hosted gateway. Scenario clients continue using the unchanged ATP v3 contract for messages, streaming and client-tool outputs.
 
 ## Code generation
 

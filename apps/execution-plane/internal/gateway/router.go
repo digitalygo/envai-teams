@@ -14,7 +14,6 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
-	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/sprites"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/trace"
 	"github.com/go-chi/chi/v5"
@@ -29,6 +28,11 @@ import (
 // stays public. Dependencies (Redis, Postgres, JWKS) are lazy, so the
 // gateway starts even when they are temporarily unreachable.
 func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
+	provider := orchestrator.NewOpenRouterClient(os.Getenv("OPENROUTER_API_KEY"), os.Getenv("OPENROUTER_BASE_URL"))
+	return newRouter(ctx, provider, productionRouter)
+}
+
+func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (http.Handler, *chat.Manager, error) {
 	cfg := auth.ConfigFromEnv()
 
 	db, err := auth.NewDB(ctx, cfg.DatabaseURL)
@@ -47,7 +51,6 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	authMW := auth.New(jwks, revoker, db)
 
 	subCfg := subagent.ConfigFromEnv()
-	provider := orchestrator.NewOpenRouterClient(os.Getenv("OPENROUTER_API_KEY"), os.Getenv("OPENROUTER_BASE_URL"))
 	poolConfig, err := pgxpool.ParseConfig(cfg.DatabaseURL)
 	if err != nil {
 		return nil, nil, err
@@ -68,21 +71,24 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	ctw := wireClientTools(pool, os.Getenv("EXECUTION_SIGNING_KEK"))
 	rt.SetClientToolsRegistry(ctw.registry)
 
-	// The per-workspace fake filesystem adapter is created by the chat
-	// manager at chat creation (see chat.Manager.newWorkspaceFS), so the
-	// runtime here only wires the ephemeral code executor: the execute tool
-	// of every subagent resolves against the sandbox, while the knowledge
-	// tools (read/list/stat/write) resolve against the workspace-scoped
-	// adapter carried by each CompletionRequest.
-	rt.SetCodeExecutor(sprites.New(sprites.ConfigFromEnv()))
 	// Completion metadata persists for every turn: one record per turn
 	// (orchestrator + subagents), written best-effort by the runtime.
 	rt.SetWriter(completions.NewPGWriter(pool))
-	wikiShutdown, err := wireWiki(ctx, rt, provider, pool)
+	var wikiShutdown func()
+	if mode == scenarioRouter {
+		account := os.Getenv("OPENROUTER_ACCOUNT_ID")
+		if account == "" {
+			account = "default"
+		}
+		_, wikiShutdown, err = wireUsage(ctx, rt, provider, pool, account)
+	} else {
+		wikiShutdown, err = wireWiki(ctx, rt, provider, pool)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
 	mgrCfg := chat.DefaultConfig()
+	configureRouterAdapters(rt, &mgrCfg, mode)
 	mgrCfg.OnClose = wikiShutdown
 	// Event trace: every buffered event, sanitized, metadata only, written
 	// best-effort by an async writer with a bounded queue and a background
@@ -99,16 +105,18 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	mgr := chat.NewManager(rt, store, mgrCfg)
 
 	api := &api{mgr: mgr, authDB: db}
-	base := os.Getenv("CHAT_ATTACHMENTS_CONTROL_URL")
-	token := os.Getenv("CHAT_ATTACHMENTS_SERVICE_TOKEN")
-	if base != "" && token != "" {
-		api.messageInputs = attachments.NewClient(base, token)
-	}
-	if os.Getenv("CHAT_ATTACHMENTS_ENABLED") == "true" {
-		if api.messageInputs == nil {
-			return nil, nil, fmt.Errorf("chat attachments enabled without internal service configuration")
+	if mode == productionRouter {
+		base := os.Getenv("CHAT_ATTACHMENTS_CONTROL_URL")
+		token := os.Getenv("CHAT_ATTACHMENTS_SERVICE_TOKEN")
+		if base != "" && token != "" {
+			api.messageInputs = attachments.NewClient(base, token)
 		}
-		api.attachments = api.messageInputs
+		if os.Getenv("CHAT_ATTACHMENTS_ENABLED") == "true" {
+			if api.messageInputs == nil {
+				return nil, nil, fmt.Errorf("chat attachments enabled without internal service configuration")
+			}
+			api.attachments = api.messageInputs
+		}
 	}
 
 	r := chi.NewRouter()

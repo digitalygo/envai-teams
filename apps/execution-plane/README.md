@@ -4,10 +4,13 @@ Go 1.26 execution plane for Envai Teams. This module runs the production HTTP an
 
 For repository orientation and public guides, see the [root README](../../README.md), the [documentation index](../../docs/index.md), [system architecture](../../docs/concepts/architecture.md), [configuration reference](../../docs/reference/configuration.md), [development workflow](../../docs/contributing/development.md), and [testing](../../docs/contributing/testing.md).
 
+For deterministic external-application tests without live model keys, use the separate local [scenario testing gateway](../../docs/guides/scenario-testing.md). It keeps the production ATP v3 routes and client-tool verification path; scenario controls are available only in its dedicated binary and listener.
+
 ## Package layout
 
 ```text
 cmd/gateway/                 # HTTP and SSE entrypoint (:8081 by default, GATEWAY_ADDR)
+cmd/scenario-gateway/        # Isolated scripted gateway and authenticated local controller
 cmd/subagent-lab/            # Isolated local HTTP spike (/lab/v1, SQLite + live OpenRouter)
 cmd/subagent-lab-load/       # Concurrent load driver for the local subagent lab
 internal/atp/                # ATP schema validation and wire helpers
@@ -23,6 +26,8 @@ internal/lab/                # Local subagent lab runtime, SQLite store, virtual
 internal/openrouter/         # Shared 36-provider trusted allowlist policy
 internal/orchestrator/       # Root orchestrator loop, delegate_task, set_chat_title, compaction, tools
 internal/orchestrator/skills/# Embedded prompt-level subagent skill instructions (go:embed)
+internal/scenario/           # Strict JSON/YAML scenarios and scoped provider execution
+internal/scenariohttp/       # Test-only scenario registration, reports and barriers
 internal/protocol/           # Contract version selectors and legacy v2 schema validation
 internal/sprites/            # Ephemeral Fly.io Sprites client (one sandbox per subagent session)
 internal/subagent/           # Derived permission intersection and subagent depth checks

@@ -1,0 +1,11 @@
+**/.env*
+**/.git
+**/vendor
+**/node_modules
+**/storage
+**/bootstrap/cache/*
+**/public/storage
+**/*.log
+scenario-fixtures.json
+scenario-fixtures.json.*
+.scenario-testing

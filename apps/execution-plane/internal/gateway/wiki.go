@@ -94,21 +94,55 @@ func wikiConfigFromEnv() (wikiConfig, error) {
 	return config, nil
 }
 
-func wireWiki(ctx context.Context, rt *orchestrator.Runtime, provider *orchestrator.OpenRouterClient, pool *pgxpool.Pool) (func(), error) {
+func wireWiki(ctx context.Context, rt *orchestrator.Runtime, provider MeteredProvider, pool *pgxpool.Pool) (func(), error) {
 	config, err := wikiConfigFromEnv()
 	if err != nil {
 		return nil, err
 	}
-	redisClient, err := auth.NewRedisClient(auth.ConfigFromEnv())
+	recorder, stopRecovery, err := wireUsage(ctx, rt, provider, pool, config.ProviderAccount)
 	if err != nil {
 		return nil, err
+	}
+	if !config.Enabled {
+		return stopRecovery, nil
+	}
+	classifier := &wiki.Classifier{Provider: decisions.NewClient(os.Getenv("OPENROUTER_API_KEY"), config.DecisionsURL, config.ProviderAccount, config.DecisionsModel, recorder), MaxInputBytes: config.MaxInputBytes}
+	service := &wiki.Service{Domain: wiki.NewDomainClient(config.ControlURL, config.ServiceToken), Classifier: classifier, QueryThreshold: config.QueryThreshold}
+	service.Filesystem = func(actor wiki.Actor) (wiki.ManagedFS, error) {
+		token := config.RetrievalToken
+		if actor.Role() == "outbox" {
+			token = config.OutboxToken
+		}
+		return fakesystem.NewManagedClient(actor.WorkspaceID, config.FilesystemURL, token, &http.Client{Timeout: 30 * time.Second})
+	}
+	rt.SetWiki(service)
+	queue := &wiki.Queue{DB: pool, Lease: config.OperationLease}
+	worker := &wiki.Worker{Queue: queue, Service: service, Runner: &orchestrator.ManagedRunner{Provider: provider, Wiki: service, SupervisorModel: config.SupervisorModel, SubagentModel: config.SubagentModel, FallbackSubagentModel: config.FallbackSubagentModel, Queue: queue, RetryPolicy: config.RetryPolicy}, PollInterval: config.PollInterval, OnError: func(err error) { log.Printf("wiki worker: %s", wiki.ErrorCode(err)) }}
+	workerCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); worker.Run(workerCtx) }()
+	return func() {
+		defer stopRecovery()
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+			log.Printf("wiki worker shutdown pending; durable claim will expire")
+		}
+	}, nil
+}
+
+func wireUsage(ctx context.Context, rt *orchestrator.Runtime, provider MeteredProvider, pool *pgxpool.Pool, providerAccount string) (*usage.DurableRecorder, func(), error) {
+	redisClient, err := auth.NewRedisClient(auth.ConfigFromEnv())
+	if err != nil {
+		return nil, nil, err
 	}
 	options := *redisClient.Options()
 	options.Dialer = nil
 	_ = redisClient.Close()
 	spool, err := usage.NewSpool(&options, os.Getenv("EXECUTION_USAGE_REDIS_PREFIX"))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	recorder := usage.NewDurableRecorder(pool, spool)
 	journal := &completions.Journal{DB: pool, Spool: spool}
@@ -151,33 +185,7 @@ func wireWiki(ctx context.Context, rt *orchestrator.Runtime, provider *orchestra
 		}
 	}()
 	stopRecovery := func() { recoveryCancel(); <-recoveryDone; <-journalDone; spool.Close() }
-	provider.SetUsageRecorder(recorder, config.ProviderAccount)
+	provider.SetUsageRecorder(recorder, providerAccount)
 	rt.SetUsageReporter(recorder)
-	if !config.Enabled {
-		return stopRecovery, nil
-	}
-	classifier := &wiki.Classifier{Provider: decisions.NewClient(os.Getenv("OPENROUTER_API_KEY"), config.DecisionsURL, config.ProviderAccount, config.DecisionsModel, recorder), MaxInputBytes: config.MaxInputBytes}
-	service := &wiki.Service{Domain: wiki.NewDomainClient(config.ControlURL, config.ServiceToken), Classifier: classifier, QueryThreshold: config.QueryThreshold}
-	service.Filesystem = func(actor wiki.Actor) (wiki.ManagedFS, error) {
-		token := config.RetrievalToken
-		if actor.Role() == "outbox" {
-			token = config.OutboxToken
-		}
-		return fakesystem.NewManagedClient(actor.WorkspaceID, config.FilesystemURL, token, &http.Client{Timeout: 30 * time.Second})
-	}
-	rt.SetWiki(service)
-	queue := &wiki.Queue{DB: pool, Lease: config.OperationLease}
-	worker := &wiki.Worker{Queue: queue, Service: service, Runner: &orchestrator.ManagedRunner{Provider: provider, Wiki: service, SupervisorModel: config.SupervisorModel, SubagentModel: config.SubagentModel, FallbackSubagentModel: config.FallbackSubagentModel, Queue: queue, RetryPolicy: config.RetryPolicy}, PollInterval: config.PollInterval, OnError: func(err error) { log.Printf("wiki worker: %s", wiki.ErrorCode(err)) }}
-	workerCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() { defer close(done); worker.Run(workerCtx) }()
-	return func() {
-		defer stopRecovery()
-		cancel()
-		select {
-		case <-done:
-		case <-time.After(15 * time.Second):
-			log.Printf("wiki worker shutdown pending; durable claim will expire")
-		}
-	}, nil
+	return recorder, stopRecovery, nil
 }

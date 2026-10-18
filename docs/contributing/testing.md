@@ -10,6 +10,7 @@ By default, both the Go execution-plane tests and the Laravel control-plane Pest
 
 - **Go unit and race tests (`make ... test-go`)**: Use in-memory fakes, `pgxmock`, and `miniredis`. They do not require a running PostgreSQL container or `OPENROUTER_API_KEY`.
 - **Laravel Pest tests (`make ... test-laravel`)**: Bind `FakeDnsResolver` and `HttpIsolation` in `apps/control-plane/tests/TestCase.php`, which fail fast if any unmocked outbound HTTP request or live DNS lookup escapes a test. They require the local `pgsql` container and a dedicated `testing` database, not paid provider keys.
+- **Scenario consumer tests (`make test-scenario-example`)**: Run a dependency-free Node HTTP fixture for the external application client. The real scenario stack is a separate opt-in integration run described below.
 - **Opt-in database and live-provider suites**: Real-PostgreSQL Go recovery tests (`TestPG*`), the cross-runtime wiki harness (`scripts/wiki-integration/run.sh`), and live OpenRouter or Fly.io Sprites suites (`test-go-live`, `test-go-live-m7`) run only when explicitly invoked with their opt-in flags or environment variables.
 
 ## Protecting your local database during Laravel tests
@@ -114,15 +115,28 @@ podman compose run --rm \
 
 Point `TEST_DATABASE_URL` only at a dedicated testing database. These tests exercise destructive fixtures, so the `laravel` development database and any shared environment database are the wrong targets.
 
-## Debug UI, edge proxy, and combined `make test`
+## Consumer contracts, edge proxy, and combined `make test`
 
 - **Debug UI tests (`make test-debug-ui`)**: Runs `node --test debug-ui/*.test.mjs` directly on the host machine. This target requires Node.js installed on your host.
+- **Scenario consumer tests (`make test-scenario-example`)**: Runs the external application's signature, SSE, handler, replay and controller tests with Node.js 22 or later, including line coverage. No containers or model keys are required. Execution-plane CI also runs this target.
 - **Edge proxy integration tests (`make test-edge`)**: Runs `./infra/edge/edge-integration-test.sh`, which builds `envai-edge` locally and verifies path routing, `/healthz`, and legacy `/v1/*` `404` rejection.
-- **Combined suite (`make test` / `make test-all`)**: Runs `test-go`, `test-laravel`, and `test-debug-ui` in sequence. Because it invokes `test-laravel` and `test-debug-ui`, pass `DC="podman compose exec -e DB_DATABASE=testing"` (or `docker compose exec -e DB_DATABASE=testing`) to protect your `laravel` database, and ensure Node.js is available on the host:
+- **Combined suite (`make test` / `make test-all`)**: Runs `test-go`, `test-laravel`, `test-debug-ui` and `test-scenario-example` in sequence. Pass `DC="podman compose exec -e DB_DATABASE=testing"` (or `docker compose exec -e DB_DATABASE=testing`) to protect your `laravel` database, and ensure Node.js 22 or later is available on the host:
 
 ```bash
 make COMPOSE="podman compose" DC="podman compose exec -e DB_DATABASE=testing" test
 ```
+
+## Deterministic external application integration
+
+The isolated scenario stack exercises the real control plane, gateway, orchestration, signed client tools and application handler against scripted JSON or YAML provider responses. It generates private local credentials, uses its own disposable database and needs no live model key. Builds can download dependencies; the running scenario network has no external egress.
+
+```bash
+make scenario-up
+make scenario-export
+make scenario-example
+```
+
+See [Scenario testing](../guides/scenario-testing.md) before running it for credential handling, reset instructions, custom consumers, cancellation and provider-error examples, and the distinction between local scenario controls and the public ATP contract. This stack is not started by `make test`.
 
 ## Opt-in live-provider and cross-runtime harnesses
 
