@@ -49,9 +49,11 @@ type Record struct {
 	Usage             Usage
 	// CostUSD is the total completion cost in USD: LLM cost from OpenRouter
 	// usage.cost plus Sprite runtime priced at the Fly.io rates.
-	CostUnknown  bool
-	CostUSD      float64
-	Status       string
-	FinishReason string
-	ContentHash  *string
+	CostUnknown        bool
+	CostUSD            float64
+	Status             string
+	FinishReason       string
+	ContentHash        *string
+	Anonymize          bool  `json:"anonymize,omitempty"`
+	DictionaryRevision int64 `json:"dictionary_revision,omitempty"`
 }

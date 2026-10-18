@@ -12,6 +12,7 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
@@ -40,14 +41,20 @@ type Chat struct {
 
 	mu sync.Mutex
 	// nextSeq starts at 1 and is monotonic per chat across turns.
-	nextSeq        int64
-	events         []orchestrator.Event
-	subscribers    map[chan orchestrator.Event]struct{}
-	history        []orchestrator.Message
-	currentTurnID  string
-	turnStart      time.Time
-	turnCancel     context.CancelFunc
-	turnInProgress bool
+	nextSeq                    int64
+	events                     []orchestrator.Event
+	subscribers                map[chan orchestrator.Event]struct{}
+	history                    []orchestrator.Message
+	currentTurnID              string
+	turnStart                  time.Time
+	turnCancel                 context.CancelFunc
+	turnContext                context.Context
+	turnInProgress             bool
+	privacyEnabled             bool
+	privacyTurn                *pii.Turn
+	privacyDelta               map[string]string
+	privacyRevision            int64
+	privacyInitialDeltaEmitted bool
 	// terminalDone guards exactly-one-terminal-event per turn: the runtime
 	// emits one terminal event and any duplicate (for example the runtime
 	// turn.cancelled racing a shutdown turn.failed) is dropped.
@@ -167,6 +174,10 @@ func (c *Chat) StartPreparedTurn(ctx context.Context, input attachments.Prepared
 	return c.startTurn(ctx, input.Input, &input)
 }
 
+func (c *Chat) StartAnonymizedTurn(ctx context.Context, message string, dictionary map[string]string, prepared *attachments.Prepared) error {
+	return c.startAnonymizedTurn(ctx, message, dictionary, prepared)
+}
+
 var ErrAttachmentContext = errors.New("complete attachment context does not fit")
 
 func (c *Chat) startTurn(ctx context.Context, message string, prepared *attachments.Prepared) error {
@@ -235,6 +246,12 @@ func (c *Chat) startTurn(ctx context.Context, message string, prepared *attachme
 	c.lastActivity = time.Now()
 	turnCtx, turnCancel := context.WithCancel(context.Background())
 	c.turnCancel = turnCancel
+	c.turnContext = turnCtx
+	c.privacyEnabled = false
+	c.privacyTurn = nil
+	c.privacyDelta = nil
+	c.privacyRevision = 0
+	c.privacyInitialDeltaEmitted = false
 	req := orchestrator.CompletionRequest{
 		ProtocolVersion:  3,
 		PrepareTerminal:  c.prepareTerminal,
@@ -320,10 +337,14 @@ func (c *Chat) appendTerminalTurn(e orchestrator.Event, finalText string, comple
 		c.history = append(c.history, orchestrator.Message{Role: "assistant", Content: finalText})
 	}
 	c.accumulateLocked(e)
-	c.appendEventLocked(e, turnID)
+	wireEvent := cloneEvent(e)
+	c.addPrivacyTerminalLocked(&wireEvent)
+	c.appendEventLocked(wireEvent, turnID)
 	c.turnInProgress = false
 	c.turnCancel = nil
+	c.turnContext = nil
 	c.turnStart = time.Time{}
+	c.resetPrivacyLocked()
 	broker := c.resetBrokerLocked()
 	c.lastActivity = time.Now()
 	// The completed turn's prompt tokens seed the compaction estimate of the
@@ -350,10 +371,14 @@ func (c *Chat) appendTerminalEvent(e orchestrator.Event, turnID string) {
 	}
 	c.terminalDone = true
 	c.accumulateLocked(e)
-	c.appendEventLocked(e, turnID)
+	wireEvent := cloneEvent(e)
+	c.addPrivacyTerminalLocked(&wireEvent)
+	c.appendEventLocked(wireEvent, turnID)
 	c.turnInProgress = false
 	c.turnCancel = nil
+	c.turnContext = nil
 	c.turnStart = time.Time{}
+	c.resetPrivacyLocked()
 	broker := c.resetBrokerLocked()
 	c.lastActivity = time.Now()
 	c.mu.Unlock()
@@ -379,13 +404,30 @@ func (c *Chat) closeTurnWithoutRuntimeTerminal(turnID, code, message string) {
 	}
 	if !c.turnStarted {
 		input := ""
-		if idx := lastUserMessageIndexLocked(c.history); idx >= 0 {
-			input = c.history[idx].Content
+		if !c.privacyEnabled {
+			if idx := lastUserMessageIndexLocked(c.history); idx >= 0 {
+				input = c.history[idx].Content
+			}
 		}
 		c.appendEventLocked(orchestrator.NewEvent(orchestrator.EventTurnStarted, nil, map[string]any{
 			"turn_id": turnID,
 			"input":   input,
 		}), turnID)
+		if c.privacyEnabled {
+			delta := cloneStringMap(c.privacyDelta)
+			revision := c.privacyRevision
+			if c.privacyTurn != nil {
+				snapshot := c.privacyTurn.Snapshot()
+				delta = snapshot.Delta
+				revision = snapshot.Revision
+			}
+			c.appendEventLocked(orchestrator.NewEvent(orchestrator.EventTurnDictionaryDelta, nil, map[string]any{
+				"turn_id":             turnID,
+				"dictionary_delta":    delta,
+				"dictionary_revision": revision,
+			}), turnID)
+			c.privacyInitialDeltaEmitted = true
+		}
 	}
 	c.terminalDone = true
 	e := orchestrator.NewEvent(orchestrator.EventTurnFailed, nil, map[string]any{
@@ -396,10 +438,14 @@ func (c *Chat) closeTurnWithoutRuntimeTerminal(turnID, code, message string) {
 		"cost":    nil,
 	})
 	c.accumulateLocked(e)
-	c.appendEventLocked(e, turnID)
+	wireEvent := cloneEvent(e)
+	c.addPrivacyTerminalLocked(&wireEvent)
+	c.appendEventLocked(wireEvent, turnID)
 	c.turnInProgress = false
 	c.turnCancel = nil
+	c.turnContext = nil
 	c.turnStart = time.Time{}
+	c.resetPrivacyLocked()
 	broker := c.resetBrokerLocked()
 	c.lastActivity = time.Now()
 	c.mu.Unlock()
@@ -535,7 +581,20 @@ func (c *Chat) CancelTurn() error {
 func (c *Chat) ResolveClientTool(callID, output string, isError bool) error {
 	c.mu.Lock()
 	b := c.broker
+	turn := c.privacyTurn
+	turnContext := c.turnContext
+	privacyEnabled := c.privacyEnabled
 	c.mu.Unlock()
+	if privacyEnabled && turn != nil {
+		if turnContext == nil {
+			turnContext = context.Background()
+		}
+		protected, err := protectText(turnContext, turn, output)
+		if err != nil {
+			return err
+		}
+		output = protected
+	}
 	if b == nil {
 		return fmt.Errorf("%w: no active turn", ErrClientToolNotFound)
 	}
@@ -643,13 +702,27 @@ func (c *Chat) closeSubscribers() {
 	}
 }
 
-func (c *Chat) appendEventForTurn(e orchestrator.Event, turnID string) {
+func (c *Chat) appendEventForTurn(e orchestrator.Event, turnID string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if turnID != c.currentTurnID || !c.turnInProgress || c.terminalDone {
-		return
+		return nil
+	}
+	if e.Type == orchestrator.EventTurnDictionaryDelta && c.privacyEnabled && !c.privacyInitialDeltaEmitted {
+		delta := cloneStringMap(c.privacyDelta)
+		revision := c.privacyRevision
+		if c.privacyTurn != nil {
+			snapshot := c.privacyTurn.Snapshot()
+			delta = snapshot.Delta
+			revision = snapshot.Revision
+		}
+		e.Payload["turn_id"] = turnID
+		e.Payload["dictionary_delta"] = delta
+		e.Payload["dictionary_revision"] = revision
+		c.privacyInitialDeltaEmitted = true
 	}
 	c.appendEventLocked(e, turnID)
+	return nil
 }
 
 func (c *Chat) appendEventLocked(e orchestrator.Event, turnID string) int64 {

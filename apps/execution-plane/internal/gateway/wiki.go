@@ -156,7 +156,8 @@ func wireWiki(ctx context.Context, rt *orchestrator.Runtime, provider *orchestra
 	if !config.Enabled {
 		return stopRecovery, nil
 	}
-	classifier := &wiki.Classifier{Provider: decisions.NewClient(os.Getenv("OPENROUTER_API_KEY"), config.DecisionsURL, config.ProviderAccount, config.DecisionsModel, recorder), MaxInputBytes: config.MaxInputBytes}
+	decisionClient := decisions.NewClient(os.Getenv("OPENROUTER_API_KEY"), config.DecisionsURL, config.ProviderAccount, config.DecisionsModel, recorder)
+	classifier := &wiki.Classifier{Provider: privacyDecisionProvider{provider: decisionClient}, MaxInputBytes: config.MaxInputBytes}
 	service := &wiki.Service{Domain: wiki.NewDomainClient(config.ControlURL, config.ServiceToken), Classifier: classifier, QueryThreshold: config.QueryThreshold}
 	service.Filesystem = func(actor wiki.Actor) (wiki.ManagedFS, error) {
 		token := config.RetrievalToken

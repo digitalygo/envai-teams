@@ -6,12 +6,19 @@ import (
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/protocol"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
 func (rt *Runtime) SetJournal(j *completions.Journal) { rt.journal = j }
 func (rt *Runtime) AcceptTurn(ctx context.Context, req CompletionRequest) (*completions.Claim, error) {
+	rt.mu.Lock()
+	admission := rt.turnAdmission
+	rt.mu.Unlock()
+	if admission != nil {
+		return admission(ctx, req)
+	}
 	if req.ProtocolVersion == 0 {
 		req.ProtocolVersion = protocol.Current
 	}
@@ -24,11 +31,15 @@ func (rt *Runtime) AcceptTurn(ctx context.Context, req CompletionRequest) (*comp
 		}
 		return nil, nil
 	}
-	record := completions.Record{ProtocolVersion: req.ProtocolVersion, ID: req.CompletionID, UserID: req.UserID, WorkspaceID: req.WorkspaceID, ChatID: req.ChatID, TeamID: req.TeamID, StartedAt: time.Now().UTC(), Status: StatusRunning, CostUnknown: true}
+	record := completions.Record{ProtocolVersion: req.ProtocolVersion, ID: req.CompletionID, UserID: req.UserID, WorkspaceID: req.WorkspaceID, ChatID: req.ChatID, TeamID: req.TeamID, StartedAt: time.Now().UTC(), Status: StatusRunning, CostUnknown: true, Anonymize: req.Anonymize}
 	var claim completions.Claim
 	var err error
 	if req.InputID != "" {
-		claim, err = rt.journal.AcceptInput(ctx, record, req.InputID, req.ContextSnapshot)
+		if req.Anonymize {
+			claim, err = rt.journal.AcceptProtectedInput(ctx, record, req.InputID)
+		} else {
+			claim, err = rt.journal.AcceptInput(ctx, record, req.InputID, req.ContextSnapshot)
+		}
 	} else {
 		claim, err = rt.journal.Accept(ctx, record)
 	}
@@ -100,6 +111,16 @@ func (rt *Runtime) journalLifecycle(st *turnState, claim *completions.Claim) {
 }
 
 func (rt *Runtime) HasJournal() bool { return rt.journal != nil }
+
+func (rt *Runtime) RenewClaim(ctx context.Context, claim *completions.Claim) error {
+	if claim == nil {
+		return completions.ErrTurnClaim
+	}
+	if rt.journal == nil {
+		return nil
+	}
+	return rt.journal.Renew(ctx, *claim)
+}
 func (rt *Runtime) RecoverTerminal(ctx context.Context, req CompletionRequest) (Event, error) {
 	_ = rt.journal.Recover(ctx)
 	raw, err := rt.journal.TerminalSnapshot(ctx, req.CompletionID, req.UserID, req.WorkspaceID, req.ChatID, req.TeamID)
@@ -126,6 +147,20 @@ func (rt *Runtime) RecoverTerminal(ctx context.Context, req CompletionRequest) (
 		return Event{}, protocol.ErrInvalidSnapshot
 	}
 	event := Event{V: snapshot.Version, ID: snapshot.ID, Type: snapshot.Type, Timestamp: snapshot.Time, Payload: snapshot.Payload}
+	if anonymize, _ := event.Payload["anonymize"].(bool); anonymize {
+		rt.mu.Lock()
+		service := rt.piiService
+		rt.mu.Unlock()
+		if service == nil {
+			return Event{}, pii.ErrInvalidConfig
+		}
+		state, recoverErr := service.Recover(ctx, pii.Scope{UserID: req.UserID, WorkspaceID: req.WorkspaceID, ChatID: req.ChatID}, req.CompletionID)
+		if recoverErr != nil {
+			return Event{}, recoverErr
+		}
+		event.Payload["dictionary_delta"] = state.Delta
+		event.Payload["dictionary_revision"] = state.Revision
+	}
 	if event.V == protocol.Legacy {
 		validation := event
 		validation.ChatID = req.ChatID

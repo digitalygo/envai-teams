@@ -250,6 +250,7 @@ func TestRestoreChatValidation(t *testing.T) {
 		{"first blank content", `{"orchestrator_context":[{"kind":"compacted","content":"  "}]}`},
 		{"later not assistant", `{"orchestrator_context":[{"kind":"compacted","content":"s"},{"kind":"user","content":"x"}]}`},
 		{"later blank content", `{"orchestrator_context":[{"kind":"compacted","content":"s"},{"kind":"assistant","content":""}]}`},
+		{"unknown tool-call placeholder", `{"orchestrator_context":[{"kind":"compacted","content":"s"},{"kind":"assistant","content":"answer","tool_calls":[{"id":"read_1","name":"read","arguments":"{\"path\":\"[EMAIL_1]\"}"}]}]}`},
 		{"missing field", `{}`},
 	}
 	for _, tt := range cases {

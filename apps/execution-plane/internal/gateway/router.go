@@ -14,6 +14,7 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/sprites"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/trace"
@@ -60,6 +61,11 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	store := orchestrator.NewStore(pool)
 	rt := orchestrator.NewRuntime(store, provider, subCfg)
 	rt.SetChatTitleStore(store)
+	piiService, piiConfigErr := piiServiceFromEnv(pool)
+	if piiConfigErr != nil {
+		log.Printf("PII anonymization opt-in disabled: invalid configuration")
+	}
+	rt.SetPIIService(piiService)
 
 	// Client tools wiring: the user registry is ALWAYS installed so
 	// the runtime resolves the registered tools of every calling user (DRC
@@ -84,6 +90,7 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	}
 	mgrCfg := chat.DefaultConfig()
 	mgrCfg.OnClose = wikiShutdown
+	mgrCfg.PIIService = piiService
 	// Event trace: every buffered event, sanitized, metadata only, written
 	// best-effort by an async writer with a bounded queue and a background
 	// flusher, so a slow database never blocks the stream. Conversation
@@ -98,7 +105,7 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	mgrCfg.RequestSigner = ctw.signer
 	mgr := chat.NewManager(rt, store, mgrCfg)
 
-	api := &api{mgr: mgr, authDB: db}
+	api := &api{mgr: mgr, authDB: db, piiService: piiService, messageBodyLimit: cfg.CompletionBodyLimit}
 	base := os.Getenv("CHAT_ATTACHMENTS_CONTROL_URL")
 	token := os.Getenv("CHAT_ATTACHMENTS_SERVICE_TOKEN")
 	if base != "" && token != "" {
@@ -132,8 +139,9 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	r.Post("/api/v1/chats/{chat_id}/fork", authMW.Wrap(bodyLimit(http.HandlerFunc(api.forkChat))).ServeHTTP)
 	r.Post("/api/v1/chats/{chat_id}/restore", authMW.Wrap(bodyLimit(http.HandlerFunc(api.restoreChat))).ServeHTTP)
 	r.Get("/api/v1/capabilities", authMW.Wrap(http.HandlerFunc(api.capabilities)).ServeHTTP)
-	r.Post("/api/v1/atp/v3/chats/{chat_id}/messages", authMW.Wrap(bodyLimit(http.HandlerFunc(api.messagesChat))).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/messages", authMW.Wrap(withBodyLimit(pii.MaxRequestBytes)(http.HandlerFunc(api.messagesChat))).ServeHTTP)
 	r.Get("/api/v1/atp/v3/chats/{chat_id}/events", authMW.Wrap(http.HandlerFunc(api.eventsChat)).ServeHTTP)
+	r.Get("/api/v1/atp/v3/chats/{chat_id}/dictionary", withNoStore(authMW.Wrap(http.HandlerFunc(api.dictionaryChat))).ServeHTTP)
 	r.Post("/api/v1/atp/v3/chats/{chat_id}/cancel", authMW.Wrap(http.HandlerFunc(api.cancelChat)).ServeHTTP)
 	r.Post("/api/v1/atp/v3/chats/{chat_id}/steer", authMW.Wrap(bodyLimit(http.HandlerFunc(api.steerChat))).ServeHTTP)
 	r.Post("/api/v1/atp/v3/chats/{chat_id}/tool-output", authMW.Wrap(bodyLimit(http.HandlerFunc(api.toolOutputChat))).ServeHTTP)
@@ -186,6 +194,13 @@ func wireClientTools(pool clientToolsPool, kekBase64 string) clientToolsWiring {
 // withBodyLimit returns a handler wrapper limiting the request body to limit
 // bytes via http.MaxBytesReader, so JSON handlers reject oversized payloads
 // with 413.
+func withNoStore(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
+}
+
 func withBodyLimit(limit int64) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

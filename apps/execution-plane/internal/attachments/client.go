@@ -25,21 +25,24 @@ type Manifest struct {
 }
 
 type Prepared struct {
-	InputID  string     `json:"input_id"`
-	TurnID   string     `json:"turn_id"`
-	Message  string     `json:"message"`
-	Input    string     `json:"prepared_input"`
-	Manifest []Manifest `json:"manifest"`
-	Accepted bool       `json:"accepted"`
+	InputID   string     `json:"input_id"`
+	TurnID    string     `json:"turn_id"`
+	Message   string     `json:"message"`
+	Input     string     `json:"prepared_input"`
+	Manifest  []Manifest `json:"manifest"`
+	Accepted  bool       `json:"accepted"`
+	Anonymize bool       `json:"anonymize"`
 }
 
 type Request struct {
-	UserID      string   `json:"user_id"`
-	WorkspaceID string   `json:"workspace_id"`
-	ChatID      string   `json:"chat_id"`
-	Message     string   `json:"message"`
-	IDs         []string `json:"attachment_ids"`
-	Key         string   `json:"idempotency_key"`
+	UserID      string            `json:"user_id"`
+	WorkspaceID string            `json:"workspace_id"`
+	ChatID      string            `json:"chat_id"`
+	Message     string            `json:"message"`
+	IDs         []string          `json:"attachment_ids"`
+	Key         string            `json:"idempotency_key"`
+	Anonymize   bool              `json:"anonymize,omitempty"`
+	Dictionary  map[string]string `json:"dictionary,omitempty"`
 }
 
 type Resolver interface {
@@ -113,7 +116,7 @@ func (c *Client) Prepare(ctx context.Context, request Request) (Prepared, error)
 		return result, &Error{Status: status, Code: code}
 	}
 	result = envelope.Data
-	if result.InputID == "" || result.TurnID == "" || strings.TrimSpace(result.Input) == "" || result.Message != request.Message || len(result.Manifest) != len(request.IDs) {
+	if result.InputID == "" || result.TurnID == "" || strings.TrimSpace(result.Input) == "" || result.Message != request.Message || len(result.Manifest) != len(request.IDs) || request.Anonymize && !result.Anonymize {
 		return Prepared{}, errors.New("attachment_response_invalid")
 	}
 	for i, m := range result.Manifest {

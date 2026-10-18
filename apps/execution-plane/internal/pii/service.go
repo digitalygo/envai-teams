@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"sort"
+	"strings"
 	"sync"
 	"unicode/utf8"
 )
@@ -101,6 +102,9 @@ func (t *Turn) Text(ctx context.Context, text string) (string, error) {
 		TurnRevision: t.turnRevision,
 	}
 	t.mu.RUnlock()
+	if err := ValidatePlaceholderReferences(text, dictionary); err != nil {
+		return "", fmt.Errorf("%w: %w", ErrInvalidResponse, err)
+	}
 	anonymized, newDelta, err := t.service.analyzer.Analyze(WithTurn(ctx, t), text, dictionary)
 	if err != nil {
 		return "", err
@@ -164,6 +168,23 @@ func (t *Turn) Dictionary() map[string]string {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	return copyMapping(t.dictionary)
+}
+
+func (t *Turn) ResolveLocal(text string) (string, error) {
+	dictionary := t.Dictionary()
+	if err := ValidatePlaceholderReferences(text, dictionary); err != nil {
+		return "", err
+	}
+	keys := make([]string, 0, len(dictionary))
+	for key := range dictionary {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool { return len(keys[i]) > len(keys[j]) })
+	resolved := text
+	for _, key := range keys {
+		resolved = strings.ReplaceAll(resolved, key, dictionary[key])
+	}
+	return resolved, nil
 }
 
 func (t *Turn) Snapshot() Snapshot {
