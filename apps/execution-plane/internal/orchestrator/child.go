@@ -136,7 +136,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 			return "", errChildCancelled
 		}
 		content := res.Message.Content
-		if streamed != "" {
+		if streamed != "" && !child.st.req.Anonymize {
 			content = streamed
 		}
 		history = append(history, Message{Role: "assistant", Content: content, ToolCalls: res.Message.ToolCalls})

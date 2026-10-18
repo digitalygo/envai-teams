@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -49,11 +50,12 @@ func (p *privacyProvider) Chat(ctx context.Context, model string, messages []Mes
 	}
 	result, err := p.provider.Chat(ctx, model, protectedMessages, protectedTools)
 	if err != nil {
-		return ProviderResponse{}, errors.New("provider request failed")
+		result.Message = AssistantMessage{}
+		return result, privacyProviderError(ctx, err)
 	}
 	result.Message, err = protectAssistantMessage(ctx, p.turn, result.Message)
 	if err != nil {
-		return ProviderResponse{}, PrivacyBoundaryError(err)
+		return result, PrivacyBoundaryError(err)
 	}
 	return result, nil
 }
@@ -65,13 +67,25 @@ func (p *privacyStreamingProvider) ChatStream(ctx context.Context, model string,
 	}
 	result, err := p.stream.ChatStream(ctx, model, protectedMessages, protectedTools, onDelta)
 	if err != nil {
-		return ProviderResponse{}, errors.New("provider request failed")
+		result.Message = AssistantMessage{}
+		return result, privacyProviderError(ctx, err)
 	}
 	result.Message, err = protectAssistantMessage(ctx, p.turn, result.Message)
 	if err != nil {
-		return ProviderResponse{}, PrivacyBoundaryError(err)
+		return result, PrivacyBoundaryError(err)
 	}
 	return result, nil
+}
+
+func privacyProviderError(ctx context.Context, err error) error {
+	switch {
+	case errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled):
+		return fmt.Errorf("provider request failed: %w", context.Canceled)
+	case errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return fmt.Errorf("provider request failed: %w", context.DeadlineExceeded)
+	default:
+		return errors.New("provider request failed")
+	}
 }
 
 func (p *privacyProvider) protectRequest(ctx context.Context, messages []Message, tools []Tool) ([]Message, []Tool, error) {
@@ -123,20 +137,30 @@ func (p *privacyProvider) protectRequest(ctx context.Context, messages []Message
 	return protectedMessages, protectedTools, nil
 }
 
-func protectAssistantMessage(ctx context.Context, turn *pii.Turn, message AssistantMessage) (AssistantMessage, error) {
+func ProtectMessage(ctx context.Context, turn *pii.Turn, message Message) (Message, error) {
 	content, err := protectText(ctx, turn, message.Content)
 	if err != nil {
-		return AssistantMessage{}, err
+		return Message{}, err
 	}
 	message.Content = content
 	message.ToolCalls = append([]ToolCall(nil), message.ToolCalls...)
 	for index, call := range message.ToolCalls {
 		protected, err := protectToolCallArguments(ctx, turn, call)
 		if err != nil {
-			return AssistantMessage{}, err
+			return Message{}, err
 		}
 		message.ToolCalls[index] = protected
 	}
+	return message, nil
+}
+
+func protectAssistantMessage(ctx context.Context, turn *pii.Turn, message AssistantMessage) (AssistantMessage, error) {
+	protected, err := ProtectMessage(ctx, turn, Message{Content: message.Content, ToolCalls: message.ToolCalls})
+	if err != nil {
+		return AssistantMessage{}, err
+	}
+	message.Content = protected.Content
+	message.ToolCalls = protected.ToolCalls
 	return message, nil
 }
 
@@ -173,9 +197,8 @@ func resolveLocalToolReferences(turn *pii.Turn, call ToolCall) (ToolCall, error)
 		"wiki_read":               {"page"},
 		"wiki_write":              {"page"},
 		"skill_read":              {"name"},
-		"wiki_read_source":        {"path"},
+		"wiki_read_source":        {"file_id", "path"},
 		"wiki_confirm_inbox_file": {"path"},
-		"wiki_search_artifacts":   {"query"},
 	}[call.Name]
 	if !ok {
 		return call, nil
@@ -190,7 +213,7 @@ func resolveLocalToolReferences(turn *pii.Turn, call ToolCall) (ToolCall, error)
 	}
 	for _, field := range fields {
 		text, ok := arguments[field].(string)
-		if !ok {
+		if !ok || isExternalURL(text) {
 			continue
 		}
 		resolved, err := turn.ResolveLocal(text)
@@ -205,6 +228,14 @@ func resolveLocalToolReferences(turn *pii.Turn, call ToolCall) (ToolCall, error)
 	}
 	call.Arguments = string(encoded)
 	return call, nil
+}
+
+func isExternalURL(value string) bool {
+	parsed, err := url.Parse(value)
+	if err != nil || !parsed.IsAbs() {
+		return false
+	}
+	return parsed.Host != "" || strings.EqualFold(parsed.Scheme, "mailto") || strings.EqualFold(parsed.Scheme, "data")
 }
 
 func decodeJSONValue(raw string) (any, error) {
@@ -280,8 +311,7 @@ func protectText(ctx context.Context, turn *pii.Turn, value string) (string, err
 	if strings.TrimSpace(value) == "" {
 		return value, nil
 	}
-	lower := strings.ToLower(strings.TrimSpace(value))
-	if strings.HasPrefix(lower, "data:") && strings.Contains(lower, ";base64,") {
+	if pii.ContainsDataURI(value) {
 		return "", pii.ErrUnsupportedJSON
 	}
 	if len(value) >= 128 && isBase64Value(value) {
@@ -348,6 +378,38 @@ func protectDataValue(ctx context.Context, turn *pii.Turn, value any) (any, erro
 			result[protectedKey] = protectedValue
 		}
 		return result, nil
+	case map[string]string:
+		result := make(map[string]string, len(typed))
+		keys := make([]string, 0, len(typed))
+		for key := range typed {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			protectedKey, err := protectText(ctx, turn, key)
+			if err != nil {
+				return nil, err
+			}
+			if _, exists := result[protectedKey]; exists {
+				return nil, pii.ErrUnsupportedJSON
+			}
+			protectedValue, err := protectText(ctx, turn, typed[key])
+			if err != nil {
+				return nil, err
+			}
+			result[protectedKey] = protectedValue
+		}
+		return result, nil
+	case []string:
+		result := make([]string, len(typed))
+		for index, item := range typed {
+			protected, err := protectText(ctx, turn, item)
+			if err != nil {
+				return nil, err
+			}
+			result[index] = protected
+		}
+		return result, nil
 	default:
 		return nil, pii.ErrUnsupportedJSON
 	}
@@ -369,24 +431,6 @@ func protectNumber(ctx context.Context, turn *pii.Turn, number string) error {
 
 func protectSchema(ctx context.Context, turn *pii.Turn, schema map[string]any) (map[string]any, error) {
 	result := make(map[string]any, len(schema))
-	propertyNames := map[string]string{}
-	if properties, ok := schema["properties"].(map[string]any); ok {
-		keys := make([]string, 0, len(properties))
-		for key := range properties {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			protected, err := protectText(ctx, turn, key)
-			if err != nil {
-				return nil, err
-			}
-			if _, exists := propertyNames[protected]; exists {
-				return nil, pii.ErrUnsupportedJSON
-			}
-			propertyNames[key] = protected
-		}
-	}
 	keys := make([]string, 0, len(schema))
 	for key := range schema {
 		keys = append(keys, key)
@@ -395,99 +439,250 @@ func protectSchema(ctx context.Context, turn *pii.Turn, schema map[string]any) (
 	for _, key := range keys {
 		value := schema[key]
 		switch key {
-		case "properties":
-			properties, ok := value.(map[string]any)
-			if !ok {
-				return nil, pii.ErrUnsupportedJSON
-			}
-			protectedProperties := make(map[string]any, len(properties))
-			for name, raw := range properties {
-				child, ok := raw.(map[string]any)
-				if !ok {
-					return nil, pii.ErrUnsupportedJSON
-				}
-				protectedChild, err := protectSchema(ctx, turn, child)
-				if err != nil {
-					return nil, err
-				}
-				protectedProperties[propertyNames[name]] = protectedChild
-			}
-			result[key] = protectedProperties
-		case "required":
-			items := []any{}
-			switch raw := value.(type) {
-			case []any:
-				items = raw
-			case []string:
-				for _, item := range raw {
-					items = append(items, item)
-				}
-			default:
-				return nil, pii.ErrUnsupportedJSON
-			}
-			protectedItems := make([]any, len(items))
-			for index, item := range items {
-				name, ok := item.(string)
-				if !ok {
-					return nil, pii.ErrUnsupportedJSON
-				}
-				if protected, ok := propertyNames[name]; ok {
-					protectedItems[index] = protected
-					continue
-				}
-				protected, err := protectText(ctx, turn, name)
-				if err != nil {
-					return nil, err
-				}
-				protectedItems[index] = protected
-			}
-			result[key] = protectedItems
-		case "items", "contains", "not", "if", "then", "else", "allOf", "anyOf", "oneOf":
-			protected, err := protectSchemaValue(ctx, turn, value)
-			if err != nil {
-				return nil, err
-			}
-			result[key] = protected
-		case "$defs", "definitions", "patternProperties", "dependentSchemas":
+		case "properties", "$defs", "definitions", "patternProperties", "dependentSchemas":
 			definitions, ok := value.(map[string]any)
 			if !ok {
 				return nil, pii.ErrUnsupportedJSON
 			}
 			protectedDefinitions := make(map[string]any, len(definitions))
-			for name, raw := range definitions {
-				protectedName, err := protectText(ctx, turn, name)
-				if err != nil || protectedName != name {
-					return nil, pii.ErrUnsupportedJSON
+			for _, name := range sortedSchemaKeys(definitions) {
+				if err := validateSchemaText(ctx, turn, name); err != nil {
+					return nil, err
 				}
-				child, ok := raw.(map[string]any)
-				if !ok {
-					return nil, pii.ErrUnsupportedJSON
-				}
-				protectedChild, err := protectSchema(ctx, turn, child)
+				protectedChild, err := protectSchemaEntry(ctx, turn, definitions[name])
 				if err != nil {
 					return nil, err
 				}
 				protectedDefinitions[name] = protectedChild
 			}
 			result[key] = protectedDefinitions
-		case "type", "format", "$schema", "$id", "$ref", "pattern", "contentEncoding", "contentMediaType":
-			result[key] = value
-		default:
-			protectedKey, err := protectText(ctx, turn, key)
-			if err != nil {
-				return nil, err
-			}
-			protectedValue, err := protectSchemaValue(ctx, turn, value)
-			if err != nil {
-				return nil, err
-			}
-			if _, exists := result[protectedKey]; exists {
+		case "required":
+			switch items := value.(type) {
+			case []string:
+				for _, name := range items {
+					if err := validateSchemaText(ctx, turn, name); err != nil {
+						return nil, err
+					}
+				}
+				result[key] = append([]string(nil), items...)
+			case []any:
+				protectedItems := make([]any, len(items))
+				for index, item := range items {
+					name, ok := item.(string)
+					if !ok {
+						return nil, pii.ErrUnsupportedJSON
+					}
+					if err := validateSchemaText(ctx, turn, name); err != nil {
+						return nil, err
+					}
+					protectedItems[index] = name
+				}
+				result[key] = protectedItems
+			default:
 				return nil, pii.ErrUnsupportedJSON
 			}
-			result[protectedKey] = protectedValue
+		case "items", "additionalItems", "contains", "not", "if", "then", "else", "allOf", "anyOf", "oneOf", "propertyNames", "additionalProperties", "unevaluatedItems", "unevaluatedProperties", "contentSchema":
+			protected, err := protectSchemaValue(ctx, turn, value)
+			if err != nil {
+				return nil, err
+			}
+			result[key] = protected
+		case "enum", "const", "default", "examples", "example":
+			protected, err := protectDataValue(ctx, turn, value)
+			if err != nil {
+				return nil, err
+			}
+			result[key] = protected
+		case "title", "description", "$comment":
+			text, ok := value.(string)
+			if !ok {
+				return nil, pii.ErrUnsupportedJSON
+			}
+			protected, err := protectText(ctx, turn, text)
+			if err != nil {
+				return nil, err
+			}
+			result[key] = protected
+		case "type":
+			if err := validateJSONSchemaType(value); err != nil {
+				return nil, err
+			}
+			result[key] = cloneSchemaStructure(value)
+		case "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength", "maxLength", "minItems", "maxItems", "minContains", "maxContains", "minProperties", "maxProperties", "uniqueItems", "readOnly", "writeOnly", "deprecated":
+			result[key] = cloneSchemaStructure(value)
+		case "dependentRequired", "dependencies":
+			protected, err := protectSchemaStructure(ctx, turn, value)
+			if err != nil {
+				return nil, err
+			}
+			result[key] = protected
+		case "$schema", "$id", "$ref", "$anchor", "$dynamicAnchor", "$dynamicRef", "pattern", "format", "contentEncoding", "contentMediaType", "$vocabulary":
+			protected, err := protectSchemaStructure(ctx, turn, value)
+			if err != nil {
+				return nil, err
+			}
+			result[key] = protected
+		default:
+			if err := validateSchemaText(ctx, turn, key); err != nil {
+				return nil, err
+			}
+			protected, err := protectSchemaStructure(ctx, turn, value)
+			if err != nil {
+				return nil, err
+			}
+			result[key] = protected
 		}
 	}
 	return result, nil
+}
+
+func protectSchemaEntry(ctx context.Context, turn *pii.Turn, value any) (any, error) {
+	switch typed := value.(type) {
+	case map[string]any:
+		return protectSchema(ctx, turn, typed)
+	case bool:
+		return typed, nil
+	default:
+		return nil, pii.ErrUnsupportedJSON
+	}
+}
+
+func sortedSchemaKeys(schema map[string]any) []string {
+	keys := make([]string, 0, len(schema))
+	for key := range schema {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func validateSchemaText(ctx context.Context, turn *pii.Turn, text string) error {
+	protected, err := protectText(ctx, turn, text)
+	if err != nil {
+		return err
+	}
+	if protected != text {
+		return pii.ErrUnsupportedJSON
+	}
+	return nil
+}
+
+func cloneSchemaStructure(value any) any {
+	switch typed := value.(type) {
+	case []string:
+		return append([]string(nil), typed...)
+	case []any:
+		result := make([]any, len(typed))
+		for index, item := range typed {
+			result[index] = cloneSchemaStructure(item)
+		}
+		return result
+	default:
+		return value
+	}
+}
+
+func validateJSONSchemaType(value any) error {
+	valid := func(name string) bool {
+		switch name {
+		case "null", "boolean", "object", "array", "number", "integer", "string":
+			return true
+		default:
+			return false
+		}
+	}
+	switch typed := value.(type) {
+	case string:
+		if valid(typed) {
+			return nil
+		}
+	case []string:
+		if len(typed) > 0 {
+			for _, item := range typed {
+				if !valid(item) {
+					return pii.ErrUnsupportedJSON
+				}
+			}
+			return nil
+		}
+	case []any:
+		if len(typed) > 0 {
+			for _, item := range typed {
+				name, ok := item.(string)
+				if !ok || !valid(name) {
+					return pii.ErrUnsupportedJSON
+				}
+			}
+			return nil
+		}
+	}
+	return pii.ErrUnsupportedJSON
+}
+
+func protectSchemaStructure(ctx context.Context, turn *pii.Turn, value any) (any, error) {
+	switch typed := value.(type) {
+	case string:
+		if err := validateSchemaText(ctx, turn, typed); err != nil {
+			return nil, err
+		}
+		return typed, nil
+	case json.Number:
+		if err := protectNumber(ctx, turn, typed.String()); err != nil {
+			return nil, err
+		}
+		return typed, nil
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		if err := protectNumber(ctx, turn, fmt.Sprint(typed)); err != nil {
+			return nil, err
+		}
+		return value, nil
+	case bool, nil:
+		return value, nil
+	case map[string]any:
+		result := make(map[string]any, len(typed))
+		for _, key := range sortedSchemaKeys(typed) {
+			if err := validateSchemaText(ctx, turn, key); err != nil {
+				return nil, err
+			}
+			protected, err := protectSchemaStructure(ctx, turn, typed[key])
+			if err != nil {
+				return nil, err
+			}
+			result[key] = protected
+		}
+		return result, nil
+	case map[string]string:
+		result := make(map[string]string, len(typed))
+		for key, item := range typed {
+			if err := validateSchemaText(ctx, turn, key); err != nil {
+				return nil, err
+			}
+			if err := validateSchemaText(ctx, turn, item); err != nil {
+				return nil, err
+			}
+			result[key] = item
+		}
+		return result, nil
+	case []any:
+		result := make([]any, len(typed))
+		for index, item := range typed {
+			protected, err := protectSchemaStructure(ctx, turn, item)
+			if err != nil {
+				return nil, err
+			}
+			result[index] = protected
+		}
+		return result, nil
+	case []string:
+		for _, item := range typed {
+			if err := validateSchemaText(ctx, turn, item); err != nil {
+				return nil, err
+			}
+		}
+		return append([]string(nil), typed...), nil
+	default:
+		return nil, pii.ErrUnsupportedJSON
+	}
 }
 
 func protectSchemaValue(ctx context.Context, turn *pii.Turn, value any) (any, error) {
@@ -557,7 +752,10 @@ func ProtectEvent(ctx context.Context, turn *pii.Turn, event Event) (Event, erro
 	sort.Strings(keys)
 	for _, key := range keys {
 		value := event.Payload[key]
-		if key == "turn_id" || key == "dictionary_revision" || key == "anonymize" || key == "usage" || key == "cost" || key == "chat_usage" || key == "chat_cost" || key == "finish_reason" || key == "status" || key == "code" || key == "reason" || key == "call_id" || key == "tool_name" || key == "kind" || key == "is_error" || key == "duration_ms" || key == "context_tokens" || key == "threshold_tokens" || key == "window_tokens" || key == "threshold" || key == "size" || key == "parent_id" || key == "instance_id" || key == "child_instance_id" || key == "signature" {
+		if (event.Type == EventAgentToolRequest && key == "args") || key == "signature" {
+			continue
+		}
+		if key == "turn_id" || key == "dictionary_revision" || key == "anonymize" || key == "usage" || key == "cost" || key == "chat_usage" || key == "chat_cost" || key == "finish_reason" || key == "status" || key == "code" || key == "reason" || key == "call_id" || key == "tool_name" || key == "kind" || key == "is_error" || key == "duration_ms" || key == "context_tokens" || key == "threshold_tokens" || key == "window_tokens" || key == "threshold" || key == "size" || key == "parent_id" || key == "instance_id" || key == "child_instance_id" {
 			result.Payload[key] = value
 			continue
 		}

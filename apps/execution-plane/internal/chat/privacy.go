@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -142,6 +143,9 @@ func (c *Chat) startAnonymizedTurn(ctx context.Context, message string, dictiona
 		protectedHistory := []orchestrator.Message(nil)
 		protectedDisplay := ""
 		protectedManifest := []attachments.Manifest(nil)
+		if preflightErr == nil {
+			preflightErr = validateInitialPrivacyReferences(privacyTurn, history, displayInput, manifest)
+		}
 		if preflightErr == nil {
 			protectedHistory, preflightErr = protectHistory(turnCtx, privacyTurn, history)
 		}
@@ -296,18 +300,49 @@ func (c *Chat) appendPrivacyDelta(turnID string, delta map[string]string, revisi
 	return nil
 }
 
+func validateInitialPrivacyReferences(turn *pii.Turn, history []orchestrator.Message, displayInput string, manifest []attachments.Manifest) error {
+	dictionary := turn.Dictionary()
+	validate := func(text string) error {
+		return pii.ValidatePlaceholderReferences(text, dictionary)
+	}
+	for _, message := range history {
+		if err := validate(message.Content); err != nil {
+			return err
+		}
+		for _, call := range message.ToolCalls {
+			if err := validate(call.Arguments); err != nil {
+				return err
+			}
+		}
+	}
+	if err := validate(displayInput); err != nil {
+		return err
+	}
+	for _, attachment := range manifest {
+		if err := validate(attachment.Name); err != nil {
+			return err
+		}
+		if attachment.Conversion != nil {
+			encoded, err := json.Marshal(attachment.Conversion)
+			if err != nil {
+				return pii.ErrUnsupportedJSON
+			}
+			if err = validate(string(encoded)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func protectHistory(ctx context.Context, turn *pii.Turn, history []orchestrator.Message) ([]orchestrator.Message, error) {
 	protected := make([]orchestrator.Message, len(history))
 	for index, message := range history {
-		protected[index] = message
-		if strings.TrimSpace(message.Content) == "" {
-			continue
-		}
-		content, err := protectText(ctx, turn, message.Content)
+		protectedMessage, err := orchestrator.ProtectMessage(ctx, turn, message)
 		if err != nil {
 			return nil, err
 		}
-		protected[index].Content = content
+		protected[index] = protectedMessage
 	}
 	return protected, nil
 }
@@ -316,8 +351,7 @@ func protectText(ctx context.Context, turn *pii.Turn, text string) (string, erro
 	if strings.TrimSpace(text) == "" {
 		return text, nil
 	}
-	lower := strings.ToLower(strings.TrimSpace(text))
-	if strings.HasPrefix(lower, "data:") && strings.Contains(lower, ";base64,") {
+	if pii.ContainsDataURI(text) {
 		return "", pii.ErrUnsupportedJSON
 	}
 	if len(text) >= 128 && base64Payload(text) {

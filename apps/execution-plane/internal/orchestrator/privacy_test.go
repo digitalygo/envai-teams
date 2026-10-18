@@ -161,12 +161,20 @@ func privacyHTTPServer(t *testing.T, mode ...string) *httptest.Server {
 		}
 		text := request.Text
 		delta := map[string]string{}
-		if strings.Contains(text, "alice@example.test") {
-			token := "[EMAIL_1]"
-			if existing, ok := request.Dictionary[token]; !ok || existing != "alice@example.test" {
-				delta[token] = "alice@example.test"
+		for _, replacement := range []struct {
+			original string
+			token    string
+		}{
+			{original: "alice@example.test", token: "[EMAIL_1]"},
+			{original: "Alice Researcher", token: "[FULLNAME_1]"},
+		} {
+			if !strings.Contains(text, replacement.original) {
+				continue
 			}
-			text = strings.ReplaceAll(text, "alice@example.test", token)
+			if request.Dictionary[replacement.token] != replacement.original {
+				delta[replacement.token] = replacement.original
+			}
+			text = strings.ReplaceAll(text, replacement.original, replacement.token)
 		}
 		response := privacyHTTPAnalysisResponse{DictionaryDelta: delta}
 		response.Results = append(response.Results, struct {
@@ -176,7 +184,7 @@ func privacyHTTPServer(t *testing.T, mode ...string) *httptest.Server {
 				PlaceholderCount int `json:"placeholder_count"`
 			} `json:"statistics"`
 		}{InputID: "text", AnonymizedText: text})
-		response.Results[0].Statistics.PlaceholderCount = strings.Count(text, "[EMAIL_1]")
+		response.Results[0].Statistics.PlaceholderCount = strings.Count(text, "[EMAIL_1]") + strings.Count(text, "[FULLNAME_1]")
 		_ = json.NewEncoder(w).Encode(response)
 	}))
 }
@@ -227,7 +235,7 @@ func TestPrivacyProviderProtectsCapturedPayloadsAndResponseArguments(t *testing.
 	}
 	provider := &privacyCaptureProvider{response: ProviderResponse{Message: AssistantMessage{Role: "assistant", Content: "Contact alice@example.test", ToolCalls: []ToolCall{{ID: "call_1", Name: "send_email", Arguments: `{"to":"alice@example.test","alice@example.test":"memo","items":["alice@example.test",null,true]}`}}}}}
 	protected := wrapPrivacyProvider(provider, turn)
-	response, err := protected.Chat(pii.WithTurn(context.Background(), turn), "model", []Message{{Role: "user", Content: "alice@example.test"}}, []Tool{{Name: "send_email", Description: "Send to alice@example.test", Parameters: map[string]any{"type": "object", "properties": map[string]any{"alice@example.test": map[string]any{"type": "string", "description": "alice@example.test"}}, "required": []string{"alice@example.test"}, "items": map[string]any{"type": "string", "description": "alice@example.test"}, "anyOf": []any{map[string]any{"type": "string", "description": "alice@example.test"}}, "$defs": map[string]any{"payload": map[string]any{"type": "string", "description": "alice@example.test"}}}}})
+	response, err := protected.Chat(pii.WithTurn(context.Background(), turn), "model", []Message{{Role: "user", Content: "alice@example.test"}}, []Tool{{Name: "send_email", Description: "Send to alice@example.test", Parameters: map[string]any{"type": "object", "properties": map[string]any{"recipient": map[string]any{"type": "string", "description": "alice@example.test"}}, "required": []string{"recipient"}, "items": map[string]any{"type": "string", "description": "alice@example.test"}, "anyOf": []any{map[string]any{"type": "string", "description": "alice@example.test"}}, "$defs": map[string]any{"payload": map[string]any{"type": "string", "description": "alice@example.test"}}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,8 +250,11 @@ func TestPrivacyProviderProtectsCapturedPayloadsAndResponseArguments(t *testing.
 		t.Fatalf("captured tool = %+v", tools)
 	}
 	properties := tools[0].Parameters["properties"].(map[string]any)
-	if _, ok := properties["[EMAIL_1]"]; !ok {
+	if _, ok := properties["recipient"]; !ok {
 		t.Fatalf("captured property names = %+v", properties)
+	}
+	if properties["recipient"].(map[string]any)["description"] != "[EMAIL_1]" {
+		t.Fatalf("captured property schema = %+v", properties["recipient"])
 	}
 	if strings.Contains(response.Message.Content, "alice@example.test") || strings.Contains(response.Message.ToolCalls[0].Arguments, "alice@example.test") {
 		t.Fatalf("provider response retained raw PII: %+v", response.Message)
@@ -355,6 +366,21 @@ func TestLocalFilesystemReferencesResolveOnlyKnownPlaceholders(t *testing.T) {
 	if err != nil || unchanged.Arguments != masked.Arguments {
 		t.Fatalf("client tool arguments resolved: %+v error=%v", unchanged, err)
 	}
+	searchCall := ToolCall{Name: "wiki_search_artifacts", Arguments: `{"query":"search [EMAIL_1]"}`}
+	unchanged, err = resolveLocalToolReferences(turn, searchCall)
+	if err != nil || unchanged.Arguments != searchCall.Arguments {
+		t.Fatalf("wiki search query was deanonymized: %+v error=%v", unchanged, err)
+	}
+	writeCall := ToolCall{Name: "write", Arguments: `{"path":"/wiki/[EMAIL_1]/draft.md","content":"[EMAIL_1]"}`}
+	resolvedWrite, err := resolveLocalToolReferences(turn, writeCall)
+	if err != nil || !strings.Contains(resolvedWrite.Arguments, "/wiki/alice@example.test/draft.md") || !strings.Contains(resolvedWrite.Arguments, `"content":"[EMAIL_1]"`) {
+		t.Fatalf("write path/content resolution = %+v error=%v", resolvedWrite, err)
+	}
+	externalURL := ToolCall{Name: "read", Arguments: `{"path":"https://example.test/[EMAIL_1]"}`}
+	unchanged, err = resolveLocalToolReferences(turn, externalURL)
+	if err != nil || unchanged.Arguments != externalURL.Arguments {
+		t.Fatalf("external URL was deanonymized: %+v error=%v", unchanged, err)
+	}
 	masked.Arguments = `{"path":"/wiki/[EMAIL_2]/report.md"}`
 	if _, err = resolveLocalToolReferences(turn, masked); !errors.Is(err, pii.ErrPlaceholder) {
 		t.Fatalf("unknown local reference error = %v", err)
@@ -453,6 +479,71 @@ type privacyFailDecisions struct{}
 
 func (privacyFailDecisions) Decide(context.Context, decisions.Request) (decisions.Response, error) {
 	return decisions.Response{}, ErrPrivacyBoundary
+}
+
+func TestDelegateResolvesOnlyMaskedSubagentTypeLocally(t *testing.T) {
+	turn, closeServer := newPrivacyTurnForTest(t)
+	defer closeServer()
+	delegate := func(context.Context, providerCall) (ProviderResponse, error) {
+		return ProviderResponse{Message: AssistantMessage{Role: "assistant", ToolCalls: []ToolCall{{
+			ID:        "delegate_1",
+			Name:      "delegate_task",
+			Arguments: `{"description":"Review Alice Researcher","prompt":"Check Alice Researcher","subagent_type":"Alice Researcher"}`,
+		}}}}, nil
+	}
+	provider := newFakeProvider([]providerHandler{delegate, respond("done")}, []providerHandler{respond("child result")})
+	resolver := &fakeResolver{team: testTeam(PermissionSet{}, member("Alice Researcher", PermissionSet{"read": true})), defaults: map[string]string{RoleOrchestrator: "model", RoleSubagent: "model"}}
+	runtime := newTestRuntime(resolver, provider)
+	request := testRequest("cht_1", testUser("start delegation"))
+	request.CompletionID = "cmpl_1"
+	request.Anonymize = true
+	request.PrivacyTurn = turn
+	var events EventBuffer
+	completion, err := runtime.ExecuteTurn(context.Background(), request, &events)
+	if err != nil || completion.Status != StatusSucceeded || len(provider.ChildCalls()) != 1 {
+		t.Fatalf("completion=%+v error=%v childCalls=%d", completion, err, len(provider.ChildCalls()))
+	}
+	for _, event := range events.Events() {
+		if event.Type != EventAgentDelegated {
+			continue
+		}
+		for _, key := range []string{"title", "task"} {
+			value, _ := event.Payload[key].(string)
+			if strings.Contains(value, "Alice Researcher") || !strings.Contains(value, "[FULLNAME_1]") {
+				t.Fatalf("delegation %s was locally deanonymized: %q", key, value)
+			}
+		}
+	}
+	for _, call := range provider.ChildCalls() {
+		for _, message := range call.messages {
+			if strings.Contains(message.Content, "Alice Researcher") {
+				t.Fatalf("child provider received raw member text: %+v", message)
+			}
+		}
+	}
+}
+
+func TestDelegateUnknownSubagentTypePlaceholderFailsClosed(t *testing.T) {
+	turn, closeServer := newPrivacyTurnForTest(t)
+	defer closeServer()
+	provider := newFakeProvider([]providerHandler{func(context.Context, providerCall) (ProviderResponse, error) {
+		return ProviderResponse{Message: AssistantMessage{Role: "assistant", ToolCalls: []ToolCall{{ID: "delegate_1", Name: "delegate_task", Arguments: `{"description":"Read report","prompt":"Read report","subagent_type":"[FULLNAME_9]"}`}}}}, nil
+	}}, nil)
+	resolver := &fakeResolver{team: testTeam(PermissionSet{}, member("researcher", PermissionSet{"read": true})), defaults: map[string]string{RoleOrchestrator: "model", RoleSubagent: "model"}}
+	runtime := newTestRuntime(resolver, provider)
+	request := testRequest("cht_1", testUser("start delegation"))
+	request.CompletionID = "cmpl_1"
+	request.Anonymize = true
+	request.PrivacyTurn = turn
+	var events EventBuffer
+	completion, err := runtime.ExecuteTurn(context.Background(), request, &events)
+	if !errors.Is(err, ErrPrivacyBoundary) || completion.Status != StatusFailed || len(provider.ChildCalls()) != 0 {
+		t.Fatalf("completion=%+v error=%v childCalls=%d", completion, err, len(provider.ChildCalls()))
+	}
+	failed, ok := lastEventOfType(events.Events(), EventTurnFailed)
+	if !ok || failed.Payload["code"] != "pii_protection_failed" {
+		t.Fatalf("failure terminal=%+v", failed)
+	}
 }
 
 func TestInTurnWikiDecisionPrivacyFailureStopsTheTurn(t *testing.T) {

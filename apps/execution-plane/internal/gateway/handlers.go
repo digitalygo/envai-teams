@@ -522,9 +522,14 @@ func (a *api) restoreChat(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		OrchestratorContext []struct {
-			Kind    string `json:"kind"`
-			TurnID  string `json:"turn_id"`
-			Content string `json:"content"`
+			Kind      string `json:"kind"`
+			TurnID    string `json:"turn_id"`
+			Content   string `json:"content"`
+			ToolCalls []struct {
+				ID        string `json:"id"`
+				Name      string `json:"name"`
+				Arguments string `json:"arguments"`
+			} `json:"tool_calls"`
 		} `json:"orchestrator_context"`
 	}
 	if err := decodeStrictJSON(r, &req); err != nil {
@@ -534,7 +539,11 @@ func (a *api) restoreChat(w http.ResponseWriter, r *http.Request) {
 
 	entries := make([]chat.RestoreEntry, 0, len(req.OrchestratorContext))
 	for _, e := range req.OrchestratorContext {
-		entries = append(entries, chat.RestoreEntry{Kind: e.Kind, TurnID: e.TurnID, Content: e.Content})
+		toolCalls := make([]orchestrator.ToolCall, 0, len(e.ToolCalls))
+		for _, call := range e.ToolCalls {
+			toolCalls = append(toolCalls, orchestrator.ToolCall{ID: call.ID, Name: call.Name, Arguments: call.Arguments})
+		}
+		entries = append(entries, chat.RestoreEntry{Kind: e.Kind, TurnID: e.TurnID, Content: e.Content, ToolCalls: toolCalls})
 	}
 
 	if err := c.RestoreWithContext(r.Context(), entries); err != nil {

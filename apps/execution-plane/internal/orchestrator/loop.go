@@ -171,7 +171,7 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		}
 
 		content := res.Message.Content
-		if streamed != "" {
+		if streamed != "" && !st.req.Anonymize {
 			content = streamed
 		}
 		st.history = append(st.history, Message{Role: "assistant", Content: content})

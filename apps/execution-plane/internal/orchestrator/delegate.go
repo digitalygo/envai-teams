@@ -79,6 +79,13 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 				results[i] = toolResult{content: StructuredToolError("invalid_args", ErrInvalidArgsMessage), isError: true}
 				continue
 			}
+			if st.req.PrivacyTurn != nil {
+				a.SubagentType, err = st.req.PrivacyTurn.ResolveLocal(a.SubagentType)
+				if err != nil {
+					st.failPrivacy()
+					return nil, PrivacyBoundaryError(err)
+				}
+			}
 			if a.TaskID != "" {
 				if ok, text := st.updateActiveTask(a.TaskID, a.Prompt); ok {
 					results[i] = toolResult{content: text, isError: false}

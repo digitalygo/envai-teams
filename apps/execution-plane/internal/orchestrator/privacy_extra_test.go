@@ -70,6 +70,222 @@ func newPrivacyTurnForTest(t *testing.T) (*pii.Turn, func()) {
 	return turn, server.Close
 }
 
+type privacyCancelProvider struct {
+	cancel context.CancelFunc
+}
+
+func (p privacyCancelProvider) Chat(context.Context, string, []Message, []Tool) (ProviderResponse, error) {
+	p.cancel()
+	return ProviderResponse{
+		Message:          AssistantMessage{Role: "assistant", Content: "untrusted raw answer"},
+		PromptTokens:     11,
+		CompletionTokens: 7,
+		CostUSD:          0.42,
+		CostPresent:      true,
+		RequestID:        "request_1",
+		InvocationID:     "invocation_1",
+	}, errors.Join(errors.New("private upstream response body"), context.Canceled)
+}
+
+func TestPrivacyProviderCancellationIsTerminalCancelledWithUsage(t *testing.T) {
+	server := privacyHTTPServer(t)
+	defer server.Close()
+	analyzer, err := pii.NewClient(pii.ClientConfig{BaseURL: server.URL, Token: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := pii.NewService(analyzer, newPrivacyTestStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := service.Begin(context.Background(), pii.Scope{UserID: "user_1", WorkspaceID: "wsp_1", ChatID: "chat_1"}, pii.Claim{TurnID: "cmpl_cancel", Token: "claim_1", Fence: 1}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	provider := privacyCancelProvider{cancel: cancel}
+	runtime := newTestRuntime(&fakeResolver{team: testTeam(PermissionSet{}), defaults: map[string]string{RoleOrchestrator: "model"}}, provider)
+	request := testRequest("chat_1", testUser("safe input"))
+	request.CompletionID = "cmpl_cancel"
+	request.Anonymize = true
+	request.PrivacyTurn = turn
+	var events EventBuffer
+	completion, err := runtime.ExecuteTurn(ctx, request, &events)
+	if err != nil || completion.Status != StatusCanceled {
+		t.Fatalf("completion=%+v error=%v, want cancelled without a provider failure", completion, err)
+	}
+	if completion.Usage.PromptTokens != 11 || completion.Usage.CompletionTokens != 7 || completion.CostUSD != 0.42 {
+		t.Fatalf("cancelled completion lost paid response metadata: %+v", completion)
+	}
+	terminal, ok := lastEventOfType(events.Events(), EventTurnCancelled)
+	if !ok || terminal.Payload["reason"] != "user_cancelled" {
+		t.Fatalf("cancel terminal=%+v", terminal)
+	}
+	terminalJSON, marshalErr := json.Marshal(terminal.Payload)
+	if marshalErr != nil || strings.Contains(string(terminalJSON), "private upstream response body") || strings.Contains(string(terminalJSON), "untrusted raw answer") {
+		t.Fatalf("cancel terminal exposed upstream response data: %s error=%v", terminalJSON, marshalErr)
+	}
+}
+
+type privacyRecordingAnalyzer struct {
+	rawEmailInputs int
+}
+
+func (a *privacyRecordingAnalyzer) Analyze(_ context.Context, text string, dictionary map[string]string) (string, map[string]string, error) {
+	if !strings.Contains(text, "alice@example.test") {
+		return text, map[string]string{}, nil
+	}
+	a.rawEmailInputs++
+	if existing, ok := dictionary["[EMAIL_1]"]; ok && existing != "alice@example.test" {
+		return "", nil, pii.ErrDictionaryConflict
+	}
+	delta := map[string]string{}
+	if _, ok := dictionary["[EMAIL_1]"]; !ok {
+		delta["[EMAIL_1]"] = "alice@example.test"
+	}
+	return strings.ReplaceAll(text, "alice@example.test", "[EMAIL_1]"), delta, nil
+}
+
+type privacyStreamingHistoryProvider struct {
+	parentCalls  int
+	parentInputs [][]Message
+}
+
+func (p *privacyStreamingHistoryProvider) Chat(ctx context.Context, model string, messages []Message, tools []Tool) (ProviderResponse, error) {
+	return p.ChatStream(ctx, model, messages, tools, func(string) error { return nil })
+}
+
+func (p *privacyStreamingHistoryProvider) ChatStream(_ context.Context, _ string, messages []Message, tools []Tool, onDelta func(string) error) (ProviderResponse, error) {
+	parent := false
+	for _, tool := range tools {
+		parent = parent || tool.Name == "delegate_task"
+	}
+	if parent {
+		p.parentCalls++
+		p.parentInputs = append(p.parentInputs, append([]Message(nil), messages...))
+		if p.parentCalls == 1 {
+			return ProviderResponse{Message: AssistantMessage{Role: "assistant", ToolCalls: []ToolCall{delegateCall("delegate_1", "Read source", "Read source", "researcher", "", false)}}}, nil
+		}
+		if err := onDelta("final stream fragment"); err != nil {
+			return ProviderResponse{}, err
+		}
+		return ProviderResponse{Message: AssistantMessage{Role: "assistant", Content: "done"}}, nil
+	}
+	if err := onDelta("Contact alice@example.test"); err != nil {
+		return ProviderResponse{}, err
+	}
+	return ProviderResponse{Message: AssistantMessage{Role: "assistant", Content: "Contact alice@example.test"}}, nil
+}
+
+type privacySingleStreamingProvider struct{}
+
+func (privacySingleStreamingProvider) Chat(ctx context.Context, model string, messages []Message, tools []Tool) (ProviderResponse, error) {
+	return privacySingleStreamingProvider{}.ChatStream(ctx, model, messages, tools, func(string) error { return nil })
+}
+
+func (privacySingleStreamingProvider) ChatStream(_ context.Context, _ string, _ []Message, _ []Tool, onDelta func(string) error) (ProviderResponse, error) {
+	if err := onDelta("Full stream says alice@example.test"); err != nil {
+		return ProviderResponse{}, err
+	}
+	return ProviderResponse{Message: AssistantMessage{Role: "assistant", Content: "Final answer: alice@example.test"}}, nil
+}
+
+func newPrivacyRuntimeTurn(t *testing.T, analyzer pii.Analyzer, chatID, turnID string) (*pii.Service, *pii.Turn) {
+	t.Helper()
+	service, err := pii.NewService(analyzer, newPrivacyTestStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := service.Begin(context.Background(), pii.Scope{UserID: "user_1", WorkspaceID: "wsp_1", ChatID: chatID}, pii.Claim{TurnID: turnID, Token: "claim_1", Fence: 1}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return service, turn
+}
+
+func TestAnonymizedStreamingHistoryUsesProtectedFinalResponse(t *testing.T) {
+	analyzer := &privacyRecordingAnalyzer{}
+	_, turn := newPrivacyRuntimeTurn(t, analyzer, "cht_1", "cmpl_1")
+	provider := &privacyStreamingHistoryProvider{}
+	runtime := newTestRuntime(&fakeResolver{team: testTeam(PermissionSet{}, member("researcher", PermissionSet{})), defaults: map[string]string{RoleOrchestrator: "model", RoleSubagent: "model"}}, provider)
+	request := testRequest("cht_1", testUser("delegate"))
+	request.CompletionID = "cmpl_1"
+	request.Anonymize = true
+	request.PrivacyTurn = turn
+	var events EventBuffer
+	completion, err := runtime.ExecuteTurn(context.Background(), request, &events)
+	if err != nil || completion.Status != StatusSucceeded {
+		t.Fatalf("completion=%+v error=%v", completion, err)
+	}
+	var childDone bool
+	for _, event := range events.Events() {
+		if event.Type == EventAgentTextDone && event.Agent != nil && event.Agent.Name == "researcher" {
+			childDone = event.Payload["text"] == "Contact [EMAIL_1]"
+		}
+	}
+	if !childDone || provider.parentCalls != 2 || len(provider.parentInputs) != 2 {
+		t.Fatalf("protected child final was not emitted before parent continuation: childDone=%v parentCalls=%d", childDone, provider.parentCalls)
+	}
+	var parentToolOutput string
+	for _, message := range provider.parentInputs[1] {
+		if message.Role == "tool" {
+			parentToolOutput = message.Content
+		}
+	}
+	if parentToolOutput == "" || strings.Contains(parentToolOutput, "alice@example.test") || !strings.Contains(parentToolOutput, "[EMAIL_1]") || analyzer.rawEmailInputs != 1 {
+		t.Fatalf("parent continuation history=%q raw analyzer inputs=%d", parentToolOutput, analyzer.rawEmailInputs)
+	}
+}
+
+func TestAnonymizedParentStreamUsesProtectedFinalResponseForDone(t *testing.T) {
+	analyzer := &privacyRecordingAnalyzer{}
+	_, turn := newPrivacyRuntimeTurn(t, analyzer, "cht_1", "cmpl_1")
+	runtime := newTestRuntime(&fakeResolver{team: testTeam(PermissionSet{}), defaults: map[string]string{RoleOrchestrator: "model"}}, privacySingleStreamingProvider{})
+	request := testRequest("cht_1", testUser("answer"))
+	request.CompletionID = "cmpl_1"
+	request.Anonymize = true
+	request.PrivacyTurn = turn
+	var events EventBuffer
+	completion, err := runtime.ExecuteTurn(context.Background(), request, &events)
+	if err != nil || completion.Status != StatusSucceeded {
+		t.Fatalf("completion=%+v error=%v", completion, err)
+	}
+	for _, event := range events.Events() {
+		if event.Type == EventAgentTextDone && event.Agent != nil && event.Agent.Role == "orchestrator" {
+			if event.Payload["text"] != "Final answer: [EMAIL_1]" {
+				t.Fatalf("parent done used accumulated raw stream: %+v", event.Payload)
+			}
+			return
+		}
+	}
+	t.Fatal("parent agent.text.done was not emitted")
+}
+
+type privacyCountingAnalyzer struct {
+	calls int
+}
+
+func (a *privacyCountingAnalyzer) Analyze(_ context.Context, text string, _ map[string]string) (string, map[string]string, error) {
+	a.calls++
+	return text, map[string]string{}, nil
+}
+
+func TestPrivacyProviderRejectsEmbeddedDataURIInHistoryAndToolResults(t *testing.T) {
+	analyzer := &privacyCountingAnalyzer{}
+	_, turn := newPrivacyRuntimeTurn(t, analyzer, "cht_1", "cmpl_1")
+	provider := &privacyCaptureProvider{}
+	protected := wrapPrivacyProvider(provider, turn)
+	for _, role := range []string{"assistant", "tool"} {
+		_, err := protected.Chat(pii.WithTurn(context.Background(), turn), "model", []Message{{Role: role, Content: "screenshot: data:image/png;base64,AAECAw=="}}, nil)
+		if !errors.Is(err, ErrPrivacyBoundary) {
+			t.Fatalf("%s content error=%v, want privacy boundary rejection", role, err)
+		}
+		if provider.calls != 0 || analyzer.calls != 0 {
+			t.Fatalf("%s rejection reached provider or analyzer: provider calls=%d analyzer calls=%d", role, provider.calls, analyzer.calls)
+		}
+	}
+}
+
 func TestPrivacyStreamingProviderPreservesStreamingAndMasksContent(t *testing.T) {
 	turn, closeServer := newPrivacyTurnForTest(t)
 	defer closeServer()
@@ -113,9 +329,24 @@ func TestPrivacyStreamingProviderFailsClosedOnInputAndOutputErrors(t *testing.T)
 	if inner.calls != 1 {
 		t.Fatalf("provider called for unsafe schema: %d", inner.calls)
 	}
-	inner.response = ProviderResponse{Message: AssistantMessage{Role: "assistant", Content: "[EMAIL_9]"}}
-	if _, err := provider.ChatStream(pii.WithTurn(context.Background(), turn), "model", []Message{{Role: "user", Content: "safe"}}, nil, func(string) error { return nil }); !errors.Is(err, ErrPrivacyBoundary) {
+	inner.err = errors.Join(errors.New("private upstream response body"), context.Canceled)
+	_, err := provider.ChatStream(pii.WithTurn(context.Background(), turn), "model", []Message{{Role: "user", Content: "safe"}}, nil, func(string) error { return nil })
+	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "private upstream response body") {
+		t.Fatalf("cancelled provider error classification/text = %v", err)
+	}
+	inner.err = errors.Join(errors.New("private deadline response body"), context.DeadlineExceeded)
+	_, err = provider.ChatStream(pii.WithTurn(context.Background(), turn), "model", []Message{{Role: "user", Content: "safe"}}, nil, func(string) error { return nil })
+	if !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "private deadline response body") {
+		t.Fatalf("deadline provider error classification/text = %v", err)
+	}
+	inner.err = nil
+	inner.response = ProviderResponse{Message: AssistantMessage{Role: "assistant", Content: "[EMAIL_9]"}, PromptTokens: 11, CompletionTokens: 7, CostUSD: 0.42, CostPresent: true, RequestID: "request_1", InvocationID: "invocation_1"}
+	response, err := provider.ChatStream(pii.WithTurn(context.Background(), turn), "model", []Message{{Role: "user", Content: "safe"}}, nil, func(string) error { return nil })
+	if !errors.Is(err, ErrPrivacyBoundary) {
 		t.Fatalf("unknown response placeholder error=%v", err)
+	}
+	if response.PromptTokens != 11 || response.CompletionTokens != 7 || response.CostUSD != 0.42 || !response.CostPresent || response.RequestID != "request_1" || response.InvocationID != "invocation_1" || response.Message.Content != "" {
+		t.Fatalf("privacy failure discarded metadata or retained unprotected content: %+v", response)
 	}
 }
 
@@ -126,7 +357,7 @@ func TestPrivacyEventProtectsValuesAndRetainsSignature(t *testing.T) {
 	event := NewEvent(EventAgentToolRequest, &AgentRef{InstanceID: "ag_1", Name: "alice@example.test", Role: "member"}, map[string]any{
 		"call_id":   "call_1",
 		"tool_name": "lookup",
-		"args":      map[string]any{"alice@example.test": "alice@example.test", "count": 1},
+		"args":      map[string]any{"recipient": "[EMAIL_1]", "count": 1},
 		"signature": signature,
 	})
 	protected, err := ProtectEvent(pii.WithTurn(context.Background(), turn), turn, event)
@@ -142,6 +373,9 @@ func TestPrivacyEventProtectsValuesAndRetainsSignature(t *testing.T) {
 	}
 	if !reflectJSONEqual(protected.Payload["signature"], signature) {
 		t.Fatalf("signature mutated: %v", protected.Payload["signature"])
+	}
+	if !reflectJSONEqual(protected.Payload["args"], map[string]any{"recipient": "[EMAIL_1]", "count": 1}) {
+		t.Fatalf("signed args were changed after signing: %v", protected.Payload["args"])
 	}
 }
 
@@ -169,23 +403,104 @@ func TestPrivacyPayloadDecodingAndSchemaBranches(t *testing.T) {
 	if _, err = protectDataValue(ctx, turn, struct{}{}); !errors.Is(err, pii.ErrUnsupportedJSON) {
 		t.Fatalf("unsupported value error=%v", err)
 	}
+	stringMap, err := protectDataValue(ctx, turn, map[string]string{"alice@example.test": "memo"})
+	if err != nil || stringMap.(map[string]string)["[EMAIL_1]"] != "memo" {
+		t.Fatalf("protected string map=%v error=%v", stringMap, err)
+	}
+	stringSlice, err := protectDataValue(ctx, turn, []string{"alice@example.test"})
+	if err != nil || stringSlice.([]string)[0] != "[EMAIL_1]" {
+		t.Fatalf("protected string slice=%v error=%v", stringSlice, err)
+	}
 	if _, err = protectToolCallArguments(ctx, turn, ToolCall{Arguments: "[]"}); !errors.Is(err, pii.ErrUnsupportedJSON) {
 		t.Fatalf("non-object arguments error=%v", err)
 	}
+	defaultValue := map[string]any{"alice@example.test": []any{"memo"}}
+	vocabulary := map[string]any{"https://example.test/vocabulary": true}
 	schema, err := protectSchema(ctx, turn, map[string]any{
-		"type":       "object",
-		"properties": map[string]any{"recipient": map[string]any{"type": "string", "description": "alice@example.test"}},
-		"required":   []string{"recipient"},
-		"items":      map[string]any{"type": "string"},
-		"anyOf":      []any{map[string]any{"type": "string"}},
-		"$defs":      map[string]any{"payload": map[string]any{"type": "string", "description": "alice@example.test"}},
+		"type":                  []any{"object", "null"},
+		"$schema":               "https://json-schema.org/draft/2020-12/schema",
+		"$id":                   "https://example.test/schema",
+		"$ref":                  "#/definitions/payload",
+		"$anchor":               "root",
+		"$dynamicAnchor":        "node",
+		"$dynamicRef":           "#node",
+		"$vocabulary":           vocabulary,
+		"format":                "email",
+		"pattern":               "^[a-z]+$",
+		"contentEncoding":       "base64",
+		"contentMediaType":      "application/json",
+		"properties":            map[string]any{"recipient": map[string]any{"type": "string", "description": "alice@example.test"}, "active": true},
+		"required":              []any{"recipient"},
+		"items":                 map[string]any{"type": "string"},
+		"additionalItems":       false,
+		"contains":              map[string]any{"type": "string"},
+		"not":                   map[string]any{"type": "null"},
+		"if":                    map[string]any{"type": "object"},
+		"then":                  map[string]any{"required": []string{"recipient"}},
+		"else":                  map[string]any{"type": "array"},
+		"allOf":                 []any{map[string]any{"type": "object"}},
+		"anyOf":                 []any{map[string]any{"type": "string"}},
+		"oneOf":                 []any{map[string]any{"type": "integer"}},
+		"propertyNames":         map[string]any{"type": "string"},
+		"additionalProperties":  false,
+		"unevaluatedItems":      map[string]any{"type": "number"},
+		"unevaluatedProperties": false,
+		"contentSchema":         map[string]any{"type": "object"},
+		"$defs":                 map[string]any{"payload": map[string]any{"type": "string", "description": "alice@example.test"}, "empty": false},
+		"definitions":           map[string]any{"legacy": map[string]any{"type": "boolean"}},
+		"patternProperties":     map[string]any{"^x-": map[string]any{"type": "string"}},
+		"dependentSchemas":      map[string]any{"active": map[string]any{"type": "boolean"}},
+		"dependentRequired":     map[string]any{"active": []any{"recipient"}},
+		"dependencies":          map[string]any{"active": []any{"recipient"}, "recipient": map[string]any{"type": "string"}},
+		"minimum":               json.Number("1.5"),
+		"maximum":               10,
+		"exclusiveMinimum":      1,
+		"exclusiveMaximum":      20,
+		"multipleOf":            2,
+		"minLength":             1,
+		"maxLength":             255,
+		"minItems":              0,
+		"maxItems":              10,
+		"minContains":           1,
+		"maxContains":           4,
+		"minProperties":         1,
+		"maxProperties":         5,
+		"uniqueItems":           true,
+		"readOnly":              false,
+		"writeOnly":             false,
+		"deprecated":            false,
+		"title":                 "Recipient",
+		"description":           "A recipient",
+		"$comment":              "Schema annotation",
+		"enum":                  []any{"alice@example.test"},
+		"const":                 "safe",
+		"default":               defaultValue,
+		"examples":              []any{"example"},
+		"example":               "example",
+		"x-custom": map[string]any{
+			"map":     map[string]string{"key": "value"},
+			"strings": []string{"one", "two"},
+			"values":  []any{json.Number("12"), 3, true, nil},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	encoded, err = json.Marshal(schema)
-	if err != nil || strings.Contains(string(encoded), "alice@example.test") || schema["type"] != "object" {
+	if err != nil || strings.Contains(string(encoded), "alice@example.test") || !reflectJSONEqual(schema["type"], []any{"object", "null"}) {
 		t.Fatalf("protected schema=%s error=%v", encoded, err)
+	}
+	if schema["$schema"] != "https://json-schema.org/draft/2020-12/schema" || schema["$id"] != "https://example.test/schema" || schema["$ref"] != "#/definitions/payload" || schema["format"] != "email" || schema["pattern"] != "^[a-z]+$" || !reflectJSONEqual(schema["$vocabulary"], vocabulary) {
+		t.Fatalf("structural schema keywords changed: %+v", schema)
+	}
+	if !reflectJSONEqual(defaultValue, map[string]any{"alice@example.test": []any{"memo"}}) || schema["default"].(map[string]any)["[EMAIL_1]"] == nil {
+		t.Fatalf("protected data keywords mutated source or retained source keys: source=%v schema=%v", defaultValue, schema["default"])
+	}
+	if !reflectJSONEqual(schema["required"], []string{"recipient"}) || schema["properties"].(map[string]any)["recipient"] == nil {
+		t.Fatalf("structural property names changed: %+v", schema)
+	}
+	if _, err = protectSchema(ctx, turn, map[string]any{"type": []string{"integer", "number"}}); err != nil {
+		t.Fatal(err)
 	}
 	if _, err = protectSchemaValue(ctx, turn, map[string]string{"type": "string"}); err != nil {
 		t.Fatal(err)
@@ -196,12 +511,26 @@ func TestPrivacyPayloadDecodingAndSchemaBranches(t *testing.T) {
 	for _, invalidSchema := range []map[string]any{
 		{"properties": "invalid"},
 		{"properties": map[string]any{"field": "not a schema"}},
+		{"properties": map[string]any{"alice@example.test": map[string]any{"type": "string"}}, "required": []string{"alice@example.test"}},
 		{"required": "field"},
 		{"$defs": "invalid"},
+		{"type": "unknown"},
+		{"x-custom": struct{}{}},
+		{"x-custom": 12345678},
+		{"$id": "https://example.test/alice@example.test"},
+		{"$ref": "#/definitions/alice@example.test"},
+		{"pattern": "alice@example.test"},
+		{"format": "alice@example.test"},
+		{"x-custom": "alice@example.test"},
 	} {
 		if _, err = protectSchema(ctx, turn, invalidSchema); !errors.Is(err, pii.ErrUnsupportedJSON) {
 			t.Fatalf("invalid schema %v error=%v", invalidSchema, err)
 		}
+	}
+	provider := &privacyCaptureProvider{}
+	_, err = wrapPrivacyProvider(provider, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "safe"}}, []Tool{{Name: "lookup", Parameters: map[string]any{"type": "object", "properties": map[string]any{"alice@example.test": map[string]any{"type": "string"}}}}})
+	if !errors.Is(err, ErrPrivacyBoundary) || provider.calls != 0 {
+		t.Fatalf("PII property key error=%v provider calls=%d", err, provider.calls)
 	}
 	if !longDigitSequence("1234567") || longDigitSequence("12.34") || longDigitSequence("12abc3456") {
 		t.Fatal("numeric safety classifier mismatch")

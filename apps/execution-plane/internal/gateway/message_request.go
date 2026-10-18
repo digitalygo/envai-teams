@@ -25,6 +25,9 @@ func decodeV3MessageRequest(raw []byte) (v3MessageRequest, error) {
 	if !utf8.Valid(raw) || !json.Valid(raw) {
 		return result, errors.New("invalid request")
 	}
+	if err := rejectDuplicatePrivacyFields(raw); err != nil {
+		return result, err
+	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
 		return result, errors.New("invalid request")
@@ -62,6 +65,40 @@ func decodeV3MessageRequest(raw []byte) (v3MessageRequest, error) {
 		return result, errInvalidDictionary
 	}
 	return result, nil
+}
+
+func rejectDuplicatePrivacyFields(raw []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	token, err := decoder.Token()
+	if err != nil || token != json.Delim('{') {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return nil
+		}
+		key, ok := token.(string)
+		if !ok {
+			return nil
+		}
+		var value json.RawMessage
+		if err = decoder.Decode(&value); err != nil {
+			return nil
+		}
+		if key != "anonymize" && key != "dictionary" {
+			continue
+		}
+		if _, exists := seen[key]; exists {
+			if key == "anonymize" {
+				return errInvalidAnonymize
+			}
+			return errInvalidDictionary
+		}
+		seen[key] = struct{}{}
+	}
+	return nil
 }
 
 func decodeStringMapNoDuplicates(raw []byte) (map[string]string, error) {

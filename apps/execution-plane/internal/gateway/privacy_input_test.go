@@ -31,9 +31,19 @@ func TestWikiDecisionConversionRejectsUnsupportedState(t *testing.T) {
 	}
 }
 
+type privacyDecisionCountingAnalyzer struct {
+	calls int
+}
+
+func (a *privacyDecisionCountingAnalyzer) Analyze(_ context.Context, text string, _ map[string]string) (string, map[string]string, error) {
+	a.calls++
+	return text, map[string]string{}, nil
+}
+
 func TestWikiDecisionsRejectsBinaryDataBeforeProvider(t *testing.T) {
 	snapshot := pii.Snapshot{TurnID: "cmpl_1", Dictionary: map[string]string{}, Delta: map[string]string{}, Seed: map[string]string{}, Revision: 1, TurnRevision: 1}
-	service, err := pii.NewService(privacyRecoveryAnalyzer{}, privacyRecoveryStore{scope: snapshot, turn: snapshot})
+	analyzer := &privacyDecisionCountingAnalyzer{}
+	service, err := pii.NewService(analyzer, privacyRecoveryStore{scope: snapshot, turn: snapshot})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,8 +53,8 @@ func TestWikiDecisionsRejectsBinaryDataBeforeProvider(t *testing.T) {
 	}
 	capture := &decisionsCapture{}
 	provider := privacyDecisionProvider{provider: capture}
-	request := decisions.Request{State: map[string]any{"content": "data:image/png;base64,AAECAw=="}, Questions: map[string]decisions.Question{"file_1": {Type: "noul", Instructions: "score", Criteria: map[string]string{"true": "yes", "false": "no"}}}}
-	if _, err = provider.Decide(pii.WithTurn(context.Background(), turn), request); !errors.Is(err, orchestrator.ErrPrivacyBoundary) || capture.called {
-		t.Fatalf("error=%v providerCalled=%v", err, capture.called)
+	request := decisions.Request{State: map[string]any{"content": "screenshot: data:image/png;base64,AAECAw=="}, Questions: map[string]decisions.Question{"file_1": {Type: "noul", Instructions: "score", Criteria: map[string]string{"true": "yes", "false": "no"}}}}
+	if _, err = provider.Decide(pii.WithTurn(context.Background(), turn), request); !errors.Is(err, orchestrator.ErrPrivacyBoundary) || capture.called || analyzer.calls != 0 {
+		t.Fatalf("error=%v providerCalled=%v analyzerCalls=%d", err, capture.called, analyzer.calls)
 	}
 }

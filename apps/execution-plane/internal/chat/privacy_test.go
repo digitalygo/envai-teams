@@ -2,6 +2,9 @@ package chat
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -12,18 +15,21 @@ import (
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 )
 
 type chatPrivacyStore struct {
-	mu         sync.Mutex
-	scopes     map[string]map[string]string
-	turns      map[string]pii.Snapshot
-	rev        map[string]int64
-	recoverErr error
-	forkErr    error
+	mu           sync.Mutex
+	scopes       map[string]map[string]string
+	turns        map[string]pii.Snapshot
+	rev          map[string]int64
+	saveCalls    int
+	recoverCalls int
+	recoverErr   error
+	forkErr      error
 }
 
 func newChatPrivacyStore() *chatPrivacyStore {
@@ -63,6 +69,7 @@ func (s *chatPrivacyStore) Save(ctx context.Context, scope pii.Scope, claim pii.
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.saveCalls++
 	current, ok := s.turns[claim.TurnID]
 	if !ok || current.Revision != expected.Revision || current.TurnRevision != expected.TurnRevision {
 		return pii.Snapshot{}, pii.ErrRevision
@@ -84,14 +91,15 @@ func (s *chatPrivacyStore) Save(ctx context.Context, scope pii.Scope, claim pii.
 }
 
 func (s *chatPrivacyStore) Recover(ctx context.Context, scope pii.Scope, turnID string) (pii.Snapshot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.recoverCalls++
 	if s.recoverErr != nil {
 		return pii.Snapshot{}, s.recoverErr
 	}
 	if err := ctx.Err(); err != nil {
 		return pii.Snapshot{}, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if turnID == "" {
 		dictionary, ok := s.scopes[scope.ChatID]
 		if !ok {
@@ -193,10 +201,23 @@ func chatPrivacyServer(t *testing.T, mode string, entered chan struct{}) *httpte
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		text := strings.ReplaceAll(request.Text, "alice@example.test", "[EMAIL_1]")
+		text := request.Text
 		delta := map[string]string{}
-		if strings.Contains(request.Text, "alice@example.test") && request.Dictionary["[EMAIL_1]"] != "alice@example.test" {
-			delta["[EMAIL_1]"] = "alice@example.test"
+		for _, replacement := range []struct {
+			original string
+			token    string
+		}{
+			{original: "alice@example.test", token: "[EMAIL_1]"},
+			{original: "Alice Smith", token: "[FULLNAME_1]"},
+			{original: "4155550123", token: "[TELEPHONENUM_1]"},
+		} {
+			if !strings.Contains(text, replacement.original) {
+				continue
+			}
+			if request.Dictionary[replacement.token] != replacement.original {
+				delta[replacement.token] = replacement.original
+			}
+			text = strings.ReplaceAll(text, replacement.original, replacement.token)
 		}
 		response := chatPrivacyAnalyzerResponse{DictionaryDelta: delta}
 		response.Results = append(response.Results, struct {
@@ -206,7 +227,7 @@ func chatPrivacyServer(t *testing.T, mode string, entered chan struct{}) *httpte
 				PlaceholderCount int `json:"placeholder_count"`
 			} `json:"statistics"`
 		}{InputID: "text", AnonymizedText: text})
-		response.Results[0].Statistics.PlaceholderCount = strings.Count(text, "[EMAIL_1]")
+		response.Results[0].Statistics.PlaceholderCount = strings.Count(text, "[EMAIL_1]") + strings.Count(text, "[FULLNAME_1]") + strings.Count(text, "[TELEPHONENUM_1]")
 		_ = json.NewEncoder(w).Encode(response)
 	}))
 }
@@ -249,6 +270,91 @@ func newPrivacyChat(t *testing.T, provider orchestrator.Provider, mode string, e
 	currentChat := getTestChat(t, manager)
 	capture, _ := provider.(*chatPrivacyProvider)
 	return manager, currentChat, capture, store
+}
+
+type chatPrivacySigningKey struct {
+	kid        string
+	privateKey ed25519.PrivateKey
+}
+
+func (s chatPrivacySigningKey) ActiveSigningKey(context.Context) (string, ed25519.PrivateKey, error) {
+	return s.kid, s.privateKey, nil
+}
+
+func TestAnonymizedClientToolSignatureCoversReplayedAndLiveArgs(t *testing.T) {
+	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := &scriptedProvider{parent: []orchestrator.ProviderResponse{
+		toolCallResponse("call_1", "send_email", `{"to":"alice@example.test","member":"Alice Smith","phone":"4155550123","count":42}`),
+		textResponse("sent"),
+	}}
+	manager := managerWithClientTools(t, provider, []clienttools.Definition{sendEmailDef(time.Hour)})
+	server := chatPrivacyServer(t, "success", nil)
+	t.Cleanup(server.Close)
+	analyzer, err := pii.NewClient(pii.ClientConfig{BaseURL: server.URL, Token: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := pii.NewService(analyzer, newChatPrivacyStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := clienttools.NewSigner(chatPrivacySigningKey{kid: "sig_test", privateKey: privateKey})
+	manager.cfg.PIIService = service
+	manager.cfg.RequestSigner = signer
+	manager.rt.SetPIIService(service)
+	manager.rt.SetTurnAdmission(func(_ context.Context, request orchestrator.CompletionRequest) (*completions.Claim, error) {
+		return &completions.Claim{ProtocolVersion: 3, TurnID: request.CompletionID, Token: "claim_1", Fence: 1, StartedAt: time.Now().UTC()}, nil
+	})
+	currentChat := getTestChat(t, manager)
+	liveEvents, cancelLive := currentChat.Subscribe()
+	defer cancelLive()
+	if err = currentChat.StartAnonymizedTurn(context.Background(), "send the requested message", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	var live orchestrator.Event
+	deadline := time.After(10 * time.Second)
+	for live.Type != orchestrator.EventAgentToolRequest {
+		select {
+		case event := <-liveEvents:
+			live = event
+		case <-deadline:
+			t.Fatal("live client tool request was not emitted")
+		}
+	}
+	replayed := waitForEventType(t, currentChat, orchestrator.EventAgentToolRequest)
+	for _, event := range []orchestrator.Event{live, replayed} {
+		callID := event.Payload["call_id"].(string)
+		toolName := event.Payload["tool_name"].(string)
+		args := event.Payload["args"].(map[string]any)
+		signature := event.Payload["signature"].(map[string]any)
+		if args["to"] != "[EMAIL_1]" || args["member"] != "[FULLNAME_1]" || args["phone"] != "[TELEPHONENUM_1]" || args["count"] != float64(42) {
+			t.Fatalf("signed wire args were changed or unprotected: %+v", args)
+		}
+		if signature["alg"] != "EdDSA" || signature["kid"] != "sig_test" {
+			t.Fatalf("signature metadata = %+v", signature)
+		}
+		argsJSON, marshalErr := json.Marshal(args)
+		if marshalErr != nil {
+			t.Fatal(marshalErr)
+		}
+		canonicalArgs, canonicalErr := clienttools.CanonicalizeJSON(argsJSON)
+		if canonicalErr != nil {
+			t.Fatal(canonicalErr)
+		}
+		canonical := []byte(callID + "\n" + toolName + "\n" + string(canonicalArgs))
+		signatureBytes, decodeErr := base64.RawURLEncoding.DecodeString(signature["sig"].(string))
+		if decodeErr != nil || !ed25519.Verify(publicKey, canonical, signatureBytes) {
+			t.Fatalf("Ed25519 signature does not verify over emitted args: event=%+v error=%v", event.Payload, decodeErr)
+		}
+	}
+	callID := replayed.Payload["call_id"].(string)
+	if err = currentChat.ResolveClientTool(callID, `{"sent":true}`, false); err != nil {
+		t.Fatal(err)
+	}
+	waitForEventType(t, currentChat, orchestrator.EventTurnCompleted)
 }
 
 func TestAnonymizedTurnProtectsAdmissionProviderAndTerminalWire(t *testing.T) {
@@ -295,8 +401,17 @@ func TestAnonymizedTurnProtectsAdmissionProviderAndTerminalWire(t *testing.T) {
 	if err = manager.Fork(context.Background(), testUserID, testWSPID, testChatID, "cht_forked"); err != nil {
 		t.Fatal(err)
 	}
-	if err = destination.RestoreWithContext(context.Background(), []RestoreEntry{{Kind: "compacted", Content: "Known [EMAIL_1]"}}); err != nil {
-		t.Fatalf("restore with known token: %v", err)
+	if err = destination.RestoreWithContext(context.Background(), []RestoreEntry{
+		{Kind: "compacted", Content: "Known [EMAIL_1]"},
+		{Kind: "assistant", Content: "Read the report", ToolCalls: []orchestrator.ToolCall{{ID: "read_1", Name: "read", Arguments: `{"path":"/wiki/[EMAIL_1]/report.md"}`}}},
+	}); err != nil {
+		t.Fatalf("restore with known token in content and raw tool-call JSON: %v", err)
+	}
+	if err = destination.RestoreWithContext(context.Background(), []RestoreEntry{
+		{Kind: "compacted", Content: "Known [EMAIL_1]"},
+		{Kind: "assistant", Content: "Read the report", ToolCalls: []orchestrator.ToolCall{{ID: "read_1", Name: "read", Arguments: `{"path":"/wiki/[EMAIL_9]/report.md"}`}}},
+	}); !errors.Is(err, ErrInvalidRestoreContext) {
+		t.Fatalf("restore unknown tool-call JSON placeholder error=%v", err)
 	}
 	if err = destination.RestoreWithContext(context.Background(), []RestoreEntry{{Kind: "compacted", Content: "Unknown [EMAIL_2]"}}); !errors.Is(err, ErrInvalidRestoreContext) {
 		t.Fatalf("restore unknown token error = %v", err)
@@ -339,7 +454,8 @@ func TestAnonymizedAdmissionCleanupBranches(t *testing.T) {
 }
 
 func TestProtectedTextRejectsBinaryPayloads(t *testing.T) {
-	server := chatPrivacyServer(t, "success", nil)
+	entered := make(chan struct{}, 1)
+	server := chatPrivacyServer(t, "success", entered)
 	defer server.Close()
 	analyzer, err := pii.NewClient(pii.ClientConfig{BaseURL: server.URL, Token: "fixture"})
 	if err != nil {
@@ -356,14 +472,79 @@ func TestProtectedTextRejectsBinaryPayloads(t *testing.T) {
 	if value, err := protectText(context.Background(), turn, "   "); err != nil || value != "   " {
 		t.Fatalf("blank value=%q error=%v", value, err)
 	}
-	if _, err := protectText(context.Background(), turn, "data:image/png;base64,AAECAw=="); !errors.Is(err, pii.ErrUnsupportedJSON) {
-		t.Fatalf("data URI error=%v", err)
+	if _, err := protectText(context.Background(), turn, "screenshot: data:image/png;base64,AAECAw=="); !errors.Is(err, pii.ErrUnsupportedJSON) {
+		t.Fatalf("embedded data URI error=%v", err)
 	}
 	if !base64Payload("aGVsbG8=") || !base64Payload(strings.Repeat("A", 128)) {
 		t.Fatal("base64 classifier mismatch")
 	}
 	if _, err := protectText(context.Background(), turn, strings.Repeat("A", 128)); !errors.Is(err, pii.ErrUnsupportedJSON) {
 		t.Fatalf("base64 payload error=%v", err)
+	}
+	select {
+	case <-entered:
+		t.Fatal("unsupported text was sent to the PII analyzer")
+	default:
+	}
+}
+
+func TestRestorePlaintextSkipsPIIRecovery(t *testing.T) {
+	_, currentChat, _, store := newPrivacyChat(t, &chatPrivacyProvider{}, "success", nil)
+	store.mu.Lock()
+	store.recoverErr = pii.ErrExpired
+	store.mu.Unlock()
+	if err := currentChat.RestoreWithContext(context.Background(), validRestoreEntries()); err != nil {
+		t.Fatalf("plain restore with unavailable PII state error=%v", err)
+	}
+	store.mu.Lock()
+	recoverCalls := store.recoverCalls
+	store.mu.Unlock()
+	if recoverCalls != 0 {
+		t.Fatalf("PII Recover calls=%d, want 0 for plaintext context", recoverCalls)
+	}
+}
+
+func TestRestoreWithPlaceholderRejectsExpiredPIIState(t *testing.T) {
+	_, currentChat, _, store := newPrivacyChat(t, &chatPrivacyProvider{}, "success", nil)
+	store.mu.Lock()
+	store.recoverErr = pii.ErrExpired
+	store.mu.Unlock()
+	entries := []RestoreEntry{{Kind: "compacted", Content: "Protected [EMAIL_1]"}}
+	if err := currentChat.RestoreWithContext(context.Background(), entries); !errors.Is(err, ErrInvalidRestoreContext) {
+		t.Fatalf("restore with expired protected state error=%v", err)
+	}
+	store.mu.Lock()
+	recoverCalls := store.recoverCalls
+	store.mu.Unlock()
+	if recoverCalls != 1 {
+		t.Fatalf("PII Recover calls=%d, want 1 for protected context", recoverCalls)
+	}
+}
+
+func TestAnonymizedHistoryRejectsEmbeddedDataURIBeforeAnalyzerOrProvider(t *testing.T) {
+	provider := &chatPrivacyProvider{}
+	entered := make(chan struct{}, 1)
+	_, currentChat, capture, _ := newPrivacyChat(t, provider, "success", entered)
+	currentChat.mu.Lock()
+	currentChat.history = []orchestrator.Message{{Role: "assistant", Content: "Earlier screenshot: data:image/png;base64,AAECAw=="}}
+	currentChat.mu.Unlock()
+	if err := currentChat.StartAnonymizedTurn(context.Background(), "continue", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	terminal := waitForEventType(t, currentChat, orchestrator.EventTurnFailed)
+	if terminal.Payload["code"] != "pii_preflight_failed" || capture == nil {
+		t.Fatalf("terminal=%+v provider=%v", terminal.Payload, capture)
+	}
+	capture.mu.Lock()
+	providerCalls := capture.calls
+	capture.mu.Unlock()
+	if providerCalls != 0 {
+		t.Fatalf("provider calls=%d, want 0", providerCalls)
+	}
+	select {
+	case <-entered:
+		t.Fatal("embedded history data URI was sent to the PII analyzer")
+	default:
 	}
 }
 
@@ -382,6 +563,37 @@ func TestDefaultTurnDoesNotCallPIIAnalyzer(t *testing.T) {
 	case <-entered:
 		t.Fatal("default turn called the PII analyzer")
 	default:
+	}
+}
+
+func TestAnonymizedTurnValidatesAllInitialReferencesBeforeAllocation(t *testing.T) {
+	provider := &chatPrivacyProvider{}
+	entered := make(chan struct{}, 8)
+	_, currentChat, capture, store := newPrivacyChat(t, provider, "success", entered)
+	currentChat.mu.Lock()
+	currentChat.history = []orchestrator.Message{
+		{Role: "user", Content: "alice@example.test"},
+		{Role: "assistant", ToolCalls: []orchestrator.ToolCall{{ID: "read_1", Name: "read", Arguments: `{"path":"/wiki/[EMAIL_1]/report.md"}`}}},
+	}
+	currentChat.mu.Unlock()
+	if err := currentChat.StartAnonymizedTurn(context.Background(), "continue", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	terminal := waitForEventType(t, currentChat, orchestrator.EventTurnFailed)
+	if terminal.Payload["code"] != "pii_preflight_failed" || capture == nil || capture.calls != 0 {
+		t.Fatalf("terminal=%+v providerCalls=%d", terminal.Payload, capture.calls)
+	}
+	select {
+	case <-entered:
+		t.Fatal("analyzer was called before stale historical references were rejected")
+	default:
+	}
+	store.mu.Lock()
+	saveCalls := store.saveCalls
+	dictionary := copyMap(store.scopes[testChatID])
+	store.mu.Unlock()
+	if saveCalls != 0 || len(dictionary) != 0 {
+		t.Fatalf("preflight saves=%d dictionary=%v, want no allocation or save", saveCalls, dictionary)
 	}
 }
 
