@@ -28,7 +28,7 @@ API consumers and the [First agent team](../getting-started/first-agent-team.md)
 | `BASE_URL` | `http://localhost:8111` | Full service origin without a trailing slash or `/api/v1` suffix |
 | `ENVAI_API_KEY` | `envai_sk_<ulid><jwt>` | One-time bearer token sent in `Authorization: Bearer $ENVAI_API_KEY` |
 
-## Local host port and UID/GID overrides
+## Local container and build overrides
 
 `Makefile` and `compose.yaml` read these host-side variables when starting local containers. `COMPOSE` and `DC` are the exception: the `Makefile` assigns them with `:=`, so exported environment values are ignored and you must pass them on the command line (for example `make COMPOSE="podman compose" DC="podman compose exec" ps`). Export only the other host variables in your shell rather than writing them into `.env`:
 
@@ -48,6 +48,7 @@ API consumers and the [First agent team](../getting-started/first-agent-team.md)
 | `FORWARD_MAILPIT_PORT` | `1025` | Host port forwarded to `mailpit:1025` (SMTP) |
 | `FORWARD_MAILPIT_DASHBOARD_PORT` | `8025` | Host port forwarded to `mailpit:8025` (HTTP UI) |
 | `VITE_PORT` | `5173` | Host and container port for Vite dev server |
+| `PII_BUILD_CONTEXT` | `../envai-pii` | Local build context directory for the `pii` (`envai-pii:local`) container image (compatible `feature/teams-pii-integration` branch at `0fd115c`, PR 1, or a compatible merged revision) |
 
 ## Core control-plane, edge, and datastore settings
 
@@ -155,19 +156,19 @@ Set `EXECUTION_SIGNING_KEK` before the control plane creates signing keys, or wr
 
 ### Opt-in PII anonymization (`PII_*`)
 
-Defined in `apps/execution-plane/internal/gateway/pii.go` and `apps/control-plane/config/pii.php`. The feature is disabled while `PII_API_URL`, `PII_API_TOKEN`, and `PII_DICTIONARY_KEK` are all empty. A partial or malformed set keeps it disabled and logs `PII anonymization opt-in disabled: invalid configuration`, and `anonymize: true` then fails with `503 pii_unavailable`.
+Defined in `apps/execution-plane/internal/gateway/pii.go` and `apps/control-plane/config/pii.php`. In the standalone Go binary, opt-in anonymization is cleanly disabled without a warning when `PII_API_URL`, `PII_API_TOKEN`, and `PII_DICTIONARY_KEK` are all empty. In local development, root `compose.yaml` always starts the internal `pii` service (`envai-pii:local`, built from `${PII_BUILD_CONTEXT:-../envai-pii}`, with no Compose profile and no published host port) on a dedicated internal network shared with `gateway`, sets `PII_API_URL` on `gateway` to `${PII_API_URL:-http://pii:5005}`, and has no hard startup `depends_on` from `gateway` to `pii`. Because `.env.example` leaves `PII_API_TOKEN` and `PII_DICTIONARY_KEK` blank and nothing auto-generates them, a newly started local `gateway` sees a populated `PII_API_URL` with empty secrets, logs `PII anonymization opt-in disabled: invalid configuration`, and keeps opt-in disabled (`anonymize: false` or omitted turns make zero calls to `pii`, and `anonymize: true` fails closed with `503 pii_unavailable`) until both secrets are configured in root `.env`.
 
-| Variable | Secret | Default | Consumers | Purpose |
-| --- | --- | --- | --- | --- |
-| `PII_API_URL` | No | Empty | Gateway | Base URL of the private PII analysis service (the gateway appends `/api/v1/analyses`). Compose does not bind any VPN URL automatically |
-| `PII_API_TOKEN` | Yes | Empty | Gateway | Bearer token for the PII service |
-| `PII_DICTIONARY_KEK` | Yes | Empty | Gateway | Base64 of 32 bytes; AES-256-GCM key for `pii_dictionary_scopes` and `pii_dictionary_turns` |
-| `PII_DICTIONARY_KEY_ID` | No | `v1` | Gateway | Identifier of the active key |
-| `PII_DICTIONARY_PREVIOUS_KEYS` | Yes | Empty | Gateway | Optional JSON object of retired key IDs to base64 32-byte keys, used to decrypt older envelopes during rotation |
-| `PII_DICTIONARY_RETENTION_DAYS` | No | `14` | Gateway, queue worker, scheduler | Retention in days (`>= 1`); the daily `PrunePiiDictionaries` job deletes expired rows |
-| `PII_ANALYSIS_TIMEOUT` | No | `90s` | Gateway | Per analysis HTTP call timeout (`> 0`, at most `5m`) |
+| Variable | Secret | Default in code | Compose value | Consumers | Purpose |
+| --- | --- | --- | --- | --- | --- |
+| `PII_API_URL` | No | Empty | `${PII_API_URL:-http://pii:5005}` | `gateway` | Base URL of the private PII analysis service (the gateway appends `/api/v1/analyses`). Local Compose defaults to `http://pii:5005` on the dedicated internal network; production deployments set the operator's private analyzer URL |
+| `PII_API_TOKEN` | Yes | Empty | `${PII_API_TOKEN:-}` | `gateway`, `pii` | Shared bearer token authenticating `gateway` requests to `pii` (`POST /api/v1/analyses`); must be set manually in `.env` before opt-in works |
+| `PII_DICTIONARY_KEK` | Yes | Empty | `${PII_DICTIONARY_KEK:-}` | `gateway` | Base64 of 32 bytes; AES-256-GCM key for `pii_dictionary_scopes` and `pii_dictionary_turns` (read only by `gateway`, never passed to `pii`); must be set manually in `.env` before opt-in works |
+| `PII_DICTIONARY_KEY_ID` | No | `v1` | `${PII_DICTIONARY_KEY_ID:-v1}` | `gateway` | Identifier of the active key |
+| `PII_DICTIONARY_PREVIOUS_KEYS` | Yes | Empty | `${PII_DICTIONARY_PREVIOUS_KEYS:-}` | `gateway` | Optional JSON object of retired key IDs to base64 32-byte keys, used by `gateway` to decrypt older envelopes during rotation |
+| `PII_DICTIONARY_RETENTION_DAYS` | No | `14` | `${PII_DICTIONARY_RETENTION_DAYS:-14}` | `gateway`, `control-plane`, `queue-worker`, `scheduler` | Retention in days (`>= 1`); the daily `PrunePiiDictionaries` job deletes expired rows |
+| `PII_ANALYSIS_TIMEOUT` | No | `90s` | `${PII_ANALYSIS_TIMEOUT:-90s}` | `gateway` | Per analysis HTTP call timeout (`> 0`, at most `5m`) |
 
-`.env.example` lists only blank secrets (`PII_API_TOKEN`, `PII_DICTIONARY_KEK`, `PII_DICTIONARY_PREVIOUS_KEYS`); Compose supplies the non-secret defaults. Size limits (`10000` dictionary entries, `4096` characters per original, `1048576` aggregate characters, `8 MiB` protected bodies, `100000` characters per analyzer call) are code constants, so Laravel `pii.dictionary.*` values do not raise the Go limits. Back up the key separately from PostgreSQL and Redis. See [Opt-in PII anonymization](../guides/pii-anonymization.md) for the activation order and [Production deployment](../self-hosting/deployment.md) for the PostgreSQL grants.
+`.env.example` lists only blank secrets (`PII_API_TOKEN`, `PII_DICTIONARY_KEK`, `PII_DICTIONARY_PREVIOUS_KEYS`); Compose supplies the non-secret defaults (`PII_API_URL`, `PII_DICTIONARY_KEY_ID`, `PII_DICTIONARY_RETENTION_DAYS`, `PII_ANALYSIS_TIMEOUT`, and the host-side build context `${PII_BUILD_CONTEXT:-../envai-pii}`). Only `PII_API_TOKEN` is shared between `gateway` and `pii`; `PII_DICTIONARY_KEK` and `PII_DICTIONARY_PREVIOUS_KEYS` are passed exclusively to `gateway`. Size limits (`10000` dictionary entries, `4096` characters per original, `1048576` aggregate characters, `8 MiB` protected bodies, `100000` characters per analyzer call) are code constants, so Laravel `pii.dictionary.*` values do not raise the Go limits. Back up `PII_DICTIONARY_KEK` separately from PostgreSQL and Redis. See [Opt-in PII anonymization](../guides/pii-anonymization.md) for the activation order and [Production deployment](../self-hosting/deployment.md) for the PostgreSQL grants.
 
 ### Web search, image generation, media custody, and S3 storage
 

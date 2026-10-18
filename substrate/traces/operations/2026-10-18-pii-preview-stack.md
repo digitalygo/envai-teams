@@ -1,7 +1,13 @@
 ---
 status: completed
 created_at: 2026-10-18
+updated_at: 2026-10-18
 files_edited:
+  - compose.yaml
+  - .github/scripts/tests/test_pii_runtime_configuration.py
+  - docs/getting-started/installation.md
+  - docs/guides/pii-anonymization.md
+  - docs/reference/configuration.md
   - /home/lorenzo/.local/share/envai-teams/pii-preview/compose.yaml
   - /home/lorenzo/.local/share/envai-teams/pii-preview/compose.override.yaml
   - /home/lorenzo/.local/share/envai-teams/pii-preview/compose.sh
@@ -16,15 +22,20 @@ files_edited:
 rationale:
   - Provide a running authenticated VPN preview of the completed feature without altering the previous PII trial or shared services.
   - Separate database roles, storage, credentials and resource namespaces from all existing environments.
+  - Add PII to the standard local Compose stack and stop the separate preview on user request, preserving its durable resources.
 supporting_docs:
   - ../plans/2026-10-18-pii-preview-stack.md
   - ../../../docs/guides/pii-anonymization.md
+  - ../../../docs/reference/configuration.md
+  - ../../../docs/getting-started/installation.md
   - 2026-10-18-durable-pii-anonymization.md
 ---
 
 # Stack VPN di prova per Teams e PII
 
 ## Summary of changes
+
+Stato aggiornato il 18 ottobre: il preview 8112 è fermo su richiesta dell'utente, con container, volumi e chiavi conservati. Il servizio PII è ora configurato nel Compose locale principale, che non è stato avviato; i dettagli sono nell'aggiornamento in fondo al record. Le sezioni originarie descrivono il collaudo precedente allo stop.
 
 Avviato uno stack Podman rootless separato, richiesto dall'utente e lasciato attivo, raggiungibile su `http://100.115.67.57:8112`. Esegue il codice Teams `2303664` del branch `feature/pii-anonymization` e il working tree approvato del fork `feature/teams-pii-integration` con modello locale reale v1.5.0. Non sono state modificate le fonti dei due repository.
 
@@ -75,3 +86,36 @@ Il primo judgment quality ha richiesto tre rafforzamenti della verifica del seed
 Coverage numerica della nuova logica di provisioning: seeder 100%; i wrapper straight-line sono stati realmente eseguiti nei test di lifecycle. Configurazione dichiarativa, immagini e Markdown: coverage N/A, verificati con controlli statici e runtime. Le suite applicative complete non sono state ripetute perché nessun codice applicativo cambia e la baseline `2303664` ha già i gate della feature.
 
 Evidenze e manifest di review: `/tmp/envai-pii-preview-20261018-audit/`. Il runbook con esempi Postman e curl a header privato è nel `README.md` dello stato. Il test non include una richiesta LLM a pagamento né prova una connessione da un secondo peer NetBird: il bind è stato verificato attraverso l'indirizzo VPN locale. La qualità statistica del detector e l'assenza di PII negli output generati non sono certificate.
+
+## Aggiornamento del 18 ottobre: Compose principale e stop del preview
+
+### Summary of changes
+
+Aggiunto `pii` a `compose.yaml` senza profilo o porta host. Il gateway usa per default `http://pii:5005`; solo gateway e PII condividono la nuova rete interna `pii-internal`. Aggiornati test e tre guide. Il fork `envai-pii` resta pulito a `0fd115c` e non è stato modificato.
+
+Il launcher privato `stop.sh` è stato eseguito una volta con exit 0: tutti i dieci container originali del preview sono ora fermi e ancora presenti. La porta VPN 8112 non ha più listener. Sono conservati i due volumi, le due reti e i diciassette file verificati, incluse chiave API e chiavi di stack. I servizi precedenti su 5005 e 5006 non sono stati operati.
+
+### Technical reasoning
+
+Il servizio locale viene costruito dal Dockerfile del checkout companion `${PII_BUILD_CONTEXT:-../envai-pii}`. La prima build richiede dipendenze e pesi, mentre il runtime è offline. Non è stata eseguita una nuova build completa: il collaudo usa un'immagine cached con tredici file applicativi byte-identici al fork. Non sono state introdotte migration, nuove chiavi o attivazioni automatiche.
+
+PII gira come UID/GID 10001, con root readonly, capability eliminate, no-new-privileges, tmpfs limitati, 6 GiB di memoria, due CPU, limite PID e logging finito. Riceve solo il token condiviso, non il KEK del dizionario, credenziali database o provider. L'assenza di una dipendenza di startup del gateway da PII preserva i turni non protetti. `anonymize` rimane default false; token e KEK vuoti mantengono il fail-closed dei turni protetti.
+
+### Impact assessment
+
+Lo stack principale non è stato avviato né popolato. Su questa workstation manca `aardvark-dns`: il container PII funziona e risponde sull'IP interno, ma la risoluzione del nome `pii` da un container peer fallisce. È un prerequisito host documentato, non aggirato con IP statici, modifiche ai privilegi o installazioni di sistema. Il collegamento gateway-PII per nome e una prima build pulita non sono certificati da questo collaudo.
+
+Lo stop conserva lo storage durevole, non lo stato volatile Redis. Prima dello stop i backlog invocation, turn e le due quarantine erano tutti a zero. Otto container sono usciti con codice 0; control-plane e scheduler con 137 dopo l'escalation automatica del provider alla scadenza della grace period. Nessun force stop manuale, down, rm o eliminazione di volumi del preview.
+
+### Validation steps
+
+Il leader ha ispezionato il delta e rieseguito le verifiche:
+
+- CI Python dichiarata: compilazione sintattica e 269 test PASS, inclusi i 20 test PII/configurazione. Nessun test saltato. Coperti preferenza Podman, fallback Docker, assenza/fallimento renderer, override del build context e isolamento degli environment.
+- Render Compose con Docker e Podman, usando env file vuoto e senza stampare segreti: PASS. `git diff --check`: PASS. La coverage di produzione è N/A: cambiano configurazione dichiarativa, documentazione e test, non codice applicativo.
+- Rerun indipendente del harness privato: 54 assert runtime e 26 assert API PASS con modello CPU v1.5.0 reale, auth bearer, seed noto, delta stateless e assenza degli originali nel testo anonimizzato. DNS segnalato come limitazione, non come PASS. Il runtime Podman espone il limite log da 10 MB, ma non rende verificabile `max-file=3` nell'inspect.
+- Cleanup del collaudo: nessun container, rete o file con token effimero residuo; risorse esistenti e fonti invariati. Nessuna inferenza provider, OCR, Sprite, build o pull.
+- Primo judgment quality FAIL per ordine dei renderer e mancato test dell'override: corretti solo test e helper, poi deterministic pass rieseguito e quality r2 PASS. Security r2 PASS sul medesimo delta di cinque file. Le sole trace di chiusura sono escluse dai gate.
+- Stop verificato indipendentemente: dieci ID originali ancora presenti e fermi, zero container del preview in esecuzione, porta 8112 chiusa e probe HTTP con curl exit 7. Vecchi ID 5005/5006 ancora running; due volumi e due reti presenti. Hash, modi e dimensioni dei diciassette file invariati.
+
+Evidenze del collaudo: `/tmp/envai-root-pii-smoke-20261018T190010/private/verification.json`. Evidenze dello stop: `/tmp/envai-preview-stop-20261018T172925Z/summary.json`. Nessun commit o push effettuato in questo aggiornamento.

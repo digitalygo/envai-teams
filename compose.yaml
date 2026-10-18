@@ -252,7 +252,7 @@ services:
             EXA_API_KEY: "${EXA_API_KEY:-}"
             PII_ANALYSIS_TIMEOUT: "${PII_ANALYSIS_TIMEOUT:-90s}"
             PII_API_TOKEN: "${PII_API_TOKEN:-}"
-            PII_API_URL: "${PII_API_URL:-}"
+            PII_API_URL: "${PII_API_URL:-http://pii:5005}"
             PII_DICTIONARY_KEK: "${PII_DICTIONARY_KEK:-}"
             PII_DICTIONARY_KEY_ID: "${PII_DICTIONARY_KEY_ID:-v1}"
             PII_DICTIONARY_PREVIOUS_KEYS: "${PII_DICTIONARY_PREVIOUS_KEYS:-}"
@@ -261,6 +261,7 @@ services:
             EXECUTION_SIGNING_KEK: "${EXECUTION_SIGNING_KEK:-}"
         networks:
             - sail
+            - pii-internal
         depends_on:
             pgbouncer:
                 condition: service_started
@@ -268,6 +269,45 @@ services:
                 condition: service_healthy
             control-plane:
                 condition: service_started
+
+    pii:
+        build:
+            context: "${PII_BUILD_CONTEXT:-../envai-pii}"
+            dockerfile: Dockerfile
+        image: envai-pii:local
+        user: "10001:10001"
+        environment:
+            HF_HUB_OFFLINE: "1"
+            OMP_NUM_THREADS: "2"
+            PII_API_TOKEN: "${PII_API_TOKEN:-}"
+            PII_HOST: "0.0.0.0"
+            PII_PORT: "5005"
+            TRANSFORMERS_OFFLINE: "1"
+        tmpfs:
+            - "/home/app:rw,noexec,nosuid,size=64m,mode=1777"
+            - "/tmp:rw,noexec,nosuid,size=256m,mode=1777"
+        networks:
+            - pii-internal
+        healthcheck:
+            test: ["CMD-SHELL", "python -c \"import os,urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:'+os.environ['PII_PORT']+'/health', timeout=4).status==200 else 1)\""]
+            interval: 30s
+            timeout: 10s
+            retries: 10
+            start_period: 180s
+        restart: unless-stopped
+        mem_limit: 6G
+        cpus: "2.0"
+        pids_limit: 512
+        security_opt:
+            - no-new-privileges:true
+        cap_drop:
+            - ALL
+        read_only: true
+        logging:
+            driver: json-file
+            options:
+                max-size: "10m"
+                max-file: "3"
 
     # --- execution plane: Go dev/test toolchain (NOT started by `up`) ---
     # The production gateway image intentionally has no Go toolchain. All local Go
@@ -329,6 +369,9 @@ services:
 networks:
     sail:
         driver: bridge
+    pii-internal:
+        driver: bridge
+        internal: true
 
 volumes:
     sail-pgsql:
