@@ -20,6 +20,23 @@ distributions. The rest of this document is the historical
 preserved and it is not a corpus calibration or live provider validation of
 `openai/gpt-6-luna-decisions` or any configured override model.
 
+## Current cardinality notice
+
+Current code in `internal/wiki/classifier.go` and `internal/wiki/worker.go`
+classifies and reclassifies one pending source at a time (`len(documents) > 1`
+rejected before any provider call), sending one full source and one
+`file_id`-keyed `choice` question alongside the shared category catalog per
+provider evaluation (`NewCategory: true` without a provider call when the
+catalog is empty; reclassification may evaluate a pending source again after
+categories change). Persisted `InboxBatchSize` (`batch_sizes.inbox`, default
+`25`) is only snapshot scheduling metadata (`batch_index`), not provider or
+operation cardinality. Category `Query` batching (up to 200 metadata
+questions), OCR conversion, and managed-agent `RunFile` calls are unchanged,
+and sources are never truncated so a single large source can still fail
+`WIKI_DECISIONS_MAX_INPUT_BYTES` (`input_too_large`) or provider context limits.
+The sections below preserve the 2026-10-14 validation baseline, dates, and
+results unchanged.
+
 ## Provider contract
 
 - [OpenRouter's model page](https://openrouter.ai/scaledown/classify-1) identifies

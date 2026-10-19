@@ -192,53 +192,42 @@ func (w *Worker) inbox(ctx context.Context, operation *Operation, files []Assign
 		for _, category := range catalog.Categories {
 			activeCategories[category.ID] = true
 		}
-		for start := 0; start < len(pending); start += min(operation.InboxBatchSize, decisions.MaxQuestions) {
-			end := min(start+min(operation.InboxBatchSize, decisions.MaxQuestions), len(pending))
-			documents := []ClassificationDocument{}
-			indices := []int{}
-			for index := start; index < end; index++ {
-				file := pending[index]
-				if !reclassify && ((file.ClassificationStatus == "assigned" && activeCategories[file.CategoryID]) || file.ClassificationStatus == "new_category") {
-					continue
-				}
-				doc, err := w.Service.ReadSource(ctx, operation.Actor, map[string]any{"file_id": file.ID})
-				if err != nil {
-					status := "failed"
-					if ErrorCode(err) == "source_withdrawn" || ErrorCode(err) == "withdrawn" {
-						status = "withdrawn"
-					}
-					if updateErr := w.Queue.SetFileStatus(ctx, operation.Actor, file.ID, status, ErrorCode(err)); updateErr != nil {
-						return updateErr
-					}
-					pending[index].Status = status
-					continue
-				}
-				documents = append(documents, ClassificationDocument{FileID: file.ID, Path: file.Path, Content: doc.Content})
-				indices = append(indices, index)
-			}
-			if len(documents) == 0 {
+		for index := range pending {
+			file := pending[index]
+			if !reclassify && ((file.ClassificationStatus == "assigned" && activeCategories[file.CategoryID]) || file.ClassificationStatus == "new_category") {
 				continue
 			}
-			if err := w.Queue.MarkClassifying(ctx, operation.Actor, documents); err != nil {
+			doc, err := w.Service.ReadSource(ctx, operation.Actor, map[string]any{"file_id": file.ID})
+			if err != nil {
+				status := "failed"
+				if ErrorCode(err) == "source_withdrawn" || ErrorCode(err) == "withdrawn" {
+					status = "withdrawn"
+				}
+				if updateErr := w.Queue.SetFileStatus(ctx, operation.Actor, file.ID, status, ErrorCode(err)); updateErr != nil {
+					return updateErr
+				}
+				pending[index].Status = status
+				continue
+			}
+			document := ClassificationDocument{FileID: file.ID, Path: file.Path, Content: doc.Content}
+			if err := w.Queue.MarkClassifying(ctx, operation.Actor, []ClassificationDocument{document}); err != nil {
 				return err
 			}
-			classified, err := w.Service.Classifier.Classify(ctx, operation.Actor, catalog, documents, reclassify)
+			classified, err := w.Service.Classifier.Classify(ctx, operation.Actor, catalog, []ClassificationDocument{document}, reclassify)
 			if err != nil {
 				code := "classification_unavailable"
 				if errors.Is(err, decisions.ErrOutcomeUnknown) {
 					code = "classification_outcome_unknown"
 				}
-				return &DomainError{Code: code, Message: "classification batch could not be evaluated; sources remain resumable in inbox"}
+				return &DomainError{Code: code, Message: "classification request could not be evaluated; sources remain resumable in inbox"}
 			}
 			if err = w.Queue.SaveClassifications(ctx, operation.Actor, classified); err != nil {
 				return err
 			}
-			for n, index := range indices {
-				pending[index].CategoryID = classified[n].CategoryID
-				pending[index].ClassificationStatus = "assigned"
-				if classified[n].NewCategory {
-					pending[index].ClassificationStatus = "new_category"
-				}
+			pending[index].CategoryID = classified[0].CategoryID
+			pending[index].ClassificationStatus = "assigned"
+			if classified[0].NewCategory {
+				pending[index].ClassificationStatus = "new_category"
 			}
 		}
 		residual := []AssignedFile{}

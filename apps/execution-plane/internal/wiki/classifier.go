@@ -34,6 +34,9 @@ func (c *Classifier) Classify(ctx context.Context, actor Actor, catalog Categori
 	if len(documents) == 0 {
 		return []Classification{}, nil
 	}
+	if len(documents) != 1 {
+		return nil, &DomainError{Code: "invalid_request", Message: "classification requires exactly one complete document per provider request"}
+	}
 	if len(catalog.Categories) == 0 {
 		out := make([]Classification, 0, len(documents))
 		for _, document := range documents {

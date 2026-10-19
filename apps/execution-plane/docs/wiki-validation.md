@@ -5,6 +5,23 @@ This report covers the managed wiki worker, Decisions adapter, managed FFS clien
 legacy access gates, managed runner and ordinary-team wiki tool integration.
 Durable turn/usage recovery has its own validation owner and tests.
 
+## Current cardinality notice
+
+Current code in `internal/wiki/classifier.go` and `internal/wiki/worker.go`
+classifies and reclassifies one pending source at a time (`len(documents) > 1`
+rejected before any provider call): each provider evaluation sends one full
+source and one `file_id`-keyed `choice` question alongside the shared category
+catalog (`NewCategory: true` without a provider call when the catalog is empty,
+and reclassification may evaluate a pending source again after categories
+change). Persisted `InboxBatchSize` (`batch_sizes.inbox`, default `25`) is only
+snapshot scheduling metadata (`batch_index`), not provider request cardinality
+or an operation/upload cap. Category `Query` batching (up to 200 metadata
+questions), OCR conversion, and managed-agent `RunFile` calls are unchanged;
+sources are never truncated, so a single large source can still fail
+`WIKI_DECISIONS_MAX_INPUT_BYTES` (`input_too_large`) or provider context limits.
+The sections below preserve the 2026-10-13 validation baseline, dates, and
+results unchanged.
+
 ## Environment and commands
 
 - Official Go 1.26.9, archive checksum verified against the vendor release list.

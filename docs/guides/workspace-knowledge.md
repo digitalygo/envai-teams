@@ -192,6 +192,16 @@ curl --fail-with-body --silent --show-error \
 - When conversion encounters an error, `conversion` may include sanitized diagnostics: `error_code` (for example `provider_limit_exceeded`, `audio_track_missing`, or `ffs_document_resource_limit`), `recoverable` (`true` only while an automatic technical retry is scheduled and eligible), and `next_retry_at`.
 - While the source is in active RAW visibility, `GET /api/v1/workspaces/{workspace_id}/files/sources/{file_id}/download` with `X-Envai-Contract-Version: 3` streams the original file bytes.
 
+### Ingest multiple documents in a single inbox run
+
+There is no multi-file upload endpoint. To ingest a batch of documents, upload each file in its own `POST /api/v1/workspaces/{workspace_id}/files/sources` request with multipart field `file` and a distinct, stable per-file `Idempotency-Key`, and retain each returned `file_id`. Use bounded client concurrency when uploading or polling, then poll `GET /api/v1/workspaces/{workspace_id}/files/sources/{file_id}` until all intended files reach `conversion.status: "completed"` (`lifecycle: "inbox"`, `indexing.status: "pending"`) before starting one explicit `POST /api/v1/workspaces/{workspace_id}/wiki/inbox/runs` operation.
+
+When the inbox phase starts, it snapshots the sources currently in `lifecycle: "inbox"`. Any source whose conversion completes after that snapshot stays in `lifecycle: "inbox"` (`indexing.status: "pending"`) until a subsequent inbox operation runs.
+
+- `batch_sizes.inbox` (default `25`) is legacy snapshot scheduling metadata (`batch_index`), not a provider request size, upload limit, or per-operation document cap. Do not split a corpus into one operation per 25 files. The workspace queue limit (`1` active operation and `20` queued operations before `429 wiki_queue_full`) also counts waiting wiki operations, not uploaded source files.
+- Inbox classification and reclassification evaluate one pending source at a time: each provider request sends one full source and one `file_id`-keyed question alongside the shared category catalog (multi-document classification requests are rejected before calling the provider). When the category catalog is empty, the source is assigned `new_category` without a provider call, and reclassification may evaluate the same pending source again after categories change.
+- OCR conversion, per-source managed-agent runs, and `wiki_query_category_index` relevance queries (which batch up to 200 catalog metadata questions per request) are unchanged. Source content is never truncated, so a single large source can still exceed request byte bounds (`input_too_large`) or provider context limits.
+
 ### Run inbox, outbox, and sync operations
 
 Wiki operations are asynchronous and queued per workspace (at most 1 active operation and 20 waiting operations per workspace; exceeding queue capacity returns `429 wiki_queue_full` with `Retry-After: 30`). Starting an operation requires `X-Envai-Contract-Version: 3`, an `Idempotency-Key` header, and a JSON body with `webhook_url`:

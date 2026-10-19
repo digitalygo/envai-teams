@@ -2,6 +2,7 @@ package wiki
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/decisions"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -304,12 +306,209 @@ func TestPGWorkerInboxBatchesNewCategoryThenReclassify(t *testing.T) {
 	if err := fixture.worker().Process(context.Background(), op); err != nil {
 		t.Fatal(err)
 	}
-	if fixture.finishedStatus != "completed" || len(fixture.run) != 26 || fixture.classificationCalls != 1 || op.Phases["inbox"].Succeeded != 26 {
+	if fixture.finishedStatus != "completed" || len(fixture.run) != 26 || fixture.classificationCalls != 25 || op.Phases["inbox"].Succeeded != 26 {
 		t.Fatalf("runs%d calls%d phases%+v status%s", len(fixture.run), fixture.classificationCalls, op.Phases, fixture.finishedStatus)
 	}
 	var batches int
 	if err := q.DB.QueryRow(context.Background(), `SELECT count(DISTINCT batch_index) FROM wiki_operation_files WHERE operation_id=$1`, op.Actor.OperationID).Scan(&batches); err != nil || batches != 2 {
 		t.Fatal(batches, err)
+	}
+}
+
+func TestPGWorkerClassifiesEachSourceInSingletonRequestWithCheckpoint(t *testing.T) {
+	q, user, workspace := queueFixture(t)
+	seedOperation(t, q, user, workspace, "inbox", 1)
+	firstID := seedSource(t, q, user, workspace, "inbox")
+	secondID := seedSource(t, q, user, workspace, "inbox")
+	op := claimOperation(t, q)
+	if _, err := q.Snapshot(context.Background(), op, "inbox"); err != nil {
+		t.Fatal(err)
+	}
+	fixture := pipeline(t, q)
+	fixture.categories = Categories{Revision: 2, Categories: []Category{{ID: "cat", Name: "Category", Description: "Source material"}}}
+	worker := fixture.worker()
+	contents := map[string]string{"doc_" + firstID: "first source only", "doc_" + secondID: "second source only"}
+	worker.Service.Filesystem = func(Actor) (ManagedFS, error) {
+		return &fakeFS{read: func(handle string) (fakesystem.Document, error) {
+			content, ok := contents[handle]
+			if !ok {
+				return fakesystem.Document{}, fmt.Errorf("unexpected source handle %s", handle)
+			}
+			return fakesystem.Document{Handle: handle, Revision: 1, Content: content}, nil
+		}}, nil
+	}
+	requested := []string{}
+	worker.Service.Classifier.Provider = decisionsFunc(func(_ context.Context, request decisions.Request) (decisions.Response, error) {
+		encoded, err := json.Marshal(request.State)
+		if err != nil {
+			return decisions.Response{}, err
+		}
+		var state struct {
+			Documents []ClassificationDocument `json:"documents"`
+		}
+		if err = json.Unmarshal(encoded, &state); err != nil {
+			return decisions.Response{}, err
+		}
+		if len(state.Documents) != 1 || len(request.Questions) != 1 {
+			return decisions.Response{}, fmt.Errorf("classification request documents=%d questions=%d", len(state.Documents), len(request.Questions))
+		}
+		document := state.Documents[0]
+		if _, ok := request.Questions[document.FileID]; !ok {
+			return decisions.Response{}, fmt.Errorf("question not keyed to %s", document.FileID)
+		}
+		if content, ok := contents["doc_"+document.FileID]; !ok || document.Content != content {
+			return decisions.Response{}, errors.New("source content changed")
+		}
+		for handle, content := range contents {
+			if handle != "doc_"+document.FileID && strings.Contains(string(encoded), content) {
+				return decisions.Response{}, errors.New("another source was serialized")
+			}
+		}
+		if len(requested) == 1 {
+			var status, category string
+			if err = q.DB.QueryRow(context.Background(), `SELECT classification_status,COALESCE(category_id,'') FROM wiki_operation_files WHERE operation_id=$1 AND file_id=$2`, op.Actor.OperationID, requested[0]).Scan(&status, &category); err != nil {
+				return decisions.Response{}, err
+			}
+			if status != "assigned" || category != "cat" {
+				return decisions.Response{}, fmt.Errorf("checkpoint not saved before next request: %s %s", status, category)
+			}
+		}
+		requested = append(requested, document.FileID)
+		response := decisions.Response{Model: decisions.Model, InvocationID: usage.ID("ainv_"), Answers: map[string]decisions.Answer{}}
+		response.Answers[document.FileID] = decisions.Answer{Type: "choice", Choice: "cat", Probabilities: map[string]float64{"cat": 1, "new_category": 0}}
+		return response, nil
+	})
+	if err := worker.Process(context.Background(), op); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, fileID := range requested {
+		seen[fileID] = true
+	}
+	if len(requested) != 2 || len(seen) != 2 || !seen[firstID] || !seen[secondID] {
+		t.Fatalf("classification requests=%v", requested)
+	}
+	if fixture.finishedStatus != "completed" || len(fixture.run) != 2 || op.Phases["inbox"].Succeeded != 2 {
+		t.Fatal(fixture.finishedStatus, op.Phases, fixture.run)
+	}
+	var rows int
+	if err := q.DB.QueryRow(context.Background(), `SELECT count(*) FROM wiki_classifications WHERE operation_id=$1 AND status='assigned'`, op.Actor.OperationID).Scan(&rows); err != nil || rows != 2 {
+		t.Fatal(rows, err)
+	}
+}
+
+func TestPGWorkerUnknownClassificationOutcomeIsNotReplayed(t *testing.T) {
+	q, user, workspace := queueFixture(t)
+	seedOperation(t, q, user, workspace, "inbox", 1)
+	seedSource(t, q, user, workspace, "inbox")
+	seedSource(t, q, user, workspace, "inbox")
+	op := claimOperation(t, q)
+	if _, err := q.Snapshot(context.Background(), op, "inbox"); err != nil {
+		t.Fatal(err)
+	}
+	fixture := pipeline(t, q)
+	fixture.categories = Categories{Revision: 2, Categories: []Category{{ID: "cat", Name: "Category", Description: "Source material"}}}
+	worker := fixture.worker()
+	calls := []string{}
+	worker.Service.Classifier.Provider = decisionsFunc(func(_ context.Context, request decisions.Request) (decisions.Response, error) {
+		encoded, err := json.Marshal(request.State)
+		if err != nil {
+			return decisions.Response{}, err
+		}
+		var state struct {
+			Documents []ClassificationDocument `json:"documents"`
+		}
+		if err = json.Unmarshal(encoded, &state); err != nil {
+			return decisions.Response{}, err
+		}
+		if len(state.Documents) != 1 || len(request.Questions) != 1 {
+			return decisions.Response{}, fmt.Errorf("classification request documents=%d questions=%d", len(state.Documents), len(request.Questions))
+		}
+		document := state.Documents[0]
+		if _, ok := request.Questions[document.FileID]; !ok {
+			return decisions.Response{}, fmt.Errorf("question not keyed to %s", document.FileID)
+		}
+		calls = append(calls, document.FileID)
+		if len(calls) == 2 {
+			return decisions.Response{}, decisions.ErrOutcomeUnknown
+		}
+		response := decisions.Response{Model: decisions.Model, InvocationID: usage.ID("ainv_"), Answers: map[string]decisions.Answer{}}
+		response.Answers[document.FileID] = decisions.Answer{Type: "choice", Choice: "cat", Probabilities: map[string]float64{"cat": 1, "new_category": 0}}
+		return response, nil
+	})
+	if err := worker.Process(context.Background(), op); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 2 || calls[0] == calls[1] {
+		t.Fatalf("classification calls=%v", calls)
+	}
+	successful, uncertain := calls[0], calls[1]
+	var status, category string
+	if err := q.DB.QueryRow(context.Background(), `SELECT classification_status,COALESCE(category_id,'') FROM wiki_operation_files WHERE operation_id=$1 AND file_id=$2`, op.Actor.OperationID, successful).Scan(&status, &category); err != nil || status != "assigned" || category != "cat" {
+		t.Fatal(status, category, err)
+	}
+	if err := q.DB.QueryRow(context.Background(), `SELECT classification_status FROM wiki_operation_files WHERE operation_id=$1 AND file_id=$2`, op.Actor.OperationID, uncertain).Scan(&status); err != nil || status != "submitting" {
+		t.Fatal(status, err)
+	}
+	var successfulRows, uncertainRows int
+	if err := q.DB.QueryRow(context.Background(), `SELECT count(*) FROM wiki_classifications WHERE operation_id=$1 AND file_id=$2`, op.Actor.OperationID, successful).Scan(&successfulRows); err != nil || successfulRows != 1 {
+		t.Fatal(successfulRows, err)
+	}
+	if err := q.DB.QueryRow(context.Background(), `SELECT count(*) FROM wiki_classifications WHERE operation_id=$1 AND file_id=$2`, op.Actor.OperationID, uncertain).Scan(&uncertainRows); err != nil || uncertainRows != 0 {
+		t.Fatal(uncertainRows, err)
+	}
+	if op.Phases["inbox"].Failed != 2 || fixture.finishedStatus != "failed" {
+		t.Fatal(op.Phases, fixture.finishedStatus)
+	}
+	mustExec(t, q.DB.(*pgxpool.Pool), `UPDATE wiki_operations SET status='running',lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1`, op.Actor.OperationID)
+	retry := claimOperation(t, q)
+	if retry.Attempt != 2 {
+		t.Fatal(retry.Attempt)
+	}
+	if err := worker.Process(context.Background(), retry); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("uncertain outcome replayed: %v", calls)
+	}
+	var code string
+	if err := q.DB.QueryRow(context.Background(), `SELECT error_code FROM wiki_operation_files WHERE operation_id=$1 AND file_id=$2`, retry.Actor.OperationID, uncertain).Scan(&code); err != nil || code != "provider_outcome_unknown" {
+		t.Fatal(code, err)
+	}
+	if retry.Phases["inbox"].Failed != 1 {
+		t.Fatal(retry.Phases)
+	}
+}
+
+func TestPGWorkerRejectsOversizedSingleSourceWithoutProviderCall(t *testing.T) {
+	q, user, workspace := queueFixture(t)
+	seedOperation(t, q, user, workspace, "inbox", 1)
+	id := seedSource(t, q, user, workspace, "inbox")
+	op := claimOperation(t, q)
+	fixture := pipeline(t, q)
+	fixture.categories = Categories{Revision: 2, Categories: []Category{{ID: "cat", Name: "Category", Description: "Source material"}}}
+	worker := fixture.worker()
+	worker.Service.Filesystem = func(Actor) (ManagedFS, error) {
+		return &fakeFS{read: func(handle string) (fakesystem.Document, error) {
+			return fakesystem.Document{Handle: handle, Revision: 1, Content: strings.Repeat("complete source line\n", 256)}, nil
+		}}, nil
+	}
+	worker.Service.Classifier.MaxInputBytes = 64
+	var observed error
+	worker.OnError = func(err error) { observed = err }
+	if err := worker.Process(context.Background(), op); err != nil {
+		t.Fatal(err)
+	}
+	if observed == nil || ErrorCode(observed) != "classification_unavailable" || fixture.classificationCalls != 0 || len(fixture.run) != 0 {
+		t.Fatal(observed, fixture.classificationCalls, fixture.run)
+	}
+	var status, code, classificationStatus string
+	if err := q.DB.QueryRow(context.Background(), `SELECT status,COALESCE(error_code,''),classification_status FROM wiki_operation_files WHERE operation_id=$1 AND file_id=$2`, op.Actor.OperationID, id).Scan(&status, &code, &classificationStatus); err != nil || status != "deferred" || code != "classification_unavailable" || classificationStatus != "submitting" {
+		t.Fatal(status, code, classificationStatus, err)
+	}
+	var rows int
+	if err := q.DB.QueryRow(context.Background(), `SELECT count(*) FROM wiki_classifications WHERE operation_id=$1`, op.Actor.OperationID).Scan(&rows); err != nil || rows != 0 {
+		t.Fatal(rows, err)
 	}
 }
 
