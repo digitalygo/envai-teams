@@ -2,6 +2,8 @@ package wiki
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -104,7 +106,7 @@ func TestPGQueueConcurrentFIFOClaimsAndSnapshots(t *testing.T) {
 		t.Fatalf("claims=%d op=%+v", count, op)
 	}
 	files, err := q.Snapshot(context.Background(), op, "inbox")
-	if err != nil || len(files) != 26 || files[24].Batch != 0 || files[25].Batch != 1 || !strings.HasPrefix(files[0].Path, "inbox/") {
+	if err != nil || len(files) != 26 || files[24].Batch != 0 || files[25].Batch != 0 || !strings.HasPrefix(files[0].Path, "inbox/") {
 		t.Fatal(files, err)
 	}
 	seedSource(t, q, user, workspace, "inbox")
@@ -202,17 +204,64 @@ func (f runnerFunc) RunFile(ctx context.Context, a Actor, file AssignedFile) err
 	return f(ctx, a, file)
 }
 
+type summaryFunc func(context.Context, Actor, SummaryRequest) (SummaryResult, error)
+
+func (f summaryFunc) Summarize(ctx context.Context, a Actor, request SummaryRequest) (SummaryResult, error) {
+	return f(ctx, a, request)
+}
+
 type pipelineFixture struct {
-	t                   *testing.T
-	q                   *Queue
-	categories          Categories
-	references          map[string]bool
-	withdrawn           map[string]bool
-	run                 []string
-	classificationCalls int
-	failClassification  bool
-	failAgent           map[string]bool
-	finishedStatus      string
+	t                     *testing.T
+	q                     *Queue
+	categories            Categories
+	references            map[string]bool
+	withdrawn             map[string]bool
+	run                   []string
+	runDescriptions       map[string]string
+	classificationCalls   int
+	classificationInputs  []string
+	classificationCatalog []int64
+	failClassification    bool
+	failAgent             map[string]bool
+	summary               map[string]*SummaryCheckpoint
+	summaryCalls          []string
+	summaryInputs         map[string]string
+	summaryFailures       map[string]error
+	upsertDescriptions    map[string]string
+	finishedStatus        string
+}
+
+func pipelineChecksum(id string) string {
+	sum := sha256.Sum256([]byte(id))
+	return hex.EncodeToString(sum[:])
+}
+
+func (p *pipelineFixture) loadSummary(operationID, id string) *SummaryCheckpoint {
+	if checkpoint := p.summary[id]; checkpoint != nil {
+		return checkpoint
+	}
+	var raw string
+	if err := p.q.DB.QueryRow(context.Background(), `SELECT COALESCE(source_summary::text,'') FROM wiki_operation_files WHERE operation_id=$1 AND file_id=$2`, operationID, id).Scan(&raw); err != nil || raw == "" {
+		return nil
+	}
+	var checkpoint SummaryCheckpoint
+	if json.Unmarshal([]byte(raw), &checkpoint) != nil {
+		return nil
+	}
+	p.summary[id] = &checkpoint
+	return &checkpoint
+}
+
+func (p *pipelineFixture) saveSummary(operationID, id string) {
+	checkpoint := p.summary[id]
+	if checkpoint == nil {
+		return
+	}
+	raw, _ := json.Marshal(checkpoint)
+	_, err := p.q.DB.Exec(context.Background(), `UPDATE wiki_operation_files SET source_summary=$3::jsonb WHERE operation_id=$1 AND file_id=$2`, operationID, id, string(raw))
+	if err != nil {
+		p.t.Fatal(err)
+	}
 }
 
 func (p *pipelineFixture) domain(_ context.Context, a Actor, action string, args, output any) error {
@@ -226,6 +275,50 @@ func (p *pipelineFixture) domain(_ context.Context, a Actor, action string, args
 			return &DomainError{Code: "source_withdrawn"}
 		}
 		return resultInto(Source{ID: id, Handle: "doc_" + id, HasReference: p.references[id]}, output)
+	case "begin_source_summary":
+		id, _ := arguments["file_id"].(string)
+		if checkpoint := p.loadSummary(a.OperationID, id); checkpoint != nil {
+			copy := *checkpoint
+			copy.Invoke = false
+			return resultInto(copy, output)
+		}
+		checkpoint := &SummaryCheckpoint{Status: "submitting", Invoke: true, OwnerNonce: usage.ID("wsn_"), SourceChecksum: pipelineChecksum(id), SourceRevision: 1, Model: arguments["model"].(string), PromptVersion: arguments["prompt_version"].(string)}
+		p.summary[id] = checkpoint
+		p.saveSummary(a.OperationID, id)
+		return resultInto(checkpoint, output)
+	case "complete_source_summary":
+		id, _ := arguments["file_id"].(string)
+		checkpoint := p.loadSummary(a.OperationID, id)
+		if checkpoint == nil || checkpoint.OwnerNonce != arguments["owner_nonce"] || checkpoint.SourceChecksum != arguments["source_checksum"] {
+			return &DomainError{Code: "summary_owner_mismatch"}
+		}
+		checkpoint.Status = "ready"
+		checkpoint.InvocationID = arguments["invocation_id"].(string)
+		checkpoint.Description = arguments["description"].(string)
+		p.saveSummary(a.OperationID, id)
+		return resultInto(checkpoint, output)
+	case "fail_source_summary":
+		id, _ := arguments["file_id"].(string)
+		checkpoint := p.loadSummary(a.OperationID, id)
+		if checkpoint == nil || checkpoint.OwnerNonce != arguments["owner_nonce"] || checkpoint.SourceChecksum != arguments["source_checksum"] {
+			return &DomainError{Code: "summary_owner_mismatch"}
+		}
+		if checkpoint.Status != "ready" {
+			checkpoint.Status = arguments["status"].(string)
+			checkpoint.ErrorCode = arguments["error_code"].(string)
+			checkpoint.InvocationID, _ = arguments["invocation_id"].(string)
+			p.saveSummary(a.OperationID, id)
+		}
+		return resultInto(checkpoint, output)
+	case "upsert_raw_reference":
+		id, _ := arguments["file_id"].(string)
+		description, _ := arguments["description"].(string)
+		if checkpoint := p.summary[id]; checkpoint == nil || checkpoint.Status != "ready" || checkpoint.Description != description {
+			return &DomainError{Code: "summary_description_mismatch"}
+		}
+		p.references[id] = true
+		p.upsertDescriptions[id] = description
+		return resultInto(map[string]string{"category_id": arguments["category_id"].(string)}, output)
 	case "confirm_inbox_file", "confirm_outbox_file":
 		id, _ := arguments["file_id"].(string)
 		if id == "" {
@@ -254,6 +347,16 @@ func (p *pipelineFixture) domain(_ context.Context, a Actor, action string, args
 }
 func (p *pipelineFixture) decide(_ context.Context, request decisions.Request) (decisions.Response, error) {
 	p.classificationCalls++
+	encoded, _ := json.Marshal(request.State)
+	var state struct {
+		Categories []Category               `json:"categories"`
+		Documents  []ClassificationDocument `json:"documents"`
+	}
+	_ = json.Unmarshal(encoded, &state)
+	if len(state.Documents) == 1 {
+		p.classificationInputs = append(p.classificationInputs, state.Documents[0].Content)
+	}
+	p.classificationCatalog = append(p.classificationCatalog, int64(len(state.Categories)))
 	if p.failClassification {
 		return decisions.Response{}, decisions.ErrOutcomeUnknown
 	}
@@ -275,10 +378,14 @@ func (p *pipelineFixture) decide(_ context.Context, request decisions.Request) (
 }
 func (p *pipelineFixture) runner(ctx context.Context, a Actor, file AssignedFile) error {
 	p.run = append(p.run, file.ID)
+	p.runDescriptions[file.ID] = file.SummaryDescription
 	if p.failAgent[file.ID] {
 		return errors.New("provider failed")
 	}
 	if a.Phase == "inbox" {
+		if file.ClassificationStatus == "new_category" && file.SummaryDescription == "" {
+			return errors.New("managed new category without prepared summary")
+		}
 		p.references[file.ID] = true
 		if len(p.categories.Categories) == 0 {
 			p.categories = Categories{Revision: 2, Categories: []Category{{ID: "cat_new", Name: "New", Description: "New category"}}}
@@ -289,13 +396,21 @@ func (p *pipelineFixture) runner(ctx context.Context, a Actor, file AssignedFile
 	return err
 }
 func pipeline(t *testing.T, q *Queue) *pipelineFixture {
-	return &pipelineFixture{t: t, q: q, references: map[string]bool{}, withdrawn: map[string]bool{}, failAgent: map[string]bool{}}
+	return &pipelineFixture{t: t, q: q, references: map[string]bool{}, withdrawn: map[string]bool{}, failAgent: map[string]bool{}, summary: map[string]*SummaryCheckpoint{}, summaryInputs: map[string]string{}, summaryFailures: map[string]error{}, runDescriptions: map[string]string{}, upsertDescriptions: map[string]string{}}
+}
+func (p *pipelineFixture) summarize(_ context.Context, _ Actor, request SummaryRequest) (SummaryResult, error) {
+	p.summaryCalls = append(p.summaryCalls, request.FileID)
+	p.summaryInputs[request.FileID] = request.Content
+	if failure := p.summaryFailures[request.FileID]; failure != nil {
+		return SummaryResult{}, failure
+	}
+	return SummaryResult{Description: "summary for " + request.FileID, InvocationID: usage.ID("ainv_"), Model: request.Model}, nil
 }
 func (p *pipelineFixture) worker() *Worker {
-	return &Worker{OnError: func(err error) { p.t.Logf("worker phase error: %v", err) }, Queue: p.q, Service: &Service{Domain: domainFunc(p.domain), Filesystem: func(Actor) (ManagedFS, error) { return &fakeFS{}, nil }, Classifier: &Classifier{Provider: decisionsFunc(p.decide)}}, Runner: runnerFunc(p.runner)}
+	return &Worker{OnError: func(err error) { p.t.Logf("worker phase error: %v", err) }, Queue: p.q, Service: &Service{Domain: domainFunc(p.domain), Filesystem: func(Actor) (ManagedFS, error) { return &fakeFS{}, nil }, Classifier: &Classifier{Provider: decisionsFunc(p.decide)}}, Runner: runnerFunc(p.runner), Summarizer: summaryFunc(p.summarize), SummaryModel: DefaultSummaryModel, SummaryPromptVersion: DefaultSummaryPromptVersion}
 }
 
-func TestPGWorkerInboxBatchesNewCategoryThenReclassify(t *testing.T) {
+func TestPGWorkerProcessesInboxLinearlyWithoutBatchingOrReclassification(t *testing.T) {
 	q, user, workspace := queueFixture(t)
 	seedOperation(t, q, user, workspace, "inbox", 1)
 	for n := 0; n < 26; n++ {
@@ -306,12 +421,37 @@ func TestPGWorkerInboxBatchesNewCategoryThenReclassify(t *testing.T) {
 	if err := fixture.worker().Process(context.Background(), op); err != nil {
 		t.Fatal(err)
 	}
-	if fixture.finishedStatus != "completed" || len(fixture.run) != 26 || fixture.classificationCalls != 25 || op.Phases["inbox"].Succeeded != 26 {
+	if fixture.finishedStatus != "completed" || len(fixture.run) != 1 || fixture.classificationCalls != 25 || op.Phases["inbox"].Succeeded != 26 {
 		t.Fatalf("runs%d calls%d phases%+v status%s", len(fixture.run), fixture.classificationCalls, op.Phases, fixture.finishedStatus)
 	}
+	if len(fixture.summaryCalls) != 26 || len(fixture.upsertDescriptions) != 25 || fixture.runDescriptions[fixture.run[0]] == "" {
+		t.Fatalf("summary calls=%d direct=%d managed description=%q", len(fixture.summaryCalls), len(fixture.upsertDescriptions), fixture.runDescriptions[fixture.run[0]])
+	}
+	for _, count := range fixture.classificationCatalog {
+		if count != 1 {
+			t.Fatalf("classification catalogs=%v", fixture.classificationCatalog)
+		}
+	}
 	var batches int
-	if err := q.DB.QueryRow(context.Background(), `SELECT count(DISTINCT batch_index) FROM wiki_operation_files WHERE operation_id=$1`, op.Actor.OperationID).Scan(&batches); err != nil || batches != 2 {
+	if err := q.DB.QueryRow(context.Background(), `SELECT count(DISTINCT batch_index) FROM wiki_operation_files WHERE operation_id=$1`, op.Actor.OperationID).Scan(&batches); err != nil || batches != 1 {
 		t.Fatal(batches, err)
+	}
+}
+
+func TestPGWorkerEmptyCatalogSkipsDecisionsAndCreatesOneCategory(t *testing.T) {
+	q, user, workspace := queueFixture(t)
+	seedOperation(t, q, user, workspace, "inbox", 1)
+	seedSource(t, q, user, workspace, "inbox")
+	op := claimOperation(t, q)
+	fixture := pipeline(t, q)
+	if err := fixture.worker().Process(context.Background(), op); err != nil {
+		t.Fatal(err)
+	}
+	if fixture.classificationCalls != 0 || len(fixture.summaryCalls) != 1 || len(fixture.run) != 1 || fixture.finishedStatus != "completed" || op.Phases["inbox"].Succeeded != 1 {
+		t.Fatal(fixture.classificationCalls, fixture.summaryCalls, fixture.run, fixture.finishedStatus, op.Phases)
+	}
+	if fixture.categories.Revision != 2 || len(fixture.categories.Categories) != 1 {
+		t.Fatal(fixture.categories)
 	}
 }
 
@@ -388,8 +528,8 @@ func TestPGWorkerClassifiesEachSourceInSingletonRequestWithCheckpoint(t *testing
 	if len(requested) != 2 || len(seen) != 2 || !seen[firstID] || !seen[secondID] {
 		t.Fatalf("classification requests=%v", requested)
 	}
-	if fixture.finishedStatus != "completed" || len(fixture.run) != 2 || op.Phases["inbox"].Succeeded != 2 {
-		t.Fatal(fixture.finishedStatus, op.Phases, fixture.run)
+	if fixture.finishedStatus != "completed" || len(fixture.run) != 0 || len(fixture.upsertDescriptions) != 2 || len(fixture.summaryCalls) != 2 || op.Phases["inbox"].Succeeded != 2 {
+		t.Fatal(fixture.finishedStatus, op.Phases, fixture.run, fixture.upsertDescriptions, fixture.summaryCalls)
 	}
 	var rows int
 	if err := q.DB.QueryRow(context.Background(), `SELECT count(*) FROM wiki_classifications WHERE operation_id=$1 AND status='assigned'`, op.Actor.OperationID).Scan(&rows); err != nil || rows != 2 {
@@ -457,7 +597,7 @@ func TestPGWorkerUnknownClassificationOutcomeIsNotReplayed(t *testing.T) {
 	if err := q.DB.QueryRow(context.Background(), `SELECT count(*) FROM wiki_classifications WHERE operation_id=$1 AND file_id=$2`, op.Actor.OperationID, uncertain).Scan(&uncertainRows); err != nil || uncertainRows != 0 {
 		t.Fatal(uncertainRows, err)
 	}
-	if op.Phases["inbox"].Failed != 2 || fixture.finishedStatus != "failed" {
+	if op.Phases["inbox"].Succeeded != 1 || op.Phases["inbox"].Failed != 1 || fixture.finishedStatus != "failed" {
 		t.Fatal(op.Phases, fixture.finishedStatus)
 	}
 	mustExec(t, q.DB.(*pgxpool.Pool), `UPDATE wiki_operations SET status='running',lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1`, op.Actor.OperationID)
@@ -494,13 +634,11 @@ func TestPGWorkerRejectsOversizedSingleSourceWithoutProviderCall(t *testing.T) {
 		}}, nil
 	}
 	worker.Service.Classifier.MaxInputBytes = 64
-	var observed error
-	worker.OnError = func(err error) { observed = err }
 	if err := worker.Process(context.Background(), op); err != nil {
 		t.Fatal(err)
 	}
-	if observed == nil || ErrorCode(observed) != "classification_unavailable" || fixture.classificationCalls != 0 || len(fixture.run) != 0 {
-		t.Fatal(observed, fixture.classificationCalls, fixture.run)
+	if fixture.classificationCalls != 0 || len(fixture.run) != 0 || len(fixture.summaryCalls) != 0 {
+		t.Fatal(fixture.classificationCalls, fixture.run, fixture.summaryCalls)
 	}
 	var status, code, classificationStatus string
 	if err := q.DB.QueryRow(context.Background(), `SELECT status,COALESCE(error_code,''),classification_status FROM wiki_operation_files WHERE operation_id=$1 AND file_id=$2`, op.Actor.OperationID, id).Scan(&status, &code, &classificationStatus); err != nil || status != "deferred" || code != "classification_unavailable" || classificationStatus != "submitting" {
@@ -749,6 +887,228 @@ func TestPGWorkerDomainFailureAndWithdrawalDuringClassification(t *testing.T) {
 				t.Fatal("failed or withdrawn source invoked provider", fixture.run)
 			}
 		})
+	}
+}
+
+func TestPGWorkerClassifyRunNextOrdering(t *testing.T) {
+	q, user, workspace := queueFixture(t)
+	seedOperation(t, q, user, workspace, "inbox", 1)
+	for n := 0; n < 3; n++ {
+		seedSource(t, q, user, workspace, "inbox")
+	}
+	op := claimOperation(t, q)
+	files, err := q.Snapshot(context.Background(), op, "inbox")
+	if err != nil || len(files) != 3 {
+		t.Fatal(files, err)
+	}
+	fixture := pipeline(t, q)
+	fixture.categories = Categories{Revision: 1, Categories: []Category{{ID: "cat", Name: "Category", Description: "Source material"}}}
+	index := 0
+	fixture.worker().Service.Classifier.Provider = decisionsFunc(func(_ context.Context, request decisions.Request) (decisions.Response, error) {
+		if index > 0 {
+			var status string
+			if err := q.DB.QueryRow(context.Background(), `SELECT status FROM wiki_operation_files WHERE operation_id=$1 AND file_id=$2`, op.Actor.OperationID, files[index-1].ID).Scan(&status); err != nil || status != "succeeded" {
+				return decisions.Response{}, fmt.Errorf("source %d not committed before source %d: %s %v", index-1, index, status, err)
+			}
+			if len(fixture.summaryCalls) != index || len(fixture.upsertDescriptions) != index {
+				return decisions.Response{}, fmt.Errorf("summary/index for source %d not complete before source %d", index-1, index)
+			}
+		}
+		if _, ok := request.Questions[files[index].ID]; !ok {
+			return decisions.Response{}, fmt.Errorf("classification not keyed to next source %s", files[index].ID)
+		}
+		index++
+		response := decisions.Response{Model: decisions.Model, InvocationID: usage.ID("ainv_"), Answers: map[string]decisions.Answer{}}
+		for fileID := range request.Questions {
+			response.Answers[fileID] = decisions.Answer{Type: "choice", Choice: "cat", Probabilities: map[string]float64{"cat": 1, "new_category": 0}}
+		}
+		return response, nil
+	})
+	if err := fixture.worker().Process(context.Background(), op); err != nil {
+		t.Fatal(err)
+	}
+	if index != 3 || len(fixture.run) != 0 || op.Phases["inbox"].Succeeded != 3 {
+		t.Fatal(index, fixture.run, op.Phases)
+	}
+}
+
+func TestPGWorkerPreservesCompleteOriginalForClassificationAndSummary(t *testing.T) {
+	q, user, workspace := queueFixture(t)
+	seedOperation(t, q, user, workspace, "inbox", 1)
+	id := seedSource(t, q, user, workspace, "inbox")
+	op := claimOperation(t, q)
+	fixture := pipeline(t, q)
+	fixture.categories = Categories{Revision: 1, Categories: []Category{{ID: "cat", Name: "Category", Description: "Source material"}}}
+	content := strings.Repeat("complete source line\n", 4000) + "final source marker"
+	worker := fixture.worker()
+	worker.Service.Filesystem = func(Actor) (ManagedFS, error) {
+		return &fakeFS{read: func(handle string) (fakesystem.Document, error) {
+			return fakesystem.Document{Handle: handle, Revision: 1, Content: content}, nil
+		}}, nil
+	}
+	if err := worker.Process(context.Background(), op); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture.classificationInputs) != 1 || fixture.classificationInputs[0] != content {
+		t.Fatal("classification did not receive the complete original source")
+	}
+	if fixture.summaryInputs[id] != content {
+		t.Fatal("summary did not receive the complete original source")
+	}
+	if fixture.upsertDescriptions[id] == "" || op.Phases["inbox"].Succeeded != 1 {
+		t.Fatal(fixture.upsertDescriptions, op.Phases)
+	}
+}
+
+func TestPGWorkerReusesReadySummaryWithoutInference(t *testing.T) {
+	q, user, workspace := queueFixture(t)
+	seedOperation(t, q, user, workspace, "inbox", 1)
+	id := seedSource(t, q, user, workspace, "inbox")
+	op := claimOperation(t, q)
+	if _, err := q.Snapshot(context.Background(), op, "inbox"); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, q.DB.(*pgxpool.Pool), `UPDATE wiki_operation_files SET classification_status='assigned',category_id='cat' WHERE operation_id=$1 AND file_id=$2`, op.Actor.OperationID, id)
+	fixture := pipeline(t, q)
+	fixture.categories = Categories{Revision: 1, Categories: []Category{{ID: "cat", Name: "Category", Description: "Source material"}}}
+	fixture.summary[id] = &SummaryCheckpoint{Status: "ready", SourceChecksum: pipelineChecksum(id), SourceRevision: 1, Model: DefaultSummaryModel, PromptVersion: DefaultSummaryPromptVersion, OwnerNonce: usage.ID("wsn_"), InvocationID: "ainv_existing", Description: "persisted catalog description"}
+	fixture.saveSummary(op.Actor.OperationID, id)
+	if err := fixture.worker().Process(context.Background(), op); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture.summaryCalls) != 0 || fixture.upsertDescriptions[id] != "persisted catalog description" || op.Phases["inbox"].Succeeded != 1 {
+		t.Fatal(fixture.summaryCalls, fixture.upsertDescriptions, op.Phases)
+	}
+	var status, description string
+	if err := q.DB.QueryRow(context.Background(), `SELECT source_summary->>'status',source_summary->>'description' FROM wiki_operation_files WHERE operation_id=$1 AND file_id=$2`, op.Actor.OperationID, id).Scan(&status, &description); err != nil || status != "ready" || description != "persisted catalog description" {
+		t.Fatal(status, description, err)
+	}
+}
+
+func TestPGWorkerSubmittingSummaryIsDeferredWithoutReplay(t *testing.T) {
+	q, user, workspace := queueFixture(t)
+	seedOperation(t, q, user, workspace, "inbox", 1)
+	id := seedSource(t, q, user, workspace, "inbox")
+	op := claimOperation(t, q)
+	if _, err := q.Snapshot(context.Background(), op, "inbox"); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, q.DB.(*pgxpool.Pool), `UPDATE wiki_operation_files SET classification_status='assigned',category_id='cat' WHERE operation_id=$1 AND file_id=$2`, op.Actor.OperationID, id)
+	fixture := pipeline(t, q)
+	fixture.categories = Categories{Revision: 1, Categories: []Category{{ID: "cat", Name: "Category", Description: "Source material"}}}
+	fixture.summary[id] = &SummaryCheckpoint{Status: "submitting", SourceChecksum: pipelineChecksum(id), SourceRevision: 1, Model: DefaultSummaryModel, PromptVersion: DefaultSummaryPromptVersion, OwnerNonce: usage.ID("wsn_")}
+	fixture.saveSummary(op.Actor.OperationID, id)
+	worker := fixture.worker()
+	if err := worker.Process(context.Background(), op); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture.summaryCalls) != 0 || len(fixture.upsertDescriptions) != 0 {
+		t.Fatal("ambiguous summary replayed", fixture.summaryCalls, fixture.upsertDescriptions)
+	}
+	var code string
+	if err := q.DB.QueryRow(context.Background(), `SELECT error_code FROM wiki_operation_files WHERE operation_id=$1 AND file_id=$2`, op.Actor.OperationID, id).Scan(&code); err != nil || code != "provider_outcome_unknown" {
+		t.Fatal(code, err)
+	}
+	mustExec(t, q.DB.(*pgxpool.Pool), `UPDATE wiki_operations SET status='running',lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1`, op.Actor.OperationID)
+	retry := claimOperation(t, q)
+	if err := worker.Process(context.Background(), retry); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture.summaryCalls) != 0 || retry.Phases["inbox"].Failed != 1 {
+		t.Fatal("submitting summary authorized another inference", fixture.summaryCalls, retry.Phases)
+	}
+}
+
+func TestPGWorkerSummaryUnknownFailureIsNotReplayed(t *testing.T) {
+	q, user, workspace := queueFixture(t)
+	seedOperation(t, q, user, workspace, "inbox", 1)
+	id := seedSource(t, q, user, workspace, "inbox")
+	op := claimOperation(t, q)
+	if _, err := q.Snapshot(context.Background(), op, "inbox"); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, q.DB.(*pgxpool.Pool), `UPDATE wiki_operation_files SET classification_status='assigned',category_id='cat' WHERE operation_id=$1 AND file_id=$2`, op.Actor.OperationID, id)
+	fixture := pipeline(t, q)
+	fixture.categories = Categories{Revision: 1, Categories: []Category{{ID: "cat", Name: "Category", Description: "Source material"}}}
+	fixture.summaryFailures[id] = fmt.Errorf("%w: transport", ErrSummaryOutcomeUnknown)
+	worker := fixture.worker()
+	if err := worker.Process(context.Background(), op); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture.summaryCalls) != 1 || len(fixture.upsertDescriptions) != 0 {
+		t.Fatal(fixture.summaryCalls, fixture.upsertDescriptions)
+	}
+	var summaryStatus, code string
+	if err := q.DB.QueryRow(context.Background(), `SELECT source_summary->>'status',error_code FROM wiki_operation_files WHERE operation_id=$1 AND file_id=$2`, op.Actor.OperationID, id).Scan(&summaryStatus, &code); err != nil || summaryStatus != "outcome_unknown" || code != "provider_outcome_unknown" {
+		t.Fatal(summaryStatus, code, err)
+	}
+	mustExec(t, q.DB.(*pgxpool.Pool), `UPDATE wiki_operations SET status='running',lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1`, op.Actor.OperationID)
+	retry := claimOperation(t, q)
+	if err := worker.Process(context.Background(), retry); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture.summaryCalls) != 1 || retry.Phases["inbox"].Failed != 1 {
+		t.Fatal("unknown summary was replayed", fixture.summaryCalls, retry.Phases)
+	}
+}
+
+func TestPGWorkerRejectsSummaryCheckpointForChangedSource(t *testing.T) {
+	q, user, workspace := queueFixture(t)
+	seedOperation(t, q, user, workspace, "inbox", 1)
+	id := seedSource(t, q, user, workspace, "inbox")
+	op := claimOperation(t, q)
+	if _, err := q.Snapshot(context.Background(), op, "inbox"); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, q.DB.(*pgxpool.Pool), `UPDATE wiki_operation_files SET classification_status='assigned',category_id='cat' WHERE operation_id=$1 AND file_id=$2`, op.Actor.OperationID, id)
+	fixture := pipeline(t, q)
+	fixture.categories = Categories{Revision: 1, Categories: []Category{{ID: "cat", Name: "Category", Description: "Source material"}}}
+	worker := fixture.worker()
+	worker.Service.Domain = domainFunc(func(ctx context.Context, a Actor, action string, args, output any) error {
+		if action == "begin_source_summary" {
+			return &DomainError{Code: "summary_source_changed"}
+		}
+		return fixture.domain(ctx, a, action, args, output)
+	})
+	if err := worker.Process(context.Background(), op); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture.summaryCalls) != 0 || len(fixture.upsertDescriptions) != 0 {
+		t.Fatal(fixture.summaryCalls, fixture.upsertDescriptions)
+	}
+	var status, code string
+	if err := q.DB.QueryRow(context.Background(), `SELECT status,error_code FROM wiki_operation_files WHERE operation_id=$1 AND file_id=$2`, op.Actor.OperationID, id).Scan(&status, &code); err != nil || status != "failed" || code != "summary_source_changed" {
+		t.Fatal(status, code, err)
+	}
+}
+
+func TestPGWorkerRejectsTamperedSummaryCheckpoint(t *testing.T) {
+	q, user, workspace := queueFixture(t)
+	seedOperation(t, q, user, workspace, "inbox", 1)
+	id := seedSource(t, q, user, workspace, "inbox")
+	op := claimOperation(t, q)
+	if _, err := q.Snapshot(context.Background(), op, "inbox"); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, q.DB.(*pgxpool.Pool), `UPDATE wiki_operation_files SET classification_status='assigned',category_id='cat' WHERE operation_id=$1 AND file_id=$2`, op.Actor.OperationID, id)
+	fixture := pipeline(t, q)
+	fixture.categories = Categories{Revision: 1, Categories: []Category{{ID: "cat", Name: "Category", Description: "Source material"}}}
+	worker := fixture.worker()
+	worker.Service.Domain = domainFunc(func(ctx context.Context, a Actor, action string, args, output any) error {
+		if action == "begin_source_summary" {
+			return &DomainError{Code: "summary_checkpoint_invalid"}
+		}
+		return fixture.domain(ctx, a, action, args, output)
+	})
+	if err := worker.Process(context.Background(), op); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture.summaryCalls) != 0 || len(fixture.upsertDescriptions) != 0 {
+		t.Fatal(fixture.summaryCalls, fixture.upsertDescriptions)
+	}
+	var status, code string
+	if err := q.DB.QueryRow(context.Background(), `SELECT status,error_code FROM wiki_operation_files WHERE operation_id=$1 AND file_id=$2`, op.Actor.OperationID, id).Scan(&status, &code); err != nil || status != "failed" || code != "summary_checkpoint_invalid" {
+		t.Fatal(status, code, err)
 	}
 }
 

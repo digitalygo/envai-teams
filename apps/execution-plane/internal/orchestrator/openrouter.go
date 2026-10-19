@@ -287,7 +287,7 @@ type wireChatRequest struct {
 
 func buildWireChatRequest(model string, messages []Message, tools []Tool, stream bool) wireChatRequest {
 	w := wireChatRequest{Model: model, Stream: stream}
-	policy := openrouter.Policy()
+	policy := openrouter.PolicyForModel(model)
 	w.Provider = &policy
 	if stream {
 		w.StreamOptions = map[string]any{"include_usage": true}

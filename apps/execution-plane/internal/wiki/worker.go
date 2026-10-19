@@ -3,6 +3,7 @@ package wiki
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/decisions"
@@ -13,11 +14,14 @@ type FileRunner interface {
 }
 
 type Worker struct {
-	Queue        *Queue
-	Service      *Service
-	Runner       FileRunner
-	PollInterval time.Duration
-	OnError      func(error)
+	Queue                *Queue
+	Service              *Service
+	Runner               FileRunner
+	Summarizer           Summarizer
+	SummaryModel         string
+	SummaryPromptVersion string
+	PollInterval         time.Duration
+	OnError              func(error)
 }
 
 func (w *Worker) Run(ctx context.Context) {
@@ -86,7 +90,7 @@ func (w *Worker) Process(ctx context.Context, operation *Operation) error {
 		}
 		if operation.Exhausted {
 			for _, file := range files {
-				if file.Status != "succeeded" && file.Status != "withdrawn" {
+				if file.Status != "succeeded" && file.Status != "withdrawn" && file.Status != "failed" {
 					if phase == "inbox" {
 						recovered, recoverErr := w.recoverInbox(runCtx, operation.Actor, file)
 						if recoverErr == nil && recovered {
@@ -159,15 +163,14 @@ func (w *Worker) Process(ctx context.Context, operation *Operation) error {
 }
 
 func (w *Worker) inbox(ctx context.Context, operation *Operation, files []AssignedFile) error {
-	pending := []AssignedFile{}
 	for _, file := range files {
-		if file.Status == "succeeded" || file.Status == "withdrawn" {
+		if file.Status == "succeeded" || file.Status == "withdrawn" || file.Status == "failed" {
 			continue
 		}
 		recovered, err := w.recoverInbox(ctx, operation.Actor, file)
 		if err != nil {
-			if updateErr := w.Queue.SetFileStatus(ctx, operation.Actor, file.ID, "failed", ErrorCode(err)); updateErr != nil {
-				return updateErr
+			if setErr := w.Queue.SetFileStatus(ctx, operation.Actor, file.ID, "failed", ErrorCode(err)); setErr != nil {
+				return setErr
 			}
 			continue
 		}
@@ -180,79 +183,181 @@ func (w *Worker) inbox(ctx context.Context, operation *Operation, files []Assign
 			}
 			continue
 		}
-		pending = append(pending, file)
-	}
-	reclassify := false
-	for len(pending) > 0 {
-		var catalog Categories
-		if err := w.Service.Domain.Call(ctx, operation.Actor, "list_categories", map[string]any{}, &catalog); err != nil {
+		if err = w.processInboxFile(ctx, operation, file); err != nil {
+			if errors.Is(err, ErrLeaseLost) || ctx.Err() != nil {
+				return errors.Join(err, ctx.Err())
+			}
 			return err
 		}
-		activeCategories := map[string]bool{}
-		for _, category := range catalog.Categories {
-			activeCategories[category.ID] = true
-		}
-		for index := range pending {
-			file := pending[index]
-			if !reclassify && ((file.ClassificationStatus == "assigned" && activeCategories[file.CategoryID]) || file.ClassificationStatus == "new_category") {
-				continue
-			}
-			doc, err := w.Service.ReadSource(ctx, operation.Actor, map[string]any{"file_id": file.ID})
-			if err != nil {
-				status := "failed"
-				if ErrorCode(err) == "source_withdrawn" || ErrorCode(err) == "withdrawn" {
-					status = "withdrawn"
-				}
-				if updateErr := w.Queue.SetFileStatus(ctx, operation.Actor, file.ID, status, ErrorCode(err)); updateErr != nil {
-					return updateErr
-				}
-				pending[index].Status = status
-				continue
-			}
-			document := ClassificationDocument{FileID: file.ID, Path: file.Path, Content: doc.Content}
-			if err := w.Queue.MarkClassifying(ctx, operation.Actor, []ClassificationDocument{document}); err != nil {
-				return err
-			}
-			classified, err := w.Service.Classifier.Classify(ctx, operation.Actor, catalog, []ClassificationDocument{document}, reclassify)
-			if err != nil {
-				code := "classification_unavailable"
-				if errors.Is(err, decisions.ErrOutcomeUnknown) {
-					code = "classification_outcome_unknown"
-				}
-				return &DomainError{Code: code, Message: "classification request could not be evaluated; sources remain resumable in inbox"}
-			}
-			if err = w.Queue.SaveClassifications(ctx, operation.Actor, classified); err != nil {
-				return err
-			}
-			pending[index].CategoryID = classified[0].CategoryID
-			pending[index].ClassificationStatus = "assigned"
-			if classified[0].NewCategory {
-				pending[index].ClassificationStatus = "new_category"
-			}
-		}
-		residual := []AssignedFile{}
-		for _, file := range pending {
-			if file.Status == "failed" || file.Status == "withdrawn" {
-				continue
-			}
-			if file.ClassificationStatus == "new_category" {
-				residual = append(residual, file)
-				continue
-			}
-			if err := w.runInboxFile(ctx, operation.Actor, file); err != nil {
-				return err
-			}
-		}
-		if len(residual) == 0 {
-			break
-		}
-		if err := w.runInboxFile(ctx, operation.Actor, residual[0]); err != nil {
-			return err
-		}
-		pending = residual[1:]
-		reclassify = true
 	}
 	return nil
+}
+
+func (w *Worker) processInboxFile(ctx context.Context, operation *Operation, file AssignedFile) error {
+	actor := operation.Actor
+	actor.FileID = file.ID
+	var catalog Categories
+	if err := w.Service.Domain.Call(ctx, actor, "list_categories", map[string]any{}, &catalog); err != nil {
+		return err
+	}
+	activeCategories := map[string]bool{}
+	for _, category := range catalog.Categories {
+		activeCategories[category.ID] = true
+	}
+	content := ""
+	contentRead := false
+	needsClassification := file.ClassificationStatus != "new_category" && !(file.ClassificationStatus == "assigned" && activeCategories[file.CategoryID])
+	if needsClassification {
+		document, err := w.Service.ReadSource(ctx, actor, map[string]any{"file_id": file.ID})
+		if err != nil {
+			return w.failInboxFile(ctx, actor, file, inboxReadStatus(err), ErrorCode(err))
+		}
+		content = document.Content
+		contentRead = true
+		input := ClassificationDocument{FileID: file.ID, Path: file.Path, Content: content}
+		if err = w.Queue.MarkClassifying(ctx, actor, []ClassificationDocument{input}); err != nil {
+			return err
+		}
+		reclassify := file.ClassificationStatus == "assigned"
+		classified, err := w.Service.Classifier.Classify(ctx, actor, catalog, []ClassificationDocument{input}, reclassify)
+		if err != nil {
+			code := "classification_unavailable"
+			if errors.Is(err, decisions.ErrOutcomeUnknown) {
+				code = "classification_outcome_unknown"
+			}
+			return w.failInboxFile(ctx, actor, file, "deferred", code)
+		}
+		if err = w.Queue.SaveClassifications(ctx, actor, classified); err != nil {
+			return err
+		}
+		file.CategoryID = classified[0].CategoryID
+		file.ClassificationStatus = "assigned"
+		if classified[0].NewCategory {
+			file.ClassificationStatus = "new_category"
+		}
+	}
+	model := strings.TrimSpace(w.SummaryModel)
+	promptVersion := strings.TrimSpace(w.SummaryPromptVersion)
+	if model == "" || promptVersion == "" {
+		return w.failInboxFile(ctx, actor, file, "failed", "summary_model_unavailable")
+	}
+	checkpoint, err := w.Service.BeginSummary(ctx, actor, file.ID, model, promptVersion)
+	if err != nil {
+		return w.handleInboxDomainFailure(ctx, actor, file, err)
+	}
+	description := strings.TrimSpace(checkpoint.Description)
+	switch checkpoint.Status {
+	case "ready":
+		if description == "" {
+			return w.failInboxFile(ctx, actor, file, "failed", "summary_checkpoint_invalid")
+		}
+	case "submitting", "outcome_unknown":
+		if !checkpoint.Invoke {
+			return w.failInboxFile(ctx, actor, file, "deferred", "provider_outcome_unknown")
+		}
+	case "failed":
+		return w.failInboxFile(ctx, actor, file, "failed", "summary_failed")
+	default:
+		return w.failInboxFile(ctx, actor, file, "failed", "summary_checkpoint_invalid")
+	}
+	if checkpoint.Invoke {
+		if !contentRead {
+			document, readErr := w.Service.ReadSource(ctx, actor, map[string]any{"file_id": file.ID})
+			if readErr != nil {
+				return w.failInboxFile(ctx, actor, file, inboxReadStatus(readErr), ErrorCode(readErr))
+			}
+			content = document.Content
+			contentRead = true
+		}
+		if w.Summarizer == nil {
+			return w.failInboxFile(ctx, actor, file, "failed", "summary_provider_unavailable")
+		}
+		result, summarizeErr := w.Summarizer.Summarize(ctx, actor, SummaryRequest{FileID: file.ID, SourceChecksum: checkpoint.SourceChecksum, Content: content, Model: model, PromptVersion: promptVersion})
+		if summarizeErr != nil {
+			if ctx.Err() != nil {
+				return errors.Join(summarizeErr, ctx.Err())
+			}
+			status, code := "failed", ErrorCode(summarizeErr)
+			if code == "internal_error" {
+				code = "summary_failed"
+			}
+			if errors.Is(summarizeErr, ErrSummaryOutcomeUnknown) {
+				status, code = "outcome_unknown", "provider_outcome_unknown"
+			}
+			failed, failErr := w.Service.FailSummary(ctx, actor, file.ID, checkpoint.OwnerNonce, checkpoint.SourceChecksum, status, result.InvocationID, code, model, promptVersion)
+			if failErr != nil {
+				return w.handleInboxDomainFailure(ctx, actor, file, failErr)
+			}
+			if failed.Status != "ready" || strings.TrimSpace(failed.Description) == "" {
+				if failed.Status == "failed" {
+					return w.failInboxFile(ctx, actor, file, "failed", code)
+				}
+				return w.failInboxFile(ctx, actor, file, "deferred", code)
+			}
+			checkpoint = failed
+			description = strings.TrimSpace(failed.Description)
+		} else {
+			completed, completeErr := w.Service.CompleteSummary(ctx, actor, file.ID, checkpoint.OwnerNonce, checkpoint.SourceChecksum, result.InvocationID, result.Description, model, promptVersion)
+			if completeErr != nil {
+				return w.handleInboxDomainFailure(ctx, actor, file, completeErr)
+			}
+			if completed.Status != "ready" || strings.TrimSpace(completed.Description) != result.Description {
+				return w.failInboxFile(ctx, actor, file, "failed", "summary_checkpoint_invalid")
+			}
+			checkpoint = completed
+			description = strings.TrimSpace(completed.Description)
+		}
+	}
+	if description == "" {
+		return w.failInboxFile(ctx, actor, file, "failed", "summary_checkpoint_invalid")
+	}
+	if file.ClassificationStatus == "assigned" && activeCategories[file.CategoryID] {
+		var ignored any
+		if err = w.Service.Domain.Call(ctx, actor, "upsert_raw_reference", map[string]any{"file_id": file.ID, "category_id": file.CategoryID, "description": description}, &ignored); err != nil {
+			return w.handleInboxDomainFailure(ctx, actor, file, err)
+		}
+		var outcome Outcome
+		if err = w.Service.Domain.Call(ctx, actor, "confirm_inbox_file", map[string]any{"path": file.Path}, &outcome); err != nil {
+			return w.handleInboxDomainFailure(ctx, actor, file, err)
+		}
+		return w.Queue.SetFileStatus(ctx, actor, file.ID, outcome.Status, "")
+	}
+	if file.ClassificationStatus == "new_category" {
+		file.SummaryDescription = description
+		return w.runInboxFile(ctx, actor, file)
+	}
+	return w.failInboxFile(ctx, actor, file, "failed", "classification_unavailable")
+}
+
+func inboxReadStatus(err error) string {
+	switch ErrorCode(err) {
+	case "source_withdrawn", "withdrawn":
+		return "withdrawn"
+	default:
+		return "failed"
+	}
+}
+
+func (w *Worker) failInboxFile(ctx context.Context, actor Actor, file AssignedFile, status, code string) error {
+	return w.Queue.SetFileStatus(ctx, actor, file.ID, status, code)
+}
+
+func (w *Worker) handleInboxDomainFailure(ctx context.Context, actor Actor, file AssignedFile, err error) error {
+	if ctx.Err() != nil {
+		return errors.Join(err, ctx.Err())
+	}
+	code := ErrorCode(err)
+	if code == "lease_lost" {
+		return err
+	}
+	switch code {
+	case "source_withdrawn", "withdrawn":
+		return w.failInboxFile(ctx, actor, file, "withdrawn", "")
+	case "source_unavailable", "not_found", "summary_source_changed", "summary_binding_mismatch", "summary_description_mismatch", "summary_checkpoint_invalid", "summary_ready_conflict", "summary_not_started", "summary_not_ready":
+		return w.failInboxFile(ctx, actor, file, "failed", code)
+	default:
+		return w.failInboxFile(ctx, actor, file, "deferred", code)
+	}
 }
 
 func (w *Worker) recoverInbox(ctx context.Context, actor Actor, file AssignedFile) (bool, error) {

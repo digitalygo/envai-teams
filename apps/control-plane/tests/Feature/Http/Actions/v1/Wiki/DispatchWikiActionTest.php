@@ -44,8 +44,12 @@ it('executes managed inbox catalog source confirmation and terminal dispatch wit
     $actor = WikiFixtures::actor($operation);
     $call = fn (string $action, array $arguments = []) => $this->withToken('testing-service-token')->postJson('/api/v1/internal/wiki/dispatch', ['user_id' => $actor->userId, 'workspace_id' => $actor->workspaceId, 'actor' => $actor->proof, 'action' => $action, 'arguments' => $arguments]);
     $call('resolve_source', ['file_id' => $source->id])->assertSuccessful();
-    $created = $call('create_category_with_raw', ['file_id' => $source->id, 'name' => 'Topic', 'description' => 'Topic description', 'entry_description' => 'Source'])->assertSuccessful()->json('data');
-    $call('upsert_raw_reference', ['file_id' => $source->id, 'category_id' => $created['category_id'], 'description' => 'Updated source'])->assertSuccessful();
+    $call('create_category_with_raw', ['file_id' => $source->id, 'name' => 'Early', 'description' => 'Early category', 'entry_description' => 'Early source'])->assertConflict()->assertJsonPath('error.code', 'summary_not_started');
+    $summary = $call('begin_source_summary', ['file_id' => $source->id, 'model' => config('wiki.summary_model'), 'prompt_version' => config('wiki.summary_prompt_version')])->assertSuccessful()->assertJsonPath('data.invoke', true)->json('data');
+    $call('complete_source_summary', ['file_id' => $source->id, 'owner_nonce' => $summary['owner_nonce'], 'source_checksum' => $summary['source_checksum'], 'invocation_id' => 'ainv_fixture', 'description' => 'Authoritative source', 'model' => config('wiki.summary_model'), 'prompt_version' => config('wiki.summary_prompt_version')])->assertSuccessful()->assertJsonPath('data.status', 'ready');
+    $created = $call('create_category_with_raw', ['file_id' => $source->id, 'name' => 'Topic', 'description' => 'Topic description', 'entry_description' => 'Authoritative source'])->assertSuccessful()->json('data');
+    $call('upsert_raw_reference', ['file_id' => $source->id, 'category_id' => $created['category_id'], 'description' => 'Subagent rewrite'])->assertUnprocessable()->assertJsonPath('error.code', 'summary_description_mismatch');
+    $call('upsert_raw_reference', ['file_id' => $source->id, 'category_id' => $created['category_id'], 'description' => 'Authoritative source'])->assertSuccessful();
     $call('confirm_inbox_file', ['path' => $assignment->assigned_path])->assertSuccessful()->assertJsonPath('data.status', 'succeeded');
     $call('get_category_index', ['category_id' => $created['category_id'], 'all' => true])->assertSuccessful()->assertJsonPath('data.total_count', 1);
     $call('finish_operation', ['status' => 'completed', 'phases' => ['inbox' => ['status' => 'completed']]])->assertSuccessful()->assertJsonPath('data.status', 'completed');
