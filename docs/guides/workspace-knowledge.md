@@ -168,6 +168,8 @@ echo "SOURCE_ID=$SOURCE_ID"
 
 The control plane persists the original upload before returning `202 Accepted` with `.data` matching the `WikiSource` schema (`packages/contracts/wiki.json`): `file_id` (`wsrc_<ulid>`), `lifecycle: "uploaded"`, `conversion.status: "queued"`, and `indexing.status: "pending_conversion"`.
 
+Add multipart field `processing=original` to store the private original without conversion. The response has `lifecycle: "inbox"`, `conversion.status: "not_required"` and `indexing.status: "pending"`. No conversion job, usage scope, automatic inbox run, sync or private analysis starts. The mode is part of the original idempotency fingerprint; omit it or use `processing=convert` for the existing fingerprint and pipeline. Withdrawing an original through the outbox behaves like any other source.
+
 Supported source formats depend on operator configuration:
 
 - Native converters handle Markdown (`.md`), plain text (`.txt`), CSV (`.csv`), and Excel workbooks (`.xlsx`).

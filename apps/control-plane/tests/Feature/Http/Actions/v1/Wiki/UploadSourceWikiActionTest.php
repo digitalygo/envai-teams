@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 use App\Actions\v1\Wiki\UploadSourceWikiAction;
 use App\Jobs\Wiki\ConvertWikiSource;
+use App\Models\AiUsageScope;
+use App\Models\FileConversionJob;
 use App\Models\WikiSource;
 use App\Models\Workspace;
 use Illuminate\Http\UploadedFile;
@@ -29,6 +31,19 @@ it('accepts durable original before asynchronous conversion and deduplicates rep
     $this->withHeader('Idempotency-Key', 'upload-1')->post($this->base.'/files/sources', ['file' => UploadedFile::fake()->createWithContent('manual.md', "# Manual\n")])->assertAccepted()->assertJsonPath('data.file_id', $id);
     expect(WikiSource::query()->count())->toBe(1);
     Queue::assertPushed(ConvertWikiSource::class, 1);
+});
+
+it('stages an explicit original source without conversion, scope or automatic analysis', function (): void {
+    $file = UploadedFile::fake()->createWithContent('original.md', "# Original source\n");
+    $result = $this->withHeader('Idempotency-Key', 'original-1')->post($this->base.'/files/sources', ['file' => $file, 'processing' => 'original'])->assertAccepted()->assertJsonPath('data.conversion.status', 'not_required')->assertJsonPath('data.indexing.status', 'pending')->assertJsonPath('data.lifecycle', 'inbox');
+    $source = WikiSource::query()->findOrFail($result->json('data.file_id'));
+    expect(Storage::disk('wiki-test')->get($source->storage_key))->toBe("# Original source\n");
+    expect(FileConversionJob::query()->count())->toBe(0)->and(AiUsageScope::query()->count())->toBe(0);
+    Queue::assertNothingPushed();
+    $this->withHeader('Idempotency-Key', 'original-1')->post($this->base.'/files/sources', ['file' => UploadedFile::fake()->createWithContent('original.md', "# Original source\n"), 'processing' => 'original'])->assertAccepted()->assertJsonPath('data.file_id', $source->id);
+    $this->withHeader('Idempotency-Key', 'original-1')->post($this->base.'/files/sources', ['file' => UploadedFile::fake()->createWithContent('original.md', "# Original source\n")])->assertConflict();
+    $this->postJson($this->base.'/wiki/outbox/files', ['file_id' => $source->id])->assertSuccessful()->assertJsonPath('data.lifecycle', 'outbox');
+    expect(WikiSource::query()->count())->toBe(1);
 });
 
 it('rejects changed upload replay unsupported formats missing key and byte overflow', function (): void {

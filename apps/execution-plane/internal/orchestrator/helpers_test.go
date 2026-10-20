@@ -282,6 +282,10 @@ func (r *fakeResolver) ResolveMemberModel(_ context.Context, member AgentDefinit
 	return r.defaults[RoleSubagent], nil
 }
 
+func (r *fakeResolver) ModelInputModalities(context.Context, string) ([]string, error) {
+	return []string{"text", "file", "image", "audio", "video"}, nil
+}
+
 // testTeam builds a TeamDefinition with the given members and an orchestrator
 // with the given permissions.
 func testTeam(orchPerms PermissionSet, members ...Member) TeamDefinition {

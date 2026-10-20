@@ -2,6 +2,9 @@ package attachments
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -76,5 +79,73 @@ func TestPreparationTransportErrorsFailClosed(t *testing.T) {
 		if err == nil {
 			t.Fatal("invalid transport accepted")
 		}
+	}
+}
+
+func TestAcceptedContentIsScopedHashedAndBounded(t *testing.T) {
+	data := []byte("exact original bytes")
+	sum := sha256.Sum256(data)
+	digest := hex.EncodeToString(sum[:])
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fixture-token" {
+			t.Error("missing internal authority")
+		}
+		var got map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		content, ok := got["content"].(map[string]any)
+		if !ok || got["chat_id"] != "chat" || content["input_id"] != "input" || content["attachment_id"] != "file" {
+			t.Fatal(got)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"input_id": "input", "attachment_id": "file", "original_name": "notes.txt", "mime_type": "text/plain", "revision": 1, "sha256": digest, "bytes": len(data), "data_base64": base64.StdEncoding.EncodeToString(data)}})
+	}))
+	defer server.Close()
+	client := NewClient(server.URL, "fixture-token")
+	content, err := client.Resolve(context.Background(), NativeFile{UserID: "user", WorkspaceID: "workspace", ChatID: "chat", InputID: "input", AttachmentID: "file", Name: "notes.txt", MIME: "text/plain", SHA256: digest, Revision: 1, Bytes: int64(len(data))})
+	if err != nil || string(content) != string(data) {
+		t.Fatal(string(content), err)
+	}
+	_, err = client.Resolve(context.Background(), NativeFile{UserID: "user", WorkspaceID: "workspace", ChatID: "chat", InputID: "input", AttachmentID: "file", SHA256: strings.Repeat("a", 64), Revision: 1, Bytes: int64(len(data))})
+	var failure *Error
+	if !errors.As(err, &failure) || failure.Code != "attachment_checksum_mismatch" {
+		t.Fatal(err)
+	}
+	_, err = NewClient(server.URL, "").Resolve(context.Background(), NativeFile{})
+	if !errors.As(err, &failure) || failure.Status != 503 {
+		t.Fatal(err)
+	}
+}
+
+func TestAcceptedContentFailsClosedOnInvalidResponses(t *testing.T) {
+	data := []byte("exact")
+	sum := sha256.Sum256(data)
+	digest := hex.EncodeToString(sum[:])
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+	}{
+		{"invalid_base64", map[string]any{"data": map[string]any{"input_id": "input", "attachment_id": "file", "revision": 1, "sha256": digest, "bytes": 5, "data_base64": "%%%"}}},
+		{"wrong_length", map[string]any{"data": map[string]any{"input_id": "input", "attachment_id": "file", "revision": 1, "sha256": digest, "bytes": 6, "data_base64": base64.StdEncoding.EncodeToString(data)}}},
+		{"missing_identity", map[string]any{"data": map[string]any{"input_id": "other", "attachment_id": "file", "revision": 1, "sha256": digest, "bytes": 5, "data_base64": base64.StdEncoding.EncodeToString(data)}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewEncoder(w).Encode(tc.body)
+			}))
+			defer server.Close()
+			_, err := NewClient(server.URL, "fixture-token").Content(context.Background(), ContentRequest{UserID: "user", WorkspaceID: "workspace", ChatID: "chat", InputID: "input", AttachmentID: "file", Revision: 1, SHA256: digest, Bytes: 5})
+			if err == nil {
+				t.Fatal("invalid content accepted")
+			}
+		})
+	}
+}
+
+func TestNativeFilesFiltersLegacyManifests(t *testing.T) {
+	manifest := []Manifest{{ID: "native", Mode: "native", MIME: "text/plain", Name: "a.txt", Revision: 2, SHA256: strings.Repeat("a", 64), Bytes: 3}, {ID: "legacy", Revision: 1, SHA256: strings.Repeat("b", 64), Bytes: 4}}
+	files := NativeFiles("user", "workspace", "chat", "input", manifest)
+	if len(files) != 1 || files[0].AttachmentID != "native" || files[0].ChatID != "chat" || files[0].InputID != "input" {
+		t.Fatalf("files = %+v", files)
 	}
 }

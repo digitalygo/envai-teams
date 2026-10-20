@@ -109,6 +109,10 @@ func (r *fakeResolver) ResolveMemberModel(context.Context, orchestrator.AgentDef
 	return r.model, nil
 }
 
+func (r *fakeResolver) ModelInputModalities(context.Context, string) ([]string, error) {
+	return []string{"text", "file", "image", "audio", "video"}, nil
+}
+
 func testTeam() orchestrator.TeamDefinition {
 	return orchestrator.TeamDefinition{
 		ID:   testTeamID,

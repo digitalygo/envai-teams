@@ -585,9 +585,12 @@ func outcomeForTurnError(turnErr error) turnOutcome {
 			message: sanitizeError(turnErr),
 		}
 		var coded *codedError
+		var attachmentFailure *attachments.Error
 		switch {
 		case errors.As(turnErr, &coded):
 			out.code = coded.code
+		case errors.As(turnErr, &attachmentFailure):
+			out.code = attachmentFailure.Code
 		case errors.Is(turnErr, errMaxIterations):
 			out.code = "max_iterations"
 		case errors.Is(turnErr, errToolLoop):
@@ -726,9 +729,15 @@ func (rt *Runtime) ValidateAttachmentContext(ctx context.Context, user, workspac
 	if err != nil {
 		return err
 	}
+	if err := validateNativeFiles(ctx, rt.resolver, resolved, history); err != nil {
+		return err
+	}
 	for _, member := range team.Subagents() {
 		childModel, err := rt.resolver.ResolveMemberModel(ctx, member.Agent, resolved)
 		if err != nil {
+			return err
+		}
+		if err := validateNativeFiles(ctx, rt.resolver, childModel, history); err != nil {
 			return err
 		}
 		childWindow, err := rt.attachmentWindow(ctx, childModel)

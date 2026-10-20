@@ -74,3 +74,82 @@ it('tolerates concurrently removed orphan objects but preserves access failures 
     $this->disk->headFailure = 403;
     expect(fn () => $this->store->objects('s3', 'chat/owner'))->toThrow(WikiException::class, 'original storage unavailable');
 });
+
+it('deletes every version of an exact accepted-input key with bounded pagination', function (): void {
+    $this->disk->versionResponses = [
+        ['Versions' => [['Key' => 'accepted-key', 'VersionId' => 'v1'], ['Key' => 'accepted-key', 'VersionId' => 'v2'], ['Key' => 'accepted-key/child', 'VersionId' => 'child']], 'DeleteMarkers' => [['Key' => 'accepted-key', 'VersionId' => 'marker']], 'IsTruncated' => true, 'NextKeyMarker' => 'accepted-key', 'NextVersionIdMarker' => 'v2'],
+        ['Versions' => [['Key' => 'accepted-key', 'VersionId' => 'v3']], 'DeleteMarkers' => [], 'IsTruncated' => false],
+        ['Versions' => [], 'DeleteMarkers' => [], 'IsTruncated' => false],
+    ];
+
+    $this->store->deleteAllVersions('s3', 'accepted-key');
+
+    $deleted = array_values(array_filter($this->disk->calls, fn (array $call): bool => $call[0] === 'delete'));
+    expect(array_column(array_column($deleted, 1), 'VersionId'))->toBe(['v1', 'v2', 'marker', 'v3']);
+    expect(array_column(array_column($deleted, 1), 'Key'))->toBe(['accepted-key', 'accepted-key', 'accepted-key', 'accepted-key']);
+    expect(array_column($this->disk->calls, 0))->toBe(['list_versions', 'delete', 'delete', 'delete', 'list_versions', 'delete', 'list_versions']);
+    expect($this->disk->calls[4][1]['KeyMarker'])->toBe('accepted-key')->and($this->disk->calls[4][1]['VersionIdMarker'])->toBe('v2');
+});
+
+it('bounds exact-key version pagination and keeps the cleanup intent on overflow', function (): void {
+    for ($page = 0; $page < 32; $page++) {
+        $this->disk->versionResponses[] = ['Versions' => [], 'DeleteMarkers' => [], 'IsTruncated' => true, 'NextKeyMarker' => 'accepted-key-'.$page, 'NextVersionIdMarker' => 'v'.$page];
+    }
+
+    expect(fn () => $this->store->deleteAllVersions('s3', 'accepted-key'))->toThrow(WikiException::class, 'original delete unconfirmed');
+    expect(count(array_filter($this->disk->calls, fn (array $call): bool => $call[0] === 'list_versions')))->toBe(32);
+});
+
+it('fails closed on invalid version identities and stalled listing cursors', function (): void {
+    $this->disk->versionResponses = [['Versions' => [['Key' => 'accepted-key']], 'DeleteMarkers' => [], 'IsTruncated' => false]];
+    expect(fn () => $this->store->deleteAllVersions('s3', 'accepted-key'))->toThrow(WikiException::class, 'original delete unconfirmed');
+    $this->disk->calls = [];
+    $this->disk->versionResponses = [['Versions' => [], 'DeleteMarkers' => [], 'IsTruncated' => true]];
+    expect(fn () => $this->store->deleteAllVersions('s3', 'accepted-key'))->toThrow(WikiException::class, 'original delete unconfirmed');
+    expect(array_column($this->disk->calls, 0))->toBe(['list_versions']);
+});
+
+it('preserves cleanup obligations when exact-key version deletion fails', function (): void {
+    $this->disk->versionResponses = [['Versions' => [['Key' => 'accepted-key', 'VersionId' => 'v1'], ['Key' => 'accepted-key', 'VersionId' => 'v2']], 'DeleteMarkers' => [], 'IsTruncated' => false]];
+    $this->disk->deleteFailure = 403;
+
+    expect(fn () => $this->store->deleteAllVersions('s3', 'accepted-key'))->toThrow(WikiException::class, 'original delete unconfirmed');
+    expect(count(array_filter($this->disk->calls, fn (array $call): bool => $call[0] === 'delete')))->toBe(2);
+});
+
+it('preserves a failed exact-key version listing for cleanup retry', function (): void {
+    $this->disk->versionsFailure = 403;
+
+    expect(fn () => $this->store->deleteAllVersions('s3', 'accepted-key'))->toThrow(WikiException::class, 'original delete unconfirmed');
+    expect(array_column($this->disk->calls, 0))->toBe(['list_versions']);
+});
+
+it('copies a versioned private original into an immutable accepted snapshot', function (): void {
+    $result = $this->store->copy('s3', 'original-key', $this->disk->version, 'accepted-key', hash('sha256', 'text'), 4, 'text/plain');
+    expect($result['version_id'])->toBe($this->disk->version);
+    expect(array_column($this->disk->calls, 0))->toBe(['get', 'put', 'head']);
+    expect($this->disk->calls[0][1]['VersionId'])->toBe($this->disk->version)->and($this->disk->calls[1][1]['Key'])->toBe('accepted-key')->and($this->disk->calls[1][1]['IfNoneMatch'])->toBe('*');
+});
+
+it('fails after a private accepted write when post-put verification fails', function (): void {
+    $this->disk->headFailure = 403;
+
+    expect(fn () => $this->store->copy('s3', 'original-key', $this->disk->version, 'accepted-key', hash('sha256', 'text'), 4, 'text/plain'))->toThrow(WikiException::class, 'original storage unavailable');
+    expect(array_column($this->disk->calls, 0))->toBe(['get', 'put', 'head'])->and($this->disk->content)->toBe('text');
+});
+
+it('recovers an already written accepted snapshot after a precondition failure', function (): void {
+    $this->disk->putFailure = 412;
+    expect($this->store->copy('s3', 'original-key', $this->disk->version, 'accepted-key', hash('sha256', 'text'), 4, 'text/plain')['version_id'])->toBe($this->disk->version);
+    expect(array_column($this->disk->calls, 0))->toBe(['get', 'put', 'head']);
+});
+
+it('fails an accepted snapshot copy on access denial', function (): void {
+    $this->disk->putFailure = 403;
+    expect(fn () => $this->store->copy('s3', 'original-key', $this->disk->version, 'accepted-key', hash('sha256', 'text'), 4, 'text/plain'))->toThrow(WikiException::class, 'original storage unavailable');
+});
+
+it('fails an accepted snapshot copy when the source disappeared', function (): void {
+    $this->disk->getFailure = 404;
+    expect(fn () => $this->store->copy('s3', 'original-key', $this->disk->version, 'accepted-key', hash('sha256', 'text'), 4, 'text/plain'))->toThrow(WikiException::class, 'original not found');
+});
