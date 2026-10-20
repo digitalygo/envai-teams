@@ -205,7 +205,7 @@ func (w *Worker) processInboxFile(ctx context.Context, operation *Operation, fil
 	for _, category := range catalog.Categories {
 		activeCategories[category.ID] = true
 	}
-	needsClassification := file.ClassificationStatus != "new_category" && !(file.ClassificationStatus == "assigned" && activeCategories[file.CategoryID])
+	needsClassification := file.ClassificationStatus != "new_category" && (file.ClassificationStatus != "assigned" || !activeCategories[file.CategoryID])
 	if needsClassification {
 		document, err := w.Service.ReadSource(ctx, actor, map[string]any{"file_id": file.ID})
 		if err != nil {
