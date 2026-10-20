@@ -14,7 +14,7 @@ use Illuminate\Support\Str;
 
 final class SourceLifecycleService
 {
-    public function __construct(private WikiState $state, private ManagedFilesystem $filesystem, private RawObjectStore $objects, private WebhookEvents $events) {}
+    public function __construct(private WikiState $state, private ManagedFilesystem $filesystem, private RawObjectStore $objects, private WebhookEvents $events, private SourceSummaryService $summaries) {}
 
     public function resolve(WikiActor $actor, array $arguments): array
     {
@@ -114,6 +114,8 @@ final class SourceLifecycleService
             $assignment = $actor->assigned($fileId, 'outbox');
             $source = WikiSource::query()->lockForUpdate()->findOrFail($fileId);
             if ($source->lifecycle === 'deleted') {
+                $this->summaries->clearForSource($actor->workspaceId, $fileId);
+
                 return $source;
             }
             if (! in_array($source->lifecycle, ['outbox', 'deleting'], true)) {
@@ -173,6 +175,7 @@ final class SourceLifecycleService
                 $source->update(['lifecycle' => 'deleted', 'deleted_at' => now(), 'source_revision' => $source->source_revision + 1]);
                 $this->events->file($operation, $source, 'deleted');
             }
+            $this->summaries->clearForSource($actor->workspaceId, $fileId);
             $assignment->update(['status' => 'succeeded']);
 
             return $this->result($source, 'succeeded');

@@ -49,7 +49,7 @@ func (d *retryDomain) Call(_ context.Context, _ wiki.Actor, action string, _ any
 	if !d.committed {
 		return &wiki.DomainError{Code: "raw_reference_missing"}
 	}
-	bytes, _ := json.Marshal(map[string]any{"status": "succeeded"})
+	bytes, _ := json.Marshal(map[string]any{"status": "succeeded", "file_id": "file"})
 	return json.Unmarshal(bytes, output)
 }
 
@@ -86,7 +86,7 @@ func retryRunner(t *testing.T, failures []int, committedOnError bool) (*ManagedR
 
 func TestManagedFallbackPersistsAcrossDocuments(t *testing.T) {
 	runner, queue, domain, models := retryRunner(t, []int{503}, false)
-	file := wiki.AssignedFile{ID: "file", Path: "inbox/file.md"}
+	file := managedInboxFile()
 	if err := runner.RunFile(context.Background(), managedActor(), file); err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestManagedFallbackPersistsAcrossDocuments(t *testing.T) {
 
 func TestManagedFallbackFailureReturnsToPrimaryAfterCooldown(t *testing.T) {
 	runner, _, _, models := retryRunner(t, []int{503, 503}, false)
-	if err := runner.RunFile(context.Background(), managedActor(), wiki.AssignedFile{ID: "file", Path: "inbox/file.md"}); err != nil {
+	if err := runner.RunFile(context.Background(), managedActor(), managedInboxFile()); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Join(*models, ",") != "configured-primary,configured-fallback,configured-primary" {
@@ -111,7 +111,7 @@ func TestManagedFallbackFailureReturnsToPrimaryAfterCooldown(t *testing.T) {
 
 func TestManagedCommittedAfter502DoesNotRelaunch(t *testing.T) {
 	runner, queue, _, models := retryRunner(t, []int{502}, true)
-	if err := runner.RunFile(context.Background(), managedActor(), wiki.AssignedFile{ID: "file", Path: "inbox/file.md"}); err != nil {
+	if err := runner.RunFile(context.Background(), managedActor(), managedInboxFile()); err != nil {
 		t.Fatal(err)
 	}
 	if len(*models) != 1 || len(queue.starts) != 1 {
@@ -123,7 +123,7 @@ func TestManagedDocumentAndCredentialErrorsNeverSwitchModels(t *testing.T) {
 	for _, status := range []int{400, 401, 403, 422} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			runner, queue, _, models := retryRunner(t, []int{status}, false)
-			err := runner.RunFile(context.Background(), managedActor(), wiki.AssignedFile{ID: "file", Path: "inbox/file.md"})
+			err := runner.RunFile(context.Background(), managedActor(), managedInboxFile())
 			if err == nil || len(*models) != 1 || queue.state.Fallback || strings.Contains(err.Error(), "secret") {
 				t.Fatal(err, *models, queue)
 			}
@@ -138,7 +138,7 @@ func TestManagedSupervisorUnavailableIsDedicatedAndNeverProbed(t *testing.T) {
 		calls++
 		return ProviderResponse{}, &ProviderError{StatusCode: 503, Body: "secret"}
 	})
-	err := runner.RunFile(context.Background(), managedActor(), wiki.AssignedFile{ID: "file", Path: "inbox/file.md"})
+	err := runner.RunFile(context.Background(), managedActor(), managedInboxFile())
 	if wiki.ErrorCode(err) != "wiki_orchestrator_unavailable" || calls != 1 || len(*models) != 0 || len(queue.starts) != 0 {
 		t.Fatal(err, calls, queue)
 	}
@@ -146,7 +146,7 @@ func TestManagedSupervisorUnavailableIsDedicatedAndNeverProbed(t *testing.T) {
 
 func TestManagedRetryBudgetAndConfiguration(t *testing.T) {
 	runner, queue, _, models := retryRunner(t, []int{503, 503, 503, 503}, false)
-	err := runner.RunFile(context.Background(), managedActor(), wiki.AssignedFile{ID: "file", Path: "inbox/file.md"})
+	err := runner.RunFile(context.Background(), managedActor(), managedInboxFile())
 	if wiki.ErrorCode(err) != "agent_retry_exhausted" || len(*models) != 3 || len(queue.finishes) != 3 {
 		t.Fatal(err, queue)
 	}
@@ -176,6 +176,21 @@ func TestManagedRetryPolicyDistinguishesInfrastructureFromPermanentFailures(t *t
 		t.Fatal("cancellation policy")
 	}
 }
+func TestManagedReconcileRequiresMatchingApplicationFileIdentity(t *testing.T) {
+	for name, fileID := range map[string]string{"missing": "", "different": "other"} {
+		t.Run(name, func(t *testing.T) {
+			runner := &ManagedRunner{Queue: &retryQueue{}, Wiki: &wiki.Service{Domain: ordinaryWikiDomain(func(_ context.Context, _ wiki.Actor, _ string, _, output any) error {
+				encoded, _ := json.Marshal(map[string]any{"status": "succeeded", "file_id": fileID})
+				return json.Unmarshal(encoded, output)
+			})}}
+			_, err := runner.reconcileManaged(context.Background(), managedActor(), wiki.AssignedFile{ID: "file", Path: "inbox/file.md"})
+			if wiki.ErrorCode(err) != "confirmation_mismatch" {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestManagedCommittedAssignmentAndCooldownDoNotProbePaidModels(t *testing.T) {
 	runner, queue, domain, models := retryRunner(t, nil, false)
 	domain.committed = true
