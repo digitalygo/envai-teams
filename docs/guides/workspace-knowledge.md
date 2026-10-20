@@ -189,8 +189,9 @@ curl --fail-with-body --silent --show-error \
 ```
 
 - When conversion succeeds, `conversion.status` becomes `"completed"`, `lifecycle` moves to `"inbox"`, and `indexing.status` becomes `"pending"`. Completing conversion does **not** automatically index the file, run a wiki operation, or emit `wiki.inbox.file.processed`.
+- Only after an explicit inbox or sync operation processes the file and commits its RAW and catalog transition does `lifecycle` become `"raw"`, `indexing.status` become the literal string `"processed"` (never `"indexed"`), and `canonical_raw_path` become active (`raw/<file_id>.md`).
 - When conversion encounters an error, `conversion` may include sanitized diagnostics: `error_code` (for example `provider_limit_exceeded`, `audio_track_missing`, or `ffs_document_resource_limit`), `recoverable` (`true` only while an automatic technical retry is scheduled and eligible), and `next_retry_at`.
-- While the source is in active RAW visibility, `GET /api/v1/workspaces/{workspace_id}/files/sources/{file_id}/download` with `X-Envai-Contract-Version: 3` streams the original file bytes.
+- `GET /api/v1/workspaces/{workspace_id}/files/sources/{file_id}/download` with `X-Envai-Contract-Version: 3` streams the original file bytes only while `lifecycle` is `"raw"` and the source has not been withdrawn. Before an inbox run promotes the file to `"raw"` (while `lifecycle` is `"uploaded"` or `"inbox"`), and again after withdrawal to the outbox or deletion, the download endpoint returns `404 Not Found` (`source_unavailable`). That `404` reflects current RAW visibility rather than an upload or conversion failure.
 
 ### Ingest multiple documents in a single inbox run
 
@@ -214,7 +215,7 @@ Choose an operation:
 - **Run outbox cleanup** (`POST /api/v1/workspaces/{workspace_id}/wiki/outbox/runs`): cleans or rewrites dependent wiki artifacts, deletes the original file and RAW Markdown, and emits `wiki.outbox.file.deleted` after both deletes are confirmed.
 - **Run a combined sync** (`POST /api/v1/workspaces/{workspace_id}/wiki/syncs`): runs the `inbox` phase followed by the `outbox` phase in a single operation (`kind: "sync"`).
 
-Operations call your `webhook_url` after the work finishes, and each run is billable. The webhook URL must be a real public HTTPS endpoint that you own and that the server can reach, because the server validates it against server-side request forgery (SSRF) rules before it starts the operation. A placeholder such as `example.com` is not expected to work. Enter your own receiver URL when prompted:
+Operations call your `webhook_url` after the work finishes. Operations may consume tracked upstream provider calls and record that consumption under `usage_cost`, while an empty operation with no AI calls (`invocation_count: 0`) has no AI consumption; platform billing remains inactive (`billing: { "status": "inactive" }`). The webhook URL must be a real public HTTPS endpoint that you own and that the server can reach, because the server validates it against server-side request forgery (SSRF) rules before it starts the operation. A placeholder such as `example.com` is not expected to work. Enter your own receiver URL when prompted:
 
 ```bash
 read -r -p "Your public HTTPS webhook receiver URL: " WEBHOOK_URL
@@ -299,9 +300,16 @@ Reject deliveries with missing or duplicate headers, timestamps more than 300 se
 
 Source records, operation records, and outgoing operation terminal events include `billing: { "status": "inactive" }` and a `usage_cost` object:
 
-- `usage_cost` reports tracked upstream provider consumption, not a customer invoice or settlement charge.
-- When all invocations in a closed scope are priced, `usage_cost.status` is `"complete"` and `usage_cost.totals` lists per-currency decimal strings (`[{ "currency": "USD", "amount": "0.01234000" }]`).
+- `usage_cost` reports tracked upstream provider consumption (such as OCR, audio transcription, and wiki model calls), not a customer invoice or settlement charge. Even though platform billing is inactive (`billing.status: "inactive"`), source conversions and wiki operations may consume tracked upstream provider calls when those providers run.
+- When all invocations in a closed scope are priced, `usage_cost.status` is `"complete"` and `usage_cost.totals` lists per-currency decimal strings (`[{ "currency": "USD", "amount": "0.01234000" }]`). An empty zero-invocation scope (`invocation_count: 0`, such as a native Markdown upload or an empty operation with no AI calls) has no AI consumption and reports `status: "complete"`, `basis: "none"`, `totals: []`, and `priced_subtotals: []`.
 - When a provider has not yet reported final cost or no tariff is configured for a provider invocation, `usage_cost.status` remains `"pending"`, `usage_cost.totals` is `null`, and `usage_cost.priced_subtotals` holds only the known portion. Never treat `null` as zero.
+
+To compute the aggregate provider consumption across an ingestion workflow:
+
+1. Deduplicate scopes by resource ID because conversion consumption belongs to each source's upload scope (`GET /api/v1/workspaces/{workspace_id}/files/sources/{file_id}`) and wiki agent consumption belongs to each operation scope (`GET /api/v1/workspaces/{workspace_id}/wiki/operations/{operation_id}`). An inbox or sync operation never re-includes upload conversion costs.
+2. Read only the latest `usage_cost` per unique `file_id` and `operation_id` by taking the newest projection by `usage_cost.revision` (and `usage_cost.as_of`) from the current `GET` resource. Never sum repeated `GET` polls of the same resource, never add per-file webhook deliveries (`wiki.inbox.file.processed` and `wiki.outbox.file.deleted` carry no `usage_cost`), and never add an outgoing terminal webhook's immutable `usage_cost` snapshot on top of the operation's `GET` response, because late provider reconciliation can advance `usage_cost.revision` on `GET` without mutating historical webhook payloads.
+3. Group amounts by their original `currency` code and add the decimal strings with exact base-10 decimal arithmetic (no binary floating-point math, no premature rounding, and no cross-currency FX conversion).
+4. Keep incomplete scopes explicit when aggregating across resources, because upload OCR or transcription cost on a source can remain `status: "pending"` (`totals: null`) even after the inbox operation that indexed that source has `status: "completed"` and `usage_cost.status: "complete"`. While any included `file_id` or `operation_id` has `usage_cost.status: "pending"`, you can sum `priced_subtotals` per currency as a known partial subtotal (a later authoritative provider observation can replace earlier pricing) and report each incomplete source or operation (and optionally its `pending_invocation_count`, which counts unpriced or pending invocations within that scope), but do not report the result as a complete grand total until every included scope has `usage_cost.status: "complete"`.
 
 ## Technical references
 
