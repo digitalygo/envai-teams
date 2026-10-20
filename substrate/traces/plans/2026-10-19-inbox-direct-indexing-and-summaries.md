@@ -1,7 +1,7 @@
 ---
 document_type: mycelium-plan
 plan_id: 2026-10-19-inbox-direct-indexing-and-summaries
-status: in-progress
+status: completed
 created_at: 2026-10-19
 planner: orchestrator
 baseline_version: 1
@@ -14,15 +14,15 @@ last_updated_at: 2026-10-20
 
 ## Current execution snapshot
 
-- Status: In progress.
+- Status: Completed.
 - Baseline identity: `2026-10-19-inbox-direct-indexing-and-summaries`, version 1.
 - Execution baseline: `2e388c28db9a2b5ffb87395459e6571cebac833b`, synchronized with resolved default branch `alpha`; preserve the five pre-existing documentation/trace files recorded in the workspace snapshot.
-- Active phase: Phase 3, publication and CI confirmation after verified implementation, documentation and cleanup.
-- Last verified checkpoint: Independent deterministic, quality and focused security passes on the unchanged 40-file candidate; owned resources removed.
+- Active phase: All phases complete; pull request awaits maintainer review.
+- Last verified checkpoint: Corrected application commit `0608ff4` has seven passing CI checks after repeated local acceptance, quality/security passes and cleanup.
 - Last successful checks: Full Go race, real PostgreSQL suites, all Wiki Pest, separate Dispatch coverage, Pint, vet, gofmt, PHP syntax, Node upstream suites, Markdown lint/links/snippets and diff checks.
-- Open blockers: None; publication and CI confirmation remain pending.
+- Open blockers: None. No merge or rollout is authorized.
 - Required approvals and gates: The handoff authorizes the named feature branch, corrections, isolated verification, commit, push and a pull request after gates. Require at least 80% executable delta coverage against original `2e388c2`, at least 90% for endpoint suites, delegated quality PASS and focused security PASS. Paid inference, deployment, production migration, default-branch merge and interference with shared Herdr sessions remain unauthorized.
-- Next action: Commit and publish the verified candidate on the authorized feature branch, open a pull request to the resolved default `alpha`, and inspect CI without merging or deploying.
+- Next action: Publish this documentation-only closure, then leave pull request 51 for maintainer review; do not merge or deploy.
 
 ## Planner baseline
 
@@ -173,6 +173,36 @@ The orchestrator alone updates this ledger. Preserve the planner baseline. Appen
 - Decision and impact: Extend the existing operation record. No separate execution file or recreated workstation traces.
 - Next action: Commit, push and open the pull request, then record CI evidence.
 
+#### Checkpoint 2026-10-20: publication, CI style finding and tooling review
+
+- Event: Published `aa1b309f224ed1485b9bb1a50de8f8e9f22f9949` and opened [pull request 51](https://github.com/digitalygo/envai-teams/pull/51) to `alpha`.
+- Planner prediction: Publish only after local gates, then inspect remote verification rather than assuming a feature-branch push triggers CI.
+- Subagent claims: Application writer rewrote one classification predicate using De Morgan's law with the same truth table and short-circuit order. No other application file changed after the accepted candidate.
+- Orchestrator finding: First remote CI passed PHPUnit, Pint, Go race, debug UI/proxy contract, release Python and edge integration. Only `staticcheck QF1001` at `worker.go:208` failed; the annotation requests the equivalent predicate form, not a behavioral change. This is a correctable delta finding, not an out-of-scope failure.
+- Independently verified facts: GitHub check-run annotation and job conclusions were read directly. The one-line diff is equivalent and `git diff --check` passes; full isolated acceptance is being repeated. An additional independent judgment on ignored harness tooling initially failed because its database-skip CLI rejection branch lacked a main-level assertion. A new TempCWD CLI test now asserts rejection for both `TestPG` and `TEST_DATABASE_URL` skips; leader `harness-static` exited 0 and the same tooling judgment rerun returned `# PASS`.
+- Decision and impact: Preserve original code-gate evidence for `aa1b309`; require a new deterministic/judgment pass before publishing the style correction. No requirements, provider choices, paid retry policy or production behavior change.
+- Next action: Complete post-CI acceptance and focused judgments, push the correction, and inspect CI on the corrected application commit.
+
+#### Checkpoint 2026-10-20: corrected candidate reverified and published
+
+- Event: The CI-requested predicate rewrite passed a complete independent rerun before publication as `0608ff4`.
+- Planner prediction: A failed delta check blocks closure; preserve findings and repeat deterministic and judgment checks after bounded correction.
+- Subagent claims: Independent post-CI quality returned `# PASS`; focused security returned `PASS` after proving identical truth table and evaluation order.
+- Orchestrator finding: Only `worker.go:208` differs from application cursor `aa1b309`; other frozen candidate files are unchanged. No functional or approval-dependent variation occurred.
+- Independently verified facts: `harness-verify` completed again, including all 44 canonical migrations, full Go race, 1,182 real-PG passing test events with 86 `TestPG` events, Wiki Pest 304/1,765 assertions, Dispatch 10/105, Pint, vet, gofmt and 757 PHP syntax checks. Coverage remains Go 294/298 changed lines (98.66%), PHP 240/264 (90.91%), Dispatch 38/38 (100%). The seven unrelated opt-in skips remain excluded. New manifest SHA-256: `28a1ea0a1bb44dff5e833ec08b7d718931b8b803449a09eb6ddb30b796fdb67e`; coverage report: `40620d98ffbc9b97568367aa23ebb7e94020bcb51301597519c8470aba8d6c59`. Root `harness-clean` exited 0; all task-label container, network, volume and image queries returned empty. Refetch confirmed target `alpha` unchanged before the normal non-forced feature push.
+- Decision and impact: Quality cursor advances to the corrected application commit `0608ff4`; prior style failure is resolved locally and awaits remote confirmation. Resources were not retained for CI.
+- Next action: Read the new CI conclusions, then publish trace-only closure evidence.
+
+#### Checkpoint 2026-10-20: phase 3 complete and CI confirmed
+
+- Event: All planned work, authorized publication and remote application verification are complete; the operation record is extended rather than replaced.
+- Planner prediction: Close only after verified implementation, documentation, applicable gates and cleanup, distinguishing unperformed paid/deployed acceptance.
+- Subagent claims: None newly accepted.
+- Orchestrator finding: The only remote style failure is resolved without behavior change. No unresolved quality or security blocker remains. Trace-only closure does not alter the reviewed application candidate.
+- Independently verified facts: [Control plane CI](https://github.com/digitalygo/envai-teams/actions/runs/39357445650), [execution plane CI](https://github.com/digitalygo/envai-teams/actions/runs/39357445819) and [release automation CI](https://github.com/digitalygo/envai-teams/actions/runs/39357445820) all concluded `success` for application commit `0608ff4f78f4cec3925e74c793e09f332e6d9cdb`. All seven check jobs passed: PHPUnit, Pint, Go race, debug UI/proxy contract, golangci-lint, edge integration and release Python tests. No task-owned runtime, image, volume, network or external build container remains. Documentation lint and diff checks pass.
+- Decision and impact: Mark phases 1 to 3 complete and publish the trace-only closure on the same feature branch. [Pull request 51](https://github.com/digitalygo/envai-teams/pull/51) targets `alpha` and remains open for review; no merge, release, deployment, production migration, paid model call or corpus retry occurred.
+- Next action: Maintainer review. Live-provider, companion cross-runtime and deployed PgBouncer acceptance remain outside this verified task.
+
 ## Plan-variation ledger
 
 ### Variation V-001: authorized server resumption and publication
@@ -188,12 +218,12 @@ The orchestrator alone updates this ledger. Preserve the planner baseline. Appen
 
 ### Final outcome
 
-Not completed.
+Completed and published on `feature/wiki-direct-indexing-summaries` in [pull request 51](https://github.com/digitalygo/envai-teams/pull/51). Application commit `0608ff4` passes all seven remote CI checks. Initial checkpoint `a62197d`, hardening/verification `aa1b309` and equivalent CI style correction `0608ff4` preserve the complete feature history without force-pushing.
 
 ### Quality and security evidence
 
-Deterministic checks passed, independent quality `# PASS` and focused security `PASS` for the unchanged 40-file manifest `3e15ee297270e5f85ad161db05fcec147dd7da63e788d5bd6d873e455336cac8`. Full evidence and limitations are in the phase 2 completion checkpoint. No live-provider, companion cross-runtime, deployed PgBouncer or production acceptance is claimed.
+Initial deterministic, quality `# PASS` and focused security `PASS` cover 40-file manifest `3e15ee297270e5f85ad161db05fcec147dd7da63e788d5bd6d873e455336cac8`. After the one-line CI correction, all deterministic checks and both judgments passed again for manifest `28a1ea0a1bb44dff5e833ec08b7d718931b8b803449a09eb6ddb30b796fdb67e`; coverage report SHA-256 is `40620d98ffbc9b97568367aa23ebb7e94020bcb51301597519c8470aba8d6c59`. Ignored verification tooling also received independent `# PASS` after its CLI skip-rejection test correction. Full evidence and limitations remain in the checkpoints. No live-provider, companion cross-runtime, deployed PgBouncer or production acceptance is claimed.
 
 ### Operation record
 
-Extend `substrate/traces/operations/2026-10-19-single-document-decisions-classification.md` after verified completion.
+Extended [the existing classification operation record](../operations/2026-10-19-single-document-decisions-classification.md) with the summary/indexing extension, verification, cleanup and publication evidence.
