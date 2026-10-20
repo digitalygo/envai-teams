@@ -47,7 +47,7 @@ A native user message becomes an ordered content-part array:
 | MP3, WAV, AIFF, AAC, OGG, FLAC, M4A | `input_audio` with base64 data and format |
 | MP4, MPEG, MOV, WebM | `video_url` data URL |
 
-Chat upload currently accepts MD, TXT, CSV, PDF, MP3 and MP4 only. DOCX and XLSX are not claimed as native chat inputs. They remain valid original Wiki sources for a future agent tool, but a native chat message with such a file fails with `422 attachment_format_unsupported` before any paid provider request.
+Chat upload currently accepts MD, TXT, CSV, PDF, MP3 and MP4 only. DOCX and XLSX are not claimed as native chat inputs. They remain valid original Wiki sources for a future agent tool, but uploading such a file is rejected at upload with `422 unsupported_native_format`; the message stage never sees it.
 
 Every request that contains a PDF includes the explicit native parser plugin:
 

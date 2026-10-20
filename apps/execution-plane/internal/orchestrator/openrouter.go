@@ -69,7 +69,7 @@ func NewOpenRouterClient(apiKey, baseURL string) *OpenRouterClient {
 // *ProviderError with a bounded, key-redacted body.
 func (c *OpenRouterClient) Chat(ctx context.Context, model string, messages []Message, tools []Tool) (out ProviderResponse, err error) {
 	nativeFiles := messagesHaveNativeFiles(messages)
-	wire, err := buildWireChatRequestWithFiles(ctx, c.files, model, messages, tools, false)
+	wire, err := buildWireChatRequestWithFilesAndPolicy(ctx, c.files, model, messages, tools, false, chatProviderPolicy(ctx))
 	if err != nil {
 		return ProviderResponse{}, err
 	}
@@ -119,7 +119,7 @@ func (c *OpenRouterClient) Chat(ctx context.Context, model string, messages []Me
 // yields *ProviderError.
 func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, messages []Message, tools []Tool, onDelta func(delta string) error) (out ProviderResponse, err error) {
 	nativeFiles := messagesHaveNativeFiles(messages)
-	wire, err := buildWireChatRequestWithFiles(ctx, c.files, model, messages, tools, true)
+	wire, err := buildWireChatRequestWithFilesAndPolicy(ctx, c.files, model, messages, tools, true, chatProviderPolicy(ctx))
 	if err != nil {
 		return out, err
 	}
@@ -270,10 +270,6 @@ func redactBinaryPayloads(s string) string {
 	return longBase64.ReplaceAllString(s, "[REDACTED_BINARY]")
 }
 
-// statusError turns a provider non-2xx response into a *ProviderError. When
-// the request carried native files the provider body is never echoed in any
-// encoding; only the HTTP status plus pattern-validated, non-content code and
-// request id fields survive.
 func (c *OpenRouterClient) statusError(code int, r io.Reader, nativeFiles bool) *ProviderError {
 	body, _ := io.ReadAll(io.LimitReader(r, maxErrorBodyBytes))
 	s := string(body)
@@ -291,9 +287,6 @@ func (c *OpenRouterClient) statusError(code int, r io.Reader, nativeFiles bool) 
 	return &ProviderError{StatusCode: code, Body: s}
 }
 
-// midStreamProviderError sanitizes an in-stream provider error event the same
-// way as a pre-stream HTTP error: native-file requests never see provider
-// error text, only the bounded status plus validated non-content fields.
 func midStreamProviderError(raw []byte, apiKey string) error {
 	payload := string(raw)
 	if apiKey != "" {
@@ -469,14 +462,39 @@ type wireChatRequest struct {
 	Plugins       []wirePlugin                `json:"plugins,omitempty"`
 }
 
+type chatOptions struct {
+	providerPolicy *openrouter.ProviderRouting
+}
+
+type chatOptionsKey struct{}
+
+func withChatOptions(ctx context.Context, options chatOptions) context.Context {
+	return context.WithValue(ctx, chatOptionsKey{}, options)
+}
+
+func chatProviderPolicy(ctx context.Context) openrouter.ProviderRouting {
+	if options, ok := ctx.Value(chatOptionsKey{}).(chatOptions); ok && options.providerPolicy != nil {
+		return *options.providerPolicy
+	}
+
+	return openrouter.Policy()
+}
+
 func buildWireChatRequest(model string, messages []Message, tools []Tool, stream bool) wireChatRequest {
-	w, _ := buildWireChatRequestWithFiles(context.Background(), nil, model, messages, tools, stream)
+	return buildWireChatRequestWithPolicy(model, messages, tools, stream, openrouter.Policy())
+}
+
+func buildWireChatRequestWithPolicy(model string, messages []Message, tools []Tool, stream bool, policy openrouter.ProviderRouting) wireChatRequest {
+	w, _ := buildWireChatRequestWithFilesAndPolicy(context.Background(), nil, model, messages, tools, stream, policy)
 	return w
 }
 
 func buildWireChatRequestWithFiles(ctx context.Context, resolver FileResolver, model string, messages []Message, tools []Tool, stream bool) (wireChatRequest, error) {
+	return buildWireChatRequestWithFilesAndPolicy(ctx, resolver, model, messages, tools, stream, openrouter.Policy())
+}
+
+func buildWireChatRequestWithFilesAndPolicy(ctx context.Context, resolver FileResolver, model string, messages []Message, tools []Tool, stream bool, policy openrouter.ProviderRouting) (wireChatRequest, error) {
 	w := wireChatRequest{Model: model, Stream: stream}
-	policy := openrouter.Policy()
 	if messagesHaveNativeFiles(messages) {
 		allow := false
 		policy.AllowFallbacks = &allow

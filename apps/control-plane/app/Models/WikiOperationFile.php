@@ -30,6 +30,7 @@ class WikiOperationFile extends Model
             'ordinal' => 'integer',
             'batch_index' => 'integer',
             'source_revision' => 'integer',
+            'source_summary' => 'array',
             'cleaning_confirmed_at' => 'immutable_datetime',
         ];
     }

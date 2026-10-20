@@ -92,6 +92,10 @@ func (r *ManagedRunner) reconcileManaged(ctx context.Context, actor wiki.Actor, 
 	var result wiki.Outcome
 	err := r.Wiki.Domain.Call(ctx, actor, action, args, &result)
 	if err == nil {
+		if result.FileID != file.ID {
+			return false, &wiki.DomainError{Code: "confirmation_mismatch", Message: "application result does not confirm the assigned source"}
+		}
+
 		return result.Status == "succeeded" || result.Status == "withdrawn", nil
 	}
 	switch wiki.ErrorCode(err) {

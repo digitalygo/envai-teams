@@ -208,6 +208,7 @@ class RawObjectStore
                 $versionId = $object['VersionId'] ?? null;
                 if (! is_string($versionId) || $versionId === '') {
                     $failed = true;
+
                     continue;
                 }
                 try {

@@ -173,12 +173,13 @@ With `chat_attachments` enabled, retain the message idempotency key and exact te
 
 | Code | Meaning |
 | --- | --- |
+| `unsupported_native_format` (`422`) | The uploaded original has no native chat mapping. Upload is rejected before storage; accepted chat upload formats are MD, TXT, CSV, PDF, MP3 and MP4. |
 | `attachment_not_ready` (`409`) | A selected legacy conversion is pending, or the original is not ready. |
 | `attachment_failed` (`409`) | A selected legacy conversion failed; resolve it or explicitly remove that file. |
 | `attachment_unavailable` (`409`) | The selected original is withdrawn or expired. |
 | `attachment_retry_not_permitted` (`409`) | Native attachments cannot be retried. Legacy conversions are rejected when successful, still scheduled, uncertain, withdrawn, expired, or otherwise ineligible for another attempt. |
 | `attachment_original_resource_limit` (`422`) | One original or the total original byte budget exceeds the configured native transport limit. No paid request starts. |
-| `attachment_format_unsupported` (`422`) | The original format has no native provider mapping, or the model lacks the required input modality. No paid request starts. |
+| `attachment_format_unsupported` (`422`) | The original format has no native provider mapping. No paid request starts. |
 | `attachment_model_unsupported` (`422`) | The resolved model does not advertise the required input modality. The model is never changed automatically. |
 | `attachment_capability_unavailable` (`503`) | Model capability metadata could not be resolved. The turn fails closed before provider transport. |
 | `attachment_checksum_mismatch` (`409` or `503`) | A requested or stored accepted-input checksum or length does not match. No bytes are sent. |

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -87,6 +88,21 @@ func TestOpenRouterNativePDFCarriesExactBytesAndForcedNativeEngine(t *testing.T)
 				t.Fatalf("only = %v", only)
 			}
 		})
+	}
+}
+
+func TestBuildWireChatRequestWithFilesKeepsDefaultNativePolicy(t *testing.T) {
+	data := []byte("%PDF-1.7\nsynthetic helper original\n")
+	file, resolve := nativeFile(data, "application/pdf", "synthetic.pdf")
+	request, err := buildWireChatRequestWithFiles(context.Background(), resolverFunc(resolve), "model", []Message{{Role: "user", Content: "Read", Files: []attachments.NativeFile{file}}}, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(request.Provider.Only, openrouter.TrustedProviders()) || request.Provider.AllowFallbacks == nil || *request.Provider.AllowFallbacks {
+		t.Fatalf("provider = %+v, want the default trusted policy without fallbacks", request.Provider)
+	}
+	if len(request.Plugins) != 1 || request.Plugins[0].ID != "file-parser" || request.Plugins[0].PDF == nil || request.Plugins[0].PDF.Engine != "native" {
+		t.Fatalf("plugins = %+v, want only the native PDF parser", request.Plugins)
 	}
 }
 
@@ -176,6 +192,63 @@ func TestNativeFileFailuresHappenBeforePaidTransport(t *testing.T) {
 			var failure *attachments.Error
 			if !errors.As(err, &failure) || failure.Code != tc.code || calls != 0 {
 				t.Fatalf("err = %v calls = %d", err, calls)
+			}
+		})
+	}
+}
+
+func TestOpenRouterNativePDFHonorsCallerPolicyAndKeepsPrivacy(t *testing.T) {
+	data := []byte("%PDF-1.7\nsynthetic policy original\n")
+	file, resolve := nativeFile(data, "application/pdf", "synthetic.pdf")
+	encoded := base64.StdEncoding.EncodeToString(data)
+	dataURL := "data:application/pdf;base64," + encoded
+	for _, stream := range []bool{false, true} {
+		t.Run(map[bool]string{false: "chat", true: "stream"}[stream], func(t *testing.T) {
+			only := []string{"google-ai-studio", "anthropic"}
+			order := []string{"anthropic", "google-ai-studio"}
+			allow := true
+			policy := openrouter.ProviderRouting{Only: append([]string(nil), only...), Order: append([]string(nil), order...), AllowFallbacks: &allow}
+			ctx := withChatOptions(context.Background(), chatOptions{providerPolicy: &policy})
+			var raw []byte
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ = io.ReadAll(r.Body)
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, privacyProviderErrorBody(encoded, dataURL))
+			}))
+			defer server.Close()
+			client := NewOpenRouterClient("sk", server.URL)
+			client.SetFileResolver(resolverFunc(resolve))
+			messages := []Message{{Role: "user", Content: "Read this", Files: []attachments.NativeFile{file}}}
+			var err error
+			if stream {
+				_, err = client.ChatStream(ctx, "model", messages, nil, func(string) error { return nil })
+			} else {
+				_, err = client.Chat(ctx, "model", messages, nil)
+			}
+			assertProviderErrorPrivacy(t, err, http.StatusBadRequest, privacyErrorCode, encoded, dataURL)
+
+			body := decodeCapturedBody(t, raw)
+			provider := body["provider"].(map[string]any)
+			if got := provider["only"].([]any); !slices.Equal(got, []any{"google-ai-studio", "anthropic"}) {
+				t.Fatalf("provider.only = %v, want the caller policy", got)
+			}
+			if got := provider["order"].([]any); !slices.Equal(got, []any{"anthropic", "google-ai-studio"}) {
+				t.Fatalf("provider.order = %v, want the caller policy", got)
+			}
+			if provider["allow_fallbacks"] != false {
+				t.Fatalf("provider.allow_fallbacks = %v, want false for native files", provider["allow_fallbacks"])
+			}
+			if !allow || !slices.Equal(policy.Only, only) || !slices.Equal(policy.Order, order) {
+				t.Fatal("native request mutated the caller policy")
+			}
+			plugins := body["plugins"].([]any)
+			plugin := plugins[0].(map[string]any)
+			if len(plugins) != 1 || plugin["id"] != "file-parser" || plugin["pdf"].(map[string]any)["engine"] != "native" {
+				t.Fatalf("plugins = %v, want only the native PDF parser", plugins)
+			}
+			content := body["messages"].([]any)[0].(map[string]any)["content"].([]any)
+			if content[1].(map[string]any)["file"].(map[string]any)["file_data"] != dataURL {
+				t.Fatal("native PDF bytes were not preserved")
 			}
 		})
 	}

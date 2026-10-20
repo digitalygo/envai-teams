@@ -43,6 +43,10 @@ func managedActor() wiki.Actor {
 	return wiki.Actor{UserID: "user", WorkspaceID: "workspace", OperationID: "operation", ClaimToken: "claim", Fence: 1, Phase: "inbox"}
 }
 
+func managedInboxFile() wiki.AssignedFile {
+	return wiki.AssignedFile{ID: "file", Path: "inbox/file.md", ClassificationStatus: "new_category", SummaryDescription: "prepared summary"}
+}
+
 func TestManagedRuntimeSequentialForegroundAndInjectedDispatch(t *testing.T) {
 	domain := &managedDomain{}
 	order := []string{}
@@ -76,7 +80,7 @@ func TestManagedRuntimeSequentialForegroundAndInjectedDispatch(t *testing.T) {
 		return ProviderResponse{Message: AssistantMessage{Content: "indexed"}}, nil
 	})
 	runner := &ManagedRunner{Provider: provider, Wiki: &wiki.Service{Domain: domain}, SupervisorModel: "supervisor-model", SubagentModel: "subagent-model"}
-	err := runner.RunFile(context.Background(), managedActor(), wiki.AssignedFile{ID: "file", Path: "inbox/file.md"})
+	err := runner.RunFile(context.Background(), managedActor(), managedInboxFile())
 	if err == nil || !strings.Contains(err.Error(), "already been delegated") {
 		t.Fatalf("multiple delegation not explicitly rejected: %v", err)
 	}
@@ -100,7 +104,7 @@ func TestManagedBackgroundDeniedBeforeAnySubagent(t *testing.T) {
 		return ProviderResponse{Message: AssistantMessage{Content: "done"}}, nil
 	})
 	runner := &ManagedRunner{Provider: provider, Wiki: &wiki.Service{Domain: domain}, SupervisorModel: "supervisor-model", SubagentModel: "subagent-model"}
-	if err := runner.RunFile(context.Background(), managedActor(), wiki.AssignedFile{ID: "file"}); err == nil || len(domain.calls) != 0 {
+	if err := runner.RunFile(context.Background(), managedActor(), managedInboxFile()); err == nil || len(domain.calls) != 0 {
 		t.Fatal("background delegation accepted", err)
 	}
 	if err := runner.RunFile(context.Background(), wiki.Actor{}, wiki.AssignedFile{}); err == nil {
@@ -132,7 +136,7 @@ func TestManagedValidRuntimeAndDomainFailure(t *testing.T) {
 				return ProviderResponse{Message: AssistantMessage{Content: "done"}}, nil
 			})
 			runner := &ManagedRunner{Provider: provider, Wiki: &wiki.Service{Domain: domain}, SupervisorModel: "supervisor-model", SubagentModel: "subagent-model"}
-			err := runner.RunFile(context.Background(), managedActor(), wiki.AssignedFile{ID: "file", Path: "inbox/file.md"})
+			err := runner.RunFile(context.Background(), managedActor(), managedInboxFile())
 			if (err != nil) != fail {
 				t.Fatal(err)
 			}
@@ -159,8 +163,12 @@ func TestManagedRuntimeUsesRoleModelsWithUsageScopes(t *testing.T) {
 			})
 			actor := managedActor()
 			actor.Phase = role
+			file := managedInboxFile()
+			if role == "outbox" {
+				file = wiki.AssignedFile{ID: "file", Path: "inbox/file.md"}
+			}
 			runner := &ManagedRunner{Provider: provider, Wiki: &wiki.Service{Domain: &managedDomain{}}, SupervisorModel: "supervisor-model", SubagentModel: "subagent-model"}
-			if err := runner.RunFile(context.Background(), actor, wiki.AssignedFile{ID: "file", Path: "inbox/file.md"}); err != nil {
+			if err := runner.RunFile(context.Background(), actor, file); err != nil {
 				t.Fatal(err)
 			}
 			want := "orchestrator:supervisor-model,subagent:subagent-model,orchestrator:supervisor-model"
@@ -185,6 +193,27 @@ func TestManagedRuntimeRejectsMissingRoleModelsBeforeProvider(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if err := runner.RunFile(context.Background(), managedActor(), wiki.AssignedFile{ID: "file"}); err == nil {
 				t.Fatal("incomplete managed runtime accepted")
+			}
+		})
+	}
+}
+
+func TestManagedInboxRunFileRequiresNewCategoryBeforeProvider(t *testing.T) {
+	for name, file := range map[string]wiki.AssignedFile{
+		"pending":  {ID: "file", Path: "inbox/file.md"},
+		"assigned": {ID: "file", Path: "inbox/file.md", ClassificationStatus: "assigned", CategoryID: "cat", SummaryDescription: "prepared summary"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			provider := managedProviderFunc(func(context.Context, string, []Message, []Tool) (ProviderResponse, error) {
+				calls++
+
+				return ProviderResponse{}, errors.New("provider must not be called")
+			})
+			runner := &ManagedRunner{Provider: provider, Wiki: &wiki.Service{Domain: &managedDomain{}}, SupervisorModel: "supervisor-model", SubagentModel: "subagent-model"}
+			err := runner.RunFile(context.Background(), managedActor(), file)
+			if err == nil || !strings.Contains(err.Error(), "new_category") || calls != 0 {
+				t.Fatal(err, calls)
 			}
 		})
 	}
@@ -216,6 +245,53 @@ func TestWikiToolMatrixSchemasAndReservedCollision(t *testing.T) {
 	}
 	if reservedTool("business_lookup") {
 		t.Fatal("ordinary client tool reserved")
+	}
+}
+
+func TestManagedChildRequiresAssignedCategoryForRawOperations(t *testing.T) {
+	cases := []struct {
+		name    string
+		file    wiki.AssignedFile
+		args    string
+		allowed bool
+	}{
+		{name: "create assigned", file: wiki.AssignedFile{ID: "file", ClassificationStatus: "assigned", CategoryID: "cat", SummaryDescription: "summary"}, args: `{"file_id":"file","name":"Topic","description":"Category","entry_description":"summary"}`},
+		{name: "upsert new category", file: wiki.AssignedFile{ID: "file", ClassificationStatus: "new_category", SummaryDescription: "summary"}, args: `{"file_id":"file","category_id":"cat","description":"summary"}`},
+		{name: "upsert pending", file: wiki.AssignedFile{ID: "file"}, args: `{"file_id":"file","category_id":"cat","description":"summary"}`},
+		{name: "upsert mismatched", file: wiki.AssignedFile{ID: "file", ClassificationStatus: "assigned", CategoryID: "cat"}, args: `{"file_id":"file","category_id":"other","description":"summary"}`},
+		{name: "upsert assigned", file: wiki.AssignedFile{ID: "file", ClassificationStatus: "assigned", CategoryID: "cat"}, args: `{"file_id":"file","category_id":"cat","description":"summary"}`, allowed: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := []string{}
+			domain := ordinaryWikiDomain(func(_ context.Context, _ wiki.Actor, action string, _, output any) error {
+				calls = append(calls, action)
+				if output == nil {
+					return nil
+				}
+				encoded, _ := json.Marshal(map[string]any{"category_id": "cat", "entry_id": "entry", "type": "raw"})
+				return json.Unmarshal(encoded, output)
+			})
+			responses := 0
+			provider := managedProviderFunc(func(context.Context, string, []Message, []Tool) (ProviderResponse, error) {
+				responses++
+				if responses == 1 {
+					name := "wiki_upsert_raw_reference"
+					if tc.name == "create assigned" {
+						name = "wiki_create_category_with_raw"
+					}
+					return ProviderResponse{Message: AssistantMessage{ToolCalls: []ToolCall{{ID: "call", Name: name, Arguments: tc.args}}}}, nil
+				}
+				return ProviderResponse{Message: AssistantMessage{Content: "done"}}, nil
+			})
+			runner := &ManagedRunner{Provider: provider, Wiki: &wiki.Service{Domain: domain}, SupervisorModel: "supervisor", SubagentModel: "subagent"}
+			if _, err := runner.runChild(context.Background(), managedActor(), tc.file); err != nil {
+				t.Fatal(err)
+			}
+			if tc.allowed != (len(calls) == 1) {
+				t.Fatalf("domain calls = %v allowed=%v", calls, tc.allowed)
+			}
+		})
 	}
 }
 

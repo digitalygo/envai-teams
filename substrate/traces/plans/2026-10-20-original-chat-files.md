@@ -17,12 +17,12 @@ last_updated_at: 2026-10-20
 - **Status:** In progress.
 - **Baseline identity:** 2026-10-20-original-chat-files, version 1.
 - **Execution baseline:** Clean Envai feature/native-chat-files worktree from origin/alpha at 2e388c28db9a2b5ffb87395459e6571cebac833b. Separate clean PHP SDK feature/native-chat-files checkout from origin/main at 80e0ade2a0fa479efca8a715a8adb15a184048d6. BudgetMind retains its approved dirty feature/movements worktrees.
-- **Active phase:** Phase 1: recover isolated verification setup and implement the Envai original-file contract.
-- **Last verified checkpoint:** Research and governance scope reviewed; original and SDK worktrees verified. The interrupted setup left only ignored verification resources, not source changes.
-- **Last successful checks:** Git baseline/default-ref checks; code and official provider contract inspection.
-- **Open blockers:** None to development. SDK publication and deployment are separate approvals, not implied by development permission.
-- **Required approvals and gates:** User approved original files directly to the model, no automatic OCR, and a separate Envai worktree. OCR tools are explicitly future work. Preserve other checkout work, consumer previews, production data and credentials. Independent delta tests, coverage, quality and focused security gates required.
-- **Next action:** Finish owned test environment, then implement the coupled server contract and SDK support with separate owners.
+- **Active phase:** Server and SDK publication; BudgetMind final integration verification.
+- **Last verified checkpoint:** Envai quality PASS and security PASS; SDK quality/security and all remote CI checks PASS. SDK PR 11 is open. Envai incorporates current alpha a220413 with a verified provider-policy merge.
+- **Last successful checks:** Envai 2962 PHP tests passed with 13 existing skips, Go full race/vet passed, UI/scenario suites passed; SDK PHP 8.2 quality and PHP 8.5 tests/coverage passed locally, full PHP matrix passed in GitHub CI. BudgetMind backend full coverage passed; frontend admission corrections await final independent closure.
+- **Open blockers:** None for opening Envai/SDK PRs. Merge, tagged SDK release and production deployment remain separate steps; the consumer currently uses an explicit exact-SHA development pin, not a fabricated release.
+- **Required approvals and gates:** User explicitly authorized committing/pushing feature branches and opening Envai plus SDK pull requests. No merge, default-branch push, production migration or paid probe is authorized. OCR tools remain future work. Preserve unrelated tenancy work and user previews.
+- **Next action:** Open the verified Envai PR, finish BudgetMind quality closure, record deployment prerequisites and clean up owned test resources.
 
 ## Planner baseline
 
@@ -112,7 +112,35 @@ Only the orchestrator updates this ledger. The baseline remains immutable. Subag
 
 ### Phase 4 execution checkpoints
 
+#### Checkpoint 2026-10-20: server and SDK accepted for pull requests
+
+- **Event:** Coupled original-file implementation and correction loops completed; publication explicitly authorized by the user.
+- **Planner prediction:** Original byte delivery, private scoped snapshots and explicit source staging replace conversion without changing ordinary wiki behavior.
+- **Subagent claims:** Initial server implementation and SDK support; bounded corrections for durable snapshot intent, timestamp precision, native provider-error privacy, and upstream policy merge.
+- **Orchestrator finding:** Initial private snapshot copy-before-record was unsafe and was rejected. The corrected flow commits planned keys before I/O and uses pending/ready state, fenced claims and recoverable cleanup. A real exact-expiry regression required microsecond PostgreSQL timestamps. Native retry is 409 rather than a fabricated conversion. Freeform native-file provider errors are redacted. Upstream wiki summary routing and native PDF-only processing are preserved together.
+- **Independently verified facts:** Envai final merged tree passes 2962 PHP tests, 13 original skips, 13948 assertions, full Go race/vet, 158 debug UI and 23 scenario tests. PHP changed statements 321/349 (91.98%), affected APR 100%; Go changed blocks 279/308 (90.58%) before the merge, with its additional 17 executable lines independently covered. A final 36-test PHP run and a fresh Go race run cover comment/format-only corrections. SDK local checks pass on PHP 8.2/8.5 with 2244 cases, 9045 assertions and 169 optional integration skips; delta 40/43 (93.02%). All SDK GitHub CI jobs, including PHP 8.2 through 8.5 and database adapters, subsequently pass.
+- **Decision and impact:** Envai quality PASS binds package 1ca92b4273f22c64654844d9fc46deaf76f8e0ff3b6547d258133e3b93c325cc, 60 paths. Security PASS binds identical executable tokens before two comment blocks and error-reference documentation were corrected. SDK quality/security PASS binds 19ef2713b077b330ed94c0b0f0aa81c427dc02182bb9ee13b67c46c31d336914. SDK PR 11 is open at commit 68c048bd2e7877ad8929c75eaa47b70143b37563; it is not merged or released. BudgetMind source integration uses that explicit development commit and still needs final consumer review closure.
+- **Next action:** Publish Envai feature PR to alpha, then finish consumer evidence and resource cleanup. Do not imply that production behavior has already changed.
+
 ## Plan-variation ledger
+
+### Variation V-001: integrate intervening alpha wiki changes
+
+- **Baseline reference:** Execution began at alpha 2e388c2.
+- **Discovered evidence:** Pre-publication fetch found seven new commits through a220413, introducing direct wiki indexing/summary policy. One conflict affected the OpenRouter request builder; the other overlaps merged cleanly.
+- **Decision:** Preserve the feature checkpoint 4971161 and merge current alpha. Combine context-specific provider routing with native file resolution, native PDF engine and disabled fallback; do not overwrite upstream wiki behavior.
+- **Scope and downstream impact:** One Go file and dedicated regression tests; full merged-tree checks repeated. Existing migrations and the colleague's dirty checkout remain untouched.
+- **Approval:** Existing user PR authorization covers bringing the feature branch up to its target; no default-branch publication or deployment.
+- **Resolution:** Independent merged-tree tests and final quality/security closure passed.
+
+### Variation V-002: reproducible development SDK pin
+
+- **Baseline reference:** Consumer integration must not pretend an unreleased SDK is installed.
+- **Discovered evidence:** SDK PR 11 is published and all CI is green, but no tagged release exists yet.
+- **Decision:** The consumer uses the official remote feature branch pinned to exact commit 68c048bd2e7877ad8929c75eaa47b70143b37563. No path repository, vendor patch or fake version alias.
+- **Scope and downstream impact:** Only the SDK package changes in the consumer lock; a real tagged release must replace the development pin before coordinated publication. Native admission rejects older servers rather than restoring OCR fallback.
+- **Approval:** User authorized necessary SDK updates and opening the two PRs, not merging them or deploying production.
+- **Resolution:** Development integration is tested; release replacement remains an explicit publication prerequisite.
 
 ## Closure evidence
 

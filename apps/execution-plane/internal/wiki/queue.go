@@ -48,6 +48,7 @@ type AssignedFile struct {
 	Status               string `json:"status"`
 	CategoryID           string `json:"category_id,omitempty"`
 	ClassificationStatus string `json:"classification_status,omitempty"`
+	SummaryDescription   string `json:"summary_description,omitempty"`
 }
 
 type Queue struct {
@@ -198,15 +199,16 @@ func (q *Queue) Snapshot(ctx context.Context, op *Operation, phase string) ([]As
 		if err != nil {
 			return nil, err
 		}
-		size := op.InboxBatchSize
-		if phase == "outbox" {
-			size = op.OutboxBatchSize
-		}
-		if size <= 0 {
+		size := op.OutboxBatchSize
+		if phase == "outbox" && size <= 0 {
 			return nil, errors.New("wiki: invalid batch size")
 		}
 		for ordinal, file := range sources {
-			_, err = tx.Exec(ctx, `INSERT INTO wiki_operation_files (id,operation_id,workspace_id,file_id,phase,ordinal,batch_index,assigned_path,source_revision,status,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',clock_timestamp(),clock_timestamp())`, usage.ID("wof_"), actor.OperationID, actor.WorkspaceID, file.ID, phase, ordinal+1, ordinal/size, file.Path, file.Revision)
+			batch := 0
+			if phase == "outbox" {
+				batch = ordinal / size
+			}
+			_, err = tx.Exec(ctx, `INSERT INTO wiki_operation_files (id,operation_id,workspace_id,file_id,phase,ordinal,batch_index,assigned_path,source_revision,status,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',clock_timestamp(),clock_timestamp())`, usage.ID("wof_"), actor.OperationID, actor.WorkspaceID, file.ID, phase, ordinal+1, batch, file.Path, file.Revision)
 			if err != nil {
 				return nil, err
 			}
@@ -284,7 +286,7 @@ func (q *Queue) SaveClassifications(ctx context.Context, actor Actor, results []
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE wiki_operation_files SET category_id=NULLIF($4,''),classification_status=$5,updated_at=clock_timestamp() WHERE operation_id=$1 AND phase=$2 AND file_id=$3 AND status IN ('pending','running')`, actor.OperationID, actor.Phase, result.FileID, result.CategoryID, status)
+		_, err = tx.Exec(ctx, `UPDATE wiki_operation_files SET category_id=NULLIF($4,''),classification_status=$5,updated_at=clock_timestamp() WHERE operation_id=$1 AND phase=$2 AND file_id=$3 AND status IN ('pending','running','deferred')`, actor.OperationID, actor.Phase, result.FileID, result.CategoryID, status)
 		if err != nil {
 			return err
 		}
@@ -332,7 +334,7 @@ func (q *Queue) MarkClassifying(ctx context.Context, actor Actor, documents []Cl
 		return err
 	}
 	for _, document := range documents {
-		_, err = tx.Exec(ctx, `UPDATE wiki_operation_files SET classification_status='submitting',updated_at=clock_timestamp() WHERE operation_id=$1 AND phase=$2 AND file_id=$3 AND status='pending'`, actor.OperationID, actor.Phase, document.FileID)
+		_, err = tx.Exec(ctx, `UPDATE wiki_operation_files SET classification_status='submitting',updated_at=clock_timestamp() WHERE operation_id=$1 AND phase=$2 AND file_id=$3 AND status IN ('pending','running','deferred')`, actor.OperationID, actor.Phase, document.FileID)
 		if err != nil {
 			return err
 		}

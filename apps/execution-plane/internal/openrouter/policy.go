@@ -4,6 +4,8 @@ import "slices"
 
 const DefaultAllowFallbacks = true
 
+const ScaleDownSummaryModel = "scaledown/summarize"
+
 type ProviderRouting struct {
 	Order          []string `json:"order,omitempty"`
 	Only           []string `json:"only"`
@@ -59,4 +61,9 @@ func Policy() ProviderRouting {
 		Only:           TrustedProviders(),
 		AllowFallbacks: &allow,
 	}
+}
+
+func SummaryPolicy() ProviderRouting {
+	allow := false
+	return ProviderRouting{Only: []string{"scaledown"}, AllowFallbacks: &allow}
 }

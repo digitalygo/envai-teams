@@ -151,3 +151,21 @@ func TestPolicyWireJSONIsExplicit(t *testing.T) {
 		t.Fatalf("policy JSON must not pin an order: %v", body)
 	}
 }
+
+func TestSummaryPolicyScopesScaleDownWithoutChangingOrdinaryPolicy(t *testing.T) {
+	summary := SummaryPolicy()
+	if !slices.Equal(summary.Only, []string{"scaledown"}) {
+		t.Fatalf("summary only = %v", summary.Only)
+	}
+	if summary.AllowFallbacks == nil || *summary.AllowFallbacks {
+		t.Fatalf("summary allow_fallbacks = %v, want explicit false", summary.AllowFallbacks)
+	}
+	summary.Only[0] = "mutated"
+	if !slices.Equal(SummaryPolicy().Only, []string{"scaledown"}) {
+		t.Fatal("summary policy shared its only slice")
+	}
+	ordinary := Policy()
+	if !slices.Equal(ordinary.Only, canonicalTrustedProviders) || ordinary.AllowFallbacks == nil || !*ordinary.AllowFallbacks {
+		t.Fatalf("ordinary policy = %+v", ordinary)
+	}
+}

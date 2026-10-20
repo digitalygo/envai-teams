@@ -144,6 +144,7 @@ final class AcceptedInputStore
         foreach ($files as $file) {
             if (! is_array($file) || ! is_string($file['storage_disk'] ?? null) || ! is_string($file['storage_key'] ?? null)) {
                 $failed = true;
+
                 continue;
             }
             $keys[$file['storage_disk'].'|'.$file['storage_key']] = [$file['storage_disk'], $file['storage_key']];
