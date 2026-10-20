@@ -34,13 +34,18 @@ func (r *ManagedRunner) RunFile(ctx context.Context, actor wiki.Actor, file wiki
 	if r.Provider == nil || r.Wiki == nil || r.SupervisorModel == "" || r.SubagentModel == "" {
 		return errors.New("managed runtime is not configured")
 	}
-	if actor.Role() == "inbox" && file.ClassificationStatus == "new_category" && strings.TrimSpace(file.SummaryDescription) == "" {
-		return errors.New("managed inbox requires a prepared summary description")
-	}
 	if recovered, err := r.reconcileManaged(ctx, actor, file); err != nil {
 		return err
 	} else if recovered {
 		return nil
+	}
+	if actor.Role() == "inbox" {
+		if file.ClassificationStatus != "new_category" {
+			return errors.New("managed inbox requires a new_category assignment")
+		}
+		if strings.TrimSpace(file.SummaryDescription) == "" {
+			return errors.New("managed inbox requires a prepared summary description")
+		}
 	}
 	assignment, _ := json.Marshal(file)
 	history := []Message{{Role: "system", Content: managedSupervisorPrompt}, {Role: "user", Content: string(assignment)}}
@@ -136,11 +141,20 @@ func (r *ManagedRunner) runChild(ctx context.Context, actor wiki.Actor, file wik
 					if call.Name == "wiki_confirm_inbox_file" && args["path"] != file.Path {
 						err = errors.New("confirmation outside assigned path")
 					}
-					if call.Name == "wiki_create_category_with_raw" && file.SummaryDescription != "" {
-						if args == nil {
-							args = map[string]any{}
+					if call.Name == "wiki_create_category_with_raw" {
+						if sourceID, ok := args["file_id"].(string); !ok || sourceID != file.ID || file.ClassificationStatus != "new_category" || strings.TrimSpace(file.SummaryDescription) == "" {
+							err = errors.New("new category requires the assigned new_category source and prepared summary")
 						}
-						args["entry_description"] = file.SummaryDescription
+						if err == nil {
+							args["entry_description"] = file.SummaryDescription
+						}
+					}
+					if call.Name == "wiki_upsert_raw_reference" {
+						categoryID, _ := args["category_id"].(string)
+						sourceID, sourceOK := args["file_id"].(string)
+						if !sourceOK || sourceID != file.ID || file.ClassificationStatus != "assigned" || file.CategoryID == "" || categoryID != file.CategoryID {
+							err = errors.New("raw upsert requires the assigned existing category")
+						}
 					}
 					if err == nil {
 						result, err = r.Wiki.Execute(ctx, actor, call.Name, args)

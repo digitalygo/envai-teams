@@ -38,11 +38,12 @@ final class DispatchWikiRequest extends FormRequest
             $rules['arguments.'.$field] = ['sometimes', 'nullable', 'string'];
         }
         $rules['arguments.source_checksum'] = ['sometimes', 'nullable', 'regex:/^[a-f0-9]{64}$/D'];
-        foreach (['expected_fence', 'expected_revision', 'catalog_revision', 'from', 'to'] as $field) {
+        foreach (['expected_fence', 'expected_revision', 'catalog_revision', 'source_revision', 'from', 'to'] as $field) {
             $rules['arguments.'.$field] = ['sometimes', 'integer', 'min:0'];
         }
         $rules['arguments.expected_checksum'] = ['sometimes', 'nullable', 'regex:/^[a-f0-9]{64}$/D'];
         $rules['arguments.renew_lease'] = ['sometimes', 'boolean'];
+        $rules['arguments.invocable'] = ['sometimes', 'boolean'];
         $rules['arguments.all'] = ['sometimes', 'boolean'];
         $rules['arguments.type'] = ['sometimes', 'in:raw,artifact'];
         $rules['arguments.phases'] = ['sometimes', 'array'];

@@ -1,6 +1,7 @@
 ---
 status: completed
 created_at: 2026-10-19
+updated_at: 2026-10-20
 files_edited:
   - apps/execution-plane/internal/wiki/classifier.go
   - apps/execution-plane/internal/wiki/worker.go
@@ -11,10 +12,48 @@ files_edited:
   - apps/execution-plane/docs/scaledown-classifier-validation.md
   - docs/guides/workspace-knowledge.md
   - substrate/traces/plans/2026-10-19-single-document-decisions-classification.md
+  - apps/control-plane/app/Services/Wiki/SourceSummaryService.php
+  - apps/control-plane/app/Services/Wiki/WikiDispatch.php
+  - apps/control-plane/app/Services/Wiki/SourceLifecycleService.php
+  - apps/control-plane/app/Http/Requests/v1/Wiki/DispatchWikiRequest.php
+  - apps/control-plane/app/Models/WikiOperationFile.php
+  - apps/control-plane/config/wiki.php
+  - apps/control-plane/database/migrations/2026_10_19_000001_add_source_summary_to_wiki_operation_files.php
+  - apps/control-plane/tests/Unit/Wiki/SourceSummaryTest.php
+  - apps/control-plane/tests/Unit/Wiki/SourceLifecycleTest.php
+  - apps/control-plane/tests/Unit/Wiki/SchemaConstraintsTest.php
+  - apps/control-plane/tests/Feature/Http/Actions/v1/Wiki/DispatchWikiActionTest.php
+  - apps/execution-plane/internal/wiki/summary.go
+  - apps/execution-plane/internal/wiki/queue.go
+  - apps/execution-plane/internal/wiki/domain.go
+  - apps/execution-plane/internal/wiki/tools.go
+  - apps/execution-plane/internal/wiki/service_test.go
+  - apps/execution-plane/internal/wiki/worker_test.go
+  - apps/execution-plane/internal/wiki/worker_summary_test.go
+  - apps/execution-plane/internal/orchestrator/summary.go
+  - apps/execution-plane/internal/orchestrator/summary_test.go
+  - apps/execution-plane/internal/orchestrator/openrouter.go
+  - apps/execution-plane/internal/orchestrator/openrouter_policy_test.go
+  - apps/execution-plane/internal/orchestrator/managed_run.go
+  - apps/execution-plane/internal/orchestrator/managed_run_test.go
+  - apps/execution-plane/internal/orchestrator/managed_retry.go
+  - apps/execution-plane/internal/orchestrator/managed_retry_test.go
+  - apps/execution-plane/internal/orchestrator/wiki_tools.go
+  - apps/execution-plane/internal/openrouter/policy.go
+  - apps/execution-plane/internal/openrouter/policy_test.go
+  - apps/execution-plane/internal/gateway/wiki.go
+  - apps/execution-plane/internal/gateway/wiki_test.go
+  - .env.example
+  - compose.yaml
+  - docs/wiki.md
+  - docs/reference/configuration.md
+  - docs/self-hosting/upgrades.md
+  - substrate/traces/plans/2026-10-19-inbox-direct-indexing-and-summaries.md
 rationale:
   - Enforce the user-required single-source Decisions boundary independently of legacy scheduling metadata.
   - Checkpoint successful classifications per document and preserve existing uncertain-outcome recovery.
   - Prevent shared multi-document provider context without truncating source content or changing provider routing.
+  - Extend singleton classification into ordered per-source indexing with durable dedicated summaries and deterministic existing-category promotion.
 supporting_docs:
   - AGENTS.md
   - .github/CONTRIBUTING.md
@@ -22,6 +61,9 @@ supporting_docs:
   - apps/control-plane/substrate/directives/auth/DRC-envai-aaas-auth-and-workspace-isolation.md
   - docs/contributing/testing.md
   - substrate/traces/plans/2026-10-19-single-document-decisions-classification.md
+  - substrate/traces/plans/2026-10-19-inbox-direct-indexing-and-summaries.md
+  - docs/wiki.md
+  - docs/reference/configuration.md
 ---
 
 # Single-document Decisions classification
@@ -67,3 +109,35 @@ The orchestrator inspected the actual source and test delta, independently execu
 The fixture used rootless Podman, an internal-only network with no host ports, synthetic credentials, and a new PostgreSQL 18 database whose 43 migrations were applied only by Laravel. A curated read-only named-volume snapshot avoided relabeling the source on the enforcing SELinux host. No root `.env`, customer corpus, credentials, or operational state artifacts were loaded into test containers. Local coverage profiles remain under ignored `tmp/single-document-decisions-verification/reports/` as optional workstation evidence, not shared repository inputs.
 
 All owned containers, network, five volumes, temporary image tags, and the superseded untagged test image were removed. The user Podman API socket and service, initially inactive and activated for verification, were restored to inactive. Unrelated images and build caches were not pruned.
+
+## Update 2026-10-20: direct inbox indexing and summaries
+
+### Summary of the indexing extension
+
+Resumed published checkpoint `a62197d` on the user-authorized `feature/wiki-direct-indexing-summaries` branch. Each source now reconciles completed work, reads the current catalog, classifies its complete original text, prepares or reuses a durable `scaledown/summarize` catalog description, then indexes directly into an existing category or uses the managed foreground team only to create a new category atomically with its first RAW entry. Inbox prepasses, collective reclassification and batch-size-dependent scheduling are removed; legacy public metadata, outbox batching and relevance-query batching remain compatible.
+
+### Reasoning for the summary boundary
+
+The server resumption independently found and corrected a generic Chat routing exception keyed only by model name, missing inference-content/checkpoint binding, optional ready-description hashes, inconsistent failure handling and incompletely exercised tests. ScaleDown routing is now purpose-scoped to the summary adapter. Ordinary Chat and Decisions retain their prior provider policies. The full source remains the classification input and RAW is never rewritten by the summary.
+
+One nullable JSONB column on `wiki_operation_files`, added only by Laravel migration `2026_10_19_000001`, records the owner nonce, source checksum/revision, requested model/prompt version, invocation identity and explicit summary state. A repeated begin cannot authorize inference again; ready descriptions are authoritative over tool arguments. Lost acknowledgments and uncertain submissions defer without automatic replay or an invented reset procedure. Source deletion clears derived summaries across assignments. Content does not enter accounting ledgers, Redis spool or event trace.
+
+### Impact of the indexing extension
+
+Apply the additive migration before starting updated consumers and keep summary settings consistent across PHP and Go. Input/output bounds reject oversized material rather than truncate it; arbitrary summary models and silent fallback are rejected. The existing historical demo-credential migration remains an unchanged production rollout blocker. This work does not authorize deployment, production migration, paid acceptance or replay of the earlier corpus.
+
+The detailed evidence is in the [summary execution plan](../plans/2026-10-19-inbox-direct-indexing-and-summaries.md). The original sections above describe the earlier classification-only patch and remain historical evidence, not claims about this schema-changing extension.
+
+### Extension validation and cleanup
+
+Independent root Makefile-extension verification used private rootless Podman resources, an internal-only network without published ports, synthetic settings and a build-generated zero-byte `.env`. No host `.env`, customer corpus or provider credential was loaded. Laravel applied all 44 canonical migrations to PostgreSQL 18.4 database `testing`, including the existing testing guard on the historical demo migration. Pest preflight confirmed the resolved database, absent `DB_URL` and no cached configuration.
+
+- Full Go module with race detection: passed.
+- Serial real-PostgreSQL wiki, usage, completions, chat and orchestrator suites: 1,182 passing test events, including 86 `TestPG` events, no failures or missing-DSN skips. Seven unrelated explicit opt-in companion/PgBouncer tests were skipped and are not counted as passed acceptance.
+- All Wiki unit/HTTP Pest: 304 passed, 1,765 assertions. Separate Dispatch suite: 10 passed, 105 assertions, no warnings.
+- Complete-feature coverage against original `2e388c2`: Go 294/298 changed instrumented lines (98.66%), PHP 240/264 executable changed lines (90.91%), Dispatch Action/Request 38/38 lines (100%). The unexecuted migration `down()` counts as uncovered. Go intersecting statements are 285/288 (98.96%).
+- Pint, Go vet, gofmt and syntax checks on 757 PHP files: passed. Node debug UI/scenario consumer tests passed. Markdown lint, 55 local link targets, 16 shell snippets and `git diff --check` passed.
+- Independent quality `# PASS` and focused read-only, response-only security `PASS` cover the unchanged 40-file manifest SHA-256 `3e15ee297270e5f85ad161db05fcec147dd7da63e788d5bd6d873e455336cac8`. Coverage evidence at review hashes to `59de0fe5ae8a0ad6b753a8d864c9affec85ccc89a909ad7b8b09e0895d10613c`.
+- Earlier fixture/test failures and the initial 78.19% Go changed-line result were retained as failure evidence and corrected without weakening assertions or coverage. Local reports remain under ignored `tmp/inbox-summary-verification/reports/`, not shared runtime inputs.
+
+Owned runtime containers, network, ten volumes, current/superseded test images and two stopped external Buildah scratch containers were removed. The latter required exact-ID, label/time-verified `podman rm --storage --force` after plain removal rejected their mounted state. No image was forced, no prune/global reset ran, and shared Podman/Herdr services and unrelated work were not stopped. Publication and CI confirmation follow the handoff authorization; no merge or release is implied.

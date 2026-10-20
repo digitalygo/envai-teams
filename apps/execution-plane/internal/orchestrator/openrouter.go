@@ -52,7 +52,7 @@ func NewOpenRouterClient(apiKey, baseURL string) *OpenRouterClient {
 // context yields ErrProviderContextCancelled; a non-2xx response yields
 // *ProviderError with a bounded, key-redacted body.
 func (c *OpenRouterClient) Chat(ctx context.Context, model string, messages []Message, tools []Tool) (out ProviderResponse, err error) {
-	reqBody, err := json.Marshal(buildWireChatRequest(model, messages, tools, false))
+	reqBody, err := json.Marshal(buildWireChatRequestWithPolicy(model, messages, tools, false, chatProviderPolicy(ctx)))
 	if err != nil {
 		return ProviderResponse{}, fmt.Errorf("provider: build chat request: %w", err)
 	}
@@ -97,7 +97,7 @@ func (c *OpenRouterClient) Chat(ctx context.Context, model string, messages []Me
 // cancelled context yields ErrProviderContextCancelled; a non-2xx response
 // yields *ProviderError.
 func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, messages []Message, tools []Tool, onDelta func(delta string) error) (out ProviderResponse, err error) {
-	reqBody, err := json.Marshal(buildWireChatRequest(model, messages, tools, true))
+	reqBody, err := json.Marshal(buildWireChatRequestWithPolicy(model, messages, tools, true, chatProviderPolicy(ctx)))
 	if err != nil {
 		return out, fmt.Errorf("provider: build chat request: %w", err)
 	}
@@ -285,9 +285,30 @@ type wireChatRequest struct {
 	Provider      *openrouter.ProviderRouting `json:"provider"`
 }
 
+type chatOptions struct {
+	providerPolicy *openrouter.ProviderRouting
+}
+
+type chatOptionsKey struct{}
+
+func withChatOptions(ctx context.Context, options chatOptions) context.Context {
+	return context.WithValue(ctx, chatOptionsKey{}, options)
+}
+
+func chatProviderPolicy(ctx context.Context) openrouter.ProviderRouting {
+	if options, ok := ctx.Value(chatOptionsKey{}).(chatOptions); ok && options.providerPolicy != nil {
+		return *options.providerPolicy
+	}
+
+	return openrouter.Policy()
+}
+
 func buildWireChatRequest(model string, messages []Message, tools []Tool, stream bool) wireChatRequest {
+	return buildWireChatRequestWithPolicy(model, messages, tools, stream, openrouter.Policy())
+}
+
+func buildWireChatRequestWithPolicy(model string, messages []Message, tools []Tool, stream bool, policy openrouter.ProviderRouting) wireChatRequest {
 	w := wireChatRequest{Model: model, Stream: stream}
-	policy := openrouter.PolicyForModel(model)
 	w.Provider = &policy
 	if stream {
 		w.StreamOptions = map[string]any{"include_usage": true}

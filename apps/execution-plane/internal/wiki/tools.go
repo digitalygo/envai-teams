@@ -71,29 +71,53 @@ func (s *Service) Execute(ctx context.Context, actor Actor, name string, args ma
 }
 
 func (s *Service) ReadSource(ctx context.Context, actor Actor, args map[string]any) (fakesystem.Document, error) {
-	var source Source
-	if err := s.Domain.Call(ctx, actor, "resolve_source", args, &source); err != nil {
+	document, _, err := s.readSourceDocument(ctx, actor, args)
+	return document, err
+}
+
+func (s *Service) ReadSourceBound(ctx context.Context, actor Actor, fileID, checksum string, sourceRevision int64) (fakesystem.Document, error) {
+	document, source, err := s.readSourceDocument(ctx, actor, map[string]any{"file_id": fileID})
+	if err != nil {
 		return fakesystem.Document{}, err
 	}
+	if checksum == "" || sourceRevision <= 0 || source.Checksum != checksum || source.SourceRevision != sourceRevision {
+		return fakesystem.Document{}, &DomainError{Code: "source_changed", Message: "source no longer matches the summary checkpoint"}
+	}
+
+	return document, nil
+}
+
+func (s *Service) readSourceDocument(ctx context.Context, actor Actor, args map[string]any) (fakesystem.Document, Source, error) {
+	var source Source
+	if err := s.Domain.Call(ctx, actor, "resolve_source", args, &source); err != nil {
+		return fakesystem.Document{}, Source{}, err
+	}
 	if source.Handle == "" {
-		return fakesystem.Document{}, &DomainError{Code: "not_ready", Message: "source text is not available"}
+		return fakesystem.Document{}, Source{}, &DomainError{Code: "not_ready", Message: "source text is not available"}
+	}
+	if source.Checksum == "" || source.Revision <= 0 || source.SourceRevision <= 0 {
+		return fakesystem.Document{}, Source{}, &DomainError{Code: "source_unavailable", Message: "source binding is incomplete"}
 	}
 	fs, err := s.Filesystem(actor)
 	if err != nil {
-		return fakesystem.Document{}, err
+		return fakesystem.Document{}, Source{}, err
 	}
 	document, err := fs.ReadAll(ctx, source.Handle)
 	if err != nil {
-		return fakesystem.Document{}, err
+		return fakesystem.Document{}, Source{}, err
+	}
+	if document.Handle != source.Handle || document.Revision != source.Revision || document.Checksum != source.Checksum {
+		return fakesystem.Document{}, Source{}, &DomainError{Code: "source_changed", Message: "source content changed during read"}
 	}
 	var current Source
 	if err = s.Domain.Call(ctx, actor, "resolve_source", map[string]any{"file_id": source.ID}, &current); err != nil {
-		return fakesystem.Document{}, err
+		return fakesystem.Document{}, Source{}, err
 	}
-	if current.ID != source.ID || current.Handle != source.Handle {
-		return fakesystem.Document{}, &DomainError{Code: "source_changed", Message: "source identity changed during read"}
+	if current.ID != source.ID || current.Handle != source.Handle || current.Revision != source.Revision || current.Checksum != source.Checksum || current.SourceRevision != source.SourceRevision {
+		return fakesystem.Document{}, Source{}, &DomainError{Code: "source_changed", Message: "source identity changed during read"}
 	}
-	return document, nil
+
+	return document, current, nil
 }
 
 func (s *Service) ReadArtifact(ctx context.Context, actor Actor, args map[string]any) (any, error) {

@@ -157,6 +157,23 @@ func TestBuildWireChatRequestAllocatesFreshPolicyPerRequest(t *testing.T) {
 	}
 }
 
+func TestOpenRouterOrdinaryChatKeepsSharedPolicyForSummaryModelName(t *testing.T) {
+	t.Parallel()
+	var raw []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, chatOKBody)
+	}))
+	defer server.Close()
+	client := NewOpenRouterClient("sk-test", server.URL)
+	if _, err := client.Chat(context.Background(), openrouter.ScaleDownSummaryModel, []Message{{Role: "user", Content: "Ciao"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	body := decodeCapturedBody(t, raw)
+	assertMandatoryProviderPolicy(t, body)
+}
+
 func TestOpenRouterNoEligibleProviderIsSingleRedactedFailure(t *testing.T) {
 	t.Parallel()
 	const key = "sk-no-provider-secret"

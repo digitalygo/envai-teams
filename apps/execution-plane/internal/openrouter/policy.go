@@ -63,10 +63,7 @@ func Policy() ProviderRouting {
 	}
 }
 
-func PolicyForModel(model string) ProviderRouting {
-	if model == ScaleDownSummaryModel {
-		allow := false
-		return ProviderRouting{Only: []string{"scaledown"}, AllowFallbacks: &allow}
-	}
-	return Policy()
+func SummaryPolicy() ProviderRouting {
+	allow := false
+	return ProviderRouting{Only: []string{"scaledown"}, AllowFallbacks: &allow}
 }

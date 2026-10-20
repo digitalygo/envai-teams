@@ -152,8 +152,8 @@ func TestPolicyWireJSONIsExplicit(t *testing.T) {
 	}
 }
 
-func TestPolicyForModelScopesScaleDownSummaryWithoutChangingOrdinaryPolicy(t *testing.T) {
-	summary := PolicyForModel(ScaleDownSummaryModel)
+func TestSummaryPolicyScopesScaleDownWithoutChangingOrdinaryPolicy(t *testing.T) {
+	summary := SummaryPolicy()
 	if !slices.Equal(summary.Only, []string{"scaledown"}) {
 		t.Fatalf("summary only = %v", summary.Only)
 	}
@@ -161,10 +161,10 @@ func TestPolicyForModelScopesScaleDownSummaryWithoutChangingOrdinaryPolicy(t *te
 		t.Fatalf("summary allow_fallbacks = %v, want explicit false", summary.AllowFallbacks)
 	}
 	summary.Only[0] = "mutated"
-	if !slices.Equal(PolicyForModel(ScaleDownSummaryModel).Only, []string{"scaledown"}) {
+	if !slices.Equal(SummaryPolicy().Only, []string{"scaledown"}) {
 		t.Fatal("summary policy shared its only slice")
 	}
-	ordinary := PolicyForModel("openai/gpt-6-luna-decisions")
+	ordinary := Policy()
 	if !slices.Equal(ordinary.Only, canonicalTrustedProviders) || ordinary.AllowFallbacks == nil || !*ordinary.AllowFallbacks {
 		t.Fatalf("ordinary policy = %+v", ordinary)
 	}

@@ -7,7 +7,7 @@ planner: orchestrator
 baseline_version: 1
 execution_owner: orchestrator
 execution_started_at: 2026-10-19
-last_updated_at: 2026-10-19
+last_updated_at: 2026-10-20
 ---
 
 # Inbox direct indexing and dedicated summaries
@@ -17,12 +17,12 @@ last_updated_at: 2026-10-19
 - Status: In progress.
 - Baseline identity: `2026-10-19-inbox-direct-indexing-and-summaries`, version 1.
 - Execution baseline: `2e388c28db9a2b5ffb87395459e6571cebac833b`, synchronized with resolved default branch `alpha`; preserve the five pre-existing documentation/trace files recorded in the workspace snapshot.
-- Active phase: Phase 1, implementation and isolated verification preparation.
-- Last verified checkpoint: Baseline and model confirmation.
-- Last successful checks: Chezmoi update, branch/default equality, origin synchronization, direct source inspection.
-- Open blockers: None.
-- Required approvals and gates: User approved no inbox batching, code-only existing-category indexing, managed team only for new categories, and `scaledown/summarize`; require independent delta tests with 80% or greater executable-line coverage, delegated quality judgment and focused security PASS. No commit, push, paid inference, deployment or production migration is authorized.
-- Next action: Delegate the single-writer application slice and an independently owned local verification harness.
+- Active phase: Phase 3, publication and CI confirmation after verified implementation, documentation and cleanup.
+- Last verified checkpoint: Independent deterministic, quality and focused security passes on the unchanged 40-file candidate; owned resources removed.
+- Last successful checks: Full Go race, real PostgreSQL suites, all Wiki Pest, separate Dispatch coverage, Pint, vet, gofmt, PHP syntax, Node upstream suites, Markdown lint/links/snippets and diff checks.
+- Open blockers: None; publication and CI confirmation remain pending.
+- Required approvals and gates: The handoff authorizes the named feature branch, corrections, isolated verification, commit, push and a pull request after gates. Require at least 80% executable delta coverage against original `2e388c2`, at least 90% for endpoint suites, delegated quality PASS and focused security PASS. Paid inference, deployment, production migration, default-branch merge and interference with shared Herdr sessions remain unauthorized.
+- Next action: Commit and publish the verified candidate on the authorized feature branch, open a pull request to the resolved default `alpha`, and inspect CI without merging or deploying.
 
 ## Planner baseline
 
@@ -109,17 +109,80 @@ The orchestrator alone updates this ledger. Preserve the planner baseline. Appen
 - Decision and impact: Begin the approved single-writer implementation with an additive checkpoint migration and focused tests; prepare the isolated verification harness independently.
 - Next action: Delegate implementation and harness preparation.
 
+#### Checkpoint 2026-10-20: phase 1 independently complete
+
+- Event: Accepted the corrected per-source workflow after independent source inspection and passing delta/upstream checks.
+- Planner prediction: A single coherent application slice adds a durable summary boundary and removes unnecessary managed-team execution.
+- Subagent claims: Implementation and bounded corrections are summarized in preceding checkpoints, not relied on as test proof.
+- Orchestrator finding: Actual changes match the planned surfaces: Go wiki worker/queue/source binding, summary adapter and scoped provider policy, gateway configuration; PHP summary service, internal dispatch/request, lifecycle cleanup, model cast and one additive migration; corresponding Go/Pest tests. Existing-category processing is deterministic and managed execution rejects non-new-category assignments after reconciliation.
+- Independently verified facts: The phase 2 final checks and both independent judgments below passed for all 40 frozen non-trace files. No historical migration, unrelated tracked file or sibling repository was changed.
+- Decision and impact: Phase 1 complete. Preserve the frozen candidate through publication.
+- Next action: Complete documentation/publication closure.
+
 ### Phase 2 execution checkpoints
 
-No execution evidence yet.
+#### Checkpoint 2026-10-20: resumption and baseline validation
+
+- Event: Resumed the published feature rather than restarting implementation. Phases 1 and 2 remain in progress.
+- Planner prediction: Verify the complete feature against original baseline `2e388c2`, using isolated Laravel-owned schema provisioning and independent tests.
+- Subagent claims: Four locator reports and four analyzer reports identify relevant authorities, implementation paths and possible correctness/harness gaps; these are not passing test evidence.
+- Orchestrator finding: Direct inspection confirms generic Chat routing was broadened by `PolicyForModel`, summary prompt omits the configured output bound, checkpoint ready hashes are optional, and worker inference content is not checked against checkpoint provenance. Harness excludes a historical migration unnecessarily despite its testing guard, declares duplicate environment keys, empties required summary defaults and imposes artificial resource caps.
+- Independently verified facts: `chezmoi update --force` exited 0; clean initial worktree; feature HEAD and remote both equal `a62197d`; original baseline is `2e388c2`; root default is `alpha`. The named plan follows the living-plan schema. No runtime verification, paid inference or production operation has occurred. The first attempted branch creation found the branch already present; subsequent branch/status/reflog inspection verified the authorized checkout and clean synchronization.
+- Decision and impact: Preserve the immutable baseline and all existing history. Delegate bounded application corrections and harness-only repairs with non-overlapping ownership. Do not introduce automatic paid retries, migration-history changes, withdrawal retention changes or unrelated repairs. Publication approval comes from the handoff and supersedes the earlier snapshot, not the planner baseline.
+- Next action: Complete repairs, inspect actual diffs, then run canonical migrations and deterministic tests in task-owned resources.
+
+#### Checkpoint 2026-10-20: canonical isolated schema and first verification attempt
+
+- Event: Application and harness corrections are present; deterministic verification is in progress, not accepted.
+- Planner prediction: Complete original-baseline coverage and real PostgreSQL/Pest checks precede independent judgment.
+- Subagent claims: Application writer reports scoped routing, content binding, checkpoint validation, transient-status corrections and tests. Documentation writer updates five integration/configuration guides. Harness writers report offline preparation checks, not application success.
+- Orchestrator finding: Inspected actual application diffs and core sources, retained the single-writer application approach, and rejected an intermediate harness revision that raised resource caps rather than removing them. The corrected fixture has no CPU/memory caps, no shared Podman unit lifecycle commands, no historical migration exclusion and no live credentials.
+- Independently verified facts: Root Makefile extension built curated PHP/Go images; source fingerprints matched the original-baseline delta; Laravel applied all 44 canonical migrations including the testing-guarded legacy demo migration and the new summary column. Pest preflight resolved PostgreSQL 18.4 database `testing`, with `DB_URL` absent and no cached configuration. The first unbounded PHP run stopped during collection on an unrelated scenario test whose root helper is outside the curated snapshot. No application test success is claimed from that run. Node debug UI/scenario suites and Markdown lint passed independently.
+- Decision and impact: Run all Wiki unit and Wiki HTTP feature tests, including usage/auth/schema suites, with separate endpoint coverage. This is the planned delta/upstream scope, not suppression of a failing relevant test. Preserve the failed collection log. Go hermetic checks may run concurrently because they have no database DSN; real-PG packages remain serialized and follow Pest.
+- Next action: Inspect actual Pest/Go results, delegate only demonstrated corrections, and measure complete-feature coverage before either gate.
+
+#### Checkpoint 2026-10-20: deterministic failures resolved and coverage expansion
+
+- Event: First full runtime checks exposed genuine test gaps; the deterministic gate remains pending until the expanded suite completes.
+- Planner prediction: Do not count skipped PostgreSQL tests or implementer claims as passing evidence; enforce original-baseline changed-line coverage.
+- Subagent claims: Application writer corrected invalid JSON corruption fixtures, a missing source-checksum test fixture and an ordering test that configured a different worker instance. Added no-provider managed-run guards and focused failure/cancellation tests. Harness writer repaired missing OS tools, read-only Pest caches, PHP test memory limits and generated-empty-environment noise without mounting real secrets.
+- Orchestrator finding: Actual first PostgreSQL output reproduced both identified test defects. The corrected real-PG run executed 1,137 test pass events including 59 `TestPG` events, with no test failures or missing-database skips. Its seven unrelated opt-in cross-runtime/PgBouncer skips are not acceptance evidence. Wiki Pest executed 304 tests and 1,765 assertions with no assertion failures; every case warned only about deliberately absent `/app/.env`.
+- Independently verified facts: Complete-feature coverage against `2e388c2` measured PHP 240/264 executable changed lines (90.91%) and internal Dispatch Action/Request 38/38 (100%). Go statement coverage was 251/288 (87.15%) but conservative instrumented changed-line coverage was only 233/298 (78.19%), so deterministic judgment failed. The added tests target missing branches rather than weakening the metric. Historical migration `down()` remains unexecuted and its executable lines count as uncovered.
+- Decision and impact: Preserve the failed coverage artifact as `coverage-before-test-expansion.json`. Run the full repaired fixture again with expanded Go failure tests, a build-generated zero-byte `.env`, unchanged synthetic explicit settings and complete original-baseline coverage. Frozen review candidate manifest contains 40 non-trace files, SHA-256 `3e15ee297270e5f85ad161db05fcec147dd7da63e788d5bd6d873e455336cac8`; this is not a gate verdict.
+- Next action: Accept only independent successful reruns, then delegate quality judgment and focused response-only security review on the unchanged frozen candidate.
+
+#### Checkpoint 2026-10-20: phase 2 complete, quality and security accepted
+
+- Event: Deterministic verification and both independent judgments passed; quality cursor advances from original baseline `2e388c2` to the frozen candidate.
+- Planner prediction: Require complete-feature changed-line coverage, real PostgreSQL, independent quality/security and cleanup, never a skipped-test substitute.
+- Subagent claims: Quality reviewer returned `# PASS`; focused security reviewer returned `PASS`, strict read-only and response-only, for manifest SHA-256 `3e15ee297270e5f85ad161db05fcec147dd7da63e788d5bd6d873e455336cac8`.
+- Orchestrator finding: No blocking findings. Quality noted the absence of an explicit summary-text sink assertion but verified the metadata-only scope path. Security independently traced sink isolation and found no blocking issue; arbitrary bounded internal error codes and conservative non-replay availability are non-blocking notes, not requirement changes.
+- Independently verified facts: Root Makefile extension `harness-verify` completed all stages. Full Go module race passed. Serial real-PG wiki/usage/completions/chat/orchestrator suites produced 1,182 passing test events including 86 `TestPG` events, no failures or missing-DSN skips; seven unrelated companion/PgBouncer opt-in skips remain excluded from acceptance. Wiki Pest: 304 passed, 1,765 assertions; Dispatch-only Pest: 10 passed, 105 assertions, no warnings. Pint, vet, gofmt and 757 PHP syntax checks passed. Coverage against original baseline: Go 294/298 conservative changed instrumented lines (98.66%), 285/288 intersecting statements (98.96%); PHP 240/264 changed executable lines (90.91%); Dispatch Action/Request 38/38 executable lines (100%). Migration `down()` remains unexecuted and uncovered. Coverage report SHA-256 at review: `59de0fe5ae8a0ad6b753a8d864c9affec85ccc89a909ad7b8b09e0895d10613c`.
+- Decision and impact: Phase 2 complete. Exact task container, network, ten volumes, current and superseded test images and two stopped external Buildah containers were removed. External scratch containers required ownership/time-verified `podman rm --storage --force` after plain removal rejected their mounted state; images were never forced, and no prune/global reset/shared service transition occurred. Final task-label queries returned no resources.
+- Next action: Publish on the user-authorized feature branch and check CI; no merge, deploy, live inference or corpus retry.
 
 ### Phase 3 execution checkpoints
 
-No execution evidence yet.
+#### Checkpoint 2026-10-20: documentation and cleanup verified
+
+- Event: Integration documentation is accepted; publication remains pending.
+- Planner prediction: Update pipeline/configuration and the existing operation record without rewriting prior history.
+- Subagent claims: Documentation writer changed only `docs/wiki.md`, `docs/guides/workspace-knowledge.md`, `docs/reference/configuration.md`, `docs/self-hosting/upgrades.md` and `apps/execution-plane/README.md`.
+- Orchestrator finding: Actual documentation describes ordered processing, ignored inbox batching metadata, authoritative summaries, scoped routing, no-replay recovery and the additive migration prerequisite. No production-readiness or paid-acceptance claim is made.
+- Independently verified facts: Markdown lint passed; 55 local link targets and 16 shell snippets passed existence and `bash -n` checks; `git diff --check` passed. Refetch confirmed `origin/alpha` remains original baseline and the feature remote remains checkpoint `a62197d`; code manifest is unchanged after reviews and cleanup.
+- Decision and impact: Extend the existing operation record. No separate execution file or recreated workstation traces.
+- Next action: Commit, push and open the pull request, then record CI evidence.
 
 ## Plan-variation ledger
 
-No variations recorded.
+### Variation V-001: authorized server resumption and publication
+
+- Baseline reference: Initial execution snapshot disallowed commit/push and predicted workstation-only verification preparation.
+- Discovered evidence: The user-supplied handoff explicitly authorizes the feature branch checkpoint, isolated server verification, subsequent commit/push and a pull request after gates.
+- Decision: Continue from the published implementation rather than repeat it; publish only the reviewed candidate after passing checks.
+- Scope and downstream impact: No change to approved functional behavior. Publication/CI evidence extends phase 3; original baseline remains immutable and complete-feature coverage still starts at `2e388c2`.
+- Approval: Explicit user authorization through the requested handoff. Default-branch merge, release, deployment, production migration and paid inference remain excluded.
+- Resolution: Resumption and gate checkpoints above; publication evidence follows below.
 
 ## Closure evidence
 
@@ -129,7 +192,7 @@ Not completed.
 
 ### Quality and security evidence
 
-No gate has run yet.
+Deterministic checks passed, independent quality `# PASS` and focused security `PASS` for the unchanged 40-file manifest `3e15ee297270e5f85ad161db05fcec147dd7da63e788d5bd6d873e455336cac8`. Full evidence and limitations are in the phase 2 completion checkpoint. No live-provider, companion cross-runtime, deployed PgBouncer or production acceptance is claimed.
 
 ### Operation record
 

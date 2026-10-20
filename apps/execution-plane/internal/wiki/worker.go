@@ -169,7 +169,8 @@ func (w *Worker) inbox(ctx context.Context, operation *Operation, files []Assign
 		}
 		recovered, err := w.recoverInbox(ctx, operation.Actor, file)
 		if err != nil {
-			if setErr := w.Queue.SetFileStatus(ctx, operation.Actor, file.ID, "failed", ErrorCode(err)); setErr != nil {
+			status, code := inboxFailureOutcome(err)
+			if setErr := w.Queue.SetFileStatus(ctx, operation.Actor, file.ID, status, code); setErr != nil {
 				return setErr
 			}
 			continue
@@ -204,17 +205,14 @@ func (w *Worker) processInboxFile(ctx context.Context, operation *Operation, fil
 	for _, category := range catalog.Categories {
 		activeCategories[category.ID] = true
 	}
-	content := ""
-	contentRead := false
 	needsClassification := file.ClassificationStatus != "new_category" && !(file.ClassificationStatus == "assigned" && activeCategories[file.CategoryID])
 	if needsClassification {
 		document, err := w.Service.ReadSource(ctx, actor, map[string]any{"file_id": file.ID})
 		if err != nil {
-			return w.failInboxFile(ctx, actor, file, inboxReadStatus(err), ErrorCode(err))
+			status, code := inboxFailureOutcome(err)
+			return w.failInboxFile(ctx, actor, file, status, code)
 		}
-		content = document.Content
-		contentRead = true
-		input := ClassificationDocument{FileID: file.ID, Path: file.Path, Content: content}
+		input := ClassificationDocument{FileID: file.ID, Path: file.Path, Content: document.Content}
 		if err = w.Queue.MarkClassifying(ctx, actor, []ClassificationDocument{input}); err != nil {
 			return err
 		}
@@ -236,12 +234,21 @@ func (w *Worker) processInboxFile(ctx context.Context, operation *Operation, fil
 			file.ClassificationStatus = "new_category"
 		}
 	}
+	if !needsClassification && w.Summarizer != nil {
+		if _, err := w.Service.ReadSource(ctx, actor, map[string]any{"file_id": file.ID}); err != nil {
+			status, code := inboxFailureOutcome(err)
+			return w.failInboxFile(ctx, actor, file, status, code)
+		}
+	}
 	model := strings.TrimSpace(w.SummaryModel)
 	promptVersion := strings.TrimSpace(w.SummaryPromptVersion)
-	if model == "" || promptVersion == "" {
+	if model == "" {
 		return w.failInboxFile(ctx, actor, file, "failed", "summary_model_unavailable")
 	}
-	checkpoint, err := w.Service.BeginSummary(ctx, actor, file.ID, model, promptVersion)
+	if promptVersion == "" {
+		return w.failInboxFile(ctx, actor, file, "failed", "summary_prompt_unavailable")
+	}
+	checkpoint, err := w.Service.BeginSummary(ctx, actor, file.ID, model, promptVersion, w.Summarizer != nil)
 	if err != nil {
 		return w.handleInboxDomainFailure(ctx, actor, file, err)
 	}
@@ -251,28 +258,30 @@ func (w *Worker) processInboxFile(ctx context.Context, operation *Operation, fil
 		if description == "" {
 			return w.failInboxFile(ctx, actor, file, "failed", "summary_checkpoint_invalid")
 		}
-	case "submitting", "outcome_unknown":
+	case "submitting":
 		if !checkpoint.Invoke {
-			return w.failInboxFile(ctx, actor, file, "deferred", "provider_outcome_unknown")
+			return w.failInboxFile(ctx, actor, file, "deferred", summaryCheckpointErrorCode(checkpoint, "provider_outcome_unknown"))
 		}
+	case "outcome_unknown":
+		return w.failInboxFile(ctx, actor, file, "deferred", summaryCheckpointErrorCode(checkpoint, "provider_outcome_unknown"))
 	case "failed":
-		return w.failInboxFile(ctx, actor, file, "failed", "summary_failed")
+		return w.failInboxFile(ctx, actor, file, "failed", summaryCheckpointErrorCode(checkpoint, "summary_failed"))
 	default:
 		return w.failInboxFile(ctx, actor, file, "failed", "summary_checkpoint_invalid")
 	}
 	if checkpoint.Invoke {
-		if !contentRead {
-			document, readErr := w.Service.ReadSource(ctx, actor, map[string]any{"file_id": file.ID})
-			if readErr != nil {
-				return w.failInboxFile(ctx, actor, file, inboxReadStatus(readErr), ErrorCode(readErr))
-			}
-			content = document.Content
-			contentRead = true
+		if checkpoint.SourceChecksum == "" || checkpoint.SourceRevision <= 0 {
+			return w.failInboxFile(ctx, actor, file, "failed", "summary_checkpoint_invalid")
+		}
+		document, readErr := w.Service.ReadSourceBound(ctx, actor, file.ID, checkpoint.SourceChecksum, checkpoint.SourceRevision)
+		if readErr != nil {
+			status, code := inboxFailureOutcome(readErr)
+			return w.failInboxFile(ctx, actor, file, status, code)
 		}
 		if w.Summarizer == nil {
 			return w.failInboxFile(ctx, actor, file, "failed", "summary_provider_unavailable")
 		}
-		result, summarizeErr := w.Summarizer.Summarize(ctx, actor, SummaryRequest{FileID: file.ID, SourceChecksum: checkpoint.SourceChecksum, Content: content, Model: model, PromptVersion: promptVersion})
+		result, summarizeErr := w.Summarizer.Summarize(ctx, actor, SummaryRequest{FileID: file.ID, SourceChecksum: checkpoint.SourceChecksum, SourceRevision: checkpoint.SourceRevision, Content: document.Content, Model: model, PromptVersion: promptVersion})
 		if summarizeErr != nil {
 			if ctx.Err() != nil {
 				return errors.Join(summarizeErr, ctx.Err())
@@ -289,10 +298,11 @@ func (w *Worker) processInboxFile(ctx context.Context, operation *Operation, fil
 				return w.handleInboxDomainFailure(ctx, actor, file, failErr)
 			}
 			if failed.Status != "ready" || strings.TrimSpace(failed.Description) == "" {
+				stored := summaryCheckpointErrorCode(failed, code)
 				if failed.Status == "failed" {
-					return w.failInboxFile(ctx, actor, file, "failed", code)
+					return w.failInboxFile(ctx, actor, file, "failed", stored)
 				}
-				return w.failInboxFile(ctx, actor, file, "deferred", code)
+				return w.failInboxFile(ctx, actor, file, "deferred", stored)
 			}
 			checkpoint = failed
 			description = strings.TrimSpace(failed.Description)
@@ -329,13 +339,26 @@ func (w *Worker) processInboxFile(ctx context.Context, operation *Operation, fil
 	return w.failInboxFile(ctx, actor, file, "failed", "classification_unavailable")
 }
 
-func inboxReadStatus(err error) string {
-	switch ErrorCode(err) {
+func inboxFailureOutcome(err error) (string, string) {
+	code := ErrorCode(err)
+	switch code {
 	case "source_withdrawn", "withdrawn":
-		return "withdrawn"
+		return "withdrawn", ""
+	case "source_changed":
+		return "failed", "summary_source_changed"
+	case "source_unavailable", "not_found", "summary_source_changed", "summary_binding_mismatch", "summary_description_mismatch", "summary_description_invalid", "summary_invocation_invalid", "summary_error_invalid", "summary_checkpoint_invalid", "summary_ready_conflict", "summary_not_started", "summary_not_ready", "summary_provider_unavailable", "summary_model_unavailable", "summary_prompt_unavailable", "summary_model_mismatch", "summary_configuration_invalid", "summary_input_empty", "summary_input_too_large", "summary_output_invalid", "summary_output_too_large", "summary_invocation_missing", "summary_not_metered", "summary_provider_failed":
+		return "failed", code
 	default:
-		return "failed"
+		return "deferred", code
 	}
+}
+
+func summaryCheckpointErrorCode(checkpoint SummaryCheckpoint, fallback string) string {
+	if code := strings.TrimSpace(checkpoint.ErrorCode); code != "" {
+		return code
+	}
+
+	return fallback
 }
 
 func (w *Worker) failInboxFile(ctx context.Context, actor Actor, file AssignedFile, status, code string) error {
@@ -350,14 +373,9 @@ func (w *Worker) handleInboxDomainFailure(ctx context.Context, actor Actor, file
 	if code == "lease_lost" {
 		return err
 	}
-	switch code {
-	case "source_withdrawn", "withdrawn":
-		return w.failInboxFile(ctx, actor, file, "withdrawn", "")
-	case "source_unavailable", "not_found", "summary_source_changed", "summary_binding_mismatch", "summary_description_mismatch", "summary_checkpoint_invalid", "summary_ready_conflict", "summary_not_started", "summary_not_ready":
-		return w.failInboxFile(ctx, actor, file, "failed", code)
-	default:
-		return w.failInboxFile(ctx, actor, file, "deferred", code)
-	}
+	status, stored := inboxFailureOutcome(err)
+
+	return w.failInboxFile(ctx, actor, file, status, stored)
 }
 
 func (w *Worker) recoverInbox(ctx context.Context, actor Actor, file AssignedFile) (bool, error) {

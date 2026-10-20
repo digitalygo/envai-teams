@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/decisions"
@@ -95,25 +96,23 @@ func TestWikiRoleModelResolution(t *testing.T) {
 			t.Fatal(config, err)
 		}
 	})
-	t.Run("summary model and prompt default independently and trim", func(t *testing.T) {
+	t.Run("summary model is approved and prompt bounds are configurable", func(t *testing.T) {
 		configureWikiModels(t)
 		t.Setenv("WIKI_MAINTENANCE_MODEL", "legacy/model")
 		config, err := wikiConfigFromEnv()
 		if err != nil || config.SummaryModel != "scaledown/summarize" || config.SummaryPromptVersion != "wiki-summary-v1" || config.SummaryMaxInputBytes != 4<<20 || config.SummaryDescriptionMax != 2000 {
 			t.Fatal(config, err)
 		}
-		t.Setenv("WIKI_SUMMARY_MODEL", "  scaledown/custom  ")
 		t.Setenv("WIKI_SUMMARY_PROMPT_VERSION", "  prompt-v2  ")
 		t.Setenv("WIKI_SUMMARY_MAX_INPUT_BYTES", "1024")
 		t.Setenv("WIKI_SUMMARY_MAX_DESCRIPTION_CHARS", "321")
 		config, err = wikiConfigFromEnv()
-		if err != nil || config.SummaryModel != "scaledown/custom" || config.SummaryPromptVersion != "prompt-v2" || config.SummaryMaxInputBytes != 1024 || config.SummaryDescriptionMax != 321 {
+		if err != nil || config.SummaryModel != "scaledown/summarize" || config.SummaryPromptVersion != "prompt-v2" || config.SummaryMaxInputBytes != 1024 || config.SummaryDescriptionMax != 321 {
 			t.Fatal(config, err)
 		}
-		t.Setenv("WIKI_SUMMARY_MODEL", "   ")
 		t.Setenv("WIKI_SUMMARY_PROMPT_VERSION", "   ")
 		config, err = wikiConfigFromEnv()
-		if err != nil || config.SummaryModel != "scaledown/summarize" || config.SummaryPromptVersion != "wiki-summary-v1" {
+		if err != nil || config.SummaryPromptVersion != "wiki-summary-v1" {
 			t.Fatal(config, err)
 		}
 	})
@@ -139,7 +138,8 @@ func TestWikiRoleModelResolution(t *testing.T) {
 
 func TestWikiConfigurationRejectsInvalidDurationsAndNonfiniteThreshold(t *testing.T) {
 	configureWikiTest(t)
-	for key, values := range map[string][]string{"WIKI_OPERATION_LEASE": {"bad", "1s", "0s"}, "WIKI_POLL_INTERVAL": {"bad", "0s"}, "WIKI_DECISIONS_MAX_INPUT_BYTES": {"bad", "0"}, "WIKI_SUMMARY_MAX_INPUT_BYTES": {"bad", "0", "67108865"}, "WIKI_SUMMARY_MAX_DESCRIPTION_CHARS": {"bad", "0", "20001"}, "WIKI_QUERY_THRESHOLD": {"NaN", "+Inf", "-0.1", "1.1", "bad"}} {
+	for key, values := range map[string][]string{"WIKI_OPERATION_LEASE": {"bad", "1s", "0s"}, "WIKI_POLL_INTERVAL": {"bad", "0s"}, "WIKI_DECISIONS_MAX_INPUT_BYTES": {"bad", "0"}, "WIKI_SUMMARY_MODEL": {"scaledown/extract", "openai/gpt-6-luna-decisions"},
+		"WIKI_SUMMARY_PROMPT_VERSION": {strings.Repeat("x", 65)}, "WIKI_SUMMARY_MAX_INPUT_BYTES": {"bad", "0", "67108865"}, "WIKI_SUMMARY_MAX_DESCRIPTION_CHARS": {"bad", "0", "20001"}, "WIKI_QUERY_THRESHOLD": {"NaN", "+Inf", "-0.1", "1.1", "bad"}} {
 		for _, value := range values {
 			t.Run(key+value, func(t *testing.T) {
 				t.Setenv(key, value)

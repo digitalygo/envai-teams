@@ -72,6 +72,12 @@ func wikiConfigFromEnv() (wikiConfig, error) {
 	if config.ProviderAccount == "" {
 		config.ProviderAccount = "default"
 	}
+	if config.SummaryModel != wiki.DefaultSummaryModel {
+		return config, errors.New("invalid wiki summary model")
+	}
+	if strings.TrimSpace(config.SummaryPromptVersion) == "" || len(config.SummaryPromptVersion) > 64 {
+		return config, errors.New("invalid wiki summary prompt version")
+	}
 	if !config.Enabled {
 		return config, nil
 	}

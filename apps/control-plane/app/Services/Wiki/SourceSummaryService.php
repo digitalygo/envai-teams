@@ -14,6 +14,8 @@ final class SourceSummaryService
 
     private const CHECKSUM_PATTERN = '/^[a-f0-9]{64}$/D';
 
+    private const APPROVED_MODEL = 'scaledown/summarize';
+
     public function __construct(private WikiState $state) {}
 
     public function begin(WikiActor $actor, array $arguments): array
@@ -22,8 +24,9 @@ final class SourceSummaryService
         $fileId = (string) ($arguments['file_id'] ?? '');
         $model = $this->configuredModel((string) ($arguments['model'] ?? ''));
         $promptVersion = $this->configuredPromptVersion((string) ($arguments['prompt_version'] ?? ''));
+        $invocable = filter_var($arguments['invocable'] ?? false, FILTER_VALIDATE_BOOLEAN);
 
-        return $actor->transaction(function () use ($actor, $fileId, $model, $promptVersion): array {
+        return $actor->transaction(function () use ($actor, $fileId, $model, $promptVersion, $invocable): array {
             $this->state->lock($actor->workspaceId);
             $assignment = $actor->assigned($fileId, 'inbox');
             $assignment = WikiOperationFile::query()->whereKey($assignment->id)->lockForUpdate()->firstOrFail();
@@ -31,6 +34,9 @@ final class SourceSummaryService
             $this->assertSourceAvailable($source);
             $checkpoint = $this->checkpoint($assignment);
             if ($checkpoint === null) {
+                if (! $invocable) {
+                    throw new WikiException('summary_provider_unavailable');
+                }
                 $checkpoint = [
                     'status' => 'submitting',
                     'owner_nonce' => 'wsn_'.Str::ulid(),
@@ -61,13 +67,12 @@ final class SourceSummaryService
         $nonce = (string) ($arguments['owner_nonce'] ?? '');
         $checksum = (string) ($arguments['source_checksum'] ?? '');
         $invocationId = trim((string) ($arguments['invocation_id'] ?? ''));
-        $description = trim((string) ($arguments['description'] ?? ''));
+        $description = $this->assertDescription((string) ($arguments['description'] ?? ''));
         $model = $this->configuredModel((string) ($arguments['model'] ?? ''));
         $promptVersion = $this->configuredPromptVersion((string) ($arguments['prompt_version'] ?? ''));
         $this->assertNonce($nonce);
         $this->assertChecksum($checksum);
         $this->assertInvocationId($invocationId);
-        $this->assertDescription($description);
 
         return $actor->transaction(function () use ($actor, $fileId, $nonce, $checksum, $invocationId, $description, $model, $promptVersion): array {
             $this->state->lock($actor->workspaceId);
@@ -135,6 +140,7 @@ final class SourceSummaryService
             $assignment = $actor->assigned($fileId, 'inbox');
             $assignment = WikiOperationFile::query()->whereKey($assignment->id)->lockForUpdate()->firstOrFail();
             $source = WikiSource::query()->where('workspace_id', $actor->workspaceId)->whereKey($fileId)->lockForUpdate()->firstOrFail();
+            $this->assertSourceAvailable($source);
             $checkpoint = $this->checkpoint($assignment);
             if ($checkpoint === null) {
                 throw new WikiException('summary_not_started');
@@ -146,7 +152,9 @@ final class SourceSummaryService
                 return $this->response($checkpoint, false);
             }
             if (in_array($checkpoint['status'], ['failed', 'outcome_unknown'], true)) {
-                if ($checkpoint['status'] !== $status || $checkpoint['error_code'] !== $errorCode) {
+                $storedInvocation = $checkpoint['invocation_id'];
+                $requestedInvocation = $invocationId === '' ? null : $invocationId;
+                if ($checkpoint['status'] !== $status || $checkpoint['error_code'] !== $errorCode || $storedInvocation !== $requestedInvocation) {
                     throw new WikiException('summary_state_conflict');
                 }
 
@@ -179,12 +187,12 @@ final class SourceSummaryService
             throw new WikiException('summary_not_started');
         }
         $this->assertSourceBinding($checkpoint, $source);
+        $this->assertConfiguredBinding($checkpoint, $this->configuredModel(''), $this->configuredPromptVersion(''));
         if ($checkpoint['status'] !== 'ready') {
             throw new WikiException('summary_not_ready');
         }
-        $description = $checkpoint['description'];
-        $this->assertDescription($description);
-        if ($provided !== null && trim($provided) !== $description) {
+        $description = $this->assertDescription($checkpoint['description']);
+        if ($provided !== null && $this->assertDescription($provided) !== $description) {
             throw new WikiException('summary_description_mismatch', 422);
         }
 
@@ -215,7 +223,7 @@ final class SourceSummaryService
         $description = $raw['description'] ?? null;
         $descriptionHash = $raw['description_sha256'] ?? null;
         $errorCode = $raw['error_code'] ?? null;
-        if (! is_string($status) || ! in_array($status, self::STATUSES, true) || ! is_string($nonce) || $nonce === '' || Str::length($nonce) > 64 || ! is_string($checksum) || preg_match(self::CHECKSUM_PATTERN, $checksum) !== 1 || ($revision !== null && (! is_int($revision) || $revision < 1)) || ! is_string($model) || $model === '' || Str::length($model) > 255 || ! is_string($promptVersion) || $promptVersion === '' || Str::length($promptVersion) > 64) {
+        if (! is_string($status) || ! in_array($status, self::STATUSES, true) || ! is_string($nonce) || $nonce === '' || Str::length($nonce) > 64 || ! is_string($checksum) || preg_match(self::CHECKSUM_PATTERN, $checksum) !== 1 || ! is_int($revision) || $revision < 1 || ! is_string($model) || $model === '' || Str::length($model) > 255 || ! is_string($promptVersion) || $promptVersion === '' || Str::length($promptVersion) > 64) {
             throw new WikiException('summary_checkpoint_invalid');
         }
         if ($invocationId !== null && (! is_string($invocationId) || $invocationId === '' || Str::length($invocationId) > 64)) {
@@ -225,14 +233,17 @@ final class SourceSummaryService
             throw new WikiException('summary_checkpoint_invalid');
         }
         if ($status === 'ready') {
-            $trimmed = is_string($description) ? trim($description) : '';
-            if ($trimmed === '' || Str::length($trimmed) > $this->maxDescriptionChars() || $invocationId === null || $errorCode !== null) {
+            if (! is_string($description) || str_contains($description, "\0") || preg_match('//u', $description) !== 1) {
                 throw new WikiException('summary_checkpoint_invalid');
             }
-            if ($descriptionHash !== null && (! is_string($descriptionHash) || preg_match(self::CHECKSUM_PATTERN, $descriptionHash) !== 1 || ! hash_equals($descriptionHash, hash('sha256', $trimmed)))) {
+            $trimmed = trim($description);
+            if ($trimmed === '' || Str::length($trimmed) > $this->maxDescriptionChars() || ! is_string($descriptionHash) || preg_match(self::CHECKSUM_PATTERN, $descriptionHash) !== 1 || ! hash_equals($descriptionHash, hash('sha256', $trimmed)) || $invocationId === null || $errorCode !== null) {
                 throw new WikiException('summary_checkpoint_invalid');
             }
         } elseif ($description !== null) {
+            throw new WikiException('summary_checkpoint_invalid');
+        }
+        if (in_array($status, ['failed', 'outcome_unknown'], true) && $errorCode === null) {
             throw new WikiException('summary_checkpoint_invalid');
         }
 
@@ -267,7 +278,7 @@ final class SourceSummaryService
 
     private function assertSourceBinding(array $checkpoint, WikiSource $source): void
     {
-        if ($checkpoint['source_checksum'] !== $source->ffs_checksum || ($checkpoint['source_revision'] !== null && $checkpoint['source_revision'] !== $source->source_revision)) {
+        if ($checkpoint['source_checksum'] !== $source->ffs_checksum || $checkpoint['source_revision'] !== $source->source_revision) {
             throw new WikiException('summary_source_changed');
         }
     }
@@ -310,18 +321,24 @@ final class SourceSummaryService
         }
     }
 
-    private function assertDescription(string $description): void
+    private function assertDescription(mixed $description): string
     {
-        if ($description === '' || Str::length($description) > $this->maxDescriptionChars()) {
+        if (! is_string($description) || str_contains($description, "\0") || preg_match('//u', $description) !== 1) {
             throw new WikiException('summary_description_invalid', 422);
         }
+        $trimmed = trim($description);
+        if ($trimmed === '' || Str::length($trimmed) > $this->maxDescriptionChars()) {
+            throw new WikiException('summary_description_invalid', 422);
+        }
+
+        return $trimmed;
     }
 
     private function configuredModel(string $requested): string
     {
-        $configured = trim((string) config('wiki.summary_model', 'scaledown/summarize'));
+        $configured = trim((string) config('wiki.summary_model', self::APPROVED_MODEL));
         $requested = trim($requested);
-        if ($configured === '' || Str::length($configured) > 255) {
+        if ($configured !== self::APPROVED_MODEL) {
             throw new WikiException('summary_configuration_invalid', 500);
         }
         if ($requested !== '' && $requested !== $configured) {

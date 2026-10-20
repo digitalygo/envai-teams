@@ -28,6 +28,7 @@ type SummaryCheckpoint struct {
 type SummaryRequest struct {
 	FileID         string
 	SourceChecksum string
+	SourceRevision int64
 	Content        string
 	Model          string
 	PromptVersion  string
@@ -43,9 +44,9 @@ type Summarizer interface {
 	Summarize(context.Context, Actor, SummaryRequest) (SummaryResult, error)
 }
 
-func (s *Service) BeginSummary(ctx context.Context, actor Actor, fileID, model, promptVersion string) (SummaryCheckpoint, error) {
+func (s *Service) BeginSummary(ctx context.Context, actor Actor, fileID, model, promptVersion string, invocable bool) (SummaryCheckpoint, error) {
 	var checkpoint SummaryCheckpoint
-	err := s.Domain.Call(ctx, actor, "begin_source_summary", map[string]any{"file_id": fileID, "model": model, "prompt_version": promptVersion}, &checkpoint)
+	err := s.Domain.Call(ctx, actor, "begin_source_summary", map[string]any{"file_id": fileID, "model": model, "prompt_version": promptVersion, "invocable": invocable}, &checkpoint)
 	return checkpoint, err
 }
 

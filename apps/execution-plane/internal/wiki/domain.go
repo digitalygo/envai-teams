@@ -188,12 +188,14 @@ type Index struct {
 	IsComplete    bool    `json:"is_complete"`
 }
 type Source struct {
-	ID           string `json:"file_id"`
-	Path         string `json:"canonical_raw_path"`
-	Handle       string `json:"ffs_handle"`
-	Revision     int64  `json:"ffs_revision"`
-	Lifecycle    string `json:"lifecycle"`
-	HasReference bool   `json:"has_reference"`
+	ID             string `json:"file_id"`
+	Path           string `json:"canonical_raw_path"`
+	Handle         string `json:"ffs_handle"`
+	Revision       int64  `json:"ffs_revision"`
+	Checksum       string `json:"ffs_checksum"`
+	SourceRevision int64  `json:"source_revision"`
+	Lifecycle      string `json:"lifecycle"`
+	HasReference   bool   `json:"has_reference"`
 }
 type Artifact struct {
 	ID       string `json:"artifact_id"`
