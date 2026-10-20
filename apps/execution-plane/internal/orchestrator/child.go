@@ -48,10 +48,15 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		// failure never blocks the task.
 	}
 	hasAttachments := false
+	childFiles := make([]Message, 0)
 	for _, message := range child.st.req.Messages {
-		if message.Attachment {
+		if message.Attachment && len(message.Files) == 0 {
 			hasAttachments = true
 			prompt += "\n\nAttached source context:\n" + message.Content
+		}
+		if len(message.Files) > 0 {
+			hasAttachments = true
+			childFiles = append(childFiles, message)
 		}
 	}
 	if hasAttachments && len(prompt)+16384 > rt.compactionConfig().ContextWindowTokens {
@@ -59,7 +64,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 	}
 	history := []Message{
 		{Role: "system", Content: SubagentPrompt(member.Agent, member.Role, derived)},
-		{Role: "user", Content: prompt},
+		{Role: "user", Content: prompt, Files: nativeFiles(childFiles)},
 	}
 
 	// The child's client tools are the intersection of its

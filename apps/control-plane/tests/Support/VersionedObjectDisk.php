@@ -15,6 +15,10 @@ final class VersionedObjectDisk
 
     public array $keys = [];
 
+    public array $versionResponses = [];
+
+    public ?int $versionsFailure = null;
+
     public string $content = 'text';
 
     public string $version = 'long-version-identifier';
@@ -26,6 +30,8 @@ final class VersionedObjectDisk
     public ?int $putFailure = null;
 
     public ?int $headFailure = null;
+
+    public ?int $getFailure = null;
 
     public ?int $deleteFailure = null;
 
@@ -65,11 +71,24 @@ final class VersionedObjectDisk
     public function getObject(array $arguments): array
     {
         $this->calls[] = ['get', $arguments];
+        if ($this->getFailure !== null) {
+            throw $this->failure($this->getFailure);
+        }
         if ($this->duringGet !== null) {
             ($this->duringGet)();
         }
 
         return ['Body' => Utils::streamFor($this->content)];
+    }
+
+    public function listObjectVersions(array $arguments): array
+    {
+        $this->calls[] = ['list_versions', $arguments];
+        if ($this->versionsFailure !== null) {
+            throw $this->failure($this->versionsFailure);
+        }
+
+        return array_shift($this->versionResponses) ?? ['Versions' => [], 'DeleteMarkers' => [], 'IsTruncated' => false];
     }
 
     public function deleteObject(array $arguments): array

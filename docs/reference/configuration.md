@@ -162,6 +162,20 @@ Defined in `apps/execution-plane/internal/orchestrator/exa.go`, `apps/control-pl
 - **Generation-scoped media encryption and journal leases (`config/envai.php`)**: `ENVAI_MEDIA_ENCRYPTION_ENABLED` (`false`), `ENVAI_MEDIA_KEY_CONNECTION` (`media_keyring`), `ENVAI_MEDIA_KEY_PREFIX` (`envai:media:key:`), `ENVAI_MEDIA_LOOKUP_SECRET` (secret HMAC key for media identifier lookup), `ENVAI_MEDIA_STORAGE_PREFIX` (`media/v1/local`), `ENVAI_MEDIA_JOURNAL_WRITE_LEASE_SECONDS` (`300`), `ENVAI_MEDIA_JOURNAL_RECLAIM_LEASE_SECONDS` (`120`), `ENVAI_MEDIA_JOURNAL_PENDING_GRACE_SECONDS` (`900`), `ENVAI_MEDIA_JOURNAL_RECLAIM_BATCH` (`50`), `ENVAI_MEDIA_JOURNAL_RECLAIM_OVERLAP_MINUTES` (`30`), and `ENVAI_IMAGE_UPLOAD_QUOTA_LOCK_SECONDS` (`60`).
 - **Private S3 storage (`config/filesystems.php`)**: `FILESYSTEM_DISK` (`local`), `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION` (`us-east-1`), `AWS_BUCKET`, `AWS_URL`, `AWS_ENDPOINT`, `AWS_USE_PATH_STYLE_ENDPOINT` (`false`), `AWS_MUP_THRESHOLD` (`67108864`), `AWS_MAX_RETRIES` (`2`), `AWS_CONNECT_TIMEOUT` (`5`), and `AWS_REQUEST_TIMEOUT` (`30`).
 
+### Chat attachments and native originals (`CHAT_ATTACHMENTS_*`)
+
+Defined in `apps/control-plane/config/chat_attachments.php`, the Go attachment client, and the gateway capability map. Native uploads need private storage and the internal resolver, not a conversion queue. Legacy converted records keep using the existing conversion providers. See [chat attachments](../guides/chat-attachments.md) for the behavior and the full limit table.
+
+| Variable | Secret | Default | Purpose |
+| --- | --- | --- | --- |
+| `CHAT_ATTACHMENTS_ENABLED` | No | `false` | Enables attachment endpoints, preparation and the `chat_attachments` and `chat_attachment_originals` features |
+| `CHAT_ATTACHMENTS_CONTROL_URL` | No | `http://control-plane` | Internal control-plane base URL used by the gateway resolver |
+| `CHAT_ATTACHMENTS_SERVICE_TOKEN` | Yes | Empty | Shared internal bearer token for preparation and accepted-content resolution |
+| `CHAT_ATTACHMENTS_DISK` | No | `s3` | Private storage disk for originals and accepted snapshots |
+| `CHAT_ATTACHMENTS_MAX_ORIGINAL_BYTES` | No | `20971520` | Per-file native transport limit |
+| `CHAT_ATTACHMENTS_MAX_TOTAL_ORIGINAL_BYTES` | No | `25165824` | Total native original bytes in one provider request |
+| `CHAT_ATTACHMENTS_RETENTION_DAYS` | No | `14` | Accepted private snapshot retention |
+
 ### Managed wiki, Decisions classifier, and document conversion (`WIKI_*`, `MISTRAL_API_KEY`, `ELEVENLABS_API_KEY`)
 
 Defined in `apps/execution-plane/internal/gateway/wiki.go`, `apps/control-plane/config/wiki.php`, and `apps/control-plane/config/wiki_conversion.php`. See [Wiki V1 integration](../wiki.md), [Wiki document conversion](../wiki-conversion.md), [apps/execution-plane/README.md](../../apps/execution-plane/README.md), and [ScaleDown wiki classifier](../../apps/execution-plane/docs/scaledown-classifier-validation.md) for deployment gates:

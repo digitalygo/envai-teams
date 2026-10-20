@@ -27,6 +27,8 @@ use Illuminate\Support\Str;
 
 final class AttachmentService
 {
+    private const NATIVE_FORMATS = ['md', 'txt', 'csv', 'pdf', 'mp3', 'mp4'];
+
     public function accept(Chat $chat, UploadedFile $file, string $key): ChatAttachment
     {
         $path = $file->getRealPath();
@@ -34,13 +36,17 @@ final class AttachmentService
             throw new WikiException('invalid_upload', 422);
         }
         $bytes = filesize($path);
-        if ($bytes === false || $bytes > config('chat_attachments.max_upload_bytes')) {
+        $limit = min((int) config('chat_attachments.max_upload_bytes'), (int) config('chat_attachments.max_original_bytes'));
+        if ($bytes === false || $bytes > $limit) {
             throw new WikiException('upload_too_large', 413);
         }
         try {
             $format = app(SourceFormatInspector::class)->inspect($path, $file->getClientOriginalName());
         } catch (ConversionException $error) {
             throw new WikiException($error->reason, 422);
+        }
+        if (! in_array($format['format'], self::NATIVE_FORMATS, true)) {
+            throw new WikiException('unsupported_native_format', 422);
         }
         $name = basename(str_replace('\\', '/', $file->getClientOriginalName()));
         $sha = hash_file('sha256', $path);
@@ -57,7 +63,7 @@ final class AttachmentService
             }
             $id = 'catt_'.Str::ulid();
 
-            return ChatAttachment::query()->create(['id' => $id, 'user_id' => $chat->user_id, 'workspace_id' => $chat->workspace_id, 'chat_id' => $chat->id, 'idempotency_key' => $key, 'payload_hash' => $hash, 'original_name' => $name, 'mime_type' => $format['mime_type'], 'byte_size' => $bytes, 'original_sha256' => $sha, 'storage_disk' => config('chat_attachments.disk'), 'storage_key' => 'chat-attachments/'.$chat->user_id.'/'.$chat->workspace_id.'/'.$chat->id.'/'.$id.'/original', 'expires_at' => now()->addHours((int) config('chat_attachments.draft_retention_hours')), 'metadata' => ['format' => $format['format'], 'converter' => $format['converter'], 'converter_version' => $format['converter_version']]]);
+            return ChatAttachment::query()->create(['id' => $id, 'user_id' => $chat->user_id, 'workspace_id' => $chat->workspace_id, 'chat_id' => $chat->id, 'idempotency_key' => $key, 'payload_hash' => $hash, 'original_name' => $name, 'mime_type' => $format['mime_type'], 'byte_size' => $bytes, 'original_sha256' => $sha, 'storage_disk' => config('chat_attachments.disk'), 'storage_key' => 'chat-attachments/'.$chat->user_id.'/'.$chat->workspace_id.'/'.$chat->id.'/'.$id.'/original', 'conversion_status' => 'not_required', 'expires_at' => now()->addHours((int) config('chat_attachments.draft_retention_hours')), 'metadata' => ['format' => $format['format'], 'native_original' => true, 'mime_type' => $format['mime_type']]]);
         });
         if ($source->lifecycle !== 'staging') {
             return $source;
@@ -70,10 +76,7 @@ final class AttachmentService
                 return $current;
             }
             $stored = app(RawObjectStore::class)->store($current->storage_disk, $current->storage_key, $path, $sha, $bytes, $current->mime_type);
-            $current->update(['lifecycle' => 'uploaded', 'storage_version_id' => $stored['version_id']]);
-            $job = FileConversionJob::query()->create(['chat_attachment_id' => $current->id, 'converter' => $current->metadata['converter'], 'converter_version' => $current->metadata['converter_version'], 'mutation_id' => 'wmut_'.Str::ulid()]);
-            AiUsageScope::query()->create(['user_id' => $current->user_id, 'workspace_id' => $current->workspace_id, 'chat_id' => $current->chat_id, 'origin_type' => 'upload', 'origin_id' => $current->id]);
-            ConvertWikiSource::dispatchDurably($job->id);
+            $current->update(['lifecycle' => 'ready', 'conversion_status' => 'not_required', 'storage_version_id' => $stored['version_id']]);
 
             return $current;
         });
@@ -89,7 +92,7 @@ final class AttachmentService
             $retryable = $attempt === null || $attempt->status === 'failed' || $attempt->callback_storage_key !== null && in_array($attempt->status, ['result_received', 'completed'], true);
         }
         $recoverable = $job !== null && $job->next_retry_at !== null && in_array($job->status, ['running', 'outcome_unknown', 'failed'], true) && ! ($job->metadata['technical_retry_exhausted'] ?? false) && $source->conversion_status !== 'completed' && $source->withdrawn_at === null && ! in_array($source->lifecycle, ['deleting', 'deleted'], true) && $source->expires_at->isFuture();
-        $errorCode = $source->conversion_status === 'completed' ? null : $job?->error_code;
+        $errorCode = in_array($source->conversion_status, ['completed', 'not_required'], true) ? null : $job?->error_code;
         if ($errorCode !== null && ! preg_match('/^[a-z][a-z0-9_]{0,119}$/D', $errorCode)) {
             $errorCode = 'conversion_failed';
         }
@@ -102,6 +105,9 @@ final class AttachmentService
         return DB::transaction(function () use ($source, $idempotencyKey): ChatAttachment {
             ConversionOwner::lock($source);
             $current = ChatAttachment::query()->lockForUpdate()->findOrFail($source->id);
+            if ($current->conversion_status === 'not_required') {
+                throw new WikiException('attachment_retry_not_permitted');
+            }
             $job = FileConversionJob::query()->where('chat_attachment_id', $source->id)->lockForUpdate()->firstOrFail();
             if (isset($current->metadata['retries'][$idempotencyKey])) {
                 return $current;

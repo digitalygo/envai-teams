@@ -120,7 +120,12 @@ func (rt *Runtime) maybeCompact(st *turnState) error {
 func (rt *Runtime) compactHistory(st *turnState, idx int) (string, error) {
 	msgs := []Message{
 		{Role: "system", Content: contextCompactionSystemPrompt},
-		{Role: "user", Content: renderConversation(st.history[:idx])},
+		{Role: "user", Content: renderConversation(st.history[:idx]), Files: nativeFiles(st.history[:idx])},
+	}
+	if hasAttachmentContext(msgs) {
+		if err := validateNativeFiles(st.ctx, rt.resolver, st.model, msgs); err != nil {
+			return "", err
+		}
 	}
 	finishCost := usage.BeginCost(st.ctx)
 	res, err := rt.provider.Chat(usage.WithPurpose(st.ctx, "compaction", st.team.Orchestrator.ID), st.model, msgs, nil)

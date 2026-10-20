@@ -74,11 +74,13 @@ func TestAttachmentMessagePreparationPrecedesAnyTurnAndReplaysDurableAcceptance(
 
 func TestAttachmentCapabilityAndStartupConfigurationAreExplicit(t *testing.T) {
 	t.Setenv("CHAT_ATTACHMENTS_ENABLED", "true")
+	t.Setenv("WIKI_ENABLED", "true")
 	response := httptest.NewRecorder()
 	(&api{}).capabilities(response, v3TestRequest(http.MethodGet, "/api/v1/atp/v3/capabilities", nil))
-	if response.Code != 200 || !strings.Contains(response.Body.String(), "chat_attachments") {
+	if response.Code != 200 || !strings.Contains(response.Body.String(), "chat_attachments") || !strings.Contains(response.Body.String(), "chat_attachment_originals") || !strings.Contains(response.Body.String(), "wiki_original_sources") {
 		t.Fatal(response.Code, response.Body.String())
 	}
+	t.Setenv("WIKI_ENABLED", "false")
 	t.Setenv("CHAT_ATTACHMENTS_CONTROL_URL", "")
 	t.Setenv("CHAT_ATTACHMENTS_SERVICE_TOKEN", "")
 	if _, _, err := NewRouter(context.Background()); err == nil {

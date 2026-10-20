@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Models\ChatAttachment;
+use App\Services\ChatAttachments\AcceptedInputStore;
 use App\Services\ChatAttachments\AttachmentService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
@@ -26,9 +27,31 @@ final class CleanupChatAttachments extends Command
                 }
             }
         });
-        DB::table('chat_message_inputs')->whereNull('accepted_at')->where('updated_at', '<', now()->subHours((int) config('chat_attachments.draft_retention_hours')))->delete();
-        DB::table('chat_message_inputs')->whereNotNull('accepted_at')->where('updated_at', '<', now()->subDays((int) config('chat_attachments.retention_days')))->delete();
+        $this->pruneInputs();
 
         return self::SUCCESS;
+    }
+
+    private function pruneInputs(): void
+    {
+        DB::table('chat_message_inputs')->where(function ($query): void {
+            $query->where('snapshot_state', 'deleting')->orWhere(function ($query): void {
+                $query->whereIn('snapshot_state', ['pending', 'ready'])->where(function ($query): void {
+                    $query->where(function ($query): void {
+                        $query->whereNull('accepted_at')->whereRaw("created_at + draft_retention_hours * INTERVAL '1 hour' <= clock_timestamp()");
+                    })->orWhere(function ($query): void {
+                        $query->whereNotNull('accepted_at')->whereRaw("accepted_at + retention_days * INTERVAL '1 day' <= clock_timestamp()");
+                    });
+                });
+            });
+        })->orderBy('id')->chunkById(100, function ($rows): void {
+            foreach ($rows as $row) {
+                try {
+                    app(AcceptedInputStore::class)->prune((string) $row->id);
+                } catch (\Throwable) {
+                    $this->warn('attachment_input_cleanup_pending');
+                }
+            }
+        });
     }
 }

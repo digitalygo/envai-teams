@@ -6,7 +6,7 @@ The public contract is `packages/contracts/openapi.yaml`; `wiki.json` describes 
 
 ## Document lifecycle
 
-1. POST `/api/v1/workspaces/{workspace_id}/files/sources`, multipart field `file`, with a stable `Idempotency-Key`. The original is acquired durably before HTTP 202. The response contains `file_id`, `conversion.status=queued` and `indexing.status=pending_conversion`.
+1. POST `/api/v1/workspaces/{workspace_id}/files/sources`, multipart field `file`, with a stable `Idempotency-Key`. The original is acquired durably before HTTP 202. The response contains `file_id`, `conversion.status=queued` and `indexing.status=pending_conversion`. Optional `processing=original` stages the private original in `inbox` with `conversion.status=not_required`, `indexing.status=pending` and no conversion job or automatic analysis.
 2. Poll GET `/files/sources/{file_id}`. A completed conversion moves the document to `inbox`; it does not index it, start a wiki run or emit `wiki.inbox.file.processed`.
 3. Explicitly POST `/wiki/inbox/runs` with `webhook_url` and a new `Idempotency-Key`. Processing emits one logical `wiki.inbox.file.processed` only after the RAW and catalog transition is committed.
 4. POST `/wiki/outbox/files` with `{file_id}` to withdraw immediately. Staging removes RAW visibility and references without starting a team, changing artifacts or emitting a wiki event. Conversion completion and delayed inbox retries cannot restore the withdrawn source.

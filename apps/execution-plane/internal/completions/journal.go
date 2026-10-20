@@ -70,7 +70,7 @@ func (j *Journal) accept(ctx context.Context, r Record, inputID string, snapshot
 		var accepted *time.Time
 		var manifest []byte
 		var retention int
-		if err = tx.QueryRow(ctx, `SELECT accepted_at,manifest,retention_days FROM chat_message_inputs WHERE id=$1 AND turn_id=$2 AND chat_id=$3 AND user_id=$4 AND workspace_id=$5 FOR UPDATE`, inputID, r.ID, r.ChatID, r.UserID, r.WorkspaceID).Scan(&accepted, &manifest, &retention); err != nil {
+		if err = tx.QueryRow(ctx, `SELECT accepted_at,manifest,retention_days FROM chat_message_inputs WHERE id=$1 AND turn_id=$2 AND chat_id=$3 AND user_id=$4 AND workspace_id=$5 AND snapshot_state='ready' FOR UPDATE`, inputID, r.ID, r.ChatID, r.UserID, r.WorkspaceID).Scan(&accepted, &manifest, &retention); err != nil {
 			return Claim{}, ErrTurnClaim
 		}
 		if accepted != nil {

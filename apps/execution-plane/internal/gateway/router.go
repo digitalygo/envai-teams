@@ -117,6 +117,13 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 			}
 			api.attachments = api.messageInputs
 		}
+		if resolver, ok := api.messageInputs.(orchestrator.FileResolver); ok {
+			if setter, ok := provider.(interface {
+				SetFileResolver(orchestrator.FileResolver)
+			}); ok {
+				setter.SetFileResolver(resolver)
+			}
+		}
 	}
 
 	r := chi.NewRouter()

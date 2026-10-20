@@ -50,7 +50,10 @@ func CapabilitiesFor(version int) CapabilitiesResponse {
 	response := Capabilities()
 	if version == 3 {
 		if os.Getenv("CHAT_ATTACHMENTS_ENABLED") == "true" {
-			response.Features = append(response.Features, "chat_attachments")
+			response.Features = append(response.Features, "chat_attachments", "chat_attachment_originals")
+		}
+		if os.Getenv("WIKI_ENABLED") == "true" {
+			response.Features = append(response.Features, "wiki_original_sources")
 		}
 		response.ProtocolVersion = 3
 		response.ContractVersion = 3

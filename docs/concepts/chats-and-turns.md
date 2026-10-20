@@ -67,7 +67,7 @@ Under ATP v3 (`X-Envai-Contract-Version: 3`):
 
 Query `GET /api/v1/atp/v3/capabilities` with `X-Envai-Contract-Version: 3` to inspect the server's active protocol features:
 
-- Check `capabilities.features` (`replay`, `fork`, `restore`, `ping`, `background_delegation`, `client_tools`, and `chat_title`) before enabling optional client behaviors.
+- Check `capabilities.features` (`replay`, `fork`, `restore`, `ping`, `background_delegation`, `client_tools`, and `chat_title`, plus `chat_attachments`, `chat_attachment_originals` and `wiki_original_sources` when enabled) before enabling optional client behaviors.
 - Do not infer feature availability from event names declared in `events.json` alone. For example, `steer` and `approval` are absent from `capabilities.features` (`POST .../steer` records `turn.steered` without injecting text into the active LLM loop, and `POST .../approval` returns `409 Conflict`).
 
 ## References

@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
@@ -364,7 +365,12 @@ func (m *Manager) Fork(ctx context.Context, userID, workspaceID, sourceChatID, d
 
 // cloneMessages deep-copies a message slice.
 func cloneMessages(msgs []orchestrator.Message) []orchestrator.Message {
-	return append([]orchestrator.Message(nil), msgs...)
+	out := make([]orchestrator.Message, len(msgs))
+	for i, message := range msgs {
+		out[i] = message
+		out[i].Files = append([]attachments.NativeFile(nil), message.Files...)
+	}
+	return out
 }
 
 // newWorkspaceFS returns the workspace-scoped fake filesystem adapter of one
