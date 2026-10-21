@@ -12,7 +12,7 @@ type ProviderRouting struct {
 	AllowFallbacks *bool    `json:"allow_fallbacks"`
 }
 
-var trustedProviderSlugs = [36]string{
+var trustedProviderSlugs = [37]string{
 	"aion-labs",
 	"alibaba",
 	"anthropic",
@@ -40,6 +40,7 @@ var trustedProviderSlugs = [36]string{
 	"reka",
 	"relace",
 	"sakana",
+	"scaledown",
 	"seed",
 	"stepfun",
 	"tencent",

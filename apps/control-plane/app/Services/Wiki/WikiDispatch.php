@@ -56,7 +56,7 @@ final class WikiDispatch
             $description = $this->summaries->authoritativeDescription($actor, $fileId, $provided);
             $result = $create ? $this->catalog->createWithRaw($actor->workspaceId, $fileId, $arguments['name'], $arguments['description'], $description) : $this->catalog->upsertRaw($actor->workspaceId, $categoryId, $fileId, $description);
             $entry = WikiCategoryEntry::query()->where('workspace_id', $actor->workspaceId)->whereKey($result['entry_id'])->first();
-            if ($entry === null || $entry->type !== 'raw' || $entry->target_id !== $fileId || $entry->category_id !== $result['category_id'] || trim($entry->description) !== $description) {
+            if ($entry === null || $entry->type !== 'raw' || $entry->target_id !== $fileId || $entry->category_id !== $result['category_id'] || $entry->description !== $description) {
                 throw new WikiException('raw_reference_missing');
             }
 

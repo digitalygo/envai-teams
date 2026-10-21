@@ -41,6 +41,23 @@ it('creates category and first raw atomically and refuses withdrawn resurrection
     expect(WikiCategory::query()->count())->toBe(0);
 });
 
+it('stores and indexes complete raw descriptions verbatim on create and upsert', function (): void {
+    $workspace = Workspace::factory()->create();
+    $source = WikiFixtures::source($workspace, ['lifecycle' => 'raw']);
+    $catalog = app(CatalogService::class);
+    $createdDescription = " \t".str_repeat('分類語', 8001)."\n\n".str_repeat('é', 8001)." \n";
+    $category = $catalog->createWithRaw($workspace->id, $source->id, 'Topic', 'Topic details', $createdDescription);
+    $created = $catalog->index($workspace->id, $category['category_id'], ['all' => true]);
+    expect($created['entries'][0]['description'])->toBe($createdDescription)
+        ->and(mb_strlen($createdDescription))->toBeGreaterThan(20000);
+
+    $updatedDescription = "\n\t".str_repeat('語', 24001)."\n\nfinal paragraph  ";
+    $catalog->upsertRaw($workspace->id, $category['category_id'], $source->id, $updatedDescription);
+    $updated = $catalog->index($workspace->id, $category['category_id'], ['all' => true]);
+    expect($updated['entries'][0]['description'])->toBe($updatedDescription)
+        ->and(mb_strlen($updatedDescription))->toBeGreaterThan(20000);
+});
+
 it('preserves categories with artifact entries and invalidates ordinal pages on withdrawal', function (): void {
     $workspace = Workspace::factory()->create();
     $source = WikiFixtures::source($workspace, ['lifecycle' => 'raw']);

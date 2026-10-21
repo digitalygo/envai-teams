@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Middleware\NegotiateContractVersion;
+use App\Http\Middleware\PreserveWikiRawDescriptionWhitespace;
 use App\Http\Middleware\RequireDevelopmentOrTestingEnvironment;
 use App\Services\AI\Exceptions\ProviderResponseException;
 use App\Services\AI\Exceptions\UnknownModelException;
@@ -26,6 +27,8 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        $middleware->api(append: [PreserveWikiRawDescriptionWhitespace::class]);
+
         $middleware->alias([
             'env.local_testing' => RequireDevelopmentOrTestingEnvironment::class,
             'contract' => NegotiateContractVersion::class,

@@ -154,7 +154,7 @@ For HTTP status codes and error payload shapes returned to API clients, see [Err
 - **Fix**:
   1. Read `.data.code` from the `turn.failed` event payload.
   2. Inspect the gateway logs (`make ... gateway-logs` locally) for the underlying error without pasting credentials into shared channels.
-  3. Remember that every OpenRouter request enforces the 36-provider `provider.only` allowlist (`apps/execution-plane/internal/openrouter/policy.go`). If a model in `GET /api/v1/models` is served only by providers outside that allowlist, OpenRouter rejects the request with a provider routing error; select a model backed by an allowed provider.
+  3. Remember that every OpenRouter request enforces the shared 37-provider `provider.only` allowlist in `apps/execution-plane/internal/openrouter/policy.go` (which includes canonical `scaledown` alongside the original 36 trusted providers, while `scaledown/summarize` uses its narrower `provider.only: ["scaledown"]`, `allow_fallbacks: false` summary policy). If a model in `GET /api/v1/models` is served only by providers outside that allowlist, OpenRouter rejects the request with a provider routing error; select a model backed by an allowed provider.
 
 ## Workspace filesystem, media encryption, and managed wiki
 

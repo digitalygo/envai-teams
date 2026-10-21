@@ -28,10 +28,10 @@ func TestSummaryRunnerSendsCompleteSourceWithoutToolsOrSamplingAndMetersFileScop
 	client := NewOpenRouterClient("fixture-not-a-credential", server.URL)
 	recorder := &captureUsageRecorder{}
 	client.SetUsageRecorder(recorder, "account")
-	runner := &SummaryRunner{Provider: client, MaxInputBytes: 4096, MaxDescriptionChars: 200}
+	runner := &SummaryRunner{Provider: client, MaxInputBytes: 4096}
 	content := strings.Repeat("complete source line\n", 32) + "last source line"
 	result, err := runner.Summarize(context.Background(), wiki.Actor{UserID: "usr_a", WorkspaceID: "wsp_a", OperationID: "wop_a", ClaimToken: "claim", Fence: 4, Phase: "inbox"}, wiki.SummaryRequest{FileID: "wsrc_a", SourceChecksum: summaryChecksum(content), SourceRevision: 1, Content: content, Model: "scaledown/summarize", PromptVersion: "wiki-summary-v1"})
-	if err != nil || result.Description != "Authoritative catalog description." || result.InvocationID == "" {
+	if err != nil || result.Description != "  Authoritative catalog description.  " || result.InvocationID == "" {
 		t.Fatal(result, err)
 	}
 	var body map[string]any
@@ -55,8 +55,8 @@ func TestSummaryRunnerSendsCompleteSourceWithoutToolsOrSamplingAndMetersFileScop
 		t.Fatalf("summary messages = %v", messages)
 	}
 	system := messages[0].(map[string]any)["content"].(string)
-	if !strings.Contains(system, "at most 200 characters") || !strings.Contains(system, "one plain-text paragraph") {
-		t.Fatalf("summary prompt does not state the configured bound: %q", system)
+	if !strings.Contains(system, "essential qualifications") || !strings.Contains(system, "natural paragraph breaks") || strings.Contains(system, "characters") || strings.Contains(system, "word limit") || strings.Contains(system, "one paragraph") {
+		t.Fatalf("summary prompt does not require complete natural plain text: %q", system)
 	}
 	scope := recorder.intent.Scope
 	if scope.Purpose != "wiki_summary" || scope.FileID != "wsrc_a" || scope.OriginID != "wop_a" || scope.LogicalRequestID == "" || scope.ClaimToken != "claim" || scope.ClaimFence != 4 {
@@ -73,63 +73,59 @@ func TestSummaryRunnerFailsClosedOnBoundsModelAndInvalidOutput(t *testing.T) {
 		req    wiki.SummaryRequest
 		code   string
 	}{
-		{name: "missing provider", runner: &SummaryRunner{MaxInputBytes: 100, MaxDescriptionChars: 20}, req: valid, code: "summary_provider_unavailable"},
+		{name: "missing provider", runner: &SummaryRunner{MaxInputBytes: 100}, req: valid, code: "summary_provider_unavailable"},
 		{name: "missing model", runner: &SummaryRunner{Provider: managedProviderFunc(func(context.Context, string, []Message, []Tool) (ProviderResponse, error) {
 			t.Fatal("provider called")
 			return ProviderResponse{}, nil
-		}), MaxInputBytes: 100, MaxDescriptionChars: 20}, req: wiki.SummaryRequest{FileID: "wsrc_a", Content: "source", Model: " "}, code: "summary_model_unavailable"},
+		}), MaxInputBytes: 100}, req: wiki.SummaryRequest{FileID: "wsrc_a", Content: "source", Model: " "}, code: "summary_model_unavailable"},
 		{name: "unapproved model", runner: &SummaryRunner{Provider: managedProviderFunc(func(context.Context, string, []Message, []Tool) (ProviderResponse, error) {
 			t.Fatal("provider called")
 			return ProviderResponse{}, nil
-		}), MaxInputBytes: 100, MaxDescriptionChars: 20}, req: wiki.SummaryRequest{FileID: "wsrc_a", SourceChecksum: summaryChecksum("source"), SourceRevision: 1, Content: "source", Model: "scaledown/extract", PromptVersion: "wiki-summary-v1"}, code: "summary_model_unavailable"},
+		}), MaxInputBytes: 100}, req: wiki.SummaryRequest{FileID: "wsrc_a", SourceChecksum: summaryChecksum("source"), SourceRevision: 1, Content: "source", Model: "scaledown/extract", PromptVersion: "wiki-summary-v1"}, code: "summary_model_unavailable"},
 		{name: "missing prompt version", runner: &SummaryRunner{Provider: managedProviderFunc(func(context.Context, string, []Message, []Tool) (ProviderResponse, error) {
 			t.Fatal("provider called")
 			return ProviderResponse{}, nil
-		}), MaxInputBytes: 100, MaxDescriptionChars: 20}, req: wiki.SummaryRequest{FileID: "wsrc_a", SourceChecksum: summaryChecksum("source"), SourceRevision: 1, Content: "source", Model: "scaledown/summarize"}, code: "summary_prompt_unavailable"},
+		}), MaxInputBytes: 100}, req: wiki.SummaryRequest{FileID: "wsrc_a", SourceChecksum: summaryChecksum("source"), SourceRevision: 1, Content: "source", Model: "scaledown/summarize"}, code: "summary_prompt_unavailable"},
 		{name: "source checksum mismatch", runner: &SummaryRunner{Provider: managedProviderFunc(func(context.Context, string, []Message, []Tool) (ProviderResponse, error) {
 			t.Fatal("provider called")
 			return ProviderResponse{}, nil
-		}), MaxInputBytes: 100, MaxDescriptionChars: 20}, req: wiki.SummaryRequest{FileID: "wsrc_a", SourceChecksum: summaryChecksum("other source"), SourceRevision: 1, Content: "source", Model: "scaledown/summarize", PromptVersion: "wiki-summary-v1"}, code: "summary_source_changed"},
+		}), MaxInputBytes: 100}, req: wiki.SummaryRequest{FileID: "wsrc_a", SourceChecksum: summaryChecksum("other source"), SourceRevision: 1, Content: "source", Model: "scaledown/summarize", PromptVersion: "wiki-summary-v1"}, code: "summary_source_changed"},
 		{name: "invalid source revision", runner: &SummaryRunner{Provider: managedProviderFunc(func(context.Context, string, []Message, []Tool) (ProviderResponse, error) {
 			t.Fatal("provider called")
 			return ProviderResponse{}, nil
-		}), MaxInputBytes: 100, MaxDescriptionChars: 20}, req: wiki.SummaryRequest{FileID: "wsrc_a", SourceChecksum: summaryChecksum("source"), Content: "source", Model: "scaledown/summarize", PromptVersion: "wiki-summary-v1"}, code: "summary_source_changed"},
+		}), MaxInputBytes: 100}, req: wiki.SummaryRequest{FileID: "wsrc_a", SourceChecksum: summaryChecksum("source"), Content: "source", Model: "scaledown/summarize", PromptVersion: "wiki-summary-v1"}, code: "summary_source_changed"},
 		{name: "missing file", runner: &SummaryRunner{Provider: managedProviderFunc(func(context.Context, string, []Message, []Tool) (ProviderResponse, error) {
 			t.Fatal("provider called")
 			return ProviderResponse{}, nil
-		}), MaxInputBytes: 100, MaxDescriptionChars: 20}, req: wiki.SummaryRequest{Content: "source", Model: "scaledown/summarize", PromptVersion: "wiki-summary-v1"}, code: "summary_source_unavailable"},
+		}), MaxInputBytes: 100}, req: wiki.SummaryRequest{Content: "source", Model: "scaledown/summarize", PromptVersion: "wiki-summary-v1"}, code: "summary_source_unavailable"},
 		{name: "empty input", runner: &SummaryRunner{Provider: managedProviderFunc(func(context.Context, string, []Message, []Tool) (ProviderResponse, error) {
 			t.Fatal("provider called")
 			return ProviderResponse{}, nil
-		}), MaxInputBytes: 100, MaxDescriptionChars: 20}, req: wiki.SummaryRequest{FileID: "wsrc_a", Content: "  \n", Model: "scaledown/summarize", PromptVersion: "wiki-summary-v1"}, code: "summary_input_empty"},
+		}), MaxInputBytes: 100}, req: wiki.SummaryRequest{FileID: "wsrc_a", Content: "  \n", Model: "scaledown/summarize", PromptVersion: "wiki-summary-v1"}, code: "summary_input_empty"},
 		{name: "missing input bound", runner: &SummaryRunner{Provider: managedProviderFunc(func(context.Context, string, []Message, []Tool) (ProviderResponse, error) {
 			t.Fatal("provider called")
 			return ProviderResponse{}, nil
-		}), MaxInputBytes: 0, MaxDescriptionChars: 20}, req: valid, code: "summary_configuration_invalid"},
-		{name: "missing description bound", runner: &SummaryRunner{Provider: managedProviderFunc(func(context.Context, string, []Message, []Tool) (ProviderResponse, error) {
-			t.Fatal("provider called")
-			return ProviderResponse{}, nil
-		}), MaxInputBytes: 100, MaxDescriptionChars: 0}, req: valid, code: "summary_configuration_invalid"},
+		}), MaxInputBytes: 0}, req: valid, code: "summary_configuration_invalid"},
 		{name: "oversized input", runner: &SummaryRunner{Provider: managedProviderFunc(func(context.Context, string, []Message, []Tool) (ProviderResponse, error) {
 			t.Fatal("provider called")
 			return ProviderResponse{}, nil
-		}), MaxInputBytes: 4, MaxDescriptionChars: 20}, req: valid, code: "summary_input_too_large"},
+		}), MaxInputBytes: 4}, req: valid, code: "summary_input_too_large"},
 		{name: "short checksum", runner: &SummaryRunner{Provider: managedProviderFunc(func(context.Context, string, []Message, []Tool) (ProviderResponse, error) {
 			t.Fatal("provider called")
 			return ProviderResponse{}, nil
-		}), MaxInputBytes: 100, MaxDescriptionChars: 20}, req: wiki.SummaryRequest{FileID: "wsrc_a", SourceChecksum: "abcdef", SourceRevision: 1, Content: "source", Model: "scaledown/summarize", PromptVersion: "wiki-summary-v1"}, code: "summary_source_changed"},
+		}), MaxInputBytes: 100}, req: wiki.SummaryRequest{FileID: "wsrc_a", SourceChecksum: "abcdef", SourceRevision: 1, Content: "source", Model: "scaledown/summarize", PromptVersion: "wiki-summary-v1"}, code: "summary_source_changed"},
 		{name: "uppercase checksum", runner: &SummaryRunner{Provider: managedProviderFunc(func(context.Context, string, []Message, []Tool) (ProviderResponse, error) {
 			t.Fatal("provider called")
 			return ProviderResponse{}, nil
-		}), MaxInputBytes: 100, MaxDescriptionChars: 20}, req: wiki.SummaryRequest{FileID: "wsrc_a", SourceChecksum: strings.ToUpper(summaryChecksum("source")), SourceRevision: 1, Content: "source", Model: "scaledown/summarize", PromptVersion: "wiki-summary-v1"}, code: "summary_source_changed"},
+		}), MaxInputBytes: 100}, req: wiki.SummaryRequest{FileID: "wsrc_a", SourceChecksum: strings.ToUpper(summaryChecksum("source")), SourceRevision: 1, Content: "source", Model: "scaledown/summarize", PromptVersion: "wiki-summary-v1"}, code: "summary_source_changed"},
 		{name: "non-hex checksum", runner: &SummaryRunner{Provider: managedProviderFunc(func(context.Context, string, []Message, []Tool) (ProviderResponse, error) {
 			t.Fatal("provider called")
 			return ProviderResponse{}, nil
-		}), MaxInputBytes: 100, MaxDescriptionChars: 20}, req: wiki.SummaryRequest{FileID: "wsrc_a", SourceChecksum: strings.Repeat("g", 64), SourceRevision: 1, Content: "source", Model: "scaledown/summarize", PromptVersion: "wiki-summary-v1"}, code: "summary_source_changed"},
+		}), MaxInputBytes: 100}, req: wiki.SummaryRequest{FileID: "wsrc_a", SourceChecksum: strings.Repeat("g", 64), SourceRevision: 1, Content: "source", Model: "scaledown/summarize", PromptVersion: "wiki-summary-v1"}, code: "summary_source_changed"},
 		{name: "empty output", runner: summaryRunnerForResponse(ProviderResponse{Message: AssistantMessage{Content: "   "}, InvocationID: "ainv_a"}), req: valid, code: "summary_output_invalid"},
-		{name: "multiline output", runner: summaryRunnerForResponse(ProviderResponse{Message: AssistantMessage{Content: "first paragraph\nsecond paragraph"}, InvocationID: "ainv_a"}), req: valid, code: "summary_output_invalid"},
+		{name: "NUL output", runner: summaryRunnerForResponse(ProviderResponse{Message: AssistantMessage{Content: "description\x00hidden"}, InvocationID: "ainv_a"}), req: valid, code: "summary_output_invalid"},
+		{name: "invalid UTF-8 output", runner: summaryRunnerForResponse(ProviderResponse{Message: AssistantMessage{Content: string([]byte{0xff})}, InvocationID: "ainv_a"}), req: valid, code: "summary_output_invalid"},
 		{name: "tool call output", runner: summaryRunnerForResponse(ProviderResponse{Message: AssistantMessage{Content: "description", ToolCalls: []ToolCall{{ID: "tc", Name: "x"}}}, InvocationID: "ainv_a"}), req: valid, code: "summary_output_invalid"},
-		{name: "oversized output", runner: summaryRunnerForResponse(ProviderResponse{Message: AssistantMessage{Content: strings.Repeat("x", 21)}, InvocationID: "ainv_a"}), req: valid, code: "summary_output_too_large"},
 		{name: "missing invocation", runner: summaryRunnerForResponse(ProviderResponse{Message: AssistantMessage{Content: "description"}}), req: valid, code: "summary_invocation_missing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -141,6 +137,16 @@ func TestSummaryRunnerFailsClosedOnBoundsModelAndInvalidOutput(t *testing.T) {
 	}
 }
 
+func TestSummaryRunnerPreservesLongMultilineDescriptionVerbatim(t *testing.T) {
+	description := " \t" + strings.Repeat("界", 12001) + "\n\n" + strings.Repeat("é", 12001) + " \n"
+	runner := summaryRunnerForResponse(ProviderResponse{Message: AssistantMessage{Content: description}, InvocationID: "ainv_long"})
+	source := "complete source"
+	result, err := runner.Summarize(context.Background(), wiki.Actor{UserID: "usr_a", WorkspaceID: "wsp_a", OperationID: "wop_a", ClaimToken: "claim", Fence: 1, Phase: "inbox"}, wiki.SummaryRequest{FileID: "wsrc_a", SourceChecksum: summaryChecksum(source), SourceRevision: 1, Content: source, Model: "scaledown/summarize", PromptVersion: "wiki-summary-v2"})
+	if err != nil || result.Description != description {
+		t.Fatalf("description was changed: runes=%d error=%v", len([]rune(result.Description)), err)
+	}
+}
+
 func summaryRunnerForResponse(response ProviderResponse) *SummaryRunner {
 	if response.Model == "" {
 		response.Model = "scaledown/summarize"
@@ -148,7 +154,7 @@ func summaryRunnerForResponse(response ProviderResponse) *SummaryRunner {
 
 	return &SummaryRunner{Provider: managedProviderFunc(func(context.Context, string, []Message, []Tool) (ProviderResponse, error) {
 		return response, nil
-	}), MaxInputBytes: 100, MaxDescriptionChars: 20}
+	}), MaxInputBytes: 100}
 }
 
 func summaryChecksum(content string) string {
@@ -180,7 +186,7 @@ func TestSummaryRunnerDistinguishesDefiniteAndUnknownProviderFailures(t *testing
 			runner := &SummaryRunner{Provider: managedProviderFunc(func(context.Context, string, []Message, []Tool) (ProviderResponse, error) {
 				calls++
 				return ProviderResponse{}, tc.err
-			}), MaxInputBytes: 100, MaxDescriptionChars: 20}
+			}), MaxInputBytes: 100}
 			_, err := runner.Summarize(context.Background(), actor, request)
 			if calls != 1 {
 				t.Fatalf("summary provider calls = %d, want 1", calls)
@@ -210,7 +216,7 @@ func TestSummaryRunnerHonorsCancellationWithoutCallingProviderTwice(t *testing.T
 		calls.Add(1)
 		<-ctx.Done()
 		return ProviderResponse{}, ctx.Err()
-	}), MaxInputBytes: 100, MaxDescriptionChars: 20}
+	}), MaxInputBytes: 100}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err := runner.Summarize(ctx, wiki.Actor{UserID: "u", WorkspaceID: "w", OperationID: "o", ClaimToken: "c", Fence: 1, Phase: "inbox"}, wiki.SummaryRequest{FileID: "f", SourceChecksum: summaryChecksum("source"), SourceRevision: 1, Content: "source", Model: "scaledown/summarize", PromptVersion: "wiki-summary-v1"})
@@ -222,7 +228,7 @@ func TestSummaryRunnerHonorsCancellationWithoutCallingProviderTwice(t *testing.T
 func TestOrdinaryChatPolicyDoesNotDependOnModelString(t *testing.T) {
 	for _, model := range []string{"scaledown/summarize", "openai/gpt-6-luna-decisions"} {
 		policy := buildWireChatRequest(model, nil, nil, false).Provider
-		if len(policy.Only) != 36 || policy.AllowFallbacks == nil || !*policy.AllowFallbacks {
+		if len(policy.Only) != 37 || policy.AllowFallbacks == nil || !*policy.AllowFallbacks {
 			t.Fatalf("ordinary policy changed for %s = %+v", model, policy)
 		}
 	}
@@ -237,7 +243,7 @@ func TestSummaryRunnerRejectsProviderModelMismatchAfterMetering(t *testing.T) {
 	client := NewOpenRouterClient("fixture-not-a-credential", server.URL)
 	recorder := &captureUsageRecorder{}
 	client.SetUsageRecorder(recorder, "account")
-	runner := &SummaryRunner{Provider: client, MaxInputBytes: 100, MaxDescriptionChars: 200}
+	runner := &SummaryRunner{Provider: client, MaxInputBytes: 100}
 	request := wiki.SummaryRequest{FileID: "wsrc_a", SourceChecksum: summaryChecksum("source"), SourceRevision: 1, Content: "source", Model: "scaledown/summarize", PromptVersion: "wiki-summary-v1"}
 	_, err := runner.Summarize(context.Background(), wiki.Actor{UserID: "usr_a", WorkspaceID: "wsp_a", OperationID: "wop_a", ClaimToken: "claim", Fence: 1, Phase: "inbox"}, request)
 	if wiki.ErrorCode(err) != "summary_model_mismatch" || recorder.calls != 1 || recorder.observed.Status != "completed" {
@@ -277,11 +283,12 @@ func TestManagedNewCategoryUsesPreparedSummaryDescriptionVerbatim(t *testing.T) 
 		return ProviderResponse{Message: AssistantMessage{Content: "indexed"}}, nil
 	})
 	runner := &ManagedRunner{Provider: provider, Wiki: &wiki.Service{Domain: domain}, SupervisorModel: "supervisor-model", SubagentModel: "subagent-model"}
-	file := wiki.AssignedFile{ID: "file", Path: "inbox/file.md", ClassificationStatus: "new_category", SummaryDescription: "prepared server description"}
+	preparedDescription := " \t" + strings.Repeat("界", 12001) + "\n\n" + strings.Repeat("é", 12001) + " \n"
+	file := wiki.AssignedFile{ID: "file", Path: "inbox/file.md", ClassificationStatus: "new_category", SummaryDescription: preparedDescription}
 	if err := runner.RunFile(context.Background(), managedActor(), file); err != nil {
 		t.Fatal(err)
 	}
-	if createArguments["entry_description"] != "prepared server description" {
+	if createArguments["entry_description"] != preparedDescription {
 		t.Fatalf("create entry_description = %v", createArguments["entry_description"])
 	}
 	file.SummaryDescription = ""

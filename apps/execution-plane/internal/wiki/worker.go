@@ -252,10 +252,10 @@ func (w *Worker) processInboxFile(ctx context.Context, operation *Operation, fil
 	if err != nil {
 		return w.handleInboxDomainFailure(ctx, actor, file, err)
 	}
-	description := strings.TrimSpace(checkpoint.Description)
+	description := checkpoint.Description
 	switch checkpoint.Status {
 	case "ready":
-		if description == "" {
+		if strings.TrimSpace(description) == "" {
 			return w.failInboxFile(ctx, actor, file, "failed", "summary_checkpoint_invalid")
 		}
 	case "submitting":
@@ -270,7 +270,7 @@ func (w *Worker) processInboxFile(ctx context.Context, operation *Operation, fil
 		return w.failInboxFile(ctx, actor, file, "failed", "summary_checkpoint_invalid")
 	}
 	if checkpoint.Invoke {
-		if checkpoint.SourceChecksum == "" || checkpoint.SourceRevision <= 0 {
+		if checkpoint.Status != "submitting" || checkpoint.OwnerNonce == "" || len(checkpoint.OwnerNonce) > 64 || checkpoint.SourceChecksum == "" || checkpoint.SourceRevision <= 0 || checkpoint.Model != model || checkpoint.PromptVersion != promptVersion {
 			return w.failInboxFile(ctx, actor, file, "failed", "summary_checkpoint_invalid")
 		}
 		document, readErr := w.Service.ReadSourceBound(ctx, actor, file.ID, checkpoint.SourceChecksum, checkpoint.SourceRevision)
@@ -281,7 +281,7 @@ func (w *Worker) processInboxFile(ctx context.Context, operation *Operation, fil
 		if w.Summarizer == nil {
 			return w.failInboxFile(ctx, actor, file, "failed", "summary_provider_unavailable")
 		}
-		result, summarizeErr := w.Summarizer.Summarize(ctx, actor, SummaryRequest{FileID: file.ID, SourceChecksum: checkpoint.SourceChecksum, SourceRevision: checkpoint.SourceRevision, Content: document.Content, Model: model, PromptVersion: promptVersion})
+		result, summarizeErr := w.Summarizer.Summarize(ctx, actor, SummaryRequest{FileID: file.ID, SourceChecksum: checkpoint.SourceChecksum, SourceRevision: checkpoint.SourceRevision, Content: document.Content, Model: checkpoint.Model, PromptVersion: checkpoint.PromptVersion})
 		if summarizeErr != nil {
 			if ctx.Err() != nil {
 				return errors.Join(summarizeErr, ctx.Err())
@@ -293,7 +293,7 @@ func (w *Worker) processInboxFile(ctx context.Context, operation *Operation, fil
 			if errors.Is(summarizeErr, ErrSummaryOutcomeUnknown) {
 				status, code = "outcome_unknown", "provider_outcome_unknown"
 			}
-			failed, failErr := w.Service.FailSummary(ctx, actor, file.ID, checkpoint.OwnerNonce, checkpoint.SourceChecksum, status, result.InvocationID, code, model, promptVersion)
+			failed, failErr := w.Service.FailSummary(ctx, actor, file.ID, checkpoint.OwnerNonce, checkpoint.SourceChecksum, status, result.InvocationID, code, checkpoint.Model, checkpoint.PromptVersion)
 			if failErr != nil {
 				return w.handleInboxDomainFailure(ctx, actor, file, failErr)
 			}
@@ -305,20 +305,20 @@ func (w *Worker) processInboxFile(ctx context.Context, operation *Operation, fil
 				return w.failInboxFile(ctx, actor, file, "deferred", stored)
 			}
 			checkpoint = failed
-			description = strings.TrimSpace(failed.Description)
+			description = failed.Description
 		} else {
-			completed, completeErr := w.Service.CompleteSummary(ctx, actor, file.ID, checkpoint.OwnerNonce, checkpoint.SourceChecksum, result.InvocationID, result.Description, model, promptVersion)
+			completed, completeErr := w.Service.CompleteSummary(ctx, actor, file.ID, checkpoint.OwnerNonce, checkpoint.SourceChecksum, result.InvocationID, result.Description, checkpoint.Model, checkpoint.PromptVersion)
 			if completeErr != nil {
 				return w.handleInboxDomainFailure(ctx, actor, file, completeErr)
 			}
-			if completed.Status != "ready" || strings.TrimSpace(completed.Description) != result.Description {
+			if completed.Status != "ready" || completed.Description != result.Description {
 				return w.failInboxFile(ctx, actor, file, "failed", "summary_checkpoint_invalid")
 			}
 			checkpoint = completed
-			description = strings.TrimSpace(completed.Description)
+			description = completed.Description
 		}
 	}
-	if description == "" {
+	if strings.TrimSpace(description) == "" {
 		return w.failInboxFile(ctx, actor, file, "failed", "summary_checkpoint_invalid")
 	}
 	if file.ClassificationStatus == "assigned" && activeCategories[file.CategoryID] {

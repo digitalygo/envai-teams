@@ -5,6 +5,10 @@ This report covers the managed wiki worker, Decisions adapter, managed FFS clien
 legacy access gates, managed runner and ordinary-team wiki tool integration.
 Durable turn/usage recovery has its own validation owner and tests.
 
+## Current summary and category policy notice
+
+Summaries now use `wiki-summary-v2` with no output character limit, and complete valid text is stored verbatim. Category assignment prefers the best semantically fitting existing reusable topic. Sections below preserve dated historical results and were not rerun for this change, so they do not measure the current policy.
+
 ## Current cardinality notice
 
 Current code in `internal/wiki/classifier.go` and `internal/wiki/worker.go`

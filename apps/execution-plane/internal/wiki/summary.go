@@ -7,7 +7,7 @@ import (
 
 const (
 	DefaultSummaryModel         = "scaledown/summarize"
-	DefaultSummaryPromptVersion = "wiki-summary-v1"
+	DefaultSummaryPromptVersion = "wiki-summary-v2"
 )
 
 var ErrSummaryOutcomeUnknown = errors.New("wiki: summary provider outcome unknown; do not replay automatically")

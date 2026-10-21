@@ -36,12 +36,14 @@ it('creates a checkpoint exactly once and never authorizes repeated inference', 
 
 it('completes a ready summary with bound owner source model prompt invocation and immutable description', function (): void {
     $checkpoint = $this->service->begin($this->actor, $this->arguments);
-    $complete = ['file_id' => $this->source->id, 'owner_nonce' => $checkpoint['owner_nonce'], 'source_checksum' => $checkpoint['source_checksum'], 'invocation_id' => 'ainv_fixture', 'description' => '  Authoritative catalog description.  ', 'model' => config('wiki.summary_model'), 'prompt_version' => config('wiki.summary_prompt_version')];
+    $description = '  Authoritative catalog description.  ';
+    $complete = ['file_id' => $this->source->id, 'owner_nonce' => $checkpoint['owner_nonce'], 'source_checksum' => $checkpoint['source_checksum'], 'invocation_id' => 'ainv_fixture', 'description' => $description, 'model' => config('wiki.summary_model'), 'prompt_version' => config('wiki.summary_prompt_version')];
     $ready = $this->service->complete($this->actor, $complete);
-    expect($ready)->toMatchArray(['status' => 'ready', 'description' => 'Authoritative catalog description.', 'invocation_id' => 'ainv_fixture'])
-        ->and($this->service->authoritativeDescription($this->actor, $this->source->id, 'Authoritative catalog description.'))->toBe('Authoritative catalog description.');
+    expect($ready)->toMatchArray(['status' => 'ready', 'description' => $description, 'invocation_id' => 'ainv_fixture'])
+        ->and($this->assignment->fresh()->source_summary['description_sha256'])->toBe(hash('sha256', $description))
+        ->and($this->service->authoritativeDescription($this->actor, $this->source->id, $description))->toBe($description);
     $again = $this->service->complete($this->actor, $complete);
-    expect($again['status'])->toBe('ready')->and($again['description'])->toBe('Authoritative catalog description.');
+    expect($again['status'])->toBe('ready')->and($again['description'])->toBe($description);
     expect(fn () => $this->service->complete($this->actor, [...$complete, 'description' => 'Rewritten by subagent']))->toThrow(WikiException::class, 'summary ready conflict');
 });
 
@@ -53,7 +55,6 @@ it('rejects incomplete or mismatched ownership source and binding', function ():
     expect(fn () => $this->service->complete($this->actor, [...$base, 'model' => 'other/model']))->toThrow(WikiException::class, 'summary binding mismatch');
     expect(fn () => $this->service->complete($this->actor, [...$base, 'prompt_version' => 'other-prompt']))->toThrow(WikiException::class, 'summary binding mismatch');
     expect(fn () => $this->service->complete($this->actor, [...$base, 'description' => '']))->toThrow(WikiException::class, 'summary description invalid');
-    expect(fn () => $this->service->complete($this->actor, [...$base, 'description' => str_repeat('x', (int) config('wiki.summary_max_description_chars') + 1)]))->toThrow(WikiException::class, 'summary description invalid');
     expect(fn () => $this->service->complete($this->actor, [...$base, 'description' => "Description\0hidden"]))->toThrow(WikiException::class, 'summary description invalid');
     expect(fn () => $this->service->complete($this->actor, [...$base, 'description' => "bad\xC3\x28"]))->toThrow(WikiException::class, 'summary description invalid');
     expect(fn () => $this->service->complete($this->actor, [...$base, 'invocation_id' => '']))->toThrow(WikiException::class, 'summary invocation invalid');
@@ -107,13 +108,12 @@ it('rejects tampered persisted checkpoints and unsafe roles', function (): void 
     expect(fn () => $this->service->begin($outboxActor, ['file_id' => $outboxSource->id, 'model' => config('wiki.summary_model'), 'prompt_version' => config('wiki.summary_prompt_version'), 'invocable' => true]))->toThrow(WikiException::class, 'forbidden wiki action');
 });
 
-it('exposes the dedicated bounded summary configuration', function (): void {
+it('exposes the approved summary model and v2 prompt policy', function (): void {
     $model = (string) config('wiki.summary_model');
     $prompt = (string) config('wiki.summary_prompt_version');
     expect($model)->toBe('scaledown/summarize')
-        ->and($prompt)->not->toBeEmpty()->and(strlen($prompt))->toBeLessThanOrEqual(64)
-        ->and((int) config('wiki.summary_max_description_chars'))->toBeGreaterThan(0)
-        ->and((int) config('wiki.summary_max_description_chars'))->toBeLessThanOrEqual(20000);
+        ->and($prompt)->toBe('wiki-summary-v2')
+        ->and(config()->has('wiki.summary_max_description_chars'))->toBeFalse();
 });
 
 it('does not create a submitting intent without a summarizer and still reuses ready work', function (): void {
@@ -152,21 +152,68 @@ it('requires a valid ready description hash revision UTF-8 and no NUL', function
     expect($this->service->authoritativeDescription($this->actor, $this->source->id, 'Description'))->toBe('Description');
 });
 
-it('applies configured model and prompt binding to the authoritative description', function (): void {
-    $checkpoint = $this->service->begin($this->actor, $this->arguments);
-    $this->service->complete($this->actor, ['file_id' => $this->source->id, 'owner_nonce' => $checkpoint['owner_nonce'], 'source_checksum' => $checkpoint['source_checksum'], 'invocation_id' => 'ainv_fixture', 'description' => 'Description', 'model' => config('wiki.summary_model'), 'prompt_version' => config('wiki.summary_prompt_version')]);
-    config(['wiki.summary_prompt_version' => 'other-prompt']);
-    expect(fn () => $this->service->authoritativeDescription($this->actor, $this->source->id, 'Description'))->toThrow(WikiException::class, 'summary binding mismatch');
-    config(['wiki.summary_prompt_version' => 'wiki-summary-v1', 'wiki.summary_model' => 'scaledown/extract']);
-    expect(fn () => $this->service->authoritativeDescription($this->actor, $this->source->id, 'Description'))->toThrow(WikiException::class, 'summary configuration invalid');
+it('reuses a legacy v1 ready checkpoint under the active v2 policy', function (): void {
+    config(['wiki.summary_prompt_version' => 'wiki-summary-v1']);
+    $legacyArguments = [...$this->arguments, 'prompt_version' => 'wiki-summary-v1'];
+    $checkpoint = $this->service->begin($this->actor, $legacyArguments);
+    $description = '  Legacy catalog description.  ';
+    $this->service->complete($this->actor, ['file_id' => $this->source->id, 'owner_nonce' => $checkpoint['owner_nonce'], 'source_checksum' => $checkpoint['source_checksum'], 'invocation_id' => 'ainv_legacy', 'description' => $description, 'model' => config('wiki.summary_model'), 'prompt_version' => 'wiki-summary-v1']);
+    config(['wiki.summary_prompt_version' => 'wiki-summary-v2']);
+    $reused = $this->service->begin($this->actor, [...$this->arguments, 'invocable' => true]);
+    expect($reused)->toMatchArray(['status' => 'ready', 'invoke' => false, 'model' => 'scaledown/summarize', 'prompt_version' => 'wiki-summary-v1', 'invocation_id' => 'ainv_legacy', 'description' => $description])
+        ->and($this->service->authoritativeDescription($this->actor, $this->source->id, $description))->toBe($description)
+        ->and($this->assignment->fresh()->source_summary['prompt_version'])->toBe('wiki-summary-v1')
+        ->and($this->assignment->fresh()->source_summary['description'])->toBe($description);
+    expect(fn () => $this->service->begin($this->actor, [...$this->arguments, 'prompt_version' => 'unrelated-prompt']))->toThrow(WikiException::class, 'summary binding mismatch');
 });
 
-it('keeps configuration changes fail-closed without authorizing new inference', function (): void {
+it('rejects an unrelated requested prompt without modifying an existing intent', function (): void {
     $checkpoint = $this->service->begin($this->actor, $this->arguments);
-    config(['wiki.summary_prompt_version' => 'other-prompt']);
-    expect(fn () => $this->service->begin($this->actor, ['file_id' => $this->source->id, 'model' => config('wiki.summary_model'), 'prompt_version' => 'other-prompt', 'invocable' => true]))->toThrow(WikiException::class, 'summary binding mismatch');
+    expect(fn () => $this->service->begin($this->actor, ['file_id' => $this->source->id, 'model' => config('wiki.summary_model'), 'prompt_version' => 'unrelated-prompt', 'invocable' => true]))->toThrow(WikiException::class, 'summary binding mismatch');
     expect($this->assignment->fresh()->source_summary['status'])->toBe('submitting')
-        ->and($this->assignment->fresh()->source_summary['owner_nonce'])->toBe($checkpoint['owner_nonce']);
+        ->and($this->assignment->fresh()->source_summary['owner_nonce'])->toBe($checkpoint['owner_nonce'])
+        ->and($this->assignment->fresh()->source_summary['prompt_version'])->toBe('wiki-summary-v2');
+});
+
+it('finishes legacy in-flight work with its stored provenance after the active policy changes', function (): void {
+    config(['wiki.summary_prompt_version' => 'wiki-summary-v1']);
+    $legacyArguments = [...$this->arguments, 'prompt_version' => 'wiki-summary-v1'];
+    $checkpoint = $this->service->begin($this->actor, $legacyArguments);
+    $description = " \t".str_repeat('界', 12001)."\n\n".str_repeat('é', 12001)." \n";
+    config(['wiki.summary_prompt_version' => 'wiki-summary-v2']);
+    $ready = $this->service->complete($this->actor, ['file_id' => $this->source->id, 'owner_nonce' => $checkpoint['owner_nonce'], 'source_checksum' => $checkpoint['source_checksum'], 'invocation_id' => 'ainv_legacy', 'description' => $description]);
+    expect($ready)->toMatchArray(['status' => 'ready', 'model' => 'scaledown/summarize', 'prompt_version' => 'wiki-summary-v1', 'description' => $description])
+        ->and($this->assignment->fresh()->source_summary['description_sha256'])->toBe(hash('sha256', $description));
+    expect(fn () => $this->service->complete($this->actor, ['file_id' => $this->source->id, 'owner_nonce' => $checkpoint['owner_nonce'], 'source_checksum' => $checkpoint['source_checksum'], 'invocation_id' => 'ainv_legacy', 'description' => $description, 'model' => 'scaledown/summarize', 'prompt_version' => 'wiki-summary-v2']))->toThrow(WikiException::class, 'summary binding mismatch');
+
+    config(['wiki.summary_prompt_version' => 'wiki-summary-v1']);
+    $failedSource = WikiFixtures::source($this->workspace);
+    WikiFixtures::assign($this->operation, $failedSource, 2);
+    $failedCheckpoint = $this->service->begin($this->actor, [...$legacyArguments, 'file_id' => $failedSource->id]);
+    config(['wiki.summary_prompt_version' => 'wiki-summary-v2']);
+    $failed = $this->service->fail($this->actor, ['file_id' => $failedSource->id, 'owner_nonce' => $failedCheckpoint['owner_nonce'], 'source_checksum' => $failedCheckpoint['source_checksum'], 'status' => 'outcome_unknown', 'invocation_id' => 'ainv_unknown', 'error_code' => 'provider_outcome_unknown']);
+    expect($failed)->toMatchArray(['status' => 'outcome_unknown', 'model' => 'scaledown/summarize', 'prompt_version' => 'wiki-summary-v1', 'invocation_id' => 'ainv_unknown']);
+    expect(fn () => $this->service->fail($this->actor, ['file_id' => $failedSource->id, 'owner_nonce' => $failedCheckpoint['owner_nonce'], 'source_checksum' => $failedCheckpoint['source_checksum'], 'status' => 'outcome_unknown', 'invocation_id' => 'ainv_unknown', 'error_code' => 'provider_outcome_unknown', 'model' => 'scaledown/summarize', 'prompt_version' => 'wiki-summary-v2']))->toThrow(WikiException::class, 'summary binding mismatch');
+});
+
+it('does not reset legacy submitting and terminal outcomes under the active v2 policy', function (): void {
+    config(['wiki.summary_prompt_version' => 'wiki-summary-v1']);
+    $legacyArguments = [...$this->arguments, 'prompt_version' => 'wiki-summary-v1'];
+    $submitting = $this->service->begin($this->actor, $legacyArguments);
+    config(['wiki.summary_prompt_version' => 'wiki-summary-v2']);
+    $reusedSubmitting = $this->service->begin($this->actor, [...$this->arguments, 'invocable' => true]);
+    expect($reusedSubmitting)->toMatchArray(['status' => 'submitting', 'invoke' => false, 'prompt_version' => 'wiki-summary-v1', 'owner_nonce' => $submitting['owner_nonce']]);
+
+    foreach ([['failed', 'summary_output_too_large'], ['outcome_unknown', 'provider_outcome_unknown']] as $index => [$status, $errorCode]) {
+        config(['wiki.summary_prompt_version' => 'wiki-summary-v1']);
+        $source = WikiFixtures::source($this->workspace);
+        WikiFixtures::assign($this->operation, $source, $index + 2);
+        $checkpoint = $this->service->begin($this->actor, [...$legacyArguments, 'file_id' => $source->id]);
+        $this->service->fail($this->actor, ['file_id' => $source->id, 'owner_nonce' => $checkpoint['owner_nonce'], 'source_checksum' => $checkpoint['source_checksum'], 'status' => $status, 'error_code' => $errorCode, 'model' => 'scaledown/summarize', 'prompt_version' => 'wiki-summary-v1']);
+        config(['wiki.summary_prompt_version' => 'wiki-summary-v2']);
+        $reused = $this->service->begin($this->actor, [...$this->arguments, 'file_id' => $source->id, 'invocable' => true]);
+        expect($reused)->toMatchArray(['status' => $status, 'invoke' => false, 'prompt_version' => 'wiki-summary-v1', 'owner_nonce' => $checkpoint['owner_nonce'], 'error_code' => $errorCode]);
+    }
 });
 
 it('rejects fail replay with a different invocation id and applies withdrawal precedence', function (): void {

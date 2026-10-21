@@ -3,6 +3,7 @@ package wiki
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/decisions"
@@ -89,7 +90,7 @@ func TestPGWorkerInvocableCheckpointRequiresBindingAndSummarizer(t *testing.T) {
 	})
 	t.Run("missing summarizer", func(t *testing.T) {
 		id, op, fixture, worker := assignedInboxWorker(t)
-		fixture.summary[id] = &SummaryCheckpoint{Status: "submitting", SourceChecksum: pipelineChecksum(id), SourceRevision: 1, OwnerNonce: usage.ID("wsn_")}
+		fixture.summary[id] = &SummaryCheckpoint{Status: "submitting", SourceChecksum: pipelineChecksum(id), SourceRevision: 1, Model: DefaultSummaryModel, PromptVersion: DefaultSummaryPromptVersion, OwnerNonce: usage.ID("wsn_")}
 		fixture.saveSummary(op.Actor.OperationID, id)
 		worker.Service.Domain = forceInvoke(fixture)
 		worker.Summarizer = nil
@@ -233,6 +234,112 @@ func TestPGWorkerSummaryCompletionFailuresDoNotPublish(t *testing.T) {
 			t.Fatal(fixture.summaryCalls, fixture.upsertDescriptions, op.Phases)
 		}
 	})
+}
+
+func TestPGWorkerReusesLegacyReadySummaryVerbatimWithoutInference(t *testing.T) {
+	id, op, fixture, worker := assignedInboxWorker(t)
+	description := " \t" + strings.Repeat("界", 12001) + "\n\n" + strings.Repeat("é", 12001) + " \n"
+	fixture.summary[id] = &SummaryCheckpoint{Status: "ready", SourceChecksum: pipelineChecksum(id), SourceRevision: 1, Model: DefaultSummaryModel, PromptVersion: "wiki-summary-v1", OwnerNonce: usage.ID("wsn_"), InvocationID: "ainv_legacy", Description: description}
+	fixture.saveSummary(op.Actor.OperationID, id)
+	if err := worker.Process(context.Background(), op); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture.summaryCalls) != 0 || fixture.upsertDescriptions[id] != description || op.Phases["inbox"].Succeeded != 1 {
+		t.Fatalf("calls=%d description matches=%t phases=%+v", len(fixture.summaryCalls), fixture.upsertDescriptions[id] == description, op.Phases)
+	}
+	stored := fixture.loadSummary(op.Actor.OperationID, id)
+	if stored.PromptVersion != "wiki-summary-v1" || stored.Description != description || stored.InvocationID != "ainv_legacy" {
+		t.Fatalf("legacy checkpoint changed: %+v", stored)
+	}
+}
+
+func TestPGWorkerKeepsStoredLegacyPolicyForInflightCompletionAndFailure(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		failure    error
+		wantAction string
+		wantStatus string
+	}{
+		{name: "complete", wantAction: "complete_source_summary", wantStatus: "ready"},
+		{name: "fail", failure: &DomainError{Code: "summary_provider_failed"}, wantAction: "fail_source_summary", wantStatus: "failed"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			id, op, fixture, worker := assignedInboxWorker(t)
+			worker.SummaryPromptVersion = "wiki-summary-v1"
+			var bound map[string]any
+			worker.Service.Domain = domainFunc(func(ctx context.Context, actor Actor, action string, args, output any) error {
+				if action == test.wantAction {
+					bound, _ = args.(map[string]any)
+				}
+				return fixture.domain(ctx, actor, action, args, output)
+			})
+			worker.Summarizer = summaryFunc(func(_ context.Context, _ Actor, request SummaryRequest) (SummaryResult, error) {
+				if request.Model != DefaultSummaryModel || request.PromptVersion != "wiki-summary-v1" {
+					t.Fatalf("summary request lost stored provenance: %+v", request)
+				}
+				worker.SummaryPromptVersion = "wiki-summary-v2"
+				return SummaryResult{Description: "  Stored policy result.\n\nSecond paragraph.  ", InvocationID: "ainv_inflight", Model: request.Model}, test.failure
+			})
+			if err := worker.Process(context.Background(), op); err != nil {
+				t.Fatal(err)
+			}
+			checkpoint := fixture.loadSummary(op.Actor.OperationID, id)
+			if bound["model"] != DefaultSummaryModel || bound["prompt_version"] != "wiki-summary-v1" || bound["owner_nonce"] != checkpoint.OwnerNonce || bound["source_checksum"] != checkpoint.SourceChecksum {
+				t.Fatalf("summary transition changed stored binding: args=%v checkpoint=%+v", bound, checkpoint)
+			}
+			if checkpoint.Status != test.wantStatus || checkpoint.PromptVersion != "wiki-summary-v1" {
+				t.Fatalf("summary transition changed stored policy: %+v", checkpoint)
+			}
+		})
+	}
+}
+
+func TestPGWorkerDoesNotInvokeMismatchedFreshSummaryPolicy(t *testing.T) {
+	id, op, fixture, worker := assignedInboxWorker(t)
+	worker.Service.Domain = domainFunc(func(ctx context.Context, actor Actor, action string, args, output any) error {
+		err := fixture.domain(ctx, actor, action, args, output)
+		if err == nil && action == "begin_source_summary" {
+			checkpoint := output.(*SummaryCheckpoint)
+			checkpoint.PromptVersion = "wiki-summary-v1"
+			checkpoint.Invoke = true
+		}
+		return err
+	})
+	if err := worker.Process(context.Background(), op); err != nil {
+		t.Fatal(err)
+	}
+	status, code := inboxFileStatus(t, fixture.q, op.Actor.OperationID, id)
+	if status != "failed" || code != "summary_checkpoint_invalid" || len(fixture.summaryCalls) != 0 || len(fixture.upsertDescriptions) != 0 {
+		t.Fatalf("status=%s code=%s calls=%d upserts=%v", status, code, len(fixture.summaryCalls), fixture.upsertDescriptions)
+	}
+}
+
+func TestPGWorkerDoesNotResetLegacyTerminalSummaryStates(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		status     string
+		errorCode  string
+		wantStatus string
+	}{
+		{name: "submitting", status: "submitting", wantStatus: "deferred"},
+		{name: "failed oversized legacy code", status: "failed", errorCode: "summary_output_too_large", wantStatus: "failed"},
+		{name: "outcome unknown", status: "outcome_unknown", errorCode: "provider_outcome_unknown", wantStatus: "deferred"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			id, op, fixture, worker := assignedInboxWorker(t)
+			fixture.summary[id] = &SummaryCheckpoint{Status: test.status, SourceChecksum: pipelineChecksum(id), SourceRevision: 1, Model: DefaultSummaryModel, PromptVersion: "wiki-summary-v1", OwnerNonce: usage.ID("wsn_"), ErrorCode: test.errorCode}
+			fixture.saveSummary(op.Actor.OperationID, id)
+			before := *fixture.summary[id]
+			if err := worker.Process(context.Background(), op); err != nil {
+				t.Fatal(err)
+			}
+			status, _ := inboxFileStatus(t, fixture.q, op.Actor.OperationID, id)
+			stored := fixture.loadSummary(op.Actor.OperationID, id)
+			if status != test.wantStatus || len(fixture.summaryCalls) != 0 || len(fixture.upsertDescriptions) != 0 || stored.Status != before.Status || stored.ErrorCode != before.ErrorCode || stored.PromptVersion != before.PromptVersion {
+				t.Fatalf("status=%s calls=%d upserts=%v checkpoint=%+v", status, len(fixture.summaryCalls), fixture.upsertDescriptions, stored)
+			}
+		})
+	}
 }
 
 func TestPGWorkerIndexingFailuresRemainDeferred(t *testing.T) {

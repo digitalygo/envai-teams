@@ -23,10 +23,11 @@ final class SourceSummaryService
         $actor->requireRole('inbox');
         $fileId = (string) ($arguments['file_id'] ?? '');
         $model = $this->configuredModel((string) ($arguments['model'] ?? ''));
-        $promptVersion = $this->configuredPromptVersion((string) ($arguments['prompt_version'] ?? ''));
+        $promptVersion = $this->configuredPromptVersion('');
+        $requestedPromptVersion = $this->requestedPromptVersion($arguments['prompt_version'] ?? null);
         $invocable = filter_var($arguments['invocable'] ?? false, FILTER_VALIDATE_BOOLEAN);
 
-        return $actor->transaction(function () use ($actor, $fileId, $model, $promptVersion, $invocable): array {
+        return $actor->transaction(function () use ($actor, $fileId, $model, $promptVersion, $requestedPromptVersion, $invocable): array {
             $this->state->lock($actor->workspaceId);
             $assignment = $actor->assigned($fileId, 'inbox');
             $assignment = WikiOperationFile::query()->whereKey($assignment->id)->lockForUpdate()->firstOrFail();
@@ -34,6 +35,9 @@ final class SourceSummaryService
             $this->assertSourceAvailable($source);
             $checkpoint = $this->checkpoint($assignment);
             if ($checkpoint === null) {
+                if ($requestedPromptVersion !== null && $requestedPromptVersion !== $promptVersion) {
+                    throw new WikiException('summary_binding_mismatch');
+                }
                 if (! $invocable) {
                     throw new WikiException('summary_provider_unavailable');
                 }
@@ -54,7 +58,9 @@ final class SourceSummaryService
                 return $this->response($checkpoint, true);
             }
             $this->assertSourceBinding($checkpoint, $source);
-            $this->assertConfiguredBinding($checkpoint, $model, $promptVersion);
+            if ($checkpoint['model'] !== $model || ($requestedPromptVersion !== null && $requestedPromptVersion !== $promptVersion && $requestedPromptVersion !== $checkpoint['prompt_version'])) {
+                throw new WikiException('summary_binding_mismatch');
+            }
 
             return $this->response($checkpoint, false);
         });
@@ -68,8 +74,8 @@ final class SourceSummaryService
         $checksum = (string) ($arguments['source_checksum'] ?? '');
         $invocationId = trim((string) ($arguments['invocation_id'] ?? ''));
         $description = $this->assertDescription((string) ($arguments['description'] ?? ''));
-        $model = $this->configuredModel((string) ($arguments['model'] ?? ''));
-        $promptVersion = $this->configuredPromptVersion((string) ($arguments['prompt_version'] ?? ''));
+        $model = $this->requestedModel($arguments['model'] ?? null);
+        $promptVersion = $this->requestedPromptVersion($arguments['prompt_version'] ?? null);
         $this->assertNonce($nonce);
         $this->assertChecksum($checksum);
         $this->assertInvocationId($invocationId);
@@ -86,7 +92,7 @@ final class SourceSummaryService
             }
             $this->assertSourceBinding($checkpoint, $source);
             $this->assertCheckpointOwner($checkpoint, $nonce, $checksum);
-            $this->assertConfiguredBinding($checkpoint, $model, $promptVersion);
+            $this->assertRequestedBinding($checkpoint, $model, $promptVersion);
             if ($checkpoint['status'] === 'ready') {
                 if ($checkpoint['description'] !== $description || $checkpoint['invocation_id'] !== $invocationId) {
                     throw new WikiException('summary_ready_conflict');
@@ -121,8 +127,8 @@ final class SourceSummaryService
         $status = (string) ($arguments['status'] ?? '');
         $invocationId = trim((string) ($arguments['invocation_id'] ?? ''));
         $errorCode = trim((string) ($arguments['error_code'] ?? 'summary_failed'));
-        $model = $this->configuredModel((string) ($arguments['model'] ?? ''));
-        $promptVersion = $this->configuredPromptVersion((string) ($arguments['prompt_version'] ?? ''));
+        $model = $this->requestedModel($arguments['model'] ?? null);
+        $promptVersion = $this->requestedPromptVersion($arguments['prompt_version'] ?? null);
         $this->assertNonce($nonce);
         $this->assertChecksum($checksum);
         if (! in_array($status, ['failed', 'outcome_unknown'], true)) {
@@ -147,7 +153,7 @@ final class SourceSummaryService
             }
             $this->assertSourceBinding($checkpoint, $source);
             $this->assertCheckpointOwner($checkpoint, $nonce, $checksum);
-            $this->assertConfiguredBinding($checkpoint, $model, $promptVersion);
+            $this->assertRequestedBinding($checkpoint, $model, $promptVersion);
             if ($checkpoint['status'] === 'ready') {
                 return $this->response($checkpoint, false);
             }
@@ -187,7 +193,6 @@ final class SourceSummaryService
             throw new WikiException('summary_not_started');
         }
         $this->assertSourceBinding($checkpoint, $source);
-        $this->assertConfiguredBinding($checkpoint, $this->configuredModel(''), $this->configuredPromptVersion(''));
         if ($checkpoint['status'] !== 'ready') {
             throw new WikiException('summary_not_ready');
         }
@@ -223,7 +228,7 @@ final class SourceSummaryService
         $description = $raw['description'] ?? null;
         $descriptionHash = $raw['description_sha256'] ?? null;
         $errorCode = $raw['error_code'] ?? null;
-        if (! is_string($status) || ! in_array($status, self::STATUSES, true) || ! is_string($nonce) || $nonce === '' || Str::length($nonce) > 64 || ! is_string($checksum) || preg_match(self::CHECKSUM_PATTERN, $checksum) !== 1 || ! is_int($revision) || $revision < 1 || ! is_string($model) || $model === '' || Str::length($model) > 255 || ! is_string($promptVersion) || $promptVersion === '' || Str::length($promptVersion) > 64) {
+        if (! is_string($status) || ! in_array($status, self::STATUSES, true) || ! is_string($nonce) || $nonce === '' || Str::length($nonce) > 64 || ! is_string($checksum) || preg_match(self::CHECKSUM_PATTERN, $checksum) !== 1 || ! is_int($revision) || $revision < 1 || $model !== self::APPROVED_MODEL || ! is_string($promptVersion) || $promptVersion === '' || Str::length($promptVersion) > 64 || ! $this->isSupportedPromptVersion($promptVersion)) {
             throw new WikiException('summary_checkpoint_invalid');
         }
         if ($invocationId !== null && (! is_string($invocationId) || $invocationId === '' || Str::length($invocationId) > 64)) {
@@ -236,8 +241,7 @@ final class SourceSummaryService
             if (! is_string($description) || str_contains($description, "\0") || preg_match('//u', $description) !== 1) {
                 throw new WikiException('summary_checkpoint_invalid');
             }
-            $trimmed = trim($description);
-            if ($trimmed === '' || Str::length($trimmed) > $this->maxDescriptionChars() || ! is_string($descriptionHash) || preg_match(self::CHECKSUM_PATTERN, $descriptionHash) !== 1 || ! hash_equals($descriptionHash, hash('sha256', $trimmed)) || $invocationId === null || $errorCode !== null) {
+            if (trim($description) === '' || ! is_string($descriptionHash) || preg_match(self::CHECKSUM_PATTERN, $descriptionHash) !== 1 || ! hash_equals($descriptionHash, hash('sha256', $description)) || $invocationId === null || $errorCode !== null) {
                 throw new WikiException('summary_checkpoint_invalid');
             }
         } elseif ($description !== null) {
@@ -247,7 +251,7 @@ final class SourceSummaryService
             throw new WikiException('summary_checkpoint_invalid');
         }
 
-        return [...$raw, 'source_revision' => $revision, 'invocation_id' => $invocationId, 'description' => is_string($description) ? trim($description) : null, 'error_code' => $errorCode];
+        return [...$raw, 'source_revision' => $revision, 'invocation_id' => $invocationId, 'description' => $description, 'error_code' => $errorCode];
     }
 
     private function response(array $checkpoint, bool $invoke): array
@@ -293,11 +297,54 @@ final class SourceSummaryService
         }
     }
 
-    private function assertConfiguredBinding(array $checkpoint, string $model, string $promptVersion): void
+    private function assertRequestedBinding(array $checkpoint, ?string $model, ?string $promptVersion): void
     {
-        if ($checkpoint['model'] !== $model || $checkpoint['prompt_version'] !== $promptVersion) {
+        if (($model !== null && $checkpoint['model'] !== $model) || ($promptVersion !== null && $checkpoint['prompt_version'] !== $promptVersion)) {
             throw new WikiException('summary_binding_mismatch');
         }
+    }
+
+    private function requestedModel(mixed $model): ?string
+    {
+        if ($model === null) {
+            return null;
+        }
+        if (! is_string($model)) {
+            throw new WikiException('summary_binding_mismatch');
+        }
+        $requested = trim($model);
+        if ($requested === '') {
+            return null;
+        }
+        if ($requested !== self::APPROVED_MODEL) {
+            throw new WikiException('summary_binding_mismatch');
+        }
+
+        return $requested;
+    }
+
+    private function requestedPromptVersion(mixed $promptVersion): ?string
+    {
+        if ($promptVersion === null) {
+            return null;
+        }
+        if (! is_string($promptVersion)) {
+            throw new WikiException('summary_binding_mismatch');
+        }
+        $requested = trim($promptVersion);
+        if ($requested === '') {
+            return null;
+        }
+        if (Str::length($requested) > 64) {
+            throw new WikiException('summary_binding_mismatch');
+        }
+
+        return $requested;
+    }
+
+    private function isSupportedPromptVersion(string $promptVersion): bool
+    {
+        return in_array($promptVersion, ['wiki-summary-v1', 'wiki-summary-v2'], true) || $promptVersion === $this->configuredPromptVersion('');
     }
 
     private function assertNonce(string $nonce): void
@@ -326,12 +373,11 @@ final class SourceSummaryService
         if (! is_string($description) || str_contains($description, "\0") || preg_match('//u', $description) !== 1) {
             throw new WikiException('summary_description_invalid', 422);
         }
-        $trimmed = trim($description);
-        if ($trimmed === '' || Str::length($trimmed) > $this->maxDescriptionChars()) {
+        if (trim($description) === '') {
             throw new WikiException('summary_description_invalid', 422);
         }
 
-        return $trimmed;
+        return $description;
     }
 
     private function configuredModel(string $requested): string
@@ -350,7 +396,7 @@ final class SourceSummaryService
 
     private function configuredPromptVersion(string $requested): string
     {
-        $configured = trim((string) config('wiki.summary_prompt_version', 'wiki-summary-v1'));
+        $configured = trim((string) config('wiki.summary_prompt_version', 'wiki-summary-v2'));
         $requested = trim($requested);
         if ($configured === '' || Str::length($configured) > 64) {
             throw new WikiException('summary_configuration_invalid', 500);
@@ -360,15 +406,5 @@ final class SourceSummaryService
         }
 
         return $configured;
-    }
-
-    private function maxDescriptionChars(): int
-    {
-        $maximum = (int) config('wiki.summary_max_description_chars', 2000);
-        if ($maximum < 1 || $maximum > 20000) {
-            throw new WikiException('summary_configuration_invalid', 500);
-        }
-
-        return $maximum;
     }
 }

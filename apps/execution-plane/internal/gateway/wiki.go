@@ -41,7 +41,6 @@ type wikiConfig struct {
 	PollInterval          time.Duration
 	MaxInputBytes         int
 	SummaryMaxInputBytes  int
-	SummaryDescriptionMax int
 	QueryThreshold        float64
 }
 
@@ -65,7 +64,7 @@ func wikiConfigFromEnv() (wikiConfig, error) {
 	if policyErr != nil {
 		return wikiConfig{}, policyErr
 	}
-	config := wikiConfig{RetryPolicy: policy, FallbackSubagentModel: strings.TrimSpace(os.Getenv("WIKI_FALLBACK_SUBAGENT_MODEL")), Enabled: os.Getenv("WIKI_ENABLED") == "true", ControlURL: os.Getenv("WIKI_CONTROL_PLANE_URL"), ServiceToken: os.Getenv("WIKI_SERVICE_TOKEN"), FilesystemURL: os.Getenv("FAKESYSTEM_API_URL"), RetrievalToken: os.Getenv("FAKESYSTEM_MANAGED_TOKEN"), OutboxToken: os.Getenv("FAKESYSTEM_OUTBOX_TOKEN"), SupervisorModel: resolveWikiRoleModel(os.Getenv("WIKI_SUPERVISOR_MODEL"), legacyModel), SubagentModel: resolveWikiRoleModel(os.Getenv("WIKI_SUBAGENT_MODEL"), legacyModel), DecisionsModel: strings.TrimSpace(os.Getenv("WIKI_DECISIONS_MODEL")), SummaryModel: resolveWikiSetting(os.Getenv("WIKI_SUMMARY_MODEL"), wiki.DefaultSummaryModel), SummaryPromptVersion: resolveWikiSetting(os.Getenv("WIKI_SUMMARY_PROMPT_VERSION"), wiki.DefaultSummaryPromptVersion), ProviderAccount: os.Getenv("OPENROUTER_ACCOUNT_ID"), DecisionsURL: os.Getenv("OPENROUTER_DECISIONS_URL"), OperationLease: 90 * time.Second, PollInterval: time.Second, MaxInputBytes: 8 << 20, SummaryMaxInputBytes: 4 << 20, SummaryDescriptionMax: 2000, QueryThreshold: 0.5}
+	config := wikiConfig{RetryPolicy: policy, FallbackSubagentModel: strings.TrimSpace(os.Getenv("WIKI_FALLBACK_SUBAGENT_MODEL")), Enabled: os.Getenv("WIKI_ENABLED") == "true", ControlURL: os.Getenv("WIKI_CONTROL_PLANE_URL"), ServiceToken: os.Getenv("WIKI_SERVICE_TOKEN"), FilesystemURL: os.Getenv("FAKESYSTEM_API_URL"), RetrievalToken: os.Getenv("FAKESYSTEM_MANAGED_TOKEN"), OutboxToken: os.Getenv("FAKESYSTEM_OUTBOX_TOKEN"), SupervisorModel: resolveWikiRoleModel(os.Getenv("WIKI_SUPERVISOR_MODEL"), legacyModel), SubagentModel: resolveWikiRoleModel(os.Getenv("WIKI_SUBAGENT_MODEL"), legacyModel), DecisionsModel: strings.TrimSpace(os.Getenv("WIKI_DECISIONS_MODEL")), SummaryModel: resolveWikiSetting(os.Getenv("WIKI_SUMMARY_MODEL"), wiki.DefaultSummaryModel), SummaryPromptVersion: resolveWikiSetting(os.Getenv("WIKI_SUMMARY_PROMPT_VERSION"), wiki.DefaultSummaryPromptVersion), ProviderAccount: os.Getenv("OPENROUTER_ACCOUNT_ID"), DecisionsURL: os.Getenv("OPENROUTER_DECISIONS_URL"), OperationLease: 90 * time.Second, PollInterval: time.Second, MaxInputBytes: 8 << 20, SummaryMaxInputBytes: 4 << 20, QueryThreshold: 0.5}
 	if config.DecisionsModel == "" {
 		config.DecisionsModel = decisions.Model
 	}
@@ -108,12 +107,6 @@ func wikiConfigFromEnv() (wikiConfig, error) {
 			return config, errors.New("invalid wiki summary input limit")
 		}
 	}
-	if value := os.Getenv("WIKI_SUMMARY_MAX_DESCRIPTION_CHARS"); value != "" {
-		config.SummaryDescriptionMax, err = strconv.Atoi(value)
-		if err != nil || config.SummaryDescriptionMax <= 0 || config.SummaryDescriptionMax > 20000 {
-			return config, errors.New("invalid wiki summary description limit")
-		}
-	}
 	if len(config.SummaryModel) > 255 || len(config.SummaryPromptVersion) > 64 {
 		return config, errors.New("invalid wiki summary model or prompt version")
 	}
@@ -149,7 +142,7 @@ func wireWiki(ctx context.Context, rt *orchestrator.Runtime, provider MeteredPro
 	}
 	rt.SetWiki(service)
 	queue := &wiki.Queue{DB: pool, Lease: config.OperationLease}
-	summarizer := &orchestrator.SummaryRunner{Provider: provider, MaxInputBytes: config.SummaryMaxInputBytes, MaxDescriptionChars: config.SummaryDescriptionMax}
+	summarizer := &orchestrator.SummaryRunner{Provider: provider, MaxInputBytes: config.SummaryMaxInputBytes}
 	worker := &wiki.Worker{Queue: queue, Service: service, Runner: &orchestrator.ManagedRunner{Provider: provider, Wiki: service, SupervisorModel: config.SupervisorModel, SubagentModel: config.SubagentModel, FallbackSubagentModel: config.FallbackSubagentModel, Queue: queue, RetryPolicy: config.RetryPolicy}, Summarizer: summarizer, SummaryModel: config.SummaryModel, SummaryPromptVersion: config.SummaryPromptVersion, PollInterval: config.PollInterval, OnError: func(err error) { log.Printf("wiki worker: %s", wiki.ErrorCode(err)) }}
 	workerCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
