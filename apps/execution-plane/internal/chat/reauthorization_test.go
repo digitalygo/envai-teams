@@ -296,7 +296,11 @@ func TestSSEStreamsThroughResponseController(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer response.Body.Close()
+	defer func() {
+		if err := response.Body.Close(); err != nil {
+			t.Errorf("close response body: %v", err)
+		}
+	}()
 	line, err := bufio.NewReader(response.Body).ReadString('\n')
 	if err != nil || !strings.Contains(line, "controller") {
 		t.Fatalf("SSE event line = %q, %v", line, err)

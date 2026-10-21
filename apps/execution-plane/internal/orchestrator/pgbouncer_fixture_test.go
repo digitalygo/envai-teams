@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +30,79 @@ const (
 	pgbFixtureModelOther     = "fixture/pgbouncer-default-model"
 	pgbFixtureToken          = "pgbouncer-fixture-token"
 )
+
+type pgbFixtureEnvironmentVariable struct {
+	name  string
+	value string
+}
+
+func pgbFixtureEnvironmentVariables() []pgbFixtureEnvironmentVariable {
+	return []pgbFixtureEnvironmentVariable{
+		{"ENVAI_TEST_PROJECT_ID", pgbFixtureProject},
+		{"ENVAI_TEST_OTHER_PROJECT_ID", pgbFixtureOtherProject},
+		{"ENVAI_TEST_WORKSPACE_ID", pgbFixtureWorkspace},
+		{"ENVAI_TEST_CHAT_ID", pgbFixtureChat},
+		{"ENVAI_TEST_TEAM_ID", pgbFixtureTeam},
+		{"ENVAI_TEST_ORCHESTRATOR_NAME", pgbFixtureOrchestratorNm},
+		{"ENVAI_TEST_MEMBER_NAME", pgbFixtureMemberNm},
+		{"ENVAI_TEST_KEY_ID", pgbFixtureKey},
+		{"ENVAI_TEST_KEY_TOKEN_HASH", pgbFixtureTokenHash()},
+	}
+}
+
+func setPgbFixtureEnvironment(setenv func(string, string) error) error {
+	for _, variable := range pgbFixtureEnvironmentVariables() {
+		if err := setenv(variable.name, variable.value); err != nil {
+			return fmt.Errorf("set %s: %w", variable.name, err)
+		}
+	}
+	return nil
+}
+
+func TestPgbFixtureEnvironment(t *testing.T) {
+	variables := pgbFixtureEnvironmentVariables()
+	for _, variable := range variables {
+		t.Setenv(variable.name, "")
+	}
+	if err := setPgbFixtureEnvironment(os.Setenv); err != nil {
+		t.Fatalf("setPgbFixtureEnvironment() error = %v", err)
+	}
+	for _, variable := range variables {
+		if got := os.Getenv(variable.name); got != variable.value {
+			t.Errorf("%s was not set to the fixture value", variable.name)
+		}
+	}
+}
+
+func TestPgbFixtureEnvironmentStopsAtFirstError(t *testing.T) {
+	failure := errors.New("injected setenv failure")
+	variables := pgbFixtureEnvironmentVariables()
+	for _, variable := range variables {
+		t.Setenv(variable.name, "")
+	}
+	calls := 0
+	err := setPgbFixtureEnvironment(func(name, value string) error {
+		calls++
+		if calls == 3 {
+			return failure
+		}
+		return os.Setenv(name, value)
+	})
+	if !errors.Is(err, failure) {
+		t.Fatalf("setPgbFixtureEnvironment() error = %v, want wrapped %v", err, failure)
+	}
+	if calls != 3 {
+		t.Fatalf("setenv calls = %d, want 3", calls)
+	}
+	if !strings.Contains(err.Error(), variables[2].name) {
+		t.Fatalf("error %v does not name %s", err, variables[2].name)
+	}
+	for _, variable := range variables[2:] {
+		if got := os.Getenv(variable.name); got != "" {
+			t.Fatalf("%s changed after failure", variable.name)
+		}
+	}
+}
 
 func TestMain(m *testing.M) {
 	if os.Getenv("ENVAI_PGBOUNCER_TEST") != "1" {
@@ -83,16 +158,7 @@ func seedPgbouncerFixtures(dsn string) error {
 		}
 	}
 
-	os.Setenv("ENVAI_TEST_PROJECT_ID", pgbFixtureProject)
-	os.Setenv("ENVAI_TEST_OTHER_PROJECT_ID", pgbFixtureOtherProject)
-	os.Setenv("ENVAI_TEST_WORKSPACE_ID", pgbFixtureWorkspace)
-	os.Setenv("ENVAI_TEST_CHAT_ID", pgbFixtureChat)
-	os.Setenv("ENVAI_TEST_TEAM_ID", pgbFixtureTeam)
-	os.Setenv("ENVAI_TEST_ORCHESTRATOR_NAME", pgbFixtureOrchestratorNm)
-	os.Setenv("ENVAI_TEST_MEMBER_NAME", pgbFixtureMemberNm)
-	os.Setenv("ENVAI_TEST_KEY_ID", pgbFixtureKey)
-	os.Setenv("ENVAI_TEST_KEY_TOKEN_HASH", pgbFixtureTokenHash())
-	return nil
+	return setPgbFixtureEnvironment(os.Setenv)
 }
 
 func pgbFixtureTokenHash() string {

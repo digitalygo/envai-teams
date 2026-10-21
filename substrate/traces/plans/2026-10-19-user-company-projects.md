@@ -14,15 +14,15 @@ last_updated_at: 2026-10-21
 
 ## Current execution snapshot
 
-- **Status:** Completed sul baseline del branch richiesto: implementazione, verifiche indipendenti e gate focalizzati chiusi. Runtime effimero rimosso. Nessun commit, push o deploy.
+- **Status:** Correzione CI implementata e verificata localmente; quality PASS. La pubblicazione del follow-up e i nuovi esiti CI sono il passo successivo, non ancora attestati da questo checkpoint.
 - **Baseline identity:** `2026-10-19-user-company-projects`, versione 1, handoff del planner il 2026-10-19; baseline immutabile.
 - **Execution baseline:** `2e388c28db9a2b5ffb87395459e6571cebac833b` su `feature/user-company-projects`; quality cursor iniziale sullo stesso commit, nessun delta eseguibile preesistente.
-- **Active phase:** Chiusura verificata delle fasi 1-7. Integrazione con l'alpha avanzato durante il task e pubblicazione escluse dalla consegna locale.
-- **Last verified checkpoint:** 2026-10-21T03:05:11Z: tutti i gate PASS, zero risorse runtime del task, staging vuoto, delivery manifest verificato senza drift.
+- **Active phase:** Follow-up fase 7 completato localmente; baseline `424cbe46d235e06b2e2909d0188b8b5774280067`, quality cursor sul package `2750b484877fb546be449aa48ee3c4667d14bb65c1698384955959bffc7a203e`.
+- **Last verified checkpoint:** 2026-10-21T09:07:21Z: verifiche indipendenti e quality PASS sulle quattro fixture/test, cleanup del runtime dedicato confermato.
 - **Last successful checks:** Leader: suite Laravel completa 3551 pass, 17574 assertion; 12 test Redis opt-in aggiuntivi passati, sei test grant con 52 assertion passati e regressioni mirate successive verdi. Go race/vet, PostgreSQL/PgBouncer con ruolo limitato e wiki cross-runtime reali passati. Coverage delta PHP 6366/6689 (95,17%), tutti gli endpoint almeno 90%; Go 1034/1140 statement (90,70%); grant finale 1/1. Node debug UI 158, scenario consumer 23, bootstrap 5, harness 166 check passati. Gate quality/security focalizzati PASS.
-- **Open blockers:** Nessuno per il delta verificato sul baseline. Restano limiti dichiarati, non gate falliti: alpha remoto avanzato e non integrato; nessun deploy/provider live/Sprite; incertezze dell'incidente conservate nell'audit e tmp a 700. Un test preesistente richiede Docker Compose dentro il container: non eseguito in quel contesto, con le stesse asserzioni della configurazione Redis verificata staticamente.
-- **Required approvals and gates:** A1, A2-esecuzione, A2-gestione, A3, A4-pannello, A4-seed e A5 approvate dall'utente; A3 precisata nella variazione V-001. Restano allineamento DRC/EXP, issue per endpoint, test delta/coverage e gate quality/security delle slice. Nessuna autorizzazione a push o deploy.
-- **Next action:** Consegnare il worktree verificato e il runbook. Commit, integrazione con alpha e pubblicazione richiedono un'attività esplicita successiva; non ricreare automaticamente lo stack principale o modificare permessi preesistenti.
+- **Open blockers:** Nessuno nell'implementazione corretta e verificata localmente. La CI sul vecchio commit resta rossa finché il follow-up non è pubblicato e verificato; non attribuire a quel commit gli esiti locali nuovi. Restano invariati i limiti di upstream, rollout e incidente.
+- **Required approvals and gates:** Requisiti funzionali già approvati. Commit e push autorizzati, poi correzione dei failure CI e nuovo ciclo commit/push/CI approvati esplicitamente. Quality della nuova slice obbligatoria; security N/A se resta esclusivamente test scaffolding senza modifica ai guard applicativi. Nessun merge su alpha o deploy autorizzato.
+- **Next action:** Commit e push delle quattro fixture/test e delle tracce, poi esecuzione e attesa dei tre workflow CI sul nuovo SHA. Nessun merge su alpha o deploy.
 
 ## Planner baseline
 
@@ -515,6 +515,29 @@ I path della tabella mantengono il prefisso `/api/v1`. Ogni metodo/path ha la pr
 - **Limitations and advisories:** Verificato sul baseline `2e388c28db9a2b5ffb87395459e6571cebac833b`, non sull'alpha avanzato `7192fc05ebec817bddc705186c8f195cc0dc5ec5`. Nessun test di provider live, deploy o prova di carico di produzione. I reviewer segnalano possibile contention/deadlock abort transitorio su lock di mutazioni autorizzate, non un bypass o una perdita di integrità; nessun finding bloccante aperto. Le incertezze dei dati e dei permessi precedenti all'incidente non sono dichiarate ripristinate.
 - **Decision and impact:** Tutte le fasi funzionali sono accettate come consegna locale verificata; l'integrazione con upstream e il rollout restano separati e coordinati tramite runbook. Il consenso alla ripresa non è stato usato per saltare gate o nascondere l'incidente.
 - **Next action:** Operation record e consegna all'utente, nessun commit/push/deploy implicito.
+
+#### Checkpoint 2026-10-21T08:25:17Z: pubblicazione e correzione CI autorizzata
+
+- **Event:** Pubblicato `424cbe4` sul branch feature dopo consenso; l'utente approva la correzione dei failure CI e un nuovo ciclo commit/push/verifica.
+- **Planner prediction:** Tutti i consumer e i comandi di verifica applicabili devono passare. Il precedente checkpoint locale non comprendeva golangci-lint né l'overlay del gateway debug UI.
+- **Subagent claims:** Locator e analyzer identificano la fixture non convertita, il project/key richiesto dai helper e il teardown da preservare; nessuna modifica applicativa necessaria.
+- **Orchestrator finding:** Il reale contratto Node/Go fallisce compilando `auth.Identity{UserID: ...}`; occorrono `ProjectID` e `KeyID`, non solo una rinomina. Due Close e le pubblicazioni env della fixture PgBouncer non gestiscono gli errori. Non sono debito estraneo al delta.
+- **Independently verified facts:** Run 39565012551 control plane e 39565020517 release automation success; 39565016262 execution plane failure, con Go race verde ma debug UI integration e lint rossi. Letti i log GitHub e i quattro file coinvolti. Chezmoi exit 0, pull fast-forward già allineato, worktree tracked pulito su `424cbe4`; artefatti utente invariati.
+- **Decision and impact:** Slice piccola, un solo writer backend, nessuna race di implementazioni o modifica schema/guard. Preservare cleanup LIFO; rendere gli errori env verificabili senza database. Eseguire il vero comando gateway overlay e golangci-lint 2.13.2 oltre alle suite Go interessate. Nessun reset o riavvio dello stack principale.
+- **Next action:** Verifica indipendente e quality gate sulla nuova slice, quindi commit/push e attesa di tutti i workflow CI.
+
+#### Checkpoint 2026-10-21T09:07:21Z: correzione CI verificata prima della pubblicazione
+
+- **Event:** Slice test-only implementata, verificata dal leader e accettata dal quality gate; nessuna modifica al prodotto.
+- **Planner prediction:** Fixture coerenti con project principal e nessun test indebolito; riprodurre le verifiche effettive che erano mancate localmente.
+- **Subagent claims:** Backend A ha lasciato modifiche utili e harness prima dell'errore provider 402. Il fallback B ha preservato il delta e completato verifiche e contenimento del runner privato. Il quality primario ha restituito errore provider 402; il fallback B ha chiesto i percorsi normativi espliciti e, ricevutili, ha emesso PASS.
+- **Orchestrator finding:** `gateway-fixture.go` usa progetto `prj_test` e key `key_test` dei helper esistenti. I Close controllano l'errore senza cambiare ordine dei defer. La fixture PgBouncer pubblica le stesse nove variabili dopo gli INSERT, tramite un helper che interrompe al primo errore; due test ermetici coprono successo, errore propagato e ripristino dell'ambiente. SQL, API, guard, lint e assertion preesistenti invariati.
+- **Independently verified facts:** Tramite root Makefile e supplemento privato: `go test -race -count=1 ./...` PASS, 35 package; `go vet ./...` PASS; `golangci-lint` 2.13.2 zero issue; gofmt PASS. Eseguito il vero `gateway-contract.mjs -race -count=5`: tre scenari per cinque run, PASS. Node debug UI 158 pass, scenario consumer 23 pass; i due nuovi test env passano anche separatamente. Diff-check pulito. Log `leader-*.log` sotto `/home/lorenzo/.cache/envai-tenancy-ci-20261021/`.
+- **Coverage and scope:** Delta esclusivamente di test scaffolding, non codice di produzione. La coverage di produzione è N/A; i profili standard Go non strumentano `_test.go`, perciò non viene dichiarata una percentuale numerica artificiale. I rami successo ed errore del nuovo helper sono esercitati direttamente. Nessuna nuova skip, soppressione lint o riduzione di assertion.
+- **Gate evidence:** Quality `PASS` sul package di quattro file `2750b484877fb546be449aa48ee3c4667d14bb65c1698384955959bffc7a203e`, hash ordinato path/NUL/bytes/NUL verificato dopo il cleanup. Security automatico N/A: nessuna superficie applicativa auth/API/schema/segreti modificata, soltanto fixture sintetiche e teardown di test.
+- **Cleanup:** Runner rootless con source copy read-only, network none, env file `/dev/null`, nessun mount root .env e nessun database. Rimossi container, immagine derivata, source copy e cache del solo task; preservati log e manifest privati. Leader conferma zero runtime task, tmp a 700, binario utente invariato e baseline planner immutato.
+- **Decision and impact:** Accettare la correzione locale, passare al commit/push già autorizzato. Il PASS locale non è un esito GitHub: verificare il nuovo SHA remoto dopo la pubblicazione.
+- **Next action:** Pubblicare e attendere tutti i workflow; eventuali ulteriori failure restano da correggere senza bypass.
 
 ## Plan-variation ledger
 

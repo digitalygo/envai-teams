@@ -104,7 +104,11 @@ func TestSSERevocationClosesOnlyRevokedKeySubscriber(t *testing.T) {
 	}
 	defer db.Close()
 	redisClient := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
-	defer redisClient.Close()
+	defer func() {
+		if err := redisClient.Close(); err != nil {
+			t.Errorf("close redis client: %v", err)
+		}
+	}()
 	authDB := auth.NewDBWithQueryRower(db)
 	revoker := auth.NewRevocationChecker(redisClient, streamDenyKey, 10*time.Second, 16, authDB)
 	middleware := auth.New(auth.NewJWKSClient(jwks.URL, time.Hour, jwks.Client()), revoker, authDB)

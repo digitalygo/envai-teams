@@ -44,7 +44,7 @@ func TestDebugUIV3HTTPContract(t *testing.T) {
 				w.WriteHeader(http.StatusNoContent)
 			})
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				r = r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{UserID: "usr_1"}))
+				r = r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
 				router.ServeHTTP(w, r)
 			}))
 			defer server.Close()
