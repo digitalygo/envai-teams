@@ -14,7 +14,7 @@ func TestReviewKnownTerminalBeyondSpoolBatch(t *testing.T) {
 		rec := r
 		rec.ID = usage.ID("cmpl_")
 		rec.ChatID = usage.ID("cht_")
-		if _, err := pool.Exec(ctx, `INSERT INTO chats(id,workspace_id,user_id,team_id)VALUES($1,$2,$3,$4)`, rec.ChatID, rec.WorkspaceID, rec.UserID, rec.TeamID); err != nil {
+		if _, err := pool.Exec(ctx, `INSERT INTO chats(id,workspace_id,project_id,team_id)VALUES($1,$2,$3,$4)`, rec.ChatID, rec.WorkspaceID, rec.ProjectID, rec.TeamID); err != nil {
 			t.Fatal(err)
 		}
 		claim, err := j.Accept(ctx, rec)
@@ -25,14 +25,14 @@ func TestReviewKnownTerminalBeyondSpoolBatch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := pool.Exec(ctx, `UPDATE execution_turn_journal SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE user_id=$1`, r.UserID); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE execution_turn_journal SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE project_id=$1`, r.ProjectID); err != nil {
 		t.Fatal(err)
 	}
 	if err := j.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var completed, failed int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FILTER(WHERE status='completed'),count(*) FILTER(WHERE status='failed') FROM execution_turn_journal WHERE user_id=$1`, r.UserID).Scan(&completed, &failed); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FILTER(WHERE status='completed'),count(*) FILTER(WHERE status='failed') FROM execution_turn_journal WHERE project_id=$1`, r.ProjectID).Scan(&completed, &failed); err != nil {
 		t.Fatal(err)
 	}
 	if failed != 0 {
@@ -58,7 +58,7 @@ func TestReviewProviderBeginChecksLeaseAfterScopeLock(t *testing.T) {
 	if _, err = tx.Exec(ctx, `SELECT id FROM ai_usage_scopes WHERE origin_id=$1 FOR UPDATE`, r.ID); err != nil {
 		t.Fatal(err)
 	}
-	scope := usage.Scope{UserID: r.UserID, WorkspaceID: r.WorkspaceID, ChatID: r.ChatID, OriginType: "turn", OriginID: r.ID, Purpose: "title", ClaimToken: claim.Token, ClaimFence: claim.Fence}
+	scope := usage.Scope{ProjectID: r.ProjectID, APIKeyID: r.APIKeyID, WorkspaceID: r.WorkspaceID, ChatID: r.ChatID, OriginType: "turn", OriginID: r.ID, Purpose: "title", ClaimToken: claim.Token, ClaimFence: claim.Fence}
 	done := make(chan error, 1)
 	go func() {
 		_, err := usage.Prepare(usage.WithScope(ctx, scope), &usage.PGRecorder{DB: pool}, "openrouter", "account", "model", "")

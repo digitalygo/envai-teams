@@ -33,7 +33,8 @@ type crossSource struct {
 type crossState struct {
 	Team      string                 `json:"team_id"`
 	Workspace string                 `json:"workspace_id"`
-	User      string                 `json:"user_id"`
+	Project   string                 `json:"project_id"`
+	APIKey    string                 `json:"api_key_id"`
 	Operation string                 `json:"operation_id"`
 	Chat      string                 `json:"chat_id"`
 	Turn      string                 `json:"turn_id"`
@@ -247,11 +248,11 @@ func TestCrossRuntimeWikiLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	journal := &completions.Journal{DB: pool, Spool: spool}
-	claim, err := journal.Accept(ctx, completions.Record{ID: state.Turn, UserID: state.User, WorkspaceID: state.Workspace, ChatID: state.Chat, TeamID: state.Team, StartedAt: time.Now().UTC(), Status: completions.StatusRunning, CostUnknown: true})
+	claim, err := journal.Accept(ctx, completions.Record{ID: state.Turn, ProjectID: state.Project, APIKeyID: state.APIKey, WorkspaceID: state.Workspace, ChatID: state.Chat, TeamID: state.Team, StartedAt: time.Now().UTC(), Status: completions.StatusRunning, CostUnknown: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	retrieval := wiki.Actor{UserID: state.User, WorkspaceID: state.Workspace, ChatID: state.Chat, TurnID: state.Turn, ClaimToken: claim.Token, Fence: claim.Fence}
+	retrieval := wiki.Actor{ProjectID: state.Project, APIKeyID: state.APIKey, WorkspaceID: state.Workspace, ChatID: state.Chat, TurnID: state.Turn, ClaimToken: claim.Token, Fence: claim.Fence}
 	for _, source := range state.Sources {
 		document, readErr := service.ReadSource(ctx, retrieval, map[string]any{"file_id": source.ID})
 		if readErr != nil || document.Content != source.Content {

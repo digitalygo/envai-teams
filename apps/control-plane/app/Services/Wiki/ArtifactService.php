@@ -50,7 +50,7 @@ final class ArtifactService
             $actor->operation();
             $existing = WikiMutationIntent::query()->whereKey($arguments['mutation_id'])->first();
             if ($existing !== null) {
-                if ($existing->workspace_id !== $actor->workspaceId || $existing->user_id !== $actor->userId || $existing->payload_hash !== $arguments['payload_hash']) {
+                if ($existing->workspace_id !== $actor->workspaceId || $existing->created_by_user_id !== $actor->actorUserId || $existing->payload_hash !== $arguments['payload_hash']) {
                     throw new WikiException('idempotency_conflict');
                 }
                 if ($renewable && $existing->status !== 'applied') {
@@ -73,7 +73,7 @@ final class ArtifactService
             if (! str_starts_with($path, 'artifacts/') || str_contains($path, '..') || str_contains($path, '\\') || str_contains($path, '//') || preg_match('/[\x00-\x20\x7f]/', $path) || str_ends_with($path, '/')) {
                 throw new WikiException('invalid_artifact_path', 422);
             }
-            $intent = WikiMutationIntent::query()->create(['id' => $arguments['mutation_id'], 'workspace_id' => $actor->workspaceId, 'user_id' => $actor->userId, 'operation_id' => $actor->proof['operation_id'] ?? null, 'artifact_id' => $artifact?->id ?? 'wart_'.Str::ulid(), 'kind' => 'artifact_'.$operation, 'payload_hash' => $arguments['payload_hash'], 'expected_revision' => $artifact?->revision, 'priority' => $actor->role(), 'metadata' => ['operation' => $operation, 'path' => $path, 'ffs_handle' => $artifact?->ffs_handle, 'lease_request_id' => 'wl_'.Str::ulid(), 'expected_fence' => (int) $arguments['expected_fence'], 'holder' => $actor->holder(), 'expected_revision' => $artifact?->revision, 'expected_checksum' => $operation === 'delete' ? $artifact?->checksum : ($arguments['expected_checksum'] ?? null)]]);
+            $intent = WikiMutationIntent::query()->create(['id' => $arguments['mutation_id'], 'workspace_id' => $actor->workspaceId, 'created_by_user_id' => $actor->actorUserId, 'operation_id' => $actor->proof['operation_id'] ?? null, 'artifact_id' => $artifact?->id ?? 'wart_'.Str::ulid(), 'kind' => 'artifact_'.$operation, 'payload_hash' => $arguments['payload_hash'], 'expected_revision' => $artifact?->revision, 'priority' => $actor->role(), 'metadata' => ['operation' => $operation, 'path' => $path, 'ffs_handle' => $artifact?->ffs_handle, 'lease_request_id' => 'wl_'.Str::ulid(), 'expected_fence' => (int) $arguments['expected_fence'], 'holder' => $actor->holder(), 'expected_revision' => $artifact?->revision, 'expected_checksum' => $operation === 'delete' ? $artifact?->checksum : ($arguments['expected_checksum'] ?? null)]]);
 
             return $this->registration($intent);
         });
@@ -89,7 +89,7 @@ final class ArtifactService
     public function reconcile(string $mutationId, ?WikiActor $actor = null): array
     {
         $intent = WikiMutationIntent::query()->whereKey($mutationId)->firstOrFail();
-        if ($actor !== null && ($intent->workspace_id !== $actor->workspaceId || $intent->user_id !== $actor->userId)) {
+        if ($actor !== null && ($intent->workspace_id !== $actor->workspaceId || $intent->created_by_user_id !== $actor->actorUserId)) {
             throw new WikiException('forbidden_scope', 403);
         }
         if (! in_array($intent->kind, ['artifact_create', 'artifact_update', 'artifact_delete'], true)) {
@@ -118,7 +118,7 @@ final class ArtifactService
                 if ($metadata['operation'] !== 'create' || $receipt['deleted']) {
                     throw new WikiException('artifact_missing');
                 }
-                $artifact = WikiArtifact::query()->create(['id' => $intent->artifact_id, 'user_id' => $intent->user_id, 'workspace_id' => $intent->workspace_id, 'ffs_handle' => $receipt['handle'], 'path' => $receipt['path'], 'revision' => $receipt['revision'], 'checksum' => $receipt['checksum'], 'status' => 'live']);
+                $artifact = WikiArtifact::query()->create(['id' => $intent->artifact_id, 'created_by_user_id' => $intent->created_by_user_id, 'workspace_id' => $intent->workspace_id, 'ffs_handle' => $receipt['handle'], 'path' => $receipt['path'], 'revision' => $receipt['revision'], 'checksum' => $receipt['checksum'], 'status' => 'live']);
             } elseif ($receipt['revision'] > $artifact->revision) {
                 if ($artifact->ffs_handle !== $receipt['handle'] || $artifact->status === 'deleted') {
                     throw new WikiException('artifact_identity_conflict');
@@ -161,7 +161,7 @@ final class ArtifactService
             WikiCategory::query()->where('workspace_id', $actor->workspaceId)->whereKey($arguments['category_id'])->firstOrFail();
             WikiArtifact::query()->where('workspace_id', $actor->workspaceId)->whereKey($arguments['artifact_id'])->where('status', 'live')->firstOrFail();
 
-            return WikiMutationIntent::query()->create(['id' => $arguments['mutation_id'], 'workspace_id' => $actor->workspaceId, 'user_id' => $actor->userId, 'artifact_id' => $arguments['artifact_id'], 'category_id' => $arguments['category_id'], 'kind' => 'artifact_reference', 'payload_hash' => $hash, 'expected_revision' => $arguments['expected_revision'], 'priority' => $actor->role(), 'metadata' => ['description' => $arguments['description']]]);
+            return WikiMutationIntent::query()->create(['id' => $arguments['mutation_id'], 'workspace_id' => $actor->workspaceId, 'created_by_user_id' => $actor->actorUserId, 'artifact_id' => $arguments['artifact_id'], 'category_id' => $arguments['category_id'], 'kind' => 'artifact_reference', 'payload_hash' => $hash, 'expected_revision' => $arguments['expected_revision'], 'priority' => $actor->role(), 'metadata' => ['description' => $arguments['description']]]);
         });
         if ($actor->role() === 'outbox') {
             $this->applyReference($intent->id, $actor);

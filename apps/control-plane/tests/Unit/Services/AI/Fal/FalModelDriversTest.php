@@ -100,7 +100,7 @@ describe('FalNanoBanana2', function (): void {
     });
 
     it('sanitizes failure payload', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'fal/google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = 'test-token';
@@ -144,7 +144,7 @@ describe('FalNanoBanana2', function (): void {
     });
 
     it('normalizes webhook payload shape', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'fal/google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = 'test-token';
@@ -168,7 +168,7 @@ describe('FalNanoBanana2', function (): void {
     });
 
     it('normalizes queue result shape', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'fal/google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = 'test-token';
@@ -402,7 +402,7 @@ describe('FalNanoBanana2Edit', function (): void {
     });
 
     it('normalizes webhook success payload with images', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'fal/google/nano-banana-2-edit';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = 'test-token';
@@ -426,7 +426,7 @@ describe('FalNanoBanana2Edit', function (): void {
     });
 
     it('calculates price same as base nano-banana-2', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'fal/google/nano-banana-2-edit';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = 'test-token';
@@ -731,14 +731,12 @@ describe('FalFluxSchnell', function (): void {
 describe('Fal Pricing', function (): void {
     function falMakeRecord(string $model, array $effectivePayload, int $imageCount = 1): ImageGenerationRequestRecord
     {
-        $record = new ImageGenerationRequestRecord;
-        $record->model = $model;
-        $record->webhook_url = 'https://example.com/webhook';
-        $record->callback_token = 'test-token';
-        $record->effective_payload = $effectivePayload;
-        $record->save();
-
-        return $record;
+        return ImageGenerationRequestRecord::factory()->create([
+            'model' => $model,
+            'webhook_url' => 'https://example.com/webhook',
+            'callback_token' => 'test-token',
+            'effective_payload' => $effectivePayload,
+        ]);
     }
 
     function falMakeResponse(int $imageCount): ImageGenerationResponseData

@@ -30,7 +30,7 @@ final class DispatchWikiRequest extends FormRequest
             'finish_operation' => ['status', 'phases'],
             default => [],
         };
-        $rules = ['user_id' => ['required', 'string', 'max:40'], 'workspace_id' => ['required', 'string', 'max:40'], 'actor' => ['required', 'array:operation_id,claim_token,fence,phase,chat_id,turn_id,file_id,attempt_id,attempt_fence'], 'action' => ['required', 'string'], 'arguments' => ['present', 'array']];
+        $rules = ['project_id' => ['required', 'string', 'max:30'], 'api_key_id' => ['required', 'string', 'max:30'], 'workspace_id' => ['required', 'string', 'max:40'], 'actor' => ['required', 'array:operation_id,claim_token,fence,phase,chat_id,turn_id,file_id,attempt_id,attempt_fence'], 'action' => ['required', 'string'], 'arguments' => ['present', 'array']];
         foreach (['file_id', 'path', 'category_id', 'name', 'description', 'entry_description', 'mutation_id', 'operation', 'payload_hash', 'artifact_id', 'ffs_handle', 'status'] as $field) {
             $rules['arguments.'.$field] = ['sometimes', 'nullable', 'string'];
         }

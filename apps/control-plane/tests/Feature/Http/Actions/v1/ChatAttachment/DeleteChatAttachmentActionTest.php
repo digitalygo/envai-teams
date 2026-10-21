@@ -1,8 +1,10 @@
 <?php
 
 declare(strict_types=1);
+use App\Models\Chat;
 use App\Models\FileConversionAttempt;
 use App\Models\FileConversionJob;
+use App\Services\ChatAttachments\AttachmentService;
 use App\Services\ChatAttachments\MessagePreparation;
 use App\Services\Wiki\Conversion\ConversionClaims;
 use App\Services\Wiki\Conversion\ConversionException;
@@ -42,7 +44,7 @@ it('cleans expired drafts after live claims end and prunes expired input snapsho
     $ready = uploadChatAttachment($this, 'another-upload');
     convertChatAttachment($ready);
     $service = app(MessagePreparation::class);
-    $input = $service->prepare(['user_id' => $this->workspace->user_id, 'workspace_id' => $this->workspace->id, 'chat_id' => $this->chat->id, 'message' => 'Read', 'attachment_ids' => [$ready->id], 'idempotency_key' => 'old-message']);
+    $input = $service->prepare(['project_id' => $this->workspace->project_id, 'api_key_id' => $this->tenant['key']->id, 'workspace_id' => $this->workspace->id, 'chat_id' => $this->chat->id, 'message' => 'Read', 'attachment_ids' => [$ready->id], 'idempotency_key' => 'old-message']);
     DB::table('chat_message_inputs')->where('id', $input['input_id'])->update(['updated_at' => now()->subDays(2)]);
     $this->artisan('chat-attachments:cleanup')->assertSuccessful();
     expect(DB::table('chat_message_inputs')->where('id', $input['input_id'])->exists())->toBeFalse();
@@ -111,4 +113,18 @@ it('uses database time to retain active conversion inputs despite application cl
     $this->deleteJson($this->base.'/'.$source->id)->assertAccepted()->assertJsonPath('data.lifecycle', 'deleted');
     Storage::disk('attachment-test')->assertMissing($source->storage_key);
     $this->travelBack();
+});
+
+it('provides a parent deletion purge that removes content after the chat is gone', function (): void {
+    $source = uploadChatAttachment($this);
+    convertChatAttachment($source);
+    $source->refresh();
+    $key = $source->metadata['derived']['key'];
+    Chat::query()->whereKey($this->chat->id)->delete();
+
+    app(AttachmentService::class)->purge($source);
+
+    expect($source->fresh()->lifecycle)->toBe('deleted');
+    Storage::disk('attachment-test')->assertMissing($source->storage_key);
+    Storage::disk('attachment-test')->assertMissing($key);
 });

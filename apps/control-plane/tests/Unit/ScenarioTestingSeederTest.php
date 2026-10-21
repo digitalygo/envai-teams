@@ -7,10 +7,10 @@ use App\Models\AgentDefinition;
 use App\Models\ApiKey;
 use App\Models\Chat;
 use App\Models\LlmModel;
+use App\Models\ProjectTool;
 use App\Models\SigningKey;
 use App\Models\Team;
 use App\Models\User;
-use App\Models\UserTool;
 use App\Models\Workspace;
 use App\Services\Auth\SigningKeyEnvelope;
 use App\Services\Auth\SigningKeyService;
@@ -82,7 +82,7 @@ it('creates private synthetic fixtures with real API credentials and signing env
     $team = Team::query()->findOrFail($manifest['team_id']);
     $chat = Chat::query()->findOrFail($manifest['chat_id']);
     $model = LlmModel::query()->findOrFail(ScenarioTestingSeeder::MODEL);
-    $tool = UserTool::query()->where('user_id', $user->id)->sole();
+    $tool = ProjectTool::query()->where('project_id', $manifest['project_id'])->sole();
     $signingKey = SigningKey::query()->sole();
     $envelope = SigningKeyEnvelope::fromConfig();
     $apiKey = ApiKey::query()->findOrFail($manifest['api_key_id']);
@@ -93,12 +93,12 @@ it('creates private synthetic fixtures with real API credentials and signing env
         ->and($manifest['model'])->toBe('scenario/scripted')
         ->and(fileperms($this->manifestPath) & 0777)->toBe(0600)
         ->and($user->email)->toBe('scenario-client@example.invalid')
-        ->and(app(ApiKeyGuard::class)->verify($manifest['api_key'])?->id)->toBe($user->id)
+        ->and(app(ApiKeyGuard::class)->verify($manifest['api_key'])?->projectId())->toBe($manifest['project_id'])
         ->and($apiKey->scopes)->toBe(['completions:write'])
         ->and($apiKey->kid)->toBe($signingKey->id)
         ->and($envelope->unwrap($signingKey->id, $signingKey->execution_private_key_envelope))->toBe(app('encrypter')->decryptString($signingKey->private_key))
         ->and($parent->name)->toBe('coordinator')
-        ->and($parent->mode)->toBe('orchestrator')
+        ->and($parent->mode)->toBe('primary')
         ->and($parent->external_tools_enabled)->toBe([])
         ->and($child->name)->toBe('researcher')
         ->and($child->mode)->toBe('subagent')
@@ -107,10 +107,11 @@ it('creates private synthetic fixtures with real API credentials and signing env
         ->and($child->tools_enabled)->toBe([])
         ->and($child->can_write_knowledge)->toBeFalse()
         ->and($child->can_write_skills)->toBeFalse()
-        ->and($team->user_id)->toBe($user->id)
+        ->and($team->project_id)->toBe($manifest['project_id'])
         ->and($team->orchestrator_id)->toBe($parent->id)
         ->and($team->members->pluck('id')->all())->toBe([$child->id])
-        ->and($chat->user_id)->toBe($user->id)
+        ->and($chat->project_id)->toBe($manifest['project_id'])
+        ->and($chat->created_by_user_id)->toBe($user->id)
         ->and($chat->workspace_id)->toBe($manifest['workspace_id'])
         ->and($chat->team_id)->toBe($team->id)
         ->and($chat->title)->not->toBeEmpty()
@@ -134,6 +135,7 @@ it('is idempotent and preserves existing chat history and unrelated records', fu
     Chat::query()->whereKey($manifest['chat_id'])->update(['title' => 'Keep this title']);
     DB::table('chat_contexts')->insert([
         'chat_id' => $manifest['chat_id'],
+        'project_id' => $manifest['project_id'],
         'workspace_id' => $manifest['workspace_id'],
         'context' => '[{"role":"user","content":"keep"}]',
         'updated_at' => now(),
@@ -149,7 +151,7 @@ it('is idempotent and preserves existing chat history and unrelated records', fu
         ->and(Chat::query()->count())->toBe(1)
         ->and(Chat::query()->sole()->title)->toBe('Keep this title')
         ->and(DB::table('chat_contexts')->count())->toBe(1)
-        ->and(UserTool::query()->count())->toBe(1)
+        ->and(ProjectTool::query()->count())->toBe(1)
         ->and(ApiKey::query()->count())->toBe(1)
         ->and(SigningKey::query()->count())->toBe(1);
 });

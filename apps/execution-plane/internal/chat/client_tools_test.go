@@ -24,7 +24,7 @@ type chatFakeRegistry struct {
 	defs []clienttools.Definition
 }
 
-func (r *chatFakeRegistry) ForUser(context.Context, string) ([]clienttools.Definition, error) {
+func (r *chatFakeRegistry) ForProject(context.Context, string) ([]clienttools.Definition, error) {
 	return r.defs, nil
 }
 
@@ -78,14 +78,20 @@ func sendEmailDef(timeout time.Duration) clienttools.Definition {
 // the gateway errors) and the broker is reset at the terminal, so a resolve
 // after the turn ends answers not found.
 func TestChatResolveClientTool(t *testing.T) {
-	provider := &scriptedProvider{parent: []orchestrator.ProviderResponse{
-		toolCallResponse("call_1", "send_email", `{"to":"a@b.c"}`),
-		textResponse("ok"),
-	}}
+	provider := &holdProvider{
+		first:   toolCallResponse("call_1", "send_email", `{"to":"a@b.c"}`),
+		second:  textResponse("ok"),
+		release: make(chan struct{}),
+	}
+	var releaseOnce sync.Once
+	releaseProvider := func() {
+		releaseOnce.Do(func() { close(provider.release) })
+	}
+	t.Cleanup(releaseProvider)
 	mgr := managerWithClientTools(t, provider, []clienttools.Definition{sendEmailDef(time.Hour)})
 	c := getTestChat(t, mgr)
 
-	if err := c.StartTurn(context.Background(), "invia una email"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "invia una email"); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	req := waitForEventType(t, c, orchestrator.EventAgentToolRequest)
@@ -95,21 +101,26 @@ func TestChatResolveClientTool(t *testing.T) {
 	}
 
 	// Unknown call_id maps to the 404 sentinel.
-	if err := c.ResolveClientTool("tc_unknown", "o", false); !errors.Is(err, ErrClientToolNotFound) {
+	if err := c.ResolveClientTool("tc_unknown", "o", false, "key_actor"); !errors.Is(err, ErrClientToolNotFound) {
 		t.Errorf("ResolveClientTool(unknown) error = %v, want ErrClientToolNotFound", err)
 	}
 	// First resolve succeeds and resumes the branch.
-	if err := c.ResolveClientTool(callID, `{"sent":true}`, false); err != nil {
+	if err := c.ResolveClientTool(callID, `{"sent":true}`, false, "key_actor"); err != nil {
 		t.Fatalf("ResolveClientTool() error = %v", err)
 	}
+	result := waitForEventType(t, c, orchestrator.EventAgentToolResult)
+	if result.ActorAPIKeyID != "key_actor" || result.APIKeyID != testAPIKeyID {
+		t.Errorf("tool result turn/actor keys = %q/%q, want %q/key_actor", result.APIKeyID, result.ActorAPIKeyID, testAPIKeyID)
+	}
 	// Duplicate maps to the 409 tool_already_resolved sentinel.
-	if err := c.ResolveClientTool(callID, "again", false); !errors.Is(err, ErrClientToolAlreadyResolved) {
+	if err := c.ResolveClientTool(callID, "again", false, "key_actor"); !errors.Is(err, ErrClientToolAlreadyResolved) {
 		t.Errorf("ResolveClientTool(duplicate) error = %v, want ErrClientToolAlreadyResolved", err)
 	}
 
+	releaseProvider()
 	waitForEventType(t, c, orchestrator.EventTurnCompleted)
 	// After the terminal the broker is reset: the same call_id answers 404.
-	if err := c.ResolveClientTool(callID, "late", false); !errors.Is(err, ErrClientToolNotFound) {
+	if err := c.ResolveClientTool(callID, "late", false, "key_actor"); !errors.Is(err, ErrClientToolNotFound) {
 		t.Errorf("ResolveClientTool(after terminal) error = %v, want ErrClientToolNotFound", err)
 	}
 }
@@ -153,7 +164,7 @@ func TestChatClientToolTimeout(t *testing.T) {
 	mgr := managerWithClientTools(t, provider, []clienttools.Definition{sendEmailDef(40 * time.Millisecond)})
 	c := getTestChat(t, mgr)
 
-	if err := c.StartTurn(context.Background(), "invia"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "invia"); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	req := waitForEventType(t, c, orchestrator.EventAgentToolRequest)
@@ -169,14 +180,14 @@ func TestChatClientToolTimeout(t *testing.T) {
 		t.Errorf("timeout result output = %v, want tool_timeout payload", res.Payload["output"])
 	}
 	// The tombstone maps to the 409 tool_timed_out sentinel.
-	if err := c.ResolveClientTool(callID, "late", false); !errors.Is(err, ErrClientToolTimedOut) {
+	if err := c.ResolveClientTool(callID, "late", false, "key_actor"); !errors.Is(err, ErrClientToolTimedOut) {
 		t.Errorf("ResolveClientTool(after timeout) error = %v, want ErrClientToolTimedOut", err)
 	}
 
 	close(provider.release)
 	waitForEventType(t, c, orchestrator.EventTurnCompleted)
 	// After the terminal the broker is reset: the call_id answers 404.
-	if err := c.ResolveClientTool(callID, "late", false); !errors.Is(err, ErrClientToolNotFound) {
+	if err := c.ResolveClientTool(callID, "late", false, "key_actor"); !errors.Is(err, ErrClientToolNotFound) {
 		t.Errorf("ResolveClientTool(after terminal) error = %v, want ErrClientToolNotFound", err)
 	}
 }

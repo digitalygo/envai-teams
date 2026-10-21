@@ -4,18 +4,22 @@ declare(strict_types=1);
 
 use App\Actions\v1\Wiki\UploadSourceWikiAction;
 use App\Jobs\Wiki\ConvertWikiSource;
+use App\Models\User;
 use App\Models\WikiSource;
-use App\Models\Workspace;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use Tests\Support\WikiFixtures;
 
 beforeEach(function (): void {
     config(['queue.default' => 'database', 'wiki.enabled' => true, 'wiki.source_disk' => 'wiki-test', 'wiki.service_token' => 'testing-service-token']);
     Storage::fake('wiki-test');
     Queue::fake();
-    $this->workspace = Workspace::factory()->create();
-    $this->actingAs($this->workspace->owner);
+    $tenant = WikiFixtures::tenant();
+    $this->workspace = $tenant['workspace'];
+    $this->key = $tenant['key'];
+    $this->token = $tenant['token'];
+    $this->withToken($this->token);
     $this->base = '/api/v1/workspaces/'.$this->workspace->id;
 });
 
@@ -49,6 +53,7 @@ it('accepts only the durable obligation when a synchronous queue is misconfigure
 
 it('runs durable source upload from validated data without an HTTP request', function (): void {
     auth()->logout();
+    WikiFixtures::bindContext($this->workspace, $this->key->id);
     $content = "# Direct upload\n";
     $data = collect(['file' => UploadedFile::fake()->createWithContent('direct.md', $content), 'idempotency_key' => 'direct-upload']);
 
@@ -60,4 +65,31 @@ it('runs durable source upload from validated data without an HTTP request', fun
         ->and(Storage::disk('wiki-test')->get($source->storage_key))->toBe($content)
         ->and(UploadSourceWikiAction::run($data, $this->workspace)->is($source))->toBeTrue();
     Queue::assertPushed(ConvertWikiSource::class, 1);
+});
+
+it('keeps the original project key when another valid key replays the same upload intent', function (): void {
+    $file = UploadedFile::fake()->createWithContent('manual.md', "# Manual\n");
+    $first = $this->withHeader('Idempotency-Key', 'tenant-retry')->post($this->base.'/files/sources', ['file' => $file])->assertAccepted()->json('data.file_id');
+    [, $secondToken] = WikiFixtures::secondKey($this->workspace);
+    $this->app['auth']->forgetGuards();
+    $this->flushHeaders()->withHeader('X-Envai-Contract-Version', '3')->withToken($secondToken);
+    $this->withHeader('Idempotency-Key', 'tenant-retry')->post($this->base.'/files/sources', ['file' => UploadedFile::fake()->createWithContent('manual.md', "# Manual\n")])->assertAccepted()->assertJsonPath('data.file_id', $first);
+
+    expect(WikiSource::query()->count())->toBe(1)->and(WikiSource::query()->findOrFail($first)->api_key_id)->toBe($this->key->id);
+});
+
+it('keeps a project key usable after its creator is removed and rejects a foreign project key', function (): void {
+    $creator = User::factory()->create();
+    $tenant = WikiFixtures::tenant($creator);
+    $source = WikiFixtures::source($tenant['workspace']);
+    expect($source->created_by_user_id)->toBeNull();
+    $creator->delete();
+    $this->flushHeaders()->withHeader('X-Envai-Contract-Version', '3')->withToken($tenant['token']);
+    $this->getJson('/api/v1/workspaces/'.$tenant['workspace']->id.'/files/sources/'.$source->id)->assertSuccessful()->assertJsonPath('data.file_id', $source->id);
+
+    $foreign = WikiFixtures::tenant();
+    $this->app['auth']->forgetGuards();
+    $this->flushHeaders()->withHeader('X-Envai-Contract-Version', '3')->withToken($foreign['token']);
+    $this->withHeader('Idempotency-Key', 'foreign')->post($this->base.'/files/sources', ['file' => UploadedFile::fake()->createWithContent('manual.md', 'foreign')])->assertNotFound();
+    expect(WikiSource::query()->where('workspace_id', $this->workspace->id)->where('original_name', 'manual.md')->count())->toBe(0);
 });

@@ -24,6 +24,7 @@ beforeEach(function (): void {
     $seed = hex2bin('9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60');
     $private = "-----BEGIN PRIVATE KEY-----\n".chunk_split(base64_encode(hex2bin('302e020100300506032b657004220420').$seed), 64, "\n")."-----END PRIVATE KEY-----\n";
     $public = "-----BEGIN PUBLIC KEY-----\n".chunk_split(base64_encode(hex2bin('302a300506032b6570032100').hex2bin('d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a')), 64, "\n")."-----END PUBLIC KEY-----\n";
+    SigningKey::query()->update(['is_active' => false]);
     $this->key = SigningKey::query()->create(['algorithm' => 'EdDSA', 'public_key' => $public, 'private_key' => Crypt::encryptString($private), 'is_active' => true, 'activated_at' => now()]);
     $this->target = new class extends WebhookTarget
     {

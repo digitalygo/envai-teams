@@ -32,7 +32,7 @@ The host listeners bind to loopback:
 
 Run the Node consumer on the Docker or Podman host where those loopback ports are published. A remote Docker context or nested container environment can have a different loopback interface from your shell. Verify local port access before running the example; do not expose the controller publicly to work around a host-networking limitation.
 
-The fixture seeder creates a synthetic user, workspace, team, chat and `scenario/scripted` model. The `coordinator` orchestrator can delegate to `researcher`. Only `researcher` has the registered `lookup_order` client tool. The chat starts with a nonempty title, so this example does not make a title-generation provider call.
+The fixture seeder creates a synthetic user, company, project, project API key, workspace, team, chat and `scenario/scripted` model. The `coordinator` orchestrator can delegate to `researcher`. Only `researcher` has the registered `lookup_order` client tool. The chat starts with a nonempty title, so this example does not make a title-generation provider call.
 
 The stack generates its own signing keys, API credential, controller credential and database secrets. `make scenario-export` copies the fixture manifest to `scenario-fixtures.json` with private file permissions. The command refuses to overwrite an existing file. Keep that file private; it contains usable local credentials. Do not paste its contents into logs, tickets or source control. The example reads credentials from the file and never prints them.
 
@@ -47,7 +47,7 @@ make scenario-example FIXTURES=./scenario-fixtures-local.json
 
 The [external application example](../../scripts/scenario-testing/example.mjs) loads [order-lookup.json](../../examples/scenarios/order-lookup.json) and uses the same HTTP contract as a hosted or self-hosted client:
 
-1. Register a scenario against the fixture's exact user, workspace and chat on the local controller.
+1. Register a scenario against the fixture's exact project, API key, workspace and chat on the local controller.
 2. Send `Where is order ORD-1001?` to `POST /api/v1/atp/v3/chats/{chat_id}/messages` with `X-Envai-Contract-Version: 3`.
 3. Read the chat's SSE stream. The real orchestrator delegates to a real child agent, which requests `lookup_order` through the client-tool broker.
 4. Fetch public JWKS, verify the Ed25519 signature, call the application's read-only order handler, and post its serialized output using the generated broker `call_id`.
@@ -123,7 +123,7 @@ Files must be a single UTF-8 document no larger than 1 MiB. Unknown fields, dupl
 
 ## Load JSON or YAML through the controller
 
-`POST /runs` accepts JSON with `run_id`, `user_id`, `workspace_id`, `chat_id` and the nested `scenario` object. The main example uses this route.
+`POST /runs` accepts JSON with `run_id`, `project_id`, `api_key_id`, `workspace_id`, `chat_id` and the nested `scenario` object. The main example uses this route.
 
 For a raw scenario file, use `PUT /runs/{run_id}` with the ownership scope in the query string and `Content-Type: application/json` or `application/yaml`. This example reads the controller credential from the private manifest rather than placing it in a shell argument:
 
@@ -134,7 +134,7 @@ import { loadFixtures } from './scripts/scenario-testing/example.mjs';
 
 const fixture = await loadFixtures('scenario-fixtures.json');
 const url = new URL('/runs/barrier-check', fixture.controller_url);
-for (const key of ['user_id', 'workspace_id', 'chat_id']) {
+for (const key of ['project_id', 'api_key_id', 'workspace_id', 'chat_id']) {
   url.searchParams.set(key, fixture[key]);
 }
 const response = await fetch(url, {

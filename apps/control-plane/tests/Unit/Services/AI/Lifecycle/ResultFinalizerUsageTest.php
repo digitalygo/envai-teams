@@ -14,14 +14,14 @@ beforeEach(function (): void {
 
 function createUsageRequestRecord(): ImageGenerationRequestRecord
 {
-    $record = new ImageGenerationRequestRecord;
+    $record = ImageGenerationRequestRecord::factory()->make();
     $record->model = 'google/nano-banana-2';
     $record->webhook_url = 'https://example.com/webhook';
     $record->callback_token = 'usage-tracking';
     $record->provider = 'replicate';
     $record->status = GenerationStatus::Submitted;
     $record->submitted_at = now()->subSeconds(5);
-    $record->expires_at = now()->addHours(2);
+    $record->expires_at = $record->created_at->copy()->addHours(2);
     $record->save();
 
     return $record;
@@ -142,13 +142,13 @@ describe('ResultFinalizer usage aggregation', function (): void {
     });
 
     it('leaves duration_ms null when the request has no submitted_at', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = 'usage-no-submitted-at';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Submitted;
-        $record->expires_at = now()->addHours(2);
+        $record->expires_at = $record->created_at->copy()->addHours(2);
         $record->save();
 
         $attempt = createUsageAttempt($record, 1, GenerationStatus::Succeeded, 67_000, 'USD');

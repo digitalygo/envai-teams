@@ -72,6 +72,10 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 	accepted := 0
 
 	for i, tc := range calls {
+		if err := st.reauthorizeAdmission(); err != nil {
+			results[i] = toolResult{content: StructuredToolError("authorization_revoked", "project key is no longer active"), isError: true}
+			continue
+		}
 		switch tc.Name {
 		case "delegate_task":
 			a, err := parseDelegateArgs(tc.Arguments)
@@ -159,6 +163,9 @@ func (rt *Runtime) executeParentClientTool(st *turnState, tc ToolCall, def clien
 }
 
 func (rt *Runtime) executeForegroundDelegate(ctx context.Context, st *turnState, a delegateArgs) toolResult {
+	if err := st.reauthorizeAdmission(); err != nil {
+		return toolResult{content: StructuredToolError("authorization_revoked", "project key is no longer active"), isError: true}
+	}
 	if gate := rt.foregroundGate(st); gate != nil {
 		select {
 		case gate <- struct{}{}:
@@ -231,6 +238,9 @@ func (rt *Runtime) executeForegroundDelegate(ctx context.Context, st *turnState,
 }
 
 func (rt *Runtime) startBackgroundDelegate(st *turnState, a delegateArgs) toolResult {
+	if err := st.reauthorizeAdmission(); err != nil {
+		return toolResult{content: StructuredToolError("authorization_revoked", "project key is no longer active"), isError: true}
+	}
 	member, ok := st.subagentByType(a.SubagentType)
 	if !ok {
 		return toolResult{content: StructuredToolError("unknown_agent", "unknown agent type: "+a.SubagentType), isError: true}
@@ -393,6 +403,8 @@ func (rt *Runtime) newChildTask(st *turnState, member Member, derived subagent.P
 	c := &Completion{
 		ID:                 NewCompletionID(),
 		InstanceID:         NewInstanceID(),
+		ProjectID:          st.req.ProjectID,
+		APIKeyID:           st.req.APIKeyID,
 		WorkspaceID:        st.req.WorkspaceID,
 		ChatID:             st.req.ChatID,
 		TeamID:             st.team.ID,

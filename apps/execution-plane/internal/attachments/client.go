@@ -25,16 +25,19 @@ type Manifest struct {
 }
 
 type Prepared struct {
-	InputID  string     `json:"input_id"`
-	TurnID   string     `json:"turn_id"`
-	Message  string     `json:"message"`
-	Input    string     `json:"prepared_input"`
-	Manifest []Manifest `json:"manifest"`
-	Accepted bool       `json:"accepted"`
+	ProjectID string     `json:"project_id"`
+	APIKeyID  string     `json:"api_key_id"`
+	InputID   string     `json:"input_id"`
+	TurnID    string     `json:"turn_id"`
+	Message   string     `json:"message"`
+	Input     string     `json:"prepared_input"`
+	Manifest  []Manifest `json:"manifest"`
+	Accepted  bool       `json:"accepted"`
 }
 
 type Request struct {
-	UserID      string   `json:"user_id"`
+	ProjectID   string   `json:"project_id"`
+	APIKeyID    string   `json:"api_key_id"`
 	WorkspaceID string   `json:"workspace_id"`
 	ChatID      string   `json:"chat_id"`
 	Message     string   `json:"message"`
@@ -45,6 +48,8 @@ type Request struct {
 type Resolver interface {
 	Prepare(context.Context, Request) (Prepared, error)
 }
+
+var ErrAttributionMismatch = errors.New("attachment attribution mismatch")
 
 type Error struct {
 	Status int
@@ -67,6 +72,9 @@ func (c *Client) Prepare(ctx context.Context, request Request) (Prepared, error)
 	var result Prepared
 	if c.Token == "" {
 		return result, &Error{Status: 503, Code: "attachment_service_unavailable"}
+	}
+	if request.ProjectID == "" || request.APIKeyID == "" {
+		return result, ErrAttributionMismatch
 	}
 	body, err := json.Marshal(request)
 	if err != nil {
@@ -113,6 +121,9 @@ func (c *Client) Prepare(ctx context.Context, request Request) (Prepared, error)
 		return result, &Error{Status: status, Code: code}
 	}
 	result = envelope.Data
+	if result.ProjectID != request.ProjectID || result.APIKeyID == "" {
+		return Prepared{}, ErrAttributionMismatch
+	}
 	if result.InputID == "" || result.TurnID == "" || strings.TrimSpace(result.Input) == "" || result.Message != request.Message || len(result.Manifest) != len(request.IDs) {
 		return Prepared{}, errors.New("attachment_response_invalid")
 	}

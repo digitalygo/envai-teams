@@ -118,7 +118,7 @@ func TestLegacyEventsRejectCurrentTailBeforeSSEAndV3Acknowledges(t *testing.T) {
 		if current {
 			request.Header.Set(protocol.Header, "3")
 		}
-		ctx, cancel := context.WithCancel(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+		ctx, cancel := context.WithCancel(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
 		cancel()
 		request = request.WithContext(ctx)
 		response := httptest.NewRecorder()

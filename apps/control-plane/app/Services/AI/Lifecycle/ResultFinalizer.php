@@ -14,6 +14,7 @@ use App\Services\AI\Data\Responses\StoredArtifactData;
 use App\Services\AI\Enums\ClientWebhookDeliveryStatus;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Helpers\BinaryImageConverter;
+use App\Services\Media\MediaBillingAggregateService;
 use App\Services\Media\MediaClock;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Support\Carbon;
@@ -27,6 +28,7 @@ final class ResultFinalizer
         private readonly Dispatcher $events,
         private readonly BinaryImageConverter $binaryImageConverter,
         private readonly MediaClock $clock,
+        private readonly ?MediaBillingAggregateService $billingAggregates = null,
     ) {}
 
     public function finalizeAttempt(
@@ -196,6 +198,7 @@ final class ResultFinalizer
             }
 
             $locked->update($payload);
+            ($this->billingAggregates ?? app(MediaBillingAggregateService::class))->reconcile($lockedRequest);
 
             return true;
         });
@@ -283,10 +286,10 @@ final class ResultFinalizer
                 ->where('request_id', (string) $locked->getKey())
                 ->count();
 
-            $totalMicros = 0;
-            foreach ($pricedAttempts as $pricedAttempt) {
-                $totalMicros += (int) $pricedAttempt->price_amount_micros;
-            }
+            $totalMicros = DB::table('image_generation_attempts')
+                ->where('request_id', (string) $locked->getKey())
+                ->selectRaw('CAST(SUM(price_amount_micros) AS TEXT) AS total_micros')
+                ->first()?->total_micros;
 
             $payload['usage'] = [
                 'schema_version' => 1,
@@ -294,11 +297,13 @@ final class ResultFinalizer
                 'attempts_priced' => $pricedAttempts->count(),
             ];
 
-            $allPricedInUsd = $pricedAttempts->isNotEmpty()
+            $allPricedInUsd = $pricedAttempts->count() === $attemptsTotal
+                && $pricedAttempts->isNotEmpty()
                 && $pricedAttempts->every(fn (ImageGenerationAttemptRecord $pricedAttempt): bool => $pricedAttempt->price_currency === 'USD');
+            $costUsd = is_string($totalMicros) ? MediaBillingAggregateService::decimalFromMicros($totalMicros) : null;
 
-            if ($allPricedInUsd) {
-                $payload['cost_usd'] = round($totalMicros / 1_000_000, 8);
+            if ($allPricedInUsd && $costUsd !== null) {
+                $payload['cost_usd'] = $costUsd;
             }
 
             if ($locked->submitted_at !== null) {
@@ -310,6 +315,7 @@ final class ResultFinalizer
             }
 
             $locked->update($payload);
+            ($this->billingAggregates ?? app(MediaBillingAggregateService::class))->reconcile($locked);
             $this->ensureDeliveryObligation($locked);
             $rowsUpdated = 1;
         });
@@ -470,6 +476,7 @@ final class ResultFinalizer
             }
 
             $locked->update($payload);
+            ($this->billingAggregates ?? app(MediaBillingAggregateService::class))->reconcile($locked);
             $this->ensureDeliveryObligation($locked);
 
             return true;

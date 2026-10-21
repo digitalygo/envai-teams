@@ -6,6 +6,7 @@ namespace App\Http\Requests\v1\Image;
 
 use App\Models\ImageUploadRecord;
 use App\Services\AI\Helpers\HostDnsValidator;
+use App\Services\Tenancy\ProjectContext;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Validator;
@@ -73,6 +74,19 @@ final class GenerateRequest extends FormRequest
     {
         return [
             function (Validator $validator): void {
+                if (! $this->headers->has('Idempotency-Key')) {
+                    return;
+                }
+
+                $idempotencyKey = $this->header('Idempotency-Key');
+                if (! is_string($idempotencyKey) || $idempotencyKey === '' || strlen($idempotencyKey) > 255) {
+                    $validator->errors()->add(
+                        'Idempotency-Key',
+                        'The Idempotency-Key header must be a non-empty string of at most 255 bytes.',
+                    );
+                }
+            },
+            function (Validator $validator): void {
                 $allowed = $this->allowedKeys();
                 $keys = array_keys($this->all());
 
@@ -135,10 +149,11 @@ final class GenerateRequest extends FormRequest
                 $this->validateCompanionFields($validator);
             },
             function (Validator $validator): void {
-                $this->validateImageField('input_images', 'input_images', $validator);
-                $this->validateSingularImageField('input_image', $validator);
-                $this->validateSingularImageField('mask_image', $validator);
-                $this->validateSingularImageField('objects_image', $validator);
+                $skipUploadAvailability = $this->headers->has('Idempotency-Key');
+                $this->validateImageField('input_images', 'input_images', $validator, $skipUploadAvailability);
+                $this->validateSingularImageField('input_image', $validator, $skipUploadAvailability);
+                $this->validateSingularImageField('mask_image', $validator, $skipUploadAvailability);
+                $this->validateSingularImageField('objects_image', $validator, $skipUploadAvailability);
             },
         ];
     }
@@ -184,8 +199,12 @@ final class GenerateRequest extends FormRequest
         }
     }
 
-    private function validateImageField(string $fieldName, string $errorPrefix, Validator $validator): void
-    {
+    private function validateImageField(
+        string $fieldName,
+        string $errorPrefix,
+        Validator $validator,
+        bool $skipUploadAvailability,
+    ): void {
         $images = $this->input($fieldName);
         if (! is_array($images)) {
             return;
@@ -251,7 +270,11 @@ final class GenerateRequest extends FormRequest
                     continue;
                 }
 
-                $upload = $this->findOwnedUpload($payload);
+                if ($skipUploadAvailability) {
+                    continue;
+                }
+
+                $upload = $this->findProjectUpload($payload);
 
                 if ($upload === null || $upload->isExpired()) {
                     $validator->errors()->add(
@@ -316,8 +339,11 @@ final class GenerateRequest extends FormRequest
         }
     }
 
-    private function validateSingularImageField(string $fieldName, Validator $validator): void
-    {
+    private function validateSingularImageField(
+        string $fieldName,
+        Validator $validator,
+        bool $skipUploadAvailability,
+    ): void {
         $image = $this->input($fieldName);
         if (! is_array($image)) {
             return;
@@ -378,7 +404,11 @@ final class GenerateRequest extends FormRequest
                 return;
             }
 
-            $upload = $this->findOwnedUpload($payload);
+            if ($skipUploadAvailability) {
+                return;
+            }
+
+            $upload = $this->findProjectUpload($payload);
 
             if ($upload === null || $upload->isExpired()) {
                 $validator->errors()->add(
@@ -468,18 +498,13 @@ final class GenerateRequest extends FormRequest
         };
     }
 
-    private function findOwnedUpload(string $uploadId): ?ImageUploadRecord
+    private function findProjectUpload(string $uploadId): ?ImageUploadRecord
     {
-        $user = $this->user();
-        if ($user === null) {
-            return null;
-        }
-
         return ImageUploadRecord::query()
+            ->where('project_id', app(ProjectContext::class)->projectId())
             ->where('id', $uploadId)
             ->where('status', ImageUploadRecord::STATUS_READY)
             ->whereNull('request_id')
-            ->where('user_id', $user->getAuthIdentifier())
             ->first();
     }
 

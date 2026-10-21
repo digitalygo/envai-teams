@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace App\Actions\v1\Team;
 
 use App\Http\Requests\v1\Team\DeleteTeamRequest;
+use App\Models\Chat;
 use App\Models\Team;
 use Illuminate\Http\Response;
-use Illuminate\Validation\ValidationException;
+use Illuminate\Support\Facades\DB;
 use Lorisleiva\Actions\Concerns\AsAction;
+use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
 final class DeleteTeamAction
 {
@@ -16,16 +18,32 @@ final class DeleteTeamAction
 
     public function handle(Team $team): void
     {
-        // team_id is mandatory on chats, so a team that still has chats cannot
-        // be deleted without orphaning them. Reject with a clear validation
-        // error instead of nulling team_id or cascading.
-        if ($team->chats()->exists()) {
-            throw ValidationException::withMessages([
-                'team_id' => ['Cannot delete a team that still has chats. Reassign or delete them first.'],
-            ]);
-        }
+        DB::transaction(function () use ($team): void {
+            $live = Team::query()
+                ->whereKey($team->getKey())
+                ->whereNull('deleted_at')
+                ->lockForUpdate()
+                ->firstOrFail();
 
-        $team->delete();
+            $hasChats = Chat::query()
+                ->where('team_id', $live->getKey())
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->first() !== null;
+
+            if ($hasChats) {
+                throw new ConflictHttpException('Cannot delete a team that still has chats. Reassign or delete them first.');
+            }
+
+            DB::table('team_agents')->where('team_id', $live->getKey())->delete();
+
+            $live->forceFill([
+                'name' => 'deleted-'.$live->getKey(),
+                'description' => null,
+            ])->save();
+
+            $live->delete();
+        });
     }
 
     public function asController(DeleteTeamRequest $request, Team $team): Response

@@ -22,10 +22,8 @@ type api struct {
 	messageInputs attachments.Resolver
 }
 
-// chatTargetResolver resolves the workspace/team target of one chat for the
-// calling subject. *auth.DB implements it; handlers tests stub it.
 type chatTargetResolver interface {
-	ResolveChatTarget(ctx context.Context, chatID, subject string) (auth.ChatTarget, error)
+	ResolveChatTarget(ctx context.Context, chatID, projectID string) (auth.ChatTarget, error)
 }
 
 // writeError writes the JSON error contract body.
@@ -43,11 +41,6 @@ func writeErrorCode(w http.ResponseWriter, status int, typ, code, message string
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"type": typ, "code": code, "message": message}})
 }
 
-// chatByRequest resolves the chat from the chat_id path parameter and
-// verifies the caller owns it: the auth database resolves the chat target
-// fail-closed (404 for missing or foreign chats, no existence leak) and the
-// manager creates the in-memory chat on first use. On any failure it writes
-// the error response and reports not-ok.
 func (a *api) chatByRequest(w http.ResponseWriter, r *http.Request) (*chat.Chat, bool) {
 	id, ok := auth.IdentityFromContext(r.Context())
 	if !ok {
@@ -55,15 +48,33 @@ func (a *api) chatByRequest(w http.ResponseWriter, r *http.Request) (*chat.Chat,
 		return nil, false
 	}
 	chatID := chi.URLParam(r, "chat_id")
-	target, err := a.authDB.ResolveChatTarget(r.Context(), chatID, id.UserID)
-	if err != nil {
+	if auth.HasReauthorization(r.Context()) {
+		if err := auth.Reauthorize(r.Context()); err != nil {
+			if errors.Is(err, auth.ErrDatabase) {
+				writeError(w, http.StatusServiceUnavailable, "unavailable", "authorization service unavailable")
+			} else {
+				writeError(w, http.StatusUnauthorized, "unauthenticated", "invalid token")
+			}
+			return nil, false
+		}
+	}
+	target, err := a.authDB.ResolveChatTarget(r.Context(), chatID, id.ProjectID)
+	if errors.Is(err, auth.ErrDatabase) {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "authorization service unavailable")
+		return nil, false
+	}
+	if err != nil || target.ProjectID != id.ProjectID {
 		writeError(w, http.StatusNotFound, "not_found", "chat not found")
 		return nil, false
 	}
-	c, err := a.mgr.GetOrCreate(r.Context(), id.UserID, target.WorkspaceID, chatID)
+	c, err := a.mgr.GetOrCreate(r.Context(), id.ProjectID, target.WorkspaceID, chatID)
 	if err != nil {
 		if errors.Is(err, chat.ErrChatNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "chat not found")
+			return nil, false
+		}
+		if errors.Is(err, auth.ErrDatabase) {
+			writeError(w, http.StatusServiceUnavailable, "unavailable", "authorization service unavailable")
 			return nil, false
 		}
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal error")
@@ -127,7 +138,8 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			writeErrorCode(w, 422, "validation_error", "idempotency_key_required", "Idempotency-Key is required")
 			return
 		}
-		value, err := resolver.Prepare(r.Context(), attachments.Request{UserID: c.UserID(), WorkspaceID: c.WorkspaceID(), ChatID: c.ChatID(), Message: req.Message, IDs: req.Attachments, Key: r.Header.Get("Idempotency-Key")})
+		identity, _ := auth.IdentityFromContext(r.Context())
+		value, err := resolver.Prepare(r.Context(), attachments.Request{ProjectID: identity.ProjectID, APIKeyID: identity.KeyID, WorkspaceID: c.WorkspaceID(), ChatID: c.ChatID(), Message: req.Message, IDs: req.Attachments, Key: r.Header.Get("Idempotency-Key")})
 		if err != nil {
 			var failure *attachments.Error
 			if errors.As(err, &failure) {
@@ -151,10 +163,16 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusUnprocessableEntity, "validation_error", "message is required")
 		case errors.Is(err, chat.ErrTurnInProgress):
 			writeErrorCode(w, http.StatusConflict, "conflict", "turn_in_progress", "turn already in progress")
+		case errors.Is(err, auth.ErrKeyRevoked), errors.Is(err, auth.ErrKeyExpired), errors.Is(err, auth.ErrTokenExpired), errors.Is(err, auth.ErrProjectUnavailable), errors.Is(err, auth.ErrKeyNotFound), errors.Is(err, auth.ErrKeyHashMismatch), errors.Is(err, auth.ErrKeyProjectMismatch), errors.Is(err, auth.ErrInvalidClaims):
+			writeError(w, http.StatusUnauthorized, "unauthenticated", "invalid token")
+		case errors.Is(err, auth.ErrDatabase):
+			writeError(w, http.StatusServiceUnavailable, "unavailable", "authorization service unavailable")
 		case errors.Is(err, chat.ErrDraining):
 			writeErrorCode(w, http.StatusServiceUnavailable, "server_error", "gateway_draining", "gateway draining")
 		case errors.Is(err, chat.ErrAttachmentContext):
 			writeErrorCode(w, 422, "validation_error", "attachment_context_limit_exceeded", "complete attachment context does not fit")
+		case errors.Is(err, attachments.ErrAttributionMismatch):
+			writeErrorCode(w, http.StatusConflict, "conflict", "message_attribution_mismatch", "message attribution does not match the persisted input")
 		default:
 			writeError(w, http.StatusInternalServerError, "internal_error", "internal error")
 		}
@@ -185,7 +203,16 @@ func (a *api) eventsChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid after cursor")
 		return
 	}
+	identity, _ := auth.IdentityFromContext(r.Context())
+	r = r.WithContext(chat.WithTargetReauthorization(r.Context(), func(ctx context.Context) error {
+		_, err := a.authDB.ResolveChatTarget(ctx, c.ChatID(), identity.ProjectID)
+		return err
+	}))
 	if err := c.StreamVersion(w, r, after, version); err != nil {
+		if errors.Is(err, chat.ErrChatNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "chat not found")
+			return
+		}
 		upgradeRequired(w)
 	}
 }
@@ -199,7 +226,8 @@ func (a *api) cancelChat(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := c.CancelTurn(); err != nil {
+	identity, _ := auth.IdentityFromContext(r.Context())
+	if err := c.CancelTurn(identity.KeyID); err != nil {
 		if errors.Is(err, chat.ErrNoTurnInProgress) {
 			writeErrorCode(w, http.StatusConflict, "conflict", "no_turn_in_progress", "no turn in progress")
 			return
@@ -243,7 +271,8 @@ func (a *api) steerChat(w http.ResponseWriter, r *http.Request) {
 		targetAgentID = *req.TargetAgentID
 	}
 
-	if err := c.SteerTurn(req.Text, targetAgentID); err != nil {
+	identity, _ := auth.IdentityFromContext(r.Context())
+	if err := c.SteerTurn(req.Text, targetAgentID, identity.KeyID); err != nil {
 		if errors.Is(err, chat.ErrNoTurnInProgress) {
 			writeErrorCode(w, http.StatusConflict, "conflict", "no_turn_in_progress", "no turn in progress")
 			return
@@ -299,7 +328,8 @@ func (a *api) toolOutputChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := c.ResolveClientTool(req.CallID, req.Output, req.IsError); err != nil {
+	identity, _ := auth.IdentityFromContext(r.Context())
+	if err := c.ResolveClientTool(req.CallID, req.Output, req.IsError, identity.KeyID); err != nil {
 		switch {
 		case errors.Is(err, chat.ErrClientToolNotFound):
 			writeError(w, http.StatusNotFound, "not_found", "tool call not found")
@@ -327,10 +357,6 @@ func (a *api) approvalChat(w http.ResponseWriter, r *http.Request) {
 	writeError(w, http.StatusConflict, "conflict", "not implemented")
 }
 
-// forkChat copies the conversation history of the source chat (the chat_id in
-// the path) into the destination chat created on the control plane. The
-// destination must exist, belong to the same workspace and user, and have no
-// history and no active turn; violations answer 422 invalid fork destination.
 func (a *api) forkChat(w http.ResponseWriter, r *http.Request) {
 	if _, ok := negotiate(w, r, true); !ok {
 		return
@@ -365,7 +391,7 @@ func (a *api) forkChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := a.mgr.Fork(r.Context(), id.UserID, src.WorkspaceID(), src.ChatID(), req.DestinationChatID); err != nil {
+	if err := a.mgr.Fork(r.Context(), id.ProjectID, src.WorkspaceID(), src.ChatID(), req.DestinationChatID); err != nil {
 		switch {
 		case errors.Is(err, chat.ErrTurnInProgress):
 			writeErrorCode(w, http.StatusConflict, "conflict", "turn_in_progress", "source chat busy")

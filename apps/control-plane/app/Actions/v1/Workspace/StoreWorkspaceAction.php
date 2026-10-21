@@ -6,9 +6,9 @@ namespace App\Actions\v1\Workspace;
 
 use App\Http\Requests\v1\Workspace\StoreWorkspaceRequest;
 use App\Http\Resources\v1\Workspace\WorkspaceResource;
-use App\Models\User;
 use App\Models\Workspace;
 use App\Services\FakeFilesystem\FakeFilesystemClient;
+use App\Services\Tenancy\ProjectContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Log;
@@ -19,10 +19,13 @@ final class StoreWorkspaceAction
 {
     use AsAction;
 
-    public function handle(Collection $data, User $user): Workspace
+    public function handle(Collection $data, ProjectContext $context): Workspace
     {
         $workspace = new Workspace($data->only(['name', 'metadata'])->all());
-        $workspace->owner()->associate($user);
+        $workspace->forceFill([
+            'project_id' => $context->projectId(),
+            'created_by_user_id' => $context->actorUserId(),
+        ]);
         $workspace->save();
 
         $this->scaffoldFakeFilesystem($workspace);
@@ -49,9 +52,9 @@ final class StoreWorkspaceAction
         }
     }
 
-    public function asController(StoreWorkspaceRequest $request): JsonResponse
+    public function asController(StoreWorkspaceRequest $request, ProjectContext $context): JsonResponse
     {
-        $workspace = $this->handle(collect($request->validated()), $request->user());
+        $workspace = $this->handle(collect($request->validated()), $context);
 
         return (new WorkspaceResource($workspace))
             ->response()

@@ -67,7 +67,7 @@ final class CatalogService
         return DB::transaction(function () use ($workspaceId, $fileId, $name, $description, $entryDescription): array {
             $state = $this->state->lock($workspaceId);
             $source = $this->eligibleSource($workspaceId, $fileId);
-            $category = WikiCategory::query()->create(['workspace_id' => $workspaceId, 'user_id' => $source->user_id, 'name' => trim($name), 'description' => trim($description)]);
+            $category = WikiCategory::query()->create(['workspace_id' => $workspaceId, 'created_by_user_id' => $source->created_by_user_id, 'name' => trim($name), 'description' => trim($description)]);
             $entry = $this->writeRawEntry($category, $source, $entryDescription);
             $this->state->changed($state);
 

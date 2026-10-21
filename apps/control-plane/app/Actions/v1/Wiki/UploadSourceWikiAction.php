@@ -8,6 +8,7 @@ use App\Http\Requests\v1\Wiki\UploadSourceWikiRequest;
 use App\Http\Resources\v1\Wiki\WikiSourceResource;
 use App\Models\WikiSource;
 use App\Models\Workspace;
+use App\Services\Tenancy\ProjectContext;
 use App\Services\Wiki\SourceUploadService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Collection;
@@ -19,7 +20,7 @@ final class UploadSourceWikiAction
 
     public function handle(Collection $data, Workspace $workspace): WikiSource
     {
-        return app(SourceUploadService::class)->accept($workspace, $data['file'], $data['idempotency_key']);
+        return app(SourceUploadService::class)->accept($workspace, $data['file'], $data['idempotency_key'], app(ProjectContext::class));
     }
 
     public function asController(UploadSourceWikiRequest $request, Workspace $workspace): JsonResponse

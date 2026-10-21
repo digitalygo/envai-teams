@@ -56,6 +56,8 @@ func TestRecordFromCompletion(t *testing.T) {
 	finished := started.Add(2500 * time.Millisecond)
 	c := Completion{
 		ID:             "cmpl_x",
+		ProjectID:      "prj_1",
+		APIKeyID:       "key_1",
 		WorkspaceID:    "wsp_1",
 		ChatID:         "cht_1",
 		TeamID:         "team_1",
@@ -70,9 +72,9 @@ func TestRecordFromCompletion(t *testing.T) {
 		Usage:          Usage{PromptTokens: 100, CompletionTokens: 50, ToolCalls: 4, SpriteCPUMs: 7, SpriteRAMGBMs: 8},
 	}
 
-	rec := RecordFromCompletion(c, "usr_1")
+	rec := RecordFromCompletion(c)
 
-	if rec.ID != "cmpl_x" || rec.WorkspaceID != "wsp_1" || rec.ChatID != "cht_1" || rec.TeamID != "team_1" || rec.UserID != "usr_1" {
+	if rec.ID != "cmpl_x" || rec.ProjectID != "prj_1" || rec.APIKeyID != "key_1" || rec.WorkspaceID != "wsp_1" || rec.ChatID != "cht_1" || rec.TeamID != "team_1" {
 		t.Errorf("record ids = %+v", rec)
 	}
 	if rec.ModelOrchestrator != "openai/gpt-5-mini" {
@@ -110,6 +112,8 @@ func TestRecordFromCompletionRunning(t *testing.T) {
 	started := time.Date(2026, 8, 19, 8, 0, 0, 0, time.UTC)
 	c := Completion{
 		ID:          "cmpl_y",
+		ProjectID:   "prj_1",
+		APIKeyID:    "key_1",
 		WorkspaceID: "wsp_1",
 		ChatID:      "cht_1",
 		TeamID:      "team_1",
@@ -117,7 +121,7 @@ func TestRecordFromCompletionRunning(t *testing.T) {
 		StartedAt:   started,
 	}
 
-	rec := RecordFromCompletion(c, "usr_1")
+	rec := RecordFromCompletion(c)
 
 	if rec.FinishedAt != nil || rec.DurationMs != nil {
 		t.Errorf("running record finished_at/duration_ms = %v/%v, want nil", rec.FinishedAt, rec.DurationMs)
@@ -312,8 +316,9 @@ func TestRunWritesCompletionRecord(t *testing.T) {
 	w := &fakeWriter{}
 	rt.SetWriter(w)
 	buf := &EventBuffer{}
+	req := testRequest("cht_1", testUser("Ciao"))
 
-	completion, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
+	completion, err := rt.ExecuteTurn(context.Background(), req, buf)
 	if err != nil {
 		t.Fatalf("ExecuteTurn() error = %v", err)
 	}
@@ -325,8 +330,8 @@ func TestRunWritesCompletionRecord(t *testing.T) {
 	if rec.ID != completion.ID {
 		t.Errorf("record id = %q, want %q", rec.ID, completion.ID)
 	}
-	if rec.WorkspaceID != "wsp_1" || rec.ChatID != "cht_1" || rec.TeamID != team.ID || rec.UserID != "user_1" {
-		t.Errorf("record scope = %+v, want wsp_1/cht_1/%s/user_1", rec, team.ID)
+	if rec.ProjectID != req.ProjectID || rec.APIKeyID != req.APIKeyID || rec.WorkspaceID != "wsp_1" || rec.ChatID != "cht_1" || rec.TeamID != team.ID {
+		t.Errorf("record scope = %+v, want project/key scope for team %s", rec, team.ID)
 	}
 	if rec.ModelOrchestrator != "openai/gpt-5-mini" {
 		t.Errorf("ModelOrchestrator = %q, want openai/gpt-5-mini", rec.ModelOrchestrator)

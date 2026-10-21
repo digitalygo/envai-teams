@@ -2,7 +2,12 @@
 
 declare(strict_types=1);
 use App\Jobs\Wiki\ConvertWikiSource;
+use App\Models\Chat;
+use App\Models\FileConversionJob;
+use App\Models\Project;
 use App\Models\WikiSource;
+use App\Models\Workspace;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
@@ -34,3 +39,17 @@ it('rejects changed replay, unsupported formats, missing keys and upload overflo
     config(['chat_attachments.max_upload_bytes' => 2]);
     $this->withHeader('Idempotency-Key', 'large')->post($this->base, ['file' => UploadedFile::fake()->createWithContent('notes.txt', 'large')])->assertStatus(413);
 });
+
+it('never publishes derived content when the chat workspace or project was deleted after queueing', function (string $parent): void {
+    $source = uploadChatAttachment($this);
+    $job = FileConversionJob::query()->where('chat_attachment_id', $source->id)->firstOrFail();
+    match ($parent) {
+        'chat' => Chat::query()->whereKey($this->chat->id)->delete(),
+        'workspace' => Workspace::query()->whereKey($this->workspace->id)->delete(),
+        'project' => Project::query()->whereKey($this->workspace->project_id)->delete(),
+    };
+
+    expect(fn () => convertChatAttachment($source))->toThrow(ModelNotFoundException::class);
+    expect($source->fresh()->lifecycle)->toBe('uploaded')->and($source->fresh()->metadata)->not->toHaveKey('derived')->and($job->fresh()->status)->not->toBe('completed');
+    expect(Storage::disk('attachment-test')->allFiles('chat-attachments/'.$this->workspace->project_id.'/'.$this->workspace->id.'/'.$this->chat->id.'/'.$source->id.'/derived'))->toBe([]);
+})->with(['chat', 'workspace', 'project']);

@@ -69,7 +69,7 @@ func (rt *Runtime) SetWiki(service *wiki.Service) {
 }
 func (rt *Runtime) wikiService() *wiki.Service { rt.mu.Lock(); defer rt.mu.Unlock(); return rt.wiki }
 func (st *turnState) wikiActor() wiki.Actor {
-	actor := wiki.Actor{UserID: st.req.UserID, WorkspaceID: st.req.WorkspaceID, ChatID: st.req.ChatID, TurnID: st.turnID}
+	actor := wiki.Actor{ProjectID: st.req.ProjectID, APIKeyID: st.req.APIKeyID, WorkspaceID: st.req.WorkspaceID, ChatID: st.req.ChatID, TurnID: st.turnID}
 	if st.req.Claim != nil {
 		actor.ClaimToken = st.req.Claim.Token
 		actor.Fence = st.req.Claim.Fence

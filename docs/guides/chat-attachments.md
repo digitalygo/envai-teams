@@ -60,7 +60,7 @@ The complete textual projection must fit the context budget. There is no silent 
 
 ## Isolation, retention and cost
 
-An ID alone grants no access. Upload, status, retry, download and preparation verify the owning user, workspace and chat. A different chat in the same workspace cannot attach the ID directly. Authorized forks can inherit conversation text but gain no authority over source-chat originals; restore text also grants no file access.
+An ID alone grants no access. Upload, status, retry, download and preparation verify the owning project, workspace and chat (`UploadChatAttachment` and `RetryChatAttachment` require a project API key). A different chat in the same workspace cannot attach the ID directly. Authorized forks can inherit conversation text but gain no authority over source-chat originals; restore text also grants no file access.
 
 `GET .../attachments` recovers attachment metadata. `GET .../{attachment_id}/download?kind=original` downloads the original; `kind=derived` downloads canonical Markdown after conversion. `DELETE .../{attachment_id}` withdraws access immediately and retries physical cleanup. Removal does not erase information already present in messages, compaction summaries or authorized forks.
 

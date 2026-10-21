@@ -1,0 +1,147 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Models\AgentDefinition;
+use App\Models\Chat;
+use App\Models\Completion;
+use App\Models\ContentCleanupIntent;
+use App\Models\Project;
+use App\Models\ProjectMembership;
+use App\Models\ProjectTool;
+use App\Models\Team;
+use App\Models\Workspace;
+use Tests\Support\FakeFilesystemHttpFake;
+use Tests\Support\InteractsWithContentCleanup;
+use Tests\Support\InteractsWithTenancy;
+
+uses(InteractsWithTenancy::class, InteractsWithContentCleanup::class);
+
+describe('Delete Project endpoint', function (): void {
+    it('cuts the project graph, revokes keys and preserves accounting', function (): void {
+        $company = $this->createCompany();
+        $admin = $this->companyAdmin($company);
+        $project = $this->createProject($company, 'Project to delete');
+        [$key, $token] = $this->projectKey($project);
+        $member = $this->companyUser($company);
+        $this->assignProject($project, $member);
+        [$workspace, , $chat] = $this->conversation($project);
+        $agent = AgentDefinition::factory()->create([
+            'project_id' => $project->getKey(),
+            'system_prompt' => 'sensitive prompt',
+            'config' => ['token' => 'secret'],
+        ]);
+        $team = Team::factory()->create([
+            'project_id' => $project->getKey(),
+            'orchestrator_id' => $agent->getKey(),
+            'description' => 'sensitive team',
+        ]);
+        $tool = ProjectTool::factory()->create([
+            'project_id' => $project->getKey(),
+            'description' => 'sensitive tool',
+            'parameters' => ['secret' => true],
+        ]);
+        $this->seedChatContent($project, $workspace, $chat, $key);
+        $completion = $this->seedCompletion($project, $workspace, $chat, $key);
+        new FakeFilesystemHttpFake(directories: ['/workspaces/'.$workspace->getKey()]);
+        config(['envai.fake_filesystem.api_url' => 'http://vfs.test']);
+
+        $response = $this->actingAs($admin)
+            ->deleteJson('/api/v1/projects/'.$project->getKey());
+
+        $response->assertOk()
+            ->assertJsonPath('data.resource_type', 'project');
+
+        $statuses = collect($response->json('data.cleanup'))->pluck('status')->unique()->all();
+
+        expect($statuses)->toBe([ContentCleanupIntent::STATUS_COMPLETED])
+            ->and(Project::query()->whereKey($project->getKey())->exists())->toBeFalse()
+            ->and(Project::withTrashed()->findOrFail($project->getKey())->name)->toStartWith('deleted-')
+            ->and(Project::withTrashed()->findOrFail($project->getKey())->description)->toBeNull()
+            ->and($key->fresh()->revoked_at)->not->toBeNull()
+            ->and($key->fresh()->name)->toStartWith('deleted-')
+            ->and(ProjectMembership::query()->where('project_id', $project->getKey())->exists())->toBeFalse()
+            ->and(Chat::query()->whereKey($chat->getKey())->exists())->toBeFalse()
+            ->and(AgentDefinition::withTrashed()->findOrFail($agent->getKey())->system_prompt)->toBe('')
+            ->and(AgentDefinition::withTrashed()->findOrFail($agent->getKey())->config)->toBe([])
+            ->and(Team::withTrashed()->findOrFail($team->getKey())->description)->toBeNull()
+            ->and(ProjectTool::withTrashed()->findOrFail($tool->getKey())->parameters)->toBe([])
+            ->and(Completion::query()->whereKey($completion->getKey())->exists())->toBeTrue();
+    });
+
+    it('forbids a company user and hides the project from another company admin', function (): void {
+        $company = $this->createCompany();
+        $project = $this->createProject($company);
+        $user = $this->companyUser($company);
+        $this->assignProject($project, $user);
+        $outsider = $this->companyAdmin($this->createCompany());
+
+        $this->actingAs($user)
+            ->deleteJson('/api/v1/projects/'.$project->getKey())
+            ->assertForbidden();
+
+        $this->actingAs($outsider)
+            ->deleteJson('/api/v1/projects/'.$project->getKey())
+            ->assertNotFound();
+
+        expect(Project::query()->whereKey($project->getKey())->exists())->toBeTrue();
+    });
+
+    it('allows deleting the last project when the company has one admin', function (): void {
+        $company = $this->createCompany();
+        $admin = $this->companyAdmin($company);
+        $project = $this->createProject($company);
+
+        $this->actingAs($admin)
+            ->deleteJson('/api/v1/projects/'.$project->getKey())
+            ->assertOk();
+
+        expect(Project::query()->whereKey($project->getKey())->exists())->toBeFalse();
+    });
+
+    it('does not affect a sibling project or its key', function (): void {
+        $company = $this->createCompany();
+        $admin = $this->companyAdmin($company);
+        $project = $this->createProject($company);
+        $sibling = $this->createProject($company);
+        [$siblingKey] = $this->projectKey($sibling);
+        [$workspace] = $this->conversation($project);
+        new FakeFilesystemHttpFake(directories: ['/workspaces/'.$workspace->getKey()]);
+        config(['envai.fake_filesystem.api_url' => 'http://vfs.test']);
+
+        $this->actingAs($admin)
+            ->deleteJson('/api/v1/projects/'.$project->getKey())
+            ->assertOk();
+
+        expect(Project::query()->whereKey($sibling->getKey())->exists())->toBeTrue()
+            ->and($siblingKey->fresh()->revoked_at)->toBeNull();
+    });
+
+    it('rejects creating a workspace after the project was deleted', function (): void {
+        $company = $this->createCompany();
+        $admin = $this->companyAdmin($company);
+        $project = $this->createProject($company);
+        [$key, $token] = $this->projectKey($project);
+        [$workspace] = $this->conversation($project);
+        new FakeFilesystemHttpFake(directories: ['/workspaces/'.$workspace->getKey()]);
+        config(['envai.fake_filesystem.api_url' => 'http://vfs.test']);
+
+        $this->actingAs($admin)
+            ->deleteJson('/api/v1/projects/'.$project->getKey())
+            ->assertOk();
+
+        $this->withToken($token)
+            ->postJson('/api/v1/workspaces', ['name' => 'Resurrected'])
+            ->assertUnauthorized();
+
+        $this->withoutHeader('Authorization');
+        $this->app['auth']->forgetGuards();
+
+        $this->actingAs($admin)
+            ->withHeader('X-Envai-Project-Id', $project->getKey())
+            ->postJson('/api/v1/workspaces', ['name' => 'Resurrected'])
+            ->assertNotFound();
+
+        expect(Workspace::query()->where('name', 'Resurrected')->exists())->toBeFalse();
+    });
+});

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Models;
 
 use App\Models\Concerns\HasPrefixedUlid;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class ChatAttachment extends ConversionSource
 {
@@ -17,6 +18,16 @@ class ChatAttachment extends ConversionSource
     public static function prefix(): string
     {
         return 'catt';
+    }
+
+    public function project(): BelongsTo
+    {
+        return $this->belongsTo(Project::class);
+    }
+
+    public function chat(): BelongsTo
+    {
+        return $this->belongsTo(Chat::class);
     }
 
     protected function casts(): array

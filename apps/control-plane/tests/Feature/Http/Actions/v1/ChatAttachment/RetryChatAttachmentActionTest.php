@@ -3,11 +3,14 @@
 declare(strict_types=1);
 use App\Models\AiInvocation;
 use App\Models\AiUsageScope;
+use App\Models\ApiKey;
 use App\Models\FileConversionJob;
+use App\Services\Auth\ApiKeyService;
 use App\Services\Wiki\Conversion\ConversionAttempts;
 use App\Services\Wiki\Conversion\ConversionClaims;
 use App\Services\Wiki\Conversion\ConversionSpool;
 use Illuminate\Support\Facades\Http;
+use Tests\Support\WikiFixtures;
 
 require_once __DIR__.'/../../../../../Support/ChatAttachmentFixtures.php';
 
@@ -51,4 +54,31 @@ it('retries publication from a received OCR result without a second provider inv
     convertChatAttachment($source);
     expect($source->fresh()->lifecycle)->toBe('ready')->and(AiInvocation::query()->count())->toBe(1)->and(AiUsageScope::query()->where('origin_type', 'upload')->count())->toBe(1);
     Http::assertNothingSent();
+});
+
+it('keeps the original payer on retry with another valid key of the same project', function (): void {
+    $source = uploadChatAttachment($this);
+    $job = FileConversionJob::query()->where('chat_attachment_id', $source->id)->firstOrFail();
+    $job->update(['status' => 'failed', 'error_code' => 'conversion_infrastructure_failure']);
+    $source->update(['conversion_status' => 'failed']);
+    [, $secondToken] = WikiFixtures::secondKey($this->workspace);
+    $this->app['auth']->forgetGuards();
+    $this->flushHeaders()->withHeader('X-Envai-Contract-Version', '3')->withToken($secondToken);
+    $this->withHeader('Idempotency-Key', 'retry-other-key')->postJson($this->base.'/'.$source->id.'/retry')->assertAccepted();
+    $scopeId = $source->fresh()->metadata['current_usage_scope'];
+
+    expect(AiUsageScope::query()->where('origin_id', $scopeId)->value('api_key_id'))->toBe($source->api_key_id)
+        ->and($source->fresh()->api_key_id)->toBe($source->api_key_id);
+});
+
+it('refuses a new paid retry when the original key was revoked', function (): void {
+    $source = uploadChatAttachment($this);
+    $job = FileConversionJob::query()->where('chat_attachment_id', $source->id)->firstOrFail();
+    $job->update(['status' => 'failed', 'error_code' => 'conversion_infrastructure_failure']);
+    $source->update(['conversion_status' => 'failed']);
+    app(ApiKeyService::class)->revoke(ApiKey::query()->findOrFail($source->api_key_id));
+    [, $secondToken] = WikiFixtures::secondKey($this->workspace);
+    $this->app['auth']->forgetGuards();
+    $this->flushHeaders()->withHeader('X-Envai-Contract-Version', '3')->withToken($secondToken);
+    $this->withHeader('Idempotency-Key', 'retry-revoked')->postJson($this->base.'/'.$source->id.'/retry')->assertStatus(403)->assertJsonPath('error.code', 'forbidden_scope');
 });

@@ -227,6 +227,61 @@ func TestDurableRunReportsStorageFailureAndStops(t *testing.T) {
 	}
 }
 
+func TestDurableRecoveryQuarantinesMissingAndUnknownOriginTypes(t *testing.T) {
+	pool, scope := usageDB(t)
+	ctx := WithScope(context.Background(), scope)
+	spool, err := NewSpool(testredis.Options(t), ID("test_"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewDurableRecorder(pool, spool)
+	missing, err := Prepare(ctx, r, "p", "a", "m", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknown, err := Prepare(ctx, r, "p", "a", "m", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid, err := Prepare(ctx, r, "p", "a", "m", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero := "0.000000000000"
+	observation := Observation{Status: "completed", Cost: &zero, Currency: "USD", FinishedAt: time.Now().UTC()}
+	missing.Scope.OriginType = ""
+	unknown.Scope.OriginType = "unexpected"
+	for _, item := range []struct {
+		intent Intent
+		obs    *Observation
+	}{
+		{intent: missing, obs: &observation},
+		{intent: unknown, obs: &observation},
+		{intent: valid, obs: &observation},
+	} {
+		if err = spool.Put(ctx, "invocation_"+item.intent.ID, observationEnvelope{Intent: item.intent, Observation: item.obs}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = r.Recover(ctx); err == nil {
+		t.Fatal("invalid provenance was not reported")
+	}
+	for _, id := range []string{missing.ID, unknown.ID} {
+		var count int
+		if err = pool.QueryRow(ctx, `SELECT count(*) FROM usage_cost_observations WHERE invocation_id=$1`, id).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("invalid invocation %s observations = %d, error = %v, want none", id, count, err)
+		}
+		entry, entryErr := spool.Entry(ctx, "invocation_"+id)
+		if entryErr != nil || entry != nil {
+			t.Fatalf("invalid invocation %s spool entry = %s, error = %v, want quarantined", id, entry, entryErr)
+		}
+	}
+	var validCount int
+	if err = pool.QueryRow(ctx, `SELECT count(*) FROM usage_cost_observations WHERE invocation_id=$1`, valid.ID).Scan(&validCount); err != nil || validCount != 1 {
+		t.Fatalf("valid invocation observations = %d, error = %v, want 1", validCount, err)
+	}
+}
+
 func TestDurableCorruptAndConflictingRecordsDoNotBlockOtherObservations(t *testing.T) {
 	pool, scope := usageDB(t)
 	ctx := WithScope(context.Background(), scope)

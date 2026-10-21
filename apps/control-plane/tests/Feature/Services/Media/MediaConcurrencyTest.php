@@ -4,12 +4,16 @@ declare(strict_types=1);
 
 use App\Actions\v1\Image\Generate;
 use App\Jobs\AI\SubmitSynchronousImageGeneration;
+use App\Models\ApiKey;
+use App\Models\Company;
 use App\Models\MediaStorageObject;
+use App\Models\Project;
 use App\Services\AI\Data\Requests\ImageGenerationRequestData;
 use App\Services\Media\GenerationPurgeService;
 use App\Services\Media\MediaClock;
 use App\Services\Media\MediaObjectJournal;
 use App\Services\Media\MediaObjectReclaimer;
+use App\Services\Tenancy\ProjectContext;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
@@ -30,18 +34,44 @@ beforeEach(function (): void {
 
     DB::setDefaultConnection('pgsql_secondary');
 
+    $this->ownedRequestIds = [];
+    $this->ownedUploadIds = [];
+    $this->ownedAttemptIds = [];
+    $this->ownedProviderEventIds = [];
+    $this->ownedJournalIds = [];
+
+    $company = Company::factory()->create(['created_by_user_id' => null]);
+    $this->mediaProject = Project::factory()->create(['company_id' => $company->getKey()]);
+    $this->mediaApiKey = ApiKey::factory()->for($this->mediaProject)->create();
+    $this->mediaCompany = $company;
+    $this->mediaContext = ProjectContext::forJob(
+        (string) $this->mediaProject->getKey(),
+        (string) $this->mediaApiKey->getKey(),
+        null,
+    );
     $this->secondary = DB::connection('pgsql_secondary');
     $this->tertiary = DB::connection('pgsql_tertiary');
 });
 
 afterEach(function (): void {
     if (isset($this->secondary)) {
-        $this->secondary->table('media_storage_objects')->where('scope_id', 'like', 'igr_conc%')->delete();
-        $this->secondary->table('media_storage_objects')->where('object_key', 'like', 'conc/%')->delete();
-        $this->secondary->table('image_generation_provider_events')->where('request_id', 'like', 'igr_conc%')->delete();
-        $this->secondary->table('image_generation_attempts')->where('request_id', 'like', 'igr_conc%')->delete();
-        $this->secondary->table('image_generation_requests')->where('id', 'like', 'igr_conc%')->delete();
-        $this->secondary->table('image_uploads')->where('id', 'like', 'upl_conc%')->delete();
+        foreach ([
+            'media_storage_objects' => $this->ownedJournalIds,
+            'image_generation_provider_events' => $this->ownedProviderEventIds,
+            'image_generation_attempts' => $this->ownedAttemptIds,
+            'image_generation_requests' => $this->ownedRequestIds,
+            'image_uploads' => $this->ownedUploadIds,
+        ] as $table => $ids) {
+            if ($ids !== []) {
+                $this->secondary->table($table)->whereIn('id', $ids)->delete();
+            }
+        }
+
+        if (isset($this->mediaProject)) {
+            $this->secondary->table('api_keys')->where('id', $this->mediaApiKey->getKey())->delete();
+            $this->secondary->table('projects')->where('id', $this->mediaProject->getKey())->delete();
+            $this->secondary->table('companies')->where('id', $this->mediaCompany->getKey())->delete();
+        }
     }
 
     DB::setDefaultConnection('pgsql');
@@ -55,9 +85,17 @@ function concurrentId(string $prefix): string
 it('keeps the webhook event unique across two independent connections', function (): void {
     $requestId = concurrentId('igr_');
     $attemptId = concurrentId('iga_');
+    $firstEventId = concurrentId('ipe_');
+    $secondEventId = concurrentId('ipe_');
+    $this->ownedRequestIds[] = $requestId;
+    $this->ownedAttemptIds[] = $attemptId;
+    $this->ownedProviderEventIds[] = $firstEventId;
+    $this->ownedProviderEventIds[] = $secondEventId;
 
     $this->secondary->table('image_generation_requests')->insert([
         'id' => $requestId,
+        'project_id' => (string) $this->mediaProject->getKey(),
+        'api_key_id' => (string) $this->mediaApiKey->getKey(),
         'model' => 'test/model',
         'status' => 'processing',
         'created_at' => now(),
@@ -85,12 +123,12 @@ it('keeps the webhook event unique across two independent connections', function
         'updated_at' => now(),
     ];
 
-    $this->secondary->table('image_generation_provider_events')->insert($row + ['id' => concurrentId('ipe_')]);
+    $this->secondary->table('image_generation_provider_events')->insert($row + ['id' => $firstEventId]);
 
     $threw = false;
 
     try {
-        $this->tertiary->table('image_generation_provider_events')->insert($row + ['id' => concurrentId('ipe_')]);
+        $this->tertiary->table('image_generation_provider_events')->insert($row + ['id' => $secondEventId]);
     } catch (QueryException) {
         $threw = true;
     }
@@ -102,9 +140,13 @@ it('keeps the webhook event unique across two independent connections', function
 it('serializes the journal write against the reclaimer CAS with two connections', function (): void {
     $requestId = concurrentId('igr_');
     $journalId = concurrentId('mso_');
+    $this->ownedRequestIds[] = $requestId;
+    $this->ownedJournalIds[] = $journalId;
 
     $this->secondary->table('image_generation_requests')->insert([
         'id' => $requestId,
+        'project_id' => (string) $this->mediaProject->getKey(),
+        'api_key_id' => (string) $this->mediaApiKey->getKey(),
         'model' => 'test/model',
         'status' => 'succeeded',
         'created_at' => now(),
@@ -149,9 +191,13 @@ it('serializes the journal write against the reclaimer CAS with two connections'
 it('does not purge an upload bound before the purge runs', function (): void {
     $requestId = concurrentId('igr_');
     $uploadId = concurrentId('upl_');
+    $this->ownedRequestIds[] = $requestId;
+    $this->ownedUploadIds[] = $uploadId;
 
     $this->secondary->table('image_generation_requests')->insert([
         'id' => $requestId,
+        'project_id' => (string) $this->mediaProject->getKey(),
+        'api_key_id' => (string) $this->mediaApiKey->getKey(),
         'model' => 'test/model',
         'status' => 'accepted',
         'created_at' => now(),
@@ -161,6 +207,8 @@ it('does not purge an upload bound before the purge runs', function (): void {
 
     $this->secondary->table('image_uploads')->insert([
         'id' => $uploadId,
+        'project_id' => (string) $this->mediaProject->getKey(),
+        'api_key_id' => (string) $this->mediaApiKey->getKey(),
         'status' => 'ready',
         'disk' => 'local',
         'file_path' => 'conc/'.$uploadId.'.png',
@@ -186,9 +234,12 @@ it('does not purge an upload bound before the purge runs', function (): void {
 
 it('cannot bind an upload purged before the binding runs', function (): void {
     $uploadId = concurrentId('upl_');
+    $this->ownedUploadIds[] = $uploadId;
 
     $this->secondary->table('image_uploads')->insert([
         'id' => $uploadId,
+        'project_id' => (string) $this->mediaProject->getKey(),
+        'api_key_id' => (string) $this->mediaApiKey->getKey(),
         'status' => 'ready',
         'disk' => 'local',
         'file_path' => 'conc/'.$uploadId.'.png',
@@ -212,12 +263,16 @@ it('fails publication and reclaims the tracked object when the parent is purged 
 
     $uploadId = concurrentId('upl_');
     $journalId = concurrentId('mso_');
+    $this->ownedUploadIds[] = $uploadId;
+    $this->ownedJournalIds[] = $journalId;
     $objectKey = 'conc/'.$journalId.'.enc';
 
     Storage::disk('local')->put($objectKey, 'ciphertext');
 
     $this->secondary->table('image_uploads')->insert([
         'id' => $uploadId,
+        'project_id' => (string) $this->mediaProject->getKey(),
+        'api_key_id' => (string) $this->mediaApiKey->getKey(),
         'status' => 'uploading',
         'disk' => 'local',
         'file_path' => $objectKey,
@@ -267,6 +322,7 @@ it('fails publication and reclaims the tracked object when the parent is purged 
 
 it('does not drop a due journal row while another connection holds its row lock', function (): void {
     $journalId = concurrentId('mso_');
+    $this->ownedJournalIds[] = $journalId;
 
     $this->secondary->table('media_storage_objects')->insert([
         'id' => $journalId,
@@ -306,12 +362,17 @@ it('makes the reclaimer take the upload lock before the journal and keep the obj
     $requestId = concurrentId('igr_');
     $uploadId = concurrentId('upl_');
     $journalId = concurrentId('mso_');
+    $this->ownedRequestIds[] = $requestId;
+    $this->ownedUploadIds[] = $uploadId;
+    $this->ownedJournalIds[] = $journalId;
     $objectKey = 'conc/'.$journalId.'.enc';
 
     Storage::disk('local')->put($objectKey, 'ciphertext');
 
     $this->secondary->table('image_uploads')->insert([
         'id' => $uploadId,
+        'project_id' => (string) $this->mediaProject->getKey(),
+        'api_key_id' => (string) $this->mediaApiKey->getKey(),
         'status' => 'ready',
         'disk' => 'local',
         'file_path' => $objectKey,
@@ -346,6 +407,8 @@ it('makes the reclaimer take the upload lock before the journal and keep the obj
 
         $this->tertiary->table('image_generation_requests')->insert([
             'id' => $requestId,
+            'project_id' => (string) $this->mediaProject->getKey(),
+            'api_key_id' => (string) $this->mediaApiKey->getKey(),
             'model' => 'test/model',
             'status' => 'accepted',
             'created_at' => now(),
@@ -395,12 +458,16 @@ it('rejects generation admission after the reclaimer claims and removes the expi
 
     $uploadId = concurrentId('upl_');
     $journalId = concurrentId('mso_');
+    $this->ownedUploadIds[] = $uploadId;
+    $this->ownedJournalIds[] = $journalId;
     $objectKey = 'conc/'.$journalId.'.enc';
 
     Storage::disk('local')->put($objectKey, 'ciphertext');
 
     $this->secondary->table('image_uploads')->insert([
         'id' => $uploadId,
+        'project_id' => (string) $this->mediaProject->getKey(),
+        'api_key_id' => (string) $this->mediaApiKey->getKey(),
         'status' => 'ready',
         'disk' => 'local',
         'file_path' => $objectKey,
@@ -445,7 +512,7 @@ it('rejects generation admission after the reclaimer claims and removes the expi
         'input_images' => [['type' => 'upload_id', 'payload' => $uploadId]],
     ];
 
-    expect(fn () => app(Generate::class)->handle($dto, $payload, null))
+    expect(fn () => app(Generate::class)->handle($dto, $payload, $this->mediaContext))
         ->toThrow(ValidationException::class);
 
     Bus::assertNotDispatched(SubmitSynchronousImageGeneration::class);

@@ -22,9 +22,13 @@ use App\Services\AI\Lifecycle\ResultFinalizer;
 use App\Services\AI\Lifecycle\StateTransitionService;
 use App\Services\AI\ProviderRegistry;
 use App\Services\Media\Exceptions\MediaKeyStoreException;
+use App\Services\Tenancy\ProjectAccess;
+use App\Services\Tenancy\ProjectContext;
+use Illuminate\Auth\AuthenticationException;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Support\Facades\DB;
+use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Throwable;
 
 final class SubmitSynchronousImageGeneration implements ShouldQueue
@@ -44,9 +48,10 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
         StateTransitionService $stateTransitionService,
         ProviderEventRecorder $eventRecorder,
         ?GenerationRetentionGuard $guard = null,
+        ?ProjectAccess $projectAccess = null,
     ): void {
         try {
-            $this->execute($providerRegistry, $dtoRehydrationHelper, $resultFinalizer, $fallbackOrchestrator, $stateTransitionService, $eventRecorder, $guard);
+            $this->execute($providerRegistry, $dtoRehydrationHelper, $resultFinalizer, $fallbackOrchestrator, $stateTransitionService, $eventRecorder, $guard, $projectAccess ?? app(ProjectAccess::class));
         } catch (MediaPipelineException $e) {
             throw $e;
         } catch (Throwable) {
@@ -61,7 +66,8 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
         FallbackOrchestrator $fallbackOrchestrator,
         StateTransitionService $stateTransitionService,
         ProviderEventRecorder $eventRecorder,
-        ?GenerationRetentionGuard $guard = null,
+        ?GenerationRetentionGuard $guard,
+        ProjectAccess $projectAccess,
     ): void {
         $guard ??= app(GenerationRetentionGuard::class);
 
@@ -75,6 +81,10 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
         }
 
         if ($record->status instanceof GenerationStatus && $record->status->isTerminal()) {
+            return;
+        }
+
+        if (! $this->hasActiveProjectKey($record, $projectAccess)) {
             return;
         }
 
@@ -200,6 +210,12 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
                 return;
             }
 
+            if (! $this->hasActiveProjectKey($record, $projectAccess)) {
+                $this->releaseUnsubmittedClaim();
+
+                return;
+            }
+
             $submission = $pair->providerDriver->submit($record, $pair->modelDriver, $payload);
 
             if (! $guard->isActive($record->expires_at)) {
@@ -319,6 +335,42 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
 
         $attempt = $stateTransitionService->applyAttemptSubmission($attempt, $submission);
         $stateTransitionService->projectAttemptToRequest($record->fresh() ?? $record, $attempt->fresh() ?? $attempt);
+    }
+
+    private function hasActiveProjectKey(ImageGenerationRequestRecord $record, ProjectAccess $projectAccess): bool
+    {
+        if (! is_string($record->project_id) || $record->project_id === '' || ! is_string($record->api_key_id) || $record->api_key_id === '') {
+            return false;
+        }
+
+        try {
+            $projectAccess->assertPaidBoundary(ProjectContext::forJob(
+                $record->project_id,
+                $record->api_key_id,
+                $record->created_by_user_id,
+            ));
+
+            return true;
+        } catch (AuthenticationException|AccessDeniedHttpException) {
+            return false;
+        }
+    }
+
+    private function releaseUnsubmittedClaim(): void
+    {
+        DB::transaction(function (): void {
+            ImageGenerationAttemptRecord::query()
+                ->whereKey($this->attemptId)
+                ->where('request_id', $this->requestId)
+                ->where('status', GenerationStatus::Submitted->value)
+                ->whereNull('superseded_at')
+                ->update([
+                    'status' => GenerationStatus::Accepted->value,
+                    'submitted_at' => null,
+                    'next_poll_at' => null,
+                    'updated_at' => now(),
+                ]);
+        });
     }
 
     private function recoverTerminalAttempt(

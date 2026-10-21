@@ -6,16 +6,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 )
 
 const (
-	testUserID = "user_1"
-	testWSPID  = "wsp_1"
-	testChatID = "cht_1"
-	testTeamID = "team_test"
-	testModel  = "model_test"
+	testProjectID = "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	testAPIKeyID  = "key_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	testWSPID     = "wsp_1"
+	testChatID    = "cht_1"
+	testTeamID    = "team_test"
+	testModel     = "model_test"
 )
 
 // fakeProvider is a scripted orchestrator.Provider for chat tests: it either
@@ -29,6 +31,14 @@ type fakeProvider struct {
 	block   bool
 	called  chan struct{}
 	release chan struct{}
+}
+
+func testAuthContext() context.Context {
+	return testAuthContextForKey(testAPIKeyID)
+}
+
+func testAuthContextForKey(keyID string) context.Context {
+	return auth.WithIdentity(context.Background(), auth.Identity{ProjectID: testProjectID, KeyID: keyID})
 }
 
 func newOKProvider() *fakeProvider {
@@ -133,7 +143,7 @@ func newTestManager(t *testing.T, p orchestrator.Provider, cfg Config) (*Manager
 // getTestChat resolves and creates the canonical test chat once.
 func getTestChat(t *testing.T, mgr *Manager) *Chat {
 	t.Helper()
-	c, err := mgr.GetOrCreate(context.Background(), testUserID, testWSPID, testChatID)
+	c, err := mgr.GetOrCreate(context.Background(), testProjectID, testWSPID, testChatID)
 	if err != nil {
 		t.Fatalf("GetOrCreate() error = %v", err)
 	}
@@ -165,7 +175,7 @@ func (c *Chat) appendTestEvent(e orchestrator.Event) {
 // messagesEqual compares two orchestrator messages field by field
 // (Message now carries slices, so == is unavailable).
 func messagesEqual(a, b orchestrator.Message) bool {
-	if a.Role != b.Role || a.Content != b.Content || a.Compact != b.Compact || a.ToolCallID != b.ToolCallID {
+	if a.Role != b.Role || a.Content != b.Content || a.Compact != b.Compact || a.Attachment != b.Attachment || a.ToolCallID != b.ToolCallID {
 		return false
 	}
 	if len(a.ToolCalls) != len(b.ToolCalls) {

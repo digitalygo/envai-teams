@@ -35,6 +35,10 @@ func (c *Chat) Restore(entries []RestoreEntry) error {
 		return err
 	}
 	c.mu.Lock()
+	if c.invalidated {
+		c.mu.Unlock()
+		return ErrChatNotFound
+	}
 	if c.turnInProgress {
 		c.mu.Unlock()
 		return ErrTurnInProgress

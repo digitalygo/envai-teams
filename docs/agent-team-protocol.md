@@ -282,7 +282,7 @@ Copies conversation context from the source chat into the destination chat.
 The client creates the destination chat first through the control plane
 (`POST /api/v1/workspaces/{workspace_id}/chats`), choosing the team there. The
 gateway validates that the destination chat exists, belongs to the same
-workspace and user, and has no history and no active turn. The source must also
+workspace and project, and has no history and no active turn. The source must also
 be idle; an active source turn answers `409`, while destination validation
 violations answer `422`.
 
@@ -475,9 +475,9 @@ strings). The client verifies with the public key from
 
 ### Client tool registration and permissions
 
-Client tools are **user-scoped resources** registered by the caller on the
+Client tools are **project-scoped resources** registered by the caller on the
 control plane (`POST /api/v1/tools`) and shared across every workspace of the
-owner. A tool carries a name, JSON Schema parameters, description, and an
+project. A tool carries a name, JSON Schema parameters, description, and an
 optional timeout (default 120s). Once registered, the tool is assigned to
 agents through `agent_definition.external_tools_enabled`, an array of
 `AgentTool` objects. Each object requires at least
@@ -486,7 +486,7 @@ agents through `agent_definition.external_tools_enabled`, an array of
 An agent sees a client tool only when:
 
 1. An object in `agent_definition.external_tools_enabled` has the tool name, and
-2. The owning user has registered that tool in their `user_tools` registry.
+2. The owning project has registered that tool in its `project_tools` registry.
 
 The external tools list is the sole authorization mechanism for client tools:
 if `coder` has `send_email`, instances of that agent definition can call it.
@@ -673,7 +673,7 @@ agent.tool.request { call_id: "...", tool_name: "lookup_order", kind: "client", 
 agent.tool.result { call_id: "...", output: "..." }   // echoed from tool-output
 ```
 
-### Fork
+### Fork flow
 
 ```text
 POST /api/v1/atp/v3/chats/cht_src/fork { "destination_chat_id": "cht_dst" }

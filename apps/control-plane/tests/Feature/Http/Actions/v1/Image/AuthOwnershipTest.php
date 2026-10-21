@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Enums\CompanyRole;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
 use App\Models\User;
@@ -9,10 +10,12 @@ use App\Services\AI\Enums\GenerationStatus;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Tests\Support\InteractsWithMediaTenancy;
 
-uses(RefreshDatabase::class);
+uses(RefreshDatabase::class, InteractsWithMediaTenancy::class);
 
 function validPngBytes(): string
 {
@@ -26,269 +29,229 @@ describe('Image routes require authentication', function (): void {
             'prompt' => 'A test prompt',
             'webhook_url' => 'https://example.com/webhook',
         ])
-            ->assertStatus(401)
+            ->assertUnauthorized()
             ->assertJsonPath('error.type', 'unauthenticated');
     });
 
     it('returns 401 for GET /images/generations/{record} without token', function (): void {
         $this->getJson('/api/v1/images/generations/igr_'.(string) Str::ulid())
-            ->assertStatus(401)
+            ->assertUnauthorized()
             ->assertJsonPath('error.type', 'unauthenticated');
     });
 
     it('returns 401 for POST /images/uploads without token', function (): void {
-        $file = UploadedFile::fake()->image('test.png', 100, 100);
-
-        $this->postJson('/api/v1/images/uploads', ['file' => $file])
-            ->assertStatus(401)
+        $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('test.png', 100, 100),
+        ])
+            ->assertUnauthorized()
             ->assertJsonPath('error.type', 'unauthenticated');
     });
 
     it('returns 401 for GET /images/models without token', function (): void {
         $this->getJson('/api/v1/images/models')
-            ->assertStatus(401)
+            ->assertUnauthorized()
             ->assertJsonPath('error.type', 'unauthenticated');
     });
 });
 
-describe('Image upload ownership', function (): void {
-    it('stores user_id on the upload record for the authenticated user', function (): void {
+describe('Image project sharing', function (): void {
+    it('captures the active project key without attributing its creator', function (): void {
         Storage::fake('local');
-        $user = User::factory()->create();
+        $creator = User::factory()->create();
+        $this->prepareMediaProject($creator);
 
-        $file = UploadedFile::fake()->image('owner.png', 100, 100);
-
-        $response = $this->actingAs($user)->postJson('/api/v1/images/uploads', [
-            'file' => $file,
+        $response = $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('project.png', 100, 100),
         ]);
 
-        $response->assertStatus(201);
+        $response->assertCreated();
+        $upload = ImageUploadRecord::query()->findOrFail($response->json('data.id'));
 
-        $record = ImageUploadRecord::query()->findOrFail($response->json('data.id'));
-
-        expect($record->user_id)->toBe($user->getKey());
+        expect($upload->project_id)->toBe((string) $this->mediaProject->getKey())
+            ->and($upload->api_key_id)->toBe((string) $this->mediaApiKey->getKey())
+            ->and($upload->created_by_user_id)->toBeNull();
     });
-});
 
-describe('Image generation ownership', function (): void {
-    it('lets the owner read their generation record', function (): void {
-        $user = User::factory()->create();
+    it('shares generation reads across users and keys in the same project', function (): void {
+        $creator = User::factory()->create();
+        $collaborator = User::factory()->create();
+        $this->prepareMediaProject($creator);
+        $collaboratorKey = $this->useMediaProjectKey($this->mediaProject, $collaborator);
         $record = ImageGenerationRequestRecord::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => (string) $this->mediaProject->getKey(),
+            'api_key_id' => (string) $this->mediaApiKey->getKey(),
+            'created_by_user_id' => (string) $creator->getKey(),
             'status' => GenerationStatus::Accepted,
         ]);
 
-        $response = $this->actingAs($user)->getJson("/api/v1/images/generations/{$record->getKey()}");
-
-        $response
+        $this->getJson("/api/v1/images/generations/{$record->getKey()}")
             ->assertOk()
-            ->assertJsonPath('data.id', (string) $record->getKey())
-            ->assertJsonPath('data.status', 'accepted');
+            ->assertJsonPath('data.id', (string) $record->getKey());
+
+        expect($record->fresh()->api_key_id)->toBe((string) $this->mediaApiKey->getKey())
+            ->and($record->fresh()->api_key_id)->not->toBe((string) $collaboratorKey->getKey());
     });
 
-    it('returns 404 when another user reads a generation record', function (): void {
-        $owner = User::factory()->create();
-        $intruder = User::factory()->create();
+    it('keeps a generation readable after its key creator loses company membership', function (): void {
+        $creator = User::factory()->create();
+        $this->prepareMediaProject($creator);
+        $membership = $this->addCompanyMember($this->mediaProject->company, $creator, CompanyRole::Admin);
         $record = ImageGenerationRequestRecord::factory()->create([
-            'user_id' => $owner->getKey(),
+            'project_id' => (string) $this->mediaProject->getKey(),
+            'api_key_id' => (string) $this->mediaApiKey->getKey(),
+            'created_by_user_id' => (string) $creator->getKey(),
         ]);
+        $membership->delete();
 
-        $response = $this->actingAs($intruder)->getJson("/api/v1/images/generations/{$record->getKey()}");
-
-        $response
-            ->assertNotFound()
-            ->assertJsonPath('error.type', 'not_found')
-            ->assertJsonMissingPath('data');
+        $this->getJson("/api/v1/images/generations/{$record->getKey()}")
+            ->assertOk()
+            ->assertJsonPath('data.id', (string) $record->getKey());
     });
 
-    it('returns 404 for legacy generation records without an owner', function (): void {
-        $user = User::factory()->create();
+    it('hides generations in another project even when the creator and company are shared', function (): void {
+        $creator = User::factory()->create();
+        $this->prepareMediaProject($creator);
+        $foreignProject = $this->createProject($this->mediaProject->company, 'Other project');
+        $foreignKey = $this->useMediaProjectKey($foreignProject, $creator);
         $record = ImageGenerationRequestRecord::factory()->create([
-            'user_id' => null,
+            'project_id' => (string) $this->mediaProject->getKey(),
+            'api_key_id' => (string) $this->mediaApiKey->getKey(),
+            'created_by_user_id' => (string) $creator->getKey(),
         ]);
 
-        $response = $this->actingAs($user)->getJson("/api/v1/images/generations/{$record->getKey()}");
-
-        $response
+        $this->getJson("/api/v1/images/generations/{$record->getKey()}")
             ->assertNotFound()
             ->assertJsonPath('error.type', 'not_found')
             ->assertJsonMissingPath('data');
     });
+});
 
-    it('returns 404 for a non-existent generation record', function (): void {
-        $user = User::factory()->create();
+describe('Image project boundaries', function (): void {
+    it('rejects project, key, and creator fields in generation payloads', function (string $field): void {
+        $this->prepareMediaProject();
 
-        $response = $this->actingAs($user)->getJson('/api/v1/images/generations/igr_'.(string) Str::ulid());
-
-        $response
-            ->assertNotFound()
-            ->assertJsonPath('error.type', 'not_found')
-            ->assertJsonMissingPath('data');
-    });
-
-    it('returns 422 when generating with an upload_id owned by another user', function (): void {
-        Http::fake();
-        Storage::fake('local');
-
-        $user = User::factory()->create();
-        $otherUser = User::factory()->create();
-
-        $binary = validPngBytes();
-        Storage::disk('local')->put('uploads/other-owner.png', $binary);
-
-        $foreignUpload = ImageUploadRecord::factory()->create([
-            'user_id' => $otherUser->getKey(),
-            'disk' => 'local',
-            'file_path' => 'uploads/other-owner.png',
-            'mime_type' => 'image/png',
-            'size' => strlen($binary),
-            'original_filename' => 'other-owner.png',
-            'expires_at' => now()->addDay(),
-        ]);
-
-        $response = $this->actingAs($user)->postJson('/api/v1/images/generations', [
-            'model' => 'prunaai/p-image-edit',
-            'prompt' => 'Edit this image',
+        $this->postJson('/api/v1/images/generations', [
+            'model' => 'google/nano-banana-2',
+            'prompt' => 'A test prompt',
             'webhook_url' => 'https://example.com/webhook',
-            'input_images' => [
-                [
-                    'type' => 'upload_id',
-                    'payload' => (string) $foreignUpload->getKey(),
-                ],
-            ],
-        ]);
-
-        $response
-            ->assertStatus(422)
+            $field => 'forged-value',
+        ])->assertUnprocessable()
             ->assertJsonPath('error.type', 'validation_error');
-
-        $details = $response->json('error.details');
-        expect($details['input_images.0.payload'])->toBe(['Upload record not found.']);
 
         expect(ImageGenerationRequestRecord::query()->count())->toBe(0);
-    });
+    })->with(['project_id', 'api_key_id', 'created_by_user_id', 'user_id']);
 
-    it('returns 422 when generating with a legacy upload without an owner', function (): void {
-        Http::fake();
+    it('rejects ownership fields in upload payloads', function (): void {
+        $this->prepareMediaProject();
         Storage::fake('local');
 
-        $user = User::factory()->create();
+        $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('forged.png', 100, 100),
+            'project_id' => 'forged-project',
+            'api_key_id' => 'forged-key',
+            'created_by_user_id' => 'forged-user',
+        ])->assertUnprocessable()
+            ->assertJsonPath('error.type', 'validation_error');
 
+        expect(ImageUploadRecord::query()->count())->toBe(0);
+    });
+
+    it('rejects an upload from another project before provider transport', function (): void {
+        Http::fake();
+        Storage::fake('local');
+        config()->set('envai.media.encryption_enabled', false);
+
+        $creator = User::factory()->create();
+        $this->prepareMediaProject($creator);
+        $foreignProject = $this->createProject($this->mediaProject->company, 'Foreign upload project');
+        [$foreignKey] = $this->projectKey($foreignProject, $creator);
         $binary = validPngBytes();
-        Storage::disk('local')->put('uploads/legacy.png', $binary);
-
-        $legacyUpload = ImageUploadRecord::factory()->create([
-            'user_id' => null,
+        Storage::disk('local')->put('uploads/foreign.png', $binary);
+        $upload = ImageUploadRecord::factory()->create([
+            'project_id' => (string) $foreignProject->getKey(),
+            'api_key_id' => (string) $foreignKey->getKey(),
             'disk' => 'local',
-            'file_path' => 'uploads/legacy.png',
+            'file_path' => 'uploads/foreign.png',
             'mime_type' => 'image/png',
             'size' => strlen($binary),
-            'original_filename' => 'legacy.png',
-            'expires_at' => now()->addDay(),
+            'original_filename' => 'foreign.png',
+            'expires_at' => now()->addHour(),
         ]);
+        stagedUploadJournal($upload);
 
-        $response = $this->actingAs($user)->postJson('/api/v1/images/generations', [
+        $this->postJson('/api/v1/images/generations', [
             'model' => 'prunaai/p-image-edit',
             'prompt' => 'Edit this image',
             'webhook_url' => 'https://example.com/webhook',
-            'input_images' => [
-                [
-                    'type' => 'upload_id',
-                    'payload' => (string) $legacyUpload->getKey(),
-                ],
-            ],
-        ]);
+            'input_images' => [['type' => 'upload_id', 'payload' => (string) $upload->getKey()]],
+        ])->assertUnprocessable();
 
-        $response
-            ->assertStatus(422)
-            ->assertJsonPath('error.type', 'validation_error');
-
-        $details = $response->json('error.details');
-        expect($details['input_images.0.payload'])->toBe(['Upload record not found.']);
+        Http::assertNothingSent();
+        expect($upload->fresh()->request_id)->toBeNull();
     });
 
-    it('returns 422 when generating with an expired upload owned by the user', function (): void {
+    it('accepts an upload shared by a different key in the same project', function (): void {
+        Http::fake();
+        Queue::fake();
+        Storage::fake('local');
+        config()->set('envai.media.encryption_enabled', false);
+
+        $creator = User::factory()->create();
+        $collaborator = User::factory()->create();
+        $this->prepareMediaProject($creator);
+        $uploadKey = $this->mediaApiKey;
+        [$generationKey, $generationToken] = $this->projectKey($this->mediaProject, $collaborator);
+        $uploaded = $this->postJson('/api/v1/images/uploads', [
+            'file' => UploadedFile::fake()->image('shared.png', 100, 100),
+        ]);
+        $uploaded->assertCreated();
+        $upload = ImageUploadRecord::query()->findOrFail($uploaded->json('data.id'));
+
+        $this->useMediaToken($generationToken);
+        $response = $this->postJson('/api/v1/images/generations', [
+            'model' => 'prunaai/p-image-edit',
+            'prompt' => 'Edit this image',
+            'webhook_url' => 'https://example.com/webhook',
+            'input_images' => [['type' => 'upload_id', 'payload' => (string) $upload->getKey()]],
+        ]);
+
+        $response->assertAccepted();
+        $generation = ImageGenerationRequestRecord::query()->findOrFail($response->json('data.id'));
+
+        expect($upload->fresh()->api_key_id)->toBe((string) $uploadKey->getKey())
+            ->and($generation->api_key_id)->toBe((string) $generationKey->getKey())
+            ->and($upload->fresh()->project_id)->toBe((string) $generation->project_id);
+    });
+
+    it('rejects an expired upload in the same project', function (): void {
         Http::fake();
         Storage::fake('local');
+        config()->set('envai.media.encryption_enabled', false);
 
-        $user = User::factory()->create();
-
+        $this->prepareMediaProject();
         $binary = validPngBytes();
-        Storage::disk('local')->put('uploads/expired-own.png', $binary);
-
-        $expiredUpload = ImageUploadRecord::factory()->create([
-            'user_id' => $user->getKey(),
+        Storage::disk('local')->put('uploads/expired.png', $binary);
+        $upload = ImageUploadRecord::factory()->create([
+            'project_id' => (string) $this->mediaProject->getKey(),
+            'api_key_id' => (string) $this->mediaApiKey->getKey(),
             'disk' => 'local',
-            'file_path' => 'uploads/expired-own.png',
+            'file_path' => 'uploads/expired.png',
             'mime_type' => 'image/png',
             'size' => strlen($binary),
-            'original_filename' => 'expired-own.png',
+            'original_filename' => 'expired.png',
             'expires_at' => now()->subHour(),
         ]);
+        stagedUploadJournal($upload);
 
-        $response = $this->actingAs($user)->postJson('/api/v1/images/generations', [
+        $this->postJson('/api/v1/images/generations', [
             'model' => 'prunaai/p-image-edit',
             'prompt' => 'Edit this image',
             'webhook_url' => 'https://example.com/webhook',
-            'input_images' => [
-                [
-                    'type' => 'upload_id',
-                    'payload' => (string) $expiredUpload->getKey(),
-                ],
-            ],
-        ]);
+            'input_images' => [['type' => 'upload_id', 'payload' => (string) $upload->getKey()]],
+        ])->assertUnprocessable();
 
-        $response
-            ->assertStatus(422)
-            ->assertJsonPath('error.type', 'validation_error');
-
-        $details = $response->json('error.details');
-        expect($details['input_images.0.payload'])->toBe(['Upload record not found.']);
-
+        Http::assertNothingSent();
         expect(ImageGenerationRequestRecord::query()->count())->toBe(0);
-    });
-
-    it('accepts an upload owned by the user when generating', function (): void {
-        Http::fake([
-            'api.replicate.com/*' => Http::response([
-                'id' => 'pred_'.Str::random(16),
-                'status' => 'starting',
-                'version' => 'prunaai/p-image-edit',
-            ], 201),
-        ]);
-        Storage::fake('local');
-
-        $user = User::factory()->create();
-
-        $binary = validPngBytes();
-        Storage::disk('local')->put('uploads/own-valid.png', $binary);
-
-        $ownedUpload = ImageUploadRecord::factory()->create([
-            'user_id' => $user->getKey(),
-            'disk' => 'local',
-            'file_path' => 'uploads/own-valid.png',
-            'mime_type' => 'image/png',
-            'size' => strlen($binary),
-            'original_filename' => 'own-valid.png',
-            'expires_at' => now()->addDay(),
-        ]);
-        stagedUploadJournal($ownedUpload);
-
-        $response = $this->actingAs($user)->postJson('/api/v1/images/generations', [
-            'model' => 'prunaai/p-image-edit',
-            'prompt' => 'Edit this image',
-            'webhook_url' => 'https://example.com/webhook',
-            'input_images' => [
-                [
-                    'type' => 'upload_id',
-                    'payload' => (string) $ownedUpload->getKey(),
-                ],
-            ],
-        ]);
-
-        $response
-            ->assertStatus(202)
-            ->assertJsonPath('data.model', 'prunaai/p-image-edit');
     });
 });
 

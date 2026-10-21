@@ -30,22 +30,23 @@ type EventTracer interface {
 // chat. Implementations (chatcontext.Store) write through pgbouncer with the
 // limited Go role; the table is owned by the control plane.
 type ContextStore interface {
-	Load(ctx context.Context, chatID string) (chatcontext.Row, error)
-	Upsert(ctx context.Context, chatID, workspaceID string, context []byte, compactAtSeq *int64) error
+	Load(ctx context.Context, projectID, workspaceID, chatID string) (chatcontext.Row, error)
+	Upsert(ctx context.Context, projectID, workspaceID, chatID string, context []byte, compactAtSeq *int64) error
 }
 
-// contextEntry is one persisted orchestrator message: role/content plus the
-// compaction marker carried by the synthetic system message of a compacted
-// context. Tool-call fidelity is intentionally NOT persisted: assistant
-// tool calls and role=tool bindings live only in the in-memory turn history
-// (provider wire fidelity, see openrouter.go) while chat_contexts keeps the
-// role/content shape, so a hydrated chat restarts a turn without the tool
-// loop context of the previous turn.
+type contextToolCall struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
 type contextEntry struct {
-	Role       string `json:"role"`
-	Content    string `json:"content"`
-	Compact    bool   `json:"compact,omitempty"`
-	Attachment bool   `json:"attachment,omitempty"`
+	Role       string            `json:"role"`
+	Content    string            `json:"content"`
+	Compact    bool              `json:"compact,omitempty"`
+	Attachment bool              `json:"attachment,omitempty"`
+	ToolCalls  []contextToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string            `json:"tool_call_id,omitempty"`
 }
 
 // encodeContext serializes the orchestrator history into the chat_contexts
@@ -53,7 +54,11 @@ type contextEntry struct {
 func encodeContext(history []orchestrator.Message) ([]byte, error) {
 	entries := make([]contextEntry, 0, len(history))
 	for _, m := range history {
-		entries = append(entries, contextEntry{Role: m.Role, Content: m.Content, Compact: m.Compact, Attachment: m.Attachment})
+		entry := contextEntry{Role: m.Role, Content: m.Content, Compact: m.Compact, Attachment: m.Attachment, ToolCallID: m.ToolCallID}
+		for _, call := range m.ToolCalls {
+			entry.ToolCalls = append(entry.ToolCalls, contextToolCall{ID: call.ID, Name: call.Name, Arguments: call.Arguments})
+		}
+		entries = append(entries, entry)
 	}
 	return json.Marshal(entries)
 }
@@ -68,7 +73,11 @@ func decodeContext(raw []byte) ([]orchestrator.Message, error) {
 	}
 	msgs := make([]orchestrator.Message, 0, len(entries))
 	for _, e := range entries {
-		msgs = append(msgs, orchestrator.Message{Role: e.Role, Content: e.Content, Compact: e.Compact, Attachment: e.Attachment})
+		message := orchestrator.Message{Role: e.Role, Content: e.Content, Compact: e.Compact, Attachment: e.Attachment, ToolCallID: e.ToolCallID}
+		for _, call := range e.ToolCalls {
+			message.ToolCalls = append(message.ToolCalls, orchestrator.ToolCall{ID: call.ID, Name: call.Name, Arguments: call.Arguments})
+		}
+		msgs = append(msgs, message)
 	}
 	return msgs, nil
 }
@@ -79,6 +88,7 @@ func decodeContext(raw []byte) ([]orchestrator.Message, error) {
 type contextSnapshot struct {
 	seq          int64
 	chatID       string
+	projectID    string
 	workspaceID  string
 	context      []byte
 	compactAtSeq *int64
@@ -96,6 +106,7 @@ func (c *Chat) snapshotContextLocked() contextSnapshot {
 	return contextSnapshot{
 		seq:          c.snapSeq,
 		chatID:       c.chatID,
+		projectID:    c.projectID,
 		workspaceID:  c.workspaceID,
 		context:      raw,
 		compactAtSeq: nullableSeq(c.compactAtSeq),
@@ -120,19 +131,19 @@ func (c *Chat) persistContext(snap contextSnapshot) {
 		defer c.ctxWriteMu.Unlock()
 		// Skip when a newer snapshot already landed while we queued.
 		c.mu.Lock()
-		if snap.seq <= c.lastContextWritten {
+		if c.invalidated || snap.seq <= c.lastContextWritten {
 			c.mu.Unlock()
 			return
 		}
 		c.mu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), contextWriteTimeout)
+		ctx, cancel := context.WithTimeout(c.lifecycleCtx, contextWriteTimeout)
 		defer cancel()
-		if err := store.Upsert(ctx, snap.chatID, snap.workspaceID, snap.context, snap.compactAtSeq); err != nil {
+		if err := store.Upsert(ctx, snap.projectID, snap.workspaceID, snap.chatID, snap.context, snap.compactAtSeq); err != nil {
 			log.Printf("chat: persist context %s: %v", snap.chatID, err)
 			return
 		}
 		c.mu.Lock()
-		if snap.seq > c.lastContextWritten {
+		if !c.invalidated && snap.seq > c.lastContextWritten {
 			c.lastContextWritten = snap.seq
 		}
 		c.mu.Unlock()
@@ -147,14 +158,17 @@ func (c *Chat) traceRecord(e orchestrator.Event) trace.Record {
 		delete(data, "title")
 	}
 	rec := trace.Record{
-		ID:          e.ID,
-		ChatID:      e.ChatID,
-		WorkspaceID: c.workspaceID,
-		Seq:         e.Seq,
-		TurnID:      e.TurnID,
-		Type:        e.Type,
-		Ts:          e.Timestamp,
-		Data:        data,
+		ID:            e.ID,
+		ProjectID:     e.ProjectID,
+		APIKeyID:      e.APIKeyID,
+		ActorAPIKeyID: e.ActorAPIKeyID,
+		ChatID:        e.ChatID,
+		WorkspaceID:   c.workspaceID,
+		Seq:           e.Seq,
+		TurnID:        e.TurnID,
+		Type:          e.Type,
+		Ts:            e.Timestamp,
+		Data:          data,
 	}
 	if e.Agent != nil {
 		if raw, err := json.Marshal(e.Agent); err == nil {

@@ -21,7 +21,7 @@ fi
 export ENVAI_API_KEY
 ```
 
-If any command in this tutorial returns an error or an empty identifier, stop and resolve the problem before running later commands. Every agent definition, team, workspace, and chat you create is owned by the user associated with `ENVAI_API_KEY` and belongs to that user only. Another user's key cannot use it: direct control-plane requests are commonly denied with `403`, foreign IDs in a request body fail with `422`, and execution-plane chat lookups return `404`. See [Errors reference](../reference/errors.md).
+If any command in this tutorial returns an error or an empty identifier, stop and resolve the problem before running later commands. Every agent definition, team, workspace, and chat you create belongs to the project (`prj_<ulid>`) encoded in `ENVAI_API_KEY`. A key belonging to another project cannot access it: direct route lookups return `404`, and foreign IDs in a request body fail with `422`. See [Companies, projects, and principals](../concepts/tenancy.md) and [Errors reference](../reference/errors.md).
 
 ## 2. Select a tool-capable model
 
@@ -59,7 +59,7 @@ The command must print `true`. Passing `model` explicitly on both agent definiti
 
 `POST /api/v1/agents` creates an `agent_definition` and returns HTTP `201 Created` with the resource inside `.data`. Keep three rules in mind:
 
-- `name` is required and unique per owner.
+- `name` is required and unique per project.
 - `mode` must be `"subagent"` for specialists invoked via `delegate_task`, and `"primary"` for team orchestrators.
 - Setting `external_tools_enabled` to `[]` disables external client tools while keeping the orchestrator's built-in `delegate_task` and `set_chat_title` server tools active.
 
@@ -119,7 +119,7 @@ export ORCHESTRATOR_ID
 echo "ORCHESTRATOR_ID=$ORCHESTRATOR_ID"
 ```
 
-If you re-run this tutorial under the same user account, creating an agent or team with an existing `name` fails with HTTP `422 Unprocessable Entity`. Either change the `--arg name` value or look up the existing resource ID with `GET $BASE_URL/api/v1/agents` (or `GET $BASE_URL/api/v1/teams`) and export it directly.
+If you re-run this tutorial under the same project, creating an agent or team with an existing `name` fails with HTTP `422 Unprocessable Entity`. Either change the `--arg name` value or look up the existing resource ID with `GET $BASE_URL/api/v1/agents` (or `GET $BASE_URL/api/v1/teams`) and export it directly.
 
 ## 4. Create the team
 
@@ -158,7 +158,7 @@ echo "TEAM_ID=$TEAM_ID"
 
 ## 5. Create a workspace and a chat
 
-Workspaces isolate chats and workspace knowledge files per user and never accept a `team_id`. Create a workspace with `POST /api/v1/workspaces` and capture `WORKSPACE_ID`:
+Workspaces isolate chats and workspace knowledge files within your project and never accept a `team_id`. Create a workspace with `POST /api/v1/workspaces` and capture `WORKSPACE_ID`:
 
 ```bash
 WORKSPACE_ID="$(
@@ -177,7 +177,7 @@ export WORKSPACE_ID
 echo "WORKSPACE_ID=$WORKSPACE_ID"
 ```
 
-Create a chat inside that workspace with `POST /api/v1/workspaces/$WORKSPACE_ID/chats`. Every chat requires `team_id` in the request body and rejects `workspace_id` or `user_id` in the body:
+Create a chat inside that workspace with `POST /api/v1/workspaces/$WORKSPACE_ID/chats`. Every chat requires `team_id` in the request body and rejects `workspace_id`, `project_id`, `created_by_user_id`, or `user_id` in the body:
 
 ```bash
 CHAT_ID="$(
@@ -307,9 +307,9 @@ When a turn is active, `/cancel` returns `202 Accepted`, cancels the orchestrato
 ## Troubleshooting common client errors
 
 - `401 Unauthorized` (`unauthenticated`): missing, malformed, expired, or revoked `Authorization: Bearer <token>` header.
-- `403 Forbidden` (`access_denied`), `404 Not Found` (`not_found`), or `422`: the target ID does not exist or belongs to a different user account. The status depends on the route, so see [Errors reference](../reference/errors.md).
+- `403 Forbidden` (`access_denied`), `404 Not Found` (`not_found`), or `422`: the target ID does not exist or belongs to a different project (`404` on route lookups, `422` on request body references). See [Errors reference](../reference/errors.md).
 - `409 Conflict` (`turn_in_progress` or `no_turn_in_progress`): wait for the active turn's terminal `turn.*` event before posting a new message, or only call `/cancel` while a turn is active.
-- `422 Unprocessable Entity` (`validation_error`): duplicate agent or team `name` for your user, missing `team_id` on chat creation, prohibited `team_id` on workspace creation, or a `model` ID absent from `GET /api/v1/models`.
+- `422 Unprocessable Entity` (`validation_error`): duplicate agent or team `name` in your project, missing `team_id` on chat creation, prohibited `team_id` on workspace creation, or a `model` ID absent from `GET /api/v1/models`.
 - `426 Upgrade Required` (`contract_upgrade_required`): missing `X-Envai-Contract-Version: 3` header or calling a legacy `/api/v1/chats/...` mutation route.
 - `503 Service Unavailable` (`unavailable` or `gateway_draining`): an HTTP response. Inspect `.error.code` (or `.error.type` when no code is present) in the JSON body.
 - SSE `turn.failed` (`model_resolution_failed`, `team_resolution_failed`, `provider_error`, `title_update_failed`): an event on the stream after `202 Accepted`. Inspect `.data.code` in the event payload.

@@ -11,7 +11,7 @@ import (
 )
 
 func TestPrepareValidatesAuthorityAndManifest(t *testing.T) {
-	request := Request{UserID: "user", WorkspaceID: "workspace", ChatID: "chat", Message: "Read", IDs: []string{"file"}, Key: "stable-key"}
+	request := Request{ProjectID: "prj_test", APIKeyID: "key_test", WorkspaceID: "workspace", ChatID: "chat", Message: "Read", IDs: []string{"file"}, Key: "stable-key"}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer fixture-token" {
 			t.Error("missing internal authority")
@@ -20,10 +20,10 @@ func TestPrepareValidatesAuthorityAndManifest(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
 			t.Fatal(err)
 		}
-		if got.UserID != request.UserID || got.WorkspaceID != request.WorkspaceID || got.ChatID != request.ChatID || got.Key != request.Key {
+		if got.ProjectID != request.ProjectID || got.APIKeyID != request.APIKeyID || got.WorkspaceID != request.WorkspaceID || got.ChatID != request.ChatID || got.Key != request.Key {
 			t.Fatal(got)
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": Prepared{InputID: "input", TurnID: "turn", Message: "Read", Input: "Read complete file", Manifest: []Manifest{{ID: "file", Revision: 1, SHA256: strings.Repeat("a", 64)}}}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": Prepared{ProjectID: request.ProjectID, APIKeyID: request.APIKeyID, InputID: "input", TurnID: "turn", Message: "Read", Input: "Read complete file", Manifest: []Manifest{{ID: "file", Revision: 1, SHA256: strings.Repeat("a", 64)}}}})
 	}))
 	defer server.Close()
 	client := NewClient(server.URL, "fixture-token")
@@ -57,7 +57,7 @@ func TestPrepareFailsClosedWithoutLeakingProviderBodies(t *testing.T) {
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer server.Close()
-			_, err := NewClient(server.URL, "fixture-token").Prepare(context.Background(), Request{Message: "Read", IDs: []string{"file"}})
+			_, err := NewClient(server.URL, "fixture-token").Prepare(context.Background(), Request{ProjectID: "prj_test", APIKeyID: "key_test", Message: "Read", IDs: []string{"file"}})
 			if err == nil || strings.Contains(err.Error(), "secret") {
 				t.Fatal(err)
 			}
@@ -70,11 +70,59 @@ func TestPrepareFailsClosedWithoutLeakingProviderBodies(t *testing.T) {
 	}
 }
 
+func TestPrepareRejectsMissingRequestAttribution(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls++ }))
+	defer server.Close()
+	client := NewClient(server.URL, "service-token")
+	for _, request := range []Request{{APIKeyID: "key_test"}, {ProjectID: "prj_test"}} {
+		if _, err := client.Prepare(context.Background(), request); !errors.Is(err, ErrAttributionMismatch) {
+			t.Fatalf("missing request attribution error = %v", err)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("internal service calls = %d, want 0", calls)
+	}
+}
+
+func TestPrepareRejectsForeignProjectAttribution(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": Prepared{ProjectID: "prj_other", APIKeyID: "key_original", InputID: "input", TurnID: "turn", Message: "Read", Input: "prepared", Manifest: []Manifest{{ID: "file", Revision: 1, SHA256: strings.Repeat("a", 64)}}}})
+	}))
+	defer server.Close()
+	request := Request{ProjectID: "prj_test", APIKeyID: "key_retry", Message: "Read", IDs: []string{"file"}}
+	if _, err := NewClient(server.URL, "service-token").Prepare(context.Background(), request); !errors.Is(err, ErrAttributionMismatch) {
+		t.Fatalf("foreign project attribution error = %v", err)
+	}
+}
+
 func TestPreparationTransportErrorsFailClosed(t *testing.T) {
 	for _, endpoint := range []string{":invalid", "http://127.0.0.1:1"} {
-		_, err := NewClient(endpoint, "fixture").Prepare(context.Background(), Request{})
+		_, err := NewClient(endpoint, "fixture").Prepare(context.Background(), Request{ProjectID: "prj_test", APIKeyID: "key_test"})
 		if err == nil {
 			t.Fatal("invalid transport accepted")
 		}
+	}
+}
+
+func TestRetryKeepsPersistedProjectKeyAttribution(t *testing.T) {
+	request := Request{ProjectID: "prj_test", APIKeyID: "key_retry", WorkspaceID: "wsp_test", ChatID: "cht_test", Message: "Read", IDs: []string{"file"}, Key: "same-input"}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var got Request
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got.APIKeyID != "key_retry" {
+			t.Fatalf("request api_key_id = %q", got.APIKeyID)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": Prepared{ProjectID: request.ProjectID, APIKeyID: "key_original", InputID: "input", TurnID: "turn", Message: request.Message, Input: "prepared", Manifest: []Manifest{{ID: "file", Revision: 1, SHA256: strings.Repeat("a", 64)}}}})
+	}))
+	defer server.Close()
+	prepared, err := NewClient(server.URL, "fixture-token").Prepare(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prepared.ProjectID != request.ProjectID || prepared.APIKeyID != "key_original" {
+		t.Fatalf("retry attribution = %s/%s", prepared.ProjectID, prepared.APIKeyID)
 	}
 }

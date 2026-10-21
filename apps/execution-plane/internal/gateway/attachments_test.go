@@ -27,7 +27,7 @@ func TestAttachmentMessagePreparationPrecedesAnyTurnAndReplaysDurableAcceptance(
 			if scenario != "disabled" {
 				api.attachments = attachmentPrepareFunc(func(_ context.Context, r attachments.Request) (attachments.Prepared, error) {
 					called++
-					if r.UserID != "usr_1" || r.ChatID != "cht_1" || r.Key != "stable" || len(r.IDs) != 1 {
+					if r.ProjectID != "prj_test" || r.APIKeyID != "key_test" || r.ChatID != "cht_1" || r.Key != "stable" || len(r.IDs) != 1 {
 						t.Fatal("untrusted scope", r)
 					}
 					switch scenario {
@@ -36,11 +36,11 @@ func TestAttachmentMessagePreparationPrecedesAnyTurnAndReplaysDurableAcceptance(
 					case "unavailable":
 						return attachments.Prepared{}, errors.New("sensitive")
 					}
-					return attachments.Prepared{InputID: "input", TurnID: "cmpl_stable", Message: r.Message, Input: "full attachment", Manifest: []attachments.Manifest{{ID: "file"}}, Accepted: true}, nil
+					return attachments.Prepared{ProjectID: r.ProjectID, APIKeyID: r.APIKeyID, InputID: "input", TurnID: "cmpl_stable", Message: r.Message, Input: "full attachment", Manifest: []attachments.Manifest{{ID: "file"}}, Accepted: true}, nil
 				})
 			}
 			request := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/cht_1/messages", strings.NewReader(`{"message":"read","attachment_ids":["file"]}`))
-			request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+			request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
 			if scenario != "key_missing" {
 				request.Header.Set("Idempotency-Key", "stable")
 			}
@@ -98,16 +98,16 @@ func TestTextMessageIdempotencyDoesNotRequireAttachmentFeature(t *testing.T) {
 	calls := 0
 	api.messageInputs = attachmentPrepareFunc(func(_ context.Context, r attachments.Request) (attachments.Prepared, error) {
 		calls++
-		if len(r.IDs) != 0 || r.Key != "stable" || r.UserID != "usr_1" {
+		if len(r.IDs) != 0 || r.Key != "stable" || r.ProjectID != "prj_test" {
 			t.Fatal(r)
 		}
-		return attachments.Prepared{InputID: "input", TurnID: "cmpl_stable", Message: r.Message, Input: r.Message, Accepted: true}, nil
+		return attachments.Prepared{ProjectID: r.ProjectID, APIKeyID: r.APIKeyID, InputID: "input", TurnID: "cmpl_stable", Message: r.Message, Input: r.Message, Accepted: true}, nil
 	})
 	router := chi.NewRouter()
 	router.Post("/api/v1/atp/v3/chats/{chat_id}/messages", api.messagesChat)
 	for i := 0; i < 2; i++ {
 		request := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/cht_1/messages", strings.NewReader(`{"message":"text only"}`))
-		request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+		request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
 		request.Header.Set("Idempotency-Key", "stable")
 		response := httptest.NewRecorder()
 		router.ServeHTTP(response, request)
@@ -124,7 +124,7 @@ func TestTextMessageIdempotencyDoesNotRequireAttachmentFeature(t *testing.T) {
 	}
 	api.messageInputs = nil
 	request := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/cht_1/messages", strings.NewReader(`{"message":"text only"}`))
-	request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+	request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
 	request.Header.Set("Idempotency-Key", "stable")
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, request)

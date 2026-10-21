@@ -13,7 +13,7 @@ import (
 
 const testToken = "synthetic-controller-token-for-unit-tests"
 const testManifest = `{"version":1,"turns":[{"message":"hello","lanes":[{"id":"parent","purpose":"orchestrator","steps":[{"chunks":["hello"],"wait_for":"continue"}]}]}]}`
-const registration = `{"run_id":"run-1","user_id":"user-1","workspace_id":"workspace-1","chat_id":"chat-1","scenario":` + testManifest + `}`
+const registration = `{"run_id":"run-1","project_id":"prj_test","api_key_id":"key_test","workspace_id":"workspace-1","chat_id":"chat-1","scenario":` + testManifest + `}`
 
 func request(handler http.Handler, method, path, body, contentType string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -94,7 +94,7 @@ func TestControllerAcceptsRawJSONAndYAML(t *testing.T) {
 		{"application/yaml", "version: 1\nturns:\n  - message: hello\n    lanes:\n      - id: parent\n        purpose: orchestrator\n        steps:\n          - chunks: [hello]\n"},
 	} {
 		handler := newHandler(t, nil)
-		response := request(handler, http.MethodPut, "/runs/raw?user_id=user-1&workspace_id=workspace-1&chat_id=chat-1", test.manifest, test.media)
+		response := request(handler, http.MethodPut, "/runs/raw?project_id=prj_test&api_key_id=key_test&workspace_id=workspace-1&chat_id=chat-1", test.manifest, test.media)
 		if response.Code != http.StatusCreated || !strings.Contains(response.Body.String(), `"run_id":"raw"`) {
 			t.Fatalf("raw %s = %d %s", test.media, response.Code, response.Body.String())
 		}
@@ -107,7 +107,7 @@ func TestControllerRejectsMalformedRegistrations(t *testing.T) {
 		`[]`, `null`, `{`, `{"run_id":`, `{"run_id":"a",`, `{"run_id":true}`, `{"unknown":1}`,
 		`{"run_id":"a","run_id":"b"}`, `{"scenario":null}`, `{"scenario":` + testManifest + `} true`,
 		strings.Replace(registration, `"run-1"`, `"bad/path"`, 1),
-		strings.Replace(registration, `"user-1"`, `null`, 1),
+		strings.Replace(registration, `"prj_test"`, `null`, 1),
 		strings.Replace(registration, `"version":1`, `"version":1,"version":1`, 1),
 		strings.Replace(registration, `"chunks"`, `"unknown"`, 1),
 	} {
@@ -134,7 +134,7 @@ func TestControllerRejectsMalformedRegistrations(t *testing.T) {
 			}
 		}
 	}
-	for _, path := range []string{"/runs/raw?user_id=a&user_id=b", "/runs/raw?unexpected=a", "/runs/raw?user_id=a"} {
+	for _, path := range []string{"/runs/raw?project_id=a&project_id=b", "/runs/raw?unexpected=a", "/runs/raw?api_key_id=a"} {
 		response := request(newHandler(t, nil), http.MethodPut, path, testManifest, "application/json")
 		if response.Code != http.StatusBadRequest {
 			t.Fatalf("query = %d %s", response.Code, response.Body.String())

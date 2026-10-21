@@ -2,25 +2,28 @@
 
 declare(strict_types=1);
 
+use App\Actions\v1\Team\UpdateTeamAction;
 use App\Models\AgentDefinition;
+use App\Models\Project;
 use App\Models\Team;
-use App\Models\User;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 describe('Update Team endpoint', function (): void {
     it('renames a team and leaves other fields untouched', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
         $orchestrator = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'mode' => 'primary',
         ]);
         $team = Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'name' => 'Old name',
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
 
-        $response = $this->actingAs($user)->putJson("/api/v1/teams/{$team->getKey()}", [
+        $response = $this->withToken($token)->putJson("/api/v1/teams/{$team->getKey()}", [
             'name' => 'New name',
         ]);
 
@@ -34,21 +37,22 @@ describe('Update Team endpoint', function (): void {
     });
 
     it('changes the orchestrator to another primary agent', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
         $old = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'mode' => 'primary',
         ]);
         $new = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'mode' => 'primary',
         ]);
         $team = Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'orchestrator_id' => $old->getKey(),
         ]);
 
-        $response = $this->actingAs($user)->putJson("/api/v1/teams/{$team->getKey()}", [
+        $response = $this->withToken($token)->putJson("/api/v1/teams/{$team->getKey()}", [
             'orchestrator_id' => $new->getKey(),
         ]);
 
@@ -60,27 +64,28 @@ describe('Update Team endpoint', function (): void {
     });
 
     it('replaces members wholesale with derived positions and removes old pivot rows', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
         $orchestrator = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'mode' => 'primary',
         ]);
-        $oldMember = AgentDefinition::factory()->create(['user_id' => $user->getKey()]);
+        $oldMember = AgentDefinition::factory()->create(['project_id' => $project->getKey()]);
         $first = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'name' => 'First',
         ]);
         $second = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'name' => 'Second',
         ]);
         $team = Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
         DB::table('team_agents')->insert([
             'team_id' => $team->getKey(),
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'agent_definition_id' => $oldMember->getKey(),
             'position' => 0,
             'role' => 'legacy',
@@ -88,7 +93,7 @@ describe('Update Team endpoint', function (): void {
             'updated_at' => now(),
         ]);
 
-        $response = $this->actingAs($user)->putJson("/api/v1/teams/{$team->getKey()}", [
+        $response = $this->withToken($token)->putJson("/api/v1/teams/{$team->getKey()}", [
             'members' => [
                 ['agent_definition_id' => $first->getKey(), 'role' => 'research'],
                 ['agent_definition_id' => $second->getKey(), 'role' => null],
@@ -111,19 +116,20 @@ describe('Update Team endpoint', function (): void {
     });
 
     it('clears all members when an empty array is sent', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
         $orchestrator = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'mode' => 'primary',
         ]);
-        $member = AgentDefinition::factory()->create(['user_id' => $user->getKey()]);
+        $member = AgentDefinition::factory()->create(['project_id' => $project->getKey()]);
         $team = Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
         DB::table('team_agents')->insert([
             'team_id' => $team->getKey(),
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'agent_definition_id' => $member->getKey(),
             'position' => 0,
             'role' => null,
@@ -131,7 +137,7 @@ describe('Update Team endpoint', function (): void {
             'updated_at' => now(),
         ]);
 
-        $response = $this->actingAs($user)->putJson("/api/v1/teams/{$team->getKey()}", [
+        $response = $this->withToken($token)->putJson("/api/v1/teams/{$team->getKey()}", [
             'members' => [],
         ]);
 
@@ -143,45 +149,99 @@ describe('Update Team endpoint', function (): void {
     });
 
     it('rejects an invalid new orchestrator', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
         $orchestrator = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'mode' => 'primary',
         ]);
         $subagent = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'mode' => 'subagent',
         ]);
         $team = Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
 
-        $response = $this->actingAs($user)->putJson("/api/v1/teams/{$team->getKey()}", [
+        $response = $this->withToken($token)->putJson("/api/v1/teams/{$team->getKey()}", [
             'orchestrator_id' => $subagent->getKey(),
         ]);
 
         $response
             ->assertStatus(422)
             ->assertJsonPath('error.type', 'validation_error')
-            ->assertJsonPath('error.details.orchestrator_id', ['The selected agent definition must be a primary agent owned by you.'])
+            ->assertJsonPath('error.details.orchestrator_id', ['The selected agent definition must be a primary agent of this project.'])
             ->assertJsonMissingPath('data');
 
         expect($team->fresh()->orchestrator_id)->toBe($orchestrator->getKey());
     });
 
-    it('rejects a payload with no updatable fields', function (): void {
-        $user = User::factory()->create();
+    it('rejects a soft-deleted orchestrator or member on update', function (): void {
+        $project = Project::factory()->create();
+        $token = projectToken($project);
         $orchestrator = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
+            'mode' => 'primary',
+        ]);
+        $deletedOrchestrator = AgentDefinition::factory()->create([
+            'project_id' => $project->getKey(),
+            'mode' => 'primary',
+        ]);
+        $deletedMember = AgentDefinition::factory()->create(['project_id' => $project->getKey()]);
+        $team = Team::factory()->create([
+            'project_id' => $project->getKey(),
+            'orchestrator_id' => $orchestrator->getKey(),
+        ]);
+        $deletedOrchestrator->delete();
+        $deletedMember->delete();
+
+        $this->withToken($token)->putJson("/api/v1/teams/{$team->getKey()}", [
+            'orchestrator_id' => $deletedOrchestrator->getKey(),
+        ])->assertStatus(422)->assertJsonValidationErrors('orchestrator_id', 'error.details');
+
+        $this->withToken($token)->putJson("/api/v1/teams/{$team->getKey()}", [
+            'members' => [['agent_definition_id' => $deletedMember->getKey()]],
+        ])->assertStatus(422)->assertJsonValidationErrors('members.0.agent_definition_id', 'error.details');
+
+        expect($team->fresh()->orchestrator_id)->toBe($orchestrator->getKey());
+    });
+
+    it('rejects a stale orchestrator or member inside the action transaction', function (): void {
+        $project = Project::factory()->create();
+        $orchestrator = AgentDefinition::factory()->create([
+            'project_id' => $project->getKey(),
             'mode' => 'primary',
         ]);
         $team = Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
 
-        $response = $this->actingAs($user)->putJson("/api/v1/teams/{$team->getKey()}", []);
+        expect(fn () => app(UpdateTeamAction::class)->handle(collect([
+            'orchestrator_id' => 'agt_doesnotexist',
+        ]), $team))->toThrow(ValidationException::class);
+
+        expect(fn () => app(UpdateTeamAction::class)->handle(collect([
+            'members' => [['agent_definition_id' => 'agt_doesnotexist']],
+        ]), $team))->toThrow(ValidationException::class);
+
+        expect($team->fresh()->orchestrator_id)->toBe($orchestrator->getKey());
+    });
+
+    it('rejects a payload with no updatable fields', function (): void {
+        $project = Project::factory()->create();
+        $token = projectToken($project);
+        $orchestrator = AgentDefinition::factory()->create([
+            'project_id' => $project->getKey(),
+            'mode' => 'primary',
+        ]);
+        $team = Team::factory()->create([
+            'project_id' => $project->getKey(),
+            'orchestrator_id' => $orchestrator->getKey(),
+        ]);
+
+        $response = $this->withToken($token)->putJson("/api/v1/teams/{$team->getKey()}", []);
 
         $response
             ->assertStatus(422)
@@ -191,17 +251,18 @@ describe('Update Team endpoint', function (): void {
     });
 
     it('rejects explicit null for name and orchestrator_id', function (string $field): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
         $orchestrator = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'mode' => 'primary',
         ]);
         $team = Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
 
-        $response = $this->actingAs($user)->putJson("/api/v1/teams/{$team->getKey()}", [
+        $response = $this->withToken($token)->putJson("/api/v1/teams/{$team->getKey()}", [
             $field => null,
         ]);
 
@@ -215,23 +276,24 @@ describe('Update Team endpoint', function (): void {
         'orchestrator_id' => ['orchestrator_id'],
     ]);
 
-    it('rejects a duplicate name owned by the same user', function (): void {
-        $user = User::factory()->create();
+    it('rejects a duplicate name in the same project', function (): void {
+        $project = Project::factory()->create();
+        $token = projectToken($project);
         $orchestrator = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'mode' => 'primary',
         ]);
         $team = Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'name' => 'Current name',
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
         Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'name' => 'Taken name',
         ]);
 
-        $response = $this->actingAs($user)->putJson("/api/v1/teams/{$team->getKey()}", [
+        $response = $this->withToken($token)->putJson("/api/v1/teams/{$team->getKey()}", [
             'name' => 'Taken name',
         ]);
 
@@ -242,17 +304,18 @@ describe('Update Team endpoint', function (): void {
     });
 
     it('rejects a member equal to the orchestrator on update', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
         $orchestrator = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'mode' => 'primary',
         ]);
         $team = Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
 
-        $response = $this->actingAs($user)->putJson("/api/v1/teams/{$team->getKey()}", [
+        $response = $this->withToken($token)->putJson("/api/v1/teams/{$team->getKey()}", [
             'members' => [
                 ['agent_definition_id' => $orchestrator->getKey()],
             ],
@@ -271,22 +334,23 @@ describe('Update Team endpoint', function (): void {
     });
 
     it('rejects an orchestrator change to a persisted member when members are omitted', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
         $orchestrator = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'mode' => 'primary',
         ]);
         $member = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'mode' => 'primary',
         ]);
         $team = Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
         DB::table('team_agents')->insert([
             'team_id' => $team->getKey(),
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'agent_definition_id' => $member->getKey(),
             'position' => 0,
             'role' => null,
@@ -294,7 +358,7 @@ describe('Update Team endpoint', function (): void {
             'updated_at' => now(),
         ]);
 
-        $response = $this->actingAs($user)->putJson("/api/v1/teams/{$team->getKey()}", [
+        $response = $this->withToken($token)->putJson("/api/v1/teams/{$team->getKey()}", [
             'orchestrator_id' => $member->getKey(),
         ]);
 
@@ -309,26 +373,27 @@ describe('Update Team endpoint', function (): void {
     });
 
     it('keeps persisted members when the orchestrator changes without members', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
         $orchestrator = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'mode' => 'primary',
         ]);
         $newOrchestrator = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'mode' => 'primary',
         ]);
         $member = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'mode' => 'primary',
         ]);
         $team = Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
         DB::table('team_agents')->insert([
             'team_id' => $team->getKey(),
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'agent_definition_id' => $member->getKey(),
             'position' => 0,
             'role' => null,
@@ -336,7 +401,7 @@ describe('Update Team endpoint', function (): void {
             'updated_at' => now(),
         ]);
 
-        $response = $this->actingAs($user)->putJson("/api/v1/teams/{$team->getKey()}", [
+        $response = $this->withToken($token)->putJson("/api/v1/teams/{$team->getKey()}", [
             'orchestrator_id' => $newOrchestrator->getKey(),
         ]);
 
@@ -350,21 +415,22 @@ describe('Update Team endpoint', function (): void {
     });
 
     it('rejects a members replacement containing the new orchestrator on update', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
         $orchestrator = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'mode' => 'primary',
         ]);
         $newOrchestrator = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'mode' => 'primary',
         ]);
         $team = Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
 
-        $response = $this->actingAs($user)->putJson("/api/v1/teams/{$team->getKey()}", [
+        $response = $this->withToken($token)->putJson("/api/v1/teams/{$team->getKey()}", [
             'orchestrator_id' => $newOrchestrator->getKey(),
             'members' => [
                 ['agent_definition_id' => $newOrchestrator->getKey(), 'role' => 'research'],
@@ -384,34 +450,36 @@ describe('Update Team endpoint', function (): void {
         expect(DB::table('team_agents')->where('team_id', $team->getKey())->count())->toBe(0);
     });
 
-    it('returns 403 for a team owned by another user', function (): void {
-        $owner = User::factory()->create();
-        $intruder = User::factory()->create();
+    it('returns 404 for a team of another project', function (): void {
+        $owner = Project::factory()->create();
+        $intruder = Project::factory()->create();
+        $intruderToken = projectToken($intruder);
         $orchestrator = AgentDefinition::factory()->create([
-            'user_id' => $owner->getKey(),
+            'project_id' => $owner->getKey(),
             'mode' => 'primary',
         ]);
         $team = Team::factory()->create([
-            'user_id' => $owner->getKey(),
+            'project_id' => $owner->getKey(),
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
 
-        $response = $this->actingAs($intruder)->putJson("/api/v1/teams/{$team->getKey()}", [
+        $response = $this->withToken($intruderToken)->putJson("/api/v1/teams/{$team->getKey()}", [
             'name' => 'Hijacked',
         ]);
 
         $response
-            ->assertStatus(403)
-            ->assertJsonPath('error.type', 'access_denied')
+            ->assertStatus(404)
+            ->assertJsonPath('error.type', 'not_found')
             ->assertJsonMissingPath('data');
 
         expect($team->fresh()->name)->not->toBe('Hijacked');
     });
 
     it('returns 404 for a non-existent team', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
 
-        $response = $this->actingAs($user)->putJson('/api/v1/teams/team_doesnotexist', [
+        $response = $this->withToken($token)->putJson('/api/v1/teams/team_doesnotexist', [
             'name' => 'New name',
         ]);
 
@@ -421,13 +489,14 @@ describe('Update Team endpoint', function (): void {
     });
 
     it('returns 401 for unauthenticated requests', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
         $orchestrator = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'mode' => 'primary',
         ]);
         $team = Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
 

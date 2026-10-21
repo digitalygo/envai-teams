@@ -12,9 +12,11 @@ The run concept is removed from Envai AaaS entirely: public API, Agent Team Prot
 
 Motivation: with a persistent one-to-one mapping between chat and run, exposing both identifiers repeated the same concept twice in the standard. Removing it before any client UI exists keeps the breaking contract change cheap. The chat stays the durable execution entity: the gateway traces every event without content and persists the orchestrator conversation context with content, so the system knows what it did and what it was doing even when the reference container changes or the gateway RAM is cleared, and it rehydrates on demand in a distributed deployment.
 
+Ownership authority: [Company and project tenancy directive](../auth/DRC-envai-company-project-tenancy.md) prevails. A chat belongs to the project of its workspace. Chat state is shared by every authorized key of that project and is never owned by the first user, the first key, or the first subscriber.
+
 ## Actors and roles
 
-- **Client**: owns workspace and chat resources on the control plane, sends messages to a chat, consumes the chat event stream, steers or cancels the active turn, restores a chat from client held context, and forks a chat by creating the destination chat first.
+- **Client**: a project API key holder that works on the workspace and chat resources of its project (resources managed on the control plane by authorized project members), sends messages to a chat, consumes the chat event stream, steers or cancels the active turn, restores a chat from client held context, and forks a chat by creating the destination chat first.
 - **Execution plane gateway**: resolves the team from `chat.team_id`, keys the active turn and the event sequence by `chat_id`, multiplexes orchestrator and subagent events, writes the event trace and the conversation context, and writes completion metadata.
 - **Orchestrator**: sole user facing authority. Its `completed` event terminates the current turn.
 - **Subagent**: unchanged. Delegation through `delegate_task` keeps depth, permissions, model cascade and foreground/background semantics defined in `DRC-envai-aaas-team-orchestration.md`.
@@ -61,8 +63,10 @@ Three durable layers per chat, all owned by control plane migrations under `apps
 
 ### Endpoint mapping
 
+The paths below record the historical unversioned replacement. Canonical execution routes live under `/api/v1/atp/v3/chats/{chat_id}/*` with `X-Envai-Contract-Version: 3`, unversioned mutation paths answer `426`, and no `/v1` alias exists.
+
 | Removed operation | Replacement |
-|---|---|
+| --- | --- |
 | `POST /api/v1/runs` | `POST /api/v1/chats/{chat_id}/messages`; accepting a message implicitly opens a turn |
 | `GET /api/v1/runs` | dropped; chat listings remain a control plane concern |
 | `POST /api/v1/runs/restore` | `POST /api/v1/chats/{chat_id}/restore` with the `orchestrator_context` in the body |
@@ -77,6 +81,13 @@ Three durable layers per chat, all owned by control plane migrations under `apps
 | `POST /api/v1/runs/{run_id}/steer` | `POST /api/v1/chats/{chat_id}/steer` |
 
 Request bodies lose the routing identifiers (`workspace_id`, `chat_id`) which move to the path. The edge router (`infra/edge/Caddyfile`) must send `/api/v1/chats/*` to the gateway while `/api/v1/workspaces/*/chats` keeps reaching the control plane for CRUD.
+
+### Project scope, attribution, and deletion
+
+- Go authorizes every request against the project of the key, the workspace, and the chat before using any cached chat object. A chat runtime object stores project, workspace, and chat, never a user or a single key.
+- Each accepted message captures `(project_id, api_key_id)` as immutable provenance of that turn before any paid call. Successive turns on the same chat may carry different keys without splitting the history. Subscribers and the keys that cancel, steer, or resolve tool output never become the payer, and their action key is recorded separately.
+- The same provenance is written to the turn journal, completions, usage scopes, the event trace, terminal snapshots, and the Redis spool. Subagent and background turns inherit it.
+- Deleting a chat, workspace, project, or company cuts access at once and then removes `chat_contexts` content and every other conversation content through a bounded, durable, idempotent Laravel cleanup. Event trace rows, completions, and usage stay as content-free metadata. The gateway never deletes persisted rows and evicts runtime state on the access cut.
 
 ### Turn model
 
@@ -95,7 +106,7 @@ Request bodies lose the routing identifiers (`workspace_id`, `chat_id`) which mo
 ### Fork
 
 - Fork copies conversation context from a source chat into a destination chat. The client creates the destination chat first through the control plane (`POST /api/v1/workspaces/{workspace_id}/chats`), choosing the team there, then calls fork referencing it by `destination_chat_id`.
-- The gateway validates that the destination chat exists, belongs to the same workspace and user, and has no history and no active turn. Violations answer 422.
+- The gateway validates that the destination chat exists, belongs to the same workspace and project, and has no history and no active turn. Violations answer 422.
 - After a successful fork, sending the first message to the destination chat starts execution from the copied history of the source chat at the fork point. The two chats evolve independently afterwards.
 
 ### Contracts and documentation
@@ -118,7 +129,7 @@ Outputs:
 - SSE event stream with the existing envelope shape, renamed identifiers and the turn completion id.
 - Durable event trace per chat: every event, metadata only, append only.
 - Durable conversation context per chat: orchestrator messages with content, compacted on trigger.
-- Errors: 401 unauthenticated, 404 unknown or foreign chat, 409 `turn_in_progress`, 422 validation including invalid fork destination.
+- Errors: 401 unauthenticated, 404 unknown chat or chat outside the caller's project, 409 `turn_in_progress`, 422 validation including invalid fork destination.
 
 ## Reference schema
 
@@ -153,7 +164,7 @@ create table chat_contexts (
 ## Edge / Failure Cases
 
 - Message or fork while a turn is active: 409, the active turn completes unaffected.
-- Unknown chat id or chat owned by another user: 404, fail closed with existence not leaked.
+- Unknown chat id or chat outside the caller's project: 404, fail closed with existence not leaked.
 - Fork destination missing, in another workspace, already carrying history, or holding an active turn: 422.
 - Two concurrent forks into the same destination chat: the first wins, the second observes non-empty history and answers 422.
 - Gateway restart during a turn: terminal interruption event is emitted before new messages are accepted, and the chat is hydrated from the persisted context on the next connection.

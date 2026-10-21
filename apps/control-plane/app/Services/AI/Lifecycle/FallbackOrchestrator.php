@@ -12,6 +12,7 @@ use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Exceptions\UploadRehydrationException;
 use App\Services\AI\Helpers\DtoRehydrationHelper;
 use App\Services\AI\Routing\ImageRouter;
+use App\Services\Media\MediaBillingAggregateService;
 use App\Services\Media\MediaClock;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -60,6 +61,7 @@ final class FallbackOrchestrator
         private readonly DtoRehydrationHelper $dtoRehydrationHelper,
         private readonly GenerationRetentionGuard $guard,
         private readonly MediaClock $clock,
+        private readonly ?MediaBillingAggregateService $billingAggregates = null,
     ) {}
 
     public function shouldAttemptFallback(ImageGenerationAttemptRecord $attempt): bool
@@ -204,6 +206,7 @@ final class FallbackOrchestrator
                 $newAttempt->routing_score = $nextCandidate['score'] ?? null;
                 $newAttempt->next_poll_at = $this->clock->now()->addSeconds(self::RECOVERY_POLL_SECONDS);
                 $newAttempt->save();
+                ($this->billingAggregates ?? app(MediaBillingAggregateService::class))->reconcile($lockedRequest);
 
                 $lockedRequest->update([
                     'callback_token' => $newAttempt->callback_token,

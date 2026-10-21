@@ -11,11 +11,12 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\SoftDeletes;
 
 class AgentDefinition extends Model
 {
     /** @use HasFactory<AgentDefinitionFactory> */
-    use HasFactory, HasPrefixedUlid;
+    use HasFactory, HasPrefixedUlid, SoftDeletes;
 
     public static function prefix(): string
     {
@@ -67,9 +68,14 @@ class AgentDefinition extends Model
         ];
     }
 
-    public function owner(): BelongsTo
+    public function project(): BelongsTo
     {
-        return $this->belongsTo(User::class, 'user_id');
+        return $this->belongsTo(Project::class);
+    }
+
+    public function creator(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'created_by_user_id');
     }
 
     public function teams(): BelongsToMany

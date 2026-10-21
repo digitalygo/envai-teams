@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 use App\Actions\v1\Wiki\DispatchWikiAction;
 use App\Models\Chat;
-use App\Models\Workspace;
 use App\Services\Wiki\CatalogService;
 use App\Services\Wiki\ManagedFilesystem;
 use App\Services\Wiki\SourceStagingService;
@@ -19,15 +18,18 @@ beforeEach(function (): void {
     config(['wiki.enabled' => true, 'wiki.source_disk' => 'wiki-test', 'wiki.service_token' => 'testing-service-token']);
     Storage::fake('wiki-test');
     Queue::fake();
-    $this->workspace = Workspace::factory()->create();
-    $this->actingAs($this->workspace->owner);
+    $tenant = WikiFixtures::tenant();
+    $this->workspace = $tenant['workspace'];
+    $this->key = $tenant['key'];
+    $this->token = $tenant['token'];
+    $this->withToken($this->token);
     $this->base = '/api/v1/workspaces/'.$this->workspace->id;
 });
 
 it('requires configured service authentication current actor and known action', function (): void {
     $operation = WikiFixtures::operation($this->workspace);
     $actor = WikiFixtures::actor($operation);
-    $body = ['user_id' => $actor->userId, 'workspace_id' => $actor->workspaceId, 'actor' => $actor->proof, 'action' => 'list_categories', 'arguments' => []];
+    $body = ['project_id' => $actor->projectId, 'api_key_id' => $actor->apiKeyId, 'workspace_id' => $actor->workspaceId, 'actor' => $actor->proof, 'action' => 'list_categories', 'arguments' => []];
     $this->postJson('/api/v1/internal/wiki/dispatch', $body)->assertForbidden();
     $this->withToken('testing-service-token')->postJson('/api/v1/internal/wiki/dispatch', $body)->assertSuccessful();
     $this->withToken('testing-service-token')->postJson('/api/v1/internal/wiki/dispatch', [...$body, 'action' => 'missing'])->assertUnprocessable();
@@ -42,7 +44,7 @@ it('executes managed inbox catalog source confirmation and terminal dispatch wit
     $operation = WikiFixtures::operation($this->workspace);
     $assignment = WikiFixtures::assign($operation, $source);
     $actor = WikiFixtures::actor($operation);
-    $call = fn (string $action, array $arguments = []) => $this->withToken('testing-service-token')->postJson('/api/v1/internal/wiki/dispatch', ['user_id' => $actor->userId, 'workspace_id' => $actor->workspaceId, 'actor' => $actor->proof, 'action' => $action, 'arguments' => $arguments]);
+    $call = fn (string $action, array $arguments = []) => $this->withToken('testing-service-token')->postJson('/api/v1/internal/wiki/dispatch', ['project_id' => $actor->projectId, 'api_key_id' => $actor->apiKeyId, 'workspace_id' => $actor->workspaceId, 'actor' => $actor->proof, 'action' => $action, 'arguments' => $arguments]);
     $call('resolve_source', ['file_id' => $source->id])->assertSuccessful();
     $created = $call('create_category_with_raw', ['file_id' => $source->id, 'name' => 'Topic', 'description' => 'Topic description', 'entry_description' => 'Source'])->assertSuccessful()->json('data');
     $call('upsert_raw_reference', ['file_id' => $source->id, 'category_id' => $created['category_id'], 'description' => 'Updated source'])->assertSuccessful();
@@ -58,7 +60,7 @@ it('dispatches retrieval CAS projection and queued reference updates with proof 
     $source = WikiFixtures::source($this->workspace, ['lifecycle' => 'raw']);
     $category = app(CatalogService::class)->createWithRaw($this->workspace->id, $source->id, 'Topic', 'Topic details', 'Source');
     $actor = WikiFixtures::retrieval($this->workspace);
-    $call = fn (string $action, array $arguments = []) => $this->withToken('testing-service-token')->postJson('/api/v1/internal/wiki/dispatch', ['user_id' => $actor->userId, 'workspace_id' => $actor->workspaceId, 'actor' => $actor->proof, 'action' => $action, 'arguments' => $arguments]);
+    $call = fn (string $action, array $arguments = []) => $this->withToken('testing-service-token')->postJson('/api/v1/internal/wiki/dispatch', ['project_id' => $actor->projectId, 'api_key_id' => $actor->apiKeyId, 'workspace_id' => $actor->workspaceId, 'actor' => $actor->proof, 'action' => $action, 'arguments' => $arguments]);
     $arguments = ['mutation_id' => 'dispatch-artifact', 'operation' => 'create', 'artifact_id' => '', 'expected_revision' => 0, 'path' => 'artifacts/dispatch.md', 'expected_fence' => 0, 'payload_hash' => hash('sha256', 'payload'), 'expected_checksum' => hash('sha256', 'text')];
     $created = $call('register_artifact_mutation', $arguments)->assertSuccessful()->json('data');
     $filesystem->mutate($this->workspace->id, ['mutation_id' => 'dispatch-artifact', 'operation' => 'create', 'kind' => 'artifact', 'path' => 'artifacts/dispatch.md', 'content' => 'text'], 'holder', 'turn');
@@ -67,8 +69,8 @@ it('dispatches retrieval CAS projection and queued reference updates with proof 
     $call('request_artifact_reference', ['mutation_id' => 'dispatch-reference', 'artifact_id' => $created['artifact_id'], 'category_id' => $category['category_id'], 'expected_revision' => 1, 'description' => 'Artifact'])->assertSuccessful()->assertJsonPath('data.status', 'queued');
     $call('mutation_status', ['mutation_id' => 'dispatch-reference'])->assertSuccessful();
     $call('remove_artifact_reference', ['artifact_id' => $created['artifact_id'], 'category_id' => $category['category_id']])->assertForbidden();
-    $otherChat = Chat::factory()->create(['workspace_id' => $this->workspace->id, 'user_id' => $this->workspace->user_id]);
-    $body = ['user_id' => $actor->userId, 'workspace_id' => $actor->workspaceId, 'actor' => [...$actor->proof, 'chat_id' => $otherChat->id], 'action' => 'list_categories', 'arguments' => []];
+    $otherChat = Chat::factory()->create(['workspace_id' => $this->workspace->id, 'project_id' => $this->workspace->project_id, 'created_by_user_id' => null]);
+    $body = ['project_id' => $actor->projectId, 'api_key_id' => $actor->apiKeyId, 'workspace_id' => $actor->workspaceId, 'actor' => [...$actor->proof, 'chat_id' => $otherChat->id], 'action' => 'list_categories', 'arguments' => []];
     $this->withToken('testing-service-token')->postJson('/api/v1/internal/wiki/dispatch', $body)->assertForbidden();
 });
 
@@ -81,7 +83,7 @@ it('dispatches outbox confirmation only after withdrawal and denies classificati
     WikiFixtures::assign($operation, $source);
     app(SourceStagingService::class)->withdraw($this->workspace->id, $source->id);
     $actor = WikiFixtures::actor($operation);
-    $call = fn (string $action, array $arguments = []) => $this->withToken('testing-service-token')->postJson('/api/v1/internal/wiki/dispatch', ['user_id' => $actor->userId, 'workspace_id' => $actor->workspaceId, 'actor' => $actor->proof, 'action' => $action, 'arguments' => $arguments]);
+    $call = fn (string $action, array $arguments = []) => $this->withToken('testing-service-token')->postJson('/api/v1/internal/wiki/dispatch', ['project_id' => $actor->projectId, 'api_key_id' => $actor->apiKeyId, 'workspace_id' => $actor->workspaceId, 'actor' => $actor->proof, 'action' => $action, 'arguments' => $arguments]);
     $call('remove_artifact_reference', ['artifact_id' => 'absent', 'category_id' => 'absent'])->assertSuccessful();
     $call('confirm_outbox_file', ['file_id' => $source->id])->assertSuccessful()->assertJsonPath('data.status', 'succeeded');
     $call('confirm_outbox_file', [])->assertUnprocessable();
@@ -92,7 +94,7 @@ it('accepts exact Go artifact update and delete envelopes with unused empty fiel
     app()->instance(ManagedFilesystem::class, $filesystem);
     $actor = WikiFixtures::retrieval($this->workspace);
     $call = function (string $action, array $arguments) use (&$actor) {
-        return $this->withToken('testing-service-token')->postJson('/api/v1/internal/wiki/dispatch', ['user_id' => $actor->userId, 'workspace_id' => $actor->workspaceId, 'actor' => $actor->proof, 'action' => $action, 'arguments' => $arguments]);
+        return $this->withToken('testing-service-token')->postJson('/api/v1/internal/wiki/dispatch', ['project_id' => $actor->projectId, 'api_key_id' => $actor->apiKeyId, 'workspace_id' => $actor->workspaceId, 'actor' => $actor->proof, 'action' => $action, 'arguments' => $arguments]);
     };
     $base = ['mutation_id' => 'go-create', 'operation' => 'create', 'artifact_id' => '', 'path' => 'artifacts/go.md', 'expected_revision' => 0, 'expected_fence' => 0, 'payload_hash' => hash('sha256', 'create'), 'expected_checksum' => hash('sha256', 'initial')];
     $created = $call('register_artifact_mutation', $base)->assertSuccessful()->json('data');
@@ -112,7 +114,7 @@ it('accepts exact Go artifact update and delete envelopes with unused empty fiel
 
 it('rejects expired or superseded retrieval owner claims before any catalog mutation', function (): void {
     $actor = WikiFixtures::retrieval($this->workspace);
-    $body = ['user_id' => $actor->userId, 'workspace_id' => $actor->workspaceId, 'actor' => $actor->proof, 'action' => 'list_categories', 'arguments' => (object) []];
+    $body = ['project_id' => $actor->projectId, 'api_key_id' => $actor->apiKeyId, 'workspace_id' => $actor->workspaceId, 'actor' => $actor->proof, 'action' => 'list_categories', 'arguments' => (object) []];
     $this->withToken('testing-service-token')->postJson('/api/v1/internal/wiki/dispatch', $body)->assertSuccessful();
     $this->withToken('testing-service-token')->postJson('/api/v1/internal/wiki/dispatch', [...$body, 'actor' => [...$actor->proof, 'fence' => 2]])->assertForbidden();
     DB::table('execution_turn_journal')->where('turn_id', $actor->proof['turn_id'])->update(['lease_expires_at' => now()->subSecond()]);
@@ -123,9 +125,36 @@ it('runs a dispatch from validated data without an HTTP request and preserves ac
     auth()->logout();
     $operation = WikiFixtures::operation($this->workspace);
     $actor = WikiFixtures::actor($operation);
-    $data = collect(['user_id' => $actor->userId, 'workspace_id' => $actor->workspaceId, 'actor' => $actor->proof, 'action' => 'list_categories']);
+    $data = collect(['project_id' => $actor->projectId, 'api_key_id' => $actor->apiKeyId, 'workspace_id' => $actor->workspaceId, 'actor' => $actor->proof, 'action' => 'list_categories']);
 
     expect(DispatchWikiAction::run($data))->toHaveKey('categories', []);
     $operation->update(['lease_expires_at' => now()->subMinute()]);
     expect(fn () => DispatchWikiAction::run($data))->toThrow(WikiException::class, 'lease lost');
+});
+
+it('rejects missing wrong and public service tokens plus forged persisted provenance', function (): void {
+    $operation = WikiFixtures::operation($this->workspace);
+    $actor = WikiFixtures::actor($operation);
+    $url = '/api/v1/internal/wiki/dispatch';
+    $valid = ['project_id' => $actor->projectId, 'api_key_id' => $actor->apiKeyId, 'workspace_id' => $actor->workspaceId, 'actor' => $actor->proof, 'action' => 'list_categories', 'arguments' => []];
+
+    $this->flushHeaders();
+    $this->postJson($url, $valid)->assertForbidden();
+    $this->withToken('wrong-service-token')->postJson($url, $valid)->assertForbidden();
+    $this->withToken(WikiFixtures::tenant()['token'])->postJson($url, $valid)->assertForbidden();
+    $this->withToken('testing-service-token')->postJson($url, $valid)->assertSuccessful();
+
+    $foreign = WikiFixtures::tenant();
+    $this->withToken('testing-service-token')->postJson($url, [...$valid, 'project_id' => $foreign['project']->id])->assertConflict()->assertJsonPath('error.code', 'lease_lost');
+    $this->withToken('testing-service-token')->postJson($url, [...$valid, 'api_key_id' => WikiFixtures::secondKey($this->workspace)[0]->id])->assertConflict()->assertJsonPath('error.code', 'lease_lost');
+    $this->withToken('testing-service-token')->postJson($url, array_diff_key($valid, ['project_id' => true]))->assertUnprocessable();
+});
+
+it('accepts the exact Go actor envelope without a user owner field', function (): void {
+    $operation = WikiFixtures::operation($this->workspace);
+    $actor = WikiFixtures::actor($operation);
+    $data = collect(['project_id' => $actor->projectId, 'api_key_id' => $actor->apiKeyId, 'workspace_id' => $actor->workspaceId, 'actor' => $actor->proof, 'action' => 'list_categories', 'arguments' => []]);
+
+    $this->flushHeaders();
+    expect(DispatchWikiAction::run($data))->toHaveKey('categories', []);
 });

@@ -17,7 +17,8 @@ final class ChatResource extends JsonResource
         return [
             'id' => $this->id,
             'workspace_id' => $this->workspace_id,
-            'user_id' => $this->user_id,
+            'project_id' => $this->project_id,
+            'created_by_user_id' => $this->created_by_user_id,
             'team_id' => $this->team_id,
             'title' => $this->title,
             'created_at' => $this->created_at,

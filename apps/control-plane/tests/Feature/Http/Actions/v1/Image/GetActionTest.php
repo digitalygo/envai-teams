@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-use App\Actions\v1\Image\Get;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
+use App\Models\Project;
 use App\Models\User;
 use App\Services\AI\Data\Internal\LifecycleUpdateData;
 use App\Services\AI\Data\Responses\GeneratedImageData;
@@ -15,19 +15,20 @@ use App\Services\AI\Lifecycle\StateTransitionService;
 use App\Services\Media\Contracts\MediaKeyStore;
 use App\Services\Media\Exceptions\MediaKeyNotFoundException;
 use App\Services\Media\StagedUploadService;
-use Illuminate\Auth\AuthenticationException;
-use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\InMemoryMediaKeyStore;
+use Tests\Support\InteractsWithMediaTenancy;
+
+uses(InteractsWithMediaTenancy::class);
 
 beforeEach(function (): void {
     Http::fake();
     $this->user = User::factory()->create();
-    $this->actingAs($this->user);
+    $this->prepareMediaProject($this->user);
 });
 
 describe('Image Status endpoint', function (): void {
@@ -38,8 +39,7 @@ describe('Image Status endpoint', function (): void {
         $record->callback_token = 'test-token';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Accepted;
-        $record->user_id = $this->user->getKey();
-        $record->expires_at = now()->addHours(2);
+        $this->assignMediaGenerationScope($record, $this->user);
         $record->save();
 
         $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
@@ -102,8 +102,7 @@ describe('Image Status endpoint', function (): void {
                 'download_url' => '/api/v1/artifacts/download?generation=01ARZ3NDEK&artifact=art_01ARZ3NDEKTSV4RRFFQ69G5FAV',
             ],
         ];
-        $record->user_id = $this->user->getKey();
-        $record->expires_at = now()->addHours(2);
+        $this->assignMediaGenerationScope($record, $this->user);
         $record->save();
 
         $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
@@ -140,8 +139,7 @@ describe('Image Status endpoint', function (): void {
                 'error_hash' => hash('sha256', 'NSFW content detected'),
             ],
         ];
-        $record->user_id = $this->user->getKey();
-        $record->expires_at = now()->addHours(2);
+        $this->assignMediaGenerationScope($record, $this->user);
         $record->save();
 
         $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
@@ -168,8 +166,7 @@ describe('Image Status endpoint', function (): void {
         $record->model_driver = 'App\\Services\\AI\\Providers\\Replicate\\Images\\NanoBanana2';
         $record->status = GenerationStatus::Processing;
         $record->submitted_at = now();
-        $record->user_id = $this->user->getKey();
-        $record->expires_at = now()->addHours(2);
+        $this->assignMediaGenerationScope($record, $this->user);
         $record->save();
 
         $transitionService = app(StateTransitionService::class);
@@ -231,8 +228,7 @@ describe('Image Status endpoint', function (): void {
 
             $active = new ImageGenerationRequestRecord;
             $active->model = 'google/nano-banana-2';
-            $active->user_id = $this->user->getKey();
-            $active->expires_at = $frozen->copy()->addSecond();
+            $this->assignMediaGenerationScope($active, $this->user, $frozen->copy()->addSecond());
             $active->save();
 
             $this->getJson("/api/v1/images/generations/{$active->getKey()}")->assertStatus(200);
@@ -240,8 +236,7 @@ describe('Image Status endpoint', function (): void {
             foreach ([$frozen->copy(), $frozen->copy()->subSecond()] as $deadline) {
                 $expired = new ImageGenerationRequestRecord;
                 $expired->model = 'google/nano-banana-2';
-                $expired->user_id = $this->user->getKey();
-                $expired->expires_at = $deadline;
+                $this->assignMediaGenerationScope($expired, $this->user, $deadline);
                 $expired->save();
 
                 $this->getJson("/api/v1/images/generations/{$expired->getKey()}")->assertStatus(404);
@@ -251,13 +246,19 @@ describe('Image Status endpoint', function (): void {
         }
     });
 
-    it('returns 404 for a record owned by another user', function (): void {
-        $other = User::factory()->create();
+    it('returns 404 for a generation in another project created by the same person', function (): void {
+        $foreignProject = Project::factory()->create([
+            'company_id' => $this->mediaProject->company_id,
+        ]);
+        [$foreignKey] = $this->projectKey($foreignProject, $this->user);
 
         $record = new ImageGenerationRequestRecord;
         $record->model = 'google/nano-banana-2';
-        $record->user_id = $other->getKey();
-        $record->expires_at = now()->addHour();
+        $record->project_id = (string) $foreignProject->getKey();
+        $record->api_key_id = (string) $foreignKey->getKey();
+        $record->created_by_user_id = (string) $this->user->getKey();
+        $record->created_at = now()->startOfSecond();
+        $record->expires_at = $record->created_at->copy()->addHours(2);
         $record->save();
 
         $this->getJson("/api/v1/images/generations/{$record->getKey()}")->assertStatus(404);
@@ -269,8 +270,7 @@ describe('Image Status endpoint', function (): void {
 
         $record = new ImageGenerationRequestRecord;
         $record->model = 'google/nano-banana-2';
-        $record->user_id = $this->user->getKey();
-        $record->expires_at = now()->addHour();
+        $this->assignMediaGenerationScope($record, $this->user, now()->addHour());
         $record->save();
 
         $this->getJson("/api/v1/images/generations/{$record->getKey()}")->assertStatus(404);
@@ -284,8 +284,7 @@ describe('Image Status endpoint', function (): void {
 
         $record = new ImageGenerationRequestRecord;
         $record->model = 'google/nano-banana-2';
-        $record->user_id = $this->user->getKey();
-        $record->expires_at = now()->addHour();
+        $this->assignMediaGenerationScope($record, $this->user, now()->addHour());
         $record->save();
 
         $keys->put(StagedUploadService::generationKeyId((string) $record->getKey()), random_bytes(32), now()->addHour());
@@ -302,8 +301,7 @@ describe('Image Status endpoint', function (): void {
     it('returns 404 when the record disappears before the post-materialization recheck', function (): void {
         $record = new ImageGenerationRequestRecord;
         $record->model = 'google/nano-banana-2';
-        $record->user_id = $this->user->getKey();
-        $record->expires_at = now()->addHour();
+        $this->assignMediaGenerationScope($record, $this->user, now()->addHour());
         $record->save();
 
         $deleted = false;
@@ -347,8 +345,7 @@ describe('Image Status endpoint', function (): void {
 
         $record = new ImageGenerationRequestRecord;
         $record->model = 'google/nano-banana-2';
-        $record->user_id = $this->user->getKey();
-        $record->expires_at = now()->addHour();
+        $this->assignMediaGenerationScope($record, $this->user, now()->addHour());
         $record->save();
 
         $keys->put(StagedUploadService::generationKeyId((string) $record->getKey()), random_bytes(32), now()->addHour());
@@ -361,8 +358,7 @@ describe('Image Status endpoint', function (): void {
     it('returns 404 when the record is removed after the active check but before the load', function (): void {
         $record = new ImageGenerationRequestRecord;
         $record->model = 'google/nano-banana-2';
-        $record->user_id = $this->user->getKey();
-        $record->expires_at = now()->addHour();
+        $this->assignMediaGenerationScope($record, $this->user, now()->addHour());
         $record->save();
 
         $deleted = false;
@@ -383,9 +379,9 @@ describe('Image Status endpoint', function (): void {
             ->assertJsonPath('error.type', 'not_found');
     });
 
-    it('rejects an unauthenticated controller call', function (): void {
-        expect(fn () => (new Get)->asController(Request::create('/api/v1/images/generations/igr_missing')))
-            ->toThrow(AuthenticationException::class);
+    it('rejects an invalid project key before resolving generation context', function (): void {
+        $this->withToken('invalid')->getJson('/api/v1/images/generations/igr_missing')
+            ->assertUnauthorized();
     });
 
     it('includes price in response when price fields are set', function (): void {
@@ -406,8 +402,7 @@ describe('Image Status endpoint', function (): void {
             'prompt' => 'Test',
             'images' => [],
         ];
-        $record->user_id = $this->user->getKey();
-        $record->expires_at = now()->addHours(2);
+        $this->assignMediaGenerationScope($record, $this->user);
         $record->save();
 
         $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
@@ -433,8 +428,7 @@ describe('Image Status endpoint', function (): void {
             'prompt' => 'Test',
             'images' => [],
         ];
-        $record->user_id = $this->user->getKey();
-        $record->expires_at = now()->addHours(2);
+        $this->assignMediaGenerationScope($record, $this->user);
         $record->save();
 
         $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
@@ -458,10 +452,9 @@ describe('Image Status endpoint', function (): void {
             'attempts_total' => 1,
             'attempts_priced' => 1,
         ];
-        $record->cost_usd = 0.067;
+        $record->cost_usd = '0.06700000';
         $record->duration_ms = 4200;
-        $record->user_id = $this->user->getKey();
-        $record->expires_at = now()->addHours(2);
+        $this->assignMediaGenerationScope($record, $this->user);
         $record->save();
 
         $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
@@ -471,7 +464,7 @@ describe('Image Status endpoint', function (): void {
             ->assertJsonPath('data.usage.schema_version', 1)
             ->assertJsonPath('data.usage.attempts_total', 1)
             ->assertJsonPath('data.usage.attempts_priced', 1)
-            ->assertJsonPath('data.cost_usd', 0.067)
+            ->assertJsonPath('data.cost_usd', '0.06700000')
             ->assertJsonPath('data.duration_ms', 4200);
     });
 
@@ -484,8 +477,7 @@ describe('Image Status endpoint', function (): void {
         $record->status = GenerationStatus::Succeeded;
         $record->submitted_at = now();
         $record->completed_at = now();
-        $record->user_id = $this->user->getKey();
-        $record->expires_at = now()->addHours(2);
+        $this->assignMediaGenerationScope($record, $this->user);
         $record->save();
 
         $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
@@ -506,8 +498,7 @@ describe('Image Status endpoint', function (): void {
         $record->status = GenerationStatus::Failed;
         $record->submitted_at = now();
         $record->completed_at = now();
-        $record->user_id = $this->user->getKey();
-        $record->expires_at = now()->addHours(2);
+        $this->assignMediaGenerationScope($record, $this->user);
         $record->save();
 
         $attempt1 = new ImageGenerationAttemptRecord;
@@ -557,8 +548,7 @@ describe('Image Status endpoint', function (): void {
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Processing;
         $record->submitted_at = now();
-        $record->user_id = $this->user->getKey();
-        $record->expires_at = now()->addHours(2);
+        $this->assignMediaGenerationScope($record, $this->user);
         $record->save();
 
         $attempt1 = new ImageGenerationAttemptRecord;

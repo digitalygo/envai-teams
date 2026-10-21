@@ -5,8 +5,10 @@ declare(strict_types=1);
 use App\Actions\v1\Image\Generate;
 use App\Events\AI\ImageGenerationFinalized;
 use App\Jobs\AI\SubmitSynchronousImageGeneration;
+use App\Models\ApiKey;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
+use App\Models\Project;
 use App\Services\AI\Data\Internal\ProviderSubmissionResultData;
 use App\Services\AI\Data\Internal\ProviderWebhookEnvelopeData;
 use App\Services\AI\Data\Requests\ImageGenerationRequestData;
@@ -33,6 +35,7 @@ use App\Services\AI\Providers\BlackForestLabs\Images\FluxEraseV1;
 use App\Services\AI\Providers\BlackForestLabs\Images\FluxOutpaintingV1;
 use App\Services\AI\Providers\BlackForestLabs\Images\FluxPro10Fill;
 use App\Services\AI\Providers\BlackForestLabs\Images\FluxVtoV1;
+use App\Services\Tenancy\ProjectContext;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Request;
@@ -49,6 +52,18 @@ beforeEach(function (): void {
 function resolveBflDriver(): BlackForestLabsProviderDriver
 {
     return new BlackForestLabsProviderDriver(app(Factory::class));
+}
+
+function bflProjectContext(): ProjectContext
+{
+    $project = Project::factory()->create();
+    $apiKey = ApiKey::factory()->for($project)->create();
+
+    return ProjectContext::forJob(
+        (string) $project->getKey(),
+        (string) $apiKey->getKey(),
+        null,
+    );
 }
 
 describe('BlackForestLabsProviderDriver registration', function (): void {
@@ -1617,7 +1632,7 @@ describe('Ready without valid image URL does not finalize as success', function 
             'providers' => ['black-forest-labs'],
             'prompt' => 'A cat',
             'webhook_url' => 'https://example.com/webhook',
-        ]);
+        ], bflProjectContext());
 
         $record->refresh();
 
@@ -1644,7 +1659,12 @@ describe('fallback path nonterminal Ready guard', function (): void {
         Event::fake();
         Storage::fake('local');
 
+        $project = Project::factory()->create();
+        $apiKey = ApiKey::factory()->for($project)->create();
+
         $record = new ImageGenerationRequestRecord;
+        $record->project_id = (string) $project->getKey();
+        $record->api_key_id = (string) $apiKey->getKey();
         $record->model = 'flux/flux-2-max';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = 'fallback-test-token';

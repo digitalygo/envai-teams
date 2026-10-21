@@ -22,15 +22,21 @@ func usageDB(t *testing.T) (*pgxpool.Pool, Scope) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	scope := Scope{UserID: ID("usr_"), WorkspaceID: ID("wsp_"), OriginType: "turn", OriginID: ID("cmpl_"), ChatID: ID("cht_"), Purpose: "title"}
-	_, err = pool.Exec(context.Background(), `INSERT INTO users (id,name,email,password) VALUES($1,'fixture',$2,'fixture-not-a-login');INSERT INTO workspaces(id,user_id,name) VALUES($3,$1,'fixture')`, scope.UserID, scope.UserID+"@example.test", scope.WorkspaceID)
-	if err != nil {
-		_, err = pool.Exec(context.Background(), `INSERT INTO users(id,name,email,password) VALUES($1,'fixture',$2,'fixture-not-a-login') ON CONFLICT DO NOTHING`, scope.UserID, scope.UserID+"@example.test")
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = pool.Exec(context.Background(), `INSERT INTO workspaces(id,user_id,name) VALUES($1,$2,'fixture')`, scope.WorkspaceID, scope.UserID)
-		if err != nil {
+	scope := Scope{ProjectID: ID("prj_"), APIKeyID: ID("key_"), WorkspaceID: ID("wsp_"), OriginType: "turn", OriginID: ID("cmpl_"), ChatID: ID("cht_"), Purpose: "title"}
+	companyID, signingKeyID, agentID, teamID := ID("com_"), ID("sig_"), ID("agt_"), ID("team_")
+	for _, query := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO companies(id,name,created_at,updated_at)VALUES($1,'fixture',clock_timestamp(),clock_timestamp())`, []any{companyID}},
+		{`INSERT INTO projects(id,company_id,name,created_at,updated_at)VALUES($1,$2,'fixture',clock_timestamp(),clock_timestamp())`, []any{scope.ProjectID, companyID}},
+		{`INSERT INTO api_keys(id,project_id,name,token_hash,kid,created_at,updated_at)VALUES($1,$2,'fixture',repeat('a',64),$3,clock_timestamp(),clock_timestamp())`, []any{scope.APIKeyID, scope.ProjectID, signingKeyID}},
+		{`INSERT INTO workspaces(id,project_id,name)VALUES($1,$2,'fixture')`, []any{scope.WorkspaceID, scope.ProjectID}},
+		{`INSERT INTO agent_definitions(id,project_id,name,system_prompt,mode,created_at,updated_at)VALUES($1,$2,'fixture','fixture','orchestrator',clock_timestamp(),clock_timestamp())`, []any{agentID, scope.ProjectID}},
+		{`INSERT INTO teams(id,project_id,name,orchestrator_id,created_at,updated_at)VALUES($1,$2,'fixture',$3,clock_timestamp(),clock_timestamp())`, []any{teamID, scope.ProjectID, agentID}},
+		{`INSERT INTO chats(id,workspace_id,project_id,team_id,created_at,updated_at)VALUES($1,$2,$3,$4,clock_timestamp(),clock_timestamp())`, []any{scope.ChatID, scope.WorkspaceID, scope.ProjectID, teamID}},
+	} {
+		if _, err = pool.Exec(context.Background(), query.sql, query.args...); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -88,7 +94,7 @@ func TestPGUsageDeduplicationScopeClosureAndPrecision(t *testing.T) {
 		t.Fatal("conflicting observation accepted")
 	}
 	forged := intent
-	forged.Scope.UserID = "other"
+	forged.Scope.ProjectID = "other"
 	if err = recorder.Begin(ctx, forged); !errors.Is(err, ErrUntracked) {
 		t.Fatal(err)
 	}
@@ -150,7 +156,7 @@ func TestPGUsageOwnershipBindingAndEmptyScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	forged = scope
-	forged.UserID = "other_owner"
+	forged.ProjectID = "other_owner"
 	if _, err = Prepare(WithScope(ctx, forged), recorder, "openrouter", "fixture", "model", ""); !errors.Is(err, ErrUntracked) {
 		t.Fatal(err)
 	}

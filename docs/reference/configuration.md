@@ -109,6 +109,11 @@ These variables configure the Go gateway (`apps/execution-plane/cmd/gateway`, `i
 | `CHAT_TRACE_WRITE_TIMEOUT` | No | `5s` | `5s` (code default) | Per-insert timeout for `chat_events` persistence |
 | `ENVAI_CHAT_EVENT_RETENTION_DAYS` | No | `30` (`config/envai.php`) | `30` (code default) | Days before `PruneChatEvents` deletes old `chat_events` rows |
 | `ENVAI_CHAT_CONTEXT_RETENTION_DAYS` | No | `14` (`config/envai.php`) | `14` (code default) | Days before `PruneChatContexts` deletes inactive `chat_contexts` rows |
+| `ENVAI_PASSWORD_RESET_URL` | No | `null` (`config/envai.php`) | Unset | Optional frontend URL prefix for password reset emails |
+| `ENVAI_INVITATION_EXPIRY_DAYS` | No | `7` (`config/envai.php`) | `7` (code default) | Days before a pending company invitation expires |
+| `ENVAI_INVITATION_LANDING_URL` | No | `<APP_URL>/invitations/accept` | Code default | Frontend landing URL included in company invitation emails |
+| `ENVAI_CLEANUP_DEADLINE_SECONDS` | No | `60` (`config/envai.php`) | `60` (code default) | Seconds before an open `content_cleanup_intents` row emits a `content_cleanup_overrun` warning |
+| `ENVAI_REPORTING_MAX_DAYS` | No | `90` (`config/envai.php`) | `90` (code default) | Maximum date window (`from`..`to`) on project/company usage and project log queries (`ENVAI_REPORTING_DEFAULT_DAYS=30`, `ENVAI_REPORTING_PER_PAGE=31`, `ENVAI_REPORTING_MAX_PER_PAGE=90`, `ENVAI_REPORTING_MAX_LOG_PER_PAGE=100`) |
 | `ENVAI_MODEL_CATALOG_CONNECT_TIMEOUT` | No | `5` (`config/envai.php`) | `5` (code default) | Connect timeout in seconds for `models:sync-openrouter` |
 | `ENVAI_MODEL_CATALOG_TIMEOUT` | No | `30` (`config/envai.php`) | `30` (code default) | Request timeout in seconds for `models:sync-openrouter` |
 | `ENVAI_MODEL_CATALOG_MAX_ATTEMPTS` | No | `3` (`config/envai.php`) | `3` (code default) | Retry attempts for `models:sync-openrouter` (with `ENVAI_MODEL_CATALOG_RETRY_DELAY_MS=250` and `ENVAI_MODEL_CATALOG_MAX_RETRY_AFTER=30`) |
@@ -151,7 +156,7 @@ Defined in `apps/control-plane/config/services.php` and `apps/execution-plane/in
 | --- | --- | --- | --- |
 | `EXECUTION_SIGNING_KEK` | Yes | Empty | Base64-encoded 32-byte key-encryption key used to wrap and unwrap Ed25519 signing keys in `signing_keys`; when unset or invalid, the gateway starts with client-tool signing disabled and fails closed (`ErrSignerNotConfigured`) if a turn invokes a client tool |
 
-Set `EXECUTION_SIGNING_KEK` before the control plane creates signing keys, or wrap keys that already exist by running `php artisan envai:rewrap-signing-keys` (add `--force` to recreate existing envelopes). After the control plane has the value, recreate the `gateway` container so it reads the same KEK. Provide the value through your secret manager or root `.env`, never as a literal in a command line.
+Set `EXECUTION_SIGNING_KEK` before the control plane creates signing keys, or wrap keys that already exist by running `make COMPOSE="podman compose" DC="podman compose exec" artisan ARGS="envai:rewrap-signing-keys"` (or `php artisan envai:rewrap-signing-keys` inside the `control-plane` container; add `--force` to recreate existing envelopes). After the control plane has the value, recreate the `gateway` container so it reads the same KEK. Provide the value through your secret manager or root `.env`, never as a literal in a command line.
 
 ### Web search, image generation, media custody, and S3 storage
 

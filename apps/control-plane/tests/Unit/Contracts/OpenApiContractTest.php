@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Support\Facades\Route;
 use Symfony\Component\Yaml\Yaml;
 use Tests\Support\OpenApiContractPath;
 
@@ -128,4 +129,131 @@ describe('OpenAPI contract', function (): void {
             ->toContain(['type' => 'string'])
             ->toContain(['type' => 'object']);
     });
+
+    it('keeps both contract copies byte identical', function (): void {
+        expect(hash_file('sha256', OpenApiContractPath::resolve('docs')))
+            ->toBe(hash_file('sha256', OpenApiContractPath::resolve('contracts')));
+    });
+
+    it('covers every control plane route of the running application', function (): void {
+        $document = openApiDocument('contracts');
+        $paths = $document['paths'];
+        $missing = [];
+
+        foreach (Route::getRoutes()->getRoutes() as $route) {
+            $uri = $route->uri();
+
+            if (! str_starts_with($uri, 'api/') || $uri === 'api/') {
+                continue;
+            }
+
+            foreach ($route->methods() as $method) {
+                if ($method === 'HEAD' || $method === 'OPTIONS') {
+                    continue;
+                }
+
+                $contractPath = openApiContractPath($uri);
+
+                if (! isset($paths[$contractPath][strtolower($method)])) {
+                    $missing[] = strtoupper($method).' /'.$contractPath;
+                }
+            }
+        }
+
+        expect($missing)->toBe([]);
+    });
+
+    it('declares the tenancy principals and their boundaries', function (): void {
+        $document = openApiDocument('contracts');
+        $schemes = $document['components']['securitySchemes'];
+
+        expect(array_keys($schemes))->toContain('bearerAuth', 'session', 'internalServiceBearer');
+
+        foreach (['/auth/login', '/api-keys', '/api-keys/{key_id}', '/companies/{company_id}'] as $path) {
+            foreach ($document['paths'][$path] as $method => $operation) {
+                if (! is_array($operation) || ! isset($operation['security'])) {
+                    continue;
+                }
+
+                expect($operation['security'])->each(fn ($security) => expect($security->value)->not->toHaveKey('bearerAuth'));
+            }
+        }
+
+        $projectHeader = $document['components']['parameters']['ProjectHeader'];
+
+        expect($projectHeader['in'])->toBe('header')
+            ->and($projectHeader['required'])->toBeFalse()
+            ->and($projectHeader['name'])->toBe('X-Envai-Project-Id');
+    });
+
+    it('keeps the tenancy resource shapes aligned with the runtime', function (): void {
+        $document = openApiDocument('contracts');
+        $schemas = $document['components']['schemas'];
+
+        foreach (['Workspace', 'Chat', 'Agent', 'Team', 'ApiKey'] as $schema) {
+            expect($schemas[$schema]['required'])->toContain('project_id');
+            expect($schemas[$schema]['properties'])->toHaveKey('created_by_user_id');
+            expect($schemas[$schema]['properties']['created_by_user_id']['type'])->toContain('null');
+        }
+
+        expect($schemas['Completion']['required'])->toContain('project_id', 'api_key_id');
+        expect($schemas['Completion']['properties']['user_id']['type'])->toContain('null');
+
+        expect($schemas['Chat']['properties']['team_id']['description'])->toContain('immutable');
+        expect($schemas['ApiKey']['properties']['scopes']['items']['enum'])->toBe(['completions:write']);
+        expect($schemas['CompanyMember']['properties']['role']['enum'])->toBe(['user', 'admin']);
+        expect($schemas['CompanyInvitation']['properties']['status']['enum'])->toBe(['pending', 'accepted', 'revoked', 'expired']);
+        expect($schemas['UsageReportDay']['properties']['by_project']['type'])->toContain('null');
+        expect($schemas['UsageMoney']['properties']['amount']['type'])->toBe('string');
+        expect($schemas['CleanupIntentState']['properties']['status']['enum'])->toBe(['pending', 'processing', 'completed', 'failed']);
+    });
+
+    it('carries project and key provenance on the internal service endpoints without user identity', function (): void {
+        $document = openApiDocument('contracts');
+
+        $dispatch = $document['components']['schemas']['InternalWikiDispatchRequest'];
+        expect($dispatch['required'])->toContain('project_id', 'api_key_id', 'workspace_id', 'actor', 'action', 'arguments')
+            ->and($dispatch['properties'])->not->toHaveKey('user_id');
+
+        $resolve = $document['components']['schemas']['InternalAttachmentResolveRequest'];
+        expect($resolve['required'])->toContain('project_id', 'api_key_id')
+            ->and($resolve['properties'])->not->toHaveKey('user_id');
+
+        $prepared = $document['components']['schemas']['InternalAttachmentResolveResource']['properties']['data']['properties'];
+        expect($prepared['project_id']['type'])->toBe('string')
+            ->and($prepared['api_key_id']['type'])->toBe('string');
+    });
+
+    it('documents the bounded optional image idempotency header without returning its hash', function (): void {
+        $document = openApiDocument('contracts');
+        $header = $document['components']['parameters']['IdempotencyKeyHeader'];
+
+        expect($header['required'])->toBeFalse()
+            ->and($header['schema']['maxLength'])->toBe(255);
+
+        foreach (['ImageGenerationAcceptedRecord', 'ImageGenerationStatusRecord', 'ImageGenerationAcceptedResource', 'ImageGenerationStatusResource'] as $schema) {
+            expect(array_keys($document['components']['schemas'][$schema]['properties']))->not->toContain('idempotency_key_hash');
+        }
+    });
 });
+
+function openApiContractPath(string $uri): string
+{
+    $parameters = [
+        'workspace' => 'workspace_id',
+        'chat' => 'chat_id',
+        'agent' => 'agent_id',
+        'team' => 'team_id',
+        'apiKey' => 'key_id',
+        'completion' => 'completion_id',
+        'tool' => 'name',
+        'company' => 'company_id',
+        'project' => 'project_id',
+        'user' => 'user_id',
+        'invitation' => 'invitation_id',
+    ];
+
+    $path = preg_replace_callback('/\{([^}]+)\}/', static fn (array $matches): string => '{'.($parameters[$matches[1]] ?? $matches[1]).'}', $uri);
+
+    return str_starts_with($path, 'api/v1/') ? substr($path, strlen('api/v1')) : '/'.ltrim($path, '/');
+}

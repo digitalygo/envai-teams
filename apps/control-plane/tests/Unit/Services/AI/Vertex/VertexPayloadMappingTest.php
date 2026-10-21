@@ -363,7 +363,7 @@ describe('Vertex AI REST surface and auth', function (): void {
 
         $modelDriver = app(NanoBanana2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'vertex/google/nano-banana-2';
         $record->request_payload = ['prompt' => 'test'];
         $record->status = GenerationStatus::Accepted;
@@ -397,7 +397,7 @@ describe('Vertex AI REST surface and auth', function (): void {
 
         $modelDriver = app(NanoBanana2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'vertex/google/nano-banana-2';
         $record->request_payload = ['prompt' => 'test'];
         $record->status = GenerationStatus::Accepted;
@@ -429,7 +429,7 @@ describe('Vertex AI REST surface and auth', function (): void {
 
         $modelDriver = app(NanoBanana2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'vertex/google/nano-banana-2';
         $record->request_payload = ['prompt' => 'test'];
         $record->status = GenerationStatus::Accepted;
@@ -465,7 +465,7 @@ describe('Vertex config validation', function (): void {
 
         $modelDriver = app(NanoBanana2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'vertex/google/nano-banana-2';
         $record->save();
 
@@ -481,7 +481,7 @@ describe('Vertex config validation', function (): void {
 
         $modelDriver = app(NanoBanana2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'vertex/google/nano-banana-2';
         $record->request_payload = ['prompt' => 'test'];
         $record->status = GenerationStatus::Accepted;
@@ -520,7 +520,7 @@ describe('Vertex API key leak prevention on transport failure', function (): voi
         $provider = new VertexProviderDriver($factory);
         $modelDriver = app(NanoBanana2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'vertex/google/nano-banana-2';
         $record->request_payload = ['prompt' => 'test'];
         $record->status = GenerationStatus::Accepted;
@@ -560,7 +560,7 @@ describe('Vertex API key leak prevention on transport failure', function (): voi
         $provider = new VertexProviderDriver($factory);
         $modelDriver = app(NanoBanana2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'vertex/google/nano-banana-2';
         $record->request_payload = ['prompt' => 'test'];
         $record->status = GenerationStatus::Accepted;
@@ -588,7 +588,7 @@ describe('Vertex empty response handling', function (): void {
     it('returns failure when response has no candidates', function (): void {
         $driver = app(NanoBanana2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'vertex/google/nano-banana-2';
         $record->request_payload = ['prompt' => 'test'];
         $record->status = GenerationStatus::Accepted;
@@ -604,7 +604,7 @@ describe('Vertex empty response handling', function (): void {
     it('returns failure when response has no inline image parts', function (): void {
         $driver = app(NanoBanana2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'vertex/google/nano-banana-2';
         $record->request_payload = ['prompt' => 'test'];
         $record->status = GenerationStatus::Accepted;
@@ -740,7 +740,7 @@ describe('Vertex malformed 2xx response', function (): void {
         $provider = new VertexProviderDriver($factory);
         $modelDriver = app(NanoBanana2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'vertex/google/nano-banana-2';
         $record->request_payload = ['prompt' => 'test'];
         $record->status = GenerationStatus::Accepted;
@@ -763,7 +763,7 @@ describe('Vertex malformed 2xx response', function (): void {
         $provider = new VertexProviderDriver($factory);
         $modelDriver = app(NanoBanana2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'vertex/google/nano-banana-2';
         $record->request_payload = ['prompt' => 'test'];
         $record->status = GenerationStatus::Accepted;
@@ -786,7 +786,7 @@ describe('Vertex malformed 2xx response', function (): void {
         $provider = new VertexProviderDriver($factory);
         $modelDriver = app(NanoBanana2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'vertex/google/nano-banana-2';
         $record->request_payload = ['prompt' => 'test'];
         $record->status = GenerationStatus::Accepted;
@@ -808,7 +808,7 @@ describe('Vertex HTTP request options', function (): void {
 
         $modelDriver = app(NanoBanana2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'vertex/google/nano-banana-2';
         $record->request_payload = ['prompt' => 'test'];
         $record->status = GenerationStatus::Accepted;
@@ -839,7 +839,7 @@ describe('Vertex HTTP request options', function (): void {
 
         $modelDriver = app(NanoBanana2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'vertex/google/nano-banana-2';
         $record->request_payload = ['prompt' => 'test with large image'];
         $record->status = GenerationStatus::Accepted;
@@ -884,7 +884,7 @@ describe('Vertex inline image byte-size guard', function (): void {
     it('skips inline image that exceeds the 50 MB limit', function (): void {
         $driver = app(NanoBanana2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'vertex/google/nano-banana-2';
         $record->request_payload = ['prompt' => 'test'];
         $record->status = GenerationStatus::Accepted;
@@ -921,7 +921,7 @@ describe('Vertex inline image byte-size guard', function (): void {
     it('accepts inline image within the 50 MB limit', function (): void {
         $driver = app(NanoBanana2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'vertex/google/nano-banana-2';
         $record->request_payload = ['prompt' => 'test'];
         $record->status = GenerationStatus::Accepted;

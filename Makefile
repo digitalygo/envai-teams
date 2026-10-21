@@ -115,6 +115,14 @@ test-go-live-m7: ## Run M7 LIVE integration tests (real VFS + Fly.io Sprites)
 	$(COMPOSE) run --rm -e ENVAI_VFS_TEST=1 -e ENVAI_SPRITES_TEST=1 $(GWDEV) \
 		go test -count=1 -v -timeout 15m ./internal/fakesystem/ ./internal/sprites/ $(ARGS)
 
+.PHONY: test-go-pg wiki-smoke
+
+test-go-pg: ## Opt-in real-PostgreSQL Go suite against a pre-migrated testing database (requires H and an exported TEST_DATABASE_URL)
+	H="$(H)" COMPOSE="$(COMPOSE)" GWDEV="$(GWDEV)" bash scripts/verification/test-go-pg.sh
+
+wiki-smoke: ## Opt-in cross-runtime wiki smoke (requires H, FFS_REPO and WIKI_SMOKE_DISPOSABLE_DATABASES=1)
+	H="$(H)" FFS_REPO="$(FFS_REPO)" COMPOSE="$(COMPOSE)" GWDEV="$(GWDEV)" bash scripts/wiki-integration/run.sh
+
 test-edge: ## Run edge image integration tests (builds envai-edge locally)
 	./infra/edge/edge-integration-test.sh
 

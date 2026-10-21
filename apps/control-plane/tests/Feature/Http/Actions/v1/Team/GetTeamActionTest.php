@@ -3,44 +3,45 @@
 declare(strict_types=1);
 
 use App\Models\AgentDefinition;
+use App\Models\Project;
 use App\Models\Team;
-use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 describe('Get Team endpoint', function (): void {
-    it('returns a team owned by the authenticated user with members ordered by position', function (): void {
-        $user = User::factory()->create();
+    it('returns a team of the authenticated project with members ordered by position', function (): void {
+        $project = Project::factory()->create();
+        $token = projectToken($project);
         $orchestrator = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'mode' => 'primary',
             'name' => 'Orchestrator',
         ]);
         $first = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'name' => 'Researcher',
         ]);
         $second = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'name' => 'Writer',
         ]);
         $team = Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'name' => 'Support team',
             'description' => 'Handles support tickets',
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
         DB::table('team_agents')->insert([
-            ['team_id' => $team->getKey(), 'user_id' => $user->getKey(), 'agent_definition_id' => $first->getKey(), 'position' => 1, 'role' => 'writer', 'created_at' => now(), 'updated_at' => now()],
-            ['team_id' => $team->getKey(), 'user_id' => $user->getKey(), 'agent_definition_id' => $second->getKey(), 'position' => 0, 'role' => null, 'created_at' => now(), 'updated_at' => now()],
+            ['team_id' => $team->getKey(), 'project_id' => $project->getKey(), 'agent_definition_id' => $first->getKey(), 'position' => 1, 'role' => 'writer', 'created_at' => now(), 'updated_at' => now()],
+            ['team_id' => $team->getKey(), 'project_id' => $project->getKey(), 'agent_definition_id' => $second->getKey(), 'position' => 0, 'role' => null, 'created_at' => now(), 'updated_at' => now()],
         ]);
 
-        $response = $this->actingAs($user)->getJson("/api/v1/teams/{$team->getKey()}");
+        $response = $this->withToken($token)->getJson("/api/v1/teams/{$team->getKey()}");
 
         $response
             ->assertOk()
             ->assertJsonPath('data.id', $team->getKey())
-            ->assertJsonPath('data.user_id', $user->getKey())
+            ->assertJsonPath('data.project_id', $project->getKey())
             ->assertJsonPath('data.name', 'Support team')
             ->assertJsonPath('data.description', 'Handles support tickets')
             ->assertJsonPath('data.orchestrator_id', $orchestrator->getKey())
@@ -54,7 +55,7 @@ describe('Get Team endpoint', function (): void {
             ->assertJsonStructure([
                 'data' => [
                     'id',
-                    'user_id',
+                    'project_id',
                     'name',
                     'description',
                     'orchestrator_id',
@@ -65,32 +66,34 @@ describe('Get Team endpoint', function (): void {
             ]);
     });
 
-    it('returns 403 for a team owned by another user', function (): void {
-        $owner = User::factory()->create();
-        $intruder = User::factory()->create();
+    it('returns 404 for a team of another project', function (): void {
+        $owner = Project::factory()->create();
+        $intruder = Project::factory()->create();
+        $intruderToken = projectToken($intruder);
         $orchestrator = AgentDefinition::factory()->create([
-            'user_id' => $owner->getKey(),
+            'project_id' => $owner->getKey(),
             'mode' => 'primary',
         ]);
         $team = Team::factory()->create([
-            'user_id' => $owner->getKey(),
+            'project_id' => $owner->getKey(),
             'name' => 'Secret team',
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
 
-        $response = $this->actingAs($intruder)->getJson("/api/v1/teams/{$team->getKey()}");
+        $response = $this->withToken($intruderToken)->getJson("/api/v1/teams/{$team->getKey()}");
 
         $response
-            ->assertForbidden()
-            ->assertJsonPath('error.type', 'access_denied')
+            ->assertNotFound()
+            ->assertJsonPath('error.type', 'not_found')
             ->assertJsonMissingPath('data')
             ->assertDontSee('Secret team');
     });
 
     it('returns 404 for a non-existent team', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
 
-        $response = $this->actingAs($user)->getJson('/api/v1/teams/team_doesnotexist');
+        $response = $this->withToken($token)->getJson('/api/v1/teams/team_doesnotexist');
 
         $response
             ->assertNotFound()
@@ -99,9 +102,10 @@ describe('Get Team endpoint', function (): void {
     });
 
     it('rejects a team route id with a foreign prefix', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
 
-        $response = $this->actingAs($user)->getJson('/api/v1/teams/agt_'.Str::ulid());
+        $response = $this->withToken($token)->getJson('/api/v1/teams/agt_'.Str::ulid());
 
         $response
             ->assertNotFound()
@@ -110,13 +114,14 @@ describe('Get Team endpoint', function (): void {
     });
 
     it('returns 401 for unauthenticated requests', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
         $orchestrator = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'mode' => 'primary',
         ]);
         $team = Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
 

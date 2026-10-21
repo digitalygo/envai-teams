@@ -16,6 +16,8 @@ final class ApiKeyResource extends JsonResource
     {
         return [
             'id' => $this->id,
+            'project_id' => $this->project_id,
+            'created_by_user_id' => $this->created_by_user_id,
             'name' => $this->name,
             'scopes' => $this->scopes,
             'expires_at' => $this->expires_at,

@@ -2,67 +2,73 @@
 
 declare(strict_types=1);
 
-use App\Filament\Resources\ApiKeys\Pages\ManageApiKeys;
 use App\Models\ApiKey;
+use App\Models\Project;
 use App\Models\User;
-use Livewire\Livewire;
+use Tests\Support\InteractsWithTenancy;
 
-describe('Api key admin list', function (): void {
-    it('lists only the authenticated user own keys', function (): void {
-        $user = User::factory()->create();
+uses(InteractsWithTenancy::class);
+
+describe('Retired api key admin list', function (): void {
+    it('retires the list surface and exposes no user key records', function (): void {
+        $superAdmin = User::factory()->superAdmin()->create();
         $other = User::factory()->create();
 
-        $mine = ApiKey::factory()->count(2)->create(['user_id' => $user->getKey()]);
-        $foreign = ApiKey::factory()->create(['user_id' => $other->getKey(), 'name' => 'foreign-key']);
+        $mineProject = Project::factory()->create();
+        $foreignProject = Project::factory()->create();
+        $mine = ApiKey::factory()->count(2)->create(['project_id' => $mineProject->getKey()]);
+        $foreign = ApiKey::factory()->create(['project_id' => $foreignProject->getKey(), 'name' => 'foreign-key']);
 
-        $this->actingAs($user);
+        $response = $this->actingAs($superAdmin)->get('/admin/api-keys');
 
-        Livewire::test(ManageApiKeys::class)
-            ->assertCanSeeTableRecords($mine)
-            ->assertCanNotSeeTableRecords([$foreign])
-            ->assertDontSee('foreign-key');
+        $response->assertNotFound();
+        expect($response->getContent())->not->toContain('foreign-key')
+            ->and(ApiKey::query()->count())->toBe(3)
+            ->and($mine[0]->fresh())->not->toBeNull()
+            ->and($foreign->fresh())->not->toBeNull();
     });
 
-    it('lists revoked and expired keys', function (): void {
-        $user = User::factory()->create();
+    it('does not list revoked and expired keys through a retired surface', function (): void {
+        $superAdmin = User::factory()->superAdmin()->create();
 
-        $active = ApiKey::factory()->create(['user_id' => $user->getKey(), 'expires_at' => now()->addMonth()]);
-        $expired = ApiKey::factory()->create(['user_id' => $user->getKey(), 'expires_at' => now()->subMonth()]);
-        $revoked = ApiKey::factory()->revoked()->create(['user_id' => $user->getKey()]);
+        $project = Project::factory()->create();
+        $active = ApiKey::factory()->create(['project_id' => $project->getKey(), 'expires_at' => now()->addMonth()]);
+        $expired = ApiKey::factory()->create(['project_id' => $project->getKey(), 'expires_at' => now()->subMonth()]);
+        $revoked = ApiKey::factory()->revoked()->create(['project_id' => $project->getKey()]);
 
-        $this->actingAs($user);
+        $this->actingAs($superAdmin)->get('/admin/api-keys')->assertNotFound();
 
-        Livewire::test(ManageApiKeys::class)
-            ->assertCanSeeTableRecords([$active, $expired, $revoked]);
+        expect($active->fresh())->not->toBeNull()
+            ->and($expired->fresh())->not->toBeNull()
+            ->and($revoked->fresh())->not->toBeNull();
     });
 
-    it('never renders the token hash, kid or plaintext token', function (): void {
-        $user = User::factory()->create();
+    it('never renders the token hash, kid, or plaintext token', function (): void {
+        $superAdmin = User::factory()->superAdmin()->create();
         $tokenHash = str_repeat('c', 64);
         $kid = 'sig_01JTESTKID';
 
         ApiKey::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => Project::factory()->create()->getKey(),
             'token_hash' => $tokenHash,
             'kid' => $kid,
         ]);
 
-        $this->actingAs($user);
+        $response = $this->actingAs($superAdmin)->get('/admin/api-keys');
 
-        $component = Livewire::test(ManageApiKeys::class);
-
-        $component->assertOk();
-        $component->assertDontSee($tokenHash, escape: false);
-        $component->assertDontSee($kid, escape: false);
-        expect($component->html())->not->toContain($tokenHash);
-        expect($component->html())->not->toContain($kid);
+        $response->assertNotFound();
+        expect($response->getContent())->not->toContain($tokenHash)
+            ->and($response->getContent())->not->toContain($kid);
     });
 
     it('keeps the api keys api response fields unchanged', function (): void {
         $user = User::factory()->create();
-        ApiKey::factory()->create(['user_id' => $user->getKey()]);
+        $project = $this->projectFor($user);
+        ApiKey::factory()->create(['project_id' => $project->getKey()]);
 
-        $response = $this->actingAs($user)->getJson('/api/v1/api-keys');
+        $response = $this->actingAs($user)
+            ->withHeader('X-Envai-Project-Id', $project->getKey())
+            ->getJson('/api/v1/api-keys');
 
         $response->assertOk();
         expect($response->json('data.0'))->toHaveKeys(['id', 'name', 'scopes', 'expires_at', 'revoked_at', 'created_at']);

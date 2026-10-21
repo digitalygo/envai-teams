@@ -28,15 +28,22 @@ func queueFixture(t *testing.T) (*Queue, string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	user, workspace := usage.ID("usr_"), usage.ID("wsp_")
-	mustExec(t, pool, `INSERT INTO users(id,name,email,password) VALUES($1,'fixture',$2,'not-a-login')`, user, user+"@example.test")
-	mustExec(t, pool, `INSERT INTO workspaces(id,user_id,name) VALUES($1,$2,'fixture')`, workspace, user)
+	projectID, workspace := usage.ID("prj_"), usage.ID("wsp_")
+	companyID := usage.ID("com_")
+	apiKeyID := projectKeyID(projectID)
+	mustExec(t, pool, `INSERT INTO companies(id,name,created_at,updated_at) VALUES($1,'fixture',clock_timestamp(),clock_timestamp())`, companyID)
+	mustExec(t, pool, `INSERT INTO projects(id,company_id,name,created_at,updated_at) VALUES($1,$2,'fixture',clock_timestamp(),clock_timestamp())`, projectID, companyID)
+	mustExec(t, pool, `INSERT INTO api_keys(id,project_id,name,token_hash,kid,created_at,updated_at) VALUES($1,$2,'fixture',repeat('a',64),$3,clock_timestamp(),clock_timestamp())`, apiKeyID, projectID, usage.ID("sig_"))
+	mustExec(t, pool, `INSERT INTO workspaces(id,project_id,name) VALUES($1,$2,'fixture')`, workspace, projectID)
 	mustExec(t, pool, `INSERT INTO wiki_workspace_state(workspace_id) VALUES($1)`, workspace)
 	t.Cleanup(func() {
-		_, _ = pool.Exec(context.Background(), `UPDATE wiki_operations SET status='completed' WHERE workspace_id=$1`, workspace)
+		_, _ = pool.Exec(context.Background(), `UPDATE wiki_operations SET status='completed' WHERE workspace_id=$1 AND project_id=$2`, workspace, projectID)
 		pool.Close()
 	})
-	return &Queue{DB: pool, Lease: 90 * time.Second}, user, workspace
+	return &Queue{DB: pool, Lease: 90 * time.Second}, projectID, workspace
+}
+func projectKeyID(projectID string) string {
+	return "key_" + strings.TrimPrefix(projectID, "prj_")
 }
 func mustExec(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
 	t.Helper()
@@ -44,16 +51,16 @@ func mustExec(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
 		t.Fatal(err)
 	}
 }
-func seedOperation(t *testing.T, q *Queue, user, workspace, kind string, sequence int) string {
+func seedOperation(t *testing.T, q *Queue, projectID, workspace, kind string, sequence int) string {
 	t.Helper()
 	id := usage.ID("wop_")
-	mustExec(t, q.DB.(*pgxpool.Pool), `INSERT INTO wiki_operations(id,user_id,workspace_id,kind,queue_sequence,idempotency_key,payload_hash,webhook_url) VALUES($1,$2,$3,$4,$5,$1,'fixture','fixture-encrypted')`, id, user, workspace, kind, sequence)
+	mustExec(t, q.DB.(*pgxpool.Pool), `INSERT INTO wiki_operations(id,project_id,api_key_id,workspace_id,kind,queue_sequence,idempotency_key,payload_hash,webhook_url) VALUES($1,$2,$3,$4,$5,$6,$1,'fixture','fixture-encrypted')`, id, projectID, projectKeyID(projectID), workspace, kind, sequence)
 	return id
 }
-func seedSource(t *testing.T, q *Queue, user, workspace, state string) string {
+func seedSource(t *testing.T, q *Queue, projectID, workspace, state string) string {
 	t.Helper()
 	id := usage.ID("wsrc_")
-	mustExec(t, q.DB.(*pgxpool.Pool), `INSERT INTO wiki_sources(id,workspace_id,user_id,original_name,mime_type,byte_size,original_sha256,storage_disk,storage_key,lifecycle,conversion_status,canonical_raw_path,ffs_handle,ffs_revision,created_at) VALUES($1,$2,$3,'source.md','text/markdown',1,$4,'fixture',$1,$5,'completed',$6,$7,1,clock_timestamp())`, id, workspace, user, strings.Repeat("0", 64), state, "raw/"+id+".md", "doc_"+id)
+	mustExec(t, q.DB.(*pgxpool.Pool), `INSERT INTO wiki_sources(id,workspace_id,project_id,api_key_id,original_name,mime_type,byte_size,original_sha256,storage_disk,storage_key,lifecycle,conversion_status,canonical_raw_path,ffs_handle,ffs_revision,created_at) VALUES($1,$2,$3,$4,'source.md','text/markdown',1,$5,'fixture',$1,$6,'completed',$7,$8,1,clock_timestamp())`, id, workspace, projectID, projectKeyID(projectID), strings.Repeat("0", 64), state, "raw/"+id+".md", "doc_"+id)
 	return id
 }
 func claimOperation(t *testing.T, q *Queue) *Operation {

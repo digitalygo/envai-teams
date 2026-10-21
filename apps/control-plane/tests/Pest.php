@@ -5,6 +5,9 @@ declare(strict_types=1);
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
 use App\Models\MediaStorageObject;
+use App\Models\Project;
+use App\Models\User;
+use App\Services\Auth\ApiKeyService;
 use App\Services\FakeFilesystem\Exceptions\FakeFilesystemException;
 use App\Services\Media\MediaObjectJournal;
 use Tests\TestCase;
@@ -14,6 +17,13 @@ pest()->extend(TestCase::class);
 pest()->beforeEach(function (): void {
     $this->withHeaders(['X-Envai-Contract-Version' => '3']);
 })->in('Feature/Http/Actions/v1/Wiki');
+
+function projectToken(Project $project, ?User $creator = null, string $name = 'Test key'): string
+{
+    [, $token] = app(ApiKeyService::class)->createForProject($project, $creator, $name, null, 'never');
+
+    return $token;
+}
 
 function assignGenerationDeadline(ImageGenerationRequestRecord $record, ?DateTimeInterface $expiresAt = null): void
 {

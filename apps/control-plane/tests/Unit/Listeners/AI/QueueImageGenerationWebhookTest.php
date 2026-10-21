@@ -9,19 +9,24 @@ use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Enums\GenerationStatus;
 use Illuminate\Support\Facades\Bus;
 
+function queuedWebhookRecord(): ImageGenerationRequestRecord
+{
+    return ImageGenerationRequestRecord::factory()->create([
+        'model' => 'google/nano-banana-2',
+        'webhook_url' => 'https://example.com/webhook',
+        'callback_token' => '',
+        'provider' => 'replicate',
+        'status' => GenerationStatus::Succeeded,
+        'submitted_at' => now(),
+        'completed_at' => now(),
+        'result_payload' => ['model' => 'google/nano-banana-2', 'images' => []],
+    ]);
+}
+
 it('dispatches DeliverImageGenerationWebhook when ImageGenerationFinalized event fires', function (): void {
     Bus::fake();
 
-    $record = new ImageGenerationRequestRecord;
-    $record->model = 'google/nano-banana-2';
-    $record->webhook_url = 'https://example.com/webhook';
-    $record->callback_token = '';
-    $record->provider = 'replicate';
-    $record->status = GenerationStatus::Succeeded;
-    $record->submitted_at = now();
-    $record->completed_at = now();
-    $record->result_payload = ['model' => 'google/nano-banana-2', 'images' => []];
-    $record->save();
+    $record = queuedWebhookRecord();
 
     $event = new ImageGenerationFinalized(
         requestId: (string) $record->getKey(),
@@ -39,16 +44,7 @@ it('dispatches DeliverImageGenerationWebhook when ImageGenerationFinalized event
 it('dispatches only one job per event', function (): void {
     Bus::fake();
 
-    $record = new ImageGenerationRequestRecord;
-    $record->model = 'google/nano-banana-2';
-    $record->webhook_url = 'https://example.com/webhook';
-    $record->callback_token = '';
-    $record->provider = 'replicate';
-    $record->status = GenerationStatus::Succeeded;
-    $record->submitted_at = now();
-    $record->completed_at = now();
-    $record->result_payload = ['model' => 'google/nano-banana-2', 'images' => []];
-    $record->save();
+    $record = queuedWebhookRecord();
 
     $event = new ImageGenerationFinalized(
         requestId: (string) $record->getKey(),

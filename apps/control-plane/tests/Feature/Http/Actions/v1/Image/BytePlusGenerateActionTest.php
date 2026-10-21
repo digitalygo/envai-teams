@@ -5,16 +5,18 @@ declare(strict_types=1);
 use App\Models\ImageGenerationDeliveryEvent;
 use App\Models\ImageGenerationProviderEvent;
 use App\Models\ImageGenerationRequestRecord;
-use App\Models\User;
 use App\Services\AI\Enums\ClientWebhookDeliveryStatus;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
+use Tests\Support\InteractsWithMediaTenancy;
+
+uses(InteractsWithMediaTenancy::class);
 
 beforeEach(function (): void {
     Http::fake(['https://example.com/webhook' => Http::response('', 204)]);
     config()->set('services.byteplus.api_key', 'test-byteplus-key');
     config()->set('services.byteplus.base_url', 'https://ark.ap-southeast.bytepluses.com/api/v3');
-    $this->actingAs(User::factory()->create());
+    $this->prepareMediaProject();
 });
 
 function fakeBytePlusB64Success(int $imageCount = 1, string $format = 'png'): void

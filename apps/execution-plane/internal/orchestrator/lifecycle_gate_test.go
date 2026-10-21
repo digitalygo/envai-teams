@@ -113,7 +113,7 @@ type gatedClientToolsRegistry struct {
 	once    sync.Once
 }
 
-func (r *gatedClientToolsRegistry) ForUser(context.Context, string) ([]clienttools.Definition, error) {
+func (r *gatedClientToolsRegistry) ForProject(context.Context, string) ([]clienttools.Definition, error) {
 	r.once.Do(func() { close(r.entered) })
 	<-r.release
 	return nil, nil

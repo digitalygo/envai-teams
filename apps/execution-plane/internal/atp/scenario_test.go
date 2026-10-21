@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chat"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
@@ -22,7 +23,7 @@ import (
 )
 
 const (
-	scenarioUserID      = "usr_1"
+	scenarioProjectID   = "prj_test"
 	scenarioWorkspaceID = "wsp_1"
 	scenarioChatID      = "cht_01J5ABCDEFGHJKMNPQRSTVWXYZ"
 	scenarioModel       = "model_test"
@@ -125,7 +126,7 @@ type testRegistry struct {
 	defs []clienttools.Definition
 }
 
-func (r *testRegistry) ForUser(context.Context, string) ([]clienttools.Definition, error) {
+func (r *testRegistry) ForProject(context.Context, string) ([]clienttools.Definition, error) {
 	return r.defs, nil
 }
 
@@ -217,7 +218,7 @@ func newHarness(t *testing.T, provider orchestrator.Provider, configure func(*or
 		RequestSigner:     testSigner{},
 	})
 	t.Cleanup(mgr.Close)
-	c, err := mgr.GetOrCreate(context.Background(), scenarioUserID, scenarioWorkspaceID, scenarioChatID)
+	c, err := mgr.GetOrCreate(context.Background(), scenarioProjectID, scenarioWorkspaceID, scenarioChatID)
 	if err != nil {
 		t.Fatalf("GetOrCreate() error = %v", err)
 	}
@@ -226,7 +227,8 @@ func newHarness(t *testing.T, provider orchestrator.Provider, configure func(*or
 
 func (h *harness) start(t *testing.T, message string) {
 	t.Helper()
-	if err := h.chat.StartTurn(context.Background(), message); err != nil {
+	ctx := auth.WithIdentity(context.Background(), auth.Identity{ProjectID: scenarioProjectID, KeyID: "key_test"})
+	if err := h.chat.StartTurn(ctx, message); err != nil {
 		t.Fatalf("StartTurn(%q) error = %v", message, err)
 	}
 }
@@ -378,21 +380,21 @@ func TestScenarioUnionMatchesCapabilities(t *testing.T) {
 
 	h.start(t, "Prima richiesta")
 	request := waitForType(t, h.chat, orchestrator.EventAgentToolRequest)
-	if err := h.chat.SteerTurn("vai avanti", ""); err != nil {
+	if err := h.chat.SteerTurn("vai avanti", "", "key_actor"); err != nil {
 		t.Fatalf("SteerTurn() error = %v", err)
 	}
 	callID, _ := request.Payload["call_id"].(string)
 	if callID == "" {
 		t.Fatal("agent.tool.request without call_id")
 	}
-	if err := h.chat.ResolveClientTool(callID, `{"sent":true}`, false); err != nil {
+	if err := h.chat.ResolveClientTool(callID, `{"sent":true}`, false, "key_actor"); err != nil {
 		t.Fatalf("ResolveClientTool() error = %v", err)
 	}
 	waitTerminal(t, h.chat, 1)
 
 	h.start(t, "CANCEL please")
 	<-cancelStarted
-	if err := h.chat.CancelTurn(); err != nil {
+	if err := h.chat.CancelTurn("key_actor"); err != nil {
 		t.Fatalf("CancelTurn() error = %v", err)
 	}
 	close(cancelRelease)
@@ -660,7 +662,7 @@ func TestToolKindScenariosStaySchemaValid(t *testing.T) {
 	waitTerminal(t, h.chat, 1)
 
 	h.start(t, "clients")
-	if err := h.chat.ResolveClientTool(clientRequestIDAt(t, h.chat, 0), `{"sent":false}`, true); err != nil {
+	if err := h.chat.ResolveClientTool(clientRequestIDAt(t, h.chat, 0), `{"sent":false}`, true, "key_actor"); err != nil {
 		t.Fatalf("ResolveClientTool() error = %v", err)
 	}
 	waitTerminal(t, h.chat, 2)

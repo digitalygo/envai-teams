@@ -33,15 +33,18 @@ import (
 // envelope (nil for events without an agent); Data is the sanitized metadata
 // payload.
 type Record struct {
-	ID          string
-	ChatID      string
-	WorkspaceID string
-	Seq         int64
-	TurnID      *string
-	Type        string
-	Ts          time.Time
-	Agent       json.RawMessage
-	Data        map[string]any
+	ID            string
+	ProjectID     string
+	APIKeyID      string
+	ActorAPIKeyID string
+	ChatID        string
+	WorkspaceID   string
+	Seq           int64
+	TurnID        *string
+	Type          string
+	Ts            time.Time
+	Agent         json.RawMessage
+	Data          map[string]any
 }
 
 // keepKeys is the metadata whitelist applied to the TOP level of every event
@@ -163,8 +166,8 @@ func NewPGWriter(db DBTX) *PGWriter {
 	return &PGWriter{db: db}
 }
 
-const insertEvent = `INSERT INTO chat_events (id, chat_id, workspace_id, seq, turn_id, type, ts, agent, data)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+const insertEvent = `INSERT INTO chat_events (id, project_id, api_key_id, actor_api_key_id, chat_id, workspace_id, seq, turn_id, type, ts, agent, data)
+VALUES ($1, $2, $3, NULLIF($4,''), $5, $6, $7, $8, $9, $10, $11, $12)
 ON CONFLICT (chat_id, seq) DO NOTHING`
 
 // Insert persists one sanitized record. The row id is the event's own id
@@ -187,9 +190,12 @@ func (w *PGWriter) Insert(ctx context.Context, rec Record) error {
 	if len(rec.Agent) > 0 {
 		agent = rec.Agent
 	}
+	if rec.ProjectID == "" || rec.APIKeyID == "" {
+		return errors.New("trace: project and api key attribution is required")
+	}
 	_, err = w.db.Exec(ctx, insertEvent,
-		rec.ID, rec.ChatID, rec.WorkspaceID, rec.Seq, rec.TurnID,
-		rec.Type, rec.Ts, agent, data,
+		rec.ID, rec.ProjectID, rec.APIKeyID, rec.ActorAPIKeyID, rec.ChatID,
+		rec.WorkspaceID, rec.Seq, rec.TurnID, rec.Type, rec.Ts, agent, data,
 	)
 	if err != nil {
 		return fmt.Errorf("trace: write seq %d chat %s: %w", rec.Seq, rec.ChatID, err)
