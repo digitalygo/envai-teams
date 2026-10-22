@@ -293,6 +293,144 @@ services:
             - gateway-dev-gomod:/gomodcache
             - gateway-dev-gocache:/gocache
 
+    console:
+        build:
+            context: ./apps/console
+            dockerfile: ../../Dockerfile.console
+            target: console-runtime
+        image: envai-console:local
+        user: "65534:65534"
+        working_dir: /srv
+        environment:
+            HOME: /tmp
+            XDG_CONFIG_HOME: /tmp/config
+            XDG_DATA_HOME: /tmp/data
+        expose:
+            - "8080"
+        tmpfs:
+            - /tmp:rw,noexec,nosuid,size=8m
+        networks:
+            - sail
+        healthcheck:
+            test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/console/"]
+            interval: 30s
+            timeout: 5s
+            start_period: 10s
+            retries: 3
+        restart: unless-stopped
+        deploy:
+            resources:
+                limits:
+                    cpus: "0.50"
+                    memory: 256M
+        security_opt:
+            - no-new-privileges:true
+        cap_drop:
+            - ALL
+        read_only: true
+        profiles:
+            - edge
+
+    console-tooling:
+        build:
+            context: ./apps/console
+            dockerfile: ../../Dockerfile.console
+            target: console-tooling
+        image: envai-console-tooling:local
+        user: "${WWWUSER:-1000}:${WWWGROUP:-1000}"
+        userns_mode: "${CONSOLE_USERNS_MODE:-private}"
+        working_dir: /workspace
+        command: ["bun", "run", "dev", "--", "--hostname", "0.0.0.0"]
+        environment:
+            BUN_INSTALL_CACHE_DIR: /bun-cache
+            HOME: /tmp
+            NEXT_TELEMETRY_DISABLED: "1"
+        volumes:
+            - "${CONSOLE_WORKSPACE:-./apps/console/.container-work}:/workspace"
+            - "${CONSOLE_WORKSPACE:-./apps/console/.container-work}-bun-cache:/bun-cache"
+            - ./apps/console/src:/workspace/src:ro
+            - ./apps/console/messages:/workspace/messages:ro
+            - ./apps/console/tests:/workspace/tests:ro
+            - ./apps/console/package.json:/workspace/package.json:ro
+            - ./apps/console/bun.lock:/workspace/bun.lock:ro
+            - ./apps/console/next.config.ts:/workspace/next.config.ts:ro
+            - ./apps/console/tsconfig.json:/workspace/tsconfig.json:ro
+            - ./apps/console/postcss.config.mjs:/workspace/postcss.config.mjs:ro
+            - ./apps/console/eslint.config.mjs:/workspace/eslint.config.mjs:ro
+            - ./apps/console/vitest.config.ts:/workspace/vitest.config.ts:ro
+            - ./apps/console/playwright.config.ts:/workspace/playwright.config.ts:ro
+            - ./apps/console/.prettierrc.json:/workspace/.prettierrc.json:ro
+            - ./apps/console/.prettierignore:/workspace/.prettierignore:ro
+            - "${CONSOLE_NODE_MODULES:-./apps/console/node_modules}:/workspace/node_modules"
+        tmpfs:
+            - /tmp:rw,noexec,nosuid,size=512m
+        networks:
+            - sail
+        restart: "no"
+        deploy:
+            resources:
+                limits:
+                    cpus: "1.50"
+                    memory: 4G
+        security_opt:
+            - no-new-privileges:true
+        cap_drop:
+            - ALL
+        read_only: true
+        profiles:
+            - console-dev
+
+    console-e2e:
+        build:
+            context: ./apps/console
+            dockerfile: ../../Dockerfile.console
+            target: console-e2e-tooling
+        image: envai-console-e2e:local
+        user: "${WWWUSER:-1000}:${WWWGROUP:-1000}"
+        userns_mode: "${CONSOLE_USERNS_MODE:-private}"
+        network_mode: none
+        working_dir: /workspace
+        command: ["bun", "run", "e2e", "--", "--output=/tmp/playwright-test-results"]
+        environment:
+            BUN_INSTALL_CACHE_DIR: /bun-cache
+            HOME: /tmp
+            NEXT_TELEMETRY_DISABLED: "1"
+            PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
+        volumes:
+            - "${CONSOLE_WORKSPACE:-./apps/console/.container-work}:/workspace"
+            - "${CONSOLE_WORKSPACE:-./apps/console/.container-work}-bun-cache:/bun-cache"
+            - ./apps/console/src:/workspace/src:ro
+            - ./apps/console/messages:/workspace/messages:ro
+            - ./apps/console/tests:/workspace/tests:ro
+            - ./apps/console/e2e:/workspace/e2e:ro
+            - ./apps/console/package.json:/workspace/package.json:ro
+            - ./apps/console/bun.lock:/workspace/bun.lock:ro
+            - ./apps/console/next.config.ts:/workspace/next.config.ts:ro
+            - ./apps/console/tsconfig.json:/workspace/tsconfig.json:ro
+            - ./apps/console/postcss.config.mjs:/workspace/postcss.config.mjs:ro
+            - ./apps/console/eslint.config.mjs:/workspace/eslint.config.mjs:ro
+            - ./apps/console/vitest.config.ts:/workspace/vitest.config.ts:ro
+            - ./apps/console/playwright.config.ts:/workspace/playwright.config.ts:ro
+            - ./apps/console/.prettierrc.json:/workspace/.prettierrc.json:ro
+            - ./apps/console/.prettierignore:/workspace/.prettierignore:ro
+            - "${CONSOLE_NODE_MODULES:-./apps/console/node_modules}:/workspace/node_modules"
+        tmpfs:
+            - /tmp:rw,noexec,nosuid,size=1g
+        shm_size: 1gb
+        restart: "no"
+        deploy:
+            resources:
+                limits:
+                    cpus: "2.00"
+                    memory: 4G
+        security_opt:
+            - no-new-privileges:true
+        cap_drop:
+            - ALL
+        read_only: true
+        profiles:
+            - console-dev
+
     # --- edge (optional, use directly via ports in dev) ---
     # Caddy routes by path so stream never goes through php.
     # In local dev you can call control-plane:80 and gateway:8081 directly.
@@ -303,8 +441,9 @@ services:
             dockerfile: ../../Dockerfile.edge
         image: envai-edge:local
         environment:
-            EDGE_ADDRESS: ":80"
+            CONSOLE_UPSTREAM: "console:8080"
             CONTROL_UPSTREAM: "control-plane:80"
+            EDGE_ADDRESS: ":80"
             EXECUTION_UPSTREAM: "gateway:8081"
         ports:
             - "${EDGE_PORT:-8111}:80"
@@ -312,6 +451,7 @@ services:
             - sail
         depends_on:
             - control-plane
+            - console
             - gateway
         profiles:
             - edge

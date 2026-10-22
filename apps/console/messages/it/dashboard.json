@@ -1,0 +1,40 @@
+{
+  "title": "Panoramica account",
+  "subtitle": "Profilo autenticato e stato della sessione corrente.",
+  "loading": "Caricamento del profilo…",
+  "account": {
+    "title": "Identità",
+    "name": "Nome",
+    "email": "Indirizzo email",
+    "id": "ID utente"
+  },
+  "status": {
+    "emailVerification": {
+      "title": "Verifica email",
+      "verified": "Verificata",
+      "unverified": "Non verificata",
+      "verifiedOn": "Verificata il {date}",
+      "unverifiedHint": "L'indirizzo email non risulta ancora verificato."
+    },
+    "session": {
+      "title": "Sessione",
+      "active": "Attiva",
+      "hint": "La sessione corrente è valida per questo account."
+    },
+    "globalAdmin": {
+      "title": "Amministrazione globale",
+      "active": "Attiva",
+      "inactive": "Non attiva",
+      "hint": "Flag globale della piattaforma, separato dai ruoli aziendali."
+    }
+  },
+  "logout": {
+    "action": "Esci",
+    "pending": "Chiusura della sessione in corso"
+  },
+  "errors": {
+    "sessionExpired": "La sessione è scaduta. Accedi di nuovo.",
+    "loadFailed": "Impossibile caricare il profilo. Riprova.",
+    "logoutFailed": "Chiusura della sessione non riuscita. La sessione potrebbe essere ancora attiva: riprova."
+  }
+}

@@ -36,6 +36,11 @@ tmp/
 /apps/control-plane/public/build
 /apps/control-plane/public/hot
 /apps/control-plane/public/storage
+/apps/console/.container-work*
+/apps/console/node_modules
+/apps/console/.next
+/apps/console/out
+/apps/console/coverage
 /apps/control-plane/storage/*.key
 /apps/control-plane/storage/pail
 /apps/execution-plane/gateway

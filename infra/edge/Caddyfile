@@ -6,6 +6,8 @@
 		format filter {
 			wrap json
 			fields {
+				request>headers>X-Csrf-Token delete
+				request>headers>X-Xsrf-Token delete
 				request>uri query {
 					replace signature REDACTED
 					replace callback_token REDACTED
@@ -21,6 +23,28 @@
 	@healthz path /healthz
 	handle @healthz {
 		respond "OK" 200
+	}
+
+	@console_page_no_slash {
+		path_regexp console_page ^/console/.+[^/]$
+		not path_regexp console_asset \.[^/]+$
+	}
+	handle @console_page_no_slash {
+		redir {path}/ 308
+	}
+
+	@console_root path_regexp console_root_path ^/console$
+	redir @console_root /console/ 308
+
+	@console path_regexp console_path ^/console/.*$
+	handle @console {
+		reverse_proxy {$CONSOLE_UPSTREAM:console:8080}
+	}
+
+	@auth path /api/v1/auth /api/v1/auth/*
+	handle @auth {
+		header Cache-Control "no-store"
+		reverse_proxy {$CONTROL_UPSTREAM:control-plane:80}
 	}
 
 	@execution path /api/v1/chats* /api/v1/capabilities /api/v1/atp/v3/*

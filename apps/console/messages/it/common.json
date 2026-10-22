@@ -1,0 +1,21 @@
+{
+  "meta": {
+    "title": "Console Envai Teams",
+    "description": "Console Envai Teams per il profilo account, la verifica dell'email e la sessione."
+  },
+  "brand": {
+    "name": "Envai Teams",
+    "product": "console"
+  },
+  "status": {
+    "loading": "Caricamento in corso…",
+    "redirecting": "Reindirizzamento in corso…"
+  },
+  "actions": {
+    "retry": "Riprova"
+  },
+  "errors": {
+    "network": "Impossibile contattare il server. Controlla la connessione e riprova.",
+    "server": "Si è verificato un problema del server. Riprova tra qualche istante."
+  }
+}

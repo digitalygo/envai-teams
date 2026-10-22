@@ -58,7 +58,7 @@ Every operational resource belongs to a project inside a company rather than to 
 
 ## Out of scope
 
-- Any new user interface or administrative dashboard in this delivery.
+- Any new user interface or administrative dashboard in this delivery. A separate, later console limited to signing in, viewing a basic account dashboard, and signing out does not change this expectation and adds no management screens or new access rights.
 - Moving projects between companies or transferring resources between projects.
 - Retaining message, prompt, or file content after a company, project, workspace, or chat is deleted, or extending media retention windows.
 - Automatic migration or reassignment of pre-existing personal data into companies or projects.

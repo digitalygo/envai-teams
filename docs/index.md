@@ -53,7 +53,7 @@ Pick the path that matches your role. Both entry guides prepare `BASE_URL` and `
 ## Self-hosting and contributing
 
 - Self-hosting: [Deployment](self-hosting/deployment.md), [Upgrades](self-hosting/upgrades.md), [Tenancy cutover and migration runbook](self-hosting/tenancy-cutover-runbook.md), and [Troubleshooting](self-hosting/troubleshooting.md) cover database and Redis topology, migrations, recovery spools, and operational constraints.
-- Contributing: [Development workflow](contributing/development.md) and [Testing](contributing/testing.md) explain how to work on the Laravel and Go codebases alongside [.github/CONTRIBUTING.md](../.github/CONTRIBUTING.md) and [AGENTS.md](../AGENTS.md).
+- Contributing: [Development workflow](contributing/development.md) and [Testing](contributing/testing.md) explain how to work on the Laravel and Go codebases, and [Console foundation](contributing/console.md) explains the Next.js account console alongside [.github/CONTRIBUTING.md](../.github/CONTRIBUTING.md) and [AGENTS.md](../AGENTS.md).
 
 ## Repository runbooks and historical design notes
 

@@ -100,7 +100,7 @@ Table and column names below are indicative. The invariants are normative.
 - Email addresses are normalized and globally unique. Email verification and password reset are mandatory flows. Public registration must not be exposed before both exist.
 - Login, registration, company creation, invitation, and password reset are rate limited. Failed authentication never reveals whether an email exists.
 - A presented bearer is validated as a project key only. If it fails, the request fails with 401 and never falls back to a session in the same browser, so a super admin session cannot be inherited by a key request.
-- No new user interface is delivered. The surface is JSON API for the existing frontend.
+- No new user interface is delivered by the tenancy delivery. The surface is JSON API for the existing frontend. The later `apps/console` foundation (see the console contributor guide in `docs/contributing/console.md`) is the only added interface: a basic account session UI limited to login, an authenticated dashboard, and logout over the existing cookie session and CSRF endpoints. It adds no principal, endpoint, or permission, and the matrix above and session-versus-key separation stay unchanged.
 
 ### Registration, invitations, and company bootstrap
 
@@ -180,7 +180,7 @@ Table and column names below are indicative. The invariants are normative.
 
 ### Admin panel and legacy surfaces
 
-- `/admin` is reachable only by super admins. The Filament API key resource and any user-scoped key creation page are retired. No new panel is built, and key management stays on the session-authenticated API.
+- `/admin` is reachable only by super admins. The Filament API key resource and any user-scoped key creation page are retired. No new panel is built, and key management stays on the session-authenticated API. The `apps/console` account session UI is not an admin panel and does not change `/admin` access.
 - No code path, factory, scenario, development command, or fixture may keep a user-scoped resource, key, or tool. Fixtures never print credentials.
 
 ### Schema authority, grants, seeding, and rollout
@@ -266,7 +266,7 @@ Table and column names below are indicative. The invariants are normative.
 
 ## Constraints / non-goals
 
-- No new frontend, panel, OAuth, SSO, or MFA.
+- No new frontend, panel, OAuth, SSO, or MFA in the tenancy delivery. The only later exception is the basic `apps/console` login, dashboard, and logout session UI. It authorizes no management or CRUD screens (companies, projects, members, keys, agents, teams, or tools), no signup or password reset pages, no billing or paid operations, and no OAuth, SSO, or MFA.
 - No project transfer between companies and no resource transfer between projects.
 - No backfill or automatic migration of pre-existing personal data.
 - No rescope of model or provider accounts and no per-project provider credentials.
