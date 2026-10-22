@@ -6,6 +6,8 @@ ARG WWWGROUP
 ARG NODE_VERSION=24
 ARG MYSQL_CLIENT="mysql-client"
 ARG POSTGRES_VERSION=18
+ARG PHP_APT_VERSION="8.5.12-1+ubuntu24.04.1+deb.sury.org+1"
+ARG PHP_REDIS_APT_VERSION="6.3.0-2+ubuntu24.04.1+deb.sury.org+1"
 
 WORKDIR /var/www/html
 
@@ -29,31 +31,35 @@ RUN apt-get update && apt-get upgrade -y \
     && apt-get update \
     && apt-get install -y \
         libgd3 \
-        php8.5-cli \
-        php8.5-dev \
-        php8.5-pgsql \
-        php8.5-sqlite3 \
-        php8.5-gd \
-        php8.5-curl \
-        php8.5-mongodb \
-        php8.5-imap \
-        php8.5-mysql \
-        php8.5-mbstring \
-        php8.5-xml \
-        php8.5-zip \
-        php8.5-bcmath \
-        php8.5-soap \
-        php8.5-intl \
-        php8.5-readline \
-        php8.5-ldap \
-        php8.5-msgpack \
-        php8.5-igbinary \
-        php8.5-redis \
+        php8.5-cli=${PHP_APT_VERSION} \
+        php8.5-dev=${PHP_APT_VERSION} \
+        php8.5-common=${PHP_APT_VERSION} \
+        php8.5-pgsql=${PHP_APT_VERSION} \
+        php8.5-sqlite3=${PHP_APT_VERSION} \
+        php8.5-gd=${PHP_APT_VERSION} \
+        php8.5-curl=${PHP_APT_VERSION} \
+        php8.5-mongodb=2.5.3-1+ubuntu24.04.1+deb.sury.org+1 \
+        php8.5-imap=3:1.0.3-2+ubuntu24.04.1+deb.sury.org+1 \
+        php8.5-mysql=${PHP_APT_VERSION} \
+        php8.5-mbstring=${PHP_APT_VERSION} \
+        php8.5-xml=${PHP_APT_VERSION} \
+        php8.5-zip=${PHP_APT_VERSION} \
+        php8.5-bcmath=${PHP_APT_VERSION} \
+        php8.5-soap=${PHP_APT_VERSION} \
+        php8.5-intl=${PHP_APT_VERSION} \
+        php8.5-readline=${PHP_APT_VERSION} \
+        php8.5-ldap=${PHP_APT_VERSION} \
+        php8.5-msgpack=1:3.0.0-2+ubuntu24.04.1+deb.sury.org+1 \
+        php8.5-igbinary=3.2.16-6+ubuntu24.04.1+deb.sury.org+1 \
+        php8.5-redis=${PHP_REDIS_APT_VERSION} \
         #php8.5-swoole \
-        php8.5-memcached \
-        php8.5-pcov \
-        php8.5-imagick \
-        php8.5-xdebug \
+        php8.5-memcached=3.4.0-1+ubuntu24.04.1+deb.sury.org+1 \
+        php8.5-pcov=1.0.12-2+ubuntu24.04.1+deb.sury.org+1 \
+        php8.5-imagick=3.8.1-1+ubuntu24.04.1+deb.sury.org+1 \
+        php8.5-xdebug=3.5.3-1+ubuntu24.04.1+deb.sury.org+1 \
+    && test "$(dpkg-query -W -f='${Version}' php8.5-cli)" = "${PHP_APT_VERSION}" \
+    && php -r 'exit(PHP_VERSION === "8.5.12" ? 0 : 1);' \
+    && [ "$(php -m | grep -cxE 'redis|intl|pcntl')" -eq 3 ] \
     && curl -sLS https://getcomposer.org/installer | php -- --install-dir=/usr/bin/ --filename=composer \
     && curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg \
     && echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_$NODE_VERSION.x nodistro main" > /etc/apt/sources.list.d/nodesource.list \

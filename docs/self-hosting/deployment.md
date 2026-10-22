@@ -14,16 +14,16 @@ This repository builds and publishes three production container images from the 
 
 The repository does not ship a turnkey production Compose file, Docker Swarm stack, or Kubernetes manifest. Root `compose.yaml` is a local development stack built around `apps/control-plane/docker/8.5` (Laravel Sail) with local bind mounts and development credentials; never deploy root `compose.yaml` in production.
 
-Publishing a release through `.github/workflows/docker-publish.yml` builds, scans, signs, and pushes the three images to GitHub Container Registry (`alpha` channel from `alpha`, `beta` from `beta`, and `stable` from `main`), but release publication does not deploy any environment. Operators supply their own container orchestrator, secret materialization, TLS termination, and datastore provisioning.
+Publishing a release through `.github/workflows/docker-publish.yml` builds, scans, and pushes the three images to GitHub Container Registry (`alpha` channel from `alpha`, `beta` from `beta`, and `stable` from `main`). That workflow does not configure an image signer or attestation step. Release publication does not deploy any environment. Operators supply their own container orchestrator, secret materialization, TLS termination, and datastore provisioning.
 
-> [!warning]
-> **Known production migration blocker (`2026_08_23_000001_seed_default_team.php`)**: The migration `apps/control-plane/database/migrations/2026_08_23_000001_seed_default_team.php` inserts a demo user (`demo@envai.local`), four demo agent definitions, and a demo team with known credentials whenever `APP_ENV` is not `testing` and the database name is not `testing`. Running `php artisan migrate --force` unmodified on a fresh non-testing database creates that known demo account. As recorded in the [PostgreSQL and Redis deployment runbook](../envai-aaas-postgres-redis-deployment.md), do not run blind production migrations until this seeding logic has been refactored out of `database/migrations/` into a local-only seeder and verified.
+> [!note]
+> **Demo seeding moved out of migrations**: `apps/control-plane/database/migrations/2026_08_23_000001_seed_default_team.php` keeps its historical filename but is inert: it writes and deletes nothing in any environment. The demo user, agent definitions, team and members now live in the explicitly invoked `Database\Seeders\DemoTeamSeeder`, which is a no-op outside `APP_ENV=local` and preserves existing rows. `php artisan migrate --force` does not provision the known demo credentials. Other historical migrations may still write data, for example the model catalog rows inserted by `2026_08_23_000002_seed_models.php`; this note covers only the demo fixtures. Run `php artisan db:seed --class=DemoTeamSeeder` only on a local database when those fixtures are wanted.
 
 ## Preflight decisions before go-live
 
 Resolve and record these architectural requirements before starting production services:
 
-1. **Demo migration blocker**: Confirm that `2026_08_23_000001_seed_default_team.php` has been remediated so production migrations create schema only and never insert known demo credentials.
+1. **Demo seeding contract**: Confirm the target release keeps `2026_08_23_000001_seed_default_team.php` inert and ships `Database\Seeders\DemoTeamSeeder` as a local-only, explicitly invoked seeder, so production migrations do not provision known demo credentials.
 2. **Release image pinning**: Pin `control-plane`, `execution-plane`, and `edge` to immutable `@sha256:...` digests produced by the same release tag. Never mix component versions or deploy mutable branch tags.
 3. **PgBouncer transaction pooling**: The repository contract (`AGENTS.md` and `DRC-envai-aaas-control-execution-plane.md`) requires the Go execution gateway to connect through PgBouncer on port `6432` in `transaction` pool mode (`DATABASE_URL`), while the Laravel control plane connects directly to PostgreSQL (`5432`). An observed alpha deployment connected Go directly to PostgreSQL as an explicit alpha-only deviation; a production deployment must either run PgBouncer in transaction mode in front of PostgreSQL or formally supersede that directive before go-live.
 4. **Shared nonpersistent Redis**: Provision a single shared Redis instance with `--save "" --appendonly no`, `maxmemory-policy noeviction`, no RDB snapshots, no AOF, no persistent volume mount, and no backups.
@@ -163,7 +163,7 @@ To bootstrap the first user account and API key:
    podman exec -it "$CONTROL_PLANE_CONTAINER" php artisan make:filament-user --panel=admin
    ```
 
-   Docker users replace `podman` with `docker`. Other orchestrators (`kubectl exec`, Swarm) need an equivalent command. Enter the user's name, email address, and password at the interactive prompts; do not pass literal passwords on the command line. Complete this only after the known production migration blocker above is resolved.
+   Docker users replace `podman` with `docker`. Other orchestrators (`kubectl exec`, Swarm) need an equivalent command. Enter the user's name, email address, and password at the interactive prompts; do not pass literal passwords on the command line. Complete this only after confirming the demo seeding contract above.
 2. In `apps/control-plane/app/Models/User.php`, `canAccessPanel()` allows any persisted user record (`$panel->getId() === 'admin' && $this->getKey() !== null`) to sign in to the panel. There is no separate administrator role tier; panel sign-in and API resource ownership share the same `users` table.
 3. Open `https://<your-envai-origin>/admin/login` in a browser and sign in with the credentials you just created.
 4. Navigate to `https://<your-envai-origin>/admin/api-keys`, create an API key with your chosen name and expiration (`30d`, `90d`, `1y`, or `never`), and copy the `envai_sk_...` bearer token immediately from the one-time modal.

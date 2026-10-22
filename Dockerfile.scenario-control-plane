@@ -1,4 +1,4 @@
-FROM php:8.5-cli@sha256:9ebdf4c28ab12c02085e171c31e22ac5f7bbb6a9f6927e3bc3dfe7ee23df51e0
+FROM php:8.5.12-cli@sha256:595a7cbb1e0547336319f228c4dc991c2a199350ab12b1c8fda05f73abd06e6b
 
 COPY --from=composer:2.10.3@sha256:af98f42dfff7c68ba8d53c2164fd9fde1087b7d449514baa38c418b1f6bc4bac /usr/bin/composer /usr/bin/composer
 
@@ -7,6 +7,7 @@ ENV COMPOSER_ALLOW_SUPERUSER=1 \
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libfreetype6-dev libicu-dev libjpeg62-turbo-dev libpng-dev libpq-dev libwebp-dev libzip-dev \
+    && php -r 'exit(PHP_VERSION === "8.5.12" ? 0 : 1);' \
     && docker-php-ext-configure gd --with-freetype --with-jpeg --with-webp \
     && docker-php-ext-install bcmath gd intl pdo_pgsql zip pcntl \
     && curl -fsSL https://pecl.php.net/get/redis-6.3.0.tgz -o /tmp/redis.tgz \
@@ -14,6 +15,8 @@ RUN apt-get update \
     && mkdir -p /usr/src/php/ext/redis \
     && tar -xzf /tmp/redis.tgz -C /usr/src/php/ext/redis --strip-components=1 \
     && docker-php-ext-install redis \
+    && php -r 'exit(PHP_VERSION === "8.5.12" ? 0 : 1);' \
+    && [ "$(php -m | grep -cxE 'bcmath|gd|intl|pdo_pgsql|zip|pcntl|redis')" -eq 7 ] \
     && rm -rf /var/lib/apt/lists/* /tmp/redis.tgz
 
 WORKDIR /app
