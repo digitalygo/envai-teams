@@ -42,7 +42,7 @@ Built-in prompt instructions injected into runtime subagent system prompts live 
 
 ## Build and test commands
 
-The minimal production `gateway` container image does not include the Go toolchain. Local Go builds and tests run either inside the `gateway-dev` toolchain container through the root `Makefile` (which maps the host UID/GID via `WWWUSER` and `WWWGROUP`) or directly on the host with Go `1.26.9`. Do not use `vendor/bin/sail`.
+The minimal production `gateway` container image does not include the Go toolchain. Local Go builds and tests run either inside the `gateway-dev` toolchain container through the root `Makefile` (which maps the host UID/GID via `WWWUSER` and `WWWGROUP`) or directly on the host with Go `1.26.10`. Do not use `vendor/bin/sail`.
 
 From the repository root, use these `make` targets:
 
