@@ -85,8 +85,8 @@ jobs:
       - name: Install Composer dependencies
         run: composer install --no-interaction --no-progress --prefer-dist
 
-      - name: Install audio conversion tools
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg poppler-utils qpdf
+      - name: Provision audio and PDF conversion tools
+        run: python3 ../../.github/scripts/provision-media-tools.py
 
       - name: Run tests
         run: php artisan test --compact
