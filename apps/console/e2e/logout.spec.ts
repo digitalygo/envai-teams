@@ -42,7 +42,7 @@ test.describe('logout flow', () => {
     await page.getByLabel('Indirizzo email').fill('ada@example.com');
     await page.getByLabel('Password').fill('secret-value');
     await page.getByRole('button', { name: 'Accedi' }).click();
-    await expect(page).toHaveURL(/\/console\/dashboard\/?$/);
+    await expect(page).toHaveURL(/\/console\/dashboard\/?(\?.*)?$/);
     await expect(page.getByText(demoUser.name).first()).toBeVisible();
   });
 
@@ -78,7 +78,7 @@ test.describe('logout flow', () => {
     await expect(appAlert(page)).toHaveText(
       'Chiusura della sessione non riuscita. La sessione potrebbe essere ancora attiva: riprova.',
     );
-    await expect(page).toHaveURL(/\/console\/dashboard\/?$/);
+    await expect(page).toHaveURL(/\/console\/dashboard\/?(\?.*)?$/);
     await expect(page.getByText(demoUser.name).first()).toBeVisible();
   });
 

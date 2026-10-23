@@ -17,12 +17,15 @@ vi.mock('next/navigation', () => ({
     prefetch: vi.fn(),
     back: vi.fn(),
   }),
+  usePathname: () => '/account',
+  useSearchParams: () => new URLSearchParams(''),
 }));
 
 vi.mock('@/lib/auth/service', () => ({
   fetchMe: vi.fn(),
   login: vi.fn(),
   logoutSession: vi.fn(),
+  sendEmailVerificationNotification: vi.fn(),
 }));
 
 const mockedLogin = vi.mocked(login);

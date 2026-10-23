@@ -87,7 +87,7 @@ test.describe('login page', () => {
     await page.getByLabel('Password').fill('secret-value');
     await page.getByRole('button', { name: 'Accedi' }).click();
 
-    await expect(page).toHaveURL(/\/console\/dashboard\/?$/);
+    await expect(page).toHaveURL(/\/console\/dashboard\/?(\?.*)?$/);
     await expect(page.getByText(demoUser.name).first()).toBeVisible();
 
     const csrfRequest = requestsTo(requests, '/auth/csrf')[0];
@@ -135,7 +135,7 @@ test.describe('login page', () => {
 
     await page.goto('/console/login/');
 
-    await expect(page).toHaveURL(/\/console\/dashboard\/?$/);
+    await expect(page).toHaveURL(/\/console\/dashboard\/?(\?.*)?$/);
     await expect(page.getByText(demoUser.name).first()).toBeVisible();
     expect(requestsTo(requests, '/auth/me').length).toBeGreaterThanOrEqual(1);
     await expect(page.getByLabel('Indirizzo email')).toHaveCount(0);

@@ -1,8 +1,9 @@
 'use client';
 
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { NextIntlClientProvider } from 'next-intl';
 import { useState, type ReactNode } from 'react';
+import { createQueryClient } from '@/lib/api/query-client';
 import { locale, type Messages } from '@/i18n/messages';
 
 type ProvidersProps = {
@@ -11,21 +12,18 @@ type ProvidersProps = {
 };
 
 export function Providers({ messages, children }: ProvidersProps) {
-  const [queryClient] = useState(
-    () =>
-      new QueryClient({
-        defaultOptions: {
-          queries: {
-            retry: false,
-            refetchOnWindowFocus: false,
-            staleTime: 30_000,
-          },
-          mutations: {
-            retry: false,
-            gcTime: 0,
-          },
-        },
-      }),
+  const [queryClient] = useState(() =>
+    createQueryClient({
+      queries: {
+        retry: false,
+        refetchOnWindowFocus: false,
+        staleTime: 30_000,
+      },
+      mutations: {
+        retry: false,
+        gcTime: 0,
+      },
+    }),
   );
 
   return (

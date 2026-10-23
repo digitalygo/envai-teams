@@ -10,13 +10,17 @@ import {
 
 export type LogoutOutcome = 'closed' | 'already-expired';
 
-async function fetchCsrfToken(): Promise<string> {
-  const response = await apiClient.get('/auth/csrf');
-  const parsed = csrfEnvelopeSchema.safeParse(response.data);
-  if (!parsed.success) {
-    throw new ApiError('server');
+export async function fetchCsrfToken(): Promise<string> {
+  try {
+    const response = await apiClient.get('/auth/csrf');
+    const parsed = csrfEnvelopeSchema.safeParse(response.data);
+    if (!parsed.success) {
+      throw new ApiError('server');
+    }
+    return parsed.data.data.csrf_token;
+  } catch (error) {
+    throw toApiError(error);
   }
-  return parsed.data.data.csrf_token;
 }
 
 export async function fetchMe(signal?: AbortSignal): Promise<AuthUser> {
@@ -63,5 +67,16 @@ export async function logoutSession(): Promise<LogoutOutcome> {
       return 'already-expired';
     }
     throw apiError;
+  }
+}
+
+export async function sendEmailVerificationNotification(): Promise<void> {
+  try {
+    const csrfToken = await fetchCsrfToken();
+    await apiClient.post('/auth/email/verification-notification', undefined, {
+      headers: { 'X-CSRF-TOKEN': csrfToken },
+    });
+  } catch (error) {
+    throw toApiError(error);
   }
 }

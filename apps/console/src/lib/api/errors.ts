@@ -1,7 +1,17 @@
 import axios from 'axios';
 
 export type ApiErrorKind =
-  'unauthenticated' | 'csrf' | 'validation' | 'rateLimit' | 'server' | 'network';
+  | 'unauthenticated'
+  | 'forbidden'
+  | 'emailNotVerified'
+  | 'notFound'
+  | 'conflict'
+  | 'csrf'
+  | 'validation'
+  | 'rateLimit'
+  | 'unavailable'
+  | 'server'
+  | 'network';
 
 export type ApiFieldErrors = Record<string, string[]>;
 
@@ -9,13 +19,20 @@ export class ApiError extends Error {
   readonly kind: ApiErrorKind;
   readonly status: number | null;
   readonly fields: ApiFieldErrors;
+  readonly apiType: string | null;
 
-  constructor(kind: ApiErrorKind, status: number | null = null, fields: ApiFieldErrors = {}) {
+  constructor(
+    kind: ApiErrorKind,
+    status: number | null = null,
+    fields: ApiFieldErrors = {},
+    apiType: string | null = null,
+  ) {
     super(kind);
     this.name = 'ApiError';
     this.kind = kind;
     this.status = status;
     this.fields = fields;
+    this.apiType = apiType;
   }
 }
 
@@ -23,15 +40,25 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-function extractDetails(data: unknown): unknown {
+function errorEnvelope(data: unknown): Record<string, unknown> | null {
   if (!isRecord(data)) {
-    return undefined;
+    return null;
   }
   const envelope = data.error;
   if (!isRecord(envelope)) {
-    return undefined;
+    return null;
   }
-  return envelope.details;
+  return envelope;
+}
+
+function extractApiType(data: unknown): string | null {
+  const envelope = errorEnvelope(data);
+  const type = envelope?.type;
+  return typeof type === 'string' ? type : null;
+}
+
+function extractDetails(data: unknown): unknown {
+  return errorEnvelope(data)?.details;
 }
 
 function normalizeFields(details: unknown): ApiFieldErrors {
@@ -49,9 +76,18 @@ function normalizeFields(details: unknown): ApiFieldErrors {
   return fields;
 }
 
-function kindForStatus(status: number): ApiErrorKind {
+function kindForStatus(status: number, apiType: string | null): ApiErrorKind {
   if (status === 401) {
     return 'unauthenticated';
+  }
+  if (status === 403) {
+    return apiType === 'email_not_verified' ? 'emailNotVerified' : 'forbidden';
+  }
+  if (status === 404) {
+    return 'notFound';
+  }
+  if (status === 409) {
+    return 'conflict';
   }
   if (status === 419) {
     return 'csrf';
@@ -61,6 +97,9 @@ function kindForStatus(status: number): ApiErrorKind {
   }
   if (status === 429) {
     return 'rateLimit';
+  }
+  if (status === 503) {
+    return 'unavailable';
   }
   return 'server';
 }
@@ -75,7 +114,8 @@ export function toApiError(error: unknown): ApiError {
   if (error.response === undefined) {
     return new ApiError('network');
   }
-  const kind = kindForStatus(error.response.status);
+  const apiType = extractApiType(error.response.data);
+  const kind = kindForStatus(error.response.status, apiType);
   const fields = kind === 'validation' ? normalizeFields(extractDetails(error.response.data)) : {};
-  return new ApiError(kind, error.response.status, fields);
+  return new ApiError(kind, error.response.status, fields, apiType);
 }

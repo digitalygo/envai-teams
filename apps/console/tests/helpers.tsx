@@ -1,9 +1,13 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
 import { NextIntlClientProvider } from 'next-intl';
 import { render, type RenderOptions, type RenderResult } from '@testing-library/react';
 import type { ReactElement, ReactNode } from 'react';
+import { apiClient } from '@/lib/api/client';
+import { createQueryClient } from '@/lib/api/query-client';
 import { messages } from '@/i18n/messages';
 import type { AuthUser } from '@/lib/auth/schemas';
+import type { Company, Project } from '@/lib/tenancy/schemas';
+import { createTenancyMockApi, type TenancyMockApi, type TenancyMockOptions } from './tenancy-mock';
 
 export const testUser: AuthUser = {
   id: 'usr_01j5abcdefghjkmnpqrstvwxyz',
@@ -24,18 +28,59 @@ export const unverifiedUser: AuthUser = {
   is_super_admin: true,
 };
 
+export const testCompany: Company = {
+  id: 'cmp_01j5abcdefghjkmnpqrstvwxyz',
+  name: 'Azienda Alpha',
+  created_by_user_id: testUser.id,
+  role: 'admin',
+  created_at: '2026-01-10T09:00:00.000000Z',
+  updated_at: '2026-02-11T09:00:00.000000Z',
+};
+
+export const testProject: Project = {
+  id: 'prj_01j5abcdefghjkmnpqrstvwxyz',
+  company_id: testCompany.id,
+  name: 'Progetto Demo',
+  description: 'Progetto di collaudo per la console di gestione.',
+  created_at: '2026-01-12T09:00:00.000000Z',
+  updated_at: '2026-02-12T09:00:00.000000Z',
+};
+
+export const secondaryCompany: Company = {
+  ...testCompany,
+  id: 'cmp_01j6abcdefghjkmnpqrstvwxyz',
+  name: 'Azienda Beta',
+  role: 'user',
+};
+
+export const secondaryProject: Project = {
+  ...testProject,
+  id: 'prj_01j6abcdefghjkmnpqrstvwxyz',
+  company_id: secondaryCompany.id,
+  name: 'Progetto Beta',
+  description: null,
+};
+
+export function setTenancyMock(options: TenancyMockOptions = {}): TenancyMockApi {
+  const mock = createTenancyMockApi(options);
+  apiClient.defaults.adapter = mock.adapter;
+  return mock;
+}
+
+const defaultTenancyMock = createTenancyMockApi();
+
+apiClient.defaults.adapter = defaultTenancyMock.adapter;
+
 export function createTestQueryClient(): QueryClient {
-  return new QueryClient({
-    defaultOptions: {
-      queries: {
-        retry: false,
-        refetchOnWindowFocus: false,
-        gcTime: Number.POSITIVE_INFINITY,
-        staleTime: 0,
-      },
-      mutations: {
-        retry: false,
-      },
+  return createQueryClient({
+    queries: {
+      retry: false,
+      refetchOnWindowFocus: false,
+      gcTime: Number.POSITIVE_INFINITY,
+      staleTime: 0,
+    },
+    mutations: {
+      retry: false,
     },
   });
 }

@@ -1,13 +1,25 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type { ApiError } from '@/lib/api/errors';
 import type { AuthUser, LoginCredentials } from '@/lib/auth/schemas';
-import { fetchMe, login, logoutSession, type LogoutOutcome } from '@/lib/auth/service';
+import {
+  fetchMe,
+  login,
+  logoutSession,
+  sendEmailVerificationNotification,
+  type LogoutOutcome,
+} from '@/lib/auth/service';
+import { clearManagementCache } from '@/lib/tenancy/query-keys';
 
 export const sessionQueryKey = ['auth', 'session'] as const;
+
+const loginMutationKey = ['auth', 'login'] as const;
+const logoutMutationKey = ['auth', 'logout'] as const;
+const resendVerificationMutationKey = ['auth', 'resend-verification'] as const;
 
 export async function clearCachedSession(queryClient: QueryClient): Promise<void> {
   await queryClient.cancelQueries({ queryKey: sessionQueryKey });
   queryClient.removeQueries({ queryKey: sessionQueryKey });
+  await clearManagementCache(queryClient);
 }
 
 export function useSession() {
@@ -53,6 +65,7 @@ export function sessionViewFor(session: SessionQueryState): SessionView {
 export function useLogin() {
   const queryClient = useQueryClient();
   return useMutation<AuthUser, ApiError, LoginCredentials>({
+    mutationKey: loginMutationKey,
     mutationFn: (credentials) => login(credentials),
     gcTime: 0,
     onMutate: async () => {
@@ -67,9 +80,17 @@ export function useLogin() {
 export function useLogout() {
   const queryClient = useQueryClient();
   return useMutation<LogoutOutcome, ApiError, void>({
+    mutationKey: logoutMutationKey,
     mutationFn: () => logoutSession(),
     onSuccess: async () => {
       await clearCachedSession(queryClient);
     },
+  });
+}
+
+export function useResendVerification() {
+  return useMutation<void, ApiError, void>({
+    mutationKey: resendVerificationMutationKey,
+    mutationFn: () => sendEmailVerificationNotification(),
   });
 }

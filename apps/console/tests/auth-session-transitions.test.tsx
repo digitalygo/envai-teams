@@ -2,6 +2,7 @@ import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { focusManager } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import commonMessages from '../messages/it/common.json';
 import dashboardMessages from '../messages/it/dashboard.json';
 import loginMessages from '../messages/it/login.json';
 import RootRedirectPage from '@/app/page';
@@ -22,12 +23,15 @@ vi.mock('next/navigation', () => ({
     prefetch: vi.fn(),
     back: vi.fn(),
   }),
+  usePathname: () => '/account',
+  useSearchParams: () => new URLSearchParams(''),
 }));
 
 vi.mock('@/lib/auth/service', () => ({
   fetchMe: vi.fn(),
   login: vi.fn(),
   logoutSession: vi.fn(),
+  sendEmailVerificationNotification: vi.fn(),
 }));
 
 const mockedFetchMe = vi.mocked(fetchMe);
@@ -74,7 +78,7 @@ describe('session transitions', () => {
     mockedFetchMe.mockReturnValue(pending.promise);
     renderWithProviders(<DashboardGate />, { queryClient });
 
-    expect(screen.getByText(dashboardMessages.loading)).toBeInTheDocument();
+    expect(screen.getByText(commonMessages.status.loading)).toBeInTheDocument();
     expect(screen.queryByText(cachedUser.name)).not.toBeInTheDocument();
 
     pending.resolve(freshUser);

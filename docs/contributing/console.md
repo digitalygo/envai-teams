@@ -1,29 +1,48 @@
 # Console foundation
 
-This guide covers `apps/console/`, the Next.js account console: what it is allowed to do, how it reaches the API, and which root `make` targets build, test, and package it.
+This guide covers `apps/console/`, the Next.js console: what it is allowed to do, how it reaches the API, and which root `make` targets build, test, and package it.
 
 Normative rules live in [AGENTS.md](../../AGENTS.md), [.github/CONTRIBUTING.md](../../.github/CONTRIBUTING.md), and the [Company and project tenancy directive](../../apps/control-plane/substrate/directives/auth/DRC-envai-company-project-tenancy.md). For general container conventions, see [Development workflow](development.md).
 
 ## Scope
 
-The console is a basic account session interface. The initial console includes:
+The console extends the original account interface with the project management screens described in the [console design research](../../substrate/traces/research/2026-10-22-console-design-competitors.md). The implemented scope below has been verified locally with both browser tests and the real Laravel and fake-filesystem services.
+
+Implemented foundation:
 
 - Login with email and password.
-- An authenticated dashboard for the signed-in user.
+- An authenticated account dashboard for the signed-in user.
 - Logout.
 
-The tenancy directive and expectation define `apps/console` as this basic session UI only. The following are not implemented in this foundation:
+Implemented project management:
 
-- Management or CRUD screens for companies, projects, members, API keys, agents, teams, tools, or workspaces.
-- Signup, invitation, email verification, or password reset pages. These do not exist yet. Sign in with an account that already exists.
-- OAuth, SSO, MFA, or any new principal, endpoint, or permission.
-- Any paid operation triggered through the UI.
+- Session-authenticated management of agents, prompts and JSON configuration, per-agent tool assignments, team composition, workspaces, text files, skills, and `MEMORY.md`.
+- A project-scoped read-only overview.
+- Project API key listing, creation with a token shown once, and confirmed revocation by human sessions that already have project access, including assigned company users.
+- Project creation by company admins or global super admins through the existing Laravel endpoint. The form requires a name and accepts an optional description; creation selects the new project without creating default resources.
 
-`/admin` stays reachable only by super admins through Laravel. The console never replaces it. The dashboard only displays the global super admin flag returned by the API. The full permission matrix and the separation between human sessions and project API keys are unchanged.
+Boundaries of the extension:
+
+- It reuses existing Laravel endpoints and the unchanged permission matrix. It adds no roles, API rights, backend endpoints, or contracts.
+- Skills, wiki, and memory are workspace-scoped. The browser never calls the fake filesystem directly; every file operation goes through Laravel HTTP endpoints with project authorization.
+- Protected managed wiki namespaces and in-use tombstones keep their current behavior.
+- No paid turns start automatically. Human sessions and project keys stay separate principals, and the UI never picks up a key on its own.
+- No company transfer, no new `maxTokens`, and no new storage versions.
+- Visual references (such as the research proposal) guide form and style only. Do not copy OpenRouter or other competitor assets.
+
+Not authorized and not claimed as implemented:
+
+- Management screens for companies, members, and invitations.
+- Signup, invitation, email verification, or password reset pages. Sign in with an account that already exists.
+- OAuth, SSO, MFA, or any new principal.
+
+The historical tenancy delivery statement of "no new frontend" stays true for that delivery. The [tenancy directive](../../apps/control-plane/substrate/directives/auth/DRC-envai-company-project-tenancy.md) records this extension as the current scope.
+
+`/admin` stays reachable only by super admins through Laravel. The console never replaces it. The full permission matrix and the separation between human sessions and project API keys are unchanged.
 
 ## What exists
 
-The dashboard shows account name, email, user id, email verification status, session status, and the global super admin flag, all read from `GET /api/v1/auth/me`. The root path redirects to the dashboard or the login page depending on the session.
+The project overview shows observed costs for today in UTC, invocation and recorded-turn counts, resource counts, and recent metadata events. Account details remain on the Account page. Company and project selectors preserve scope in URL query parameters. Authorized admins can open Nuovo progetto below the project selector or from the no-projects empty state; the creation page needs a company but no existing project. Failed submissions preserve the draft, and navigation is guarded while dirty or pending. Other accounts do not receive a creation action; Laravel remains authoritative for every request. An explicit unavailable scope shows an error instead of silently selecting another project. Agent and team editors support create, edit, and confirmed deletion. Workspace screens support create/edit and file browsing, text editing, confirmed deletion, skills under `/skills/<name>/SKILL.md`, and `/MEMORY.md`. The tool editor assigns agent tool names; it does not register project client tools. File operations use Laravel, never the raw fake-filesystem API.
 
 ## Architecture
 
@@ -31,7 +50,7 @@ The dashboard shows account name, email, user id, email verification status, ses
 | --- | --- |
 | Framework | Next.js App Router with `output: 'export'` (static files only) |
 | Base path | `/console`, with `trailingSlash: true` |
-| Pages | `/console/` (redirect), `/console/login/`, `/console/dashboard/` |
+| Pages | `/console/` (redirect), `/console/login/`, `/console/dashboard/`, `/console/account/`, `/console/agents/`, `/console/team/`, `/console/workspace/`, `/console/projects/new/`, `/console/api-keys/` |
 | Authentication | Existing Laravel cookie session and CSRF API, called from the browser |
 | Not used | NextAuth, server-side rendering, user data fetched at build time |
 | Language | A single Italian message catalog (`apps/console/messages/it/`) |
@@ -45,7 +64,7 @@ The browser calls same-origin relative URLs through `apps/console/src/lib/api/cl
 3. `GET /api/v1/auth/me` loads the user for the dashboard.
 4. Logout fetches a fresh CSRF token and calls `DELETE /api/v1/auth/session`. An already expired session counts as closed.
 
-No bearer API key is involved. Human sessions and project keys stay separate principals.
+No bearer API key is used to manage keys or authenticate the console. Human sessions and project keys stay separate principals. The Chiavi API section uses the existing project-scoped Laravel session endpoints and fixed `completions:write` scope. Expiry choices are 30 days, 90 days, one year, or never. The creation token is kept only in local ephemeral UI state and is not put in query or mutation cache, storage, URLs, or logs; dismissing it or leaving its scope removes it. Copying over HTTP may require manual selection because the clipboard API needs a secure context. Revocation requires a working Laravel Redis denylist connection, independently of `CACHE_STORE`.
 
 ## Edge routing
 
@@ -107,7 +126,7 @@ For a local account, the existing `DemoFixtureSeeder` creates demo data, but it 
 make COMPOSE="podman compose" DC="podman compose exec" artisan ARGS="db:seed --class=DemoFixtureSeeder"
 ```
 
-Read the account email and password from the seeder source. This guide does not copy credentials. Nothing seeds, resets, or runs `migrate:fresh` automatically.
+Read the account email and password from the seeder source. This guide does not copy credentials. Nothing seeds, resets, or runs `migrate:fresh` automatically. Management requires a verified email; Account provides a resend action using the existing Laravel verification flow, so mail delivery must be configured. File browsing requires `FAKESYSTEM_API_URL` to point to a working service. Standard editing limits are 1 MiB and 1000 lines, with 12000 Unicode characters for memory; the server remains authoritative. Binary upload, rename/move, standalone folder creation, and paid conversions are not implemented. Downloads depend on the backend storage configuration.
 
 ## Tests
 

@@ -3,19 +3,20 @@
 import { useTranslations } from 'next-intl';
 import { useRouter } from 'next/navigation';
 import { LoaderCircle, LogOut } from 'lucide-react';
-import { BrandMark } from '@/components/brand-mark';
 import { Button } from '@/components/ui/button';
 import { useLogout } from '@/lib/auth/hooks';
 import type { AuthUser } from '@/lib/auth/schemas';
+import { useProjectContext } from '@/lib/tenancy/project-context';
 
-type TopBarProps = {
+type ShellHeaderProps = {
   user: AuthUser;
 };
 
-export function TopBar({ user }: TopBarProps) {
-  const t = useTranslations('dashboard');
+export function ShellHeader({ user }: ShellHeaderProps) {
+  const t = useTranslations('shell');
   const router = useRouter();
   const logout = useLogout();
+  const { company, project } = useProjectContext();
 
   function handleLogout() {
     logout.mutate(undefined, {
@@ -27,8 +28,19 @@ export function TopBar({ user }: TopBarProps) {
 
   return (
     <header className="sticky top-0 z-10 border-b border-border bg-surface/95">
-      <div className="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-x-6 gap-y-4 px-4 py-3 sm:px-6">
-        <BrandMark />
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-3 sm:px-6 lg:px-10">
+        <div className="flex min-w-0 flex-col">
+          {company !== null && (
+            <span className="truncate text-sm font-medium" title={company.name}>
+              {company.name}
+            </span>
+          )}
+          {project !== null && (
+            <span className="truncate text-xs text-ink-muted" title={project.name}>
+              {project.name}
+            </span>
+          )}
+        </div>
         <div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-3">
           <div className="flex min-w-0 flex-col">
             <span className="truncate text-sm font-medium" title={user.name}>
@@ -59,7 +71,7 @@ export function TopBar({ user }: TopBarProps) {
       {logout.isError && (
         <div role="alert" className="border-t border-danger/30 bg-danger-soft px-4 py-3 sm:px-6">
           <p className="mx-auto max-w-5xl text-sm leading-relaxed text-danger">
-            {t('errors.logoutFailed')}
+            {t('logout.failed')}
           </p>
         </div>
       )}

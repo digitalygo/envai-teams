@@ -31,10 +31,10 @@ test.describe('mobile layout at 320px', () => {
     }
   });
 
-  test('the dashboard reflows and keeps logout reachable', async ({ page }) => {
+  test('the account page reflows and keeps logout reachable', async ({ page }) => {
     await mockAuthApi(page, { requests: [], user: demoUser });
 
-    await page.goto('/console/dashboard/');
+    await page.goto('/console/account/');
 
     const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(scrollWidth).toBeLessThanOrEqual(320);
@@ -50,7 +50,7 @@ test.describe('mobile layout at 320px', () => {
   test('status cards stack into a single column', async ({ page }) => {
     await mockAuthApi(page, { requests: [], user: demoUser });
 
-    await page.goto('/console/dashboard/');
+    await page.goto('/console/account/');
 
     const verification = page.getByText('Verifica email');
     const session = page.getByText('Sessione', { exact: true });
@@ -60,6 +60,18 @@ test.describe('mobile layout at 320px', () => {
     const verificationBox = await verification.boundingBox();
     const sessionBox = await session.boundingBox();
     expect(verificationBox?.y ?? 0).toBeLessThan(sessionBox?.y ?? 0);
+  });
+
+  test('the project overview reflows without horizontal scrolling', async ({ page }) => {
+    await mockAuthApi(page, { requests: [], user: demoUser });
+
+    await page.goto('/console/dashboard/');
+
+    const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(scrollWidth).toBeLessThanOrEqual(320);
+    await expect(page.getByText('Spesa osservata', { exact: true })).toBeVisible();
+    await expect(page.getByText('Risorse', { exact: true })).toBeVisible();
+    await expect(page.getByText('Registrazioni recenti', { exact: true })).toBeVisible();
   });
 });
 

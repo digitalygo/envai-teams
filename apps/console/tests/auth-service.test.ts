@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { apiClient } from '@/lib/api/client';
-import { fetchMe, login, logoutSession } from '@/lib/auth/service';
+import {
+  fetchCsrfToken,
+  fetchMe,
+  login,
+  logoutSession,
+  sendEmailVerificationNotification,
+} from '@/lib/auth/service';
 import { testUser } from './helpers';
 import { createMockApi, headerValue, type MockRoute, type RecordedRequest } from './mock-api';
 
@@ -254,5 +260,71 @@ describe('logoutSession', () => {
     ]);
 
     await expect(logoutSession()).rejects.toMatchObject({ kind: 'server' });
+  });
+});
+
+describe('fetchCsrfToken', () => {
+  it('exposes the shared csrf helper used by every mutation', async () => {
+    const { requests } = useRoutes([
+      { method: 'get', url: '/auth/csrf', status: 200, data: csrfEnvelope('csrf-shared') },
+    ]);
+
+    await expect(fetchCsrfToken()).resolves.toBe('csrf-shared');
+    expect(requests).toHaveLength(1);
+  });
+});
+
+describe('sendEmailVerificationNotification', () => {
+  it('posts with a fresh csrf token and accepts the 202 response', async () => {
+    const { requests } = useRoutes([
+      { method: 'get', url: '/auth/csrf', status: 200, data: csrfEnvelope('csrf-verify') },
+      {
+        method: 'post',
+        url: '/auth/email/verification-notification',
+        status: 202,
+        data: { data: { message: 'A verification link has been sent.' } },
+      },
+    ]);
+
+    await expect(sendEmailVerificationNotification()).resolves.toBeUndefined();
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.method).toBe('post');
+    expect(headerValue((requests[1] as RecordedRequest).headers, 'x-csrf-token')).toBe(
+      'csrf-verify',
+    );
+    assertCommonHeaders(requests[1] as RecordedRequest);
+  });
+
+  it('maps throttled verification requests to a rate limit error', async () => {
+    useRoutes([
+      { method: 'get', url: '/auth/csrf', status: 200, data: csrfEnvelope('csrf-verify') },
+      {
+        method: 'post',
+        url: '/auth/email/verification-notification',
+        status: 429,
+        data: { error: { type: 'too_many_requests' } },
+      },
+    ]);
+
+    await expect(sendEmailVerificationNotification()).rejects.toMatchObject({
+      kind: 'rateLimit',
+      status: 429,
+    });
+  });
+
+  it('maps an unauthenticated verification request without leaking the token', async () => {
+    useRoutes([
+      { method: 'get', url: '/auth/csrf', status: 200, data: csrfEnvelope('csrf-verify') },
+      {
+        method: 'post',
+        url: '/auth/email/verification-notification',
+        status: 401,
+        data: { error: { type: 'unauthenticated' } },
+      },
+    ]);
+
+    const failure = await sendEmailVerificationNotification().catch((error: unknown) => error);
+    expect(failure).toMatchObject({ kind: 'unauthenticated', status: 401 });
+    expect(JSON.stringify(failure)).not.toContain('csrf-verify');
   });
 });

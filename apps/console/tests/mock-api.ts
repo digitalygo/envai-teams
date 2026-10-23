@@ -6,18 +6,22 @@ import {
   type InternalAxiosRequestConfig,
 } from 'axios';
 
+export type MockMethod = 'get' | 'post' | 'put' | 'patch' | 'delete';
+
 export type MockRoute = {
-  method: 'get' | 'post' | 'delete';
+  method: MockMethod;
   url: string;
   status: number;
   data?: unknown;
   delayMs?: number;
+  params?: Record<string, string | number>;
 };
 
 export type RecordedRequest = {
   method: string;
   url: string;
   headers: Record<string, unknown>;
+  params: Record<string, unknown>;
   data: unknown;
 };
 
@@ -42,6 +46,22 @@ function parseBody(raw: unknown): unknown {
   return raw;
 }
 
+function normalizeParams(params: unknown): Record<string, unknown> {
+  if (typeof params !== 'object' || params === null) {
+    return {};
+  }
+  return params as Record<string, unknown>;
+}
+
+function matchesParams(route: MockRoute, params: Record<string, unknown>): boolean {
+  if (route.params === undefined) {
+    return true;
+  }
+  return Object.entries(route.params).every(
+    ([key, value]) => String(params[key] ?? '') === String(value),
+  );
+}
+
 export function createMockApi(routes: MockRoute[]) {
   const queue = routes.slice();
   const requests: RecordedRequest[] = [];
@@ -52,10 +72,12 @@ export function createMockApi(routes: MockRoute[]) {
     const method = (config.method ?? 'get').toLowerCase();
     const url = config.url ?? '';
     const headers = AxiosHeaders.from(config.headers).toJSON() as Record<string, unknown>;
-    requests.push({ method, url, headers, data: parseBody(config.data) });
+    const params = normalizeParams(config.params);
+    requests.push({ method, url, headers, params, data: parseBody(config.data) });
 
     const index = queue.findIndex(
-      (candidate) => candidate.method === method && candidate.url === url,
+      (candidate) =>
+        candidate.method === method && candidate.url === url && matchesParams(candidate, params),
     );
     if (index === -1) {
       throw new AxiosError(`unexpected request: ${method} ${url}`, 'ERR_BAD_REQUEST', config, null);

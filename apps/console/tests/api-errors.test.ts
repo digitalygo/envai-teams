@@ -46,8 +46,30 @@ describe('toApiError', () => {
   });
 
   it('maps 5xx and unexpected statuses to server', () => {
-    expect(toApiError(axiosErrorWith(503, {})).kind).toBe('server');
-    expect(toApiError(axiosErrorWith(403, {})).kind).toBe('server');
+    expect(toApiError(axiosErrorWith(500, {})).kind).toBe('server');
+    expect(toApiError(axiosErrorWith(402, {})).kind).toBe('server');
+  });
+
+  it('maps 403 to forbidden and email_not_verified to its own kind', () => {
+    expect(toApiError(axiosErrorWith(403, {})).kind).toBe('forbidden');
+    expect(
+      toApiError(axiosErrorWith(403, { error: { type: 'email_not_verified', message: 'verify' } }))
+        .kind,
+    ).toBe('emailNotVerified');
+  });
+
+  it('maps 404 to notFound and 409 to conflict', () => {
+    expect(toApiError(axiosErrorWith(404, { error: { type: 'not_found' } })).kind).toBe('notFound');
+    expect(toApiError(axiosErrorWith(409, { error: { type: 'conflict' } })).kind).toBe('conflict');
+  });
+
+  it('maps 503 to unavailable and keeps the api error type', () => {
+    const result = toApiError(
+      axiosErrorWith(503, { error: { type: 'file_service_unavailable', message: 'down' } }),
+    );
+    expect(result.kind).toBe('unavailable');
+    expect(result.apiType).toBe('file_service_unavailable');
+    expect(result.status).toBe(503);
   });
 
   it('extracts 422 field details from the error envelope', () => {
@@ -91,5 +113,6 @@ describe('toApiError', () => {
     expect('config' in error).toBe(false);
     expect(JSON.stringify(error)).not.toContain('password');
     expect(error.message).toBe('unauthenticated');
+    expect(error.apiType).toBe('unauthenticated');
   });
 });

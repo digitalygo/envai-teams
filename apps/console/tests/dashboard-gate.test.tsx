@@ -19,12 +19,15 @@ vi.mock('next/navigation', () => ({
     prefetch: vi.fn(),
     back: vi.fn(),
   }),
+  usePathname: () => '/account',
+  useSearchParams: () => new URLSearchParams(''),
 }));
 
 vi.mock('@/lib/auth/service', () => ({
   fetchMe: vi.fn(),
   login: vi.fn(),
   logoutSession: vi.fn(),
+  sendEmailVerificationNotification: vi.fn(),
 }));
 
 const mockedFetchMe = vi.mocked(fetchMe);
@@ -50,7 +53,7 @@ describe('DashboardGate', () => {
     mockedFetchMe.mockReturnValue(pending.promise);
     renderWithProviders(<DashboardGate />);
 
-    expect(screen.getByText(dashboardMessages.loading)).toBeInTheDocument();
+    expect(screen.getByText(commonMessages.status.loading)).toBeInTheDocument();
     expect(screen.queryByText(testUser.name)).not.toBeInTheDocument();
     expect(screen.queryByText(testUser.email)).not.toBeInTheDocument();
 

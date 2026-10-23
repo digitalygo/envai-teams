@@ -30,7 +30,7 @@ export function FullStatus({
       <div
         role={role}
         className={cn(
-          'flex w-full max-w-md flex-col items-start gap-4 rounded-2xl border bg-surface px-6 py-6',
+          'flex w-full max-w-md flex-col items-start gap-4 rounded-lg border bg-surface px-6 py-6',
           tone === 'error' ? 'border-danger/40' : 'border-border',
         )}
       >

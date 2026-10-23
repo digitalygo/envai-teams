@@ -1,14 +1,23 @@
 import { screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import apikeysMessages from '../messages/it/apikeys.json';
 import commonMessages from '../messages/it/common.json';
 import loginMessages from '../messages/it/login.json';
+import overviewMessages from '../messages/it/overview.json';
+import shellMessages from '../messages/it/shell.json';
+import tenancyMessages from '../messages/it/tenancy.json';
 import RootLayout, { metadata } from '@/app/layout';
 import { Providers } from '@/app/providers';
+import AccountPage from '@/app/account/page';
+import ApiKeysPage from '@/app/api-keys/page';
 import DashboardPage from '@/app/dashboard/page';
 import LoginPage from '@/app/login/page';
+import ProjectCreatePage from '@/app/projects/new/page';
 import { messages } from '@/i18n/messages';
 import { fetchMe } from '@/lib/auth/service';
-import { renderWithProviders, testUser } from './helpers';
+import { renderWithProviders, setTenancyMock, testCompany, testProject, testUser } from './helpers';
+import { demoApiKey, setApiKeysMock } from './apikeys-fixtures';
+import { setOverviewMock } from './overview-fixtures';
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({
@@ -17,18 +26,22 @@ vi.mock('next/navigation', () => ({
     prefetch: vi.fn(),
     back: vi.fn(),
   }),
+  usePathname: () => '/account',
+  useSearchParams: () => new URLSearchParams(''),
 }));
 
 vi.mock('@/lib/auth/service', () => ({
   fetchMe: vi.fn(),
   login: vi.fn(),
   logoutSession: vi.fn(),
+  sendEmailVerificationNotification: vi.fn(),
 }));
 
 const mockedFetchMe = vi.mocked(fetchMe);
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setTenancyMock();
 });
 
 describe('app pages', () => {
@@ -40,11 +53,57 @@ describe('app pages', () => {
     ).toBeInTheDocument();
   });
 
-  it('renders the dashboard page gate', async () => {
+  it('renders the account page gate with the authenticated identity', async () => {
     mockedFetchMe.mockResolvedValue(testUser);
-    renderWithProviders(<DashboardPage />);
+    renderWithProviders(<AccountPage />);
 
     expect(await screen.findByText(testUser.id)).toBeInTheDocument();
+  });
+
+  it('renders the project overview page gate inside the management shell', async () => {
+    mockedFetchMe.mockResolvedValue(testUser);
+    setOverviewMock({ companies: [[testCompany]], projects: [[testProject]] });
+    renderWithProviders(<DashboardPage />);
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: overviewMessages.title }),
+    ).toBeInTheDocument();
+    expect((await screen.findAllByText(testProject.name)).length).toBeGreaterThan(0);
+  });
+
+  it('renders the project creation page form for a verified admin', async () => {
+    mockedFetchMe.mockResolvedValue(testUser);
+    setTenancyMock({ companies: [[testCompany]], projects: [[testProject]] });
+    renderWithProviders(<ProjectCreatePage />);
+
+    expect(
+      await screen.findByRole('heading', { name: tenancyMessages.createProject.title }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText(tenancyMessages.createProject.name)).toBeEnabled();
+    expect(screen.getByLabelText(tenancyMessages.createProject.description)).toBeEnabled();
+    expect(
+      screen.getByRole('button', { name: tenancyMessages.createProject.submit }),
+    ).toBeEnabled();
+  });
+
+  it('renders the api keys page inside the management shell with the nav entry', async () => {
+    mockedFetchMe.mockResolvedValue(testUser);
+    setApiKeysMock({
+      companies: [[testCompany]],
+      projects: [[testProject]],
+      apiKeys: [demoApiKey],
+    });
+    renderWithProviders(<ApiKeysPage />);
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: apikeysMessages.title }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: shellMessages.nav.apikeys })).toHaveAttribute(
+      'href',
+      `/api-keys?company=${testCompany.id}&project=${testProject.id}`,
+    );
+    expect(screen.getByText(demoApiKey.name)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: apikeysMessages.create.submit })).toBeEnabled();
   });
 
   it('exposes the italian document metadata', () => {

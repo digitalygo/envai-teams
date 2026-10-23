@@ -4,16 +4,16 @@
   --font-sans:
     ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
 
-  --color-page: #f7f5ef;
-  --color-surface: #fffdf8;
-  --color-surface-muted: #efeade;
-  --color-ink: #23251d;
-  --color-ink-muted: #5c5b52;
-  --color-border: #e2ddcf;
-  --color-field-border: #8c8574;
+  --color-page: #f6f6f4;
+  --color-surface: #ffffff;
+  --color-surface-muted: #efefec;
+  --color-ink: #24262a;
+  --color-ink-muted: #5c5f66;
+  --color-border: #e3e3df;
+  --color-field-border: #767b80;
   --color-accent: #8f5e0a;
   --color-accent-strong: #754d07;
-  --color-accent-soft: #f7ead0;
+  --color-accent-soft: #fbeed7;
   --color-accent-mark: #c2820c;
   --color-success: #2f6b3a;
   --color-success-soft: #e4f1e4;

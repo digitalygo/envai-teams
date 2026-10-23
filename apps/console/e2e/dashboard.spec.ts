@@ -1,6 +1,8 @@
 import { expect, test } from '@playwright/test';
 import {
   appAlert,
+  demoCompany,
+  demoProject,
   demoUser,
   mockAuthApi,
   unverifiedUser,
@@ -9,11 +11,11 @@ import {
   type LoggedRequest,
 } from './support';
 
-test.describe('dashboard page', () => {
+test.describe('account page', () => {
   test('shows the account identity from the me endpoint', async ({ page }) => {
     await mockAuthApi(page, { requests: [], user: demoUser });
 
-    await page.goto('/console/dashboard/');
+    await page.goto('/console/account/');
 
     await expect(page.getByRole('heading', { level: 1, name: 'Panoramica account' })).toBeVisible();
     await expect(page.getByText(demoUser.name).first()).toBeVisible();
@@ -26,7 +28,7 @@ test.describe('dashboard page', () => {
   test('renders unverified accounts with the global flag only', async ({ page }) => {
     await mockAuthApi(page, { requests: [], user: unverifiedUser });
 
-    await page.goto('/console/dashboard/');
+    await page.goto('/console/account/');
 
     await expect(page.getByText(unverifiedUser.name).first()).toBeVisible();
     await expect(page.getByText('Non verificata')).toBeVisible();
@@ -34,7 +36,7 @@ test.describe('dashboard page', () => {
   });
 
   test('keeps account data out of the static html shell', async ({ page, request }) => {
-    const exportedHtml = await request.get('/console/dashboard/');
+    const exportedHtml = await request.get('/console/account/');
     const exportedText = await exportedHtml.text();
     expect(exportedText).not.toContain(demoUser.email);
     expect(exportedText).not.toContain(demoUser.name);
@@ -45,11 +47,43 @@ test.describe('dashboard page', () => {
       user: demoUser,
       me: { status: 200, body: userBody(demoUser), delayMs: 600 },
     });
-    await page.goto('/console/dashboard/');
+    await page.goto('/console/account/');
 
-    await expect(page.getByText('Caricamento del profilo…')).toBeVisible();
+    await expect(page.getByText('Caricamento in corso…')).toBeVisible();
     await expect(page.getByText(demoUser.email).first()).not.toBeVisible();
     await expect(page.getByText(demoUser.email).first()).toBeVisible();
+  });
+});
+
+test.describe('management shell', () => {
+  test('shows the selected project on the overview page', async ({ page }) => {
+    await mockAuthApi(page, { requests: [], user: demoUser });
+
+    await page.goto('/console/dashboard/');
+
+    await expect(page.getByRole('heading', { level: 1, name: 'Panoramica' })).toBeVisible();
+    await expect(page.getByText(demoProject.description ?? '')).toBeVisible();
+    await expect(page.getByText(demoProject.id)).toBeVisible();
+    const breadcrumb = page.getByRole('navigation', { name: 'Contesto attivo' });
+    await expect(breadcrumb.getByText(demoCompany.name)).toBeVisible();
+    await expect(breadcrumb.getByText(demoProject.name)).toBeVisible();
+    await expect(page.getByText(demoCompany.id)).toHaveCount(0);
+    const sidebar = page.getByRole('navigation', { name: 'Sezioni della console' });
+    await expect(sidebar.getByRole('link', { name: 'Panoramica' })).toHaveAttribute(
+      'href',
+      new RegExp(`company=${demoCompany.id}.*project=${demoProject.id}`),
+    );
+    await expect(sidebar.getByRole('link', { name: 'Account' })).toBeVisible();
+    for (const [label, path] of [
+      ['Team', '/team'],
+      ['Agenti', '/agents'],
+      ['Workspace', '/workspace'],
+    ] as const) {
+      await expect(sidebar.getByRole('link', { name: label })).toHaveAttribute(
+        'href',
+        new RegExp(`${path}/?\\?company=${demoCompany.id}.*project=${demoProject.id}`),
+      );
+    }
   });
 
   test('redirects anonymous visitors to the login page', async ({ page }) => {
@@ -105,6 +139,30 @@ test.describe('dashboard page', () => {
     for (const meRequest of requestsTo(requests, '/auth/me')) {
       expect(meRequest.headers['authorization']).toBeUndefined();
       expect(meRequest.headers['accept']).toBe('application/json');
+    }
+  });
+});
+
+test.describe('overview desktop layout', () => {
+  test.use({ viewport: { width: 1440, height: 1000 } });
+
+  test('keeps the operational blocks inside the first desktop viewport', async ({ page }) => {
+    await mockAuthApi(page, { requests: [], user: demoUser });
+
+    await page.goto('/console/dashboard/');
+
+    for (const label of [
+      'Spesa osservata',
+      'Invocazioni',
+      'Turni registrati',
+      'Costi media',
+      'Risorse',
+      'Registrazioni recenti',
+    ]) {
+      const block = page.getByText(label, { exact: true });
+      await expect(block).toBeVisible();
+      const box = await block.boundingBox();
+      expect((box?.y ?? Infinity) + (box?.height ?? Infinity)).toBeLessThanOrEqual(1000);
     }
   });
 });

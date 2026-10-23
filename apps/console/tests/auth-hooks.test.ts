@@ -9,12 +9,21 @@ import {
   useSession,
 } from '@/lib/auth/hooks';
 import { fetchMe, login, logoutSession } from '@/lib/auth/service';
-import { createProvidersWrapper, createTestQueryClient, testUser, unverifiedUser } from './helpers';
+import { managementQueryKey } from '@/lib/tenancy/query-keys';
+import {
+  createProvidersWrapper,
+  createTestQueryClient,
+  testCompany,
+  testProject,
+  testUser,
+  unverifiedUser,
+} from './helpers';
 
 vi.mock('@/lib/auth/service', () => ({
   fetchMe: vi.fn(),
   login: vi.fn(),
   logoutSession: vi.fn(),
+  sendEmailVerificationNotification: vi.fn(),
 }));
 
 const mockedFetchMe = vi.mocked(fetchMe);
@@ -85,6 +94,26 @@ describe('useLogin', () => {
       password: 'secret-value',
     });
     expect(queryClient.getQueryData(sessionQueryKey)).toBeUndefined();
+  });
+
+  it('keeps invalid credentials out of the management cache cleanup', async () => {
+    mockedLogin.mockRejectedValue(new ApiError('unauthenticated', 401));
+    const queryClient = createTestQueryClient();
+    const teamsKey = managementQueryKey(
+      { companyId: testCompany.id, projectId: testProject.id },
+      'teams',
+    );
+    queryClient.setQueryData(teamsKey, [{ id: 'team_1' }]);
+    queryClient.setQueryData(sessionQueryKey, testUser);
+
+    const { result } = renderHook(() => useLogin(), {
+      wrapper: createProvidersWrapper(queryClient),
+    });
+    result.current.mutate({ email: 'ada@example.com', password: 'wrong-value' });
+
+    await waitFor(() => expect(result.current.error?.kind).toBe('unauthenticated'));
+    expect(queryClient.getQueryData(teamsKey)).toEqual([{ id: 'team_1' }]);
+    expect(queryClient.getQueryState(sessionQueryKey)?.isInvalidated).toBe(false);
   });
 });
 

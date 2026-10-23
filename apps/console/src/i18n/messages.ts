@@ -1,9 +1,29 @@
+import agents from '../../messages/it/agents.json';
+import apikeys from '../../messages/it/apikeys.json';
 import common from '../../messages/it/common.json';
 import dashboard from '../../messages/it/dashboard.json';
+import filesystem from '../../messages/it/filesystem.json';
 import login from '../../messages/it/login.json';
+import overview from '../../messages/it/overview.json';
+import shell from '../../messages/it/shell.json';
+import teams from '../../messages/it/teams.json';
+import tenancy from '../../messages/it/tenancy.json';
+import workspaces from '../../messages/it/workspaces.json';
 
 export const locale = 'it';
 
-export const messages = { common, login, dashboard };
+export const messages = {
+  common,
+  login,
+  dashboard,
+  shell,
+  tenancy,
+  overview,
+  agents,
+  teams,
+  workspaces,
+  filesystem,
+  apikeys,
+};
 
 export type Messages = typeof messages;

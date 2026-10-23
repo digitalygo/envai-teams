@@ -1,0 +1,50 @@
+{
+  "title": "Panoramica",
+  "todayHint": "Oggi · UTC",
+  "breadcrumbLabel": "Contesto attivo",
+  "project": {
+    "idLabel": "ID progetto",
+    "noDescription": "Nessuna descrizione."
+  },
+  "activity": {
+    "title": "Attività di oggi",
+    "spendLabel": "Spesa osservata",
+    "spendNoData": "Costi non disponibili per oggi.",
+    "spendUnknown": "{count, plural, one {# invocazione con costo sconosciuto} other {# invocazioni con costo sconosciuto}}",
+    "spendNotSubmitted": "{count, plural, one {# invocazione non inviata al provider} other {# invocazioni non inviate al provider}}",
+    "mediaLabel": "Costi media",
+    "mediaNoData": "Costi media non disponibili per oggi.",
+    "mediaUnknownCost": "{count, plural, one {# osservazione media senza costo} other {# osservazioni media senza costo}}",
+    "mediaUnknownCurrency": "{count, plural, one {# osservazione media con valuta sconosciuta} other {# osservazioni media con valuta sconosciuta}}",
+    "invocationsLabel": "Invocazioni",
+    "invocationsHint": "Esclusi i tentativi non inviati al provider.",
+    "turnsLabel": "Turni registrati",
+    "turnsHint": "Con completamento registrato oggi.",
+    "states": {
+      "loading": "Caricamento delle attività di oggi…",
+      "empty": "Nessuna attività registrata oggi."
+    }
+  },
+  "resources": {
+    "title": "Risorse",
+    "agents": "Agenti",
+    "teams": "Team",
+    "workspaces": "Workspace",
+    "open": "Apri la sezione",
+    "loading": "Caricamento…",
+    "unavailable": "Conteggio non disponibile"
+  },
+  "logs": {
+    "title": "Registrazioni recenti",
+    "listLabel": "Ultime registrazioni del progetto",
+    "columns": {
+      "when": "Data e ora",
+      "event": "Tipo",
+      "chat": "Chat",
+      "agent": "Ruolo"
+    },
+    "noAgent": "Nessun ruolo",
+    "empty": "Nessuna registrazione negli ultimi 7 giorni UTC.",
+    "loading": "Caricamento delle registrazioni…"
+  }
+}
