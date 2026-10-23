@@ -257,3 +257,21 @@ function openApiContractPath(string $uri): string
 
     return str_starts_with($path, 'api/v1/') ? substr($path, strlen('api/v1')) : '/'.ltrim($path, '/');
 }
+
+it('documents both log representations and the complete retained metadata analytics contract', function (): void {
+    foreach (['docs', 'contracts'] as $copy) {
+        $document = openApiDocument($copy);
+        $operation = $document['paths']['/projects/{project_id}/logs']['get'];
+        $schemas = $document['components']['schemas'];
+
+        expect($document['components']['parameters']['ProjectLogsView']['schema']['enum'])->toBe(['events', 'analytics'])
+            ->and($operation['responses']['200']['content']['application/json']['schema']['oneOf'])->toHaveCount(2)
+            ->and($schemas['ProjectActivityAnalytics']['required'])->toBe(['window', 'coverage', 'daily', 'event_types', 'tools', 'failures', 'durations', 'file_reads'])
+            ->and($schemas['ProjectActivityAnalytics']['properties']['daily']['maxItems'])->toBe(90)
+            ->and($schemas['ProjectActivityAnalytics']['properties']['coverage']['properties']['execution_history_complete']['const'])->toBeFalse()
+            ->and($schemas['ActivityDurationDistribution']['properties']['buckets']['maxItems'])->toBe(8)
+            ->and($schemas['ActivityToolGroups']['properties']['items']['maxItems'])->toBe(50);
+    }
+
+    expect(file_get_contents(OpenApiContractPath::resolve('docs')))->toBe(file_get_contents(OpenApiContractPath::resolve('contracts')));
+});

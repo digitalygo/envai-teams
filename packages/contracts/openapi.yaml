@@ -4166,12 +4166,20 @@ paths:
   /projects/{project_id}/logs:
     get:
       operationId: getProjectLogs
-      summary: Project event logs
+      summary: Project event logs and retained activity analytics
       description: 'Metadata-only event log of the project, newest first, paginated and time-bounded by the
         inclusive `from`/`to` UTC window. Optional `chat_id`, `api_key_id` and event `type` filters; the api key
         filter matches the turn key and the actor key of an event. Entries carry identifiers, sequence, type,
         timestamp and sanitized metadata only: no prompts, tool output or attachments. Authorized by project like
-        the usage report.
+        the usage report. The default view=events preserves the paginated response. Explicit view=analytics
+        returns full-window metadata aggregates over all retained matching rows, never a page sample. Analytics
+        rejects page, per_page and type, supports the same project, chat and origin-or-actor key scope, and is
+        limited to 90 UTC days even if the general report limit is configured higher. Event retention defaults
+        to 30 days and trace persistence is best-effort; complete retained-row aggregation is not complete
+        execution history. Empty days mean no stored matching events, not proof of no application activity.
+        Tool counts are observed opening events, failures are separate recorded event levels, and durations
+        are measured execution durations, never inferred provider latency or time to first token. Aggregate
+        timeout or failure fails the request rather than returning partial analytics.
 
         '
       tags:
@@ -4182,6 +4190,7 @@ paths:
       parameters:
       - $ref: '#/components/parameters/ProjectIdParam'
       - $ref: '#/components/parameters/ProjectHeader'
+      - $ref: '#/components/parameters/ProjectLogsView'
       - $ref: '#/components/parameters/ReportFrom'
       - $ref: '#/components/parameters/ReportTo'
       - $ref: '#/components/parameters/ReportApiKeyId'
@@ -4191,11 +4200,13 @@ paths:
       - $ref: '#/components/parameters/PerPageQuery'
       responses:
         '200':
-          description: Project log page
+          description: Project log page or complete retained-row analytics
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ProjectLogCollection'
+                oneOf:
+                - $ref: '#/components/schemas/ProjectLogCollection'
+                - $ref: '#/components/schemas/ProjectActivityAnalyticsResource'
         '401':
           $ref: '#/components/responses/UnauthenticatedError'
         '403':
@@ -4883,6 +4894,18 @@ components:
         minimum: 1
         maximum: 100
         default: 25
+    ProjectLogsView:
+      name: view
+      in: query
+      required: false
+      description: events is the existing paginated log. analytics aggregates all retained matching rows; page, per_page
+        and type must be omitted.
+      schema:
+        type: string
+        enum:
+        - events
+        - analytics
+        default: events
     ReportFrom:
       name: from
       in: query
@@ -10397,6 +10420,395 @@ components:
             - background_delegation
             - client_tools
             - chat_title
+    ActivityDurationBucket:
+      type: object
+      additionalProperties: false
+      required:
+      - lower_ms
+      - upper_ms
+      - count
+      properties:
+        lower_ms:
+          type: number
+          minimum: 0
+          maximum: 9007199254740991
+        upper_ms:
+          type:
+          - number
+          - 'null'
+          minimum: 0
+          maximum: 9007199254740991
+        count:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+      description: Lower inclusive, upper exclusive. Exactly [0,100), [100,500), [500,1000), [1000,2000), [2000,5000),
+        [5000,10000), [10000,30000), [30000,infinity); null upper_ms means infinity.
+    ActivityDurationDistribution:
+      type: object
+      additionalProperties: false
+      required:
+      - candidate_count
+      - sample_count
+      - missing_count
+      - invalid_count
+      - zero_count
+      - min_ms
+      - max_ms
+      - avg_ms
+      - p50_ms
+      - p95_ms
+      - buckets
+      properties:
+        candidate_count:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        sample_count:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        missing_count:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        invalid_count:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        zero_count:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        min_ms:
+          type:
+          - number
+          - 'null'
+          minimum: 0
+          maximum: 9007199254740991
+        max_ms:
+          type:
+          - number
+          - 'null'
+          minimum: 0
+          maximum: 9007199254740991
+        avg_ms:
+          type:
+          - number
+          - 'null'
+          minimum: 0
+          maximum: 9007199254740991
+        p50_ms:
+          type:
+          - number
+          - 'null'
+          minimum: 0
+          maximum: 9007199254740991
+        p95_ms:
+          type:
+          - number
+          - 'null'
+          minimum: 0
+          maximum: 9007199254740991
+        buckets:
+          type: array
+          items:
+            $ref: '#/components/schemas/ActivityDurationBucket'
+          minItems: 8
+          maxItems: 8
+      description: Only JSON numbers from data.usage.duration_ms in candidate event types, between zero and 9007199254740991
+        inclusive. Numeric strings, booleans and negative or oversized values are invalid; absent/null is missing. candidate_count
+        = sample_count + missing_count + invalid_count. All summary values are null when sample_count is zero. Zero
+        is a stored value and may also be a producer fallback for invalid timestamps; zero_count is explicit. Tool candidates
+        are agent.tool.complete; turn candidates are turn.completed, turn.failed and turn.cancelled. Client tool waits
+        and agent durations are excluded. Histogram counts sum to sample_count.
+    ActivityDailyCounts:
+      type: object
+      additionalProperties: false
+      required:
+      - date
+      - event_count
+      - tool_start_count
+      - file_read_start_count
+      - turn_failure_count
+      - agent_failure_count
+      - tool_failure_count
+      properties:
+        date:
+          type: string
+          format: date
+        event_count:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        tool_start_count:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        file_read_start_count:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        turn_failure_count:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        agent_failure_count:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        tool_failure_count:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+    ActivityEventTypeGroups:
+      type: object
+      additionalProperties: false
+      required:
+      - items
+      - other_count
+      - omitted_group_count
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+            - type
+            - count
+            properties:
+              type:
+                type: string
+              count:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+          maxItems: 50
+        other_count:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        omitted_group_count:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+      description: Top 50 exact types by count descending, then UTF-8 byte ordering. All omitted groups remain in other_count
+        and daily totals. No row sampling.
+    ActivityToolGroups:
+      type: object
+      additionalProperties: false
+      required:
+      - items
+      - other_count
+      - omitted_group_count
+      - missing_name_count
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+            - tool_name
+            - kind
+            - count
+            properties:
+              tool_name:
+                type: string
+                minLength: 1
+                maxLength: 128
+              kind:
+                type:
+                - string
+                - 'null'
+                minLength: 1
+                maxLength: 80
+              count:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+          maxItems: 50
+        other_count:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        omitted_group_count:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        missing_name_count:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+      description: Observed openings agent.tool.start and agent.tool.request only, grouped by exact name/kind. Top 50
+        by count descending then name and kind in UTF-8 byte order, null kind first. Missing, empty, nonstring or oversized
+        names count separately. No inferred running state, deduped lifecycle, or success rate.
+    ProjectActivityAnalytics:
+      type: object
+      additionalProperties: false
+      required:
+      - window
+      - coverage
+      - daily
+      - event_types
+      - tools
+      - failures
+      - durations
+      - file_reads
+      properties:
+        window:
+          type: object
+          additionalProperties: false
+          required:
+          - from
+          - to
+          - timezone
+          - api_key_id
+          - chat_id
+          properties:
+            from:
+              type: string
+              format: date
+            to:
+              type: string
+              format: date
+            timezone:
+              type: string
+              const: UTC
+            api_key_id:
+              type:
+              - string
+              - 'null'
+            chat_id:
+              type:
+              - string
+              - 'null'
+        coverage:
+          type: object
+          additionalProperties: false
+          required:
+          - source
+          - aggregation
+          - execution_history_complete
+          - configured_retention_days
+          - observed_event_count
+          - oldest_observed_at
+          - newest_observed_at
+          properties:
+            source:
+              type: string
+              const: retained_chat_events
+            aggregation:
+              type: string
+              const: all_retained_matching_rows
+            execution_history_complete:
+              type: boolean
+              const: false
+            configured_retention_days:
+              type: integer
+              minimum: 1
+              maximum: 9007199254740991
+            observed_event_count:
+              type: integer
+              minimum: 0
+              maximum: 9007199254740991
+            oldest_observed_at:
+              type:
+              - string
+              - 'null'
+              format: date-time
+            newest_observed_at:
+              type:
+              - string
+              - 'null'
+              format: date-time
+          description: The query includes every retained matching row in one database snapshot. Traces can be dropped
+            and purged; configured retention is not guaranteed coverage. Timestamps are null when no rows match.
+        daily:
+          type: array
+          items:
+            $ref: '#/components/schemas/ActivityDailyCounts'
+          minItems: 1
+          maxItems: 90
+        event_types:
+          $ref: '#/components/schemas/ActivityEventTypeGroups'
+        tools:
+          $ref: '#/components/schemas/ActivityToolGroups'
+        failures:
+          type: object
+          additionalProperties: false
+          required:
+          - turn_event_count
+          - agent_event_count
+          - tool_event_count
+          - tool_result_unknown_status_count
+          properties:
+            turn_event_count:
+              type: integer
+              minimum: 0
+              maximum: 9007199254740991
+            agent_event_count:
+              type: integer
+              minimum: 0
+              maximum: 9007199254740991
+            tool_event_count:
+              type: integer
+              minimum: 0
+              maximum: 9007199254740991
+            tool_result_unknown_status_count:
+              type: integer
+              minimum: 0
+              maximum: 9007199254740991
+          description: 'Separate event levels: turn.failed; agent.done with exact failed status; agent.tool.complete
+            or agent.tool.result with strict boolean is_error=true. Unknown or malformed tool flags are unknown, not
+            success. Do not sum levels as unique incidents. is_error is not shell exit-code success.'
+        durations:
+          type: object
+          additionalProperties: false
+          required:
+          - tool_execution
+          - turn_execution
+          properties:
+            tool_execution:
+              $ref: '#/components/schemas/ActivityDurationDistribution'
+            turn_execution:
+              $ref: '#/components/schemas/ActivityDurationDistribution'
+        file_reads:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+            - tool_name
+            - count
+            properties:
+              tool_name:
+                type: string
+                enum:
+                - read
+                - wiki_read
+                - skill_read
+                - wiki_read_source
+                - wiki_read_artifact
+              count:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+          minItems: 5
+          maxItems: 5
+      description: UTC days are unique, ascending and zero-filled. Counts are safe nonnegative integers. File reads
+        require an observed opening, exact listed tool name, and kind=knowledge. These are file/knowledge-read calls,
+        not unique files, physical I/O, or all managed wiki operations. No raw payload, path, prompt, output or file-name
+        breakdown.
+    ProjectActivityAnalyticsResource:
+      type: object
+      additionalProperties: false
+      required:
+      - data
+      properties:
+        data:
+          $ref: '#/components/schemas/ProjectActivityAnalytics'
   responses:
     UnauthenticatedError:
       description: Unauthenticated

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
@@ -6,6 +6,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import overviewMessages from '../messages/it/overview.json';
 import { ProjectOverview } from '@/components/project-overview';
 import { ProjectProvider } from '@/lib/tenancy/project-context';
+import { registerNavigationGuard } from '@/lib/tenancy/navigation-guard';
 import { headerValue } from './mock-api';
 import {
   createProvidersWrapper,
@@ -277,6 +278,21 @@ describe('ProjectOverview activity', () => {
 });
 
 describe('ProjectOverview resources', () => {
+  it('keeps enlarged resource navigation behind the existing draft guard', async () => {
+    setOverviewMock({ companies: [[testCompany]], projects: [[testProject]] });
+    renderOverview();
+    const link = await screen.findByRole('link', { name: overviewMessages.resources.agents });
+    expect(link).toHaveClass('after:inset-0');
+    const confirmLeave = vi.fn(() => false);
+    const unregister = registerNavigationGuard({ pending: false, confirmLeave });
+    try {
+      expect(fireEvent.click(link)).toBe(false);
+      expect(confirmLeave).toHaveBeenCalledOnce();
+    } finally {
+      unregister();
+    }
+  });
+
   it('counts the real resources and links the functional sections', async () => {
     setOverviewMock({
       companies: [[testCompany]],
@@ -329,11 +345,12 @@ describe('ProjectOverview resources', () => {
       await within(resourceRowFor(overviewMessages.resources.workspaces)).findByText('1'),
     ).toBeVisible();
 
-    await user.click(
-      within(resourceRowFor(overviewMessages.resources.agents)).getByRole('button', {
-        name: 'Riprova',
-      }),
-    );
+    const retry = within(resourceRowFor(overviewMessages.resources.agents)).getByRole('button', {
+      name: 'Riprova',
+    });
+    expect(retry.closest('a')).toBeNull();
+    expect(retry).toHaveClass('relative', 'z-10', 'min-h-11');
+    await user.click(retry);
     await waitFor(() =>
       expect(mock.requests.filter((request) => request.url === '/agents').length).toBeGreaterThan(
         1,

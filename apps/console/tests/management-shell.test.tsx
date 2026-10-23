@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
@@ -134,6 +134,127 @@ describe('ManagementShell session gate', () => {
 
     expect(await screen.findByText('contenuto protetto')).toBeInTheDocument();
     expect(navigation.replace).not.toHaveBeenCalled();
+  });
+});
+
+describe('ManagementShell appearance', () => {
+  it('switches both ways with pointer and keyboard without resetting content or persisting the theme', async () => {
+    mockedFetchMe.mockResolvedValue(testUser);
+    const user = userEvent.setup();
+    const { container } = renderShell(
+      <>
+        <input aria-label="Bozza da conservare" defaultValue="" />
+        <dialog open>Dialogo nel tema</dialog>
+      </>,
+      false,
+    );
+    const toggle = await screen.findByRole('switch', { name: shellMessages.theme.darkLabel });
+    const root = container.querySelector('[data-console-theme]');
+    const storage = vi.spyOn(Storage.prototype, 'setItem');
+
+    expect(root).toHaveAttribute('data-console-theme', 'dark');
+    expect(toggle).toBeChecked();
+    expect(toggle).toHaveAttribute('title', shellMessages.theme.switchToLight);
+    expect(toggle).toHaveAttribute('type', 'button');
+    expect(toggle).toHaveClass('size-11', 'focus-visible:ring-accent');
+    await user.type(screen.getByLabelText('Bozza da conservare'), 'Non perdere questa bozza');
+    await user.click(toggle);
+
+    expect(root).toHaveAttribute('data-console-theme', 'light');
+    expect(toggle).not.toBeChecked();
+    expect(toggle).toHaveAttribute('title', shellMessages.theme.switchToDark);
+    expect(screen.getByRole('dialog').closest('[data-console-theme]')).toBe(root);
+    expect(screen.getByLabelText('Bozza da conservare')).toHaveValue('Non perdere questa bozza');
+
+    await user.keyboard('{Enter}');
+    expect(root).toHaveAttribute('data-console-theme', 'dark');
+    await user.keyboard(' ');
+    expect(root).toHaveAttribute('data-console-theme', 'light');
+    expect(toggle).toHaveFocus();
+    expect(screen.getByLabelText('Bozza da conservare')).toHaveValue('Non perdere questa bozza');
+    expect(navigation.push).not.toHaveBeenCalled();
+    expect(navigation.replace).not.toHaveBeenCalled();
+    expect(storage).not.toHaveBeenCalled();
+    storage.mockRestore();
+  });
+
+  it('retains the appearance on ordinary rerenders and restores dark on a fresh shell mount', async () => {
+    mockedFetchMe.mockResolvedValue(testUser);
+    const user = userEvent.setup();
+    const { rerender, unmount } = renderShell(<p>Prima schermata</p>, false);
+    await user.click(await screen.findByRole('switch', { name: shellMessages.theme.darkLabel }));
+    rerender(
+      <ManagementShell projectScoped={false}>
+        <p>Schermata aggiornata</p>
+      </ManagementShell>,
+    );
+    expect(screen.getByRole('switch', { name: shellMessages.theme.darkLabel })).not.toBeChecked();
+    expect(
+      screen.getByText('Schermata aggiornata').closest('[data-console-theme]'),
+    ).toHaveAttribute('data-console-theme', 'light');
+    unmount();
+    renderShell(<p>Nuova sessione locale</p>, false);
+    expect(
+      await screen.findByRole('switch', { name: shellMessages.theme.darkLabel }),
+    ).toBeChecked();
+    expect(
+      screen.getByText('Nuova sessione locale').closest('[data-console-theme]'),
+    ).toHaveAttribute('data-console-theme', 'dark');
+  });
+});
+
+describe('ManagementShell system appearance', () => {
+  it('follows light and dark system changes, allows a local override, and restores automatic mode', async () => {
+    let dark = false;
+    const listeners = new Set<() => void>();
+    const remove = vi.fn((_event: string, callback: () => void) => listeners.delete(callback));
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn(() => ({
+        matches: dark,
+        addEventListener: (_event: string, callback: () => void) => listeners.add(callback),
+        removeEventListener: remove,
+      })),
+    );
+    try {
+      mockedFetchMe.mockResolvedValue(testUser);
+      const { container, unmount } = renderShell(
+        <input aria-label="Bozza tema" defaultValue="salva" />,
+        false,
+      );
+      const toggle = await screen.findByRole('switch', { name: shellMessages.theme.darkLabel });
+      const automatic = screen.getByRole('button', { name: shellMessages.theme.systemLabel });
+      const root = container.querySelector('[data-console-theme]');
+      expect(root).toHaveAttribute('data-console-theme', 'light');
+      expect(automatic).toHaveAttribute('aria-pressed', 'true');
+      act(() => {
+        dark = true;
+        listeners.forEach((listener) => listener());
+      });
+      expect(root).toHaveAttribute('data-console-theme', 'dark');
+      await userEvent.click(toggle);
+      expect(automatic).toHaveAttribute('aria-pressed', 'false');
+      act(() => {
+        dark = false;
+        listeners.forEach((listener) => listener());
+        dark = true;
+        listeners.forEach((listener) => listener());
+      });
+      expect(root).toHaveAttribute('data-console-theme', 'light');
+      await userEvent.click(automatic);
+      expect(root).toHaveAttribute('data-console-theme', 'dark');
+      expect(screen.getByLabelText('Bozza tema')).toHaveValue('salva');
+      act(() => {
+        dark = false;
+        listeners.forEach((listener) => listener());
+      });
+      expect(root).toHaveAttribute('data-console-theme', 'light');
+      unmount();
+      expect(remove).toHaveBeenCalled();
+      expect(listeners.size).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
@@ -374,6 +495,58 @@ describe('ManagementShell chrome', () => {
     }
   });
 
+  it('places the user card after navigation at the bottom of the scoped dark sidebar', async () => {
+    mockedFetchMe.mockResolvedValue(testUser);
+    setTenancyMock({ companies: [[testCompany]], projects: [[testProject]] });
+    renderShell();
+    await screen.findByText('contenuto protetto');
+
+    const sidebar = screen.getByRole('complementary');
+    const card = within(sidebar).getByRole('region', { name: shellMessages.userCardLabel });
+    expect(sidebar.lastElementChild).toBe(card);
+    expect(card).toHaveClass('lg:mt-auto');
+    expect(within(card).getByText(testUser.name)).toHaveAttribute('title', testUser.name);
+    expect(within(card).getByText(testUser.email)).toHaveClass('truncate');
+    expect(within(card).getByRole('button', { name: shellMessages.logout.action })).toHaveClass(
+      'size-11',
+    );
+    expect(screen.getAllByRole('button', { name: shellMessages.logout.action })).toHaveLength(1);
+    const header = screen.getByRole('banner');
+    expect(within(header).queryByText(testUser.name)).toBeNull();
+    expect(within(header).queryByRole('button', { name: shellMessages.logout.action })).toBeNull();
+    expect(within(header).getAllByRole('combobox')).toHaveLength(2);
+    expect(sidebar.parentElement).toHaveAttribute('data-console-theme', 'dark');
+  });
+
+  it('announces pending and failed sidebar logout and supports a safe retry', async () => {
+    const user = userEvent.setup();
+    mockedFetchMe.mockResolvedValue(testUser);
+    const pending = deferred<'closed'>();
+    mockedLogoutSession.mockReturnValueOnce(pending.promise).mockResolvedValue('closed');
+    setTenancyMock({ companies: [[testCompany]], projects: [[testProject]] });
+    renderShell();
+    await screen.findByText('contenuto protetto');
+    navigation.replace.mockClear();
+
+    const card = screen.getByRole('region', { name: shellMessages.userCardLabel });
+    const logout = within(card).getByRole('button', { name: shellMessages.logout.action });
+    await user.click(logout);
+    await user.click(logout);
+    expect(mockedLogoutSession).toHaveBeenCalledTimes(1);
+    expect(logout).toBeDisabled();
+    expect(logout).toHaveAttribute('aria-busy', 'true');
+    expect(within(card).getByRole('status')).toHaveTextContent(shellMessages.logout.pending);
+
+    pending.reject(new ApiError('server', 500));
+    expect(await within(card).findByRole('alert')).toHaveTextContent(shellMessages.logout.failed);
+    expect(navigation.replace).not.toHaveBeenCalled();
+    expect(logout).toBeEnabled();
+    expect(within(card).getByText(testUser.name)).toBeInTheDocument();
+    await user.click(logout);
+    await waitFor(() => expect(mockedLogoutSession).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(navigation.replace).toHaveBeenCalledWith('/login'));
+  });
+
   it('logs out with the shared session cleanup', async () => {
     const user = userEvent.setup();
     mockedFetchMe.mockResolvedValue(testUser);
@@ -555,5 +728,173 @@ describe('ResourceState', () => {
     rerender(<ResourceState variant="loading" title="Caricamento" />);
     expect(screen.getByRole('status')).toHaveAttribute('aria-busy', 'true');
     expect(screen.getByRole('status')).toHaveTextContent('Caricamento');
+  });
+});
+
+describe('ManagementShell navigation accessibility', () => {
+  it('keeps the native context controls in the header without duplicate sidebar controls', async () => {
+    const user = userEvent.setup();
+    mockedFetchMe.mockResolvedValue(testUser);
+    setTenancyMock({ companies: [[testCompany]], projects: [[testProject]] });
+    renderShell();
+    await screen.findByText('contenuto protetto');
+
+    const header = screen.getByRole('banner');
+    const company = within(header).getByRole('combobox', {
+      name: tenancyMessages.selectors.company,
+    });
+    const project = within(header).getByRole('combobox', {
+      name: tenancyMessages.selectors.project,
+    });
+    expect(screen.getAllByRole('combobox')).toHaveLength(2);
+    expect(within(screen.getByRole('complementary')).queryByRole('combobox')).toBeNull();
+    expect(company).toHaveValue(testCompany.id);
+    expect(project).toHaveValue(testProject.id);
+    expect(company).toHaveAttribute('title', testCompany.name);
+    expect(project).toHaveAttribute('title', testProject.name);
+    expect(company.closest('label')).toHaveClass('h-11', 'focus-within:ring-2');
+    expect(project.closest('label')).toHaveClass('h-11', 'focus-within:ring-2');
+
+    company.focus();
+    await user.tab();
+    expect(project).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(company).toHaveFocus();
+    expect(company).toHaveValue(testCompany.id);
+    expect(project).toHaveValue(testProject.id);
+  });
+
+  it('keeps the selected header labels when a dirty context change is canceled', async () => {
+    const user = userEvent.setup();
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    mockedFetchMe.mockResolvedValue(testUser);
+    setTenancyMock({
+      companies: [[testCompany, secondaryCompany]],
+      projects: [[testProject, secondaryProject]],
+    });
+    renderShell(<DraftGuardedContent />);
+    await screen.findByText('contenuto protetto');
+    navigation.replace.mockClear();
+
+    const company = screen.getByRole('combobox', { name: tenancyMessages.selectors.company });
+    const project = screen.getByRole('combobox', { name: tenancyMessages.selectors.project });
+    await user.selectOptions(company, secondaryCompany.id);
+    await user.selectOptions(project, secondaryProject.id);
+
+    expect(confirmSpy).toHaveBeenCalledTimes(2);
+    expect(navigation.replace).not.toHaveBeenCalled();
+    expect(company).toHaveValue(testCompany.id);
+    expect(project).toHaveValue(testProject.id);
+    expect(company).toHaveAttribute('title', testCompany.name);
+    expect(project).toHaveAttribute('title', testProject.name);
+
+    confirmSpy.mockReturnValue(true);
+    await user.selectOptions(project, secondaryProject.id);
+    expect(navigation.replace).toHaveBeenCalledWith(
+      `/dashboard?company=${testCompany.id}&project=${secondaryProject.id}`,
+    );
+    confirmSpy.mockRestore();
+  });
+
+  it('blocks header selectors and project creation while a mutation is pending', async () => {
+    const user = userEvent.setup();
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    mockedFetchMe.mockResolvedValue(testUser);
+    setTenancyMock({
+      companies: [[testCompany, secondaryCompany]],
+      projects: [[testProject, secondaryProject]],
+    });
+    renderShell(<DraftGuardedContent pending />);
+    await screen.findByText('contenuto protetto');
+    navigation.replace.mockClear();
+
+    await user.selectOptions(
+      screen.getByRole('combobox', { name: tenancyMessages.selectors.company }),
+      secondaryCompany.id,
+    );
+    await user.selectOptions(
+      screen.getByRole('combobox', { name: tenancyMessages.selectors.project }),
+      secondaryProject.id,
+    );
+    const create = within(screen.getByRole('banner')).getByRole('link', {
+      name: tenancyMessages.createProject.action,
+    });
+    expect(clickNavLink(create)).toBe(true);
+    expect(navigation.replace).not.toHaveBeenCalled();
+    expect(confirmSpy).not.toHaveBeenCalled();
+    confirmSpy.mockRestore();
+  });
+
+  it('keeps missing context placeholders distinct and disables empty native selectors', async () => {
+    mockedFetchMe.mockResolvedValue(testUser);
+    renderShell(<p>contenuto account</p>, false);
+    await screen.findByText('contenuto account');
+
+    const company = screen.getByRole('combobox', { name: tenancyMessages.selectors.company });
+    const project = screen.getByRole('combobox', { name: tenancyMessages.selectors.project });
+    expect(company).toBeDisabled();
+    expect(project).toBeDisabled();
+    expect(company).toHaveValue('');
+    expect(project).toHaveValue('');
+    expect(company).toHaveAttribute('title', tenancyMessages.selectors.companyPlaceholder);
+    expect(project).toHaveAttribute('title', tenancyMessages.selectors.projectPlaceholder);
+  });
+
+  it('marks the dedicated events menu item active and preserves confirmed project scope', async () => {
+    mockedFetchMe.mockResolvedValue(testUser);
+    navigation.pathname = '/console/events/';
+    setTenancyMock({ companies: [[testCompany]], projects: [[testProject]] });
+    renderShell();
+    await screen.findByText('contenuto protetto');
+
+    const menu = await screen.findByRole('navigation', { name: shellMessages.nav.label });
+    const events = within(menu).getByRole('link', { name: shellMessages.nav.eventi });
+    expect(events).toHaveAttribute('aria-current', 'page');
+    expect(events).toHaveAttribute(
+      'href',
+      `/events?company=${testCompany.id}&project=${testProject.id}`,
+    );
+    expect(
+      within(menu).getByRole('link', { name: shellMessages.nav.attivita }),
+    ).not.toHaveAttribute('aria-current');
+  });
+
+  it('keeps Activity active inside the dedicated exploration route', async () => {
+    mockedFetchMe.mockResolvedValue(testUser);
+    navigation.pathname = '/console/activity/explore/';
+    setTenancyMock({ companies: [[testCompany]], projects: [[testProject]] });
+    renderShell();
+    await screen.findByText('contenuto protetto');
+    const menu = await screen.findByRole('navigation', { name: shellMessages.nav.label });
+    expect(within(menu).getByRole('link', { name: shellMessages.nav.attivita })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    expect(within(menu).getByRole('link', { name: shellMessages.nav.eventi })).not.toHaveAttribute(
+      'aria-current',
+    );
+  });
+
+  it('provides an active navigation target and a keyboard destination beyond the shell', async () => {
+    mockedFetchMe.mockResolvedValue(testUser);
+    setTenancyMock({ companies: [[testCompany]], projects: [[testProject]] });
+    renderShell();
+
+    const navigation = await screen.findByRole('navigation', { name: shellMessages.nav.label });
+    const links = within(navigation).getAllByRole('link');
+    expect(links).toHaveLength(8);
+    expect(
+      within(navigation).getByRole('link', { name: shellMessages.nav.panoramica }),
+    ).toHaveAttribute('aria-current', 'page');
+    for (const link of links) {
+      expect(link).toHaveClass('min-h-11');
+      expect(link.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+      expect(link.querySelector('svg')).toHaveAttribute('stroke-width', '1.5');
+      expect(link).toHaveClass('font-normal');
+    }
+    const skip = screen.getByRole('link', { name: shellMessages.skipToContent });
+    expect(skip).toHaveAttribute('href', '#console-content');
+    expect(screen.getByRole('main')).toHaveAttribute('id', 'console-content');
+    expect(screen.getByRole('main')).toHaveAttribute('tabindex', '-1');
   });
 });

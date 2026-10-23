@@ -59,7 +59,7 @@ export function ConfirmDialog({
         event.preventDefault();
         onCancel();
       }}
-      className="w-full max-w-md rounded-lg border border-border bg-surface p-0 shadow-lg backdrop:bg-ink/40"
+      className="w-full max-w-md rounded-lg border border-border bg-surface p-0 text-ink shadow-lg backdrop:bg-backdrop/60"
     >
       {open && (
         <div className="flex flex-col gap-4 p-6">

@@ -51,3 +51,11 @@ it('denies logs before the project context is resolved', function (): void {
     expect(app(ProjectContext::class)->isResolved())->toBeFalse()
         ->and($request->authorize())->toBeFalse();
 });
+
+it('denies analytics before project authorization is resolved', function (): void {
+    $project = Project::factory()->create();
+    $request = LogsProjectRequest::create('/api/v1/projects/'.$project->getKey().'/logs?view=analytics', 'GET');
+    $request->setRouteResolver(fn (): object => routeWithProject($project));
+
+    expect($request->authorize())->toBeFalse();
+});

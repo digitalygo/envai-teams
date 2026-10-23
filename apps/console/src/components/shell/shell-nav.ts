@@ -1,5 +1,5 @@
 export type ManagementNavItemId =
-  'panoramica' | 'team' | 'agenti' | 'workspace' | 'apikeys' | 'account';
+  'panoramica' | 'attivita' | 'eventi' | 'team' | 'agenti' | 'workspace' | 'apikeys' | 'account';
 
 export type ManagementNavItem = {
   id: ManagementNavItemId;
@@ -8,6 +8,8 @@ export type ManagementNavItem = {
 
 export const managementNav: readonly ManagementNavItem[] = [
   { id: 'panoramica', href: '/dashboard' },
+  { id: 'attivita', href: '/activity' },
+  { id: 'eventi', href: '/events' },
   { id: 'team', href: '/team' },
   { id: 'agenti', href: '/agents' },
   { id: 'workspace', href: '/workspace' },

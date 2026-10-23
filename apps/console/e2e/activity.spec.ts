@@ -1,0 +1,156 @@
+import { expect, test } from '@playwright/test';
+import { observationReport } from '../tests/observability-fixtures';
+import { demoLogEntry, demoProject, demoUsageDay, demoUser, mockAuthApi } from './support';
+
+for (const width of [320, 1440]) {
+  test(`activity drilldown, refresh and theme at ${width}px`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.setViewportSize({ width, height: 900 });
+    await mockAuthApi(page, { requests: [], user: demoUser });
+    let usageRequests = 0;
+    await page.route(/\/api\/v1\/projects\/[^/]+\/usage(\?.*)?$/, async (route) => {
+      usageRequests += 1;
+      const params = new URL(route.request().url()).searchParams;
+      expect(route.request().headers()['x-envai-project-id']).toBe(demoProject.id);
+      const from = Date.parse(`${params.get('from')}T00:00:00Z`);
+      const to = Date.parse(`${params.get('to')}T00:00:00Z`);
+      const days = Array.from({ length: (to - from) / 86400000 + 1 }, (_, index) =>
+        demoUsageDay({ date: new Date(from + index * 86400000).toISOString().slice(0, 10) }),
+      );
+      await route.fulfill({
+        json: {
+          data: days,
+          meta: { current_page: 1, last_page: 1, per_page: 90, total: days.length },
+        },
+      });
+    });
+    await page.route(/\/api\/v1\/projects\/[^/]+\/logs(\?.*)?$/, async (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      if (params.get('view') === 'analytics') {
+        expect(route.request().headers()['x-envai-project-id']).toBe(demoProject.id);
+        await route.fulfill({
+          json: {
+            data: observationReport(
+              { from: params.get('from')!, to: params.get('to')! },
+              params.get('api_key_id') ?? '',
+            ),
+          },
+        });
+        return;
+      }
+      const current = Number(params.get('page') ?? 1);
+      const type = params.get('type');
+      const rows =
+        type === 'missing'
+          ? []
+          : [
+              demoLogEntry({
+                id: `event-page-${current}`,
+                ts: `${params.get('from')}T12:00:00Z`,
+                data: { status: 'completed', usage: { input_tokens: 17, output_tokens: 8 } },
+              }),
+            ];
+      await route.fulfill({
+        json: {
+          data: rows,
+          meta: {
+            current_page: current,
+            last_page: rows.length ? 2 : 1,
+            per_page: 20,
+            total: rows.length ? 21 : 0,
+          },
+        },
+      });
+    });
+    await page.goto('/console/activity/');
+    await expect(page.getByRole('heading', { name: 'Attività e utilizzo' })).toBeVisible();
+    await page.getByRole('button', { name: /^Periodo:/ }).click();
+    const periodPanel = await page
+      .getByRole('dialog', { name: 'Periodo', exact: true })
+      .boundingBox();
+    expect(periodPanel).not.toBeNull();
+    expect(periodPanel!.x).toBeGreaterThanOrEqual(0);
+    expect(periodPanel!.x + periodPanel!.width).toBeLessThanOrEqual(width);
+    await page.getByRole('button', { name: 'Ultimi 7 giorni' }).click();
+    const period = new URL(page.url()).searchParams;
+    await expect(page.getByRole('heading', { name: 'Flusso degli eventi' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Distribuzione delle durate' })).toBeVisible();
+    await page
+      .getByRole('group', { name: 'Flusso degli eventi', exact: true })
+      .getByRole('button')
+      .first()
+      .click();
+    await expect(page.getByRole('heading', { name: /Grafici di dettaglio del/ })).toBeVisible();
+    await page.getByRole('link', { name: /^agent.tool.start:/ }).click();
+    await expect(page).toHaveURL(/type=agent.tool.start/);
+    await page.goBack();
+    await expect(page.getByRole('heading', { name: /Grafici di dettaglio del/ })).toBeVisible();
+    await page.getByRole('button', { name: 'Mostra tutto il periodo' }).click();
+    await page.getByRole('link', { name: 'Analizza consumi e costi' }).click();
+    await expect(page).toHaveURL(/\/activity\/explore/);
+    await expect(page.getByRole('heading', { name: 'Analisi consumi' })).toBeVisible();
+    expect(new URL(page.url()).searchParams.get('from')).toBe(period.get('from'));
+    expect(new URL(page.url()).searchParams.get('to')).toBe(period.get('to'));
+    await expect(
+      page.getByRole('group', { name: 'Andamento giornaliero · Invocazioni' }),
+    ).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      width,
+    );
+    const beforeRefresh = usageRequests;
+    await page.getByRole('button', { name: 'Aggiorna' }).click();
+    await expect.poll(() => usageRequests).toBeGreaterThan(beforeRefresh);
+    await page.getByRole('switch', { name: 'Tema scuro' }).click();
+    await expect(page.locator('[data-console-theme]')).toHaveAttribute(
+      'data-console-theme',
+      'light',
+    );
+    await expect(page.locator('[data-console-theme]')).toHaveCSS(
+      'background-color',
+      'rgb(255, 255, 255)',
+    );
+    await page.getByLabel('Misura del grafico').selectOption('turns');
+    await page
+      .getByRole('group', { name: 'Andamento giornaliero · Turni registrati' })
+      .getByRole('button')
+      .first()
+      .click();
+    await expect(page.getByRole('heading', { name: /Riepilogo del 20/ })).toBeVisible();
+    await page.getByRole('link', { name: 'Apri eventi correlati' }).click();
+    await expect(page.getByRole('heading', { name: 'Eventi', exact: true })).toBeVisible();
+    await expect(page.getByText('turn.completed', { exact: true })).toBeVisible();
+    const eventRow = page.getByRole('row', { name: /^Apri dettagli/ }).first();
+    await eventRow.click();
+    const sheet = page.getByRole('dialog', { name: 'Dettagli evento', exact: true });
+    await expect(sheet).toBeVisible();
+    await expect(sheet.getByText('Token input', { exact: true })).toBeVisible();
+    const sheetBounds = await sheet.boundingBox();
+    expect(sheetBounds).not.toBeNull();
+    expect(sheetBounds!.x).toBeGreaterThanOrEqual(0);
+    expect(sheetBounds!.x + sheetBounds!.width).toBeLessThanOrEqual(width);
+    await page.keyboard.press('Escape');
+    await expect(sheet).toHaveCount(0);
+    await expect(eventRow).toBeFocused();
+    await page.getByRole('button', { name: 'Successiva' }).click();
+    await expect(page.getByText('Pagina 2 di 2 · 21 eventi')).toBeVisible();
+    await page.getByLabel('Tipo esatto').fill('missing');
+    await page.getByRole('button', { name: 'Applica filtri' }).click();
+    await expect(page.getByText('Nessun evento corrisponde ai filtri e al periodo.')).toBeVisible();
+    await page.getByRole('button', { name: 'Azzera filtri' }).click();
+    await expect(page.getByText('Pagina 1 di 2 · 21 eventi')).toBeVisible();
+    await page.goBack();
+    await expect(page.getByLabel('Tipo esatto')).toHaveValue('missing');
+    await page.goForward();
+    await expect(page.getByLabel('Tipo esatto')).toHaveValue('');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      width,
+    );
+  });
+}
+
+test('activity keeps the existing authentication gate', async ({ page }) => {
+  await mockAuthApi(page, { requests: [], session: 'anonymous' });
+  await page.goto('/console/activity/');
+  await expect(page).toHaveURL(/\/console\/login/);
+  await expect(page.getByRole('heading', { name: 'Attività e utilizzo' })).toHaveCount(0);
+});

@@ -35,13 +35,14 @@ final class LogsProjectRequest extends FormRequest
     public function rules(): array
     {
         return [
+            'view' => ['sometimes', 'string', 'in:events,analytics'],
             'from' => ['sometimes', 'date_format:Y-m-d'],
             'to' => ['sometimes', 'date_format:Y-m-d'],
             'chat_id' => ['sometimes', 'string', 'max:30'],
             'api_key_id' => ['sometimes', 'string', 'max:30'],
-            'type' => ['sometimes', 'string', 'max:80'],
-            'per_page' => ['sometimes', 'integer', 'min:1'],
-            'page' => ['sometimes', 'integer', 'min:1'],
+            'type' => ['sometimes', 'prohibited_if:view,analytics', 'string', 'max:80'],
+            'per_page' => ['sometimes', 'prohibited_if:view,analytics', 'integer', 'min:1'],
+            'page' => ['sometimes', 'prohibited_if:view,analytics', 'integer', 'min:1'],
         ];
     }
 }

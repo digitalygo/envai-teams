@@ -1,0 +1,451 @@
+---
+status: in_progress
+created_at: 2026-10-23
+updated_at: 2026-10-23
+baseline_commit: d9c1b7971d8c0e4aa47f8422bc6f6059681022c3
+working_branch: feature/user-company-projects
+files_edited:
+  - apps/console/e2e/activity.spec.ts
+  - apps/console/e2e/dashboard.spec.ts
+  - apps/console/e2e/mobile.spec.ts
+  - apps/console/messages/it/activity.json
+  - apps/console/messages/it/events.json
+  - apps/console/messages/it/shell.json
+  - apps/console/src/app/activity/explore/page.tsx
+  - apps/console/src/app/activity/page.tsx
+  - apps/console/src/app/events/page.tsx
+  - apps/console/src/app/globals.css
+  - apps/console/src/components/activity/activity-chart.tsx
+  - apps/console/src/components/activity/activity-event-details.tsx
+  - apps/console/src/components/activity/activity-event-metadata.ts
+  - apps/console/src/components/activity/activity-events-table.tsx
+  - apps/console/src/components/activity/activity-events.tsx
+  - apps/console/src/components/activity/activity-period.tsx
+  - apps/console/src/components/activity/activity-summary-view.tsx
+  - apps/console/src/components/activity/activity-view.tsx
+  - apps/console/src/components/activity/events-view.tsx
+  - apps/console/src/components/activity/observability-charts.tsx
+  - apps/console/src/components/activity/observability-dashboard.tsx
+  - apps/console/src/components/brand-mark.tsx
+  - apps/console/src/components/project-overview.tsx
+  - apps/console/src/components/shell/context-selectors.tsx
+  - apps/console/src/components/shell/management-shell.tsx
+  - apps/console/src/components/shell/shell-header.tsx
+  - apps/console/src/components/shell/shell-nav.ts
+  - apps/console/src/components/shell/shell-sidebar.tsx
+  - apps/console/src/components/shell/shell-user-card.tsx
+  - apps/console/src/components/shell/theme-mode-toggle.tsx
+  - apps/console/src/components/ui/button.tsx
+  - apps/console/src/components/ui/dialog.tsx
+  - apps/console/src/i18n/messages.ts
+  - apps/console/src/lib/activity/analytics.ts
+  - apps/console/src/lib/activity/observability.ts
+  - apps/console/src/lib/activity/service.ts
+  - apps/console/src/lib/activity/summary.ts
+  - apps/console/src/lib/activity/url-state.ts
+  - apps/console/tests/activity-analytics.test.ts
+  - apps/console/tests/activity-observability.test.ts
+  - apps/console/tests/activity-period.test.tsx
+  - apps/console/tests/activity-service.test.ts
+  - apps/console/tests/activity-summary.test.ts
+  - apps/console/tests/activity-view.test.tsx
+  - apps/console/tests/app-pages.test.tsx
+  - apps/console/tests/contrast.test.tsx
+  - apps/console/tests/events-sheet.test.tsx
+  - apps/console/tests/events-view.test.tsx
+  - apps/console/tests/management-shell.test.tsx
+  - apps/console/tests/observability-fixtures.ts
+  - apps/console/tests/project-overview.test.tsx
+  - apps/console/tests/ui-components.test.tsx
+  - apps/control-plane/app/Actions/v1/Project/LogsProjectAction.php
+  - apps/control-plane/app/Http/Requests/v1/Project/LogsProjectRequest.php
+  - apps/control-plane/app/Http/Resources/v1/Project/ActivityAnalyticsResource.php
+  - apps/control-plane/app/Services/Reporting/ProjectActivityReport.php
+  - apps/control-plane/tests/Feature/Http/Actions/v1/Project/LogsProjectActionTest.php
+  - apps/control-plane/tests/Unit/Contracts/OpenApiContractTest.php
+  - apps/control-plane/tests/Unit/ProjectReportingRequestAuthorizationTest.php
+  - docs/contributing/console.md
+  - docs/openapi.yaml
+  - packages/contracts/openapi.yaml
+rationale:
+  - Migliorare gerarchia, navigazione e leggibilità del pannello senza cambiare API, autorizzazioni o flussi gestionali.
+  - Rendere il contesto accessibile sul mobile senza occupare stabilmente la prima schermata.
+supporting_docs:
+  - ../research/2026-10-22-console-design-competitors.md
+  - ../plans/2026-10-22-console-management.md
+  - ../../../docs/contributing/console.md
+---
+
+# Revisione visiva e di usabilità della console
+
+## Request and scope
+
+L'utente ha chiesto una UI più bella e usabile sul branch `feature/user-company-projects`, mantenendo convenzioni e substrate, poi ha concesso libertà sul design e richiesto un link per valutarlo. L'intervento riguarda shell e panoramica esistenti. Non autorizza merge, push del branch, aggiornamento della demo VPN o deploy di produzione.
+
+## Planned changes
+
+- Conservare sidebar chiara, superfici quasi bianche, fondo caldo e accento ambra indicati dalla ricerca approvata.
+- Migliorare i target della navigazione e l'evidenza della sezione attiva; compattare il contesto mobile mantenendo selezione esplicita.
+- Dare gerarchia alle metriche effettive e alle risorse; rendere leggibili i metadati recenti su schermi stretti.
+- Preparare una preview separata con gli stessi componenti e dati sintetici dichiarati, senza contatti con servizi reali.
+
+## Implemented changes
+
+- Navigazione con icone decorative e testo, target minimi di 44 px, stato `aria-current` conservato e link di salto al contenuto.
+- Selettori sempre disponibili sul desktop; disclosure Contesto sul mobile con `aria-expanded` e `aria-controls`, senza azzerare scope o bozze all'apertura/chiusura.
+- Header con gerarchia company/progetto e account, senza nuove destinazioni.
+- Card operative bianche, valori con cifre tabulari, rimozione del nome progetto duplicato e ID esplicito.
+- Link risorse esteso alla card, guard di navigazione esistente e pulsante Riprova separato dal link.
+- Tabella metadati con singolo DOM per evento, disposizione mobile a due colonne e relative etichette; nessun contenuto dei turni o dati aggiuntivi richiesto.
+
+## Decisions and invariants
+
+La pipeline Axios/Zod/TanStack Query, le chiavi cache, le finestre UTC, i valori monetari decimali esatti e le valute separate rimangono invariati. Nessun grafico, trend, badge di attività o KPI inventato. Nessuna dipendenza aggiunta, commento nel codice, modifica backend, schema, seed, endpoint, ruolo o gestione dei token.
+
+I sorgenti della console e i documenti pertinenti sono stati acquisiti tramite il connettore GitHub al commit indicato. Tutti i 189 blob acquisiti corrispondono ai rispettivi SHA GitHub. Il clone privato via HTTPS non disponeva di autenticazione; lo snapshot locale non rappresenta una cronologia Git completa e non deve essere pubblicato come sostituzione del branch.
+
+## Verification ledger
+
+### Baseline
+
+- Il comando canonico containerizzato `make console-lint` è bloccato: Docker/Podman non disponibili nell'ambiente cloud.
+- Verifica alternativa esplicita tramite root Makefile, runner host isolato, Node 24.22.1 e Bun 1.4.3 corrispondenti al Dockerfile, installazione frozen del lockfile originale.
+- Lint: nessun errore, due warning preesistenti in `e2e/filesystem.spec.ts` e `e2e/management.spec.ts`.
+- Typecheck, 623 unit test e build statica: superati.
+- Formatcheck globale: fallisce già sul baseline per `e2e/agents.spec.ts`, `e2e/filesystem.spec.ts`, `e2e/teams.spec.ts`. I tre file non appartengono al delta e non sono stati riformattati.
+
+### Implemented delta
+
+- Lint e typecheck: superati con gli stessi due warning preesistenti.
+- 626 unit test in 43 file: superati. Coverage linee complessiva 96,73% (2015/2083), rami 93,10% (1716/1843).
+- Coverage delle linee eseguibili aggiunte/modificate: 6/6, 100%, intersezione del diff con la line coverage Istanbul. Il resto del delta è markup, classi di presentazione e copy, non nuove linee eseguibili riconosciute dalla strumentazione.
+- Build statica: superata. Formattazione dei file del delta e `git diff --check`: superati.
+- Test aggiunti: disclosure ripetuta e da tastiera, conservazione del contesto, aria-current, icone decorative, link di salto al contenuto, guard del target risorsa e retry indipendente. Aggiunte regressioni browser per target, contesto mobile e navigazione dalla card con Back.
+- Browser e revisione visiva: bloccati; nessun pass dichiarato. La suite Playwright non ha potuto avviare Chromium perché il binario previsto non è disponibile. Il download ufficiale headless ha restituito un archivio vuoto/corrotto; il Chromium di sistema fallisce prima del rendering per un errore socket EPERM. Il browser cloud non può raggiungere il server loopback del workspace.
+- Revisione indipendente dei sorgenti: nessun finding materiale residuo dopo correzione di shrink della identità account, target del test card, semantica/layout tabella mobile e scroll margin del link di salto. Regressioni browser aggiunte per nomi/email lunghi a 768 px e salto da tastiera; restano non eseguite.
+- Check finali rieseguiti dopo le correzioni di review: stessi 626 unit test, lint, typecheck, build e coverage superati.
+
+## Preview and delivery
+
+La [preview privata](https://envai-panel-demo-20261023.digitalygo-3814.chatgpt.site/) è pubblicata separatamente dal branch prodotto, con gli stessi componenti e dati sintetici dichiarati. L'adapter locale non può raggiungere API reali e le modifiche si azzerano al reload. I 99 file UI/messaggi/pubblici non modificati dall'overlay corrispondono per hash ai sorgenti finali. Build e typecheck preview superati; 12 test dell'adapter superati, coverage linee 99,58% e rami 96,87%.
+
+La pubblicazione Sites è completata con accesso owner-private; lo snapshot della preview è `02a4d63aebf708ec6ae73b77af46c198dfce4ae1`. Il browser cloud vede la richiesta ordinaria di accesso con ChatGPT, non la UI: nessuna estensione dei permessi o bypass di autenticazione eseguito. L'utente può aprirla con il proprio account per valutarla. Il rendering autenticato e il collaudo browser restano da verificare in un ambiente abilitato.
+
+La preview non costituisce una verifica di Laravel, FFS, persistenza, CSRF o provider. Nessun commit applicativo remoto, push del branch, merge, modifica della demo VPN o deploy di produzione.
+
+## Follow-on: reference-driven header and menu
+
+### Request and plan
+
+Dopo la prima preview l'utente ha richiesto «fai azienda/progetto come qui» e «un menù più leggero come questo», allegando due screenshot. Entrambi sono stati acquisiti e osservati come immagini prima delle modifiche. Il primo mostra azienda e progetto in linea nell'header, separati da una barra e con doppie frecce; il secondo mostra una navigazione essenziale con icone sottili, testo normale e solo la voce attiva su una superficie tenue.
+
+La richiesta aggiorna esplicitamente la posizione dei selettori: la disclosure mobile della prima iterazione è sostituita da controlli sempre raggiungibili nell'header. Le immagini guidano forma e gerarchia, non autorizzano nuove funzioni, asset di terzi o il passaggio della console a un tema scuro. La palette chiara/ambra e tutte le destinazioni esistenti restano invariate.
+
+### Implemented
+
+- Due selettori nativi nell'header, senza cornici da form o etichette visive ripetute, con separatore `/`, simbolo azienda neutro e doppie frecce decorative. La scheda azienda non espone un logo: nessun logo o dato esterno è stato inventato.
+- Controlli HTML nativi con etichette accessibili, focus visibile, titolo completo dei nomi troncati, target di 44 px e semantica tastiera/mobile conservata. Nessun menu custom o dipendenza aggiunta.
+- Azione Nuovo progetto conservata accanto al progetto come pulsante-link `+`, con nome accessibile e tooltip; permessi e guard di navigazione rimangono quelli esistenti.
+- Sidebar più leggera: nessun pannello contesto, icone da 1,5 px, testo di peso normale, nessuna ombra sulla voce attiva e spaziatura essenziale.
+- Aggiornata la descrizione della posizione dell'azione nel documento console; nessuna variazione di API, provider, cache o autorizzazioni.
+
+### Verification in progress
+
+- 84 test mirati di shell, provider contesto e panoramica superati dopo l'implementazione.
+- Sostituite esclusivamente le aspettative della disclosure ormai rimossa con verifiche dei due controlli nativi nell'header, assenza di duplicati nella sidebar e ordine di focus; aggiunti test di cancellazione/ripetizione del cambio contesto, blocco durante mutation pendente e placeholder disabilitati.
+- Regressioni browser aggiornate per contesto sempre disponibile e nomi azienda/progetto lunghi a 320, 768 e 1280 px. I limiti browser della prima iterazione rimangono: non dichiarate eseguite né visivamente verificate.
+- Check completi, review indipendente, rigenerazione e ripubblicazione della stessa preview privata ancora da completare.
+
+### Final source and build verification
+
+- Lint: nessun errore, solo i medesimi due warning del baseline. Typecheck e build statica prodotto superati.
+- 629 unit test in 43 file superati; coverage linee 96,72% (2011/2079), rami 93,08% (1710/1837). Delta cumulativo eseguibile rispetto al baseline: 9/9 linee coperte, 100%.
+- Il primo typecheck della revisione ha segnalato una tupla inferita come array nel nuovo test browser. Corretta con una tupla readonly `as const`, poi rieseguiti con successo tutti i check completi. Nessun test saltato o indebolito.
+- Formattazione dei file modificati e `git diff --check` superati. Nessun cambiamento nei tre file che falliscono il formatcheck globale già al baseline.
+- Review indipendente di selettori, header, sidebar, test, guard, focus, stato vuoto e responsive: nessun finding bloccante residuo. La review dei sorgenti non sostituisce la verifica di rendering.
+- Preview isolata rigenerata: typecheck e build webpack superati, 12 test adapter superati (linee 99,58%, rami 96,87%). Tutti i 99 file UI/messaggi/pubblici non modificati dall'overlay corrispondono ai sorgenti prodotto correnti; 96 file nell'export statico.
+- La ripubblicazione sullo stesso sito owner-private è autorizzata e in corso; nessuna modifica ai permessi. Browser/E2E, geometria responsive reale e comportamento del picker nativo su dispositivo rimangono non verificati per i blocchi già documentati.
+
+### Preview publication confirmed
+
+La seconda revisione è pubblicata sullo stesso URL privato: [Envai panel demo](https://envai-panel-demo-20261023.digitalygo-3814.chatgpt.site/). Snapshot Sites `b42fed8b651c60d38d68b25d5809e4fcb608385e`, 96 hash dell'export verificati e 280 file sorgenti/export copiati identici. La pubblicazione non ha ricostruito né modificato i sorgenti, e non ha cambiato l'accesso owner-private. Per vedere questa revisione è sufficiente ricaricare la demo. La verifica visiva autenticata resta aperta; nessun nuovo tentativo di aggirare accesso, restrizioni browser o reti.
+
+## Follow-on: dark lime panel and bottom user card
+
+### User-approved design change
+
+L'utente ha chiesto «metti la scheda utente in fondo. proviamo i colori neri e verdi come nello screenshot di openrouter». Lo screenshot del menu è stato osservato nuovamente: fondo quasi nero, voce attiva con superficie verde molto scura, accento lime e testo grigio chiaro. Questa richiesta autorizza esplicitamente l'esperimento nero/verde nel pannello e supera, per questa iterazione, la scelta chiara/ambra delle fasi precedenti. La cronologia precedente e la ricerca restano conservate, non riscritte come se avessero prescritto il tema scuro.
+
+### Implemented
+
+- Scheda utente dopo la navigazione e in fondo alla sidebar desktop, con avatar neutro, nome/email troncabili e un solo controllo Esci da 44 px. Su mobile resta nel flusso normale dopo il menu, senza posizionamento fisso o sovrapposizioni.
+- Hook di logout, pulizia sessione/cache, stato pending, messaggio di errore e possibilità di riprova trasferiti in un componente dedicato, senza cambiare richieste o semantica. L'header conserva solo i selettori azienda/progetto in linea.
+- Palette scura limitata al pannello autenticato tramite override dei token semantici e `color-scheme: dark`. Login e gate di sessione mantengono la palette precedente; nessuna preferenza persistente o impostazione account introdotta.
+- Foreground dedicati per azioni primarie, distruttive e marchio, così il lime non conserva erroneamente testo bianco a basso contrasto. Dialoghi con testo semantico esplicito e backdrop nero; errori e successi mantengono ruoli cromatici distinti.
+- Nessun asset OpenRouter copiato, nessun endpoint o dato reale aggiunto, nessuna dipendenza nuova.
+
+### Verification in progress
+
+- 122 test mirati di contrasto, UI, shell, gate/sessione e contesto superati. I test dei token verificano separatamente palette chiara e scope scuro, inclusi hover, pulsanti, marchio, testo secondario, focus, campi, errori e successi; sono calcoli numerici, non prove di rendering.
+- Aggiunte regressioni per posizione/unicità della scheda, logout ripetuto durante pending, errore e retry. Regressioni browser per footer a 320 px, desktop corto, native picker scuro e login invariato; restano non eseguite nei limiti browser documentati.
+- Suite completa, review indipendente e ricostruzione della stessa preview privata in corso.
+
+### Final verification of dark/user-card revision
+
+- 642 unit test in 43 file superati, lint senza errori (gli stessi due warning preesistenti), TypeScript e build statica superati. Coverage linee 96,73% (2013/2081), rami 93,08% (1710/1837).
+- Delta cumulativo eseguibile rispetto a `d9c1b797`: 16/16 linee coperte, 100%, incluso per intero il nuovo componente della scheda utente. CSS/token e markup non sono linee eseguibili; verificati dai test di contrasto e dalle asserzioni dei componenti, non da una dichiarazione di coverage CSS.
+- Review indipendente senza finding bloccanti. Contrasti calcolati dello scope scuro: testo secondario su superficie secondaria 7,03:1; bordo campo su superficie 3,88:1; etichetta azione primaria 15,62:1; azione hover 16,13:1; navigazione attiva 15,27:1; errore su superficie errore 8,14:1.
+- Aggiunte anche regressioni browser sui colori computati di pannello, azione primaria/hover, testo e backdrop del dialogo, e palette invariata del login. Restano non eseguite; i rapporti numerici non dimostrano fedeltà visiva o geometria responsive.
+- Formattazione del delta e `git diff --check` superati. Il formatcheck globale segnala solo gli stessi tre file E2E non modificati già noti al baseline.
+- Preview isolata: typecheck, build webpack e 12 test adapter superati (linee 99,58%, rami 96,87%). I 100 file UI/messaggi/pubblici senza overlay, incluso il nuovo componente, coincidono con il prodotto; 96 file export verificati. Pubblicazione della terza revisione sullo stesso sito privato in corso, senza variazione dei permessi o dei confini di sicurezza.
+
+### Third preview publication confirmed
+
+La terza revisione è stata pubblicata con successo sullo stesso [sito privato](https://envai-panel-demo-20261023.digitalygo-3814.chatgpt.site/), senza modifica dei permessi. Snapshot Sites `707daac169e98f3482af1ef27bf9774d1c65590f`: 100 corrispondenze con i sorgenti UI, 96 hash dell'export e 281 file sorgenti/export copiati identici; nessuna ricostruzione da parte del publisher. Il branch GitHub è stato ricontrollato e resta al baseline `d9c1b7971d8c0e4aa47f8422bc6f6059681022c3`. La patch cumulativa mantiene tutte e tre le iterazioni, i test e la cronologia delle decisioni. Nessun push applicativo, merge, deploy di produzione o ampliamento di accesso. Rendering/browser e picker su dispositivo rimangono da verificare in un ambiente abilitato.
+
+## Follow-on: preview-only palette playground
+
+### Request and plan
+
+L'utente ha richiesto «mettimi un sistema per provare diverse palette di colori». Il sistema serve a confrontare proposte nella stessa demo privata, non introduce una preferenza account o una funzione permanente nel prodotto. La palette prodotto resta Nero/lime finché una successiva scelta non autorizza un cambiamento. L'overlay, i suoi test e la configurazione della preview restano separati dalla patch applicativa.
+
+### Implemented
+
+- Controllo Palette colori nella barra demo, con sei proposte coerenti: Nero/lime, Neve/verde, Avorio/ambra, Notte/blu, Grafite/viola e Carta/corallo. Il reset ripristina esattamente tutti i token della variante corrente; Avorio/ambra conserva quelli della prima proposta.
+- Personalizzazione di sfondo, superfici, accento e testo tramite picker nativo e campi hex etichettati. La disclosure nativa Personalizza limita l'altezza iniziale senza ridurre input da 16 px e target da 44 px. I valori validi si applicano subito; input incompleti o non esadecimali mostrano un errore e mantengono l'ultimo colore valido.
+- Mapping statico dei 19 token semantici e dello schema cromatico solo sui pannelli autenticati, inclusi mount successivi e dialoghi nativi. Nessuna stringa CSS arbitraria, mutazione del DOM, observer, effetto globale o dipendenza nuova. Login e comandi della palette restano indipendenti e leggibili.
+- Stato esclusivamente locale al provider React: chiudere/riaprire conserva la scelta, ricaricare riparte da Nero/lime. Il reset palette non rimonta il prodotto e non cancella bozze o dati sintetici. Nessuno storage, nuova richiesta di rete o contatto backend.
+- Feedback numerico per testo, testo secondario, accenti/badge, azioni/marchio, errori/stati, focus e bordi dei campi. Le combinazioni personalizzate insufficienti sono consentite come esperimento, con avviso e controlli di recupero leggibili. Il controllo è dichiarato indicativo, non una certificazione di accessibilità.
+
+### Verification
+
+- 45 test della preview in 3 file superati, inclusi i 12 test adapter precedenti. Coverage totale linee 99,68% (318/319), rami 97,23% (387/398); helper palette e provider coperti al 100% delle linee e dei rami strumentati. Coperti tutti i preset, validazione, reset ripetuto, chiusura/focus/riapertura, nuovi shell root, conservazione della bozza e assenza di scritture storage.
+- Review indipendente conclusa senza finding materiale residuo. Individuate e corrette due lacune nel calcolo dei minimi di contrasto per badge accent e testo secondario sullo sfondo pagina, con regressioni dedicate; aggiunte verifiche per errori/stati, azioni distruttive e marchio.
+- Typecheck support e formattazione superati. Il test iniziale dell'attivazione Enter di summary non era emulato da jsdom: sostituito con verifica della semantica nativa, focus e apertura/chiusura via click, senza aggiungere handler tastiera che potrebbero duplicare il comportamento del browser.
+- Codice applicativo invariato dalla terza revisione, verificata con 642 test prodotto, lint, typecheck e build. Questa iterazione aggiunge esclusivamente overlay preview e cronologia; non dichiara una nuova esecuzione della suite prodotto invariata.
+- Render, geometria responsive, picker nativo e attivazione tastiera della disclosure rimangono non verificati per i limiti browser già documentati. Nessun bypass del gate privato o ampliamento di accesso.
+- Ricostruzione dell'export finale e ripubblicazione sul medesimo sito owner-private in corso.
+
+### Final preview build verification
+
+Typecheck della copia integrata e build statica webpack superati. Lint dell'overlay senza errori; il solo warning riguarda il reset demo preesistente con reload completo, necessario ad azzerare lo stato sintetico del documento. Nessun warning aggiunto dal laboratorio palette. Il manifest finale verifica 100 file prodotto identici e 96 hash dell'export statico, per 2.813.182 byte. L'export è congelato e consegnato al publisher; gli aggiornamenti documentali non ricostruiscono né alterano la preview.
+
+### Fourth preview publication confirmed
+
+La quarta revisione è pubblicata sullo stesso [sito owner-private](https://envai-panel-demo-20261023.digitalygo-3814.chatgpt.site/). Snapshot Sites `a22634e4fa25be41308fb347e4abb573ba9bfcd9`, 285 file sorgenti/export copiati identici e 96 hash export verificati, senza rebuild del publisher o variazione dei permessi. Il laboratorio si apre dal pulsante Palette colori nella barra demo. La patch cumulativa conserva il baseline originario e la cronologia di tutte le iterazioni; questa fase non aggiunge codice palette al prodotto. Nessun push GitHub, merge, deploy di produzione o nuovo tentativo di accesso browser.
+
+## Follow-on: paired families and Envai brand colors
+
+### Request and design decision
+
+L'utente ha chiesto di aggiungere i colori di [Envai](https://envai.it/), molte più palette e coppie di tema scuro/chiaro. La demo offre ora 16 famiglie e 32 varianti. Un select nativo Famiglia e due controlli radio Chiaro/Scuro con campioni sostituiscono la griglia dei sei preset, mantenendo il laboratorio compatto. L'avvio e il reset conservano esattamente Nero/lime scuro; nessuna scelta viene trasformata in impostazione permanente del prodotto.
+
+### Verified branding and adaptation
+
+L'analisi del sito pubblico e del [foglio di stile effettivo](https://envai.it/_next/static/css/596a330c7e9cb7dc.css), effettuata il 2026-10-23, ha verificato arancio `#F5864A`, verde `#5E9A61`, sfondo `#F6F7F9`, testo `#141B34`, superficie `#FFFFFF`, secondario `#6B7280` e hover CTA `#E57438`. Non sono colori stimati né una palette dark ufficiale.
+
+La variante Envai chiara conserva sfondo, superficie, testo e secondario originali. Il marchio usa l'arancio originale con testo blu notte, i bordi dei campi il verde originale. L'accento per piccoli testi e azioni è adattato a `#A64212`: l'arancio originale su bianco ha contrasto 2,50:1, insufficiente per piccoli testi. La variante scura riusa arancio, hover e verde su superfici blu notte adattate. Il pannello mostra i campioni originali, il link alla fonte e una nota esplicita che distingue gli adattamenti UI dalla fonte e la proposta scura da un tema ufficiale. Nessun logo o asset esterno copiato, nessun fetch della fonte durante l'uso della demo.
+
+### Implemented
+
+- Famiglie: Lime, Envai, Verde, Ambra, Blu, Viola, Corallo, Petrolio, Oceano, Indaco, Ciliegia, Fucsia, Terracotta, Rame, Oliva e Ardesia. Tutte hanno una variante chiara e una scura distinta, con ruoli semantici coerenti.
+- Il cambio famiglia conserva la modalità corrente; il cambio Chiaro/Scuro conserva la famiglia. Il controllo selezionato e i campioni riflettono la modalità applicata.
+- I colori personalizzati conservano una provenienza esplicita dalla famiglia di partenza; la luminosità della superficie determina lo schema corrente. Il testo spiega che scegliere un'altra famiglia o modalità sostituisce la personalizzazione con il relativo preset e cancella i draft non validi.
+- Rimangono reset esatto, validazione hex, feedback contrasto, disclosure Personalizza, chiusura/focus e stato esclusivamente locale. Nessuna rimonta del prodotto o perdita delle bozze, nessuno storage o endpoint, nessuna dipendenza nuova. Il codice prodotto è invariato dalla terza revisione.
+
+### Verified and remaining limits
+
+- 74 test preview in 3 file superati: tutti i 32 set di token, contrasti, corrispondenza delle palette precedenti, colori Envai, cambio famiglia/modalità ripetuto, interazioni custom/reset e conservazione dello stato prodotto. Coverage linee 99,69% (332/333), rami 97,32% (400/411); helper e provider palette al 100% delle rispettive linee e dei rami strumentati.
+- Review indipendente approvata senza finding materiale; rieseguiti indipendentemente TypeScript, tutti i test e formattazione. Aggiornato anche il README/checklist per non descrivere ancora sei preset.
+- Typecheck support e copia integrata, build webpack e formattazione superati. Lint overlay senza errori, stesso warning preesistente del reset demo con reload completo. I 100 sorgenti UI prodotto coincidono esattamente; export statico di 96 file, 2.819.762 byte.
+- Suite prodotto precedente di 642 test, lint/typecheck/build valida per il codice applicativo invariato; non dichiarata una nuova esecuzione di quella suite. La patch applicativa aggiorna soltanto la cronologia di questa fase, mentre implementazione e test palette restano nell'overlay separato.
+- Numeri di contrasto e test DOM non equivalgono a rendering verificato. Menu/picker nativi, geometria responsive e browser/E2E restano da collaudare nel contesto autenticato abilitato. Nessun nuovo tentativo di superare i blocchi di accesso.
+- Export congelato e consegnato al publisher per il medesimo sito owner-private; nessuna modifica di accesso o backend autorizzata né introdotta.
+
+### Fifth preview publication confirmed
+
+La quinta revisione è pubblicata sullo stesso [sito owner-private](https://envai-panel-demo-20261023.digitalygo-3814.chatgpt.site/). Snapshot Sites `ced66535a2139ba9c1cb9d06dbd280b2082944d8`, 285 file copiati identici e tutti i 96 hash export verificati, senza rebuild o cambi di accesso. I controlli visibili sono Palette colori, Famiglia, Chiaro e Scuro. La consegna cumulativa continua ad applicarsi al baseline `d9c1b7971d8c0e4aa47f8422bc6f6059681022c3`; nessun push applicativo GitHub, merge o deploy di produzione.
+
+## Follow-on: compare the Envai application theme
+
+### Request and preserved preferences
+
+L'utente ha espresso apprezzamento per Envai in entrambe le modalità e ha chiesto di rivalutare la palette sulla base di `digitalygo/1-1-2-envai-fe`. Il repository di riferimento è stato consultato in sola lettura. La coppia precedente resta disponibile come Envai sito; la nuova coppia Envai app porta il totale a 17 famiglie e 34 varianti. Nessuna scelta predefinita o permanente del prodotto è cambiata: avvio/reset restano Nero/lime.
+
+### Evidence and comparison
+
+Fonte attiva: branch predefinito `alpha`, commit `03bc44c965b81f4fe1e91b7e400dcfae1027d86b`, [app/globals.css](https://github.com/digitalygo/1-1-2-envai-fe/blob/03bc44c965b81f4fe1e91b7e400dcfae1027d86b/app/globals.css#L90-L156), importato dal layout e mappato nei componenti. Il frontend usa globalmente neutri zinc e arancio, non il verde/blu notte del sito pubblico. Il tema chiaro ha fondo/card bianchi, testo quasi nero e superfici secondarie zinc; quello scuro ha fondo quasi nero, card zinc e superfici attive neutre. Il CSS scuro esiste, ma l'attivazione del tema nell'applicazione originale non è stata eseguita né verificata.
+
+I primary originali sono `oklch(0.706 0.169 45.641)` e `oklch(0.705 0.213 47.604)`. La demo li rappresenta come conversioni sRGB approssimate/clippate `#F37838` e `#FF6900`, compatibili con il laboratorio hex; un browser wide-gamut può renderli diversamente. I fill effettivi degli SVG logo/logotype sono `#F5833F` e `#56975A`, mostrati come campioni senza copiare asset. Il verde `#5E9A61` compare in controlli meeting locali, non nei secondary globali o nei bordi dei campi: Envai app usa quindi campi e superfici neutri, mentre Envai sito conserva la proposta precedente.
+
+### Implemented adaptations
+
+- Envai app chiaro: fondo/superficie `#FFFFFF`, testo `#09090B`, superficie secondaria `#F4F4F5`, bordo decorativo `#E4E4E7`; scuro: fondo `#09090B`, card `#18181B`, testo `#FAFAFA`, secondaria `#27272A`, testo secondario `#9F9FA9`.
+- Riempimenti primari arancioni e label `#09090B`, anziché copiare il foreground pallido originale che produce circa 2,62:1 e 2,72:1. Il piccolo testo accent del chiaro è adattato a `#B54714`; il secondario chiaro a `#6F6F79` perché `#71717B` su `#F4F4F5` resta sotto 4,5:1. Bordi campi rafforzati; trasparenze scure rappresentate come compositi solidi sulla card. Stati di successo/errore conservano i ruoli semantici esistenti.
+- Due soli ruoli aggiuntivi nell'overlay, `accent-fill` e `accent-fill-strong`, separano il riempimento dei pulsanti dal piccolo testo accent. Mapping CSS statico, limitato ai discendenti del pannello e alle classi esatte dei pulsanti primari, senza toccare tint, badge o navigazione. L'hover conserva la condizione `hover: hover` per evitare hover persistenti introdotti sui dispositivi touch.
+- Per tutte le 32 varianti precedenti i nuovi fill sono identici ad accent/accent-strong originali, inclusi gli override. La personalizzazione riunifica i toni accent come prima; reset, contesto e stato prodotto restano invariati. Fonte e adattamenti sono distinti nella UI e nel README.
+
+### Verification
+
+- Baseline della preview rieseguito: TypeScript e 74 test superati. Finale: 80 test in 3 file superati, inclusa fixture pre-modifica di tutti i 32 set precedenti, coppia aggiunta, contrasto effettivo dei fill, provenance, custom/reset e scope/media CSS.
+- Coverage complessiva linee 99,70% (336/337), rami 97,34% (404/415). Il JSON include helper palette 50/50 linee e 34/34 rami; provider 46/46 linee e 29/29 rami, entrambi 100%. Questi numeri non sono coverage CSS né rendering verificato.
+- Review indipendente senza finding bloccanti: confronto separato con snapshot pre-modifica conferma tutti i 19 token precedenti e i fill di tutte le 32 varianti; hash del delta prodotto invariati. Contrasto delle nuove label azione: chiaro 7,16:1 normale / 8,74:1 hover; scuro 6,89:1 / 4,87:1 hover.
+- Typecheck support e copia integrata, build webpack e formattazione superati; lint overlay senza errori, stesso warning del reset demo con reload completo. Manifest: 100 file prodotto identici, 96 file export, 2.822.498 byte.
+- Browser/rendering, geometria responsive e picker nativi restano non verificati per i blocchi già documentati. Nessun tentativo aggiuntivo di autenticazione/bypass. Nessuna modifica del repository di riferimento, del prodotto, delle dipendenze, dei backend o dei permessi.
+- Export finale congelato e inviato per ripubblicazione sul medesimo sito owner-private. La patch cumulativa aggiorna solo la cronologia di questa fase; codice e test del laboratorio rimangono fuori dalla patch prodotto.
+
+### Sixth preview publication confirmed
+
+La sesta revisione è pubblicata sullo stesso [sito owner-private](https://envai-panel-demo-20261023.digitalygo-3814.chatgpt.site/). Snapshot Sites `c9208e3eab6d0bbdbf386f999257bd232a47b373`, tutti i 96 hash export e 285 copie sorgenti/export verificati identici, senza rebuild o modifica di accesso. In Palette colori sono disponibili Envai app ed Envai sito, entrambe Chiaro/Scuro. La patch cumulativa conserva baseline e cronologia originali; nessun push GitHub, merge o deploy di produzione.
+
+## Follow-on: Envai app adoption and activity drilldown
+
+### Request, evidence and plan
+
+L'utente ha scelto esplicitamente Envai app e ha richiesto una schermata per approfondire attività e usi, ispirata allo screenshot OpenRouter e basata sui metadati effettivamente raccolti. Questa scelta sostituisce il precedente default Nero/lime senza cancellarne la cronologia. L'immagine Library `libfile_4d0b4d6c7bbc81919b5a8fec618b49c5` è stata materializzata tramite il flusso supportato, verificata localmente e vista: titolo/filtri, KPI, graduatorie e andamento sono i riferimenti di gerarchia, non una richiesta di inventare le metriche del competitor.
+
+Piano: aggiungere una pagina project-scoped Attività, con periodo UTC e riepilogo dei report esistenti, andamento giornaliero delle invocazioni, chiavi più attive e metadati evento filtrabili/paginati. Mantenere il laboratorio palette esclusivamente nella preview. Nessuna estensione backend, nuovo endpoint, accesso al contenuto delle conversazioni o esecuzione a pagamento.
+
+### Verified data contract
+
+Il branch remoto è stato riconfermato al baseline `d9c1b7971d8c0e4aa47f8422bc6f6059681022c3`. I report `GET /api/v1/projects/{id}/usage` espongono giorni UTC inclusivi (massimo 90), ordinati e riempiti a zero, importi stringa per valuta, invocazioni inviate al provider, tentativi non inviati, costi sconosciuti, turni registrati, ripartizione per chiave e costi media separati. La metadata di paginazione conta giorni, non richieste. I contatori media per chiave ereditati dal formato non sono osservazioni reali: vengono utilizzati soltanto importi e conteggi di valuta sconosciuta effettivamente popolati.
+
+I log sono eventi newest-first, non righe contabili. Supportano periodo, tipo esatto, chat, chiave di origine o attore, pagina e dimensione. Sono best-effort e hanno conservazione predefinita di 30 giorni; una finestra più ampia non garantisce completezza storica. I metadati sanificati sono governati da `TraceMetadata.php`; i producer effettivi in [runtime.go](https://github.com/digitalygo/envai-teams/blob/d9c1b7971d8c0e4aa47f8422bc6f6059681022c3/apps/execution-plane/internal/orchestrator/runtime.go) e [writer.go](https://github.com/digitalygo/envai-teams/blob/d9c1b7971d8c0e4aa47f8422bc6f6059681022c3/apps/execution-plane/internal/trace/writer.go) espongono token input/output, tool calls e duration_ms quando disponibili. Le misure dei diversi eventi possono sovrapporsi e non sono aggregate. `duration` non ha unità stabilita; `chat_usage`/`chat_cost` non sono persistiti dal writer: non vengono visualizzati. Il modello è disponibile solo per alcuni eventi, non come report aggregato.
+
+### Implemented
+
+- Envai app diventa tema prodotto: zinc/arancio chiaro e scuro, avvio scuro, switch compatto senza persistenza account/storage. Fonte pinned `digitalygo/1-1-2-envai-fe@03bc44c965b81f4fe1e91b7e400dcfae1027d86b`; conservati gli adattamenti di contrasto e ruoli separati per testo accent e fill CTA. Il laboratorio conserva tutte le 34 varianti e resetta ora Envai app scuro.
+- Nuova pagina `/console/activity/`, raggiungibile dalla navigazione e dalla Panoramica. Stesse session guard, verifica email, contesto progetto e chiavi cache; nessun nuovo diritto o dato sensibile di autenticazione.
+- Periodo massimo 90 giorni UTC, date validate prima dell'applicazione, preset 7/30 giorni. Report completo validato prima dei totali: nessuna prima pagina presentata silenziosamente come intero periodo.
+- Somme monetarie esatte con BigInt e scale decimali, valute mai convertite o sommate insieme; costi media sempre separati. UI rimuove soltanto zeri decimali finali insignificanti, senza arrotondamento. Costi sconosciuti non trattati come gratuiti.
+- Riepilogo con spesa osservata, invocazioni, turni e costi sconosciuti; grafico di conteggi giornalieri accompagnato da tabella accessibile; prime cinque chiavi per invocazioni, non classifica di persone.
+- Eventi con filtri esatti e paginazione server; i dettagli usano campi scalari esplicitamente ammessi e misure numeriche tipizzate. Nessun dump JSON, prompt, messaggio o output tool. Cambio contesto/periodo resetta la vista dipendente; richieste interrotte ricevono AbortSignal e cache sempre scoped.
+
+### Verification in progress
+
+Baseline prima di questa estensione: lint senza errori e due warning già noti, TypeScript e 642 test superati. Verifiche finali, review indipendente, export demo e pubblicazione separata sono in corso. I limiti browser già registrati restano validi: test DOM/contrasto numerico non dimostrano rendering, responsive o E2E verificati.
+
+### Final verification and publication
+
+- Tutti i 739 test prodotto in 46 file superati. Coverage totale linee 97,01% (2207/2275), rami 93,38% (1836/1966). I sette nuovi file activity hanno il 100% delle linee eseguibili coperte. Delta cumulativo rispetto al baseline: 210/210 linee eseguibili aggiunte/modificate coperte (100%), calcolate intersecando diff e report Istanbul HTML. Non è coverage CSS né prova visiva.
+- Lint senza errori, soltanto i due warning preesistenti; TypeScript e build statica con `/activity` superati. Formattazione dei file modificati e `git diff --check` superati. Il controllo globale continua a segnalare esclusivamente i tre file E2E originali non modificati (`agents`, `filesystem`, `teams`). Primo typecheck della nuova suite corretto rimuovendo un'opzione di query test non supportata; i successivi test/testcase duplicati sono stati affinati senza rimuovere verifiche comportamentali.
+- Review indipendente finale senza finding materiale. Corretti e coperti la riapertura della stessa chiave dopo azzeramento, la mancata resurrezione del filtro dopo cambio periodo e il refresh esplicito dei report già riusciti. Aggiornate le aspettative colore E2E e aggiunti scenari 320/1440 px per attività, dettagli, filtri, pagina, tema e guard di autenticazione. Non sono stati eseguiti in un browser: Docker/Podman assenti e i blocchi browser precedenti permangono.
+- Preview: 118 test in 4 file, linee 99,75% (410/411), rami 98% (492/502), TypeScript support/copia integrata, build webpack e formattazione superati; lint senza errori e unico warning già noto sul reset con reload completo. Review indipendente delle fixture e del confine fail-closed completata. Fixture sintetiche: finestre UTC complete, costi esatti e separati, 54 eventi sanificati paginabili; progetti nuovi/vuoti non acquisiscono storia fittizia quando vengono configurati.
+- Export congelato: 109 sorgenti prodotto identici, 103 file statici, 3.160.405 byte. Manifest SHA256 `4a8f07b7e1f881bb18801a4f37c648ca90b210cdae9d76d161ed487cf0f92ddd`. Breve errore di trasporto dell'executor durante la preparazione della consegna, seguito da verifica di disponibilità e controllo dell'esito prima di ripetere; nessuna perdita o modifica del build congelato.
+- Pubblicazione completata sullo stesso [sito owner-private](https://envai-panel-demo-20261023.digitalygo-3814.chatgpt.site/), con [Attività](https://envai-panel-demo-20261023.digitalygo-3814.chatgpt.site/activity/) nell'export. Snapshot Sites `24ef20a0f643030f6103fb01263c57031b074b55`: 305 copie byte-identiche e tutti i 103 hash export verificati, nessun rebuild o cambio di accesso del publisher. Nessun push GitHub, merge o deploy di produzione.
+- Browser/rendering, geometria responsive reale e flussi end-to-end restano esplicitamente non verificati. Il login owner-private non è stato aggirato. La patch cumulativa mantiene il baseline originale; overlay demo e laboratorio palette rimangono esclusi.
+
+## Follow-on: separate events and interactive activity
+
+### Request and scope
+
+L'utente ha chiesto gli eventi in una pagina distinta del menu e un'Attività più interattiva. La proposta usa esclusivamente i report giornalieri/per chiave già esposti e il riferimento visivo precedentemente letto. La disponibilità a mostrare OpenRouter non equivale a interazioni effettivamente osservate: nessun comportamento live è stato verificato o rivendicato. Il codice resta nel workspace cloud, senza operazioni sul Mac o modifiche backend.
+
+### Implemented
+
+- Nuova voce Eventi e pagina `/console/events/`, separata da Attività. Conservati filtri esatti, dettagli sanificati, paginazione server, retry, refresh e guard di contesto. Eventi non carica report d'uso; Attività non carica log.
+- Attività offre selezione di invocazioni, turni registrati oppure spesa osservata in una valuta. Il grafico usa rapporti BigInt per i costi e mostra valori esatti senza conversioni o arrotondamenti monetari. Valori assenti non diventano zeri; eventuali importi negativi hanno asse zero esplicito.
+- Giorni selezionabili da barre, controllo nativo e tabella; il riepilogo mostra il giorno scelto, mentre il grafico conserva il periodo di confronto. Chiavi selezionabili dalla classifica e dal controllo nativo: il filtro usa l'endpoint esistente, non contatori media derivati. La classifica rimane sull'intero progetto nel periodo/giorno scelto e permette di cambiare chiave. Selezioni visibili e reset espliciti.
+- URL scoped per periodo, giorno, chiave, metrica/valuta e filtri/pagina eventi. Back/Forward ripristina lo stato; i collegamenti agli eventi conservano giorno o periodo e chiave. Date/pagine non valide falliscono chiuse. Rifiutati i prefissi riconoscibili di segreti nei filtri ID chiave; nessun nuovo token, storage o diritto. I link diretti devono includere entrambi gli ID di contesto: la canonicalizzazione preesistente di URL incompleti risolve il contesto predefinito e scarta gli altri parametri, senza trascinare filtri di un contesto incerto.
+- Fixture demo con allocazioni sintetiche AI/media esplicite per chiave; chiavi sconosciute o di altri progetti restituiscono giorni vuoti. Nessun dato live o nuovo contatto backend. Tema Envai app e laboratorio separato invariati.
+
+### Verification in progress
+
+Prima integrazione: TypeScript ha individuato un import mancante, corretto; suite successiva 789/790 superata, con sola ambiguità di selettore nel test tra regione e select omonimi, corretta con ruolo combobox. La review ha identificato un caso accettato di bucket valuta duplicati: grafico e lista giornaliera ora riutilizzano la somma decimale esatta del riepilogo. Verifiche complete e review indipendente in corso. I test DOM e il sorgente non dimostrano rendering, responsive o E2E reali; i limiti browser precedenti restano espliciti.
+
+### Final verification
+
+- Prodotto: 794 test in 48 file superati, TypeScript, lint senza errori (soli due warning preesistenti) e build statica con entrambe le route superati. Coverage linee 97,07% (2321/2391), rami 93,65% (2009/2145). Delta cumulativo eseguibile 324/326 linee (99,39%); le due linee del refresh della selezione identica non coperte non sono conteggiati come verificati. La suite copre selezioni ripetute/reset, storico URL, date/chiavi non valide, valute separate e importi minuscoli/grandi/negativi, interruzione di richieste e cambio progetto.
+- Review indipendente: unico finding materiale sul primo bucket di valuta corretto e verificato tramite regressione esatta; grafico, riepilogo e dettaglio giornaliero concordano su bucket duplicati. Nessun altro finding materiale nel perimetro. La canonicalizzazione di link senza contesto completo resta limite preesistente esplicitamente documentato.
+- Formattazione file modificati e diff whitespace superati; formatcheck globale segnala soltanto i tre E2E originali invariati. Scenari Playwright 320/1440 aggiornati per grafico, passaggio Eventi, filtri/pagine e Back/Forward, ma non eseguiti. Nessuna modifica edge, container o backend; le prove live di questi sistemi non sono state eseguite. Markdownlint non disponibile nel tooling di questa sessione.
+- Preview: 129 test superati; coverage linee 99,76% (417/418), rami 97,97% (483/493); TypeScript support e copia integrata, webpack export, formattazione e lint senza errori (warning reset già noto). Adapter sintetico fail-closed e assenza di persistenza/backend invariati.
+- Export congelato: 116 sorgenti prodotto identici, nessun mismatch, 111 file export e 3.406.919 byte. Manifest SHA256 `c6f6cf5ed26e7428e6101bd8fea96a279c007381b1da25a36e1585f4f3a5e2aa`, inviato per aggiornare il medesimo sito owner-private senza rebuild o cambio accessi.
+- Rendering, geometria responsive e interazioni browser/OpenRouter non verificati. Nessun bypass del login. Patch cumulativa preservata rispetto al baseline originale, con overlay e laboratorio esclusi; nessun push GitHub, merge o produzione.
+
+### Eighth preview publication confirmed
+
+Pubblicazione completata sullo stesso [sito owner-private](https://envai-panel-demo-20261023.digitalygo-3814.chatgpt.site/), con [Attività](https://envai-panel-demo-20261023.digitalygo-3814.chatgpt.site/activity/) ed [Eventi](https://envai-panel-demo-20261023.digitalygo-3814.chatgpt.site/events/) nell'export verificato. Snapshot Sites `ee991fe80f98cc82ada9d8cf279d3e3470d78939`: tutti i 111 hash export e le 322 copie byte-identiche verificati, senza rebuild, cambio accessi o dati live. Restano da verificare rendering e interazioni in un browser autorizzato.
+
+### Bounded live reference observation after publication
+
+Successivamente alla pubblicazione è stata confermata una osservazione limitata di [OpenRouter Activity](https://openrouter.ai/workspaces/default/activity) nel browser Arc autorizzato dell'utente. Verificati il popup periodo con preset/calendario/intervallo personalizzato, il cambio Past 1 Month → Past 1 Week con aggiornamento del riepilogo e il click Requests che apre `/activity/explore` conservando il periodo. Visibili, ma non esercitati, controlli di metrica, gruppo/sottogruppo, granularità giornaliera, limite Top, ordinamento, legenda Hide/Show only e colonne Min/Max/Avg/Sum/%. Hover/click sul grafico, reset e selezione metrica non sono stati verificati. Questa osservazione corrobora soltanto il passaggio dal riepilogo all'analisi mantenendo il periodo, già adattato ai dati realmente disponibili; non aggiunge scope o aggregazioni inesistenti. Non è QA visiva della demo Envai e non modifica i limiti di verifica del prodotto sopra.
+
+## Follow-on: experience-based overview and analysis flow
+
+### New request, not a retrospective claim
+
+Dopo la prova limitata su OpenRouter, l'utente ha chiesto esplicitamente di rifare l'esperienza sulla base di quella osservazione. Questa è una nuova iterazione: la precedente concentrava il grafico, i controlli e i riepiloghi in Attività; non aveva la route dedicata di esplorazione né il selettore periodo compatto. Il riferimento effettivamente provato resta il popup periodo, il cambio mese/settimana con aggiornamento riepilogo e Requests → `/activity/explore` mantenendo il periodo. Nessuna nuova interazione su OpenRouter viene rivendicata e non è necessario riprendere il Mac.
+
+### Implemented flow
+
+- `/console/activity/` diventa riepilogo leggero: card Invocazioni e Turni cliccabili, righe di Spesa cliccabili separatamente per valuta, contesto chiave visibile, classifica con link all'analisi e note sui costi sconosciuti/media.
+- `/console/activity/explore/` ospita il grafico e i controlli analitici esistenti. I link trasferiscono periodo UTC, chiave, metrica e valuta; il ritorno al riepilogo li conserva. Le selezioni giorno restano proprie dell'analisi e non trasformano silenziosamente il riepilogo di periodo in una singola giornata. Eventi rimane pagina autonoma e i collegamenti correlati mantengono lo scope.
+- Periodo compatto con preset 7/30/90 giorni e date personalizzate. Non vengono imitati intervalli di 15 minuti o un anno perché il contratto espone giorni UTC e massimo 90 giorni. Il pannello si chiude su Applica, preset, Annulla, Escape, click esterno o Tab fuori; le bozze non applicate vengono scartate e i ritorni di focus espliciti conservati.
+- Navigazione Attività attiva anche nell'analisi. Nessuna nuova dipendenza, persistenza, API, campo telemetrico o modifica tema. Gli importi continuano a usare la normalizzazione decimale esatta già verificata.
+
+### Additional Events request
+
+L'utente ha inoltre richiesto lo stile tabellare degli screenshot e uno sheet laterale al click. I tre riferimenti Library `libfile_ce2975489a108191ba21c07a501f5708`, `libfile_f7c68b70ebfc8191b4647740f0b60b30`, `libfile_6c7289ab76648191a6c72157f7a79320` sono stati materializzati con il flusso supportato e letti visivamente. Interpretazione: tabella compatta con bordi sottili/intestazioni attenuate, hover di riga e pannello destro a piena altezza con gruppi di dettagli. L'adattamento usa soltanto gli eventi e i metadati realmente disponibili, senza inventare costi provider, velocità o grafici. Implementazione e verifica di questa parte in corso.
+
+### Verification in progress
+
+Prima integrazione del nuovo flusso: 819 test prodotto, lint e TypeScript superati. Picker dedicato: 64 test focalizzati inclusi Eventi, 100% di linee/rami/funzioni del controllo, senza prova rendering. Review indipendente, integrazione dello sheet, verifiche finali ed export ancora in corso.
+
+### Events implementation and review corrections
+
+- Tabella compatta con timestamp UTC, tipo/stato, modello/ruolo quando presenti, token input/output, durata millisecondi e ID chiave di origine. Celle assenti esplicite, nessun totale token o costo inventato; scroll orizzontale confinato alla tabella.
+- Click o Enter/Space sulla riga apre il dialog nativo laterale a piena altezza. Dati numerici disponibili in card, dettagli raggruppati e identificativi sanificati; navigazione precedente/successivo limitata alla pagina caricata. Escape, chiusura esplicita e backdrop chiudono lo sheet, con focus restituito alla riga ancora presente; cambio contesto, filtri, pagina o periodo rimuove lo stato dipendente.
+- Review indipendente Activity: corretti nomi accessibili dei link per includere conteggi/importi esatti, allineamento destro del picker dopo wrapping, confronto incoerente di query duplicate e perdita di focus su chiave non ancora in cache. Il filtro chiave ora resta montato mentre i risultati caricano e i test con risposta differita ne verificano identità/focus. Nessun finding materiale residuo.
+- Review indipendente Eventi: corretto uno stato di selezione che poteva riaprire un evento rimosso e poi ricomparso dopo refresh. La selezione non più presente viene azzerata; regressione rimozione/ricomparsa e ripristino URL aggiunta. Nessun altro finding materiale; 63 test focalizzati superati, 111/111 linee e funzioni 100%, rami 98,01% per componenti/helper Eventi.
+- Le due precedenti prove di allowlist metadati sono state migrate nella suite dello sheet mantenendo le asserzioni, non eliminate come comportamento. I test Playwright aggiornati descrivono overview → analisi, conservazione periodo, bounds del picker e dello sheet a 320/1440 px, chiusura e focus; non sono stati eseguiti in un browser.
+
+### Final combined verification
+
+- Prodotto: 841 test in 50 file superati, lint senza errori (due warning originali invariati), TypeScript e build statica con `/activity`, `/activity/explore` ed `/events` superati. Coverage linee 97,28% (2439/2507), rami 94,09% (2136/2270). Delta eseguibile cumulativo rispetto al baseline 443/443 linee coperte (100%); misurazione da diff e report Istanbul, non coverage CSS o prova visiva.
+- Durante integrazione: 819 test della prima versione del flusso superati; un successivo test storico Eventi aveva un toggle ridondante del picker dopo la rimozione del vecchio remount ed è stato corretto senza togliere l'asserzione sulle date. Suite integrata 840 test superata; correzione della selezione evento ricomparso aggiunta e finale 841 test superata. Review indipendenti Activity/Eventi senza finding materiale residuo.
+- Formattazione dei file modificati e whitespace superati. Il formatcheck globale continua a fallire soltanto sui tre E2E originali (`agents`, `filesystem`, `teams`), non modificati. E2E e rendering browser non eseguiti: la dichiarazione non cambia con i test jsdom o con il riferimento OpenRouter osservato.
+- Preview: 129 test superati, TypeScript support/copia integrata e build webpack finale superati. Linee 99,76% (417/418), rami 97,97% (483/493). Formattazione e lint overlay superati con unico warning preesistente sul reset completo; nessuna nuova dipendenza o modifica adapter/fixture per questa iterazione.
+- Export congelato: 120 sorgenti prodotto identici, nessun mismatch, 119 file statici, 3.652.496 byte. Manifest SHA256 `d140061ff0faab12c5208f4348081b38a48e099c2ec4e3f19a4ec19dcc77d7e2`. Inviato al publisher per aggiornare esclusivamente lo stesso sito owner-private, senza rebuild o cambio permessi.
+- Workspace, patch cumulativa e cronologia preservati. Restano fuori dalla patch prodotto il laboratorio e l'adapter sintetico della preview. Nessun push GitHub, merge o deploy di produzione; nessun ulteriore accesso al Mac.
+
+### Ninth combined publication confirmed
+
+Aggiornamento completato sul medesimo [sito owner-private](https://envai-panel-demo-20261023.digitalygo-3814.chatgpt.site/). Export verificato per [Attività](https://envai-panel-demo-20261023.digitalygo-3814.chatgpt.site/activity/), [Analisi attività](https://envai-panel-demo-20261023.digitalygo-3814.chatgpt.site/activity/explore/) ed [Eventi](https://envai-panel-demo-20261023.digitalygo-3814.chatgpt.site/events/). Snapshot Sites `45aee39c91cfabb0c3ee480babe9230deebe2c1a`: tutti i 119 hash export e le 336 copie byte-identiche verificati. Nessun rebuild, cambio di accesso o backend live. Pubblicazione riuscita non equivale a rendering/E2E verificato; i limiti dichiarati restano validi.
+
+## Follow-on: operational observability, not a sparse overview
+
+### User correction and revised scope
+
+L'utente ha chiarito che Attività deve mostrare direttamente grafici su eventi, tool call, fallimenti, tempi e letture, non soltanto riepiloghi con link all'analisi. La precedente interpretazione del riferimento OpenRouter era troppo riduttiva. Lezione registrata: il percorso provato su un riferimento non sostituisce l'obiettivo dell'utente; la dashboard principale deve rendere immediatamente visibili le misure operative supportate. Il vecchio componente overview, introdotto in questa lavorazione, è stato sostituito senza alterare il baseline originale.
+
+L'utente ha poi autorizzato esplicitamente aggiornamento demo, collegamento del prodotto alle API reali, commit e push sulla branch `feature/user-company-projects`, senza merge o deploy di produzione. Ha richiesto la palette Envai app basata sul tema di sistema. Il prodotto non importa fixture o adapter demo e non ripiega su numeri sintetici in caso di errore API. La preview resta separata e dichiaratamente sintetica.
+
+### Metadata and aggregate contract
+
+Ricerca sul commit reale `d9c1b7971d8c0e4aa47f8422bc6f6059681022c3`: le trace sono best-effort e soggette a retention, normalmente 30 giorni. Il report massimo di 90 giorni non prova 90 giorni di storia. Le aperture sono `agent.tool.start` e `agent.tool.request`; i risultati non sono una seconda chiamata. I fallimenti sono separati fra `turn.failed`, `agent.done` con status failed e risultati strumenti con booleano `is_error=true`. Non si sommano come incidenti unici e non si calcola un tasso di errore con denominatori non correlati. Un exit code shell nonzero non è necessariamente il flag errore del tool.
+
+Durate: `usage.duration_ms` su `agent.tool.complete` e sui terminali `turn.completed`, `turn.cancelled`, `turn.failed`. Zero è valido, assente e non valido restano distinti. Nessun TTFT, velocità token o latenza pura provider viene dedotto. Le letture sono soltanto gli avvii knowledge dei nomi esatti `read`, `wiki_read`, `skill_read`, `wiki_read_source`, `wiki_read_artifact`; non sono file unici né tutte le operazioni fisiche. Ricerca, elenchi e wiki senza trace restano esclusi. Percorsi, argomenti, prompt e output non vengono estratti.
+
+Per evitare la falsa aggregazione della prima pagina, il backend aggiunge `view=analytics` alla rappresentazione dell'endpoint logs esistente. Azione, richiesta e autorizzazione preesistenti sono riutilizzate; nessuna nuova route, Action/Request scaffold, migrazione o raccolta. Una query SQL parametrizzata aggrega tutte le righe conservate dello scope e della finestra UTC, con filtro chiave origine oppure attore. Gruppi oltre i primi 50 hanno remainder esplicito; giorni zero-filled, distribuzioni di durata e copertura sono validati dal client prima della cache. Il timeout fallisce esplicitamente, non restituisce un campione come totale.
+
+### Implemented interface and system appearance
+
+- Attività mostra subito sei grafici: flusso giornaliero con misura selezionabile, distribuzione tipi, strumenti, fallimenti per livello, istogramma delle durate e letture file/conoscenza. Tabelle accessibili espongono i valori; tutti gli intervalli dell'istogramma sono visibili.
+- Selezionare un giorno conserva la serie completa e richiede un aggregato server dedicato per i dettagli. Filtri, reset e Back/Forward conservano scope e periodo. Un tipo apre Eventi con il filtro esatto. Il filtro ID chiave ammette anche chiavi senza costi registrati e rifiuta pattern di token prima di inserirli nell'URL.
+- `/activity/explore` resta analisi separata dei consumi e dei costi con precisione decimale invariata. Eventi e sheet restano autonomi. Nessun totale contabile viene ricavato dalle trace.
+- Envai app segue `prefers-color-scheme`, reagisce ai cambi di sistema e consente override locale chiaro/scuro con ritorno esplicito a Sistema. Subscription rimossa su unmount, fallback SSR deterministico, nessuna persistenza. Il laboratorio preview mantiene le 17 famiglie/34 varianti; default e reset seguono Envai app/sistema, le prove manuali restano locali.
+
+### Verification in progress
+
+Prima integrazione completa: 957 test prodotto superati, lint senza errori (due warning originali), TypeScript e build statica superati. Contratto osservabilità: 164 test focalizzati/upstream, 100% linee/rami/funzioni. I nove fallimenti della prima corsa erano otto test/schema copiati durante un aggiornamento concorrente e un'aspettativa di separatore numerico locale; la corsa coerente successiva è verde. Non sono stati indeboliti i controlli di completezza o le asserzioni di navigazione.
+
+Review indipendente: nessun blocker confermato su autorizzazione, SQL parametrizzato, cast JSON, privacy, scope/cancellazione o reset. Corretto lo scenario E2E obsoleto, aggiornando fixture aggregata, grafici/drill-through, nomi e colorScheme esplicito. Intervalli intermedi dell'istogramma resi visibili. Test backend estesi per retention e fallimento query. Runtime PHP/PostgreSQL e verifiche finali ancora in corso; parsing OpenAPI e revisione sorgente non vengono dichiarati come test PHP eseguiti. Rendering/browser resta non verificato.
+
+### Final observability verification and demo-first publication
+
+- Prodotto frontend: 957 test in 51 file superati, lint senza errori (due warning originali invariati), TypeScript e build statica superati. Coverage linee 97,48% (2641/2709), rami 94,00% (2352/2502). Delta frontend cumulativo 645/645 linee eseguibili coperte (100%). Formattazione dei file modificati e whitespace superati; i tre E2E originali non formattati restano fuori scope. Scenari E2E aggiornati ma non eseguiti; geometria/rendering/browser non verificati.
+- Il blocco runtime backend è stato superato con dipendenze ufficiali in un ambiente di test isolato: PHP 8.4.24 e PostgreSQL 18.6, database dedicato senza dati applicativi. Eseguiti 54 test / 804 asserzioni, senza warning, inclusi SQL reale, oltre 100 righe, scope/auth, finestre UTC, dati malformati, histogrammi, retention non default e fallimento query senza report parziale. I due primi fallimenti erano isolamento della guard di autenticazione nei test, corretti senza cambiare l'autorizzazione del prodotto. Pint e whitespace superati; 98/98 righe eseguibili backend cambiate coperte (100%), quattro classi produzione al 100% statement. PHP 8.5 esatto resta da verificare nella CI della branch, non viene equiparato al runtime locale 8.4.
+- I nove file backend finali sono byte-identici alle sorgenti testate. I file baseline importati sono verificati tramite SHA blob GitHub e restano distinti dai nuovi file nella patch cumulativa; nessun commit sintetico viene pubblicato.
+- Preview: 168 test, TypeScript support/copia integrata, webpack export, formattazione e lint senza errori superati (un warning preesistente sul reset documento). Le 54 righe sintetiche sono la fonte sia della tabella Eventi sia degli aggregati, con integrazione nel contratto/service reale. Nessun backend live, credenziale, storage o fallback di rete.
+- Su richiesta esplicita dell'utente, la demo è stata aggiornata prima del commit/push. Pubblicazione completata sullo stesso [sito owner-private, Attività](https://envai-panel-demo-20261023.digitalygo-3814.chatgpt.site/activity/), snapshot Sites `c58b17f991833dd11ade67c8226375d7bdb288d1`. Tutti i 122 controlli sorgenti prodotto, 119 hash export e 340 copie sono verificati, senza rebuild o cambio accessi. Manifest SHA256 `963fe7ad989670f0f4bf24e4968bd305469189508183570b1036c3d9864a1b24`.
+- Il prodotto usa API reali con autenticazione e scope esistenti; la demo resta sintetica. Commit/push autorizzato sulla branch reale è il passo successivo, con controllo del parent reale e CI. Non sono autorizzati merge, deploy di produzione o modifica di dati reali.

@@ -185,3 +185,23 @@ Log e manifest in `/home/lorenzo/.cache/envai-console-management-20261022/verifi
 ### Operation record
 
 Vedi il [record dell'aggiornamento della demo console](../operations/2026-10-23-console-management-demo-refresh.md).
+
+## Follow-on request 2026-10-23: revisione UI
+
+Una nuova richiesta utente autorizza una revisione visiva e di usabilità della console, con libertà sul design e una preview separata per la valutazione. Non modifica il perimetro funzionale o l'evidenza storica delle fasi concluse. L'esecuzione, le decisioni e i limiti di verifica sono registrati nella [traccia di revisione UI](../operations/2026-10-23-console-ui-polish.md). Il nuovo lavoro non promuove modifiche alla demo VPN e non autorizza push, merge o deploy di produzione.
+
+### User-approved activity extension (2026-10-23)
+
+The follow-on UI operation now includes the explicitly selected Envai app light/dark theme and a project-scoped activity/usage drilldown over existing daily reports and sanitized events. No backend reporting expansion or conversation-content exposure is planned. Implementation decisions and final verification are recorded in [the ongoing UI operation](../operations/2026-10-23-console-ui-polish.md); the original completed plan and its evidence remain unchanged.
+
+## Approved follow-on: interactive activity and separate events
+
+L'utente richiede Eventi come pagina autonoma del menu e un'Attività più interattiva. Implementazione limitata ai report effettivamente esposti: metriche giornaliere, valute separate, filtro per chiave e selezione giorno; URL scoped con ripristino Back/Forward. Nessuna nuova aggregazione per modello/token/cache o modifica backend. Verifica prodotto, review indipendente ed export demo separato richiesti; rendering browser resta da verificare, senza rivendicare osservazioni live di OpenRouter.
+
+## Approved follow-on: overview to dedicated analysis and event sheet
+
+Nuova richiesta dopo osservazione live limitata di OpenRouter: riepilogo leggero, periodo rapido/personalizzato e card → `/activity/explore` con contesto conservato. Nuova richiesta complementare: Eventi tabellare basato sui tre screenshot letti e sheet laterale al click. Riutilizzare dati/API reali, calendario giornaliero max90UTC, valute esatte e dettagli sanificati; testare dismiss/reopen, storico, focus, pagina e cambio progetto. Mantenere Eventi separato, tema Envai app e laboratorio preview-only; nessun push/merge/produzione.
+
+### Operational observability correction and delivery authorization
+
+The user replaced the sparse summary interpretation with a directly visible operational dashboard: event types, tool openings, explicit failures by level, measured duration histograms and exact knowledge-read calls. Implement a full retained-row server aggregate on the existing project logs representation, not a paginated client sample; retain authorization, exact usage accounting and sanitized Eventi details. No new telemetry collection or raw payload exposure. System-driven Envai app light/dark is now required, with local manual override/reset. User explicitly authorized commit and push to `feature/user-company-projects` after demo/API integration and verification, not merge or production deployment. Preserve original commit ancestry and all cumulative changes; synthetic reconstruction history must never be pushed. The operation trace records detailed mappings, test evidence and outstanding runtime/browser limits.

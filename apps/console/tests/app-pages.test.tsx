@@ -8,6 +8,9 @@ import shellMessages from '../messages/it/shell.json';
 import tenancyMessages from '../messages/it/tenancy.json';
 import RootLayout, { metadata } from '@/app/layout';
 import { Providers } from '@/app/providers';
+import ActivityPage from '@/app/activity/page';
+import ActivityExplorePage from '@/app/activity/explore/page';
+import EventsPage from '@/app/events/page';
 import AccountPage from '@/app/account/page';
 import ApiKeysPage from '@/app/api-keys/page';
 import DashboardPage from '@/app/dashboard/page';
@@ -45,6 +48,46 @@ beforeEach(() => {
 });
 
 describe('app pages', () => {
+  it('renders the separate events route inside the authenticated project shell', async () => {
+    mockedFetchMe.mockResolvedValue(testUser);
+    setOverviewMock({ companies: [[testCompany]], projects: [[testProject]] });
+    renderWithProviders(<EventsPage />);
+    expect(
+      await screen.findByRole('heading', { level: 1, name: messages.events.title }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: messages.shell.nav.eventi })).toHaveAttribute(
+      'href',
+      `/events?company=${testCompany.id}&project=${testProject.id}`,
+    );
+    expect(screen.queryByRole('heading', { name: messages.activity.title })).toBeNull();
+  });
+
+  it('renders the activity route inside the existing authenticated project shell', async () => {
+    mockedFetchMe.mockResolvedValue(testUser);
+    setOverviewMock({ companies: [[testCompany]], projects: [[testProject]] });
+    renderWithProviders(<ActivityPage />);
+    expect(
+      await screen.findByRole('heading', { level: 1, name: messages.activity.title }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: messages.shell.nav.attivita })).toHaveAttribute(
+      'href',
+      expect.stringContaining('/activity'),
+    );
+  });
+
+  it('renders the dedicated analysis route within the authenticated project shell', async () => {
+    mockedFetchMe.mockResolvedValue(testUser);
+    setOverviewMock({ companies: [[testCompany]], projects: [[testProject]] });
+    renderWithProviders(<ActivityExplorePage />);
+    expect(
+      await screen.findByRole('heading', { level: 1, name: messages.activity.exploreTitle }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: messages.activity.backToOverview })).toHaveAttribute(
+      'href',
+      expect.stringContaining('/activity?'),
+    );
+  });
+
   it('renders the login page view', () => {
     renderWithProviders(<LoginPage />);
 

@@ -8,7 +8,10 @@
     "workspace": "Workspace",
     "apikeys": "Chiavi API",
     "account": "Account",
-    "unavailable": "Sezione non ancora disponibile"
+    "unavailable": "Sezione non ancora disponibile",
+    "projectLabel": "Progetto",
+    "attivita": "Attività",
+    "eventi": "Eventi"
   },
   "logout": {
     "action": "Esci",
@@ -23,5 +26,13 @@
     "sent": "Email di verifica inviata. Controlla la posta in arrivo.",
     "failed": "Impossibile inviare l'email di verifica. Riprova tra qualche istante.",
     "rateLimited": "Troppe richieste di verifica. Attendi qualche minuto e riprova."
+  },
+  "userCardLabel": "Account utente",
+  "skipToContent": "Vai al contenuto",
+  "theme": {
+    "darkLabel": "Tema scuro",
+    "switchToLight": "Passa al tema chiaro",
+    "switchToDark": "Passa al tema scuro",
+    "systemLabel": "Segui il tema di sistema"
   }
 }

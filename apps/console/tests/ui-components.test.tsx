@@ -8,6 +8,7 @@ import { FullStatus } from '@/components/full-status';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { ConfirmDialog } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/cn';
 import { formatDate } from '@/lib/format-date';
@@ -19,7 +20,14 @@ describe('Button', () => {
 
     const button = screen.getByRole('button', { name: 'Invia' });
     expect(button).toHaveAttribute('type', 'button');
-    expect(button.className).toContain('bg-accent');
+    expect(button).toHaveClass('bg-accent-fill', 'hover:bg-accent-fill-strong');
+    expect(button).not.toHaveClass('bg-accent', 'hover:bg-accent-strong');
+    expect(button).toHaveClass('text-accent-contrast');
+  });
+
+  it('uses the semantic foreground for destructive actions', () => {
+    render(<Button variant="danger">Elimina</Button>);
+    expect(screen.getByRole('button', { name: 'Elimina' })).toHaveClass('text-danger-contrast');
   });
 
   it('passes through type, disabled state and class overrides', async () => {
@@ -46,6 +54,26 @@ describe('Button', () => {
 
     await user.click(screen.getByRole('button', { name: 'Conferma' }));
     expect(onClick).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ConfirmDialog colors', () => {
+  it('uses an explicit semantic foreground and a dark backdrop', () => {
+    render(
+      <ConfirmDialog
+        open
+        title="Conferma"
+        confirmLabel="Elimina"
+        cancelLabel="Annulla"
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('dialog')).toHaveClass(
+      'text-ink',
+      'bg-surface',
+      'backdrop:bg-backdrop/60',
+    );
   });
 });
 
@@ -122,6 +150,7 @@ describe('BrandMark', () => {
   it('renders the product identity in both tones', () => {
     const { rerender } = renderWithProviders(<BrandMark />);
     expect(screen.getByText(commonMessages.brand.name)).toBeInTheDocument();
+    expect(screen.getByText('E')).toHaveClass('text-accent-mark-contrast');
 
     rerender(<BrandMark tone="dark" />);
     expect(screen.getByText(commonMessages.brand.product)).toBeInTheDocument();

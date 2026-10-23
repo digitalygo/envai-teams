@@ -14,7 +14,7 @@ export function BrandMark({ tone = 'light' }: BrandMarkProps) {
     <div className="flex items-center gap-3">
       <span
         aria-hidden="true"
-        className="flex size-9 items-center justify-center rounded-lg bg-accent-mark text-base font-semibold text-ink"
+        className="flex size-9 items-center justify-center rounded-lg bg-accent-mark text-base font-semibold text-accent-mark-contrast"
       >
         E
       </span>

@@ -6,7 +6,7 @@ Normative rules live in [AGENTS.md](../../AGENTS.md), [.github/CONTRIBUTING.md](
 
 ## Scope
 
-The console extends the original account interface with the project management screens described in the [console design research](../../substrate/traces/research/2026-10-22-console-design-competitors.md). The implemented scope below has been verified locally with both browser tests and the real Laravel and fake-filesystem services.
+The console extends the original account interface with the project management screens described in the [console design research](../../substrate/traces/research/2026-10-22-console-design-competitors.md). The original foundation was verified locally with browser tests and real Laravel/fake-filesystem services. Later UI and observability verification is recorded separately in the operation trace; those baseline checks do not establish browser verification of the new screens.
 
 Implemented foundation:
 
@@ -23,7 +23,7 @@ Implemented project management:
 
 Boundaries of the extension:
 
-- It reuses existing Laravel endpoints and the unchanged permission matrix. It adds no roles, API rights, backend endpoints, or contracts.
+- It reuses existing Laravel routes and the unchanged permission matrix, adding no roles or API rights. The authorized observability extension adds a metadata-only analytics representation to the existing project logs contract, described below.
 - Skills, wiki, and memory are workspace-scoped. The browser never calls the fake filesystem directly; every file operation goes through Laravel HTTP endpoints with project authorization.
 - Protected managed wiki namespaces and in-use tombstones keep their current behavior.
 - No paid turns start automatically. Human sessions and project keys stay separate principals, and the UI never picks up a key on its own.
@@ -42,7 +42,7 @@ The historical tenancy delivery statement of "no new frontend" stays true for th
 
 ## What exists
 
-The project overview shows observed costs for today in UTC, invocation and recorded-turn counts, resource counts, and recent metadata events. Account details remain on the Account page. Company and project selectors preserve scope in URL query parameters. Authorized admins can open Nuovo progetto below the project selector or from the no-projects empty state; the creation page needs a company but no existing project. Failed submissions preserve the draft, and navigation is guarded while dirty or pending. Other accounts do not receive a creation action; Laravel remains authoritative for every request. An explicit unavailable scope shows an error instead of silently selecting another project. Agent and team editors support create, edit, and confirmed deletion. Workspace screens support create/edit and file browsing, text editing, confirmed deletion, skills under `/skills/<name>/SKILL.md`, and `/MEMORY.md`. The tool editor assigns agent tool names; it does not register project client tools. File operations use Laravel, never the raw fake-filesystem API.
+The project overview shows observed costs for today in UTC, invocation and recorded-turn counts, resource counts, and recent metadata events. Account details remain on the Account page. Company and project selectors preserve scope in URL query parameters. Authorized admins can open Nuovo progetto beside the inline company/project selectors in the header or from the no-projects empty state; the creation page needs a company but no existing project. Failed submissions preserve the draft, and navigation is guarded while dirty or pending. Other accounts do not receive a creation action; Laravel remains authoritative for every request. An explicit unavailable scope shows an error instead of silently selecting another project. Agent and team editors support create, edit, and confirmed deletion. Workspace screens support create/edit and file browsing, text editing, confirmed deletion, skills under `/skills/<name>/SKILL.md`, and `/MEMORY.md`. The tool editor assigns agent tool names; it does not register project client tools. File operations use Laravel, never the raw fake-filesystem API.
 
 ## Architecture
 
@@ -50,7 +50,7 @@ The project overview shows observed costs for today in UTC, invocation and recor
 | --- | --- |
 | Framework | Next.js App Router with `output: 'export'` (static files only) |
 | Base path | `/console`, with `trailingSlash: true` |
-| Pages | `/console/` (redirect), `/console/login/`, `/console/dashboard/`, `/console/account/`, `/console/agents/`, `/console/team/`, `/console/workspace/`, `/console/projects/new/`, `/console/api-keys/` |
+| Pages | `/console/` (redirect), `/console/login/`, `/console/dashboard/`, `/console/activity/`, `/console/activity/explore/`, `/console/events/`, `/console/account/`, `/console/agents/`, `/console/team/`, `/console/workspace/`, `/console/projects/new/`, `/console/api-keys/` |
 | Authentication | Existing Laravel cookie session and CSRF API, called from the browser |
 | Not used | NextAuth, server-side rendering, user data fetched at build time |
 | Language | A single Italian message catalog (`apps/console/messages/it/`) |
@@ -157,3 +157,23 @@ Two limits matter:
 ## Change checklist
 
 Before you finish a console change, run `console-lint`, `console-formatcheck`, `console-typecheck`, `console-test`, `console-build`, and `console-e2e`, plus `test-edge` when you touch `Dockerfile.console`, the edge `Caddyfile`, or routing. For documentation-only changes, tests and coverage are N/A: run `markdownlint`, check link targets, and run `git diff --check`.
+
+## Activity and appearance
+
+The Attività page reads full retained-row project observability aggregates; its separate consumptions analysis reads existing project-scoped usage. Eventi reads paginated sanitized event records. A validated inclusive UTC period is limited to 90 days. Complete daily report pages are required before totals are shown; monetary sums use exact decimal arithmetic, keep currencies separate, and do not merge media costs into invocation costs. Unknown costs are not zero-cost requests. The main dashboard keeps operational charts directly visible; the separate usage link opens `/console/activity/explore/` with period, key, metric and currency preserved. A compact period picker offers 7/30/90-day UTC presets and validated custom dates, discarding unapplied drafts on dismissal. The dedicated analysis chart switches between invocations, recorded turns and observed spend in one explicitly selected currency. Selecting a day updates the summary; selecting a key applies the server-side usage filter. The all-project key ranking stays independent of the selected key and follows the selected day. Reset controls remove selections, while the daily table provides exact values and an alternative to chart buttons. Keys identify credentials/integrations, not people.
+
+Event filters use exact type, chat ID and originating/actor API key ID with server pagination. The compact event table opens a native modal side sheet from a row, with keyboard activation, Escape/backdrop dismissal, focus return and navigation within the loaded page. Scope/filter/page changes close the sheet; removed records cannot reopen later without another selection. Details expose selected typed metadata only, never prompts or tool output. Optional per-event tokens and millisecond durations must not be added across overlapping events. Logs are best-effort and normally retained for 30 days, so they are not a billing ledger. Global token/cache/model-spend aggregates are not exposed by this page. Both pages have explicit refresh actions. Period, key, metric, currency, selected day and event pagination/filter state live in scoped URLs, so Back/Forward restores them. Activity links to events for the selected day or period and key. Invalid periods and recognizable secret tokens in key-ID filters fail closed; only credential IDs belong in URLs. Direct report links must include both company and project IDs; the existing canonicalization of incomplete scope links resolves the default context and drops other parameters.
+
+The user-approved Envai app palette follows the zinc/orange reference theme in [the pinned frontend source](https://github.com/digitalygo/1-1-2-envai-fe/blob/03bc44c965b81f4fe1e91b7e400dcfae1027d86b/app/globals.css#L90-L156), with contrast adaptations and distinct text/fill roles. The shell follows system light/dark preference and live changes, with a local light/dark override and explicit return to system; no account preference or browser storage is written. Overrides are scoped to the mounted shell. The multi-palette design playground and synthetic fixture adapter belong only to the separate private preview and must not be shipped as production authentication or settings.
+
+## Operational Activity reporting extension
+
+The authorized observability extension replaces the lightweight Activity overview with directly visible retained-event charts. `/activity/explore` remains the separate exact-decimal daily usage analysis; `/events` remains paginated sanitized rows and a detail sheet. The product calls real project-scoped APIs and never imports the separate preview adapter or falls back to synthetic data.
+
+`GET /api/v1/projects/{project}/logs?view=analytics` is an additive representation of the existing logs action and authorization. The omitted/default `view=events` behavior remains unchanged. Analytics accepts inclusive UTC `from`/`to` up to 90 days and optional project-owned API-key/chat filters. It rejects pagination and type filters rather than silently sampling. Key matching is origin OR actor, not cost attribution. One parameterized PostgreSQL aggregate covers all retained matching rows, with bounded top-50 groups plus exact remainders, zero-filled days, and a transaction-local query timeout. It does not add a route, migration, principal, permission, collector or paid execution.
+
+Charts classify observed tool opening events, separate turn/agent/explicit-tool failures, measured built-in-tool and terminal-turn durations, and the five exact knowledge-read tool names. Missing and invalid durations are not zero. Failure scopes overlap and cannot be summed as incidents or used as an error rate. A recorded tool error is not every failed shell exit. Reads are calls, not unique files or all physical I/O. Trace retention/drop behavior and the configured retention window are visible; zero retained rows does not prove no historical execution. No prompt, argument, result, path or raw payload is aggregated. Existing billing reports remain authoritative for their distinct accounting scope.
+
+Envai app follows system light/dark appearance and live preference changes by default. The local switch can override it until remount, with an explicit system reset and no storage. The isolated preview palette laboratory mirrors the system default while retaining manual experiments, never becoming product configuration.
+
+The PHP/PostgreSQL aggregate delta must be executed against an isolated testing database and meet repository coverage gates before being described as runtime-verified. Source inspection, JSON schema tests, synthetic preview tests and successful static export alone are not evidence of a real database query or rendered-browser pass.

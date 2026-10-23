@@ -166,3 +166,25 @@ test.describe('overview desktop layout', () => {
     }
   });
 });
+
+test('opens a resource from the full card target and retains the project scope', async ({
+  page,
+}) => {
+  await mockAuthApi(page, { requests: [], user: demoUser });
+  await page.goto('/console/dashboard/');
+  const resources = page.getByRole('region', { name: 'Risorse', exact: true });
+  const card = resources
+    .getByRole('listitem')
+    .filter({ has: page.getByRole('link', { name: 'Agenti', exact: true }) });
+  const cardBounds = await card.boundingBox();
+  if (cardBounds === null) {
+    throw new Error('Resource card is not visible');
+  }
+  await card.click({ position: { x: cardBounds.width - 20, y: cardBounds.height - 20 } });
+  await expect(page.getByRole('heading', { level: 1, name: 'Agenti' })).toBeVisible();
+  await expect(page).toHaveURL(
+    new RegExp(`/agents/?.*company=${demoCompany.id}.*project=${demoProject.id}`),
+  );
+  await page.goBack();
+  await expect(page.getByRole('heading', { level: 1, name: 'Panoramica' })).toBeVisible();
+});

@@ -4,6 +4,17 @@ import { useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'next-intl';
 import Link from 'next/link';
 import { useMemo } from 'react';
+import {
+  Activity,
+  ArrowUpRight,
+  Bot,
+  CalendarDays,
+  Coins,
+  FolderOpen,
+  Layers3,
+  Network,
+  type LucideIcon,
+} from 'lucide-react';
 import { ResourceState, useApiErrorCopy } from '@/components/resource-state';
 import { Button } from '@/components/ui/button';
 import type { Agent } from '@/lib/agents/schemas';
@@ -22,6 +33,7 @@ import {
 } from '@/lib/overview/service';
 import { logAgentRole, summarizeUsageDay, type UsageDaySummary } from '@/lib/overview/summary';
 import { useProjectContext } from '@/lib/tenancy/project-context';
+import { guardNavigationClick } from '@/lib/tenancy/navigation-guard';
 import type { Team } from '@/lib/teams/schemas';
 import { teamsQueryKey, listTeams } from '@/lib/teams/service';
 import type { Workspace } from '@/lib/workspaces/schemas';
@@ -53,7 +65,9 @@ function MoneyLines({ lines, emptyLabel }: { lines: readonly MoneyLine[]; emptyL
     <ul className="flex flex-col gap-1">
       {lines.map((line) => (
         <li key={line.currency} className="flex flex-wrap items-baseline gap-2">
-          <span className="text-2xl font-semibold tracking-tight text-ink">{line.amount}</span>
+          <span className="text-2xl font-semibold tracking-tight break-all text-ink tabular-nums">
+            {line.amount}
+          </span>
           <span className="text-sm font-medium text-ink-muted">{line.currency}</span>
         </li>
       ))}
@@ -87,8 +101,11 @@ function ActivitySection({
   return (
     <div className="flex flex-col gap-3">
       <dl className="grid gap-3 sm:grid-cols-3">
-        <div className="flex flex-col gap-1 rounded-lg border border-border px-4 py-3">
-          <dt className="text-sm text-ink-muted">{t('activity.spendLabel')}</dt>
+        <div className="flex min-w-0 flex-col gap-3 rounded-xl border border-border bg-surface p-5 shadow-[0_1px_2px_rgba(35,37,29,0.03)]">
+          <dt className="flex items-center justify-between gap-2 text-sm font-medium text-ink-muted">
+            {t('activity.spendLabel')}
+            <Coins aria-hidden="true" className="size-4 shrink-0 text-accent" />
+          </dt>
           <dd className="flex flex-col gap-1">
             <MoneyLines lines={summary.spend} emptyLabel={t('activity.spendNoData')} />
             {summary.unknownInvocations > 0 && (
@@ -103,10 +120,13 @@ function ActivitySection({
             )}
           </dd>
         </div>
-        <div className="flex flex-col gap-1 rounded-lg border border-border px-4 py-3">
-          <dt className="text-sm text-ink-muted">{t('activity.invocationsLabel')}</dt>
+        <div className="flex min-w-0 flex-col gap-3 rounded-xl border border-border bg-surface p-5 shadow-[0_1px_2px_rgba(35,37,29,0.03)]">
+          <dt className="flex items-center justify-between gap-2 text-sm font-medium text-ink-muted">
+            {t('activity.invocationsLabel')}
+            <Activity aria-hidden="true" className="size-4 shrink-0 text-accent" />
+          </dt>
           <dd className="flex flex-col gap-1">
-            <span className="text-2xl font-semibold tracking-tight text-ink">
+            <span className="text-3xl font-semibold tracking-tight text-ink tabular-nums">
               {summary.invocations}
             </span>
             <span className="text-xs leading-relaxed text-ink-muted">
@@ -114,17 +134,22 @@ function ActivitySection({
             </span>
           </dd>
         </div>
-        <div className="flex flex-col gap-1 rounded-lg border border-border px-4 py-3">
-          <dt className="text-sm text-ink-muted">{t('activity.turnsLabel')}</dt>
+        <div className="flex min-w-0 flex-col gap-3 rounded-xl border border-border bg-surface p-5 shadow-[0_1px_2px_rgba(35,37,29,0.03)]">
+          <dt className="flex items-center justify-between gap-2 text-sm font-medium text-ink-muted">
+            {t('activity.turnsLabel')}
+            <Layers3 aria-hidden="true" className="size-4 shrink-0 text-accent" />
+          </dt>
           <dd className="flex flex-col gap-1">
-            <span className="text-2xl font-semibold tracking-tight text-ink">{summary.turns}</span>
+            <span className="text-3xl font-semibold tracking-tight text-ink tabular-nums">
+              {summary.turns}
+            </span>
             <span className="text-xs leading-relaxed text-ink-muted">
               {t('activity.turnsHint')}
             </span>
           </dd>
         </div>
       </dl>
-      <section className="flex flex-col gap-2 rounded-lg border border-border px-4 py-3">
+      <section className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-xl border border-border bg-surface px-5 py-3">
         <h3 className="text-sm font-medium text-ink">{t('activity.mediaLabel')}</h3>
         <MoneyLines lines={summary.mediaSpend} emptyLabel={t('activity.mediaNoData')} />
         {summary.mediaUnknownObservations > 0 && (
@@ -147,6 +172,7 @@ function ActivitySection({
 function ResourceCountCard({
   href,
   label,
+  icon: Icon,
   count,
   pending,
   error,
@@ -154,6 +180,7 @@ function ResourceCountCard({
 }: {
   href: string;
   label: string;
+  icon: LucideIcon;
   count: number | null;
   pending: boolean;
   error: ApiError | null;
@@ -162,22 +189,37 @@ function ResourceCountCard({
   const t = useTranslations('overview');
   const tCommon = useTranslations('common');
   return (
-    <li className="flex flex-col gap-1 rounded-lg border border-border px-4 py-3">
-      <Link href={href} className="font-medium text-accent underline-offset-2 hover:underline">
-        {label}
-      </Link>
+    <li className="group relative flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-surface p-4 transition-[border-color,box-shadow] hover:border-accent hover:shadow-sm">
+      <div className="flex items-center gap-3">
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-page text-ink-muted">
+          <Icon aria-hidden="true" className="size-[1.125rem]" />
+        </span>
+        <Link
+          href={href}
+          onClick={guardNavigationClick}
+          className="font-medium text-ink after:absolute after:inset-0 after:rounded-xl focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-accent focus-visible:after:ring-offset-2"
+        >
+          {label}
+        </Link>
+        <ArrowUpRight
+          aria-hidden="true"
+          className="ml-auto size-4 text-ink-muted transition-colors group-hover:text-accent"
+        />
+      </div>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         {pending ? (
           <span className="text-sm text-ink-muted">{t('resources.loading')}</span>
         ) : error !== null ? (
           <span className="flex items-center gap-2">
             <span className="text-xs text-ink-muted">{t('resources.unavailable')}</span>
-            <Button variant="ghost" size="sm" onClick={onRetry}>
+            <Button variant="ghost" size="sm" className="relative z-10 min-h-11" onClick={onRetry}>
               {tCommon('actions.retry')}
             </Button>
           </span>
         ) : (
-          <span className="text-2xl font-semibold tracking-tight text-ink">{count ?? 0}</span>
+          <span className="text-2xl font-semibold tracking-tight text-ink tabular-nums">
+            {count ?? 0}
+          </span>
         )}
         <span className="text-xs text-ink-muted">{t('resources.open')}</span>
       </div>
@@ -209,10 +251,13 @@ function LogsSection({
   }
 
   return (
-    <table className="w-full table-fixed border-collapse">
+    <table
+      role="table"
+      className="block w-full table-fixed border-collapse overflow-hidden rounded-xl bg-surface ring-1 ring-border sm:table"
+    >
       <caption className="sr-only">{t('logs.listLabel')}</caption>
-      <thead>
-        <tr className="border-b border-border text-left text-xs text-ink-muted">
+      <thead className="hidden sm:table-header-group">
+        <tr className="border-b border-border bg-surface-muted/60 text-left text-xs text-ink-muted">
           <th scope="col" className="px-3 py-2 font-medium">
             {t('logs.columns.when')}
           </th>
@@ -227,17 +272,32 @@ function LogsSection({
           </th>
         </tr>
       </thead>
-      <tbody>
+      <tbody role="rowgroup" className="block sm:table-row-group">
         {entries.map((entry) => (
-          <tr key={entry.id} className="border-b border-border align-top last:border-b-0">
-            <td className="px-3 py-2 text-xs break-words text-ink-muted">
+          <tr
+            key={entry.id}
+            role="row"
+            className="grid grid-cols-2 gap-x-4 gap-y-3 border-b border-border p-4 align-top last:border-b-0 sm:table-row sm:p-0"
+          >
+            <td
+              role="cell"
+              className="text-xs leading-relaxed break-words text-ink-muted sm:px-4 sm:py-3"
+            >
+              <span className="mb-1 block font-medium sm:hidden">{t('logs.columns.when')}</span>
               {formatUtcDateTime(entry.ts)}
             </td>
-            <td className="px-3 py-2 font-medium break-words text-ink">{entry.type}</td>
-            <td className="px-3 py-2 font-mono text-xs break-all text-ink-muted">
-              {entry.chat_id}
+            <td role="cell" className="text-sm font-medium break-words text-ink sm:px-4 sm:py-3">
+              <span className="mb-1 block text-xs font-medium text-ink-muted sm:hidden">
+                {t('logs.columns.event')}
+              </span>
+              {entry.type}
             </td>
-            <td className="px-3 py-2 text-xs text-ink-muted">
+            <td role="cell" className="text-xs break-all text-ink-muted sm:px-4 sm:py-3">
+              <span className="mb-1 block font-medium sm:hidden">{t('logs.columns.chat')}</span>
+              <span className="font-mono">{entry.chat_id}</span>
+            </td>
+            <td role="cell" className="text-xs break-words text-ink-muted sm:px-4 sm:py-3">
+              <span className="mb-1 block font-medium sm:hidden">{t('logs.columns.agent')}</span>
               {logAgentRole(entry) ?? t('logs.noAgent')}
             </td>
           </tr>
@@ -249,6 +309,7 @@ function LogsSection({
 
 export function ProjectOverview() {
   const t = useTranslations('overview');
+  const tActivity = useTranslations('activity');
   const { company, project, scope, hrefFor } = useProjectContext();
   const today = useMemo(() => utcToday(), []);
   const logsFrom = useMemo(() => utcDaysAgo(overviewLogsWindowDays - 1), []);
@@ -308,6 +369,7 @@ export function ProjectOverview() {
     {
       href: hrefFor('/agents'),
       label: t('resources.agents'),
+      icon: Bot,
       count: agentsQuery.data?.length ?? null,
       pending: agentsQuery.isPending,
       error: agentsQuery.error,
@@ -316,6 +378,7 @@ export function ProjectOverview() {
     {
       href: hrefFor('/team'),
       label: t('resources.teams'),
+      icon: Network,
       count: teamsQuery.data?.length ?? null,
       pending: teamsQuery.isPending,
       error: teamsQuery.error,
@@ -324,6 +387,7 @@ export function ProjectOverview() {
     {
       href: hrefFor('/workspace'),
       label: t('resources.workspaces'),
+      icon: FolderOpen,
       count: workspacesQuery.data?.length ?? null,
       pending: workspacesQuery.isPending,
       error: workspacesQuery.error,
@@ -333,26 +397,28 @@ export function ProjectOverview() {
 
   return (
     <div className="flex flex-col gap-6">
-      <header className="flex flex-col gap-1.5">
+      <header className="flex flex-col gap-2">
         <nav aria-label={t('breadcrumbLabel')}>
-          <ol className="flex flex-wrap items-center gap-2 text-sm break-words text-ink-muted">
-            <li>{company.name}</li>
+          <ol className="flex flex-wrap items-center gap-2 text-xs break-words text-ink-muted">
+            <li className="min-w-0 break-all">{company.name}</li>
             <li aria-hidden="true">/</li>
-            <li className="font-medium text-ink">{project.name}</li>
+            <li className="min-w-0 font-medium break-all text-ink">{project.name}</li>
           </ol>
         </nav>
         <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
           <h1 className="text-[1.75rem] leading-tight font-semibold tracking-tight text-balance">
             {t('title')}
           </h1>
-          <p className="text-sm text-ink-muted">{t('todayHint')}</p>
+          <p className="flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-xs font-medium text-ink-muted">
+            <CalendarDays aria-hidden="true" className="size-4" />
+            {t('todayHint')}
+          </p>
         </div>
-        <p className="text-base font-medium break-words text-ink">{project.name}</p>
         <p className="text-sm leading-relaxed break-words text-ink-muted">
           {project.description ?? t('project.noDescription')}
         </p>
         <p className="text-xs text-ink-muted">
-          <span className="sr-only">{t('project.idLabel')}: </span>
+          <span>{t('project.idLabel')}: </span>
           <code className="font-mono break-all">{project.id}</code>
         </p>
       </header>
@@ -361,6 +427,14 @@ export function ProjectOverview() {
         <h2 id="overview-activity-title" className="text-base font-semibold text-ink">
           {t('activity.title')}
         </h2>
+        <Link
+          href={hrefFor('/activity')}
+          onClick={guardNavigationClick}
+          className="inline-flex min-h-11 items-center gap-2 self-start text-sm font-medium text-accent underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        >
+          {tActivity('browse')}
+          <ArrowUpRight aria-hidden="true" className="size-4" />
+        </Link>
         <ActivitySection
           summary={summary}
           pending={usageQuery.isPending}
