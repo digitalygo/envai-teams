@@ -1,0 +1,204 @@
+import { z } from 'zod';
+import { ChatTransportError } from './errors';
+
+const identifier = (prefix: string) =>
+  z.string().regex(new RegExp(`^${prefix}_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$`));
+const turnId = identifier('cmpl');
+const agentId = identifier('ag');
+const nonnegativeInteger = z.number().int().nonnegative();
+const cost = z.number().nonnegative().nullable();
+const object = z.record(z.string(), z.unknown());
+
+export const chatUsageSchema = z.object({
+  input_tokens: nonnegativeInteger,
+  output_tokens: nonnegativeInteger,
+  cost_usd: cost,
+  duration_ms: nonnegativeInteger,
+});
+
+export type ChatUsage = z.infer<typeof chatUsageSchema>;
+
+const agentSchema = z.object({
+  instance_id: agentId,
+  name: z.string(),
+  role: z.string(),
+  parent_id: agentId.nullable(),
+  model: z.string().optional(),
+});
+
+const envelopeSchema = z.object({
+  v: z.literal(3),
+  id: identifier('evt'),
+  seq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  ts: z.iso.datetime({ offset: true }),
+  chat_id: identifier('cht'),
+  turn_id: turnId.nullable(),
+  agent: agentSchema.nullable(),
+  type: z.string().regex(/^[a-z][a-z0-9]*([.][a-z][a-z0-9]*)*$/),
+  data: object,
+});
+
+const terminalFields = {
+  turn_id: turnId,
+  usage: chatUsageSchema,
+  cost,
+  chat_usage: chatUsageSchema,
+  chat_cost: cost,
+};
+const toolFields = {
+  call_id: z.string().min(1),
+  tool_name: z.string(),
+  kind: z.enum(['server', 'client', 'knowledge', 'code']),
+  args: object,
+};
+const compactingFields = {
+  turn_id: turnId.optional(),
+  reason: z.string().optional(),
+  context_tokens: nonnegativeInteger.optional(),
+  threshold_tokens: nonnegativeInteger.optional(),
+  window_tokens: z.number().int().positive().optional(),
+  threshold: z.number().positive().max(1).optional(),
+};
+
+const eventDataSchemas = {
+  ping: z.object({}),
+  'turn.started': z.object({ turn_id: turnId, input: z.string() }),
+  'turn.completed': z.object({ ...terminalFields, finish_reason: z.string() }),
+  'turn.cancelled': z.object({ ...terminalFields, reason: z.string() }),
+  'turn.failed': z.object({ ...terminalFields, code: z.string(), message: z.string() }),
+  'turn.steered': z.object({
+    turn_id: turnId,
+    text: z.string(),
+    target_agent_id: agentId.optional(),
+  }),
+  'chat.title.updated': z.object({
+    title: z
+      .string()
+      .refine(
+        (value) => value.trim().length > 0 && !/[\r\n]/.test(value) && [...value].length <= 255,
+      ),
+  }),
+  'agent.started': z.object({
+    name: z.string(),
+    role: z.string(),
+    model: z.string(),
+    parent_id: agentId.nullable(),
+  }),
+  'agent.plan': z.object({ plan: z.string() }),
+  'agent.text.delta': z.object({ delta: z.string() }),
+  'agent.text.done': z.object({ text: z.string() }),
+  'agent.reasoning.delta': z.object({ delta: z.string() }),
+  'agent.reasoning.done': z.object({ text: z.string() }),
+  'agent.delegated': z.object({
+    child_instance_id: agentId,
+    child_name: z.string(),
+    mode: z.enum(['foreground', 'background']),
+    title: z.string(),
+    task: z.string(),
+  }),
+  'agent.tool.start': z.object(toolFields),
+  'agent.tool.delta': z.object({ call_id: z.string(), delta: z.string() }),
+  'agent.tool.complete': z.object({
+    call_id: z.string(),
+    result: z.json(),
+    is_error: z.boolean(),
+    usage: chatUsageSchema,
+  }),
+  'agent.tool.request': z.object({
+    ...toolFields,
+    call_id: identifier('tc'),
+    kind: z.literal('client'),
+    signature: z.object({ alg: z.literal('EdDSA'), kid: z.string(), sig: z.string() }),
+  }),
+  'agent.tool.result': z.object({
+    call_id: identifier('tc'),
+    output: z.string().max(131072),
+    is_error: z.boolean(),
+  }),
+  'agent.escalate': z.object({
+    escalation_id: z.string(),
+    agent_id: z.string(),
+    reason: z.string(),
+    tool_name: z.string(),
+    args: object,
+  }),
+  'agent.escalation.result': z.object({
+    escalation_id: z.string(),
+    approve: z.boolean(),
+    reason: z.string(),
+  }),
+  'agent.artifact': z.object({
+    artifact_id: z.string(),
+    name: z.string(),
+    media_type: z.string(),
+    size: nonnegativeInteger,
+  }),
+  'agent.context.compacting': z.object(compactingFields),
+  'agent.context.compacted': z.object({
+    new_context: z.string(),
+    turn_id: turnId.optional(),
+    context_tokens: nonnegativeInteger.optional(),
+  }),
+  'agent.done': z.object({
+    status: z.string(),
+    summary: z.string(),
+    usage: chatUsageSchema,
+    duration_ms: nonnegativeInteger,
+  }),
+  'agent.failed': z.object({ code: z.string(), message: z.string() }),
+  'approval.request': z.object({
+    approval_id: z.string(),
+    origin_agent_id: z.string(),
+    tool_name: z.string(),
+    args: object,
+    reason: z.string(),
+    deadline: z.iso.datetime({ offset: true }),
+  }),
+  'approval.response': z.object({
+    approval_id: z.string(),
+    approve: z.boolean(),
+    reason: z.string(),
+  }),
+  'approval.expire': z.object({ approval_id: z.string() }),
+};
+
+type EventKind = keyof typeof eventDataSchemas;
+type Envelope = Omit<z.infer<typeof envelopeSchema>, 'data'>;
+type KnownChatEvent = {
+  [Kind in EventKind]: Envelope & {
+    kind: Kind;
+    data: z.infer<(typeof eventDataSchemas)[Kind]>;
+  };
+}[EventKind];
+export type ChatEvent =
+  KnownChatEvent | (Envelope & { kind: 'unknown'; data: Record<string, unknown> });
+
+export function parseChatEvent(value: unknown): ChatEvent {
+  const result = envelopeSchema.safeParse(value);
+  if (!result.success) {
+    throw new ChatTransportError('protocol');
+  }
+  const event = result.data;
+  if (!Object.hasOwn(eventDataSchemas, event.type)) {
+    if (event.seq === 0) {
+      throw new ChatTransportError('protocol');
+    }
+    return { ...event, kind: 'unknown' };
+  }
+  const kind = event.type as EventKind;
+  const data = eventDataSchemas[kind].safeParse(event.data);
+  const ping = kind === 'ping';
+  const requiresAgent =
+    kind.startsWith('agent.') || kind === 'approval.request' || kind === 'approval.expire';
+  if (
+    !data.success ||
+    (ping
+      ? event.seq !== 0 || event.turn_id !== null
+      : event.seq === 0 || event.turn_id === null) ||
+    (requiresAgent ? event.agent === null : event.agent !== null) ||
+    ('turn_id' in event.data && event.data.turn_id !== event.turn_id)
+  ) {
+    throw new ChatTransportError('protocol');
+  }
+  return { ...event, kind, data: data.data } as KnownChatEvent;
+}

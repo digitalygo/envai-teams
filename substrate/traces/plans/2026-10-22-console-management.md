@@ -205,3 +205,10 @@ Nuova richiesta dopo osservazione live limitata di OpenRouter: riepilogo leggero
 ### Operational observability correction and delivery authorization
 
 The user replaced the sparse summary interpretation with a directly visible operational dashboard: event types, tool openings, explicit failures by level, measured duration histograms and exact knowledge-read calls. Implement a full retained-row server aggregate on the existing project logs representation, not a paginated client sample; retain authorization, exact usage accounting and sanitized Eventi details. No new telemetry collection or raw payload exposure. System-driven Envai app light/dark is now required, with local manual override/reset. User explicitly authorized commit and push to `feature/user-company-projects` after demo/API integration and verification, not merge or production deployment. Preserve original commit ancestry and all cumulative changes; synthetic reconstruction history must never be pushed. The operation trace records detailed mappings, test evidence and outstanding runtime/browser limits.
+
+
+## Follow-on: internal team test chat (2026-10-24)
+
+A new user request extends the completed management delivery with a chat for explicitly testing persisted teams, using the real Next.js kit presentation as a reference. This does not retroactively change the earlier no-execution delivery scope. The user separately approved an existing project key held only temporarily in memory; no new principal, credential creation, session-to-key bridge, or authorization expansion is introduced. The real remote baseline is `eadf59cfd68a39206d1e03c7cdfffb47d4c4adb8` on `feature/user-company-projects`.
+
+The implementation and verification record is [the dedicated chat operation](../operations/2026-10-24-console-team-test-chat.md). Current new work is not covered by the previous completed commit/push authorization. No new push, merge, production deployment, or paid test execution is performed without applicable authorization.

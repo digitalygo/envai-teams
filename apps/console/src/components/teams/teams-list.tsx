@@ -204,6 +204,13 @@ export function TeamsList({ teams, agents }: { teams: readonly Team[]; agents: r
                       >
                         {t('list.open')}
                       </Link>
+                      <Link
+                        href={context.hrefFor('/team/test', { team_id: team.id })}
+                        aria-label={t('testNamed', { name: team.name })}
+                        className="inline-flex h-9 items-center rounded-lg px-3 text-sm font-medium text-accent hover:bg-accent-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      >
+                        {t('test')}
+                      </Link>
                       <Button
                         variant="ghost"
                         size="sm"

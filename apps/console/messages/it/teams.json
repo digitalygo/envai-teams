@@ -80,5 +80,7 @@
       "duplicateMembers": "Ogni agente può comparire una sola volta nell'elenco dei membri.",
       "summary": "Correggi i campi evidenziati prima di salvare."
     }
-  }
+  },
+  "test": "Prova team",
+  "testNamed": "Prova {name}"
 }

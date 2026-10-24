@@ -50,7 +50,7 @@ The project overview shows observed costs for today in UTC, invocation and recor
 | --- | --- |
 | Framework | Next.js App Router with `output: 'export'` (static files only) |
 | Base path | `/console`, with `trailingSlash: true` |
-| Pages | `/console/` (redirect), `/console/login/`, `/console/dashboard/`, `/console/activity/`, `/console/activity/explore/`, `/console/events/`, `/console/account/`, `/console/agents/`, `/console/team/`, `/console/workspace/`, `/console/projects/new/`, `/console/api-keys/` |
+| Pages | `/console/` (redirect), `/console/login/`, `/console/dashboard/`, `/console/activity/`, `/console/activity/explore/`, `/console/events/`, `/console/account/`, `/console/agents/`, `/console/team/`, `/console/team/test/`, `/console/workspace/`, `/console/projects/new/`, `/console/api-keys/` |
 | Authentication | Existing Laravel cookie session and CSRF API, called from the browser |
 | Not used | NextAuth, server-side rendering, user data fetched at build time |
 | Language | A single Italian message catalog (`apps/console/messages/it/`) |
@@ -65,6 +65,20 @@ The browser calls same-origin relative URLs through `apps/console/src/lib/api/cl
 4. Logout fetches a fresh CSRF token and calls `DELETE /api/v1/auth/session`. An already expired session counts as closed.
 
 No bearer API key is used to manage keys or authenticate the console. Human sessions and project keys stay separate principals. The Chiavi API section uses the existing project-scoped Laravel session endpoints and fixed `completions:write` scope. Expiry choices are 30 days, 90 days, one year, or never. The creation token is kept only in local ephemeral UI state and is not put in query or mutation cache, storage, URLs, or logs; dismissing it or leaving its scope removes it. Copying over HTTP may require manual selection because the clipboard API needs a secure context. Revocation requires a working Laravel Redis denylist connection, independently of `CACHE_STORE`.
+
+## Internal team test chat
+
+`Prova team` on a persisted team opens `/console/team/test/?company=…&project=…&team_id=…`. Select a workspace explicitly. Opening a fresh chat uses the existing Laravel session/CSRF CRUD endpoint with the selected team; no model message is sent at creation. Sending is an explicit, potentially billable action and may modify workspace knowledge through the team's configured tools.
+
+The existing execution authorization is preserved. The user explicitly supplies an existing project API key in a password field. It is held only by this mounted chat controller, removed from the input immediately, and never stored in query/mutation cache, browser storage, URLs, logs, or server settings. Closing, reloading, changing workspace/team/project/session, unmounting, or an authorization failure erases the local credential. The key is not obtained from key-management endpoints, generated automatically, or borrowed from another principal.
+
+The browser calls same-origin `/api/v1/atp/v3/*` with Bearer authorization, `X-Envai-Project-Id`, and `X-Envai-Contract-Version: 3`. Fetch streaming checks status, content type, and version acknowledgement, refuses redirects, and omits session cookies. Capabilities and project identity are checked before chat creation. Subscribe before sending; reconnect resumes the positive sequence cursor without resubmitting a message. Unknown mutation outcomes block automatic retry. Stop calls the real cancellation endpoint and waits for a terminal event; closing the page or aborting its stream does not stop server work.
+
+The presentation adapts the controlled conversation pattern from the Next.js kit at `cb2e016a6b76a0f6306ccff0b3753ae7cb178300`: user bubbles, coordinator response, collapsible tool/member activity above streamed Markdown, and send/stop in the composer. It deliberately does not reuse the kit's stable ATP v2 transport. Streamdown 2.6.0 is the only new direct dependency; raw HTML, remote media, and non-HTTP(S) links are disabled. Tool arguments, outputs, and hidden reasoning are not rendered, and client tools are never executed by this panel.
+
+This first scope opens fresh chats only. The API exposes no persistent text-transcript endpoint; RAM replay is bounded and may have gaps or restart resets. Missing history is surfaced explicitly rather than presented as complete. Attachments, steering, approval decisions, client-tool result submission, and transcript restoration across reload are outside this feature. The project Eventi/Attività pages remain available for sanitized telemetry.
+
+The separate private preview replaces both the Axios API adapter and native ATP transport with deterministic in-memory fixtures. It never asks for a real key or calls a production backend. Preview scaffolding is not part of the product source.
 
 ## Edge routing
 

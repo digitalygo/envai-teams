@@ -90,6 +90,10 @@ describe('TeamsView list', () => {
     expect(screen.getByText('2 membri')).toBeInTheDocument();
     expect(screen.getByText('Nessun membro')).toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent('2 team');
+    const testLink = screen.getByRole('link', { name: 'Prova team-ricerca' });
+    expect(testLink).toHaveAttribute('href', expect.stringContaining('/team/test?'));
+    expect(testLink).toHaveAttribute('href', expect.stringContaining(`team_id=${testTeam.id}`));
+    expect(testLink).toHaveAttribute('href', expect.stringContaining('project='));
   });
 
   it('filters teams by name', async () => {
@@ -183,6 +187,19 @@ describe('TeamEditorPage edit mode', () => {
 
   beforeEach(() => {
     navigation.searchParams = new URLSearchParams(`team=${testTeam.id}`);
+  });
+
+  it('guards test-chat navigation when the saved team has unsaved edits', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    renderTeamsView(<TeamsView />, { routes: editorRoutes() });
+    await screen.findByText('Modifica team');
+    fireEvent.change(screen.getByLabelText('Nome'), { target: { value: 'Unsaved name' } });
+    const testLink = screen.getByRole('link', { name: 'Prova team' });
+    expect(testLink).toHaveAttribute('href', expect.stringContaining(`team_id=${testTeam.id}`));
+    expect(clickLink(testLink)).toBe(true);
+    expect(confirm).toHaveBeenCalledOnce();
+    confirm.mockReturnValue(true);
+    expect(clickLink(testLink)).toBe(false);
   });
 
   it('loads the team with diagram, members and roles', async () => {

@@ -327,7 +327,16 @@ function TeamEditorForm({ mode, team, agents }: TeamEditorFormProps) {
           {isCreate ? t('editor.createTitle') : t('editor.editTitle')}
         </h1>
         {!isCreate && team !== undefined && (
-          <p className="font-mono text-sm break-all text-ink-muted">{team.id}</p>
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="font-mono text-sm break-all text-ink-muted">{team.id}</p>
+            <Link
+              href={context.hrefFor('/team/test', { team_id: team.id })}
+              onClick={guardNavigationClick}
+              className="inline-flex min-h-9 items-center rounded-lg border border-border px-3 text-sm font-medium text-accent hover:bg-accent-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              {t('test')}
+            </Link>
+          </div>
         )}
       </header>
 
