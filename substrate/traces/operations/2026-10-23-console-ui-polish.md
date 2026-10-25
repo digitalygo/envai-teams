@@ -1,13 +1,15 @@
 ---
-status: in_progress
+status: completed
 created_at: 2026-10-23
-updated_at: 2026-10-23
+updated_at: 2026-10-24
 baseline_commit: d9c1b7971d8c0e4aa47f8422bc6f6059681022c3
 working_branch: feature/user-company-projects
 files_edited:
   - apps/console/e2e/activity.spec.ts
   - apps/console/e2e/dashboard.spec.ts
   - apps/console/e2e/mobile.spec.ts
+  - apps/console/e2e/test-chat.spec.ts
+  - apps/console/tests/test-chat-presentation.test.tsx
   - apps/console/messages/it/activity.json
   - apps/console/messages/it/events.json
   - apps/console/messages/it/shell.json
@@ -71,6 +73,8 @@ rationale:
   - Migliorare gerarchia, navigazione e leggibilità del pannello senza cambiare API, autorizzazioni o flussi gestionali.
   - Rendere il contesto accessibile sul mobile senza occupare stabilmente la prima schermata.
 supporting_docs:
+  - 2026-10-24-console-team-test-chat.md
+  - 2026-10-23-console-management-demo-refresh.md
   - ../research/2026-10-22-console-design-competitors.md
   - ../plans/2026-10-22-console-management.md
   - ../../../docs/contributing/console.md
@@ -449,3 +453,60 @@ Review indipendente: nessun blocker confermato su autorizzazione, SQL parametriz
 - Preview: 168 test, TypeScript support/copia integrata, webpack export, formattazione e lint senza errori superati (un warning preesistente sul reset documento). Le 54 righe sintetiche sono la fonte sia della tabella Eventi sia degli aggregati, con integrazione nel contratto/service reale. Nessun backend live, credenziale, storage o fallback di rete.
 - Su richiesta esplicita dell'utente, la demo è stata aggiornata prima del commit/push. Pubblicazione completata sullo stesso [sito owner-private, Attività](https://envai-panel-demo-20261023.digitalygo-3814.chatgpt.site/activity/), snapshot Sites `c58b17f991833dd11ade67c8226375d7bdb288d1`. Tutti i 122 controlli sorgenti prodotto, 119 hash export e 340 copie sono verificati, senza rebuild o cambio accessi. Manifest SHA256 `963fe7ad989670f0f4bf24e4968bd305469189508183570b1036c3d9864a1b24`.
 - Il prodotto usa API reali con autenticazione e scope esistenti; la demo resta sintetica. Commit/push autorizzato sulla branch reale è il passo successivo, con controllo del parent reale e CI. Non sono autorizzati merge, deploy di produzione o modifica di dati reali.
+
+## Update 2026-10-24: pull e verifica per la demo VPN reale
+
+### Richiesta e pull verificato
+
+L'utente ha richiesto il pull della branch attuale e l'aggiornamento della demo. La destinazione è `feature/user-company-projects`, senza merge con alpha. Il pull delegato è stato eseguito con `git pull --ff-only origin feature/user-company-projects`: da `d9c1b7971d8c0e4aa47f8422bc6f6059681022c3` a `eadf59cfd68a39206d1e03c7cdfffb47d4c4adb8`, coincidente con il remoto. Nessuna modifica applicativa locale, reset, stash, commit o push. Gli artefatti untracked preesistenti sono stati preservati.
+
+### Verifiche indipendenti e blocco prima del refresh statico
+
+Il leader ha eseguito i sei target root console. Installazione, lint, formattazione, TypeScript, 957 unit test e build statica PASS; coverage linee complessiva 97,48%. Playwright ha eseguito per la prima volta in questo ambiente tutti i 76 scenari: 70 PASS e sei FAIL, senza skip o modifica dei test.
+
+Finding esatti:
+
+- `e2e/activity.spec.ts:145`, viewport 320: larghezza documento osservata 1045 px invece del massimo 320 dopo Back/Forward nella pagina Eventi. Possibile problema reale di overflow, da diagnosticare prima di modificare i sorgenti.
+- `e2e/activity.spec.ts:92`, viewport 1440: il test cattura il periodo prima che l'URL si aggiorni, confrontando una data reale con null. Da confermare e correggere senza rimuovere l'asserzione di conservazione del periodo.
+- `e2e/mobile.spec.ts:232`, tre viewport: atteso color-scheme dark ma ricevuto light, coerente con la nuova preferenza di sistema del browser. Lo scenario deve rendere esplicita la propria preferenza, senza forzare il tema del prodotto.
+- `e2e/mobile.spec.ts:245`: atteso fondo zinc scuro ma ricevuto bianco, con la medesima assunzione del tema fisso nel test.
+
+Backend verificato separatamente su PHP 8.5 e PostgreSQL 18.6 con database testing in tre container e rete dedicati, senza porte host o accesso al database demo. Il leader ha rieseguito preflight, LogsProjectActionTest, autorizzazione reporting, contratto OpenAPI e suite usage: 50 test, 785 asserzioni PASS; Pint sui sette file PHP cambiati PASS. Coverage delle nuove o modificate linee eseguibili: Action 13/13, Request 4/4, Resource 10/10, Report 71/71, tutte 100%. I 54 test dichiarati nella precedente sessione non sono stati assunti come risultato di questo run.
+
+Il deterministic gate frontend è FAIL: nessun quality o security PASS complessivo dichiarato e nessuna nuova immagine console promossa. La correzione dell'overflow potrebbe modificare il comportamento osservabile dei sorgenti appena acquisiti; si richiede il consenso dell'utente prima di correggere e riprendere il refresh. Il control-plane demo usa già il bind mount dei sorgenti aggiornati dal pull, con rappresentazione logs predefinita retrocompatibile; la console statica VPN rimane sulla versione precedente. I sei servizi sono healthy, account, chiavi, database e volume non sono stati modificati.
+
+Le evidenze, coverage e log sono conservati in `/home/lorenzo/.cache/envai-demo-refresh-20261024/`. Risorse di verifica effimere arrestate e rimosse; demo utente lasciata accesa. Nessun fixture o dato sintetico caricato nella demo reale, chiamata provider o modifica alla preview Sites.
+
+## Update 2026-10-24: ultima revisione promossa sulla VPN
+
+### Pull e correzioni mirate
+
+L'utente ha rinnovato la richiesta di aggiornare all'ultima versione mediante pull e ricevere gli accessi. Eseguito un secondo fast-forward a `bbfa0fe76513b4b350450cb557d58374ee840a6c`, allineato al remoto. Il nuovo commit introduce la [chat interna di prova](2026-10-24-console-team-test-chat.md). Conservati il record locale del precedente blocco e gli artefatti untracked estranei; nessun merge con alpha, reset, stash, commit o push.
+
+I sei failure precedenti non sono stati ignorati. La diagnosi browser ha identificato l'etichetta sr-only assoluta nell'ultima intestazione della tabella Eventi come origine dell'overflow mobile: aggiunta la sola classe relative alla TH, senza nascondere overflow sul body. Una regressione verifica contemporaneamente pagina entro 320 px e scroll orizzontale locale della tabella. Gli altri test ora attendono l'URL del preset, impostano esplicitamente la preferenza dark quando ne verificano i colori e confrontano il nero indipendentemente dalla serializzazione CSS compressa.
+
+Il primo run del nuovo package ha poi esposto due aspettative errate nei test chat mai prima eseguiti in Chromium: Streamdown 2.6.0 rende il grassetto mediante span con data-streamdown=strong, non tag strong; il locator generico alert includeva il route announcer Next. Corretti soltanto i selettori mantenendo tutte le asserzioni di testo, sicurezza, credenziali e assenza di retry. Aggiunta una regressione con renderer reale, delta incrementali e probe HTML/media/link. Il codice del renderer e del protocollo non è stato modificato.
+
+Restano cinque modifiche locali mirate, non committate: tre spec browser, il test di presentazione chat e la singola classe della tabella. Nessuna nuova funzione, dipendenza, API, autorizzazione o logica di esecuzione oltre al codice acquisito dal remoto.
+
+### Gate e prove indipendenti finali
+
+Il leader ha rieseguito i sei target root dopo l'ultima correzione: lint pulito, formattazione, tipi, 1123 unit test in 56 file, build statica normale e tutti gli 85 test browser PASS. Nessuna rimozione o skip. Coverage frontend complessiva 97,96%; intersezione delle linee eseguibili aggiunte o modificate rispetto alla precedente console realmente in esecuzione d9c1b797: 1270/1270, 100%. CSS e markup non sono spacciati per coverage eseguibile.
+
+I sette file backend e test reporting sono byte-identici a quelli verificati indipendentemente su PHP 8.5 e PostgreSQL 18.6 nel tentativo precedente: 50 test e 785 asserzioni, Pint e coverage delta delle quattro classi produzione 98/98, 100%. Tale evidenza è conservata insieme al confronto dei blob, senza dichiarare una nuova esecuzione backend sul commit chat che non li modifica.
+
+Quality-gate-b PASS e security-review-specialist-b PASS sul package di deployment completo di 91 file `b82768329cc0f52c06be7fa35059fe6fe63e55242b659084df900ffd5f408a62`, comprensivo di osservabilità, API analytics, chat e correzioni locali rispetto alla console d9c1b797. Le review sono read-only e response-only. La prima risposta quality richiedeva più contesto: forniti lista esatta e autorità pertinenti, poi ottenuto il verdict, senza presumere un PASS. Hash calcolato su pathname, nullo, contenuto e nullo in ordine del manifest; tracce escluse dal package.
+
+### Promozione e preservazione
+
+Ricostruita soltanto l'immagine console tramite il root Makefile con il Compose privato esistente, poi demo-start con il flag CLI approvato. Console nuova `a316a6164060a441855853eb6faaf5d43a27aab2cfee6edb7f2f7995e5c3ecba`, immagine `sha256:b10bba3fefa3ebdf6b4e86a4972aca8798151d72d83b080f96d04e7011d3e59a`. Gli altri cinque container e immagini, volume PostgreSQL e tre reti sono rimasti invariati. Sei servizi healthy; bind edge ancora solo loopback e VPN sulla porta 8111. Nessuna migration, seed, reset, nuova infrastruttura o modifica a segreti, account e chiavi.
+
+Il leader ha verificato direttamente inventario, mount limitato ad apps/control-plane e guard di health/bind. Gli artefatti root .ai-telemetry e il binario execution-plane non sono nel mount Laravel né nel contesto console allowlisted. Le prove standard di login/logout generano normali audit di autenticazione: non sono dichiarate zero scritture assolute al database e gli audit non sono stati rimossi. Nessun CRUD di progetto, workspace, chat o chiave è stato eseguito in questo aggiornamento.
+
+### Accesso reale e limiti confermati
+
+[Console VPN aggiornata](http://100.115.67.57:8111/console/login/), tramite NetBird. Il login reale con l'account locale esistente è stato verificato; qui non si ricopiano password o token. Panoramica, Attività e Eventi usano le API reali. Analytics ha risposto 200 con aggregazione all_retained_matching_rows, zero eventi osservati e history completeness false, senza numeri sintetici. Verificati rendering desktop, Eventi a 320 px senza overflow e passaggi live di preferenza sistema light/dark.
+
+Team mostra Prova team; aprire la pagina e selezionare un workspace resta read-only. Il campo chiave parte vuoto e nessuna richiesta ATP è partita durante la verifica. Non è stata inserita alcuna chiave né inviato un messaggio, cancel o altro lavoro a pagamento. La demo continua ad avere sei servizi, senza gateway Go: la UI chat è presente ma l'esecuzione reale non è attiva. Questo limite deve essere riportato insieme agli accessi, non confuso con i test sintetici superati.
+
+Evidenze, coverage e manifest in `/home/lorenzo/.cache/envai-demo-latest-20261024/verification/`. Risorse e workspace effimeri rimossi, sorgenti congelati riconfrontati dopo il rollout, demo utente lasciata accesa. I cinque piccoli fix e questo record restano locali, senza commit o push.

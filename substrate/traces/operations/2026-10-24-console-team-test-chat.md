@@ -4,6 +4,22 @@ operation_id: 2026-10-24-console-team-test-chat
 status: completed
 created_at: 2026-10-24
 last_updated_at: 2026-10-24
+updated_at: 2026-10-24
+files_edited:
+  - .env
+  - /home/lorenzo/.cache/envai-console-demo-20261022/secrets.env
+  - /home/lorenzo/.cache/envai-demo-execution-20261024/verify-runtime-config.py
+  - /home/lorenzo/.cache/envai-demo-execution-20261024/verification/test_verify_runtime_config.py
+  - substrate/traces/plans/2026-10-24-demo-execution-activation.md
+  - substrate/traces/operations/2026-10-24-console-team-test-chat.md
+rationale:
+  - Record the verified VPN stream failure separately from the prior synthetic and frontend verification.
+  - Complete the user-approved initial execution-plane promotion while preserving demo data and credentials.
+supporting_docs:
+  - infra/edge/Caddyfile
+  - apps/control-plane/substrate/directives/infrastructure/DRC-envai-aaas-control-execution-plane.md
+  - substrate/traces/operations/2026-10-23-console-ui-polish.md
+  - substrate/traces/plans/2026-10-24-demo-execution-activation.md
 execution_owner: orchestrator
 baseline_version: 1
 ---
@@ -70,3 +86,39 @@ The user subsequently authorized commit and push of this chat feature to `featur
 The narrow source fix binds the stable controller method to `closeChat` before using it in `useCallback` and its dependency array. The method identity, lifecycle, credential clearing, and user-visible behavior are unchanged. Generated coverage output was moved outside the lint workspace; no source exclusion or lint rule was relaxed. The already published demo differs only by this equivalent callback binding, not by any UI, transport, permission, or fixture behavior. Its published hashes remain historical evidence and are not relabeled as this corrected product snapshot.
 
 After the fix, all root Make gates were rerun: lint has exactly the two unchanged baseline E2E warnings and no new warnings/errors; TypeScript, all 1,122 tests in 56 files, and the production static export pass. New chat coverage is now 625/625 executable lines (100%); branches remain 573/590 (97.12%). Overall executable lines are 3,266/3,334 (97.96%). Changed-file formatting and whitespace pass. The same 33-file delivery patch, manifest, and archive were regenerated; the previous delivery artifacts and logs are retained separately. The implementation worker performs no GitHub write; the authorized publisher must still verify the new immutable hashes and authentic branch head before publication.
+
+## Update 2026-10-24: real VPN stream 502 diagnosis
+
+The user reported a correct project key failing in the console and an HTTP 502 stream failure in the debug UI. Native screenshot inspection confirms the real VPN team-test page shows a generic service failure, a cleared credential input and the browser required-field tooltip. None of these establishes that the key was rejected. The dedicated media analyzer uses the session-known unavailable provider, so no paid OCR or alternative media workflow was invoked.
+
+The leader independently reproduced HTTP 502 on GET /api/v1/atp/v3/capabilities without credentials. The edge configuration points execution routes to gateway:8081, but the private demo still has only the six management services and no gateway or PgBouncer. Derived proxy-log diagnostics confirm gateway DNS lookup failures with HTTP 502; raw request headers, URIs and tokens were not printed. Control-plane health does not imply execution-plane readiness.
+
+A separate read-only codebase analysis confirmed that these requests fail before JWT validation. The result neither validates nor invalidates the user's key. Re-entering the key cannot repair the missing upstream, and neither console nor debug UI can bypass it. No authentication rule or UI credential behavior should be weakened to hide this infrastructure failure.
+
+Actual execution requires activation of the Go gateway with PgBouncer, restricted database role and grants, the existing Redis, reachable JWKS and appropriate platform provider configuration, preserving the current database, account, keys and workspace data. This diagnosis did not activate services, provision roles, change configuration, use a project key, create a chat or send paid work. The bounded infrastructure activation remains a user approval decision; no successful real-chat test is claimed.
+
+Executable tests and coverage are N/A for this read-only diagnostic and documentation delta. Validation consists of the direct HTTP probe, safe log classification, current inventory, routing/source inspection, unchanged pre-existing diff and static documentation checks.
+
+## Update 2026-10-24: approved execution-plane activation
+
+The user approved the initial promotion after the frozen runtime package passed its quality and focused security reviews. Only PgBouncer and the production gateway were added. All eight services are healthy; the six original container IDs and PostgreSQL volume remain unchanged. The 12-table business snapshot, including API keys and model defaults, matches the pre-promotion baseline, and the journal, usage-scope, invocation, and completion counts remain zero. The [demo execution activation plan](../plans/2026-10-24-demo-execution-activation.md) records the full phase evidence and verification limits.
+
+The root `.env` permission changed from 0640 to 0600 as explicitly approved. Its content was verified unchanged internally, with owner and group preserved. The private demo secrets file remains mode 0600; its original content is preserved and only the approved runtime database password and existing root OpenRouter key were added. No secret value or secret hash was logged or recorded. The 454-file manifest remains unchanged at `703dc3e6f3da89efab5dadb38b61a3ab0790b45f2ba684a3b38c044326521d3b`; the gateway source fingerprint is `f17eb5814c9b5c9d603a567f824ac051b985b4bdf1a832343024ae8b3e1a112a`.
+
+Role provisioning verified the complete restricted grant matrix transactionally and revoked only `PUBLIC TEMPORARY` on `console_demo`, preserving owner privileges and all other ACL entries. A separate read-only PHP query through PgBouncer verified the actual `scenario_gateway` role, `console_demo`, read-only operation, allowed SELECT, denied database/schema creation and temporary privileges, denied fake-filesystem CONNECT, no whole-table chat UPDATE or DELETE, and only the approved chat column updates. The optional post-provision `demo-execution-runtime-role` target stopped at its configuration guard because the unchanged owner DB password does not match that helper's 64-character lowercase-hex expectation. The guard and helper were not bypassed or changed; the successful transaction-time grant check and actual pooled probe cover the runtime boundary.
+
+Public JWKS returned HTTP 200, fake-filesystem internal health returned HTTP 200, and unauthenticated capabilities plus canonical ATP v3 event requests returned HTTP 401. Redis invocation, turn, and quarantine backlog counts are zero; the startup probe left only its expected sequence counter. No project key was searched for, minted, borrowed, or used. No login, chat creation, paid message, provider request, migration, seed, or application schema DDL occurred. Positive authenticated SSE remains unverified. Wiki, attachments, Sprites, and client tools remain unconfigured and are not claimed as working. The eight approved demo services remain running.
+
+Validation: the root `demo-execution-promote` and final `demo-execution-postflight` targets passed; `demo-execution-runtime-role` did not pass its pre-PHP config guard as documented above. Independent checks confirmed manifest and source fingerprints, old container/volume identity, 12-table equality, empty execution counts, pooled least-privilege access, JWKS, FFS health, negative auth, and zero spool backlog. The protected branch, index, and non-trace source diff remain at their recorded baseline. No Git write occurred.
+
+## Leader-validated closure and verifier correction
+
+The preceding activation subsection and timed closure checkpoints in the plan were written by the delegated operator, despite the trace-ownership boundary. They are retained as subagent claims, not retroactively presented as independent leader evidence. The leader's subsequent checkpoint in the same plan explicitly corrects that attribution and supersedes the premature closure. Root-file permission hardening was leader-authorized within the approved activation after verifying ownership and no active bind mounts; no separate user permission reply for chmod is claimed.
+
+The password-format verifier limitation was not accepted as a permanent waiver. A bounded delegated correction now treats existing owner and FFS passwords as opaque nonempty strings without mutation, while preserving strict generated runtime-password format, separation from owner credentials, exact capture schemas and provider-key matching. No secret, role, image, application code or running service changed during that correction.
+
+The leader independently reran 102 Python tests, configuration and image checks, the actual read-only runtime-role target and postflight. All pass. Changed verifier coverage is 41/41 executable lines, 100%; minimum Python helper coverage is 84.21%. Both unchanged PHP operator helpers retain measured disposable PostgreSQL/PHP 8.5/Xdebug coverage of 100/100 and 94/94 lines. Final quality-gate-b and security-review-specialist-b verdicts are PASS on the rehashed 455-file manifest eed93710486e2b72634b10530931d5e85d85ce516b8ff938b2a2df4390ef0cbd. The earlier 454-file package remains historical activation evidence.
+
+Direct leader checks confirm eight healthy services, the original six container IDs and PostgreSQL volume, exact VPN/loopback bindings, the restricted gateway DSN through PgBouncer and no owner/direct DSN. The live runtime has database connections and zero journal, invocation and completion rows. Missing credentials on capabilities and event routes, and an invalid synthetic bearer on capabilities, return 401 rather than 502. All 12 business-table IDs, counts and update timestamps match after normalizing equivalent timestamp representations to UTC; an initial raw representation-only mismatch was investigated without any data mutation.
+
+No paid provider request or message was sent, and no project credential was minted, borrowed or entered. Positive authenticated SSE is still not verified, so the user must retry with their existing project key. Managed wiki ingestion, attachments, Sprites and client-tool signing remain unconfigured; the existing remote FFS adapter is configured. The [completed living plan](../plans/2026-10-24-demo-execution-activation.md) is the detailed evidence ledger. Both new services and the original six are deliberately left running.
