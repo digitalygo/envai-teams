@@ -1,6 +1,7 @@
 ---
 status: completed
 created_at: 2026-10-14
+updated_at: 2026-10-25
 files_edited:
   - apps/control-plane/database/migrations/2026_10_13_000001_create_chat_crons_tables.php
   - apps/control-plane/app/Models/ChatCron.php
@@ -23,6 +24,18 @@ files_edited:
   - apps/execution-plane/internal/orchestrator/cron.go
   - apps/execution-plane/internal/orchestrator/delivery.go
   - apps/execution-plane/internal/chat/delivery.go
+  - apps/execution-plane/internal/chat/chat.go
+  - apps/execution-plane/internal/chat/manager.go
+  - apps/execution-plane/internal/chat/journal.go
+  - apps/execution-plane/internal/chat/persist.go
+  - apps/execution-plane/internal/chat/restore.go
+  - apps/execution-plane/internal/orchestrator/runtime.go
+  - apps/execution-plane/internal/orchestrator/lifecycle.go
+  - apps/execution-plane/internal/orchestrator/child.go
+  - apps/execution-plane/internal/completions/attachment_input_test.go
+  - apps/control-plane/bootstrap/app.php
+  - apps/control-plane/routes/api.php
+  - apps/control-plane/routes/console.php
   - apps/execution-plane/internal/gateway/cron.go
   - packages/contracts/events.json
   - packages/contracts/openapi.yaml
@@ -37,7 +50,9 @@ rationale:
   - Consegnare nel turno corrente senza rinvio e preservare contesto, isolamento e ricevute idempotenti.
   - Affidare scheduler, schema e ledger a Laravel senza ampliare i grant SQL Go.
   - Rendere i messaggi automatici filtrabili mantenendo invariati lifecycle, stream e accounting.
+  - Integrare alpha prima della successiva integrazione company/project, preservando journal durevole, contesto ricco e contratti ATP v3.
 supporting_docs:
+  - substrate/traces/plans/2026-10-25-merge-alpha-into-chat-cron.md
   - substrate/traces/plans/2026-10-13-chat-cron-wakeups.md
   - substrate/traces/research/2026-10-13-chat-cron-requirements-revision.md
   - docs/envai-aaas-cron.md
@@ -52,6 +67,7 @@ supporting_docs:
   - ENVAS-39
   - ENVAS-40
 review_manifest_sha256: 72d92112fd4d9e7228a25ac4301b0082792ea28af8e1bc14bafb9e4e35e8c298
+alpha_integration_review_manifest_sha256: 78316d225f0b236937df266934f7422fe30245b04396d9f04d561cf6116948d5
 ---
 
 # Cron di chat e invio dei messaggi programmati
@@ -100,3 +116,34 @@ Il leader ha ispezionato sorgenti, diff e artefatti e ha eseguito indipendenteme
 I test Laravel usano container one-off con `--rm --no-deps` e database di test; Go usa l'adapter Make temporaneo sul toolchain host 1.27.1. Nessuna chiamata a provider reali o costo esterno. Il warning del cache vendor Pest non scrivibile è non bloccante e non ha impedito i report clover. Non ci sono nuovi skip o test indeboliti.
 
 I report sono in `/tmp/envai-cron-final-*.log`, con coverage e package congelati richiamati nel piano. Le tre ricerche preesistenti mantengono gli hash iniziali; telemetria e file utente estranei sono preservati. Nessun server, container, rete, volume o immagine di test resta attivo.
+
+## Aggiornamento 2026-10-25: alpha integrata prima del porting company/project
+
+### Riepilogo e confini
+
+Le sezioni precedenti restano evidenza della consegna originale del 14 ottobre, basata su ATP v2. Su richiesta esplicita dell'utente è stata pubblicata la valutazione della PR sulla branch feature/user-company-projects, commit 2bc9ae66ae77860d8cb9dec4c7fb1cd8c139602b. Il successivo lavoro è stato svolto su feature/chat-cron-scheduling in un worktree dedicato, senza cambiare il checkout montato dalla demo.
+
+Il merge locale di alpha è 62a959fc065676082ad5900b1f1e1158ea414bf6: primo parent a2076c991f6acd0c4e86455da048db5b330eafb7, secondo parent 0627a43ce4502b23ce4b00afb12ef8f6ec742a2c. Alpha è ora un antenato della branch cron. I 21 conflitti sono risolti. Il [piano di integrazione alpha](../plans/2026-10-25-merge-alpha-into-chat-cron.md) conserva decisioni, failure, correzioni e prove indipendenti.
+
+Questa è soltanto la prima integrazione richiesta. Il merge di feature/user-company-projects, il modello company/project e le decisioni sulla chiave pagante dei job futuri restano separati. Entrambi i parent di questa fase usano ancora l'identità legacy per utente: il risultato non è dichiarato pronto per un rilascio company/project. La branch cron non è stata pubblicata in questa fase.
+
+### Motivazione tecnica e impatto
+
+Il percorso comune di avvio gestisce messaggi ordinari, input preparati e risvegli cron senza rigenerare l'identificatore ammesso dell'occorrenza. Tutti conservano admission e snapshot durevoli, claim, preparazione e recupero del terminale PostgreSQL. La coda sintetica mantiene un turno attivo, 409 per messaggi pubblici durante il lavoro, eventi cron distinti e chiusura delle attese anche nel recovery.
+
+Clonazione, serializzazione, fork, restore e compaction conservano insieme riferimenti ai file nativi e tool call. Gli aggiornamenti del contesto sono legati al turno di origine e non possono sovrascrivere un turno successivo. Restano i prompt pendenti durante la compaction e il contesto di lavoro completo, senza perdere gli eventi o duplicare la risposta finale.
+
+ATP v3 e i costi sconosciuti null di alpha convivono con chat.cron.wakeup e source opzionale. Le API pubbliche non possono impostare source cron; le chiamate native non autorizzate dei figli restano permission_denied, senza fallback client o server. Routing PHP, scheduler dichiarati, configurazione allegati/wiki e cron sono uniti; l'edge continua a bloccare /internal prima del fallback. I 47 file migration sono identici a uno dei parent, senza nuova DDL manuale o grant Go. Il contratto storico events-v2.json rimane identico ad alpha e le copie OpenAPI sono byte-identiche.
+
+Nessuna migration, seed, riavvio, rebuild, attivazione scheduler, operazione su chiavi o richiesta a pagamento ha interessato la demo. Il checkout originale è ancora feature/user-company-projects, con la telemetria e il binario locale esclusi dai commit. Gli otto container richiesti restano healthy con le stesse identità. Il worktree cron è conservato come checkout di lavoro per la seconda integrazione, non come risorsa temporanea di test.
+
+### Verifiche indipendenti e limiti
+
+- Go completo con race detector, coverage, vet e build: PASS sullo snapshot finale. Cinque suite PostgreSQL reali, serializzate dopo Pest: 160 PASS, zero skip e failure. Coverage del delta in ingresso rispetto al parent cron: 4278/4687 statement, 91,27%, unione dei profili per massimo hit del blocco canonico.
+- PHP completo su PostgreSQL testing isolato: 3241 PASS, 13 skip condizionali preesistenti e una failure temporale in MediaObjectReclaimerTest fuori delta. Test e implementazione media hanno blob identici in entrambi i parent e nel merge; la suite media invariata passa al rerun isolato, 13 test e 47 assertion. Nessuna correzione o attenuazione di quel test è stata introdotta e il full run non è descritto come interamente verde.
+- Dopo il solo riordino import PHP: 99 test contratto/endpoint cron PASS, 762 assertion, Pint su 846 file PASS. Coverage primaria PHP: 4129/4490 righe eseguibili, 91,96%; tutti i 42 file endpoint interessati sono almeno al 91,67%. Le migration sono comprese nel denominatore.
+- Debug UI: 170 test PASS; client scenario: 23 PASS. Il contratto HTTP reale gateway/proxy Node passa con race detector nei tre scenari sintetici unknown, known-zero e cancel. V8 convertito mediante il toolchain AST/Istanbul già in cache: 407/422 righe JS eseguibili aggiunte o modificate, 96,45%; script della UI e client di esempio al 100%. Il launcher non eseguito resta nel denominatore.
+- Helper CI Python: 270 test PASS; nuovo provisioning media 251/266 righe, 94,36%, solo mock e nessuna installazione pacchetti host. Edge canonico: 99 assertion PASS. JSON, riferimenti schema, mirror OpenAPI, Markdown, link relativi e diff check: PASS. Il binario golangci-lint non è disponibile localmente e non viene dichiarata una nuova esecuzione; resta evidenza storica, distinta dai check di questa integrazione.
+- Quality-gate-b PASS e security-review-specialist-b PASS, entrambi strict read-only e response-only, sul tree 654672f16cc1be82f6312d9e921b9b5c341e3bb8 e sul manifest di 514 file non-trace 78316d225f0b236937df266934f7422fe30245b04396d9f04d561cf6116948d5. Un refuso del tree nel primo report security è stato corretto con nuova verifica di oggetto, foglie dell'indice e hash; nessun sorgente è cambiato.
+
+Tutti i fallimenti intermedi e le correzioni sono nel piano: bootstrap del test harness, formati reali del comando migration status, regressioni di permessi/fixture e due fixture SQL importate prive di timestamp e stato ready validi. Nessun test è stato eliminato o saltato per rendere verde il delta. Le evidenze e gli snapshot pubblici congelati restano in `/home/lorenzo/.cache/envai-cron-alpha-merge-20261025/`; container, rete, volume database e archivio sorgenti temporanei sono rimossi. La demo utente resta attiva. L'unica CI rossa sulla branch sorgente è il precedente problema di formattazione di tre spec Console, fuori dal delta documentale pubblicato.
