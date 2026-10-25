@@ -9,9 +9,10 @@ import (
 )
 
 type RetryState struct {
-	Fallback   bool      `json:"fallback"`
-	Failures   int       `json:"failures"`
-	RetryAfter time.Time `json:"retry_after"`
+	Fallback      bool            `json:"fallback"`
+	Failures      int             `json:"failures"`
+	RetryAfter    time.Time       `json:"retry_after"`
+	InboxAdmitted map[string]bool `json:"inbox_admitted,omitempty"`
 }
 
 func (q *Queue) RetryState(ctx context.Context, actor Actor) (RetryState, error) {

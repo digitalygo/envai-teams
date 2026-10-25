@@ -251,6 +251,9 @@ services:
             WIKI_MAINTENANCE_MODEL: "${WIKI_MAINTENANCE_MODEL:-}"
             WIKI_SUPERVISOR_MODEL: "${WIKI_SUPERVISOR_MODEL:-}"
             WIKI_SUBAGENT_MODEL: "${WIKI_SUBAGENT_MODEL:-}"
+            WIKI_INBOX_PROPOSER_1_MODEL: openai/gpt-6-luna
+            WIKI_INBOX_PROPOSER_2_MODEL: openai/gpt-6-luna
+            WIKI_INBOX_PROPOSER_3_MODEL: openai/gpt-6-luna
             WIKI_DECISIONS_MODEL: "${WIKI_DECISIONS_MODEL:-openai/gpt-6-luna-decisions}"
             WIKI_SUMMARY_MODEL: "${WIKI_SUMMARY_MODEL:-scaledown/summarize}"
             WIKI_SUMMARY_PROMPT_VERSION: "${WIKI_SUMMARY_PROMPT_VERSION:-wiki-summary-v2}"

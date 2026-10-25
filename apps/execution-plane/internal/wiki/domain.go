@@ -66,6 +66,10 @@ type DomainError struct {
 
 func (e *DomainError) Error() string { return "wiki: " + e.Code + ": " + e.Message }
 func ErrorCode(err error) string {
+	var problem *ReportedProblem
+	if errors.As(err, &problem) {
+		return ReportedProblemCode
+	}
 	var e *DomainError
 	if errors.As(err, &e) {
 		return e.Code

@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-10-19
-updated_at: 2026-10-21
+updated_at: 2026-10-25
 files_edited:
   - apps/execution-plane/internal/wiki/classifier.go
   - apps/execution-plane/internal/wiki/worker.go
@@ -25,6 +25,9 @@ files_edited:
   - apps/control-plane/tests/Feature/Http/Actions/v1/Wiki/DispatchWikiActionTest.php
   - apps/execution-plane/internal/wiki/summary.go
   - apps/execution-plane/internal/wiki/queue.go
+  - apps/execution-plane/internal/wiki/attempts.go
+  - apps/execution-plane/internal/wiki/attempts_test.go
+  - apps/execution-plane/internal/wiki/cross_runtime_integration_test.go
   - apps/execution-plane/internal/wiki/domain.go
   - apps/execution-plane/internal/wiki/tools.go
   - apps/execution-plane/internal/wiki/service_test.go
@@ -35,6 +38,21 @@ files_edited:
   - apps/execution-plane/internal/orchestrator/openrouter.go
   - apps/execution-plane/internal/orchestrator/openrouter_policy_test.go
   - apps/execution-plane/internal/orchestrator/managed_run.go
+  - apps/execution-plane/internal/orchestrator/managed_inbox.go
+  - apps/execution-plane/internal/orchestrator/managed_inbox_test.go
+  - apps/execution-plane/internal/orchestrator/managed_inbox_recovery_test.go
+  - apps/execution-plane/internal/orchestrator/managed_inbox_retry_test.go
+  - apps/execution-plane/internal/wiki/problem.go
+  - apps/execution-plane/internal/wiki/reported_problem_test.go
+  - apps/control-plane/app/Http/Resources/v1/Wiki/WikiOperationResource.php
+  - apps/control-plane/database/migrations/2026_10_25_000001_add_error_message_to_wiki_operation_files.php
+  - apps/control-plane/tests/Feature/Http/Actions/v1/Wiki/GetOperationWikiActionTest.php
+  - apps/control-plane/tests/Unit/Contracts/OpenApiContractTest.php
+  - apps/control-plane/tests/Unit/Wiki/OperationCompletionTest.php
+  - apps/control-plane/tests/Unit/Wiki/WebhookDeliveryTest.php
+  - packages/contracts/wiki.json
+  - packages/contracts/openapi.yaml
+  - docs/openapi.yaml
   - apps/execution-plane/internal/orchestrator/managed_run_test.go
   - apps/execution-plane/internal/orchestrator/managed_retry.go
   - apps/execution-plane/internal/orchestrator/managed_retry_test.go
@@ -71,10 +89,14 @@ files_edited:
   - apps/control-plane/bootstrap/app.php
   - apps/control-plane/tests/Unit/Wiki/CatalogAndQueueTest.php
   - apps/execution-plane/internal/orchestrator/managed_category_policy_test.go
+  - .github/scripts/tests/test_wiki_runtime_configuration.py
   - apps/execution-plane/internal/wiki/classifier_policy_test.go
   - ../swarm/stacks/envai-aaas-alpha/docker-compose.yml
   - tmp/wiki-policy-verification-20261021/
 rationale:
+  - Replace the managed inbox writer child with three independent tool-free category proposers and an orchestrator-only final category write.
+  - Accept at least two valid proposals while preserving exact source delivery, authoritative summaries and no-replay recovery.
+  - Let the leader explicitly retry eligible failed slots while preserving valid proposals and report a freely composed failure reason through an owner-only operation field.
   - Enforce the user-required single-source Decisions boundary independently of legacy scheduling metadata.
   - Checkpoint successful classifications per document and preserve existing uncertain-outcome recovery.
   - Prevent shared multi-document provider context without truncating source content or changing provider routing.
@@ -86,6 +108,11 @@ rationale:
   - Extend the frozen comparison to three explicitly requested classifiers and report neutral common-case accuracy without assuming Luna is best.
   - Implement integral source summaries, reusable category guidance and the approved Chat-subagent source assignment while preserving Luna Decisions and immutable paid checkpoints.
 supporting_docs:
+  - substrate/traces/plans/2026-10-25-inbox-category-proposal-team.md
+  - substrate/traces/status/2026-10-25-inbox-retry-report-workspace-state.md
+  - tmp/inbox-retry-report-verification-20261025/reports/delta-coverage-final.json
+  - tmp/inbox-retry-report-verification-20261025/reports/review-manifest.json
+  - substrate/traces/research/2026-10-23-alpha11-category-granularity.md
   - AGENTS.md
   - .github/CONTRIBUTING.md
   - apps/control-plane/substrate/directives/infrastructure/DRC-envai-aaas-control-execution-plane.md
@@ -424,3 +451,120 @@ Parent independently validated Swarm configuration with `docker stack config --s
 These are verified local source changes, not a release or production rollout. New application images are required before a later separately authorized deployment of summary policy v2; existing image pins were deliberately not bumped. No commit, push, SSH, live provider request, OCR, inbox run, summary replay or category/catalog mutation occurred during this implementation.
 
 All task containers, networks, volumes and labelled images, including intermediates, were stopped and removed with scoped cleanup. Pre-existing base images and unrelated resources were preserved. Private logs and coverage evidence remain under `tmp/wiki-policy-verification-20261021/`; no background task remains. Current guide Markdown, link targets and diff checks pass. The [living plan](../plans/2026-10-20-ocr-corpus-and-summary-diagnostics.md) retains approval, implementation, correction, gate and closure evidence.
+
+## Update 2026-10-23: live alpha.11 sixty-document benchmark
+
+### Approved execution and recovery
+
+After the separately approved alpha.11 rollout, the user authorized the same sixty original PDFs in one fresh workspace, new paid OCR, one inbox and the retained webhook, without an automatic spend ceiling. The approved name `wiki-load-60-20261022-alpha11` was retained across the date boundary. Workspace `wsp_01M5M0KEPG3XGP9D7KSBYDYX3X` and operation `wop_01M5M2MW385ZW44DRPNGGKQ05J` contain this test only; previous workspaces and checkpoints are unchanged.
+
+All sixty original hashes match corpus digest `bda1fe9cf51e5dbfa811d72f9d7548fcd24cf0e21f60c2cd170d4051d7c9bab3`, with 17,961,862 bytes and 666 manifest pages, now under `test-documenti-envai/verificati-pdf`. The unchanged reviewed runner `c418981a1a12d931a0fdf83472006ab44905fa524e6ab1d495b7ea600529d1af` passed all 121 offline tests before live work.
+
+The initial four-worker upload stopped after sixteen accepted requests and two 180-second transport timeouts; forty-two requests were never submitted. A repeatable-read, read-only native audit found no corresponding upload intents for the two uncertain requests. The user separately approved those two retries with their original idempotency keys, timeout 1200 seconds and serial upload, followed by the untouched forty-two sources. The two retries completed in 95.152713 and 104.798893 seconds. The journal reconciles all forty-four resumed intents to accepted outcomes. Native records verify sixty unique sources and sixty completed single-attempt OCR jobs, not sixty-two OCR calls. The transport cause is not established and no runtime repair was applied.
+
+### Terminal outcome, time and cost
+
+The single inbox selected sixty files and finished `failed`: fifty-nine succeeded and one is `deferred: agent_failed`. All sixty summaries are ready under `wiki-summary-v2`; fifteen exceed 2000 characters and the largest is 17,033 characters. The remaining document is manifest index 5, `wsrc_01M5M1XDGXEGPQJ61JRAZED43S`, with a ready summary and no RAW promotion. Its two native GPT-6 Luna subagent attempts include `outcome_unknown` invocations lasting 120 and 51 seconds, without provider request IDs. Local timeout/deadline behavior is supported, not a confirmed provider-internal diagnosis.
+
+Inbox ran from `09:49:35Z` to `10:16:35Z`, exactly 27 minutes versus the prior 42 minutes 15 seconds. Wall time from workspace submission was 3764.854248 seconds, about 1 hour 2 minutes 45 seconds, including a 1034.858973-second main diagnosis/consent pause and slow uploads. Excluding only that pause gives 2729.995275 seconds; this is not a clean provider-only benchmark duration.
+
+The exact known USD subtotal is `0.796235815000`: classification `0.201370000000`, supervisor `0.194144700000`, subagent `0.329658475000` and summary `0.071062640000`. Sixty OCR invocations and two uncertain subagent invocations are unpriced across sixty-one latest native scopes. The complete monetary total is unavailable; unknown charges are not zero. The known subtotal is lower than the prior `0.857604459800`, but full financial savings are not certified.
+
+### Category reuse and impact
+
+The fewer-team-runs hypothesis is not supported. Classification produced fifty-seven `new_category` and three existing-category assignments, creating fifty-six categories and fifty-nine RAW references. Distinct managed team file runs increased from 52 to 57; subagent attempts from 56 to 58; LLM invocations excluding OCR from 426 to 485. The old run lost eight files before team execution because their summaries failed, whereas this run successfully summarized all sixty. The observed 36.09% shorter inbox duration is not evidence of fewer runs.
+
+The metadata catalog contains fifty-three singleton categories and three categories with two RAWs. Names are mostly reusable topics, but remain granular, including separate bankruptcy filing, hearing-calendar and case-event topics. This does not establish a mandatory taxonomy or semantic incorrectness of every distinction. Fresh OCR and changed acceptance/inbox order after upload recovery also limit causal attribution to prompts alone. The benchmark supports retaining the summary fix while separately diagnosing category granularity/reuse and the remaining managed-agent failure, not silently changing models or rerunning failed work.
+
+### Verification, limitations and retention
+
+Native audits enforced `transaction_read_only=on`, matched all sixty source identities and byte counts, verified one inbox, all summary versions, model aggregates and fifty-nine unique RAW/catalog metadata transitions. Public contract-3 terminal/source metadata reconciles fifty-nine processed and one pending source. Later catalog and original-download verification encountered ingress HTML challenges or response-bound rejection; no alternative origin or tunnel was used, and public catalog/download checksums are not certified. All sixty emitted events remain pending; 181 observed delivery attempts received HTTP 429 from the unchanged historical receiver. No webhook delivery/signature success is claimed.
+
+Protected JSON, CSV, Markdown and journals are under ignored `tmp/wiki-load-60-20261022-alpha11/`. Exact Decimal totals and scope deduplication, sixty CSV rows, original manifest hashes, native single-attempt OCR counts, fifty-seven actual managed file IDs and the forty-four resolved resumed intents were independently reconciled. Output modes are 0600 under 0700. Application tests/delta coverage are N/A because application code and runtime configuration are unchanged; the existing 121-test runner and static documentation checks apply. No second inbox, summary reset, manual model retry, deployment, seed, key rotation or data cleanup was submitted. No temporary server/container was started; observation commands ended and all documents/checkpoints remain retained.
+
+## Update 2026-10-23: macro-topic generation prompt for manual review
+
+### Scope and reasoning
+
+After reviewing the [category-granularity analysis](../research/2026-10-23-alpha11-category-granularity.md), the user requested a local prompt revision toward broad reusable macro-topics, followed by manual review. The existing `managedInboxPrompt` resolves the requirement without a new classifier, tool, schema, taxonomy service or dependency. This small single-writer slice changes only the category-generation literal in `apps/execution-plane/internal/orchestrator/managed_run.go` and its existing provider-message-capture assertions in `managed_category_policy_test.go`.
+
+The revised text asks for coherent subject families spanning related subtopics, procedures and document types, not a leaf tied to a form, subtype, account, event or incidental identifier. Category descriptions positively include related material instead of excluding nearby subtopics solely to reproduce the first document. Bankruptcy procedures, elections and school assessment/accountability illustrate the abstraction level; they are explicitly non-exhaustive examples, not a fixed taxonomy or target count. Generic dumping grounds and forced unrelated groupings remain disallowed. Particulars remain in the immutable RAW and its prepared description, never a reason to rewrite that authoritative summary.
+
+### Preserved boundaries and correction
+
+The classifier, executor, models, authority checks, first/final inbox paragraphs, exact RAW-summary authority sentence, outbox prompt and supervisor prompt are byte-identical to the pre-task baseline. The prompt still honors the server's `new_category`, creates exactly one category plus its first RAW, confirms the assigned path and treats source/catalog content as untrusted data. It does not merge or rename existing categories. Parent review rejected an accidental new prohibition on reading category metadata; the bounded correction removed that restriction and split the policy into readable paragraphs without changing its accepted intent.
+
+The ignored pre-work status record binds baseline `0627a43ce4502b23ce4b00afb12ef8f6ec742a2c` and the pre-existing benchmark/research edits. Those documents were preserved; this update only appends audit evidence to the related operation. No sibling repository, production resource, historical category or checkpoint was modified. A separate automatic security review was not triggered: this is category-policy text with no API, schema, auth, secret, permission, tool or executable-handler change. Exact preservation of the security and data-integrity boundaries was independently checked.
+
+### Independent verification and judgment
+
+Parent ran the root Makefile with Podman, a cached Debian toolchain image and a task-local Go 1.26.10 SDK matching `go.mod`. The curated 420-file snapshot was read-only and matched host manifest SHA-256 `6ddbdfc97cf179c371dba9095db74eaf3fd4b797d608b52369b521a880f8b38c`. Tests ran with networking disabled and no real `.env`, credential or corpus mounted. Toolchain setup first failed because the checksum cache was outside the writable task directory; moving `GOPATH` into that directory fixed setup without disabling online checksum verification. A writer attempted a test command despite its no-test handoff, but it failed at the Compose socket before any test/container; that is not verification evidence.
+
+- Parent `go test -race -count=1 -p 1 -timeout=15m -mod=readonly -covermode=atomic -coverprofile=/reports/orchestrator-gateway.coverprofile -json ./internal/orchestrator ./internal/gateway`: 1,068 tests/subtests pass, zero failures. Nineteen pre-existing integration cases require `TEST_DATABASE_URL` or PgBouncer and remain skipped outside this prompt delta; no test was changed to skip, deleted or weakened.
+- Both captured-prompt tests, new-category admission, assigned-category guards and prepared-summary-verbatim regression tests pass. Package statement coverage is 89.4% for orchestrator and 83.6% for gateway. Production delta coverage is N/A: the only production changes are uninstrumented string-literal lines, directly exercised through the actual child-facing system message.
+- Affected/upstream package `go vet`, `go mod verify`, `gofmt -l` and `git diff --check` pass. No import or module declaration changed.
+- Independent quality judgment returns `PASS` on unchanged source SHA-256 `3c37fa6bdd15d5cef2bc1e4791d922d6197441a26d20c52c912edd3a55c15bab` and test SHA-256 `f0e398242a98ba5426d8ad062943b3c2fd3a56effaa60791ba39f906a55ef47b`. The quality cursor advances to this verified slice. The advisory explicitly separates prompt wiring/content tests from real-model semantic effectiveness.
+
+### Handoff and cleanup
+
+The local diff is ready for the user's manual wording review. No commit, push, release, deployment, live inference, corpus replay or manual provider retry occurred. Existing workspace categories are unchanged and no reduction in real category count is claimed. All task containers auto-removed; the task-local snapshot, SDK/module cache and build cache were deleted after checks, while pre-existing images were preserved. Protected verification reports remain under `tmp/macro-topic-prompt-verification-20261023/reports/`. Static audit Markdown and link checks complete the documentation-only handoff.
+
+## Update 2026-10-25: three-proposer inbox source implementation
+
+### Summary and approved scope
+
+The user approved replacing the managed inbox writer-child loop in both `envai-teams` and `digitalygo/swarm`, explicitly removed the proposed critique round, and then clarified that two valid proposals suffice when one proposer fails. The [completed living plan](../plans/2026-10-25-inbox-category-proposal-team.md) preserves the original prediction, that approved quorum variation, implementation evidence and review corrections. This update supersedes only the previous inbox writer-child behavior; it does not rewrite the historical benchmark outcomes.
+
+For each server-assigned `new_category` file, the leader makes one foreground delegation that starts exactly three independent model calls in parallel. Each proposer receives no tools and returns strict JSON containing only `name` and `description`, using the broad coherent macro-topic and inclusive-description guidance. The leader receives only valid proposals in stable original slot order, chooses or composes the final pair, and alone calls the closed `new_category(name, description)` tool. At least two valid proposals are required; one or zero means no final synthesis or category creation. No failed-slot retry, replacement, model fallback, critique or second round is introduced. Global cancellation, claim loss and invalid source binding remain blocking even after two responses.
+
+### Source, authority and recovery boundaries
+
+At team admission, the runner retrieves one complete canonical OCR Markdown document through `ReadSourceBound`, bound to the ready summary checkpoint's checksum and revision. The same unmodified content is injected directly into the leader and all three proposer message sequences; no model selects excerpts, forwards a summary or truncates the source. Prepared RAW summary text is not exposed to these four model contexts. The server binds the assigned file ID and exact private ready summary into the existing atomic category/RAW-reference service, and application code confirms and promotes RAW afterward. Existing-category indexing remains deterministic without this team; outbox retains its legacy single-child retry/fallback behavior. Classifier, dedicated summary generation, old ready-v1 reuse, ordinary chat teams, public payloads and PHP authorization are unchanged.
+
+A metadata-only `RetryState.InboxAdmitted` map in existing `wiki_operations.retry_state` records operation/file admission after a valid source read and before the first provider call. Applied RAW outcomes are reconciled first; otherwise a stored marker prevents whole-team paid replay after claim recovery, preserving deferred status. Storage read/save failures block inference and an uncertain save never clears the marker. Other files and separately explicit new operations remain independent. Existing SQL strings, schema, grants and migration files are unchanged; no proposal/source conversation is persisted in usage, spool or trace metadata.
+
+### Independent model settings
+
+Root `compose.yaml` and `swarm/stacks/envai-aaas-alpha/docker-compose.yml` now contain three separately editable explicit `openai/gpt-6-luna` values: `WIKI_INBOX_PROPOSER_1_MODEL`, `WIKI_INBOX_PROPOSER_2_MODEL` and `WIKI_INBOX_PROPOSER_3_MODEL`. Blank code-level settings independently inherit the resolved `WIKI_SUBAGENT_MODEL` for compatibility, not another slot. `WIKI_SUPERVISOR_MODEL` remains the leader/outbox supervisor; `WIKI_SUBAGENT_MODEL` remains the outbox child and blank-slot fallback. No new public Team/Agent CRUD or UI is created. Reversing only those three added lines reconstructs each original Compose source exactly, preserving Swarm alpha.12 pins, FFS, secrets, hardening and resources. A new execution image and separately authorized rollout are required before live activation.
+
+A normal successful new-category team path attempts two leader calls and three proposer calls, in addition to the dedicated summary and any Decisions call. Runtime metadata distinguishes requested and canonical served models and individual leader/proposer agent IDs. A failed call may still have unknown charges; no live cost or semantic category-count improvement is claimed by this implementation.
+
+### Verification and review
+
+Parent-owned root-Makefile verification used scoped Podman resources, Go 1.26.10, a curated read-only source snapshot and a dedicated synthetic PostgreSQL `testing` database initialized only through existing Laravel migrations. No real `.env`, corpus or provider credential was mounted. Initial literal/history/outbox-fake-state and omitted scenario-fixture failures were corrected through bounded worker tasks without changing production behavior to satisfy tests.
+
+- Full hermetic Go module race suite passes, repeated after the final opt-in fixture correction. Scoped JSON evidence contains 1,260 passing tests/subtests; 99 affected PostgreSQL tests/subtests pass separately, including summary-source handoff and admission-state persistence. The hermetic scoped run records 118 pre-existing integration/opt-in skips; identity comparison leaves 36 existing normal-chat/PgBouncer/other Redis/database/opt-in cases unexecuted after the separate PG run. No new skip was introduced.
+- Ten existing PHP dispatch tests pass with 113 assertions. Twelve Python runtime-configuration tests pass. Full Go vet, gofmt, module verification and diff checks pass. Native root Compose and sanitized Swarm stack validation use a clean environment and six empty secret fixtures, not real secret files.
+- Unioned Go atomic profiles cover 221/246 changed intersecting statements, 89.84%, and 323/368 changed instrumented lines, **87.77%**. Prompt/type/configuration/documentation data have no fabricated executable denominator; provider-facing and configuration assertions exercise them.
+- Focused security follow-up returns `PASS` for the 23-file source/test/config/helper package `92d87ea73d2f15ebfd74e0892748c5467becdaa957058db8c86bc1b2b4431352`, including the recovery admission guard. Its initial non-replay advisory was independently examined and closed without new schema or API statuses.
+- Quality first returned `FAIL` because the opt-in cross-runtime fake expected private summary text in leader metadata. The test-only correction now rejects that exposure and verifies exact prepared summary through a scoped server-side RAW/checkpoint result. Parent reran the full race/static pass. Final quality returns `PASS` for corrected package `0841b8eb24957e9d4d77b0866b7cb46be16c25ce13e9ca938feede46d5df2435`; all production/helper hashes remain identical to the security-reviewed package. An intermediate judgment handoff requested explicit compliance context; supplying the verified DRC/EXP applicability and contributor rules resolved that input gap without a code change.
+
+`TestCrossRuntimeWikiLifecycle` is updated and compiled but not executed because its separate FFS/Laravel HTTP smoke prerequisites were unavailable. The final quality advisory explicitly accepts that bounded integration gap; it is not reported as a passing real-HTTP lifecycle test. The paid sixty-document benchmark and real-model naming effectiveness were not rerun.
+
+### Handoff and cleanup
+
+Current wiki guides and configuration reference document roles, complete-source delivery, minimum-two quorum, per-slot settings and recovery behavior. Protected evidence and exact manifests remain under `tmp/inbox-proposal-team-verification-20261025/reports/`. All task containers, networks, volumes, images, curated source and build contexts were removed; shared images and unrelated work were preserved. A late unrelated Swarm edit raising an all-in-one service memory limit is recorded separately and excluded from this task. Both Git indexes remain unchanged.
+
+The source is ready for manual prompt/model review. No commit, push, release, deployment, live provider call, OCR, corpus replay, secret change or summary reset occurred.
+
+## Update 2026-10-25: leader-directed retries and owner-visible problems
+
+### Summary and technical reasoning
+
+The user approved refining the just-completed team so zero or one valid proposal no longer immediately terminates the leader. The [completed living plan](../plans/2026-10-25-inbox-category-proposal-team.md) records variation V-003, immutable pre-fix source copies, decisions, corrections and independent gates. This follow-up supersedes the no-retry rule in the preceding update without changing its three initial proposers, complete source, no-tool children or two-valid quorum.
+
+The leader now receives valid proposals and safe per-slot status, failure kind, known numeric HTTP status and attempt budget. It may explicitly request eligible failed slots again using the original configured model and identical bound Markdown; valid proposals are retained and never rerun. Existing attempt/time settings bound each slot and the whole team, with a bounded leader loop and a last reporting opportunity. Completed-invalid proposals and definite sub-500 HTTP failures are eligible; unknown 5xx, transport and timeout outcomes are not blindly duplicated. There is still no critique, peer discussion, replacement model or automatic worker replay. The existing durable admission marker is unchanged.
+
+### Authority, reporting and downstream impact
+
+Leader-only report_problem(message) ends the file unsuccessfully with a freely composed factual explanation rather than a fixed offline cause. The message is untrusted model-generated text, not verified provider diagnosis; it is nonblank valid UTF-8, contains no NUL and is at most 2000 Unicode characters. This diagnostic bound does not limit source Markdown or the authoritative prepared summary. Creation still requires two valid proposals and remains a single parent-only atomic write with server-bound file and exact private summary.
+
+A typed report error exposes only managed_inbox_reported_problem to error/usage metadata. The worker reconciles any applied RAW first, then persists the exact reason through claim- and file-fenced DML as a failed assignment. One incremental Laravel schema migration adds nullable wiki_operation_files.error_message plus a PostgreSQL length check. The owner operation GET optionally exposes reported_problems containing file_id/message; other owners, POSTs, shared phase results, terminal webhooks, usage, spool, events and completions never receive that text. Existing technical-error and outbox paths remain unchanged. A future release must apply the additive Laravel migration before consumers and validate normal least-privilege grants; no production migration or release occurred here.
+
+### Independent verification and handoff
+
+Parent-owned root-Makefile Podman checks used a curated read-only snapshot, synthetic testing PostgreSQL and no real credentials, corpus or network egress. Final full Go/race passes 35 packages and 2,498 tests/subtests; scoped race passes 1,291 and actual PostgreSQL race passes 120 without skips. Environment-gated full/scoped skips remain explicit, with the changed PG cases exercised separately. PHP passes 65 tests and 721 assertions, including migration down/up restricted to the disposable testing database, existing-data preservation, Unicode boundaries, owner guards and immutable webhook omission/replay. Seven-file Pint, Go vet/format/module verification, 12 configuration regressions, exact OpenAPI mirrors, structural Markdown/relative-file links and whitespace checks pass.
+
+Unioned atomic profiles cover 286/322 changed instrumented Go lines (88.82%) and 207/229 intersecting statements. Clover covers the Resource 26/26 and new migration 11/11 executable lines. Both mandatory quality judgment and focused security review return PASS for the tested source; the 24-file package identity is 8e1fd89639ed43756117b048d500649667fabf5664d689a965da4e7ef59ad6b4. Two deterministic fixture errors, wrong slot indexing and missing Route binding, were corrected without production workarounds or weaker tests; no runtime flakiness or data race was established.
+
+The full FFS/Laravel HTTP lifecycle smoke and live sixty-document semantic benchmark were not executed; the quality advisory accepts the targeted owner-route/PostgreSQL coverage and retains those limits. All task containers, networks, volumes, images and curated/build inputs were removed, with protected reports and the immutable pre-fix baseline retained under tmp/inbox-retry-report-verification-20261025. Final hashes match the reviewed package, both Git indexes are unchanged, and both sibling Swarm edits are untouched. No commit, push, deploy, live inference, OCR, corpus replay, secret change or summary reset occurred. Local source is ready for review, not active in production.

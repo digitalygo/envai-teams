@@ -128,4 +128,38 @@ describe('OpenAPI contract', function (): void {
             ->toContain(['type' => 'string'])
             ->toContain(['type' => 'object']);
     });
+
+    it('keeps reported problems optional and exclusive to the wiki operation resource', function (): void {
+        $wikiPath = dirname(OpenApiContractPath::resolve('contracts')).'/wiki.json';
+        $wiki = json_decode(file_get_contents($wikiPath) ?: '', true, 512, JSON_THROW_ON_ERROR);
+        $wikiOperation = $wiki['$defs']['WikiOperation'];
+        $wikiProblem = $wiki['$defs']['ReportedProblem'];
+
+        expect($wikiOperation['required'])->not->toContain('reported_problems')
+            ->and($wikiOperation['properties']['reported_problems']['type'])->toBe('array')
+            ->and($wikiOperation['properties']['reported_problems']['items']['$ref'])->toBe('#/$defs/ReportedProblem')
+            ->and($wikiProblem['required'])->toBe(['file_id', 'message'])
+            ->and($wikiProblem['properties']['message']['minLength'])->toBe(1)
+            ->and($wikiProblem['properties']['message']['maxLength'])->toBe(2000)
+            ->and($wikiProblem['properties']['message']['pattern'])->toBe('^[^\\u0000]+$')
+            ->and($wiki['$defs']['WikiOperationEvent']['properties'])->not->toHaveKey('reported_problems')
+            ->and($wiki['$defs']['PhaseResult']['properties'])->not->toHaveKey('reported_problems');
+
+        foreach (['docs', 'contracts'] as $copy) {
+            $document = openApiDocument($copy);
+            $schemas = $document['components']['schemas'];
+
+            expect($schemas['WikiOperation']['required'])->not->toContain('reported_problems')
+                ->and($schemas['WikiOperation']['properties']['reported_problems']['items']['$ref'])->toBe('#/components/schemas/ReportedProblem')
+                ->and($schemas['ReportedProblem']['required'])->toBe(['file_id', 'message'])
+                ->and($schemas['ReportedProblem']['properties']['message']['minLength'])->toBe(1)
+                ->and($schemas['ReportedProblem']['properties']['message']['maxLength'])->toBe(2000)
+                ->and($schemas['ReportedProblem']['properties']['message']['pattern'])->toBe('^[^\\u0000]+$')
+                ->and($schemas['WikiOperationEvent']['properties'])->not->toHaveKey('reported_problems')
+                ->and($schemas['PhaseResult']['properties'])->not->toHaveKey('reported_problems')
+                ->and($schemas['PhaseResult']['properties'])->not->toHaveKey('message')
+                ->and($schemas['FileOutcome']['properties'])->not->toHaveKey('message')
+                ->and($schemas['FileOutcome']['properties'])->not->toHaveKey('error_message');
+        }
+    });
 });

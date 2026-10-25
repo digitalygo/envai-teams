@@ -30,6 +30,7 @@ type wikiConfig struct {
 	OutboxToken           string
 	SupervisorModel       string
 	SubagentModel         string
+	InboxProposerModels   [3]string
 	FallbackSubagentModel string
 	RetryPolicy           orchestrator.ManagedRetryPolicy
 	DecisionsModel        string
@@ -58,6 +59,13 @@ func resolveWikiSetting(explicit, fallback string) string {
 	return fallback
 }
 
+func resolveWikiRoleModels(explicit [3]string, fallback string) [3]string {
+	for index, model := range explicit {
+		explicit[index] = resolveWikiRoleModel(model, fallback)
+	}
+	return explicit
+}
+
 func wikiConfigFromEnv() (wikiConfig, error) {
 	legacyModel := os.Getenv("WIKI_MAINTENANCE_MODEL")
 	policy, policyErr := orchestrator.ManagedRetryPolicyFromEnv()
@@ -65,6 +73,11 @@ func wikiConfigFromEnv() (wikiConfig, error) {
 		return wikiConfig{}, policyErr
 	}
 	config := wikiConfig{RetryPolicy: policy, FallbackSubagentModel: strings.TrimSpace(os.Getenv("WIKI_FALLBACK_SUBAGENT_MODEL")), Enabled: os.Getenv("WIKI_ENABLED") == "true", ControlURL: os.Getenv("WIKI_CONTROL_PLANE_URL"), ServiceToken: os.Getenv("WIKI_SERVICE_TOKEN"), FilesystemURL: os.Getenv("FAKESYSTEM_API_URL"), RetrievalToken: os.Getenv("FAKESYSTEM_MANAGED_TOKEN"), OutboxToken: os.Getenv("FAKESYSTEM_OUTBOX_TOKEN"), SupervisorModel: resolveWikiRoleModel(os.Getenv("WIKI_SUPERVISOR_MODEL"), legacyModel), SubagentModel: resolveWikiRoleModel(os.Getenv("WIKI_SUBAGENT_MODEL"), legacyModel), DecisionsModel: strings.TrimSpace(os.Getenv("WIKI_DECISIONS_MODEL")), SummaryModel: resolveWikiSetting(os.Getenv("WIKI_SUMMARY_MODEL"), wiki.DefaultSummaryModel), SummaryPromptVersion: resolveWikiSetting(os.Getenv("WIKI_SUMMARY_PROMPT_VERSION"), wiki.DefaultSummaryPromptVersion), ProviderAccount: os.Getenv("OPENROUTER_ACCOUNT_ID"), DecisionsURL: os.Getenv("OPENROUTER_DECISIONS_URL"), OperationLease: 90 * time.Second, PollInterval: time.Second, MaxInputBytes: 8 << 20, SummaryMaxInputBytes: 4 << 20, QueryThreshold: 0.5}
+	config.InboxProposerModels = resolveWikiRoleModels([3]string{
+		os.Getenv("WIKI_INBOX_PROPOSER_1_MODEL"),
+		os.Getenv("WIKI_INBOX_PROPOSER_2_MODEL"),
+		os.Getenv("WIKI_INBOX_PROPOSER_3_MODEL"),
+	}, config.SubagentModel)
 	if config.DecisionsModel == "" {
 		config.DecisionsModel = decisions.Model
 	}
@@ -82,6 +95,11 @@ func wikiConfigFromEnv() (wikiConfig, error) {
 	}
 	if config.ControlURL == "" || config.ServiceToken == "" || config.FilesystemURL == "" || config.RetrievalToken == "" || config.OutboxToken == "" || config.SupervisorModel == "" || config.SubagentModel == "" || os.Getenv("OPENROUTER_API_KEY") == "" {
 		return config, errors.New("wiki enabled but required service URLs, scoped service tokens, role models or provider key are not configured")
+	}
+	for _, model := range config.InboxProposerModels {
+		if model == "" {
+			return config, errors.New("wiki enabled but inbox proposer models are not configured")
+		}
 	}
 	var err error
 	for key, target := range map[string]*time.Duration{"WIKI_OPERATION_LEASE": &config.OperationLease, "WIKI_POLL_INTERVAL": &config.PollInterval} {
@@ -143,7 +161,7 @@ func wireWiki(ctx context.Context, rt *orchestrator.Runtime, provider MeteredPro
 	rt.SetWiki(service)
 	queue := &wiki.Queue{DB: pool, Lease: config.OperationLease}
 	summarizer := &orchestrator.SummaryRunner{Provider: provider, MaxInputBytes: config.SummaryMaxInputBytes}
-	worker := &wiki.Worker{Queue: queue, Service: service, Runner: &orchestrator.ManagedRunner{Provider: provider, Wiki: service, SupervisorModel: config.SupervisorModel, SubagentModel: config.SubagentModel, FallbackSubagentModel: config.FallbackSubagentModel, Queue: queue, RetryPolicy: config.RetryPolicy}, Summarizer: summarizer, SummaryModel: config.SummaryModel, SummaryPromptVersion: config.SummaryPromptVersion, PollInterval: config.PollInterval, OnError: func(err error) { log.Printf("wiki worker: %s", wiki.ErrorCode(err)) }}
+	worker := &wiki.Worker{Queue: queue, Service: service, Runner: &orchestrator.ManagedRunner{Provider: provider, Wiki: service, SupervisorModel: config.SupervisorModel, SubagentModel: config.SubagentModel, InboxProposerModels: config.InboxProposerModels, FallbackSubagentModel: config.FallbackSubagentModel, Queue: queue, RetryPolicy: config.RetryPolicy}, Summarizer: summarizer, SummaryModel: config.SummaryModel, SummaryPromptVersion: config.SummaryPromptVersion, PollInterval: config.PollInterval, OnError: func(err error) { log.Printf("wiki worker: %s", wiki.ErrorCode(err)) }}
 	workerCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); worker.Run(workerCtx) }()

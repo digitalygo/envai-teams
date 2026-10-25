@@ -2,12 +2,42 @@ package wiki
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"testing"
 	"time"
+
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+func TestRetryStateJSONPreservesFallbackFieldsAndInboxAdmissionMarkers(t *testing.T) {
+	retryAfter := time.Date(2026, time.October, 25, 20, 0, 0, 0, time.UTC)
+	state := RetryState{
+		Fallback:      true,
+		Failures:      3,
+		RetryAfter:    retryAfter,
+		InboxAdmitted: map[string]bool{"file-one": true},
+	}
+	encoded, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored RetryState
+	if err = json.Unmarshal(encoded, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if !restored.Fallback || restored.Failures != state.Failures || !restored.RetryAfter.Equal(retryAfter) || restored.InboxAdmitted["file-one"] != true || len(restored.InboxAdmitted) != 1 {
+		t.Fatalf("retry metadata did not round trip: got=%+v want=%+v", restored, state)
+	}
+	var legacy RetryState
+	if err = json.Unmarshal([]byte(`{"fallback":true,"failures":2,"retry_after":"2026-10-25T20:00:00Z"}`), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if !legacy.Fallback || legacy.Failures != 2 || !legacy.RetryAfter.Equal(retryAfter) || len(legacy.InboxAdmitted) != 0 {
+		t.Fatalf("legacy retry state did not load: %+v", legacy)
+	}
+}
 
 func TestPGFileAttemptFencesSupersededProviderInvocationAndRetainsLogicalRequest(t *testing.T) {
 	q, user, workspace := queueFixture(t)
@@ -49,12 +79,17 @@ func TestPGFileAttemptFencesSupersededProviderInvocationAndRetainsLogicalRequest
 	if err = pool.QueryRow(ctx, `SELECT active_attempt_id FROM wiki_operation_files WHERE operation_id=$1 AND file_id=$2`, op.Actor.OperationID, files[0].ID).Scan(&active); err != nil || active != second.AttemptID {
 		t.Fatal(active, err)
 	}
-	state := RetryState{Fallback: true, Failures: 1, RetryAfter: time.Now().UTC().Add(time.Second).Truncate(time.Microsecond)}
+	state := RetryState{
+		Fallback:      true,
+		Failures:      1,
+		RetryAfter:    time.Now().UTC().Add(time.Second).Truncate(time.Microsecond),
+		InboxAdmitted: map[string]bool{"inbox-file": true},
+	}
 	if err = q.SaveRetryState(ctx, op.Actor, state); err != nil {
 		t.Fatal(err)
 	}
 	got, err := q.RetryState(ctx, op.Actor)
-	if err != nil || got != state {
+	if err != nil || !got.Fallback || got.Failures != state.Failures || !got.RetryAfter.Equal(state.RetryAfter) || got.InboxAdmitted["inbox-file"] != true || len(got.InboxAdmitted) != 1 {
 		t.Fatal(got, state, err)
 	}
 	if err = q.FinishFileAttempt(ctx, second, ""); err != nil {

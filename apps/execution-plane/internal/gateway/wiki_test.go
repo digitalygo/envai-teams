@@ -8,19 +8,20 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/decisions"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/wiki"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func configureWikiTest(t *testing.T) {
 	t.Helper()
-	for key, value := range map[string]string{"WIKI_ENABLED": "true", "WIKI_CONTROL_PLANE_URL": "http://127.0.0.1:1", "WIKI_SERVICE_TOKEN": "fixture", "FAKESYSTEM_API_URL": "http://127.0.0.1:1", "FAKESYSTEM_MANAGED_TOKEN": "fixture", "FAKESYSTEM_OUTBOX_TOKEN": "fixture", "WIKI_MAINTENANCE_MODEL": "fixture/model", "WIKI_SUPERVISOR_MODEL": "", "WIKI_SUBAGENT_MODEL": "", "WIKI_DECISIONS_MODEL": "", "WIKI_SUMMARY_MODEL": "", "WIKI_SUMMARY_PROMPT_VERSION": "", "OPENROUTER_API_KEY": "fixture-not-a-credential", "EXECUTION_USAGE_REDIS_PREFIX": "test:wiki"} {
+	for key, value := range map[string]string{"WIKI_ENABLED": "true", "WIKI_CONTROL_PLANE_URL": "http://127.0.0.1:1", "WIKI_SERVICE_TOKEN": "fixture", "FAKESYSTEM_API_URL": "http://127.0.0.1:1", "FAKESYSTEM_MANAGED_TOKEN": "fixture", "FAKESYSTEM_OUTBOX_TOKEN": "fixture", "WIKI_MAINTENANCE_MODEL": "fixture/model", "WIKI_SUPERVISOR_MODEL": "", "WIKI_SUBAGENT_MODEL": "", "WIKI_INBOX_PROPOSER_1_MODEL": "", "WIKI_INBOX_PROPOSER_2_MODEL": "", "WIKI_INBOX_PROPOSER_3_MODEL": "", "WIKI_DECISIONS_MODEL": "", "WIKI_SUMMARY_MODEL": "", "WIKI_SUMMARY_PROMPT_VERSION": "", "OPENROUTER_API_KEY": "fixture-not-a-credential", "EXECUTION_USAGE_REDIS_PREFIX": "test:wiki"} {
 		t.Setenv(key, value)
 	}
 }
 
 func configureWikiModels(t *testing.T) {
 	t.Helper()
-	for key, value := range map[string]string{"WIKI_ENABLED": "true", "WIKI_CONTROL_PLANE_URL": "http://127.0.0.1:1", "WIKI_SERVICE_TOKEN": "fixture", "FAKESYSTEM_API_URL": "http://127.0.0.1:1", "FAKESYSTEM_MANAGED_TOKEN": "fixture", "FAKESYSTEM_OUTBOX_TOKEN": "fixture", "OPENROUTER_API_KEY": "fixture-not-a-credential", "WIKI_SUPERVISOR_MODEL": "", "WIKI_SUBAGENT_MODEL": "", "WIKI_MAINTENANCE_MODEL": "", "WIKI_DECISIONS_MODEL": "", "WIKI_SUMMARY_MODEL": "", "WIKI_SUMMARY_PROMPT_VERSION": ""} {
+	for key, value := range map[string]string{"WIKI_ENABLED": "true", "WIKI_CONTROL_PLANE_URL": "http://127.0.0.1:1", "WIKI_SERVICE_TOKEN": "fixture", "FAKESYSTEM_API_URL": "http://127.0.0.1:1", "FAKESYSTEM_MANAGED_TOKEN": "fixture", "FAKESYSTEM_OUTBOX_TOKEN": "fixture", "OPENROUTER_API_KEY": "fixture-not-a-credential", "WIKI_SUPERVISOR_MODEL": "", "WIKI_SUBAGENT_MODEL": "", "WIKI_INBOX_PROPOSER_1_MODEL": "", "WIKI_INBOX_PROPOSER_2_MODEL": "", "WIKI_INBOX_PROPOSER_3_MODEL": "", "WIKI_MAINTENANCE_MODEL": "", "WIKI_DECISIONS_MODEL": "", "WIKI_SUMMARY_MODEL": "", "WIKI_SUMMARY_PROMPT_VERSION": ""} {
 		t.Setenv(key, value)
 	}
 }
@@ -30,7 +31,7 @@ func TestWikiRoleModelResolution(t *testing.T) {
 		configureWikiModels(t)
 		t.Setenv("WIKI_ENABLED", "false")
 		config, err := wikiConfigFromEnv()
-		if err != nil || config.SupervisorModel != "" || config.SubagentModel != "" {
+		if err != nil || config.SupervisorModel != "" || config.SubagentModel != "" || config.InboxProposerModels != [3]string{} {
 			t.Fatal(config, err)
 		}
 		if config.DecisionsModel != decisions.Model {
@@ -68,6 +69,53 @@ func TestWikiRoleModelResolution(t *testing.T) {
 		config, err := wikiConfigFromEnv()
 		if err != nil || config.SupervisorModel != "supervisor/model" || config.SubagentModel != "subagent/model" {
 			t.Fatal(config, err)
+		}
+	})
+	t.Run("blank proposer settings inherit the resolved subagent model", func(t *testing.T) {
+		configureWikiModels(t)
+		t.Setenv("WIKI_MAINTENANCE_MODEL", "legacy/model")
+		t.Setenv("WIKI_SUBAGENT_MODEL", "  ")
+		config, err := wikiConfigFromEnv()
+		if err != nil || config.SubagentModel != "legacy/model" || config.InboxProposerModels != [3]string{"legacy/model", "legacy/model", "legacy/model"} {
+			t.Fatal(config, err)
+		}
+	})
+	t.Run("proposer overrides are distinct, trimmed, and independent from other roles", func(t *testing.T) {
+		configureWikiModels(t)
+		t.Setenv("WIKI_SUPERVISOR_MODEL", "supervisor/model")
+		t.Setenv("WIKI_SUBAGENT_MODEL", "subagent/model")
+		t.Setenv("WIKI_DECISIONS_MODEL", "decisions/model")
+		t.Setenv("WIKI_INBOX_PROPOSER_1_MODEL", "  proposer/one  ")
+		t.Setenv("WIKI_INBOX_PROPOSER_2_MODEL", "\tproposer/two\n")
+		t.Setenv("WIKI_INBOX_PROPOSER_3_MODEL", " proposer/three\t")
+		config, err := wikiConfigFromEnv()
+		if err != nil || config.InboxProposerModels != [3]string{"proposer/one", "proposer/two", "proposer/three"} {
+			t.Fatal(config, err)
+		}
+		if config.SupervisorModel != "supervisor/model" || config.SubagentModel != "subagent/model" || config.DecisionsModel != "decisions/model" || config.SummaryModel != wiki.DefaultSummaryModel {
+			t.Fatal(config)
+		}
+	})
+	t.Run("a blank proposer slot inherits the subagent model, not a sibling override", func(t *testing.T) {
+		configureWikiModels(t)
+		t.Setenv("WIKI_SUPERVISOR_MODEL", "supervisor/model")
+		t.Setenv("WIKI_SUBAGENT_MODEL", "subagent/model")
+		t.Setenv("WIKI_INBOX_PROPOSER_1_MODEL", "proposer/one")
+		t.Setenv("WIKI_INBOX_PROPOSER_2_MODEL", "  ")
+		t.Setenv("WIKI_INBOX_PROPOSER_3_MODEL", "proposer/three")
+		config, err := wikiConfigFromEnv()
+		if err != nil || config.InboxProposerModels != [3]string{"proposer/one", "subagent/model", "proposer/three"} {
+			t.Fatal(config, err)
+		}
+	})
+	t.Run("proposer models do not replace required supervisor and subagent roles", func(t *testing.T) {
+		configureWikiModels(t)
+		t.Setenv("WIKI_SUPERVISOR_MODEL", "supervisor/model")
+		t.Setenv("WIKI_INBOX_PROPOSER_1_MODEL", "proposer/one")
+		t.Setenv("WIKI_INBOX_PROPOSER_2_MODEL", "proposer/two")
+		t.Setenv("WIKI_INBOX_PROPOSER_3_MODEL", "proposer/three")
+		if _, err := wikiConfigFromEnv(); err == nil {
+			t.Fatal("proposer models replaced required subagent role")
 		}
 	})
 	t.Run("whitespace only role falls back independently", func(t *testing.T) {
