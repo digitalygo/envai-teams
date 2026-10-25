@@ -493,4 +493,43 @@ describe('ChatResponse safe streamed Markdown', () => {
       ),
     );
   });
+
+  it('renders streamed emphasis as the styled Streamdown strong element while suppressing probes across deltas', async () => {
+    const { rerender, container } = renderWithProviders(
+      <ChatResponse text={'## Sintesi\n\nUna risposta **in'} active partial />,
+    );
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Sintesi' })).toBeVisible());
+    rerender(
+      <ChatResponse
+        text={
+          '## Sintesi\n\nUna risposta **in' +
+          'crementale** con qualità.\n\n- Primo punto\n- Secondo punto\n\n[Documentazione](https://example.com/docs)\n\n![traccia](https://tracker.invalid/pixel.png)\n\n<script>window.bad = true</script>\n\n[pericoloso](javascript:alert(1))'
+        }
+        active
+        partial
+      />,
+    );
+    await waitFor(() =>
+      expect(container.querySelector('[data-streamdown=strong]')).toHaveTextContent('incrementale'),
+    );
+    const link = screen.getByRole('link', { name: 'Documentazione' });
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(link).toHaveAttribute('referrerpolicy', 'no-referrer');
+    expect(container.querySelector('img, iframe, script, video, audio, object, embed')).toBeNull();
+    expect(container.querySelector('a[href^="javascript:"]')).toBeNull();
+    rerender(
+      <ChatResponse
+        text={
+          '## Sintesi\n\nUna risposta **incrementale** con qualità.\n\n- Primo punto\n- Secondo punto\n\n[Documentazione](https://example.com/docs)\n\n![traccia](https://tracker.invalid/pixel.png)\n\n<script>window.bad = true</script>\n\n[pericoloso](javascript:alert(1))'
+        }
+        active={false}
+        partial={false}
+      />,
+    );
+    await waitFor(() =>
+      expect(container.querySelector('[data-streamdown=strong]')).toHaveTextContent('incrementale'),
+    );
+    expect(container.querySelector('img, iframe, script, video, audio, object, embed')).toBeNull();
+  });
 });

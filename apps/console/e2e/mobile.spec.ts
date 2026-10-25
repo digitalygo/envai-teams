@@ -207,6 +207,7 @@ for (const viewport of [
   test(`sidebar user card remains reachable at ${viewport.width}x${viewport.height}`, async ({
     page,
   }) => {
+    await page.emulateMedia({ colorScheme: 'dark' });
     await page.setViewportSize(viewport);
     await mockAuthApi(page, { requests: [], user: demoUser });
     await page.goto('/console/dashboard/');
@@ -239,6 +240,7 @@ for (const viewport of [
 test('the panel uses zinc surfaces, orange actions and a readable confirmation dialog', async ({
   page,
 }) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
   await mockAuthApi(page, { requests: [], user: demoUser, management: { apiKeys: [demoApiKey] } });
   await page.goto('/console/api-keys/');
   await expect(page.getByRole('heading', { level: 1, name: 'Chiavi API' })).toBeVisible();
@@ -254,9 +256,9 @@ test('the panel uses zinc surfaces, orange actions and a readable confirmation d
   await expect(dialog).toHaveCSS('color', 'rgb(250, 250, 250)');
   expect(
     await dialog.evaluate((element) =>
-      getComputedStyle(element).getPropertyValue('--color-backdrop').trim(),
+      getComputedStyle(element).getPropertyValue('--color-backdrop').trim().toLowerCase(),
     ),
-  ).toBe('#000000');
+  ).toMatch(/^#000(000)?$/);
   expect(
     await dialog.evaluate((element) => getComputedStyle(element, '::backdrop').backgroundColor),
   ).toMatch(/[/,]\s*0\.6(?:0*)\)/);

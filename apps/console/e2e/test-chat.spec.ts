@@ -1,5 +1,6 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import {
+  appAlert,
   demoCompany,
   demoProject,
   demoTeam,
@@ -422,7 +423,7 @@ test.describe('internal team test chat', () => {
       ),
     ]);
     const response = page.getByRole('article', { name: `Risposta di ${demoTeam.name}` });
-    await expect(response.locator('strong')).toHaveText('incrementale');
+    await expect(response.locator('[data-streamdown="strong"]')).toHaveText('incrementale');
     await expect(response).toContainText('qualità');
     const link = response.getByRole('link', { name: 'Documentazione', exact: true });
     await expect(link).toHaveAttribute('target', '_blank');
@@ -598,7 +599,7 @@ test.describe('internal team test chat', () => {
     await openChat(page);
     await page.getByLabel('Chiave API del progetto', { exact: true }).fill(syntheticE2eToken);
     await page.getByRole('button', { name: 'Apri chat di test', exact: true }).click();
-    await expect(page.getByRole('alert')).toContainText('non autorizzano questo progetto');
+    await expect(appAlert(page)).toContainText('non autorizzano questo progetto');
     await expect(page.getByLabel('Chiave API del progetto', { exact: true })).toHaveValue('');
     expect(requestsEnding(mock, '/chats')).toHaveLength(0);
     mock.capabilityStatus = 200;
@@ -607,7 +608,7 @@ test.describe('internal team test chat', () => {
     const composer = page.getByLabel('Messaggio al team', { exact: true });
     await composer.fill('Messaggio con esito incerto');
     await composer.press('Enter');
-    await expect(page.getByRole('alert')).toContainText('Non inviarla di nuovo');
+    await expect(appAlert(page)).toContainText('Non inviarla di nuovo');
     await composer.press('Enter');
     expect(requestsEnding(mock, '/messages')).toHaveLength(1);
     await expect(composer).toHaveValue('Messaggio con esito incerto');

@@ -59,7 +59,7 @@ export function ActivityEventsTable({ entries }: { entries: ProjectLogEntry[] })
                     {label}
                   </th>
                 ))}
-                <th scope="col" className="w-12">
+                <th scope="col" className="relative w-12">
                   <span className="sr-only">{t('details')}</span>
                 </th>
               </tr>

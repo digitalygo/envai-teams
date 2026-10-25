@@ -72,6 +72,7 @@ for (const width of [320, 1440]) {
     expect(periodPanel!.x).toBeGreaterThanOrEqual(0);
     expect(periodPanel!.x + periodPanel!.width).toBeLessThanOrEqual(width);
     await page.getByRole('button', { name: 'Ultimi 7 giorni' }).click();
+    await expect(page).toHaveURL(/from=\d{4}-\d{2}-\d{2}&to=\d{4}-\d{2}-\d{2}/);
     const period = new URL(page.url()).searchParams;
     await expect(page.getByRole('heading', { name: 'Flusso degli eventi' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Distribuzione delle durate' })).toBeVisible();
@@ -147,6 +148,37 @@ for (const width of [320, 1440]) {
     );
   });
 }
+
+test('events table keeps page reflow and local horizontal scroll at 320px', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 900 });
+  await mockAuthApi(page, { requests: [], user: demoUser });
+  await page.route(/\/api\/v1\/projects\/[^/]+\/logs(\?.*)?$/, async (route) =>
+    route.fulfill({
+      json: {
+        data: [
+          demoLogEntry({
+            id: 'event-reflow-regression',
+            ts: '2026-01-15T12:00:00Z',
+            data: { status: 'completed', usage: { input_tokens: 17, output_tokens: 8 } },
+          }),
+        ],
+        meta: { current_page: 1, last_page: 1, per_page: 20, total: 1 },
+      },
+    }),
+  );
+  await page.goto('/console/events/?from=2026-01-01&to=2026-01-31');
+  const table = page.getByRole('table', { name: 'Eventi del progetto' });
+  await expect(table).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  const scroller = await table.evaluate((element) => {
+    const container = element.parentElement;
+    return container === null
+      ? null
+      : { scrollWidth: container.scrollWidth, clientWidth: container.clientWidth };
+  });
+  expect(scroller).not.toBeNull();
+  expect(scroller!.scrollWidth).toBeGreaterThan(scroller!.clientWidth);
+});
 
 test('activity keeps the existing authentication gate', async ({ page }) => {
   await mockAuthApi(page, { requests: [], session: 'anonymous' });
