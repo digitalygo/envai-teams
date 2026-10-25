@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
@@ -541,6 +542,7 @@ func cloneMessages(msgs []orchestrator.Message) []orchestrator.Message {
 	cloned := append([]orchestrator.Message(nil), msgs...)
 	for i := range cloned {
 		cloned[i].ToolCalls = append([]orchestrator.ToolCall(nil), msgs[i].ToolCalls...)
+		cloned[i].Files = append([]attachments.NativeFile(nil), msgs[i].Files...)
 	}
 	return cloned
 }

@@ -47,7 +47,10 @@ class TestWikiRuntimeConfiguration(unittest.TestCase):
         self.assertRegex(dockerfile, r"apt-get install[^\n]*\bpoppler-utils\b")
         workflow = (ROOT / ".github/workflows/control-plane-ci.yml").read_text(encoding="utf-8")
         self.assertRegex(workflow, r"extensions: [^\n]*xmlreader[^\n]*zip[^\n]*sodium")
-        self.assertIn("--no-install-recommends ffmpeg poppler-utils", workflow)
+        self.assertIn("python3 ../../.github/scripts/provision-media-tools.py", workflow)
+        helper = (ROOT / ".github/scripts/provision-media-tools.py").read_text(encoding="utf-8")
+        for token in ("ffmpeg", "ffprobe", "poppler-utils", "pdfinfo", "qpdf", "--no-install-recommends"):
+            self.assertIn(token, helper)
 
     def test_wiki_execution_settings_reach_gateway(self):
         example = (ROOT / ".env.example").read_text(encoding="utf-8")

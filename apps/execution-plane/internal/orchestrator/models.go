@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 )
 
@@ -58,4 +59,18 @@ func (s *Store) resolveModel(ctx context.Context, role string, candidates ...str
 		return "", fmt.Errorf("%w: role %q", ErrModelDefaultsMissing, role)
 	}
 	return model, nil
+}
+
+func (s *Store) ModelInputModalities(ctx context.Context, model string) ([]string, error) {
+	var raw []byte
+	if err := s.db.QueryRow(ctx, `SELECT architecture FROM models WHERE id=$1 AND upstream_available=true`, model).Scan(&raw); err != nil {
+		return nil, err
+	}
+	var architecture struct {
+		InputModalities []string `json:"input_modalities"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &architecture) != nil || architecture.InputModalities == nil {
+		return nil, fmt.Errorf("model input modalities unavailable")
+	}
+	return architecture.InputModalities, nil
 }

@@ -1,9 +1,16 @@
 <?php
 
 declare(strict_types=1);
+
+use App\Models\ChatAttachment;
+use App\Models\User;
+use App\Models\Workspace;
+use App\Services\Auth\ApiKeyService;
 use App\Services\ChatAttachments\MessagePreparation;
 use App\Services\Wiki\WikiException;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Tests\Support\WikiFixtures;
 
 require_once __DIR__.'/../../../../../Support/ChatAttachmentFixtures.php';
@@ -12,10 +19,52 @@ beforeEach(function (): void {
     setupChatAttachments($this);
 });
 
-it('prepares complete immutable input and rejects changed idempotent replay', function (): void {
-    $source = uploadChatAttachment($this);
+function resolveAttachmentBody($test, array $ids, string $key = 'message-one', string $message = 'Read the attachment', ?string $apiKeyId = null): array
+{
+    return ['project_id' => $test->project->id, 'api_key_id' => $apiKeyId ?? $test->key->id, 'workspace_id' => $test->workspace->id, 'chat_id' => $test->chat->id, 'message' => $message, 'attachment_ids' => $ids, 'idempotency_key' => $key];
+}
+
+function acceptedAttachmentContentBody($test, string $inputId, array $manifest, ?string $apiKeyId = null): array
+{
+    return [
+        'project_id' => $test->project->id,
+        'api_key_id' => $apiKeyId ?? $test->key->id,
+        'workspace_id' => $test->workspace->id,
+        'chat_id' => $test->chat->id,
+        'content' => [
+            'input_id' => $inputId,
+            'attachment_id' => $manifest['attachment_id'],
+            'revision' => $manifest['revision'],
+            'sha256' => $manifest['sha256'],
+            'bytes' => $manifest['bytes'],
+        ],
+    ];
+}
+
+function acceptMessageInput(string $inputId): void
+{
+    DB::table('chat_message_inputs')->where('id', $inputId)->update(['accepted_at' => now(), 'updated_at' => now()]);
+}
+
+it('prepares native original references without text and rejects changed replay or order', function (): void {
+    $first = uploadChatAttachment($this, 'upload-one', 'First original');
+    $second = uploadChatAttachment($this, 'upload-two', 'Second original');
+    $body = resolveAttachmentBody($this, [$first->id, $second->id]);
+    $url = '/api/v1/internal/chat-attachments/resolve';
+    $prepared = $this->withToken('attachment-service')->postJson($url, $body)->assertOk()->assertJsonPath('data.accepted', false);
+    expect($prepared->json('data.prepared_input'))->toBe('Read the attachment');
+    expect($prepared->json('data.manifest.0.mode'))->toBe('native')->and($prepared->json('data.manifest.0.mime_type'))->toBe('text/plain');
+    expect($prepared->json('data.manifest.0.sha256'))->toBe(hash('sha256', 'First original'))->and($prepared->json('data.manifest.0.bytes'))->toBe(strlen('First original'));
+    $this->withToken('attachment-service')->postJson($url, $body)->assertOk()->assertJsonPath('data.turn_id', $prepared->json('data.turn_id'));
+    $this->withToken('attachment-service')->postJson($url, [...$body, 'message' => 'changed'])->assertConflict();
+    $this->withToken('attachment-service')->postJson($url, [...$body, 'attachment_ids' => [$second->id, $first->id]])->assertConflict();
+    expect(DB::table('chat_message_inputs')->count())->toBe(1);
+});
+
+it('prepares complete immutable converted input and rejects changed idempotent replay', function (): void {
+    $source = legacyChatAttachment($this);
     convertChatAttachment($source);
-    $body = ['project_id' => $this->workspace->project_id, 'api_key_id' => $this->tenant['key']->id, 'workspace_id' => $this->workspace->id, 'chat_id' => $this->chat->id, 'message' => 'Read the attachment', 'attachment_ids' => [$source->id], 'idempotency_key' => 'message-one'];
+    $body = resolveAttachmentBody($this, [$source->id], 'message-one');
     $url = '/api/v1/internal/chat-attachments/resolve';
     $first = $this->withToken('attachment-service')->postJson($url, $body)->assertOk()->assertJsonPath('data.accepted', false);
     expect($first->json('data.prepared_input'))->toContain('Complete source text', $source->id);
@@ -24,9 +73,21 @@ it('prepares complete immutable input and rejects changed idempotent replay', fu
     expect(DB::table('chat_message_inputs')->count())->toBe(1);
 });
 
-it('blocks failed pending foreign and oversized attachments before accepting a message', function (): void {
-    $source = uploadChatAttachment($this);
-    $body = ['project_id' => $this->workspace->project_id, 'api_key_id' => $this->tenant['key']->id, 'workspace_id' => $this->workspace->id, 'chat_id' => $this->chat->id, 'message' => 'Read', 'attachment_ids' => [$source->id], 'idempotency_key' => 'message-one'];
+it('keeps legacy converted input replay unchanged without a paid resubmission', function (): void {
+    $source = legacyChatAttachment($this);
+    convertChatAttachment($source);
+    $body = resolveAttachmentBody($this, [$source->id]);
+    $url = '/api/v1/internal/chat-attachments/resolve';
+    $first = $this->withToken('attachment-service')->postJson($url, $body)->assertOk();
+    expect($first->json('data.prepared_input'))->toContain('Complete source text', $source->id);
+    expect($first->json('data.manifest.0'))->not->toHaveKey('mode');
+    $this->withToken('attachment-service')->postJson($url, $body)->assertOk()->assertJsonPath('data.turn_id', $first->json('data.turn_id'));
+    expect(DB::table('chat_message_inputs')->count())->toBe(1);
+});
+
+it('blocks failed pending and oversized converted attachments before accepting a message', function (): void {
+    $source = legacyChatAttachment($this);
+    $body = resolveAttachmentBody($this, [$source->id], 'legacy-state');
     $url = '/api/v1/internal/chat-attachments/resolve';
     $this->withToken('attachment-service')->postJson($url, $body)->assertConflict()->assertJsonPath('error.code', 'attachment_not_ready');
     $source->update(['conversion_status' => 'failed']);
@@ -39,22 +100,53 @@ it('blocks failed pending foreign and oversized attachments before accepting a m
     $this->withToken('wrong')->postJson($url, $body)->assertForbidden();
 });
 
+it('blocks pending failed and oversized native inputs before accepting a message', function (): void {
+    $legacy = legacyChatAttachment($this);
+    $body = resolveAttachmentBody($this, [$legacy->id]);
+    $url = '/api/v1/internal/chat-attachments/resolve';
+    $this->withToken('attachment-service')->postJson($url, $body)->assertConflict()->assertJsonPath('error.code', 'attachment_not_ready');
+    $legacy->update(['conversion_status' => 'failed']);
+    $this->withToken('attachment-service')->postJson($url, $body)->assertConflict()->assertJsonPath('error.code', 'attachment_failed');
+    $legacy->update(['conversion_status' => 'queued']);
+    convertChatAttachment($legacy);
+    $native = uploadChatAttachment($this, 'native-limit');
+    config(['chat_attachments.max_original_bytes' => 2]);
+    $this->withToken('attachment-service')->postJson($url, resolveAttachmentBody($this, [$native->id], 'native-limit-message'))->assertUnprocessable()->assertJsonPath('error.code', 'attachment_original_resource_limit');
+    config(['chat_attachments.max_original_bytes' => 20_971_520, 'chat_attachments.max_context_bytes' => 2]);
+    $this->withToken('attachment-service')->postJson($url, resolveAttachmentBody($this, [$legacy->id], 'legacy-limit-message'))->assertUnprocessable();
+    expect(DB::table('chat_message_inputs')->count())->toBe(0);
+    $this->withToken('wrong')->postJson($url, resolveAttachmentBody($this, [$native->id], 'wrong-token'))->assertForbidden();
+});
+
 it('prepares idempotent text while attachments are disabled and keeps files disabled', function (): void {
-    config(['chat_attachments.enabled' => false]);
-    $body = ['project_id' => $this->workspace->project_id, 'api_key_id' => $this->tenant['key']->id, 'workspace_id' => $this->workspace->id, 'chat_id' => $this->chat->id, 'message' => 'Text only', 'attachment_ids' => [], 'idempotency_key' => 'text-message'];
+    $source = uploadChatAttachment($this);
+    $body = resolveAttachmentBody($this, [], 'text-message', 'Text only');
     $url = '/api/v1/internal/chat-attachments/resolve';
     $first = $this->withToken('attachment-service')->postJson($url, $body)->assertOk();
+
+    foreach ([
+        [...$body, 'attachment_ids' => 'not-an-array'],
+        [...$body, 'attachment_ids' => [$source->id, $source->id]],
+    ] as $invalidBody) {
+        try {
+            app(MessagePreparation::class)->prepare($invalidBody);
+            test()->fail('Invalid attachment IDs were accepted during replay');
+        } catch (WikiException $exception) {
+            expect($exception->errorCode)->toBe('invalid_attachment_ids')->and($exception->status)->toBe(422);
+        }
+    }
+
+    config(['chat_attachments.enabled' => false]);
     $this->postJson($url, $body)->assertOk()->assertJsonPath('data.turn_id', $first->json('data.turn_id'))->assertJsonPath('data.prepared_input', 'Text only');
     $this->postJson($url, [...$body, 'message' => 'Changed'])->assertConflict();
-    $this->postJson($url, [...$body, 'attachment_ids' => ['catt_disabled']])->assertStatus(426);
+    $this->postJson($url, [...$body, 'attachment_ids' => [$source->id]])->assertStatus(426);
     $this->withToken('wrong')->postJson($url, $body)->assertForbidden();
     expect(DB::table('chat_message_inputs')->count())->toBe(1);
 });
 
 it('never persists input after an image projection regex failure', function (): void {
-    $source = uploadChatAttachment($this, content: '![alt](data:image/png;base64,AA==)');
+    $source = legacyChatAttachment($this, 'projection', '![alt](data:image/png;base64,AA==)');
     convertChatAttachment($source);
-    $body = ['project_id' => $this->workspace->project_id, 'api_key_id' => $this->tenant['key']->id, 'workspace_id' => $this->workspace->id, 'chat_id' => $this->chat->id, 'message' => 'Read', 'attachment_ids' => [$source->id], 'idempotency_key' => 'projection'];
     $limit = ini_get('pcre.backtrack_limit');
     try {
         ini_set('pcre.backtrack_limit', '1');
@@ -68,32 +160,125 @@ it('never persists input after an image projection regex failure', function (): 
     expect(DB::table('chat_message_inputs')->count())->toBe(0)->and($source->fresh()->lifecycle)->toBe('ready');
 });
 
-it('returns the original project and key on idempotent replay with another valid key', function (): void {
-    $source = uploadChatAttachment($this);
+it('returns original project and key on idempotent replay with another valid key', function (): void {
+    $source = legacyChatAttachment($this);
     convertChatAttachment($source);
     $url = '/api/v1/internal/chat-attachments/resolve';
-    $body = ['project_id' => $this->workspace->project_id, 'api_key_id' => $this->tenant['key']->id, 'workspace_id' => $this->workspace->id, 'chat_id' => $this->chat->id, 'message' => 'Read', 'attachment_ids' => [$source->id], 'idempotency_key' => 'payer-replay'];
+    $body = resolveAttachmentBody($this, [$source->id], 'payer-replay');
     $first = $this->withToken('attachment-service')->postJson($url, $body)->assertOk();
     [$second] = WikiFixtures::secondKey($this->workspace);
     $replay = $this->withToken('attachment-service')->postJson($url, [...$body, 'api_key_id' => $second->id])->assertOk();
 
     expect($replay->json('data.project_id'))->toBe($first->json('data.project_id'))
-        ->and($replay->json('data.api_key_id'))->toBe($this->tenant['key']->id)
+        ->and($replay->json('data.api_key_id'))->toBe($this->key->id)
         ->and($replay->json('data.input_id'))->toBe($first->json('data.input_id'));
 });
 
 it('rejects missing service tokens public keys and mismatched parent provenance', function (): void {
-    $source = uploadChatAttachment($this);
+    $source = legacyChatAttachment($this);
     convertChatAttachment($source);
     $url = '/api/v1/internal/chat-attachments/resolve';
-    $body = ['project_id' => $this->workspace->project_id, 'api_key_id' => $this->tenant['key']->id, 'workspace_id' => $this->workspace->id, 'chat_id' => $this->chat->id, 'message' => 'Read', 'attachment_ids' => [$source->id], 'idempotency_key' => 'negative-provenance'];
+    $body = resolveAttachmentBody($this, [$source->id], 'negative-provenance');
 
     $this->flushHeaders();
     $this->postJson($url, $body)->assertForbidden();
     $this->withToken($this->token)->postJson($url, $body)->assertForbidden();
+    config(['chat_attachments.service_token' => $this->token]);
+    $this->withToken($this->token)->postJson($url, $body)->assertForbidden();
+    config(['chat_attachments.service_token' => 'attachment-service']);
     $this->withToken('attachment-service')->postJson($url, array_diff_key($body, ['project_id' => true]))->assertUnprocessable();
 
     $foreign = WikiFixtures::tenant();
     $this->withToken('attachment-service')->postJson($url, [...$body, 'project_id' => $foreign['project']->id, 'api_key_id' => $foreign['key']->id])->assertNotFound();
     $this->withToken('attachment-service')->postJson($url, [...$body, 'workspace_id' => $foreign['workspace']->id])->assertNotFound();
+});
+
+it('serves private accepted original bytes after local withdrawal and rejects stale or forged references', function (): void {
+    $source = uploadChatAttachment($this, 'content-upload', 'Exact original bytes');
+    $prepared = $this->withToken('attachment-service')->postJson('/api/v1/internal/chat-attachments/resolve', resolveAttachmentBody($this, [$source->id], 'content-message'))->assertOk();
+    $input = $prepared->json('data.input_id');
+    $manifest = $prepared->json('data.manifest.0');
+    $content = acceptedAttachmentContentBody($this, $input, $manifest);
+    $url = '/api/v1/internal/chat-attachments/resolve';
+    $this->withToken('attachment-service')->postJson($url, $content)->assertNotFound()->assertJsonPath('error.code', 'attachment_input_unavailable');
+    acceptMessageInput($input);
+    $this->withToken('attachment-service')->postJson($url, $content)->assertOk()->assertJsonPath('data.sha256', hash('sha256', 'Exact original bytes'))->assertJsonPath('data.data_base64', base64_encode('Exact original bytes'));
+    $this->deleteJson($this->base.'/'.$source->id)->assertAccepted();
+    Storage::disk('attachment-test')->assertMissing($source->storage_key);
+    $this->withToken('attachment-service')->postJson($url, resolveAttachmentBody($this, [$source->id], 'withdrawn-before-prepare'))->assertNotFound();
+    $this->withToken('attachment-service')->postJson($url, $content)->assertOk()->assertJsonPath('data.data_base64', base64_encode('Exact original bytes'));
+    $this->withToken('attachment-service')->postJson($url, [...$content, 'content' => [...$content['content'], 'sha256' => str_repeat('a', 64)]])->assertConflict()->assertJsonPath('error.code', 'attachment_checksum_mismatch');
+    $other = Workspace::factory()->create();
+    $this->withToken('attachment-service')->postJson($url, [...$content, 'workspace_id' => $other->id])->assertNotFound();
+    $this->withToken('attachment-service')->postJson($url, [...$content, 'user_id' => User::factory()->create()->id])->assertUnprocessable();
+});
+
+it('fails closed for expired input references and tampered accepted snapshots', function (): void {
+    $source = uploadChatAttachment($this, 'tamper-upload', 'Snapshot bytes');
+    $prepared = $this->withToken('attachment-service')->postJson('/api/v1/internal/chat-attachments/resolve', resolveAttachmentBody($this, [$source->id], 'tamper-message'))->assertOk();
+    $input = $prepared->json('data.input_id');
+    $manifest = $prepared->json('data.manifest.0');
+    $content = acceptedAttachmentContentBody($this, $input, $manifest);
+    acceptMessageInput($input);
+    $private = json_decode((string) DB::table('chat_message_inputs')->where('id', $input)->value('private_files'), true, 64, JSON_THROW_ON_ERROR);
+    Storage::disk('attachment-test')->put($private[0]['storage_key'], 'tampered');
+    $this->withToken('attachment-service')->postJson('/api/v1/internal/chat-attachments/resolve', $content)->assertStatus(503)->assertJsonPath('error.code', 'original_checksum_mismatch');
+    Storage::disk('attachment-test')->put($private[0]['storage_key'], 'Snapshot bytes');
+    DB::table('chat_message_inputs')->where('id', $input)->update(['accepted_at' => now()->subDays(30)]);
+    $this->withToken('attachment-service')->postJson('/api/v1/internal/chat-attachments/resolve', $content)->assertNotFound();
+});
+
+it('rejects invalid native selections and expired legacy derivatives before storing input', function (): void {
+    $first = uploadChatAttachment($this, 'invalid-one', 'First');
+    $second = uploadChatAttachment($this, 'invalid-two', 'Second');
+    $url = '/api/v1/internal/chat-attachments/resolve';
+    $this->withToken('attachment-service')->postJson($url, resolveAttachmentBody($this, [$first->id, $first->id], 'duplicate-ids'))->assertUnprocessable();
+    config(['chat_attachments.max_total_original_bytes' => 5]);
+    $this->withToken('attachment-service')->postJson($url, resolveAttachmentBody($this, [$first->id, $second->id], 'total-limit'))->assertUnprocessable()->assertJsonPath('error.code', 'attachment_original_resource_limit');
+    config(['chat_attachments.max_total_original_bytes' => 25165824]);
+    $first->update(['lifecycle' => 'uploaded']);
+    $this->withToken('attachment-service')->postJson($url, resolveAttachmentBody($this, [$first->id], 'not-ready'))->assertConflict()->assertJsonPath('error.code', 'attachment_not_ready');
+    $first->update(['lifecycle' => 'ready']);
+    $legacy = legacyChatAttachment($this, 'derivative-missing');
+    $legacy->update(['lifecycle' => 'ready', 'conversion_status' => 'completed']);
+    $this->withToken('attachment-service')->postJson($url, resolveAttachmentBody($this, [$legacy->id], 'derivative-missing'))->assertUnprocessable()->assertJsonPath('error.code', 'attachment_derivative_resource_limit');
+    expect(DB::table('chat_message_inputs')->count())->toBe(0);
+});
+
+it('fails closed when the private snapshot row or original object is missing', function (): void {
+    $source = uploadChatAttachment($this, 'missing-private', 'Private bytes');
+    $prepared = $this->withToken('attachment-service')->postJson('/api/v1/internal/chat-attachments/resolve', resolveAttachmentBody($this, [$source->id], 'missing-private'))->assertOk();
+    $input = $prepared->json('data.input_id');
+    $manifest = $prepared->json('data.manifest.0');
+    acceptMessageInput($input);
+    $content = acceptedAttachmentContentBody($this, $input, $manifest);
+    $url = '/api/v1/internal/chat-attachments/resolve';
+    DB::table('chat_message_inputs')->where('id', $input)->update(['private_files' => '[]']);
+    $this->withToken('attachment-service')->postJson($url, $content)->assertNotFound();
+    $private = [['attachment_id' => $source->id, 'original_name' => $source->original_name, 'mime_type' => 'text/plain', 'sha256' => $manifest['sha256'], 'bytes' => $manifest['bytes'], 'storage_disk' => 'attachment-test', 'storage_key' => 'chat-message-inputs/missing', 'storage_version_id' => null]];
+    DB::table('chat_message_inputs')->where('id', $input)->update(['private_files' => json_encode($private, JSON_THROW_ON_ERROR)]);
+    $this->withToken('attachment-service')->postJson($url, $content)->assertNotFound();
+    config(['chat_attachments.max_original_bytes' => 2]);
+    $this->withToken('attachment-service')->postJson($url, $content)->assertUnprocessable()->assertJsonPath('error.code', 'attachment_original_resource_limit');
+});
+
+it('replays accepted input from another active project key after its key creator is removed', function (): void {
+    $creator = User::factory()->create();
+    [$originKey, $originToken] = app(ApiKeyService::class)->createForProject($this->project, $creator, 'Creator key', null, 'never');
+    $upload = $this->withToken($originToken)->withHeader('Idempotency-Key', 'creator-source')->post($this->base, ['file' => UploadedFile::fake()->createWithContent('creator.txt', 'Creator-owned key bytes')])->assertAccepted();
+    $source = ChatAttachment::query()->findOrFail($upload->json('data.attachment_id'));
+    [$readerKey] = WikiFixtures::secondKey($this->workspace);
+    $body = resolveAttachmentBody($this, [$source->id], 'creator-input', 'Use creator source', $originKey->id);
+    $prepared = $this->withToken('attachment-service')->postJson('/api/v1/internal/chat-attachments/resolve', $body)->assertOk();
+    $manifest = $prepared->json('data.manifest.0');
+    acceptMessageInput($prepared->json('data.input_id'));
+    $creator->delete();
+
+    $replay = $this->withToken('attachment-service')->postJson('/api/v1/internal/chat-attachments/resolve', [...$body, 'api_key_id' => $readerKey->id])->assertOk();
+    expect($replay->json('data.api_key_id'))->toBe($originKey->id)
+        ->and(DB::table('chat_message_inputs')->where('id', $prepared->json('data.input_id'))->value('api_key_id'))->toBe($originKey->id);
+    $content = acceptedAttachmentContentBody($this, $prepared->json('data.input_id'), $manifest, $readerKey->id);
+    $this->withToken('attachment-service')->postJson('/api/v1/internal/chat-attachments/resolve', $content)->assertOk()->assertJsonPath('data.data_base64', base64_encode('Creator-owned key bytes'));
+    app(ApiKeyService::class)->revoke($readerKey->fresh());
+    $this->withToken('attachment-service')->postJson('/api/v1/internal/chat-attachments/resolve', $content)->assertForbidden();
 });

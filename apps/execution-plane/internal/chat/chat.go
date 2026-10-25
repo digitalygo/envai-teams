@@ -211,7 +211,11 @@ func (c *Chat) startTurn(ctx context.Context, message string, prepared *attachme
 		turnID = prepared.TurnID
 		inputID = prepared.InputID
 	}
-	history := append(cloneMessages(c.history), orchestrator.Message{Role: "user", Content: message, Attachment: prepared != nil && len(prepared.Manifest) > 0})
+	files := []attachments.NativeFile(nil)
+	if prepared != nil {
+		files = attachments.NativeFiles(prepared.ProjectID, prepared.APIKeyID, c.workspaceID, c.chatID, prepared.InputID, prepared.Manifest)
+	}
+	history := append(cloneMessages(c.history), orchestrator.Message{Role: "user", Content: message, Attachment: prepared != nil && len(prepared.Manifest) > 0, Files: files})
 	strict := false
 	for _, entry := range history {
 		strict = strict || entry.Attachment

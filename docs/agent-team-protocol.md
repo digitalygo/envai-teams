@@ -300,7 +300,8 @@ Returns protocol metadata and positive feature discovery. The current Envai
 `agent.tool.request`, `agent.tool.result`, `agent.context.compacting`,
 `agent.context.compacted` and `agent.done`. `families` contains `turn`, `agent`
 and `chat`, and `features` lists `replay`, `fork`, `restore`, `ping`,
-`background_delegation`, `client_tools` and `chat_title`; `steer` and `approval`
+`background_delegation`, `client_tools` and `chat_title`, plus the enabled
+attachment and original-source features; `steer` and `approval`
 are notably absent even though `turn.steered` and the `approval.*` shapes exist
 in the schema. Clients must use `features` to enable optional behavior, treat
 `event_types` as the current emitted union rather than a parser allowlist, and
@@ -619,8 +620,10 @@ Three rules keep the protocol evolvable.
 `GET /api/v1/atp/v3/capabilities` tells a client which families and features a server
 emits, so it adapts without guessing. The current response lists exactly the 18
 emitted event types and the features `replay`, `fork`, `restore`, `ping`,
-`background_delegation`, `client_tools` and `chat_title`; declaration-only
-types in `events.json` are valid but not advertised.
+`background_delegation`, `client_tools` and `chat_title`. When the corresponding
+pipelines are enabled it also lists `chat_attachments`,
+`chat_attachment_originals` and `wiki_original_sources`; declaration-only types
+in `events.json` are valid but not advertised.
 
 ## 17. Sequence examples
 

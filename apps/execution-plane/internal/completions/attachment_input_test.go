@@ -86,6 +86,30 @@ func TestAttachmentInputAcceptanceIsAtomicAndIdempotentAcrossGateways(t *testing
 		t.Fatal("accepted replay must not reread withdrawn originals", claim, err)
 	}
 }
+func TestAttachmentInputRejectsUnfinishedSnapshots(t *testing.T) {
+	for _, state := range []string{"pending", "deleting"} {
+		t.Run(state, func(t *testing.T) {
+			pool, j, r := journalFixture(t)
+			input, _ := attachmentInputFixture(t, pool, r)
+			ctx := context.Background()
+			if _, err := pool.Exec(ctx, `UPDATE chat_message_inputs SET snapshot_state=$2 WHERE id=$1`, input, state); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := j.AcceptInput(ctx, r, input, []byte(`[]`)); !errors.Is(err, ErrTurnClaim) {
+				t.Fatal(err)
+			}
+			var accepted bool
+			var count int
+			if err := pool.QueryRow(ctx, `SELECT accepted_at IS NOT NULL FROM chat_message_inputs WHERE id=$1`, input).Scan(&accepted); err != nil || accepted {
+				t.Fatal(accepted, err)
+			}
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM execution_turn_journal WHERE turn_id=$1`, r.ID).Scan(&count); err != nil || count != 0 {
+				t.Fatal(count, err)
+			}
+		})
+	}
+}
+
 func TestAttachmentInputRollbackRejectsExpiredWithdrawnWrongRevisionAndForeignOwnership(t *testing.T) {
 	for _, mutation := range []string{"expired", "withdrawn", "revision", "foreign", "retention"} {
 		t.Run(mutation, func(t *testing.T) {

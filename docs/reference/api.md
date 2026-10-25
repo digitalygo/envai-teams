@@ -171,18 +171,18 @@ See [Workspace knowledge](../guides/workspace-knowledge.md) for `/wiki`, `/skill
 
 ### Chat attachments
 
-These control-plane routes require authentication, `X-Envai-Contract-Version: 3`, and an enabled `chat_attachments` capability. Upload and retry require separate `Idempotency-Key` values. See [chat attachments](../guides/chat-attachments.md).
+These control-plane routes require authentication, `X-Envai-Contract-Version: 3`, and an enabled `chat_attachments` capability. Upload and retry require a project API key (`Bearer`) and separate `Idempotency-Key` values; verified human sessions cannot start paid work. See [chat attachments](../guides/chat-attachments.md).
 
 | Method | Path from `$BASE_URL` | `operationId` | Summary |
 | --- | --- | --- | --- |
-| `POST` | `/api/v1/workspaces/{workspace_id}/chats/{chat_id}/attachments` | `uploadChatAttachment` | Upload one immutable original; return asynchronous conversion metadata. |
+| `POST` | `/api/v1/workspaces/{workspace_id}/chats/{chat_id}/attachments` | `uploadChatAttachment` | Upload one immutable native original; return ready metadata with `conversion.status=not_required`. |
 | `GET` | `/api/v1/workspaces/{workspace_id}/chats/{chat_id}/attachments` | `listChatAttachments` | Recover attachment metadata for this chat. |
 | `GET` | `/api/v1/workspaces/{workspace_id}/chats/{chat_id}/attachments/{attachment_id}` | `getChatAttachment` | Read lifecycle, conversion diagnostics and attributed cost. |
-| `DELETE` | `/api/v1/workspaces/{workspace_id}/chats/{chat_id}/attachments/{attachment_id}` | `deleteChatAttachment` | Withdraw immediately and clean private objects. |
-| `POST` | `/api/v1/workspaces/{workspace_id}/chats/{chat_id}/attachments/{attachment_id}/retry` | `retryChatAttachment` | Explicitly retry an eligible failed conversion. |
-| `GET` | `/api/v1/workspaces/{workspace_id}/chats/{chat_id}/attachments/{attachment_id}/download?kind=original` | `downloadChatAttachment` | Download the original; choose `kind=derived` for canonical Markdown. |
+| `DELETE` | `/api/v1/workspaces/{workspace_id}/chats/{chat_id}/attachments/{attachment_id}` | `deleteChatAttachment` | Withdraw immediately and clean private objects; accepted snapshots keep their retention. |
+| `POST` | `/api/v1/workspaces/{workspace_id}/chats/{chat_id}/attachments/{attachment_id}/retry` | `retryChatAttachment` | Native retry returns `409 attachment_retry_not_permitted`; eligible legacy failed conversions can still be retried. |
+| `GET` | `/api/v1/workspaces/{workspace_id}/chats/{chat_id}/attachments/{attachment_id}/download?kind=original` | `downloadChatAttachment` | Download the original; `kind=derived` remains available only for legacy converted records. |
 
-Send ready ordered `attachment_ids` with the message and a stable message `Idempotency-Key`. Pending or failed selected files block the turn. The acknowledgment confirms the same IDs and turn; `turn.started` adds an attachment manifest while its displayed input remains the user's text. There is no automatic Wiki indexing or multimodal model routing.
+Send ready ordered `attachment_ids` with the message and a stable message `Idempotency-Key`. Unsupported formats, missing model modalities, invalid references and integrity failures block the turn before paid transport. The acknowledgment confirms the same IDs and turn; `turn.started` adds a metadata-only attachment manifest while its displayed input remains the user's text. Compatible models receive the original bytes as native content parts. PDF requests force the `native` file-parser engine, and native file requests disable provider fallback. There is no automatic Wiki indexing, OCR, transcription or model change.
 
 ### Managed Wiki V1
 
@@ -190,7 +190,7 @@ All authenticated routes in this table require `X-Envai-Contract-Version: 3`. Up
 
 | Method | Path from `$BASE_URL` | `operationId` | Plane | Auth | Summary |
 | --- | --- | --- | --- | --- | --- |
-| `POST` | `/api/v1/workspaces/{workspace_id}/files/sources` | `uploadWikiSource` | Control | Bearer (project key) | Upload a source document (`multipart/form-data`, `Idempotency-Key` required). |
+| `POST` | `/api/v1/workspaces/{workspace_id}/files/sources` | `uploadWikiSource` | Control | Bearer (project key) | Upload a source document (`multipart/form-data`, `Idempotency-Key` required; optional `processing` of `convert` or `original`). |
 | `GET` | `/api/v1/workspaces/{workspace_id}/files/sources/{file_id}` | `getWikiSource` | Control | Bearer or verified session | Get source conversion, lifecycle, indexing, and `usage_cost` metadata. |
 | `GET` | `/api/v1/workspaces/{workspace_id}/files/sources/{file_id}/download` | `downloadWikiSource` | Control | Bearer or verified session | Download the original uploaded source while in RAW visibility. |
 | `POST` | `/api/v1/workspaces/{workspace_id}/wiki/outbox/files` | `withdrawWikiSource` | Control | Bearer (project key) | Withdraw a source to the outbox (`file_id`). |

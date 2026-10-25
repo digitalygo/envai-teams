@@ -119,6 +119,10 @@ func (r *fakeResolver) ResolveMemberModel(context.Context, orchestrator.AgentDef
 	return r.model, nil
 }
 
+func (r *fakeResolver) ModelInputModalities(context.Context, string) ([]string, error) {
+	return []string{"text", "file", "image", "audio", "video"}, nil
+}
+
 func testTeam() orchestrator.TeamDefinition {
 	return orchestrator.TeamDefinition{
 		ID:   testTeamID,
@@ -178,11 +182,16 @@ func messagesEqual(a, b orchestrator.Message) bool {
 	if a.Role != b.Role || a.Content != b.Content || a.Compact != b.Compact || a.Attachment != b.Attachment || a.ToolCallID != b.ToolCallID {
 		return false
 	}
-	if len(a.ToolCalls) != len(b.ToolCalls) {
+	if len(a.ToolCalls) != len(b.ToolCalls) || len(a.Files) != len(b.Files) {
 		return false
 	}
 	for i := range a.ToolCalls {
 		if a.ToolCalls[i] != b.ToolCalls[i] {
+			return false
+		}
+	}
+	for i := range a.Files {
+		if a.Files[i] != b.Files[i] {
 			return false
 		}
 	}

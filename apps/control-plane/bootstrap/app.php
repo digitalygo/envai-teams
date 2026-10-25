@@ -6,6 +6,7 @@ use App\Http\Middleware\GuardProjectContent;
 use App\Http\Middleware\HumanCsrf;
 use App\Http\Middleware\HumanSessionIntegrity;
 use App\Http\Middleware\NegotiateContractVersion;
+use App\Http\Middleware\PreserveWikiRawDescriptionWhitespace;
 use App\Http\Middleware\RejectBearerOnHumanRoutes;
 use App\Http\Middleware\RequireDevelopmentOrTestingEnvironment;
 use App\Http\Middleware\RequireProjectKey;
@@ -39,6 +40,8 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        $middleware->api(append: [PreserveWikiRawDescriptionWhitespace::class]);
+
         $middleware->alias([
             'env.local_testing' => RequireDevelopmentOrTestingEnvironment::class,
             'contract' => NegotiateContractVersion::class,

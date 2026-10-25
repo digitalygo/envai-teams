@@ -108,7 +108,7 @@ final class CatalogService
 
     private function writeRawEntry(WikiCategory $category, WikiSource $source, string $description): WikiCategoryEntry
     {
-        return WikiCategoryEntry::query()->updateOrCreate(['workspace_id' => $source->workspace_id, 'category_id' => $category->id, 'type' => 'raw', 'canonical_path' => $source->canonical_raw_path], ['target_id' => $source->id, 'description' => trim($description), 'inserted_at' => WikiCategoryEntry::query()->where('category_id', $category->id)->where('type', 'raw')->where('target_id', $source->id)->value('inserted_at') ?? now()]);
+        return WikiCategoryEntry::query()->updateOrCreate(['workspace_id' => $source->workspace_id, 'category_id' => $category->id, 'type' => 'raw', 'canonical_path' => $source->canonical_raw_path], ['target_id' => $source->id, 'description' => $description, 'inserted_at' => WikiCategoryEntry::query()->where('category_id', $category->id)->where('type', 'raw')->where('target_id', $source->id)->value('inserted_at') ?? now()]);
     }
 
     private function eligibleSource(string $workspaceId, string $fileId): WikiSource

@@ -89,7 +89,7 @@ func expectJournalInputScope(db pgxmock.PgxPoolIface, record Record, inputID str
 	db.ExpectQuery(regexp.QuoteMeta(`SELECT k.id FROM api_keys k JOIN projects p ON p.id=k.project_id JOIN companies co ON co.id=p.company_id WHERE k.id=$1 AND k.project_id=$2 AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp()) AND p.deleted_at IS NULL AND co.deleted_at IS NULL`)).
 		WithArgs(record.APIKeyID, record.ProjectID).
 		WillReturnRows(pgxmock.NewRows([]string{"id"}).AddRow(record.APIKeyID))
-	db.ExpectQuery(regexp.QuoteMeta(`SELECT accepted_at,manifest,retention_days FROM chat_message_inputs WHERE id=$1 AND turn_id=$2 AND chat_id=$3 AND project_id=$4 AND api_key_id=$5 AND workspace_id=$6 FOR UPDATE`)).
+	db.ExpectQuery(regexp.QuoteMeta(`SELECT accepted_at,manifest,retention_days FROM chat_message_inputs WHERE id=$1 AND turn_id=$2 AND chat_id=$3 AND project_id=$4 AND api_key_id=$5 AND workspace_id=$6 AND snapshot_state='ready' FOR UPDATE`)).
 		WithArgs(inputID, record.ID, record.ChatID, record.ProjectID, record.APIKeyID, record.WorkspaceID).
 		WillReturnRows(pgxmock.NewRows([]string{"accepted_at", "manifest", "retention_days"}).AddRow(accepted, manifest, 14))
 }

@@ -21,6 +21,7 @@ use App\Models\WikiUploadIntent;
 use App\Models\WikiWebhookDeliveryAttempt;
 use App\Models\WikiWebhookEvent;
 use App\Models\WikiWorkspaceState;
+use App\Services\ChatAttachments\AcceptedInputStore;
 use App\Services\ChatAttachments\AttachmentService;
 use App\Services\FakeFilesystem\Exceptions\FakeFilesystemException;
 use App\Services\FakeFilesystem\Exceptions\FakeFilesystemFailure;
@@ -151,7 +152,11 @@ final class WorkspaceContentCleanup
         }
 
         DB::table('chat_contexts')->whereIn('chat_id', $chatIds)->delete();
-        DB::table('chat_message_inputs')->whereIn('chat_id', $chatIds)->delete();
+        DB::table('chat_message_inputs')->whereIn('chat_id', $chatIds)->orderBy('id')->pluck('id')->each(function ($inputId): void {
+            if (! app(AcceptedInputStore::class)->purgeForParent((string) $inputId)) {
+                throw new CleanupException('cleanup_purge_unconfirmed');
+            }
+        });
         $this->scrubChatEvents($chatIds);
         $this->scrubTurnJournal($chatIds);
 

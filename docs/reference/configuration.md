@@ -167,6 +167,20 @@ Defined in `apps/execution-plane/internal/orchestrator/exa.go`, `apps/control-pl
 - **Generation-scoped media encryption and journal leases (`config/envai.php`)**: `ENVAI_MEDIA_ENCRYPTION_ENABLED` (`false`), `ENVAI_MEDIA_KEY_CONNECTION` (`media_keyring`), `ENVAI_MEDIA_KEY_PREFIX` (`envai:media:key:`), `ENVAI_MEDIA_LOOKUP_SECRET` (secret HMAC key for media identifier lookup), `ENVAI_MEDIA_STORAGE_PREFIX` (`media/v1/local`), `ENVAI_MEDIA_JOURNAL_WRITE_LEASE_SECONDS` (`300`), `ENVAI_MEDIA_JOURNAL_RECLAIM_LEASE_SECONDS` (`120`), `ENVAI_MEDIA_JOURNAL_PENDING_GRACE_SECONDS` (`900`), `ENVAI_MEDIA_JOURNAL_RECLAIM_BATCH` (`50`), `ENVAI_MEDIA_JOURNAL_RECLAIM_OVERLAP_MINUTES` (`30`), and `ENVAI_IMAGE_UPLOAD_QUOTA_LOCK_SECONDS` (`60`).
 - **Private S3 storage (`config/filesystems.php`)**: `FILESYSTEM_DISK` (`local`), `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION` (`us-east-1`), `AWS_BUCKET`, `AWS_URL`, `AWS_ENDPOINT`, `AWS_USE_PATH_STYLE_ENDPOINT` (`false`), `AWS_MUP_THRESHOLD` (`67108864`), `AWS_MAX_RETRIES` (`2`), `AWS_CONNECT_TIMEOUT` (`5`), and `AWS_REQUEST_TIMEOUT` (`30`).
 
+### Chat attachments and native originals (`CHAT_ATTACHMENTS_*`)
+
+Defined in `apps/control-plane/config/chat_attachments.php`, the Go attachment client, and the gateway capability map. Native uploads need private storage and the internal resolver, not a conversion queue. Legacy converted records keep using the existing conversion providers. See [chat attachments](../guides/chat-attachments.md) for the behavior and the full limit table.
+
+| Variable | Secret | Default | Purpose |
+| --- | --- | --- | --- |
+| `CHAT_ATTACHMENTS_ENABLED` | No | `false` | Enables attachment endpoints, preparation and the `chat_attachments` and `chat_attachment_originals` features |
+| `CHAT_ATTACHMENTS_CONTROL_URL` | No | `http://control-plane` | Internal control-plane base URL used by the gateway resolver |
+| `CHAT_ATTACHMENTS_SERVICE_TOKEN` | Yes | Empty | Shared internal bearer token for preparation and accepted-content resolution |
+| `CHAT_ATTACHMENTS_DISK` | No | `s3` | Private storage disk for originals and accepted snapshots |
+| `CHAT_ATTACHMENTS_MAX_ORIGINAL_BYTES` | No | `20971520` | Per-file native transport limit |
+| `CHAT_ATTACHMENTS_MAX_TOTAL_ORIGINAL_BYTES` | No | `25165824` | Total native original bytes in one provider request |
+| `CHAT_ATTACHMENTS_RETENTION_DAYS` | No | `14` | Accepted private snapshot retention |
+
 ### Managed wiki, Decisions classifier, and document conversion (`WIKI_*`, `MISTRAL_API_KEY`, `ELEVENLABS_API_KEY`)
 
 Defined in `apps/execution-plane/internal/gateway/wiki.go`, `apps/control-plane/config/wiki.php`, and `apps/control-plane/config/wiki_conversion.php`. See [Wiki V1 integration](../wiki.md), [Wiki document conversion](../wiki-conversion.md), [apps/execution-plane/README.md](../../apps/execution-plane/README.md), and [ScaleDown wiki classifier](../../apps/execution-plane/docs/scaledown-classifier-validation.md) for deployment gates:
@@ -184,12 +198,16 @@ Defined in `apps/execution-plane/internal/gateway/wiki.go`, `apps/control-plane/
 | `WIKI_SUBAGENT_MODEL` | No | Empty (required when `WIKI_ENABLED=true`) | Model ID for the managed `inbox` and `outbox` subagents (exported via Compose/shell, not `.env`) |
 | `WIKI_MAINTENANCE_MODEL` | No | Empty | Legacy fallback model ID used independently for `WIKI_SUPERVISOR_MODEL` or `WIKI_SUBAGENT_MODEL` when either is blank |
 | `WIKI_DECISIONS_MODEL` | No | `openai/gpt-6-luna-decisions` | Model ID sent to `OPENROUTER_DECISIONS_URL` (`https://openrouter.ai/api/alpha/decisions`) for `wiki_query_category_index` and source classification |
+| `WIKI_SUMMARY_MODEL` | No | `scaledown/summarize` | Fixed approved model ID for per-file inbox catalog descriptions in PHP (`config/wiki.php`, `SourceSummaryService`) and Go (`internal/gateway/wiki.go`, `orchestrator.SummaryRunner`). Must equal `scaledown/summarize` (`<= 255` chars) and match stored checkpoints; any other value or PHP/Go mismatch fails closed (`summary_configuration_invalid`, `summary_binding_mismatch`). Calls use non-streaming plain-text Chat with no `tools`, `response_format`, or truncation and a dedicated purpose-scoped `provider.only: ["scaledown"]`, `allow_fallbacks: false` policy without changing ordinary Chat or Decisions routing |
+| `WIKI_SUMMARY_PROMPT_VERSION` | No | `wiki-summary-v2` | Non-empty prompt version identifier (`1..64` chars) bound into each new `wiki_operation_files.source_summary` checkpoint in PHP and Go. Existing `ready` `wiki-summary-v1` checkpoints are reused without inference and keep their stored prompt version, model, hash, and text; existing `submitting`, `failed`, and `outcome_unknown` checkpoints are never reset or reinvoked because the configured policy changed. PHP accepts `wiki-summary-v1`, `wiki-summary-v2`, and the configured version only; completing or failing an in-flight checkpoint uses its stored binding, and wrongly supplied bindings or a fresh begin that does not match the active configuration fail closed (`summary_binding_mismatch`) |
+| `WIKI_SUMMARY_MAX_INPUT_BYTES` | No | `4194304` (4 MiB) | Maximum complete source UTF-8 byte length accepted by Go `SummaryRunner` (`1..67108864`); oversized sources fail with `summary_input_too_large` without truncation |
+| `WIKI_SUMMARY_MAX_DESCRIPTION_CHARS` | No | removed | Obsolete. Current runtimes no longer read it, so it can be removed or ignored in existing environments. It is not replaced by another character limit: complete valid summary text, including paragraph breaks and outer whitespace, is stored verbatim, while empty, non-UTF-8, NUL, tool-call, and missing-provenance outputs are still rejected |
 | `WIKI_OPERATION_LEASE` | No | `90s` (minimum `6s`) | Go wiki worker PostgreSQL operation lease duration (`WIKI_LEASE_SECONDS=90` in PHP) |
 | `WIKI_POLL_INTERVAL` | No | `1s` | Go wiki worker queue poll interval |
 | `WIKI_DECISIONS_MAX_INPUT_BYTES` | No | `8388608` (8 MiB) | Maximum serialized input bytes per Decisions request |
 | `WIKI_QUERY_THRESHOLD` | No | `0.5` | Relevance probability threshold (`[0, 1]`) for `wiki_query_category_index` |
 | `WIKI_SOURCE_DISK` | No | `s3` | Laravel filesystem disk used for uploaded wiki originals |
-| `WIKI_WAITING_CAPACITY` | No | `20` | Maximum queued waiting operations per workspace (`WIKI_INBOX_BATCH_SIZE=25`, `WIKI_OUTBOX_BATCH_SIZE=10`, `WIKI_TECHNICAL_ATTEMPTS=3`) |
+| `WIKI_WAITING_CAPACITY` | No | `20` | Maximum queued waiting operations per workspace (`WIKI_INBOX_BATCH_SIZE=25` retained as `batch_sizes.inbox` compatibility metadata and ignored by singleton inbox grouping, `WIKI_OUTBOX_BATCH_SIZE=10` for outbox batching, `WIKI_TECHNICAL_ATTEMPTS=3` for technical operation claims) |
 | `MISTRAL_API_KEY` | Yes | Empty | Mistral API key for PDF/DOCX OCR (`mistral-ocr-latest`), paired with `WIKI_MISTRAL_ACCOUNT_ID`, `WIKI_MISTRAL_LIMITS_VERIFIED` (`false`), and `WIKI_MISTRAL_MAX_DOCUMENT_BYTES` (`50000000`) |
 | `ELEVENLABS_API_KEY` | Yes | Empty | ElevenLabs API key for MP3/MP4 transcription (`scribe_v2`), paired with `WIKI_ELEVENLABS_ACCOUNT_ID`, `WIKI_ELEVENLABS_WEBHOOK_ID`, `WIKI_ELEVENLABS_WEBHOOK_SECRET`, `WIKI_ELEVENLABS_LIMITS_VERIFIED` (`false`), `WIKI_ELEVENLABS_MAX_AUDIO_BYTES` (`1000000000`), `WIKI_ELEVENLABS_MAX_AUDIO_SECONDS` (`36000`), and `WIKI_ELEVENLABS_ENABLE_LOGGING` (`true`) |
 | `WIKI_CALLBACK_MAX_BYTES` | No | `8388608` | Maximum byte size for provider conversion callbacks (`WIKI_FFS_DOCUMENT_MAX_BYTES=67108864`, `WIKI_FFMPEG_BINARY=ffmpeg`, `WIKI_FFPROBE_BINARY=ffprobe`, `WIKI_PDFINFO_BINARY=pdfinfo`) |

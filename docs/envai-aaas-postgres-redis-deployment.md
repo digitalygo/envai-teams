@@ -6,7 +6,7 @@ area: infrastructure
 
 # Deploy definitivo di PostgreSQL e Redis per Envai AaaS
 
-**Status:** Current infrastructure runbook (Italian) for PostgreSQL and Redis provisioning, least-privilege grants, and migration ordering. This document records binding repository contracts alongside deployment-specific `alpha` observations and unresolved pre-production decisions (including the demo-data migration blocker); it does not describe a turnkey production stack. For canonical infrastructure invariants, see [DRC-envai-aaas-control-execution-plane.md](../apps/control-plane/substrate/directives/infrastructure/DRC-envai-aaas-control-execution-plane.md). For public self-hosting guidance, see the [documentation index](index.md), [deployment](self-hosting/deployment.md), [upgrades](self-hosting/upgrades.md), [troubleshooting](self-hosting/troubleshooting.md), and [execution usage and turn recovery](execution-usage-recovery.md).
+**Status:** Current infrastructure runbook (Italian) for PostgreSQL and Redis provisioning, least-privilege grants, and migration ordering. This document records binding repository contracts alongside deployment-specific `alpha` observations and unresolved pre-production decisions (including the demo seeding contract); it does not describe a turnkey production stack. For canonical infrastructure invariants, see [DRC-envai-aaas-control-execution-plane.md](../apps/control-plane/substrate/directives/infrastructure/DRC-envai-aaas-control-execution-plane.md). For public self-hosting guidance, see the [documentation index](index.md), [deployment](self-hosting/deployment.md), [upgrades](self-hosting/upgrades.md), [troubleshooting](self-hosting/troubleshooting.md), and [execution usage and turn recovery](execution-usage-recovery.md).
 
 > Handoff operativo durevole per portare PostgreSQL e Redis di Envai AaaS da alpha verificato a deploy definitivo non alpha. Separa il contratto di repository vincolante, l'implementazione alpha effettivamente verificata e le decisioni ancora obbligatorie. Non contiene valori segreti, password o token.
 
@@ -150,9 +150,9 @@ Le migration girano a repliche zero. I consumer si avviano solo dopo che le migr
 - **Alpha**: il fake filesystem usa un database separato, `envai_aaas_ffs_alpha`, con migration goose eseguite da un'immagine pinnata e un ruolo owner dedicato. Architettura alpha approvata e verificata, non una regola della direttiva.
 - **Decisione obbligatoria**: confermare esplicitamente per il definitivo il database separato del fake filesystem con la sua immagine goose pinnata, oppure riallineare il fake filesystem al contratto vigente. In entrambi i casi Go e il runtime fake filesystem non eseguono DDL.
 
-### Blocker di produzione: seeder credenziali demo
+### Seeding credenziali demo
 
-La migration `2026_08_23_000001_seed_default_team.php` in `apps/control-plane/database/migrations/` crea utente, agent definition e team demo con credenziali note, fuori dall'ambiente di test. È un blocker di produzione: il deploy definitivo deve correggere questa migration portando il seeding in un seeder locale, secondo la regola "seed vs migration" di [AGENTS.md](../AGENTS.md), prima di eseguire le migration sul database definitivo. Il seeder con credenziali note deve essere no-op fuori dagli ambienti locali. Non riportare qui la password demo: verificare il fix sul codice.
+La migration `2026_08_23_000001_seed_default_team.php` in `apps/control-plane/database/migrations/` mantiene il nome storico ma è inerte: non scrive e non elimina righe in nessun ambiente. Utente, agent definition, team e membri demo sono stati spostati nel seeder `Database\Seeders\DemoTeamSeeder`, invocato esplicitamente, no-op fuori da `APP_ENV=local` e idempotente sulle righe esistenti. `php artisan migrate --force` non provisiona più le credenziali demo note. Altre migration storiche possono comunque scrivere dati, per esempio il catalogo modelli in `2026_08_23_000002_seed_models.php`: questa nota riguarda solo i fixture demo. Non riportare qui la password demo: verificare il fix sul codice.
 
 ### TLS verso PostgreSQL
 
@@ -173,7 +173,7 @@ Il contratto di `compose.yaml` resta senza `env_file` e con placeholder esplicit
 
 ## Preflight
 
-1. Confermare che il blocker del seeder demo sia corretto sul codice e che le migration definitive non creino credenziali note.
+1. Confermare che la migration demo sia inerte e che il seeder demo resti locale ed esplicito, così che le migration definitive non creino credenziali note.
 2. Confermare i nomi definitivi di ruoli e database senza suffisso `_alpha` e senza riuso di oggetti alpha.
 3. Confermare la decisione PgBouncer o la supersessione della direttiva.
 4. Confermare la rimozione totale del volume Redis o la supersessione della direttiva critica.
@@ -395,7 +395,7 @@ Regole operative:
 ## Checklist definitiva
 
 - [ ] Nessun oggetto alpha riusato: database, ruoli, porte, prefissi di chiave e chiavi sono nuovi.
-- [ ] Blocker del seeder credenziali demo corretto con seeder locale prima delle migration.
+- [ ] Migration demo inerte e seeder demo locale esplicito confermati: nessuna credenziale demo provisionata da `migrate`.
 - [ ] Nomi definitivi senza suffisso `_alpha`.
 - [ ] Ruoli, database e revoca `PUBLIC` provisionati con la Sessione A per entrambe le coppie, control plane e fake filesystem, con password distinte.
 - [ ] Decisione PgBouncer presa e direttiva aggiornata, oppure pooler transazionale deployato.
@@ -423,7 +423,7 @@ Regole operative:
 - **Chiavi Redis ripristinate all'avvio**: volume o `dump.rdb` residuo caricato nonostante `--save ""`. Seguire la sezione sulla pulizia dump.
 - **Media attivi illeggibili prima delle due ore**: chiave di unwrapping persa per riavvio o errore Redis. Fail closed accettato, nessun fallback durevole.
 - **Revoca api key non immediata**: controllare Redis e la chiave `envai-auth:denied-jti`, poi il comando di riconciliazione.
-- **Migrazione Laravel fallisce per credenziali demo**: il blocker seeder non è stato corretto.
+- **Credenziali demo attese dopo `migrate`**: il seeding demo non è più una migration; eseguire esplicitamente `php artisan db:seed --class=DemoTeamSeeder` solo su un database locale.
 - **goose fallisce su `ltree`**: permessi o ownership dell'estensione. Verificare che la creazione avvenga come ruolo di migrazione fake filesystem.
 - **Runtime fake filesystem senza permessi su tabelle esistenti**: default privileges non retroattivi. Rieseguire il blocco di riparazione.
 - **Gateway che legge tabelle prima delle migration**: avvio delle repliche fuori ordine. Fermare le repliche e completare le migration.
@@ -441,7 +441,7 @@ Autoritativi nel repository:
 - [compose.yaml](../compose.yaml) per i servizi e i placeholder di configurazione.
 - [apps/execution-plane/internal/auth/config.go](../apps/execution-plane/internal/auth/config.go) per `DATABASE_URL` e denylist Go.
 - [apps/execution-plane/internal/orchestrator/store.go](../apps/execution-plane/internal/orchestrator/store.go) per le query Go di orchestrazione.
-- [apps/control-plane/database/migrations/2026_08_23_000001_seed_default_team.php](../apps/control-plane/database/migrations/2026_08_23_000001_seed_default_team.php) per il blocker del seeder demo.
+- [apps/control-plane/database/migrations/2026_08_23_000001_seed_default_team.php](../apps/control-plane/database/migrations/2026_08_23_000001_seed_default_team.php) e [apps/control-plane/database/seeders/DemoTeamSeeder.php](../apps/control-plane/database/seeders/DemoTeamSeeder.php) per la migration demo inerte e il seeder locale esplicito.
 
 Riferimenti esterni come percorsi di repository:
 

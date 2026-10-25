@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/decisions"
@@ -12,14 +13,14 @@ import (
 
 func configureWikiTest(t *testing.T) {
 	t.Helper()
-	for key, value := range map[string]string{"WIKI_ENABLED": "true", "WIKI_CONTROL_PLANE_URL": "http://127.0.0.1:1", "WIKI_SERVICE_TOKEN": "fixture", "FAKESYSTEM_API_URL": "http://127.0.0.1:1", "FAKESYSTEM_MANAGED_TOKEN": "fixture", "FAKESYSTEM_OUTBOX_TOKEN": "fixture", "WIKI_MAINTENANCE_MODEL": "fixture/model", "WIKI_SUPERVISOR_MODEL": "", "WIKI_SUBAGENT_MODEL": "", "WIKI_DECISIONS_MODEL": "", "OPENROUTER_API_KEY": "fixture-not-a-credential", "EXECUTION_USAGE_REDIS_PREFIX": "test:wiki"} {
+	for key, value := range map[string]string{"WIKI_ENABLED": "true", "WIKI_CONTROL_PLANE_URL": "http://127.0.0.1:1", "WIKI_SERVICE_TOKEN": "fixture", "FAKESYSTEM_API_URL": "http://127.0.0.1:1", "FAKESYSTEM_MANAGED_TOKEN": "fixture", "FAKESYSTEM_OUTBOX_TOKEN": "fixture", "WIKI_MAINTENANCE_MODEL": "fixture/model", "WIKI_SUPERVISOR_MODEL": "", "WIKI_SUBAGENT_MODEL": "", "WIKI_DECISIONS_MODEL": "", "WIKI_SUMMARY_MODEL": "", "WIKI_SUMMARY_PROMPT_VERSION": "", "OPENROUTER_API_KEY": "fixture-not-a-credential", "EXECUTION_USAGE_REDIS_PREFIX": "test:wiki"} {
 		t.Setenv(key, value)
 	}
 }
 
 func configureWikiModels(t *testing.T) {
 	t.Helper()
-	for key, value := range map[string]string{"WIKI_ENABLED": "true", "WIKI_CONTROL_PLANE_URL": "http://127.0.0.1:1", "WIKI_SERVICE_TOKEN": "fixture", "FAKESYSTEM_API_URL": "http://127.0.0.1:1", "FAKESYSTEM_MANAGED_TOKEN": "fixture", "FAKESYSTEM_OUTBOX_TOKEN": "fixture", "OPENROUTER_API_KEY": "fixture-not-a-credential", "WIKI_SUPERVISOR_MODEL": "", "WIKI_SUBAGENT_MODEL": "", "WIKI_MAINTENANCE_MODEL": "", "WIKI_DECISIONS_MODEL": ""} {
+	for key, value := range map[string]string{"WIKI_ENABLED": "true", "WIKI_CONTROL_PLANE_URL": "http://127.0.0.1:1", "WIKI_SERVICE_TOKEN": "fixture", "FAKESYSTEM_API_URL": "http://127.0.0.1:1", "FAKESYSTEM_MANAGED_TOKEN": "fixture", "FAKESYSTEM_OUTBOX_TOKEN": "fixture", "OPENROUTER_API_KEY": "fixture-not-a-credential", "WIKI_SUPERVISOR_MODEL": "", "WIKI_SUBAGENT_MODEL": "", "WIKI_MAINTENANCE_MODEL": "", "WIKI_DECISIONS_MODEL": "", "WIKI_SUMMARY_MODEL": "", "WIKI_SUMMARY_PROMPT_VERSION": ""} {
 		t.Setenv(key, value)
 	}
 }
@@ -95,6 +96,27 @@ func TestWikiRoleModelResolution(t *testing.T) {
 			t.Fatal(config, err)
 		}
 	})
+	t.Run("summary policy defaults to v2 and keeps the input bound configurable", func(t *testing.T) {
+		configureWikiModels(t)
+		t.Setenv("WIKI_MAINTENANCE_MODEL", "legacy/model")
+		config, err := wikiConfigFromEnv()
+		if err != nil || config.SummaryModel != "scaledown/summarize" || config.SummaryPromptVersion != "wiki-summary-v2" || config.SummaryMaxInputBytes != 4<<20 {
+			t.Fatal(config, err)
+		}
+		t.Setenv("WIKI_SUMMARY_PROMPT_VERSION", "  prompt-v2  ")
+		t.Setenv("WIKI_SUMMARY_MAX_INPUT_BYTES", "1024")
+		t.Setenv("WIKI_SUMMARY_MAX_DESCRIPTION_CHARS", "1")
+		config, err = wikiConfigFromEnv()
+		if err != nil || config.SummaryModel != "scaledown/summarize" || config.SummaryPromptVersion != "prompt-v2" || config.SummaryMaxInputBytes != 1024 {
+			t.Fatal(config, err)
+		}
+		t.Setenv("WIKI_SUMMARY_PROMPT_VERSION", "   ")
+		t.Setenv("WIKI_SUMMARY_MAX_DESCRIPTION_CHARS", "bad")
+		config, err = wikiConfigFromEnv()
+		if err != nil || config.SummaryPromptVersion != "wiki-summary-v2" || config.SummaryMaxInputBytes != 1024 {
+			t.Fatal(config, err)
+		}
+	})
 	t.Run("decisions model defaults only when blank and trims", func(t *testing.T) {
 		configureWikiModels(t)
 		t.Setenv("WIKI_MAINTENANCE_MODEL", "legacy/model")
@@ -117,7 +139,8 @@ func TestWikiRoleModelResolution(t *testing.T) {
 
 func TestWikiConfigurationRejectsInvalidDurationsAndNonfiniteThreshold(t *testing.T) {
 	configureWikiTest(t)
-	for key, values := range map[string][]string{"WIKI_OPERATION_LEASE": {"bad", "1s", "0s"}, "WIKI_POLL_INTERVAL": {"bad", "0s"}, "WIKI_DECISIONS_MAX_INPUT_BYTES": {"bad", "0"}, "WIKI_QUERY_THRESHOLD": {"NaN", "+Inf", "-0.1", "1.1", "bad"}} {
+	for key, values := range map[string][]string{"WIKI_OPERATION_LEASE": {"bad", "1s", "0s"}, "WIKI_POLL_INTERVAL": {"bad", "0s"}, "WIKI_DECISIONS_MAX_INPUT_BYTES": {"bad", "0"}, "WIKI_SUMMARY_MODEL": {"scaledown/extract", "openai/gpt-6-luna-decisions"},
+		"WIKI_SUMMARY_PROMPT_VERSION": {strings.Repeat("x", 65)}, "WIKI_SUMMARY_MAX_INPUT_BYTES": {"bad", "0", "67108865"}, "WIKI_QUERY_THRESHOLD": {"NaN", "+Inf", "-0.1", "1.1", "bad"}} {
 		for _, value := range values {
 			t.Run(key+value, func(t *testing.T) {
 				t.Setenv(key, value)

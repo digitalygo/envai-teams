@@ -1,6 +1,7 @@
 <?php
 
 declare(strict_types=1);
+
 use App\Models\AiInvocation;
 use App\Models\AiUsageScope;
 use App\Models\ApiKey;
@@ -18,8 +19,14 @@ beforeEach(function (): void {
     setupChatAttachments($this);
 });
 
-it('retries only a known failed file and preserves successful conversions', function (): void {
+it('rejects native retries without inventing conversion work', function (): void {
     $source = uploadChatAttachment($this);
+    $this->withHeader('Idempotency-Key', 'retry-native')->postJson($this->base.'/'.$source->id.'/retry')->assertConflict()->assertJsonPath('error.code', 'attachment_retry_not_permitted');
+    expect(FileConversionJob::query()->count())->toBe(0)->and(AiUsageScope::query()->count())->toBe(0)->and($source->fresh()->metadata)->not->toHaveKey('retries');
+});
+
+it('retries only a known failed legacy file and preserves successful conversions', function (): void {
+    $source = legacyChatAttachment($this);
     $job = FileConversionJob::query()->where('chat_attachment_id', $source->id)->firstOrFail();
     $job->update(['status' => 'failed', 'error_code' => 'conversion_infrastructure_failure']);
     $source->update(['conversion_status' => 'failed']);
@@ -32,14 +39,14 @@ it('retries only a known failed file and preserves successful conversions', func
 });
 
 it('never resubmits an uncertain provider outcome', function (): void {
-    $source = uploadChatAttachment($this);
+    $source = legacyChatAttachment($this);
     FileConversionJob::query()->where('chat_attachment_id', $source->id)->update(['status' => 'outcome_unknown']);
     $this->withHeader('Idempotency-Key', 'retry-unknown')->postJson($this->base.'/'.$source->id.'/retry')->assertConflict();
 });
 
 it('retries publication from a received OCR result without a second provider invocation', function (): void {
     config(['wiki_conversion.mistral.account_id' => 'synthetic-account']);
-    $source = uploadChatAttachment($this);
+    $source = legacyChatAttachment($this);
     $job = FileConversionJob::query()->where('chat_attachment_id', $source->id)->firstOrFail();
     $claim = app(ConversionClaims::class)->acquire($job->id);
     $attempt = app(ConversionAttempts::class)->prepare($source, $claim, 'mistral', []);
@@ -57,7 +64,7 @@ it('retries publication from a received OCR result without a second provider inv
 });
 
 it('keeps the original payer on retry with another valid key of the same project', function (): void {
-    $source = uploadChatAttachment($this);
+    $source = legacyChatAttachment($this);
     $job = FileConversionJob::query()->where('chat_attachment_id', $source->id)->firstOrFail();
     $job->update(['status' => 'failed', 'error_code' => 'conversion_infrastructure_failure']);
     $source->update(['conversion_status' => 'failed']);
@@ -72,7 +79,7 @@ it('keeps the original payer on retry with another valid key of the same project
 });
 
 it('refuses a new paid retry when the original key was revoked', function (): void {
-    $source = uploadChatAttachment($this);
+    $source = legacyChatAttachment($this);
     $job = FileConversionJob::query()->where('chat_attachment_id', $source->id)->firstOrFail();
     $job->update(['status' => 'failed', 'error_code' => 'conversion_infrastructure_failure']);
     $source->update(['conversion_status' => 'failed']);

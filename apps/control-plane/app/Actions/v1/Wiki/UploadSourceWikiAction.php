@@ -20,7 +20,7 @@ final class UploadSourceWikiAction
 
     public function handle(Collection $data, Workspace $workspace): WikiSource
     {
-        return app(SourceUploadService::class)->accept($workspace, $data['file'], $data['idempotency_key'], app(ProjectContext::class));
+        return app(SourceUploadService::class)->accept($workspace, $data['file'], $data['idempotency_key'], app(ProjectContext::class), $data['processing'] ?? 'convert');
     }
 
     public function asController(UploadSourceWikiRequest $request, Workspace $workspace): JsonResponse

@@ -11,6 +11,7 @@ use App\Models\WikiUploadIntent;
 use App\Models\Workspace;
 use App\Services\Tenancy\ProjectAccess;
 use App\Services\Tenancy\ProjectContext;
+use App\Services\Tenancy\TenantMutationGuard;
 use App\Services\Wiki\Conversion\ConversionException;
 use App\Services\Wiki\Conversion\SourceFormatInspector;
 use Illuminate\Http\UploadedFile;
@@ -21,7 +22,7 @@ final class SourceUploadService
 {
     public function __construct(private RawObjectStore $objects, private WikiState $state) {}
 
-    public function accept(Workspace $workspace, UploadedFile $file, string $idempotencyKey, ProjectContext $context): WikiSource
+    public function accept(Workspace $workspace, UploadedFile $file, string $idempotencyKey, ProjectContext $context, string $processing = 'convert'): WikiSource
     {
         $origin = WikiOrigin::fromContext($context);
         if ($origin->projectId !== $workspace->project_id) {
@@ -31,6 +32,9 @@ final class SourceUploadService
             app(ProjectAccess::class)->activeKey($origin->projectId, $origin->apiKeyId);
         } catch (\Throwable) {
             throw new WikiException('forbidden_scope', 403);
+        }
+        if (! in_array($processing, ['convert', 'original'], true)) {
+            throw new WikiException('invalid_processing', 422);
         }
         $path = $file->getRealPath();
         if (! $file->isValid() || $path === false) {
@@ -42,8 +46,8 @@ final class SourceUploadService
         }
         try {
             $format = app(SourceFormatInspector::class)->inspect($path, $file->getClientOriginalName());
-        } catch (ConversionException $e) {
-            throw new WikiException($e->reason, 422);
+        } catch (ConversionException $error) {
+            throw new WikiException($error->reason, 422);
         }
         $extension = $format['format'];
         $mime = $format['mime_type'];
@@ -52,9 +56,15 @@ final class SourceUploadService
             throw new WikiException('upload_unreadable', 422);
         }
         $name = basename(str_replace('\\', '/', $file->getClientOriginalName()));
-        $hash = hash('sha256', json_encode([$name, $mime, $bytes, $sha256, $extension], JSON_THROW_ON_ERROR));
-        $intent = DB::transaction(function () use ($workspace, $origin, $idempotencyKey, $hash, $sha256, $bytes, $name, $mime, $extension, $format): WikiUploadIntent {
+        $payload = [$name, $mime, $bytes, $sha256, $extension];
+        if ($processing === 'original') {
+            $payload[] = $processing;
+        }
+        $hash = hash('sha256', json_encode($payload, JSON_THROW_ON_ERROR));
+        $intent = DB::transaction(function () use ($workspace, $origin, $idempotencyKey, $hash, $sha256, $bytes, $name, $mime, $extension, $format, $processing): WikiUploadIntent {
             $this->state->lock($workspace->id);
+            app(ProjectAccess::class)->activeKey($origin->projectId, $origin->apiKeyId);
+            app(TenantMutationGuard::class)->lockApiKey($origin->projectId, $origin->apiKeyId);
             $existing = WikiUploadIntent::query()->where('workspace_id', $workspace->id)->where('idempotency_key', $idempotencyKey)->first();
             if ($existing !== null) {
                 if (! hash_equals($existing->payload_hash, $hash)) {
@@ -64,10 +74,45 @@ final class SourceUploadService
                 return $existing;
             }
             $fileId = 'wsrc_'.Str::ulid();
+            $storageDisk = config('wiki.source_disk', 's3');
             $storageKey = 'wiki-originals/'.$origin->projectId.'/'.$workspace->id.'/'.$fileId.'/original';
-            $intent = WikiUploadIntent::query()->create(['workspace_id' => $workspace->id, 'created_by_user_id' => $origin->actorUserId, 'idempotency_key' => $idempotencyKey, 'payload_hash' => $hash, 'file_id' => $fileId, 'storage_disk' => config('wiki.source_disk', 's3'), 'storage_key' => $storageKey, 'original_sha256' => $sha256, 'byte_size' => $bytes, 'original_name' => $name, 'mime_type' => $mime, 'converter' => $format['converter'], 'converter_version' => $format['converter_version'], 'format' => $extension]);
-            WikiSource::query()->create(['id' => $fileId, 'workspace_id' => $workspace->id, 'project_id' => $origin->projectId, 'api_key_id' => $origin->apiKeyId, 'created_by_user_id' => $origin->actorUserId, 'original_name' => $name, 'mime_type' => $mime, 'byte_size' => $bytes, 'original_sha256' => $sha256, 'storage_disk' => $intent->storage_disk, 'storage_key' => $storageKey, 'canonical_raw_path' => 'raw/'.$fileId.'.md', 'metadata' => ['format' => $extension]]);
-            app(UsageRecorder::class)->openScope(['project_id' => $origin->projectId, 'api_key_id' => $origin->apiKeyId, 'actor_user_id' => $origin->actorUserId, 'workspace_id' => $workspace->id, 'origin_type' => 'upload', 'origin_id' => $fileId]);
+            $intent = WikiUploadIntent::query()->create([
+                'workspace_id' => $workspace->id,
+                'created_by_user_id' => $origin->actorUserId,
+                'idempotency_key' => $idempotencyKey,
+                'payload_hash' => $hash,
+                'file_id' => $fileId,
+                'storage_disk' => $storageDisk,
+                'storage_key' => $storageKey,
+                'original_sha256' => $sha256,
+                'byte_size' => $bytes,
+                'original_name' => $name,
+                'mime_type' => $mime,
+                'converter' => $format['converter'],
+                'converter_version' => $format['converter_version'],
+                'format' => $extension,
+                'processing' => $processing,
+            ]);
+            WikiSource::query()->create([
+                'id' => $fileId,
+                'workspace_id' => $workspace->id,
+                'project_id' => $origin->projectId,
+                'api_key_id' => $origin->apiKeyId,
+                'created_by_user_id' => $origin->actorUserId,
+                'original_name' => $name,
+                'mime_type' => $mime,
+                'byte_size' => $bytes,
+                'original_sha256' => $sha256,
+                'storage_disk' => $storageDisk,
+                'storage_key' => $storageKey,
+                'canonical_raw_path' => 'raw/'.$fileId.'.md',
+                'conversion_status' => $processing === 'original' ? 'not_required' : 'queued',
+                'indexing_status' => $processing === 'original' ? 'pending' : 'pending_conversion',
+                'metadata' => $processing === 'original' ? ['format' => $extension, 'processing' => 'original'] : ['format' => $extension],
+            ]);
+            if ($processing === 'convert') {
+                app(UsageRecorder::class)->openScope(['project_id' => $origin->projectId, 'api_key_id' => $origin->apiKeyId, 'actor_user_id' => $origin->actorUserId, 'workspace_id' => $workspace->id, 'origin_type' => 'upload', 'origin_id' => $fileId]);
+            }
 
             return $intent;
         });
@@ -101,6 +146,17 @@ final class SourceUploadService
             $source = WikiSource::query()->lockForUpdate()->findOrFail($intent->file_id);
             $source->update(['storage_version_id' => $version]);
             if ($source->withdrawn_at !== null || in_array($source->lifecycle, ['outbox', 'deleting', 'deleted'], true)) {
+                $intent->update(['status' => 'accepted']);
+
+                return $source;
+            }
+            if ($intent->processing === 'original') {
+                $source->update([
+                    'lifecycle' => 'inbox',
+                    'conversion_status' => 'not_required',
+                    'indexing_status' => 'pending',
+                    'metadata' => [...$source->metadata, 'processing' => 'original'],
+                ]);
                 $intent->update(['status' => 'accepted']);
 
                 return $source;

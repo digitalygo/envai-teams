@@ -6,9 +6,13 @@ use App\Models\Chat;
 use App\Models\ChatAttachment;
 use App\Models\Completion;
 use App\Models\ContentCleanupIntent;
+use App\Services\Cleanup\ContentCleanupService;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Tests\Support\InteractsWithContentCleanup;
 use Tests\Support\InteractsWithTenancy;
+
+require_once __DIR__.'/../../../../../Support/ChatAttachmentFixtures.php';
 
 uses(InteractsWithTenancy::class, InteractsWithContentCleanup::class);
 
@@ -68,5 +72,36 @@ describe('Delete Chat endpoint', function (): void {
             ->assertNotFound();
 
         expect($chat->fresh()->deleted_at)->toBeNull();
+    });
+
+    it('physically cleans accepted native snapshots while retaining completion metadata', function (): void {
+        setupChatAttachments($this);
+        $source = uploadChatAttachment($this, 'delete-snapshot-upload', 'Private accepted snapshot');
+        $prepared = $this->withToken('attachment-service')->postJson('/api/v1/internal/chat-attachments/resolve', [
+            'project_id' => $this->project->id,
+            'api_key_id' => $this->key->id,
+            'workspace_id' => $this->workspace->id,
+            'chat_id' => $this->chat->id,
+            'message' => 'Read the original',
+            'attachment_ids' => [$source->id],
+            'idempotency_key' => 'delete-snapshot-input',
+        ])->assertOk();
+        $inputId = $prepared->json('data.input_id');
+        DB::table('chat_message_inputs')->where('id', $inputId)->update(['accepted_at' => now()]);
+        $privateFiles = json_decode((string) DB::table('chat_message_inputs')->where('id', $inputId)->value('private_files'), true, 64, JSON_THROW_ON_ERROR);
+        Storage::disk('attachment-test')->assertExists($privateFiles[0]['storage_key']);
+        $completion = $this->seedCompletion($this->project, $this->workspace, $this->chat, $this->key);
+
+        $response = $this->withToken($this->token)
+            ->deleteJson('/api/v1/workspaces/'.$this->workspace->id.'/chats/'.$this->chat->id)
+            ->assertOk()
+            ->assertJsonPath('data.cleanup.0.status', ContentCleanupIntent::STATUS_PENDING);
+        $cleanupIntentId = $response->json('data.cleanup.0.id');
+
+        expect(app(ContentCleanupService::class)->processDue())->toBe(1)
+            ->and(ContentCleanupIntent::query()->whereKey($cleanupIntentId)->value('status'))->toBe(ContentCleanupIntent::STATUS_COMPLETED)
+            ->and(DB::table('chat_message_inputs')->where('id', $inputId)->exists())->toBeFalse()
+            ->and(Completion::query()->whereKey($completion->getKey())->exists())->toBeTrue();
+        Storage::disk('attachment-test')->assertMissing($privateFiles[0]['storage_key']);
     });
 });
