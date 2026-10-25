@@ -5,6 +5,8 @@ import (
 	"errors"
 	"sync"
 	"sync/atomic"
+
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 )
 
 const DefaultDeliveryInboxCapacity = 32
@@ -165,12 +167,22 @@ func (st *turnState) appendDeliveryInputs(inputs []SyntheticInput) {
 	for _, input := range inputs {
 		st.history = append(st.history, Message{Role: "user", Content: input.Content})
 	}
+	if len(inputs) > 0 {
+		st.syncHistory()
+	}
+}
+
+func (st *turnState) syncHistory() {
+	if st.req.ContextChanged != nil {
+		st.req.ContextChanged(cloneMessages(st.history))
+	}
 }
 
 func cloneMessages(messages []Message) []Message {
 	cloned := append([]Message(nil), messages...)
 	for i := range cloned {
 		cloned[i].ToolCalls = append([]ToolCall(nil), messages[i].ToolCalls...)
+		cloned[i].Files = append([]attachments.NativeFile(nil), messages[i].Files...)
 	}
 	return cloned
 }

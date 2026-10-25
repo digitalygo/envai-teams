@@ -437,8 +437,8 @@ func TestExecuteTurnTitleUncooperativeProviderNoLateMutation(t *testing.T) {
 	if usage["input_tokens"] != 0 || usage["output_tokens"] != 0 || usage["tool_calls"] != 0 {
 		t.Errorf("terminal usage = %v, want zero", usage)
 	}
-	if terminal.Payload["cost"] != 0.0 {
-		t.Errorf("terminal cost = %v, want 0", terminal.Payload["cost"])
+	if terminal.Payload["cost"] != nil || usage["cost_usd"] != nil || !frozen.CostUnknown {
+		t.Errorf("in-flight provider cost must stay unknown: terminal=%v usage=%v", terminal.Payload["cost"], usage)
 	}
 }
 

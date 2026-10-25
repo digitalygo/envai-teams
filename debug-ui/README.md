@@ -1,242 +1,118 @@
-# Debug ui
+# Debug UI (`debug-ui`)
 
-Pagina singola per provare le api del monorepo senza client esterni: workspaces,
-agents, chats, stream SSE e risoluzione manuale dei client tools.
+Single-page local developer diagnostic tool (`debug-ui/index.html` and `debug-ui/server.mjs`) for exercising workspaces, agents, teams, chats, ATP v3 Server-Sent Events (SSE) streams, and manual client-tool resolution without an external client application.
 
-## Avvio
+This tool is for local development and contract inspection only. It is not a production frontend or a hosted account portal. For public documentation and contributor workflows, see the [root README](../README.md), the [documentation index](../docs/index.md), [self-hosted getting started](../docs/getting-started/self-hosted.md), the [API reference](../docs/reference/api.md), and [testing](../docs/contributing/testing.md).
+
+## Running locally
+
+`debug-ui` requires Node.js on your `PATH` and uses only built-in Node modules (`node:http`, `node:https`, `node:fs/promises`, `node:url`, `node:test`, `node:vm`). There is no `package.json` and no npm install step.
+
+From `debug-ui/`:
 
 ```bash
 ./run.sh
 ```
 
-Lo script avvia `server.mjs` e inoltra le chiamate `/api/v1/*` all'edge
-configurato con `EDGE_URL`. Serve Node.js, nessuna dipendenza npm.
-Configurazione con variabili ambiente:
-
-- `HOST` (default `127.0.0.1`): indirizzo di bind del server. Per la prova VPN
-  scegli un IP specifico, non gli indirizzi wildcard `0.0.0.0` o `::`.
-- `PORT` (default `3333`): porta HTTP della pagina.
-- `EDGE_URL` (default `http://localhost:8111`): origine dell'edge che riceve le
-  chiamate `/api/v1/*`.
-- `OPEN_BROWSER` (default `1`): con `1` apre il browser all'avvio, con `0` resta
-  fermo.
-
-Esempio locale sulla rete VPN della macchina, con il debug ui sulla porta 3333
-e l'edge sulla porta 8111, senza apertura automatica del browser:
+Or directly from the repository root:
 
 ```bash
-export VPN_HOST="indirizzo-vpn"
-HOST="$VPN_HOST" PORT=3333 EDGE_URL="http://$VPN_HOST:8111" OPEN_BROWSER=0 ./run.sh
+node debug-ui/server.mjs
 ```
 
-Sostituisci `indirizzo-vpn` nel primo comando con l'indirizzo VPN della macchina
-(ad esempio quello usato dall'edge per il traffico di prova): i valori di `HOST`
-ed `EDGE_URL` vanno sempre citati o passati via variabile, così il placeholder
-non viene interpretato come ridirezione shell. In alternativa ometti `HOST` per
-restare su `127.0.0.1`.
+`server.mjs` serves `debug-ui/index.html` on `GET /` and proxies `/api/v1/*` requests to `EDGE_URL`.
 
-## Titolo automatico e rename della chat
+### Environment variables
 
-Il gateway genera e salva il titolo della chat prima della prima risposta
-dell'agente quando manca, e l'orchestratore può rinominarla durante il turno con
-il tool `set_chat_title`. La pagina riflette entrambi i casi senza ricaricare:
+- `HOST` (default `127.0.0.1`): bind address for `server.mjs`. For VPN testing on a developer machine, bind a specific interface address rather than `0.0.0.0` or `::`.
+- `PORT` (default `3333`): HTTP port for the local server.
+- `EDGE_URL` (default `http://localhost:8111`): upstream origin that receives proxied `/api/v1/*` requests.
+- `OPEN_BROWSER` (default `1`, used by `run.sh`): opens the page in a browser on startup when set to `1`; set to `0` for headless runs.
 
-- La riga nella lista chat e l'intestazione del pannello mostrano `chat.title`
-  quando è una stringa non vuota, altrimenti restano il nome e poi l'id. Gli id
-  delle chat restano sempre visibili nella riga e nel pannello.
-- Durante lo stream della chat selezionata, l'evento `chat.title.updated`
-  aggiorna la risorsa in cache, l'intestazione e la riga della lista sul posto:
-  la selezione non cambia e il focus non viene perso.
-- L'attività mostra `Chat title updated` con il titolo come testo semplice, senza
-  markup eseguibile.
-- I duplicati cadono sul dedup già presente per id evento. Gli eventi di un'altra
-  chat e i payload con titolo mancante, non stringa o vuoto vengono ignorati e
-  non toccano il turno attivo.
-- Un evento vecchio non riporta mai indietro il titolo più recente, nemmeno quando
-  arriva mentre la lista chat si sta aggiornando.
+Example binding to a specific VPN interface on port `3333` against an edge proxy on port `8111` without opening a browser:
 
-Per provare il titolo senza backend, con dati sintetici e senza chiavi, incolla
-nella console del browser dopo l'apertura della pagina:
+```bash
+export VPN_HOST="192.0.2.10"
+HOST="$VPN_HOST" PORT=3333 EDGE_URL="http://$VPN_HOST:8111" OPEN_BROWSER=0 ./debug-ui/run.sh
+```
+
+## Authentication and proxy security
+
+- **Manual Bearer token**: the page does not perform automatic login or embed credentials. Paste an Envai Bearer JWT API key (`envai_sk_...`) into the API key field and click **Test**.
+- **Browser storage**: the pasted key is stored in browser `localStorage` under `envai-debug-api-key` and sent only to the local `debug-ui` proxy. Do not paste production API keys.
+- **Origin-form proxy guard**: `server.mjs` forwards only origin-form request targets starting with `/api/v1/` (rejecting absolute URLs, scheme-relative `//` targets, backslashes, or malformed request targets with `400 Invalid request target`, and returning `404 Not found` for any path other than `/` and `/api/v1/*`). Only `authorization`, `content-type`, `accept`, and `x-envai-contract-version` request headers are forwarded to `EDGE_URL`.
+
+## Manual client-tool workflow
+
+1. Paste a Bearer JWT API key in the top bar and click **Test**.
+2. Register a user-scoped client tool in the **Client tools** panel (`POST /api/v1/tools`).
+3. Authorize an agent definition to call that tool by including its name in **External tools enabled**.
+4. Open a chat and send a message. When an agent invokes the client tool, a pending card appears with the arguments and EdDSA signature metadata.
+5. Paste the tool output string into the card and click **Resolve** (`POST /api/v1/atp/v3/chats/{chat_id}/tool-output`).
+
+## ATP contract v3, costs, and chat titles
+
+- **Contract v3 negotiation**: all five ATP operations issued by the page (`messages`, `events`, `cancel`, `steer`, and `tool-output`) call `/api/v1/atp/v3/chats/...` with `X-Envai-Contract-Version: 3`. `server.mjs` forwards the header and the page accepts a successful response only when the response header `X-Envai-Contract-Version` is exactly `3` before decoding JSON or reading SSE frames. Control-plane CRUD calls remain under `/api/v1`.
+- **Legacy rejection and unknown costs**: legacy execution mutations fail with `426`, and a finite legacy v2 replay (`X-Envai-Contract-Version: 2`) is never treated as a live stream. Missing, `null`, or non-numeric cost fields render as `Unknown` in turn, chat, and agent summaries, whereas an explicit numeric zero renders as `$0.00`.
+- **Chat title updates**: the gateway generates a title on the first turn when none is stored and the orchestrator can rename the chat with `set_chat_title`. Chat list rows and the active panel header display `chat.title` when non-empty (falling back to name and ID while keeping chat IDs visible). Incoming `chat.title.updated` events update the cached chat, header, and list row in place as escaped plain text without losing selection or focus, and stale or duplicate events never roll back a newer title.
+
+## Scheduled wakeups (cron)
+
+A cron wakeup arrives on the same ATP v3 stream in one of two shapes:
+
+- **New turn**: `turn.started` with `source: "cron"` followed by `chat.cron.wakeup` with `dispatch_mode: "turn_started"`.
+- **Injected into an active turn**: only `chat.cron.wakeup` with `dispatch_mode: "turn_injected"`, with no second `turn.started`.
+
+`source` is optional, and an absent value means a human message. The page renders no human bubble for `turn.started` with `source: "cron"`, shows one **Cron wakeup** row per `chat.cron.wakeup` occurrence even when replay repeats the event, adds no transcript row for a wakeup payload that misses a required field or carries an unknown `target_mode` or `dispatch_mode`, and ignores cron events that belong to a chat other than the selected one. The **Show cron messages** checkbox hides only the wakeup rows. The `agent.*` and `turn.*` lifecycle events keep their normal form. The page has no create control: schedules are created by the native `cron` tool and managed through the control-plane cron API (`GET`, `PATCH`, and `DELETE` under `/api/v1/workspaces/{workspace_id}/crons`).
+
+To exercise the path without a backend, paste this synthetic snippet in the browser console after the page opens. It feeds the render functions directly, so it bypasses the wire validator and is a DOM render check, not a wire example:
 
 ```js
-state.selectedChat = { id: 'cht_demo', name: 'Chat', team_id: 'team_demo' };
+const chatId = 'cht_01J5ABCDEFGHJKMNPQRSTVWXY1';
+const turnId = 'cmpl_01J5ABCDEFGHJKMNPQRSTVWXY4';
+const root = { instance_id: 'ag_01J5ABCDEFGHJKMNPQRSTVWXY5', name: 'orchestrator', role: 'orchestrator', parent_id: null };
+state.selectedChat = { id: chatId, name: 'Chat', team_id: 'team_01J5ABCDEFGHJKMNPQRSTVWXY2' };
 state.chats = [state.selectedChat];
 renderChatList();
 renderTurnControls();
-addEvent({ v: 2, id: 'evt_demo_1', seq: 1, ts: '2026-10-12T10:00:00Z', chat_id: 'cht_demo', turn_id: null, agent: null, type: 'chat.title.updated', data: { title: 'Titolo aggiornato' } });
+addEvent({ v: 3, id: 'evt_01J5ABCDEFGHJKMNPQRSTVWXY6', seq: 1, ts: '2026-10-14T09:30:01Z', chat_id: chatId, turn_id: turnId, agent: null, type: 'turn.started', data: { turn_id: turnId, input: 'Summarize the wiki updates.', source: 'cron' } });
+addEvent({ v: 3, id: 'evt_01J5ABCDEFGHJKMNPQRSTVWXY7', seq: 2, ts: '2026-10-14T09:30:01Z', chat_id: chatId, turn_id: turnId, agent: null, type: 'chat.cron.wakeup', data: { cron_id: 'cron_01J5ABCDEFGHJKMNPQRSTVWXY1', occurrence_id: 'occ_01J5ABCDEFGHJKMNPQRSTVWXY2', scheduled_at: '2026-10-14T09:30:00Z', delivered_at: '2026-10-14T09:30:01Z', prompt: 'Summarize the wiki updates.', target_mode: 'same_chat', dispatch_mode: 'turn_started' } });
+addEvent({ v: 3, id: 'evt_01J5ABCDEFGHJKMNPQRSTVWXY8', seq: 3, ts: '2026-10-14T09:30:02Z', chat_id: chatId, turn_id: turnId, agent: root, type: 'agent.started', data: { name: 'orchestrator', role: 'orchestrator', model: 'openrouter/model', parent_id: null } });
 ```
 
-## Risvegli programmati (cron)
+## Testing and coverage
 
-Un risveglio arriva sullo stesso stream in due pezzi: `turn.started` con
-`source: "cron"` quando apre un turno nuovo, oppure il solo
-`chat.cron.wakeup` dentro il turno attivo con `dispatch_mode:
-"turn_injected"`, senza un secondo `turn.started`. Il filtro UI riguarda solo
-il messaggio automatico: `turn.started` con `source: cron` non è un messaggio
-umano e `chat.cron.wakeup` va mostrato una volta sola, anche quando il replay
-ripete l'evento. I lifecycle `agent.*` e `turn.*` restano quelli normali.
-
-Per provare il percorso senza backend, con dati sintetici e senza chiavi,
-incolla nella console del browser dopo l'apertura della pagina:
-
-```js
-const chatId = 'cht_01j5abcdefghjkmnpqrstvwxyz';
-const turnId = 'cmpl_01j5abcdefghjkmnpqrstvwxyK';
-const root = { instance_id: 'ag_01j5abcdefghjkmnpqrstvwxyN', name: 'orchestrator', role: 'orchestrator', parent_id: null };
-addEvent({ v: 2, id: 'evt_01j5abcdefghjkmnpqrstvwxyK', seq: 1, ts: '2026-10-14T09:30:01Z', chat_id: chatId, turn_id: turnId, agent: null, type: 'turn.started', data: { turn_id: turnId, input: 'Riassumi le novità della wiki di oggi.', source: 'cron' } });
-addEvent({ v: 2, id: 'evt_01j5abcdefghjkmnpqrstvwxy2', seq: 2, ts: '2026-10-14T09:30:01Z', chat_id: chatId, turn_id: turnId, agent: null, type: 'chat.cron.wakeup', data: { cron_id: 'cron_01j5abcdefghjkmnpqrstvwxyz', occurrence_id: 'occ_01j5abcdefghjkmnpqrstvwxyz', scheduled_at: '2026-10-14T09:30:00Z', delivered_at: '2026-10-14T09:30:01Z', prompt: 'Riassumi le novità della wiki di oggi.', target_mode: 'same_chat', dispatch_mode: 'turn_started' } });
-addEvent({ v: 2, id: 'evt_01j5abcdefghjkmnpqrstvwxyM', seq: 3, ts: '2026-10-14T09:30:02Z', chat_id: chatId, turn_id: turnId, agent: root, type: 'agent.started', data: { name: 'orchestrator', role: 'orchestrator', model: 'openrouter/model', parent_id: null } });
-```
-
-## Uso
-
-1. Incolla una bearer jwt api key nel campo dedicato e premi Test.
-2. Registra un client tool sul tuo account (sezione Client tools): i tool
-   sono user-scoped e condivisi tra i workspace del proprietario.
-3. Autorizza l'agente con i nomi dei tool nel campo External tools enabled del
-   pannello Agents.
-4. Apri una chat e invia un messaggio: quando il modello chiama un client tool
-   compare una card pending con args e signature.
-5. Incolla il risultato a mano nella textarea della card e premi Resolve.
-
-## Note di sicurezza
-
-Il bearer jwt incollato resta in `localStorage` del browser sotto la chiave
-`envai-debug-api-key` ed è inviato solo all'edge locale. Non incollare chiavi di
-produzione.
-
-La pagina non contiene token e non esegue login automatico: tutte le chiamate
-`/api/v1/*` passano dal bearer jwt che incolli tu. Il server binda solo
-l'indirizzo `HOST` scelto, quindi in locale esponi la pagina solo dove serve.
-
-Il proxy accetta solo target di richiesta in forma origin su `/api/v1/...`:
-target assoluti, relativi allo scheme o con host diverso dall'edge configurato
-vengono rifiutati con `400 Invalid request target` prima di qualsiasi inoltro,
-un target malformato viene rifiutato con lo stesso `400` e le altre path non
-note rispondono `404`, senza mai inoltrare il bearer jwt verso origini diverse
-da `EDGE_URL`.
-
-## Test e copertura
-
-I test coprono il JavaScript inline di `index.html` con `node:test` e `node:vm`,
-senza dipendenze npm. Comando dalla root del repo:
+Run the Node unit test suite (which executes the inline JavaScript from `debug-ui/index.html` inside `node:vm` alongside proxy and `run.sh` tests) from the repository root:
 
 ```bash
-node --test debug-ui/*.test.mjs
+make test-debug-ui
 ```
 
-Gli stessi test si eseguono con `make test-debug-ui`; `make test` esegue in
-sequenza Go, Laravel e debug UI.
+The same suite runs directly with `node --test debug-ui/*.test.mjs`.
 
-La copertura delle righe modificate si ottiene in due passi. Il report V8
-integrato copre i moduli di test (`test-harness.mjs`, `coverage-report.mjs`) e
-elenca anche `index.html`:
+Run the end-to-end HTTP contract test through `server.mjs` and the real Go gateway handlers (requires Go matching `apps/execution-plane/go.mod`, uses `debug-ui/gateway-fixture.go` via a temporary `go test -overlay` without modifying the Go module or calling paid providers):
 
 ```bash
-node --test --experimental-test-coverage debug-ui/*.test.mjs
+node debug-ui/gateway-contract.mjs -race
 ```
 
-La percentuale di `index.html` in quel report è però calcolata sull'intero
-documento, markup e stili compresi, e non filtra le righe modificate: è un
-riscontro rapido, non il numero del delta. Il numero autorevole sulle righe
-inline modificate viene dagli artifact grezzi di V8 e dal reporter con mapping:
+Measure executable delta line coverage on `debug-ui/index.html`, `debug-ui/test-harness.mjs`, and `debug-ui/coverage-report.mjs` using V8 coverage artifacts mapped back to `index.html` line numbers and reconciled against `git diff -U0` (default minimum gate `80%`, failing closed on unmapped executable lines):
 
 ```bash
 NODE_V8_COVERAGE=/tmp/envai-debug-ui-coverage node --test debug-ui/*.test.mjs
 node debug-ui/coverage-report.mjs /tmp/envai-debug-ui-coverage --check
 ```
 
-Mapping degli artifact: ogni file di test carica lo script inline dentro
-`node:vm` con `filename: debug-ui/index.html` e `lineOffset` pari alla riga di
-inizio dello script dentro il documento, quindi i range negli artifact
-`NODE_V8_COVERAGE` puntano allo stesso `index.html` con i numeri di riga inline
-originali. `debug-ui/coverage-report.mjs` riconcilia quei range (offsets sullo
-script inline estratto, poi riallineati sulle righe del documento) con le righe
-cambiate ricavate da `git diff -U0` e stampa per ogni riga modificata lo stato
-(covered, uncovered, non eseguibile, markup). Le righe eseguibili senza mapping
-di range v8 contano come uncovered nel denominatore: la percentuale non arriva
-mai a 100 per esclusione. `--check` fallisce sotto il minimo `--min` (default
-80) e anche quando restano righe eseguibili senza mapping. Lo stesso report
-misura il delta eseguibile di `test-harness.mjs` e `coverage-report.mjs` sugli
-stessi artifact e stampa la mappa artifact grezzi per file misurato. La
-verifica `verifyLineMapping` è eseguita anche dai test, così uno slittamento del
-mapping rompe la suite. Gli artifact V8 restano fuori dal repo, nella directory
-temporanea indicata in `/tmp`.
+### Browser console smoke snippet (no backend required)
 
-Oltre ai test del JavaScript inline, `debug-ui/server-runtime.test.mjs` copre
-`server.mjs` avviando child usa e gettamento fermati a fine test e misura le righe
-eseguibili del server sugli artifact V8 raccolti in una directory temporanea, con
-gate 80 e risultato atteso 100. `debug-ui/run-script.test.mjs` copre `run.sh` in
-modo comportamentale con un `node` falso nel `PATH`, visto che gli script shell
-non producono artifact V8.
-
-### Smoke browser senza autenticazione
-
-Avvia `node debug-ui/server.mjs`, apri `http://localhost:3333/` e incolla nella
-console del browser una sequenza di eventi deterministica che attraversa i
-percorsi inline reali: figlio fallito, tool in errore, compaction, escaping del
-markup e totali turno/chat. `addEvent` è globale nella pagina e non effettua
-chiamate di rete:
+After starting `node debug-ui/server.mjs` and opening `http://127.0.0.1:3333/`, you can exercise `chat.title.updated` rendering directly in the browser console without an API key or backend. The snippet uses a v3 envelope with valid synthetic IDs and the required `turn_id`. It feeds the page's render functions directly, so it bypasses the wire validator and is a DOM render check, not an SDK or wire example:
 
 ```js
-const chatId = 'cht_01J5ABCDEFGHJKMNPQRSTVWXY1';
-const turnId = 'cmpl_01J5ABCDEFGHJKMNPQRSTVWXY2';
-const root = { instance_id: 'ag_01J5ABCDEFGHJKMNPQRSTVWXY3', name: 'orchestrator', role: 'orchestrator', parent_id: null };
-const child = { instance_id: 'ag_01J5ABCDEFGHJKMNPQRSTVWXY4', name: 'researcher', role: 'member', parent_id: root.instance_id };
-const serverCallId = 'call_01J5ABCDEFGHJKMNPQRSTVWXY5';
-const clientCallId = 'tc_01J5ABCDEFGHJKMNPQRSTVWXY6';
-const kid = 'sig_01J5ABCDEFGHJKMNPQRSTVWXY7';
-const hostile = '<img src=x onerror=alert(1)>';
-const toolUsage = { input_tokens: 4, output_tokens: 1, cost_usd: 0.1, duration_ms: 10, sprite_ms: 0, tool_calls: 1 };
-const childUsage = { input_tokens: 4, output_tokens: 2, cost_usd: 0.2, duration_ms: 30, sprite_ms: 0, tool_calls: 2 };
-const rootUsage = { input_tokens: 8, output_tokens: 1, cost_usd: 0.3, duration_ms: 70, sprite_ms: 0, tool_calls: 0 };
-const turnUsage = { input_tokens: 12, output_tokens: 3, cost_usd: 0.5, duration_ms: 100, sprite_ms: 0, tool_calls: 2 };
-const chatUsage = { input_tokens: 60, output_tokens: 10, cost_usd: 2, duration_ms: 90100, sprite_ms: 0, tool_calls: 2 };
-const seq = { n: 0 };
-const crockford = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
-const suffix = (n) => crockford[Math.floor(n / 32)] + crockford[n % 32];
-const event = (type, agent, data) => ({
-  v: 2,
-  id: `evt_01J5ABCDEFGHJKMNPQRSTVWX${suffix(++seq.n)}`,
-  seq: seq.n,
-  ts: '2026-09-30T10:00:00Z',
-  chat_id: chatId,
-  turn_id: turnId,
-  agent,
-  type,
-  data
-});
-[
-  event('turn.started', null, { turn_id: turnId, input: 'smoke test ' + hostile }),
-  event('agent.started', root, { name: 'orchestrator', role: 'orchestrator', model: 'openrouter/model', parent_id: null }),
-  event('agent.delegated', root, { child_instance_id: child.instance_id, child_name: 'researcher', mode: 'foreground', title: 'smoke task', task: 'run the smoke task' }),
-  event('agent.started', child, { name: 'researcher', role: 'member', model: 'openrouter/model', parent_id: root.instance_id }),
-  event('agent.tool.start', child, { call_id: serverCallId, tool_name: 'read_wiki', kind: 'knowledge', args: { page: 'traffic' } }),
-  event('agent.tool.complete', child, { call_id: serverCallId, result: hostile, is_error: true, usage: toolUsage }),
-  event('agent.tool.request', child, { call_id: clientCallId, tool_name: 'my_tool', kind: 'client', args: { q: 1 }, signature: { alg: 'EdDSA', kid, sig: 'fixture-only-not-a-real-signature' } }),
-  event('agent.tool.result', child, { call_id: clientCallId, output: 'manual smoke output', is_error: false }),
-  event('agent.context.compacting', root, { turn_id: turnId, reason: 'tokens', context_tokens: 2200, threshold_tokens: 2000, window_tokens: 4000, threshold: 0.5 }),
-  event('agent.context.compacted', root, { turn_id: turnId, new_context: 'smoke summary', context_tokens: 2200 }),
-  event('agent.done', child, { status: 'failed', summary: 'smoke child failed', usage: childUsage, duration_ms: 30 }),
-  event('agent.text.done', root, { text: 'smoke root answer' }),
-  event('agent.done', root, { status: 'completed', summary: 'smoke root done', usage: rootUsage, duration_ms: 70 }),
-  event('turn.completed', null, { turn_id: turnId, usage: turnUsage, cost: 0.5, chat_usage: chatUsage, chat_cost: 2, finish_reason: 'completed' })
-].forEach(addEvent);
+state.selectedChat = { id: 'cht_01J5ABCDEFGHJKMNPQRSTVWXY1', name: 'Chat', team_id: 'team_01J5ABCDEFGHJKMNPQRSTVWXY2' };
+state.chats = [state.selectedChat];
+renderChatList();
+renderTurnControls();
+addEvent({ v: 3, id: 'evt_01J5ABCDEFGHJKMNPQRSTVWXY3', seq: 1, ts: '2026-10-12T10:00:00Z', chat_id: 'cht_01J5ABCDEFGHJKMNPQRSTVWXY1', turn_id: 'cmpl_01J5ABCDEFGHJKMNPQRSTVWXY4', agent: null, type: 'chat.title.updated', data: { title: 'Updated chat title' } });
 ```
 
-Il campo `signature` è un valore di fixture iniettato direttamente in
-`addEvent`: la pagina lo mostra senza verificarlo e non è una firma EdDSA
-valida. Gli id sono `xxx_<ulid>` ben formati, ma il payload non viene
-serializzato in rete.
-
-Esito atteso: riga `Orchestrator done: completed`, card `researcher` con stato
-`failed` e testo `done: failed` (nessuno stile di successo), riga tool `error`
-con il markup `<img ...>` mostrato come testo e non come elemento, card
-compaction `compacted` con summary, card client tool risolta con output
-autorevole, e barra usage con totali turno `15 tokens | $0.50` separati dai
-totali chat `70 tokens | $2.00`.
-
-Nota di test: il dedupe del replay ignora solo eventi duplicati per id e
-terminali duplicati per chiave `type:turn_id`. Non recupera lacune nel replay e
-non simula recovery: le righe `duplicates ignored` rendono visibile cosa è stato
-scartato.
+Full synthetic turn lifecycles (delegation, failed child, server tool error with HTML escaping, signed client-tool request and result, context compaction, and separate turn and chat usage totals) are covered by the existing tests in `debug-ui/*.test.mjs`, which are the maintained source of fixtures.

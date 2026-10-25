@@ -151,7 +151,7 @@ func newRestoreAPI(t *testing.T, store *gwContextStore) (*api, *chat.Manager) {
 
 func restoreRequest(t *testing.T, chatID, body string) *http.Request {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/chats/"+chatID+"/restore", strings.NewReader(body))
+	req := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/"+chatID+"/restore", strings.NewReader(body))
 	req = req.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
 	return req
 }
@@ -161,7 +161,7 @@ func restoreRequest(t *testing.T, chatID, body string) *http.Request {
 func serveRestore(t *testing.T, a *api, req *http.Request) *httptest.ResponseRecorder {
 	t.Helper()
 	r := chi.NewRouter()
-	r.Post("/api/v1/chats/{chat_id}/restore", http.HandlerFunc(a.restoreChat))
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/restore", http.HandlerFunc(a.restoreChat))
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 	return rec
@@ -296,11 +296,11 @@ func TestRestoreChatTurnInProgress(t *testing.T) {
 	t.Cleanup(provider.releaseOnce)
 
 	// Open a turn via the messages endpoint, routed like production.
-	msgReq := httptest.NewRequest(http.MethodPost, "/api/v1/chats/cht_1/messages", strings.NewReader(`{"message":"run"}`))
+	msgReq := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/cht_1/messages", strings.NewReader(`{"message":"run"}`))
 	msgReq = msgReq.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
 	msgRec := httptest.NewRecorder()
 	msgRouter := chi.NewRouter()
-	msgRouter.Post("/api/v1/chats/{chat_id}/messages", http.HandlerFunc(a.messagesChat))
+	msgRouter.Post("/api/v1/atp/v3/chats/{chat_id}/messages", http.HandlerFunc(a.messagesChat))
 	msgRouter.ServeHTTP(msgRec, msgReq)
 	if msgRec.Code != http.StatusAccepted {
 		t.Fatalf("messages status = %d, want 202", msgRec.Code)

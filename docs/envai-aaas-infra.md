@@ -1,5 +1,7 @@
 # Envai AaaS — infrastruttura
 
+**Status:** Infrastructure design background (Italian, v1.0). The split between the Laravel control plane, Go execution gateway, shared PostgreSQL, and Redis remains the architectural baseline, but some version numbers and route examples in this document predate ATP v3 and current deployment gates. For current reader paths, see the [documentation index](index.md), [system architecture](concepts/architecture.md), [authentication](reference/authentication.md), [deployment](self-hosting/deployment.md), and the [PostgreSQL and Redis deployment runbook](envai-aaas-postgres-redis-deployment.md).
+
 > documento infra — v1.0 — 9 agosto 2026
 > complementare a `envai-aaas-progetto.md`, copre solo infrastruttura, auth, db e rete
 

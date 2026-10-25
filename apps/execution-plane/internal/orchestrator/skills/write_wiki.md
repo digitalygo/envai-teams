@@ -1,30 +1,11 @@
 # How to write to the wiki
 
-The wiki grows in value only if it stays ordered, interlinked and free of invented content.
+Documentary RAW sources are immutable. Upload conversion and the platform inbox team own their lifecycle. Retrieval cannot rewrite, move, delete or reindex RAW sources, create categories, or maintain index.md, category YAML or log.md files.
 
-## Before writing
+When useful and permitted, retrieval may create an artifact under artifacts/ with create-if-absent or update an existing artifact with its stable identity and expected revision. Read the current artifact before an update. Cite pertinent sources and distinguish documented facts from inferences. An answer does not require an artifact.
 
-1. Explore with `wiki_ls`: a page on the same topic may already exist (update it, do not create a duplicate).
-2. If you need to add a fact, check with `wiki_read` what the page already says and integrate rather than blind-overwriting.
+Every write needs a mutation_id. Identical retries keep it; a changed payload needs a new ID. On revision_conflict or lease_lost, reread and reassess the current document. Do not merge or replay stale text automatically. Check mutation status after an ambiguous response before proposing another write.
 
-## Page structure
+Request category associations separately with wiki_request_artifact_reference. The category must already exist. Retrieval reference requests return queued/accepted and apply asynchronously; query wiki_mutation_status for applied, rejected or failed. Never claim queued means applied. Deleted categories and artifacts are never implicitly recreated.
 
-- **Page name**: descriptive and stable, prefer `kebab-case` or a short memorable form. The name is the identifier used by `wiki_read`/`wiki_write`.
-- **Markdown content**. Open with a title or a one-line summary; key facts at the top, details below.
-- **Optional frontmatter** at the top for date and sources, e.g.:
-  ```
-  ---
-  updated: YYYY-MM-DD
-  sources: [who said it / where the fact comes from]
-  ---
-  ```
-- **Cross-references**: when you mention a concept that has its own page, reference it by name (e.g. "see `decisioni-ci`"), so the wiki stays navigable. At least one outbound link per page.
-- **Verified facts only**: never write invented content or pseudo-citations. If you don't know, don't write.
-
-## Update rules
-
-- Update instead of duplicating: if a fact is already covered, extend the existing page.
-- Contradictions: if new information conflicts with a page, do not silently overwrite; report both positions (with dates) or flag the contradiction.
-- Thresholds: create a page only for durable, workspace-relevant topics, not for passing mentions.
-- **Do not write to the wiki's `index` or `log`**: they are managed upstream. You write content pages or the summaries you are asked for.
-- Write clean, concise markdown: a page must stay readable in a few seconds; if it exceeds ~200 lines, consider splitting it.
+The platform outbox team alone may delete artifacts or synchronously remove their references during cleanup. It has priority for the next artifact commit; an already-applying commit finishes normally. Retrieval may continue during cleanup, including from older conversation context. There is no workspace-wide write pause or semantic context fence.

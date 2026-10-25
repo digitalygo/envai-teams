@@ -1,112 +1,68 @@
-# Envai AaaS — agents as a service
+# Envai Teams
 
-Monorepo: **Laravel control plane** (`apps/control-plane/`, `docs/envai-aaas-*.md`) + **Go execution plane** (`apps/execution-plane/`, `infra/edge/`). Stream never through php. Single Postgres via PgBouncer, JWT long-lived with JWKS.
+Envai Teams is an HTTP and Server-Sent Events (SSE) API platform for configuring and running coordinated teams of large language model agents. The monorepo pairs a Laravel 13 control plane (`apps/control-plane/`, PHP 8.5) with a Go 1.26 execution gateway (`apps/execution-plane/`) backed by PostgreSQL and Redis. Configuration and CRUD requests go to the control plane, while Agent Team Protocol v3 (ATP v3) turn execution and event streams are served directly by the Go gateway without passing through PHP.
 
-See `docs/envai-aaas-progetto.md` (product v0.7), `docs/envai-aaas-infra.md` (infra v1.0), `docs/envai-aaas-orchestrazione.md` (orchestrator→subagent), `docs/envai-aaas-direttive.md` (directives), `docs/agent-team-protocol.md` (ATP) and `docs/envai-api-sdk-foundation.md` (language-neutral SDK foundation). See `AGENTS.md` for contributor rules.
+## Choose your starting path
 
-## Quick start
+Pick the entry guide that matches how you are accessing Envai Teams. Both paths set the same shell variables (`BASE_URL` and `ENVAI_API_KEY`) and feed a single shared API tutorial:
 
-```bash
-cp .env.example .env
-make install   # pgsql+redis up, composer install, key:generate, migrate
-make up        # control-plane :80, gateway :8081, pgbouncer :6432
-make artisan ARGS="migrate --help"
-make test
-```
+- Use an Envai-hosted service without installing or operating the server stack: start with [Hosted quickstart](docs/getting-started/hosted.md), then run [First agent team](docs/getting-started/first-agent-team.md).
+- Operate your own server for local evaluation or self-managed deployment: start with [Self-hosted overview](docs/getting-started/self-hosted.md), follow [Local installation](docs/getting-started/installation.md) for a workstation stack or review [Deployment](docs/self-hosting/deployment.md) for non-local environments, and then run [First agent team](docs/getting-started/first-agent-team.md).
 
-With edge proxy (single entrypoint :8080 -> path routing, stream bypasses php):
+## Documentation
 
-```bash
-make up-edge
-```
+Start at the [documentation index](docs/index.md) or jump directly to a topic:
 
-## Makefile (replaces sail)
+- Getting started: [Hosted quickstart](docs/getting-started/hosted.md), [Self-hosted overview](docs/getting-started/self-hosted.md), [Local installation](docs/getting-started/installation.md), and [First agent team](docs/getting-started/first-agent-team.md)
+- Concepts: [Architecture](docs/concepts/architecture.md), [Agents and teams](docs/concepts/agents-and-teams.md), and [Chats and turns](docs/concepts/chats-and-turns.md)
+- Integration guides: [Client tools](docs/guides/client-tools.md), [Workspace knowledge](docs/guides/workspace-knowledge.md), and [Image generation](docs/guides/image-generation.md)
+- Reference: [HTTP API reference](docs/reference/api.md), [Authentication](docs/reference/authentication.md), [Models](docs/reference/models.md), [Configuration](docs/reference/configuration.md), and [Errors](docs/reference/errors.md)
+- Canonical specifications and schemas: [Agent Team Protocol specification](docs/agent-team-protocol.md), [contracts package overview](packages/contracts/README.md), [combined OpenAPI 3.1 contract](packages/contracts/openapi.yaml), and [ATP v3 event JSON Schema](packages/contracts/events.json)
+- Self-hosting operations: [Deployment](docs/self-hosting/deployment.md), [Upgrades](docs/self-hosting/upgrades.md), and [Troubleshooting](docs/self-hosting/troubleshooting.md)
+- Contributing: [Development workflow](docs/contributing/development.md), [Testing](docs/contributing/testing.md), [contributing guidelines](.github/CONTRIBUTING.md), and [agent instructions](AGENTS.md)
 
-| Command | What |
-|---|---|
-| `make up` / `make down` / `make restart` / `make ps` / `make logs` | lifecycle |
-| `make artisan ARGS="migrate"` / `make php ARGS="--version"` | run inside control-plane |
-| `make test` / `make pint` | pest + pint |
-| `make composer ARGS="require ..."` / `make npm ARGS="install"` | inside control-plane |
-| `make gateway` / `make gateway-logs` / `make go ARGS="version"` | Go gateway |
+The `docs/` directory also retains repository engineering runbooks and historical Italian design notes, including [product architecture notes](docs/envai-aaas-progetto.md), [infrastructure notes](docs/envai-aaas-infra.md), [orchestration notes](docs/envai-aaas-orchestrazione.md), [runtime prompt directives](docs/envai-aaas-direttive.md), and [SDK foundation notes](docs/envai-api-sdk-foundation.md). When older design notes differ from the wire contract, [Agent Team Protocol specification](docs/agent-team-protocol.md) and `packages/contracts/` are authoritative.
 
-Former `vendor/bin/sail` is replaced by `make`. If you still have `sail` in `apps/control-plane/sail`, ignore it.
-
-## Structure
+## Repository layout
 
 ```text
-envai-teams/                       # monorepo root (this repo)
-├── apps/control-plane/            # Laravel php 8.5 — control plane, owner of migrations
-│   ├── app/Actions/v1/Image/      # image generation (7 providers already merged)
-│   ├── docker/8.5/                # Sail php image
-│   └── database/migrations/
-├── apps/execution-plane/          # Go — gateway + team + fake filesystem + Sprites
+envai-teams/
+├── apps/control-plane/
+│   ├── app/Actions/
+│   ├── app/Http/Requests/
+│   ├── app/Http/Resources/
+│   ├── database/migrations/
+│   ├── docker/8.5/
+│   ├── routes/api.php
+│   └── tests/Feature/Http/Actions/
+├── apps/execution-plane/
 │   ├── cmd/gateway/
-│   └── internal/{gateway,orchestrator,subagent,fakesystem,sprites,completions}/
-├── packages/contracts/            # shared OpenAPI + event types
-├── packages/fake-filesystem/      # (Go module, digitalygo/fake-filesystem-for-agents)
-├── infra/edge/Caddyfile           # path routing: /api/v1/* -> php, /api/v1/chat|completions -> Go
-├── compose.yaml                   # root, all services + pgbouncer + edge
-├── Makefile                       # replaces sail
-└── docs/envai-aaas-*.md
+│   └── internal/
+├── packages/contracts/
+├── infra/edge/Caddyfile
+├── compose.yaml
+├── Makefile
+└── docs/
 ```
 
-## Services & ports (see compose.yaml)
+## Local operator and contributor commands
 
-| Service | Port |
-|---|---|
-| control-plane (Laravel) | `APP_PORT` 80 |
-| gateway (Go) | `GATEWAY_PORT` 8081 |
-| edge (Caddy, profile `edge`) | `EDGE_PORT` 8080 |
-| pgsql (Postgres 18) | `FORWARD_DB_PORT` 5432 |
-| pgbouncer (Go via :6432) | `FORWARD_PGBOUNCER_PORT` 6432 |
-| redis | `FORWARD_REDIS_PORT` 6379 |
-| mailpit | `1025` + `8025` |
+The root `Makefile` is the single entrypoint for local commands; do not use `vendor/bin/sail`. Run `make help` for the full list. See [Local installation](docs/getting-started/installation.md) for host prerequisites, Podman and Docker Compose usage, and `.env` setup, and [Development workflow](docs/contributing/development.md) for code conventions.
 
-## Laravel API app template (base)
+`make test` runs the Go, Laravel, and debug UI suites. It needs Node.js on the host and a safe testing database, so read [Testing](docs/contributing/testing.md) before running it.
 
-Starter template for building Laravel APIs with an **action-first** architecture.
+## Services and default local ports
 
-## What this template includes
-
-- **Laravel 13** (PHP ^8.4, Sail runtime: PHP 8.5)
-- PostgreSQL 18 (Alpine) + Redis (Alpine) + Mailpit — defined in `compose.yaml` (root, with pgbouncer + gateway + edge)
-- Pest 4, Pint, Boost
-- `digitalygo/laravel-action-request` for fast API endpoint scaffolding
-
-## Useful commands (via Makefile, not sail)
-
-```bash
-make test --compact          # was vendor/bin/sail artisan test
-make pint                    # was vendor/bin/sail bin pint --dirty
-make up                      # was vendor/bin/sail up -d
-make down                    # was vendor/bin/sail stop
-make artisan ARGS="migrate"  # was vendor/bin/sail artisan migrate
-```
-
-## Reference structure
-
-| Directory / file | Purpose |
-|---|---|
-| `apps/control-plane/app/Actions/` | Action-first API endpoints |
-| `apps/control-plane/app/Http/Requests/` | Form Requests |
-| `apps/control-plane/app/Http/Resources/` | API Resources |
-| `apps/control-plane/tests/Feature/Http/Actions/` | Action feature tests |
-| `apps/control-plane/routes/api.php` | Route-to-Action bindings |
-| `packages/contracts/openapi.yaml` | Combined OpenAPI 3.1 contract for both planes |
-| `packages/contracts/events.json` | ATP event envelope and payload schemas |
-| `docs/agent-team-protocol.md` | ATP narrative specification |
-| `docs/envai-api-sdk-foundation.md` | Language-neutral SDK implementation base |
-| `compose.yaml` | Docker Compose at root |
-| `apps/control-plane/docker/8.5/` | Sail PHP 8.5 runtime |
+| Service | Default host port | Variable |
+| --- | --- | --- |
+| `control-plane` (Laravel 13, PHP 8.5) | `80` | `APP_PORT` |
+| `gateway` (Go 1.26 execution plane) | `8081` | `GATEWAY_PORT` |
+| `edge` (Caddy path router, `edge` profile) | `8111` | `EDGE_PORT` |
+| `pgsql` (PostgreSQL 18) | `5432` | `FORWARD_DB_PORT` |
+| `pgbouncer` (transaction pooler for Go) | `6432` | `FORWARD_PGBOUNCER_PORT` |
+| `redis` (Redis) | `6379` | `FORWARD_REDIS_PORT` |
+| `mailpit` | `1025` and `8025` | `FORWARD_MAILPIT_PORT` and `FORWARD_MAILPIT_DASHBOARD_PORT` |
 
 ## Contributing
 
-Before contributing, read:
-
-- `.github/CONTRIBUTING.md`
-- `AGENTS.md`
-
-## License
-
-Distributed under the MIT License.
+Read [Development workflow](docs/contributing/development.md), [Testing](docs/contributing/testing.md), [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md), and [AGENTS.md](AGENTS.md) before opening a pull request.

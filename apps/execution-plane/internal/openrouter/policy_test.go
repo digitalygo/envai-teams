@@ -35,6 +35,7 @@ var canonicalTrustedProviders = []string{
 	"reka",
 	"relace",
 	"sakana",
+	"scaledown",
 	"seed",
 	"stepfun",
 	"tencent",
@@ -61,8 +62,8 @@ var excludedUntrustedProviderSlugs = []string{
 
 func TestTrustedProvidersPinsExactCanonicalList(t *testing.T) {
 	got := TrustedProviders()
-	if len(got) != 36 {
-		t.Fatalf("TrustedProviders() has %d slugs, want exactly 36", len(got))
+	if len(got) != 37 {
+		t.Fatalf("TrustedProviders() has %d slugs, want exactly 37", len(got))
 	}
 	if !slices.Equal(got, canonicalTrustedProviders) {
 		t.Fatalf("TrustedProviders() = %v, want %v", got, canonicalTrustedProviders)
@@ -141,13 +142,31 @@ func TestPolicyWireJSONIsExplicit(t *testing.T) {
 		t.Fatalf("policy JSON keys = %v, want exactly only and allow_fallbacks", body)
 	}
 	only, ok := body["only"].([]any)
-	if !ok || len(only) != 36 {
-		t.Fatalf("policy JSON only = %v, want a 36-element array", body["only"])
+	if !ok || len(only) != 37 {
+		t.Fatalf("policy JSON only = %v, want a 37-element array", body["only"])
 	}
 	if body["allow_fallbacks"] != true {
 		t.Fatalf("policy JSON allow_fallbacks = %v, want true", body["allow_fallbacks"])
 	}
 	if _, ok := body["order"]; ok {
 		t.Fatalf("policy JSON must not pin an order: %v", body)
+	}
+}
+
+func TestSummaryPolicyScopesScaleDownWithoutChangingOrdinaryPolicy(t *testing.T) {
+	summary := SummaryPolicy()
+	if !slices.Equal(summary.Only, []string{"scaledown"}) {
+		t.Fatalf("summary only = %v", summary.Only)
+	}
+	if summary.AllowFallbacks == nil || *summary.AllowFallbacks {
+		t.Fatalf("summary allow_fallbacks = %v, want explicit false", summary.AllowFallbacks)
+	}
+	summary.Only[0] = "mutated"
+	if !slices.Equal(SummaryPolicy().Only, []string{"scaledown"}) {
+		t.Fatal("summary policy shared its only slice")
+	}
+	ordinary := Policy()
+	if !slices.Equal(ordinary.Only, canonicalTrustedProviders) || ordinary.AllowFallbacks == nil || !*ordinary.AllowFallbacks {
+		t.Fatalf("ordinary policy = %+v", ordinary)
 	}
 }

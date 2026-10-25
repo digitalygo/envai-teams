@@ -1,0 +1,199 @@
+package gateway
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/decisions"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func configureWikiTest(t *testing.T) {
+	t.Helper()
+	for key, value := range map[string]string{"WIKI_ENABLED": "true", "WIKI_CONTROL_PLANE_URL": "http://127.0.0.1:1", "WIKI_SERVICE_TOKEN": "fixture", "FAKESYSTEM_API_URL": "http://127.0.0.1:1", "FAKESYSTEM_MANAGED_TOKEN": "fixture", "FAKESYSTEM_OUTBOX_TOKEN": "fixture", "WIKI_MAINTENANCE_MODEL": "fixture/model", "WIKI_SUPERVISOR_MODEL": "", "WIKI_SUBAGENT_MODEL": "", "WIKI_DECISIONS_MODEL": "", "WIKI_SUMMARY_MODEL": "", "WIKI_SUMMARY_PROMPT_VERSION": "", "OPENROUTER_API_KEY": "fixture-not-a-credential", "EXECUTION_USAGE_REDIS_PREFIX": "test:wiki"} {
+		t.Setenv(key, value)
+	}
+}
+
+func configureWikiModels(t *testing.T) {
+	t.Helper()
+	for key, value := range map[string]string{"WIKI_ENABLED": "true", "WIKI_CONTROL_PLANE_URL": "http://127.0.0.1:1", "WIKI_SERVICE_TOKEN": "fixture", "FAKESYSTEM_API_URL": "http://127.0.0.1:1", "FAKESYSTEM_MANAGED_TOKEN": "fixture", "FAKESYSTEM_OUTBOX_TOKEN": "fixture", "OPENROUTER_API_KEY": "fixture-not-a-credential", "WIKI_SUPERVISOR_MODEL": "", "WIKI_SUBAGENT_MODEL": "", "WIKI_MAINTENANCE_MODEL": "", "WIKI_DECISIONS_MODEL": "", "WIKI_SUMMARY_MODEL": "", "WIKI_SUMMARY_PROMPT_VERSION": ""} {
+		t.Setenv(key, value)
+	}
+}
+
+func TestWikiRoleModelResolution(t *testing.T) {
+	t.Run("disabled mode requires no role models", func(t *testing.T) {
+		configureWikiModels(t)
+		t.Setenv("WIKI_ENABLED", "false")
+		config, err := wikiConfigFromEnv()
+		if err != nil || config.SupervisorModel != "" || config.SubagentModel != "" {
+			t.Fatal(config, err)
+		}
+		if config.DecisionsModel != decisions.Model {
+			t.Fatal(config)
+		}
+	})
+	t.Run("enabled mode requires both role models", func(t *testing.T) {
+		configureWikiModels(t)
+		if _, err := wikiConfigFromEnv(); err == nil {
+			t.Fatal("missing roles accepted")
+		}
+		t.Setenv("WIKI_SUPERVISOR_MODEL", "supervisor/model")
+		if _, err := wikiConfigFromEnv(); err == nil {
+			t.Fatal("missing subagent model accepted")
+		}
+		t.Setenv("WIKI_SUPERVISOR_MODEL", "")
+		t.Setenv("WIKI_SUBAGENT_MODEL", "subagent/model")
+		if _, err := wikiConfigFromEnv(); err == nil {
+			t.Fatal("missing supervisor model accepted")
+		}
+	})
+	t.Run("legacy model feeds both roles independently", func(t *testing.T) {
+		configureWikiModels(t)
+		t.Setenv("WIKI_MAINTENANCE_MODEL", "legacy/model")
+		config, err := wikiConfigFromEnv()
+		if err != nil || config.SupervisorModel != "legacy/model" || config.SubagentModel != "legacy/model" {
+			t.Fatal(config, err)
+		}
+	})
+	t.Run("explicit role models win and trim whitespace", func(t *testing.T) {
+		configureWikiModels(t)
+		t.Setenv("WIKI_MAINTENANCE_MODEL", "legacy/model")
+		t.Setenv("WIKI_SUPERVISOR_MODEL", "  supervisor/model  ")
+		t.Setenv("WIKI_SUBAGENT_MODEL", "\tsubagent/model\n")
+		config, err := wikiConfigFromEnv()
+		if err != nil || config.SupervisorModel != "supervisor/model" || config.SubagentModel != "subagent/model" {
+			t.Fatal(config, err)
+		}
+	})
+	t.Run("whitespace only role falls back independently", func(t *testing.T) {
+		configureWikiModels(t)
+		t.Setenv("WIKI_MAINTENANCE_MODEL", "legacy/model")
+		t.Setenv("WIKI_SUPERVISOR_MODEL", "   ")
+		t.Setenv("WIKI_SUBAGENT_MODEL", "  subagent/model  ")
+		config, err := wikiConfigFromEnv()
+		if err != nil || config.SupervisorModel != "legacy/model" || config.SubagentModel != "subagent/model" {
+			t.Fatal(config, err)
+		}
+	})
+	t.Run("partial explicit role never inherits the sibling role", func(t *testing.T) {
+		configureWikiModels(t)
+		t.Setenv("WIKI_MAINTENANCE_MODEL", "legacy/model")
+		t.Setenv("WIKI_SUPERVISOR_MODEL", "supervisor/model")
+		config, err := wikiConfigFromEnv()
+		if err != nil || config.SupervisorModel != "supervisor/model" || config.SubagentModel != "legacy/model" {
+			t.Fatal(config, err)
+		}
+		configureWikiModels(t)
+		t.Setenv("WIKI_MAINTENANCE_MODEL", "legacy/model")
+		t.Setenv("WIKI_SUBAGENT_MODEL", "subagent/model")
+		config, err = wikiConfigFromEnv()
+		if err != nil || config.SupervisorModel != "legacy/model" || config.SubagentModel != "subagent/model" {
+			t.Fatal(config, err)
+		}
+	})
+	t.Run("summary policy defaults to v2 and keeps the input bound configurable", func(t *testing.T) {
+		configureWikiModels(t)
+		t.Setenv("WIKI_MAINTENANCE_MODEL", "legacy/model")
+		config, err := wikiConfigFromEnv()
+		if err != nil || config.SummaryModel != "scaledown/summarize" || config.SummaryPromptVersion != "wiki-summary-v2" || config.SummaryMaxInputBytes != 4<<20 {
+			t.Fatal(config, err)
+		}
+		t.Setenv("WIKI_SUMMARY_PROMPT_VERSION", "  prompt-v2  ")
+		t.Setenv("WIKI_SUMMARY_MAX_INPUT_BYTES", "1024")
+		t.Setenv("WIKI_SUMMARY_MAX_DESCRIPTION_CHARS", "1")
+		config, err = wikiConfigFromEnv()
+		if err != nil || config.SummaryModel != "scaledown/summarize" || config.SummaryPromptVersion != "prompt-v2" || config.SummaryMaxInputBytes != 1024 {
+			t.Fatal(config, err)
+		}
+		t.Setenv("WIKI_SUMMARY_PROMPT_VERSION", "   ")
+		t.Setenv("WIKI_SUMMARY_MAX_DESCRIPTION_CHARS", "bad")
+		config, err = wikiConfigFromEnv()
+		if err != nil || config.SummaryPromptVersion != "wiki-summary-v2" || config.SummaryMaxInputBytes != 1024 {
+			t.Fatal(config, err)
+		}
+	})
+	t.Run("decisions model defaults only when blank and trims", func(t *testing.T) {
+		configureWikiModels(t)
+		t.Setenv("WIKI_MAINTENANCE_MODEL", "legacy/model")
+		config, err := wikiConfigFromEnv()
+		if err != nil || config.DecisionsModel != decisions.Model {
+			t.Fatal(config, err)
+		}
+		t.Setenv("WIKI_DECISIONS_MODEL", "  decisions/model  ")
+		config, err = wikiConfigFromEnv()
+		if err != nil || config.DecisionsModel != "decisions/model" {
+			t.Fatal(config, err)
+		}
+		t.Setenv("WIKI_DECISIONS_MODEL", "   ")
+		config, err = wikiConfigFromEnv()
+		if err != nil || config.DecisionsModel != decisions.Model {
+			t.Fatal(config, err)
+		}
+	})
+}
+
+func TestWikiConfigurationRejectsInvalidDurationsAndNonfiniteThreshold(t *testing.T) {
+	configureWikiTest(t)
+	for key, values := range map[string][]string{"WIKI_OPERATION_LEASE": {"bad", "1s", "0s"}, "WIKI_POLL_INTERVAL": {"bad", "0s"}, "WIKI_DECISIONS_MAX_INPUT_BYTES": {"bad", "0"}, "WIKI_SUMMARY_MODEL": {"scaledown/extract", "openai/gpt-6-luna-decisions"},
+		"WIKI_SUMMARY_PROMPT_VERSION": {strings.Repeat("x", 65)}, "WIKI_SUMMARY_MAX_INPUT_BYTES": {"bad", "0", "67108865"}, "WIKI_QUERY_THRESHOLD": {"NaN", "+Inf", "-0.1", "1.1", "bad"}} {
+		for _, value := range values {
+			t.Run(key+value, func(t *testing.T) {
+				t.Setenv(key, value)
+				if _, err := wikiConfigFromEnv(); err == nil {
+					t.Fatal("invalid configuration accepted")
+				}
+			})
+		}
+	}
+	t.Setenv("WIKI_QUERY_THRESHOLD", "0.4")
+	t.Setenv("WIKI_DECISIONS_MAX_INPUT_BYTES", "1024")
+	t.Setenv("WIKI_OPERATION_LEASE", "120s")
+	if _, err := wikiConfigFromEnv(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WIKI_SERVICE_TOKEN", "")
+	if _, err := wikiConfigFromEnv(); err == nil {
+		t.Fatal("missing service token accepted")
+	}
+}
+func TestWikiWiringRecoveryShutdownAndRequiredSpool(t *testing.T) {
+	configureWikiTest(t)
+	pool, err := pgxpool.New(context.Background(), "postgres://localhost/unused")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	provider := orchestrator.NewOpenRouterClient("fixture-not-a-credential", "http://127.0.0.1:1")
+	rt := orchestrator.NewRuntime(nil, provider, subagent.Config{SubagentDepth: 1})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	stop, err := wireWiki(ctx, rt, provider, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	t.Setenv("WIKI_ENABLED", "false")
+	stop, err = wireWiki(ctx, rt, provider, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	t.Setenv("EXECUTION_USAGE_REDIS_PREFIX", "")
+	if _, err = wireWiki(ctx, rt, provider, pool); err == nil {
+		t.Fatal("missing Redis prefix silently accepted")
+	}
+}
+
+func TestUsageSpoolRejectsInvalidRedisURLWithWikiDisabled(t *testing.T) {
+	configureWikiTest(t)
+	t.Setenv("WIKI_ENABLED", "false")
+	t.Setenv("REDIS_URL", "://invalid")
+	if _, err := wireWiki(context.Background(), nil, nil, nil); err == nil {
+		t.Fatal("invalid Redis URL accepted")
+	}
+}

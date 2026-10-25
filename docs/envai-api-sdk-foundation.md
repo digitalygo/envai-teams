@@ -1,5 +1,7 @@
 # Base tecnica per gli SDK Envai API
 
+**Status:** Internal multi-language SDK design and conformance specification (Italian), not documentation for a published SDK package in this repository. Earlier sections capture an ATP `v: 2` baseline snapshot before the ATP v3 contract upgrade noted in later sections. For current public API integration, see the [documentation index](index.md), [hosted getting started](getting-started/hosted.md), [API reference](reference/api.md), [authentication](reference/authentication.md), [errors](reference/errors.md), and [Agent Team Protocol](agent-team-protocol.md).
+
 ## 1. Scopo
 
 Questo documento definisce il comportamento che gli SDK ufficiali Envai devono esporre in modo coerente nei diversi linguaggi. Descrive l'API presente sul branch `alpha`, il modello Agent Team Protocol (ATP), il trasporto HTTP e SSE, la gestione degli errori, i client tool, le responsabilità degli SDK e una suite minima di conformità.
@@ -498,7 +500,7 @@ Il campo `kind` distingue il luogo di esecuzione. Gli SDK devono preservare i pa
 }
 ```
 
-`cost_usd` è un numero decimale in USD. Nei linguaggi che distinguono `float` e decimal, il modello pubblico deve evitare arrotondamenti a centesimi. Lo SDK non deve ricalcolare il costo da tariffe locali: il valore autorevole arriva dal server.
+`cost_usd` è un numero decimale in USD oppure null quando il costo provider non è noto (migrazione esplicita OpenAPI 2.1). Nei linguaggi che distinguono `float` e decimal, il modello pubblico deve evitare arrotondamenti a centesimi. Lo SDK non deve ricalcolare il costo da tariffe locali: il valore autorevole arriva dal server.
 
 `input_tokens`, `output_tokens`, `cost_usd` e `duration_ms` sono obbligatori; `sprite_ms`, `sprite_ram_gb_ms` e `tool_calls` sono opzionali e le chiavi estensione restano ammesse. Il terminale di turno riporta il totale del turno con l'usage di ogni agente contato una volta; `agent.done` porta l'usage proprio dell'istanza, root e child separati. `chat_usage` e `chat_cost` sono i totali residenti della chat, informativi e senza budget cumulativo, e `chat_usage.duration_ms` somma le durate dei turni senza idle. I totali residenti si azzerano alla reidratazione o eviction della chat: non sono una base di billing durevole.
 
@@ -823,7 +825,7 @@ Le fixture JSON ATP devono essere condivise in un package del repository per evi
 
 ## 23. Stato reale di alpha e limitazioni note
 
-Lo snapshot corrente espone 56 operazioni HTTP nel contratto combinato (52 nello snapshot iniziale più le quattro operazioni cron) e usa ATP envelope versione 2.
+Lo snapshot precedente esponeva 52 operazioni HTTP. Il contratto Alpha corrente, con Wiki V1, allegati di chat e relative operazioni, espone 71 operazioni pubbliche in `packages/contracts/openapi.yaml`, a cui il cron di chat aggiunge le quattro operazioni di gestione manuale (75 totali nel contratto combinato). L'esecuzione canonica usa ATP envelope versione 3 (`v: 3`) su `/api/v1/atp/v3/*` con `X-Envai-Contract-Version: 3`, `events-v2.json` resta lo schema storico congelato e il contratto documenta la migrazione dei costi legacy nullable.
 
 Sono già presenti:
 
@@ -846,7 +848,7 @@ Sono già presenti:
 
 Lo snapshot iniziale analizzato registrava due divergenze oggi risolte: i terminali Go potevano omettere `duration_ms` in `chat_usage` e `GET /capabilities` non elencava in modo completo i tipi emessi. Il runtime corrente emette usage completo e la risposta di capabilities elenca esattamente i 19 tipi emessi, quindi va usata come discovery positiva e non come allowlist del parser: i tipi dichiarati ma non emessi (plan, reasoning, escalation, artifact, approval) restano validi in `events.json`.
 
-Il cron di chat aggiunge quattro operazioni pubbliche (`GET` lista e dettaglio, `PATCH` e `DELETE`) e route interne firmate. Le route `/internal/v1/crons/*` non compaiono nel contratto OpenAPI pubblico e l'edge risponde `404` su `/internal*`. La ricevuta di ammissione è idempotente per occorrenza, con lo stesso `turn_id` e lo stesso `dispatch_mode`, ma non promette exactly-once dell'esecuzione LLM: un crash tra ammissione e lancio del modello lascia un'occorrenza non confermata che fallisce con soli metadata dopo la grace di ammissione, senza replay del provider. `chat.cron.wakeup` è un campo dello stream e il trace durevole conserva identificatori e orari senza prompt, mentre `completions` resta metadata only.
+Il cron di chat aggiunge quattro operazioni pubbliche (`GET` lista e dettaglio, `PATCH` e `DELETE`) e route interne firmate. Le route `/internal/v1/crons/*` non compaiono nel contratto OpenAPI pubblico e l'edge risponde `404` su `/internal*`. La ricevuta di ammissione è idempotente per occorrenza, con lo stesso `turn_id` e lo stesso `dispatch_mode`, ma non promette exactly-once dell'esecuzione LLM: un crash tra ammissione e lancio del modello lascia un'occorrenza non confermata che fallisce con soli metadata dopo la grace di ammissione, senza replay del provider. `chat.cron.wakeup` è un campo dello stream e il trace durevole conserva identificatori e orari senza prompt, mentre `completions` resta metadata only. Sul contratto Alpha `chat.cron.wakeup` e il campo opzionale `turn.started.source` fanno parte della superficie additiva `v: 3` e il gateway li annuncia con la feature `cron` su `GET /api/v1/atp/v3/capabilities`; il costo provider sconosciuto di un turno cron resta `null` e non diventa mai `0` né fatturazione.
 
 La risoluzione approval è dichiarata dal protocollo ma l'endpoint Go è ancora uno stub `409` e i tipi `approval.*` non sono annunciati. L'attach SSE presenta inoltre una finestra tra replay e registrazione della subscription live; il workaround basato su `ping` riduce la race per i nuovi turni ma non sostituisce una subscribe atomica. Replay, checkpoint e sequence non sopravvivono a eviction o restart.
 
@@ -872,3 +874,19 @@ Prima di iniziare le implementazioni nei diversi linguaggi occorre stabilizzare 
 12. Documentare esempi equivalenti per creazione workspace, creazione chat, streaming turno e client tool.
 
 Il primo SDK è conforme quando un'applicazione può configurare le risorse, aprire una chat, consumare gli eventi ATP senza nascondere violazioni di protocollo, riprendere best-effort lo stream entro la retention della stessa runtime instance, rilevare i gap osservabili e invocare automaticamente al massimo una volta un handler client-tool per `(chat_id, call_id)`. Un crash tra side effect e registrazione durevole resta ambiguo: l'applicazione deve usare idempotency key, transazioni o riconciliazione esplicita. La conformità piena con resume durevole resta bloccata dalle limitazioni server elencate sopra.
+
+## 25. Wiki V1 e costi prebilling
+
+La superficie pubblica comprende upload multipart durevole, stato/download fonte, staging outbox, avvio inbox/outbox/sync, stato operazione, categorie/indice e JWKS webhook dedicato. QUERY Decisions e mutazioni artifact/riferimenti restano tool interni actor-bound. Lo SDK PHP espone `workspaceFiles()->uploadSource/sourceStatus/downloadSource`, `wiki()->withdraw/inbox/outbox/sync/operation/categories/categoryIndex` e `capabilities()->wikiWebhookJwks`.
+
+`billing.status=inactive` e `usage_cost` sono indipendenti dall'esito funzionale. I totali provider sono decimal string per valuta, con `totals=null` finché pending e `priced_subtotals` solo parziali; unknown non è zero. `cost_usd`, `cost`, `chat_cost` legacy diventano nullable esplicitamente; i costruttori PHP preservano le posizioni e aggiungono i DTO opzionali in fondo. Non attivare addebiti, FX o settlement.
+
+I webhook per-file e terminali hanno union discriminata, body immutabile e un solo terminale logico per operazione. Verificare raw bytes Ed25519, timestamp del tentativo entro 300 secondi, workspace e chiavi dall'origine Envai configurata. Il protocollo `envai-webhook-v1` è separato dalla firma client-tool. Conservare deduplica durevole scoped e monotonia `source_revision`; un processed tardivo non annulla deleted. Lo SDK offre ricezione PDO transazionale di receipt e job applicativo, con retry dopo crash senza claim abbandonati. Il dispatch generico non promette atomicità di side effect remoti.
+
+Contratti e fixture condivisi: `packages/contracts/wiki.json`, `packages/contracts/fixtures/wiki`, `packages/contracts/events.json`; integrazione e rollout in [wiki.md](wiki.md). Nessuna fixture sintetica certifica provider reali o produzione. La provenance dello SDK va fissata all'esatto commit backend pubblicato prima della release.
+
+## Durable terminal metadata on completion GET
+
+The existing owner/workspace/chat-scoped completion GET may include `terminal_snapshot`: an immutable object with `event_id`, `occurred_at`, `event_type` (`turn.completed`, `turn.cancelled` or `turn.failed`) and `data`. Legacy records may omit it or return null. The data is terminal metadata only: `turn_id`, usage/cost, optional chat lifetime totals (`chat_usage`, `chat_cost`) and the applicable finish reason, cancellation reason or sanitized failure code/message. The chat totals use ATP usage fields with nullable USD costs and are frozen before the journal write, like the rest of the terminal data. Older crash-recovered snapshots may omit chat totals or have a smaller metadata set. The snapshot is not an ATP replay envelope and does not contain or recover assistant response text, input text or streamed deltas.
+
+Late provider-cost reconciliation can advance the completion's current `usage_cost.revision` and `cost_usd` without altering snapshot identity, occurrence time or data. Read current costs from the completion, not from the immutable historical snapshot. For a tracked scope, legacy `cost_usd` is populated only for a complete USD-only total, or zero for a closed scope with no invocations; pending and non-USD/mixed-currency totals remain null. Historical records without a tracked scope preserve their existing legacy value. No currency conversion or customer charge is implied.

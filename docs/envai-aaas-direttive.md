@@ -1,5 +1,7 @@
 # Envai AaaS — direttive progetto e monorepo
 
+**Status:** Early monorepo design notes and product runtime prompt templates (Italian, v1.0). Directory layout sketches and version numbers in this document predate the current repository structure, and the prompt templates in sections 3 through 5 describe product runtime prompts implemented in `apps/execution-plane/internal/orchestrator/`, not contributor instructions. For current reader and contributor paths, see the [documentation index](index.md), [agents and teams](concepts/agents-and-teams.md), [development workflow](contributing/development.md), and [testing](contributing/testing.md).
+
 > direttive — v1.0 — 9 agosto 2026
 > da mettere nel repo, complementare a `envai-aaas-orchestrazione.md`
 

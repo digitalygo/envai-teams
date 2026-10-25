@@ -16,7 +16,7 @@ WORKFLOW_FILES = (
 RUNNER_LABEL_COUNTS = {
     "control-plane-ci.yml": 2,
     "docker-publish.yml": 5,
-    "execution-plane-ci.yml": 2,
+    "execution-plane-ci.yml": 3,
     "release-automation-ci.yml": 2,
     "release.yml": 1,
     "trigger-build.yml": 1,
@@ -24,7 +24,7 @@ RUNNER_LABEL_COUNTS = {
 SETUP_GO_BLOCK_COUNTS = {
     "control-plane-ci.yml": 0,
     "docker-publish.yml": 2,
-    "execution-plane-ci.yml": 2,
+    "execution-plane-ci.yml": 3,
     "release-automation-ci.yml": 0,
     "release.yml": 0,
     "trigger-build.yml": 0,
@@ -201,7 +201,7 @@ class TestRunnerLabels(unittest.TestCase):
             labels = runner_labels(read_workflow(name))
             self.assertEqual(RUNNER_LABEL_COUNTS[name], len(labels), name)
             total += len(labels)
-        self.assertEqual(13, total)
+        self.assertEqual(14, total)
 
     def test_no_workflow_uses_ubuntu_latest(self):
         for name in WORKFLOW_FILES:
@@ -216,7 +216,7 @@ class TestSetupGoCache(unittest.TestCase):
     def test_setup_go_steps_are_confined_to_go_and_docker_jobs(self):
         counts = {name: len(setup_go_blocks(read_workflow(name))) for name in WORKFLOW_FILES}
         self.assertEqual(SETUP_GO_BLOCK_COUNTS, counts)
-        self.assertEqual(4, sum(counts.values()))
+        self.assertEqual(5, sum(counts.values()))
 
     def test_every_setup_go_step_declares_canonical_monorepo_cache(self):
         for name in WORKFLOW_FILES:
@@ -238,6 +238,20 @@ class TestSetupGoCache(unittest.TestCase):
         self.assertTrue((REPOSITORY_ROOT / GO_SUM_FILE).is_file())
         self.assertTrue((REPOSITORY_ROOT / ".github" / "workflows" / "execution-plane-ci.yml").is_file())
         self.assertTrue((REPOSITORY_ROOT / ".github" / "workflows" / "docker-publish.yml").is_file())
+
+
+class TestDebugUIContractGate(unittest.TestCase):
+    def test_real_proxy_gateway_contract_runs_with_both_toolchains(self):
+        block = extract_job_block(read_workflow("execution-plane-ci.yml"), "debug-ui-contract")
+        self.assertIn("persist-credentials: false", block)
+        self.assertIn("uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38", block)
+        self.assertIn("node-version: '22'", block)
+        self.assertIn("package-manager-cache: false", block)
+        self.assertEqual(1, len(setup_go_blocks(block)))
+        self.assertIn("run: node --test debug-ui/*.test.mjs", block)
+        self.assertIn("run: node debug-ui/gateway-contract.mjs -race -count=5", block)
+        self.assertNotIn("continue-on-error", block)
+        self.assertNotIn("if:", block)
 
 
 class TestTrivyHardening(unittest.TestCase):

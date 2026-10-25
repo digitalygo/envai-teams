@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chatcontext"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
@@ -174,6 +175,34 @@ func newPersistTestManager(t *testing.T, store ContextStore, tr EventTracer) (*M
 	cfg := Config{ContextStore: store, Trace: tr}
 	mgr := NewManager(rt, resolver, cfg)
 	return mgr, p
+}
+
+func TestContextSerdePreservesFilesAndToolCallBindings(t *testing.T) {
+	messages := []orchestrator.Message{
+		{
+			Role:      "assistant",
+			ToolCalls: []orchestrator.ToolCall{{ID: "call_1", Name: "read", Arguments: `{"path":"/file"}`}},
+			Files:     []attachments.NativeFile{{AttachmentID: "file_1", Name: "source.txt", Revision: 2}},
+		},
+		{Role: "tool", Content: "read result", ToolCallID: "call_1"},
+	}
+	raw, err := encodeContext(messages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := decodeContext(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded) != 2 || len(decoded[0].ToolCalls) != 1 || decoded[0].ToolCalls[0].ID != "call_1" || decoded[0].Files[0].AttachmentID != "file_1" || decoded[1].ToolCallID != "call_1" {
+		t.Fatalf("decoded context lost rich message fields: %+v", decoded)
+	}
+	cloned := cloneMessages(decoded)
+	cloned[0].ToolCalls[0].Name = "changed"
+	cloned[0].Files[0].Name = "changed.txt"
+	if decoded[0].ToolCalls[0].Name != "read" || decoded[0].Files[0].Name != "source.txt" {
+		t.Fatalf("clone shares rich message data: %+v", decoded[0])
+	}
 }
 
 // assertNoKeys walks the value tree and fails when any excluded key exists.

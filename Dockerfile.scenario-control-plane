@@ -1,0 +1,51 @@
+FROM php:8.5.12-cli@sha256:595a7cbb1e0547336319f228c4dc991c2a199350ab12b1c8fda05f73abd06e6b
+
+COPY --from=composer:2.10.3@sha256:af98f42dfff7c68ba8d53c2164fd9fde1087b7d449514baa38c418b1f6bc4bac /usr/bin/composer /usr/bin/composer
+
+ENV COMPOSER_ALLOW_SUPERUSER=1 \
+    COMPOSER_NO_INTERACTION=1
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libfreetype6-dev libicu-dev libjpeg62-turbo-dev libpng-dev libpq-dev libwebp-dev libzip-dev \
+    && php -r 'exit(PHP_VERSION === "8.5.12" ? 0 : 1);' \
+    && docker-php-ext-configure gd --with-freetype --with-jpeg --with-webp \
+    && docker-php-ext-install bcmath gd intl pdo_pgsql zip pcntl \
+    && curl -fsSL https://pecl.php.net/get/redis-6.3.0.tgz -o /tmp/redis.tgz \
+    && echo '0d5141f634bd1db6c1ddcda053d25ecf2c4fc1c395430d534fd3f8d51dd7f0b5  /tmp/redis.tgz' | sha256sum -c - \
+    && mkdir -p /usr/src/php/ext/redis \
+    && tar -xzf /tmp/redis.tgz -C /usr/src/php/ext/redis --strip-components=1 \
+    && docker-php-ext-install redis \
+    && php -r 'exit(PHP_VERSION === "8.5.12" ? 0 : 1);' \
+    && [ "$(php -m | grep -cxE 'bcmath|gd|intl|pdo_pgsql|zip|pcntl|redis')" -eq 7 ] \
+    && rm -rf /var/lib/apt/lists/* /tmp/redis.tgz
+
+WORKDIR /app
+
+COPY apps/control-plane/composer.json apps/control-plane/composer.lock ./
+
+RUN composer install --no-dev --no-progress --no-scripts --no-autoloader
+
+COPY apps/control-plane/app ./app
+COPY apps/control-plane/bootstrap ./bootstrap
+COPY apps/control-plane/config ./config
+COPY apps/control-plane/database ./database
+COPY apps/control-plane/public ./public
+COPY apps/control-plane/resources ./resources
+COPY apps/control-plane/routes ./routes
+COPY apps/control-plane/artisan ./artisan
+COPY scripts/scenario-testing/bootstrap.php scripts/scenario-testing/control-plane.sh scripts/scenario-testing/provision-role.php /opt/scenario/
+
+RUN mkdir -p bootstrap/cache storage/app/private storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs /scenario /scenario-postgres \
+    && composer dump-autoload --optimize --no-dev --no-scripts \
+    && APP_KEY="base64:$(php -r 'echo base64_encode(random_bytes(32));')" APP_ENV=build php artisan package:discover --ansi \
+    && touch /scenario/.scenario-volume /scenario-postgres/.scenario-volume \
+    && chmod 0700 /scenario /scenario-postgres \
+    && chown -R www-data:www-data /app /opt/scenario /scenario /scenario-postgres \
+    && chmod +x /opt/scenario/control-plane.sh
+
+USER www-data
+
+EXPOSE 8080
+
+ENTRYPOINT ["/opt/scenario/control-plane.sh"]
+CMD ["php", "artisan", "serve", "--host=0.0.0.0", "--port=8080", "--no-reload"]

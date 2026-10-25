@@ -1,5 +1,7 @@
 # Envai AaaS — live subagent lab
 
+**Status:** Technical record for the isolated `/lab/v1` subagent feasibility and load harness (Italian, v1.1). This harness is an internal local spike backed by SQLite and is not the production Envai Teams API or an onboarding path. For user and operator onboarding, see the [documentation index](index.md), [hosted getting started](getting-started/hosted.md), [self-hosted getting started](getting-started/self-hosted.md), and [testing](contributing/testing.md).
+
 > documento lab — v1.1 — 11 agosto 2026
 > spike isolato di fattibilità, NON l'API di produzione Envai AaaS
 
@@ -664,7 +666,7 @@ richiesti, il test fallisce con transcript/event summary reali.
   modello può corrompere la request successiva; gli errori restano strutturati e
   sanitizzati.
 - **Provider routing**: ogni call chat del lab invia sempre il campo `provider` con
-  la lista `only` globale condivisa (36 provider fidati, nessun override da env,
+  la lista `only` globale condivisa (37 provider fidati, nessun override da env,
   modifica solo via review). Senza configurazione locale il routing resta sicuro
   (`only` più `allow_fallbacks: true` esplicito). Una configurazione locale di
   `order`/`allow_fallbacks` si applica sopra la stessa lista senza allargarla, e un

@@ -224,7 +224,8 @@ test('api paths proxy to the edge with only the caller headers and body', async 
       requests.push({ method: request.method, url: request.url, headers: request.headers, body });
       response.writeHead(request.method === 'POST' ? 202 : 201, {
         'content-type': 'application/json; charset=utf-8',
-        'x-upstream': 'edge'
+        'x-upstream': 'edge',
+        'x-envai-contract-version': request.headers['x-envai-contract-version'] || '2'
       });
       response.end(JSON.stringify({ received: body, url: request.url }));
     });
@@ -246,10 +247,11 @@ test('api paths proxy to the edge with only the caller headers and body', async 
 
   const posted = await fetch(`${server.origin}/api/v1/chats/cht_1/messages`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', 'X-Envai-Contract-Version': '3' },
     body: '{"message":"hi"}'
   });
   assert.equal(posted.status, 202);
+  assert.equal(posted.headers.get('X-Envai-Contract-Version'), '3');
   assert.deepEqual(await posted.json(), { received: '{"message":"hi"}', url: '/api/v1/chats/cht_1/messages' });
 
   assert.equal(requests.length, 2);
@@ -260,6 +262,7 @@ test('api paths proxy to the edge with only the caller headers and body', async 
   assert.equal(requests[0].headers['content-type'], undefined);
   assert.equal(requests[1].method, 'POST');
   assert.equal(requests[1].headers['content-type'], 'application/json');
+  assert.equal(requests[1].headers['x-envai-contract-version'], '3');
   assert.equal(requests[1].body, '{"message":"hi"}');
 });
 

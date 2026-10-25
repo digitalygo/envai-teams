@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
@@ -58,6 +59,7 @@ var (
 // Config tunes the chat manager. The zero value is normalized by NewManager
 // to DefaultConfig.
 type Config struct {
+	OnClose func()
 	// MaxBufferedEvents bounds the per-chat replay buffer; the oldest events
 	// are dropped when the bound is exceeded. Default 10000.
 	MaxBufferedEvents int
@@ -157,6 +159,10 @@ func NewManager(rt *orchestrator.Runtime, resolver orchestrator.TeamResolver, cf
 // flushed and closed. Idle chats are left in the map (the process is
 // shutting down).
 func (m *Manager) Close() {
+	m.draining.Store(true)
+	if m.cfg.OnClose != nil {
+		m.cfg.OnClose()
+	}
 	if m.trace != nil {
 		m.trace.Close()
 	}
@@ -208,6 +214,12 @@ func (m *Manager) getOrCreate(ctx context.Context, userID, workspaceID, chatID s
 	m.mu.Lock()
 	if c, ok := m.chats[chatID]; ok {
 		m.mu.Unlock()
+		if c.userID != userID {
+			return nil, ErrChatNotFound
+		}
+		if c.workspaceID != workspaceID {
+			return nil, ErrWorkspaceMismatch
+		}
 		if strictHydration {
 			c.mu.Lock()
 			hydrationErr := c.hydrationErr
@@ -233,6 +245,12 @@ func (m *Manager) getOrCreate(ctx context.Context, userID, workspaceID, chatID s
 	m.mu.Lock()
 	if c, ok := m.chats[chatID]; ok {
 		m.mu.Unlock()
+		if c.userID != userID {
+			return nil, ErrChatNotFound
+		}
+		if c.workspaceID != workspaceID {
+			return nil, ErrWorkspaceMismatch
+		}
 		if strictHydration {
 			c.mu.Lock()
 			hydrationErr := c.hydrationErr
@@ -385,6 +403,7 @@ func cloneMessages(msgs []orchestrator.Message) []orchestrator.Message {
 	cloned := append([]orchestrator.Message(nil), msgs...)
 	for i := range cloned {
 		cloned[i].ToolCalls = append([]orchestrator.ToolCall(nil), msgs[i].ToolCalls...)
+		cloned[i].Files = append([]attachments.NativeFile(nil), msgs[i].Files...)
 	}
 	return cloned
 }

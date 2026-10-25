@@ -8,9 +8,11 @@ use App\Services\AI\Base\AbstractProviderDriver;
 use App\Services\AI\Filesystem\S3PrivateAclMiddleware;
 use App\Services\AI\Helpers\BinaryImageConverter;
 use App\Services\AI\Helpers\DnsPinner;
+use App\Services\AI\Helpers\DnsResolver;
 use App\Services\AI\Helpers\DtoRehydrationHelper;
 use App\Services\AI\Helpers\HostDnsPinner;
 use App\Services\AI\Helpers\ImageFormatConverter;
+use App\Services\AI\Helpers\NativeDnsResolver;
 use App\Services\AI\Helpers\ProviderEventRecorder;
 use App\Services\AI\Lifecycle\ArtifactStorageService;
 use App\Services\AI\Lifecycle\FallbackOrchestrator;
@@ -51,6 +53,7 @@ final class AiServiceProvider extends ServiceProvider
         $this->registerPrivateS3Driver();
 
         $this->app->bind(DnsPinner::class, HostDnsPinner::class);
+        $this->app->bind(DnsResolver::class, NativeDnsResolver::class);
 
         $this->app->singleton(Factory::class, Factory::class);
 

@@ -6,6 +6,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chatcontext"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/trace"
@@ -34,17 +35,14 @@ type ContextStore interface {
 	Upsert(ctx context.Context, chatID, workspaceID string, context []byte, compactAtSeq *int64) error
 }
 
-// contextEntry is one persisted orchestrator message: role/content plus the
-// compaction marker carried by the synthetic system message of a compacted
-// context. Tool-call fidelity is intentionally NOT persisted: assistant
-// tool calls and role=tool bindings live only in the in-memory turn history
-// (provider wire fidelity, see openrouter.go) while chat_contexts keeps the
-// role/content shape, so a hydrated chat restarts a turn without the tool
-// loop context of the previous turn.
 type contextEntry struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-	Compact bool   `json:"compact,omitempty"`
+	Role       string                   `json:"role"`
+	Content    string                   `json:"content"`
+	Compact    bool                     `json:"compact,omitempty"`
+	Attachment bool                     `json:"attachment,omitempty"`
+	Files      []attachments.NativeFile `json:"files,omitempty"`
+	ToolCalls  []orchestrator.ToolCall  `json:"tool_calls,omitempty"`
+	ToolCallID string                   `json:"tool_call_id,omitempty"`
 }
 
 // encodeContext serializes the orchestrator history into the chat_contexts
@@ -52,7 +50,7 @@ type contextEntry struct {
 func encodeContext(history []orchestrator.Message) ([]byte, error) {
 	entries := make([]contextEntry, 0, len(history))
 	for _, m := range history {
-		entries = append(entries, contextEntry{Role: m.Role, Content: m.Content, Compact: m.Compact})
+		entries = append(entries, contextEntry{Role: m.Role, Content: m.Content, Compact: m.Compact, Attachment: m.Attachment, Files: append([]attachments.NativeFile(nil), m.Files...), ToolCalls: append([]orchestrator.ToolCall(nil), m.ToolCalls...), ToolCallID: m.ToolCallID})
 	}
 	return json.Marshal(entries)
 }
@@ -67,7 +65,7 @@ func decodeContext(raw []byte) ([]orchestrator.Message, error) {
 	}
 	msgs := make([]orchestrator.Message, 0, len(entries))
 	for _, e := range entries {
-		msgs = append(msgs, orchestrator.Message{Role: e.Role, Content: e.Content, Compact: e.Compact})
+		msgs = append(msgs, orchestrator.Message{Role: e.Role, Content: e.Content, Compact: e.Compact, Attachment: e.Attachment, Files: append([]attachments.NativeFile(nil), e.Files...), ToolCalls: append([]orchestrator.ToolCall(nil), e.ToolCalls...), ToolCallID: e.ToolCallID})
 	}
 	return msgs, nil
 }

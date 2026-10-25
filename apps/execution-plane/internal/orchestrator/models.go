@@ -2,8 +2,21 @@ package orchestrator
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"fmt"
 )
+
+func (s *Store) ModelContextWindow(ctx context.Context, model string) (int, error) {
+	var window sql.NullInt64
+	if err := s.db.QueryRow(ctx, `SELECT context_length FROM models WHERE id=$1 AND upstream_available=true`, model).Scan(&window); err != nil {
+		return 0, err
+	}
+	if !window.Valid || window.Int64 <= 0 {
+		return 0, fmt.Errorf("model context window unavailable")
+	}
+	return int(window.Int64), nil
+}
 
 const (
 	RoleOrchestrator = "orchestrator"
@@ -46,4 +59,18 @@ func (s *Store) resolveModel(ctx context.Context, role string, candidates ...str
 		return "", fmt.Errorf("%w: role %q", ErrModelDefaultsMissing, role)
 	}
 	return model, nil
+}
+
+func (s *Store) ModelInputModalities(ctx context.Context, model string) ([]string, error) {
+	var raw []byte
+	if err := s.db.QueryRow(ctx, `SELECT architecture FROM models WHERE id=$1 AND upstream_available=true`, model).Scan(&raw); err != nil {
+		return nil, err
+	}
+	var architecture struct {
+		InputModalities []string `json:"input_modalities"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &architecture) != nil || architecture.InputModalities == nil {
+		return nil, fmt.Errorf("model input modalities unavailable")
+	}
+	return architecture.InputModalities, nil
 }

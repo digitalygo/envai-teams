@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 )
 
@@ -27,16 +28,18 @@ func (ctx *cancelOnSecondErr) Err() error {
 	return ctx.Context.Err()
 }
 
-func TestChatCloneMessagesCopiesToolCalls(t *testing.T) {
-	messages := []orchestrator.Message{{Role: "assistant", ToolCalls: []orchestrator.ToolCall{{ID: "call_1", Name: "tool", Arguments: "{}"}}}}
+func TestChatCloneMessagesCopiesToolCallsAndFiles(t *testing.T) {
+	messages := []orchestrator.Message{{Role: "assistant", ToolCalls: []orchestrator.ToolCall{{ID: "call_1", Name: "tool", Arguments: "{}"}}, Files: []attachments.NativeFile{{AttachmentID: "file_1", Name: "source.txt"}}}}
 	cloned := cloneMessages(messages)
 	messages[0].ToolCalls[0].Name = "changed"
-	if cloned[0].ToolCalls[0].Name != "tool" {
-		t.Fatalf("cloned tool call changed with source: %+v", cloned[0].ToolCalls[0])
+	messages[0].Files[0].Name = "changed.txt"
+	if cloned[0].ToolCalls[0].Name != "tool" || cloned[0].Files[0].Name != "source.txt" {
+		t.Fatalf("cloned rich message changed with source: %+v", cloned[0])
 	}
 	cloned[0].ToolCalls[0].Arguments = `{"changed":true}`
-	if messages[0].ToolCalls[0].Arguments != "{}" {
-		t.Fatalf("source tool call changed with clone: %+v", messages[0].ToolCalls[0])
+	cloned[0].Files[0].Name = "clone.txt"
+	if messages[0].ToolCalls[0].Arguments != "{}" || messages[0].Files[0].Name != "changed.txt" {
+		t.Fatalf("source rich message changed with clone: %+v", messages[0])
 	}
 }
 

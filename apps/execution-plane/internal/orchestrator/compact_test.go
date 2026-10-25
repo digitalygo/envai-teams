@@ -28,6 +28,18 @@ func newCompactRuntime(t *testing.T, window int, threshold float64, compactHandl
 	return rt, provider, &EventBuffer{}
 }
 
+func TestRenderConversationIncludesToolCallAndResultBindings(t *testing.T) {
+	rendered := renderConversation([]Message{
+		{Role: "assistant", ToolCalls: []ToolCall{{ID: "call_1", Name: "read", Arguments: `{"path":"/source.txt"}`}}},
+		{Role: "tool", Content: "source result", ToolCallID: "call_1"},
+	})
+	for _, want := range []string{"call_1", "read", `{"path":"/source.txt"}`, "source result"} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("rendered conversation missing %q: %s", want, rendered)
+		}
+	}
+}
+
 // TestCompactionTriggersAndEmitsEvents verifies the full trigger path: the
 // estimate (chars/4 over the messages not yet covered) crosses the threshold,
 // agent.context.compacting is emitted, the non-streaming summarization call

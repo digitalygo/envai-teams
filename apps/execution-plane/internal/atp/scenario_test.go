@@ -289,6 +289,7 @@ func respondText(text string) providerHandler {
 		return orchestrator.ProviderResponse{
 			Message:          orchestrator.AssistantMessage{Role: "assistant", Content: text},
 			PromptTokens:     10,
+			CostPresent:      true,
 			CompletionTokens: 20,
 		}, nil
 	}
@@ -299,6 +300,7 @@ func respondToolCalls(calls ...orchestrator.ToolCall) providerHandler {
 		return orchestrator.ProviderResponse{
 			Message:      orchestrator.AssistantMessage{Role: "assistant", ToolCalls: calls},
 			PromptTokens: 10,
+			CostPresent:  true,
 		}, nil
 	}
 }

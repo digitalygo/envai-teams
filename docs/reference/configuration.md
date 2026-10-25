@@ -1,0 +1,212 @@
+# Configuration reference
+
+This reference documents the environment variables and versioned runtime settings used across Envai Teams.
+
+## Three configuration categories
+
+Keep these three categories separate when configuring clients, local workstations, and self-hosted servers:
+
+1. **Client environment variables (`BASE_URL`, `ENVAI_API_KEY`)**: Used only by API callers, `curl` commands, and SDKs. Server containers never read `BASE_URL` or `ENVAI_API_KEY`.
+2. **Server secrets (`.env` locally, external secret files in production)**: Credentials, passwords, webhook secrets, service tokens, and cryptographic keys (`APP_KEY`, `OPENROUTER_API_KEY`, `DB_PASSWORD`, `EXECUTION_SIGNING_KEK`, provider keys).
+3. **Non-secret server runtime settings (versioned config)**: Ports, internal service URLs, timeouts, batch sizes, feature flags, and model identifiers declared in `compose.yaml`, `apps/control-plane/config/*.php`, and Go `ConfigFromEnv` defaults.
+
+### How `.env`, `.env.example`, and `compose.yaml` interact
+
+Per [.github/CONTRIBUTING.md](../../.github/CONTRIBUTING.md), `compose.yaml` never uses `env_file`. Instead:
+
+- `compose.yaml` declares every container variable explicitly under `environment` and bind-mounts the single root `.env` file to `/var/www/html/.env` inside `control-plane`, `scheduler`, and `queue-worker` (read-only on the two worker services).
+- Root `.env` is reserved for secrets. Although `.env.example` retains several legacy Laravel local settings (`APP_NAME`, `APP_ENV`, `APP_DEBUG`, `APP_URL`, `DB_*`, `SESSION_*`, `QUEUE_CONNECTION`, and `WIKI_*`), newer execution-plane settings such as `WIKI_SUPERVISOR_MODEL`, `WIKI_SUBAGENT_MODEL`, `WIKI_DECISIONS_MODEL`, and `EXECUTION_USAGE_REDIS_PREFIX` are intentionally omitted or commented out in `.env.example` so non-secret runtime configuration stays in `compose.yaml` or shell exports rather than `.env`.
+- Several gateway variables in `compose.yaml` are hardcoded directly in the `gateway` service definition rather than read from `.env` placeholders: `GATEWAY_ADDR` (`:8081`), `DATABASE_URL` (`postgres://${DB_USERNAME:-sail}:${DB_PASSWORD:-secret}@pgbouncer:6432/${DB_DATABASE:-laravel}?sslmode=disable`), `DIRECT_DATABASE_URL` (present in `compose.yaml` but not read by any Go code), `REDIS_URL` (`redis://redis:6379/0`), `JWKS_URL` (`http://control-plane/.well-known/jwks.json`), and `EXECUTION_USAGE_REDIS_PREFIX` (`envai:local:execution-usage`). Editing those names in `.env` will not override the hardcoded values in `compose.yaml`.
+- Neither `agent_definitions` nor the Go execution gateway supports a per-agent `MAX_TOKENS` environment variable; token limits apply only at the turn and conversation-compaction level (`CHAT_CONTEXT_WINDOW_TOKENS` and `CHAT_COMPACTION_THRESHOLD`).
+
+## Client environment variables
+
+API consumers and the [First agent team](../getting-started/first-agent-team.md) walkthrough use these shell variables on the client machine:
+
+| Variable | Example or format | Purpose |
+| --- | --- | --- |
+| `BASE_URL` | `http://localhost:8111` | Full service origin without a trailing slash or `/api/v1` suffix |
+| `ENVAI_API_KEY` | `envai_sk_<ulid><jwt>` | One-time bearer token sent in `Authorization: Bearer $ENVAI_API_KEY` |
+
+## Local host port and UID/GID overrides
+
+`Makefile` and `compose.yaml` read these host-side variables when starting local containers. `COMPOSE` and `DC` are the exception: the `Makefile` assigns them with `:=`, so exported environment values are ignored and you must pass them on the command line (for example `make COMPOSE="podman compose" DC="podman compose exec" ps`). Export only the other host variables in your shell rather than writing them into `.env`:
+
+| Variable | Default in `Makefile` / `compose.yaml` | Purpose |
+| --- | --- | --- |
+| `COMPOSE` | `docker compose` | Compose command invoked by `Makefile` (`podman compose` for Podman) |
+| `DC` | `docker compose exec` | Exec command invoked by `Makefile` (`podman compose exec` for Podman) |
+| `WWWUSER` | `$(shell id -u)` (`1000` fallback in Compose) | Host UID mapped into `control-plane`, `scheduler`, `queue-worker`, and `gateway-dev` |
+| `WWWGROUP` | `$(shell id -g)` (`1000` fallback in Compose) | Host GID mapped into container builds and `gateway-dev` |
+| `APP_PORT` | `80` | Host port forwarded to `control-plane:80` (export `8080` on rootless setups) |
+| `GATEWAY_PORT` | `8081` | Host port forwarded to `gateway:8081` |
+| `EDGE_PORT` | `8111` | Host port forwarded to `edge:80` when `--profile edge` is active |
+| `FORWARD_DB_PORT` | `5432` | Host port forwarded to `pgsql:5432` |
+| `FORWARD_PGBOUNCER_PORT` | `6432` | Host port forwarded to `pgbouncer:6432` |
+| `FORWARD_REDIS_PORT` | `6379` | Host port forwarded to `redis:6379` |
+| `FORWARD_REVERB_PORT` | `8082` | Host port forwarded to `control-plane` Reverb port (`REVERB_PORT:-8080`) |
+| `FORWARD_MAILPIT_PORT` | `1025` | Host port forwarded to `mailpit:1025` (SMTP) |
+| `FORWARD_MAILPIT_DASHBOARD_PORT` | `8025` | Host port forwarded to `mailpit:8025` (HTTP UI) |
+| `VITE_PORT` | `5173` | Host and container port for Vite dev server |
+
+## Core control-plane, edge, and datastore settings
+
+These variables configure the Laravel control plane (`apps/control-plane/config/*.php` and `Dockerfile.control-plane`), PostgreSQL, PgBouncer, Redis, and the Caddy edge proxy (`Dockerfile.edge` and `infra/edge/Caddyfile`):
+
+| Variable | Secret | Default in code or `.env.example` | Consumer and behavior |
+| --- | --- | --- | --- |
+| `APP_ENV` | No | `local` (`.env.example`), `production` (`config/app.php`) | Laravel environment name; `dev:api-key` runs only when `APP_ENV` is `local` or `testing` |
+| `APP_KEY` | Yes | Empty in `.env.example` | 32-byte base64 Laravel encryption key (`php artisan key:generate`); keep unchanged across upgrades and restores |
+| `APP_DEBUG` | No | `true` (`.env.example`), `false` (`config/app.php`) | Laravel debug mode; always set `false` outside local development |
+| `APP_URL` | No | `http://localhost` | Base URL used by Laravel URL generation and public storage links |
+| `CONTAINER_ROLE` | No | `app` (`Dockerfile.control-plane`) | Production entrypoint selector: `app`, `queue-worker`, `scheduler`, or `migrate` |
+| `QUEUE_WORKER_TIMEOUT` | No | `180` (`Dockerfile.control-plane`) | Timeout in seconds passed to `php artisan queue:work --timeout=...` |
+| `QUEUE_CONNECTION` | No | `database` (`.env.example`), `sync` (`phpunit.xml`) | Laravel queue driver; wiki conversion requires one of the allowed asynchronous drivers (`database`, `redis`, `sqs`, or `beanstalkd`). The shared Redis is non-persistent, so using it for the queue does not preserve queued jobs across a restart; use `database` or another persistent backend you already operate if you need that |
+| `CACHE_STORE` | No | `database` (`.env.example`), `array` (`phpunit.xml`) | Laravel cache store |
+| `SESSION_DRIVER` | No | `database` (`.env.example`), `array` (`phpunit.xml`) | Laravel web session driver (used by the `/admin` Filament panel) |
+| `DB_CONNECTION` | No | `pgsql` (`.env.example`), `sqlite` (`config/database.php`) | Primary database connection name |
+| `DB_HOST` | No | `pgsql` (`.env.example`), `127.0.0.1` (`config/database.php`) | PostgreSQL host for direct Laravel connections |
+| `DB_PORT` | No | `5432` | PostgreSQL port |
+| `DB_DATABASE` | No | `laravel` (`.env.example`), `testing` (`phpunit.xml`) | PostgreSQL database name |
+| `DB_USERNAME` | No | `sail` (`.env.example`), `root` (`config/database.php`) | PostgreSQL role used by Laravel (schema owner in production) |
+| `DB_PASSWORD` | Yes | `secret` (local dev only) | Password for `DB_USERNAME` |
+| `DB_SSLMODE` | No | `prefer` (`config/database.php`) | PostgreSQL SSL mode for Laravel connections |
+| `REDIS_CLIENT` | No | `phpredis` | PHP Redis extension driver |
+| `REDIS_HOST` | No | `redis` (`.env.example`), `127.0.0.1` (`config/database.php`) | Shared nonpersistent Redis host |
+| `REDIS_PORT` | No | `6379` | Shared Redis port |
+| `REDIS_PASSWORD` | Yes | `null` | Shared Redis password when authentication is enabled |
+| `REDIS_DB` | No | `0` (`config/database.php`) | Redis database index for `default`, `media_keyring`, and `denylist` connections |
+| `REDIS_URL` | Yes (if credentials included) | Unset in PHP, `redis://redis:6379/0` in `compose.yaml` (`gateway`) | Optional full Redis connection URL |
+| `DENY_LIST_KEY` | No | `envai-auth:denied-jti` | Redis set key storing revoked API-key `jti` values (must match between PHP and Go) |
+| `EDGE_ADDRESS` | No | `:80` (`infra/edge/Caddyfile`) | Listen address for the Caddy edge proxy |
+| `CONTROL_UPSTREAM` | No | `control-plane:80` | Upstream control-plane `host:port` for the Caddy edge proxy |
+| `EXECUTION_UPSTREAM` | No | `gateway:8081` | Upstream execution-plane `host:port` for the Caddy edge proxy |
+
+## Core execution-plane (Go gateway) and model catalog settings
+
+These variables configure the Go gateway (`apps/execution-plane/cmd/gateway`, `internal/auth`, `internal/subagent`, `internal/orchestrator`, `internal/chat`, `internal/trace`, `internal/usage`) and control-plane model catalog sync (`apps/control-plane/config/envai.php`):
+
+| Variable | Secret | Default in code | Compose value (`gateway`) | Purpose |
+| --- | --- | --- | --- | --- |
+| `GATEWAY_ADDR` | No | `:8081` | `:8081` (hardcoded) | HTTP listen address for `cmd/gateway` |
+| `DATABASE_URL` | Yes | `postgres://localhost:6432/postgres?sslmode=disable` | `postgres://${DB_USERNAME:-sail}:${DB_PASSWORD:-secret}@pgbouncer:6432/${DB_DATABASE:-laravel}?sslmode=disable` (hardcoded) | PostgreSQL DSN for the Go gateway (must route through PgBouncer `:6432` in transaction mode) |
+| `REDIS_ADDR` | No | `localhost:6379` | Unused when `REDIS_URL` is set | Redis `host:port` used by Go when `REDIS_URL` is empty |
+| `EXECUTION_USAGE_REDIS_PREFIX` | No | None (required at startup) | `envai:local:execution-usage` (hardcoded) | Deployment-unique Redis hash-tag prefix (`1..128` chars matching `^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$`); probed with write/delete at startup |
+| `JWKS_URL` | No | `http://control-plane/.well-known/jwks.json` | `http://control-plane/.well-known/jwks.json` (hardcoded) | Control-plane Ed25519 JWKS endpoint (cached for 5 minutes) |
+| `JWKS_REFRESH_COOLDOWN` | No | `10s` | `10s` (code default) | Minimum interval between unknown-`kid` JWKS refetch attempts |
+| `DENY_CACHE_MAX_ENTRIES` | No | `10000` | `10000` (code default) | Maximum positive `jti` revocation verdicts cached in gateway memory (10s TTL) |
+| `COMPLETION_BODY_LIMIT` | No | `1048576` (1 MiB) | `1048576` (code default) | Maximum JSON request body size in bytes on gateway POST endpoints |
+| `OPENROUTER_API_KEY` | Yes | Empty | `${OPENROUTER_API_KEY:-}` | Server-side OpenRouter API key used by `models:sync-openrouter` (PHP) and live turns/classifications (Go) |
+| `OPENROUTER_BASE_URL` | No | `https://openrouter.ai/api/v1` | `${OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}` | Base URL for OpenRouter chat and model catalog requests |
+| `OPENROUTER_ACCOUNT_ID` | No | `default` | `${OPENROUTER_ACCOUNT_ID:-default}` | Account identifier recorded on usage ledger invocations |
+| `SUBAGENT_DEPTH` | No | `1` | `${SUBAGENT_DEPTH:-1}` | Maximum delegation nesting depth (`1` allows `orchestrator -> subagent` only; must be `>= 1`) |
+| `CHAT_CONTEXT_WINDOW_TOKENS` | No | `128000` | `${CHAT_CONTEXT_WINDOW_TOKENS:-128000}` | Token window used to evaluate orchestrator prompt compaction |
+| `CHAT_COMPACTION_THRESHOLD` | No | `0.8` | `0.8` (code default) | Fraction (`(0, 1]`) of `CHAT_CONTEXT_WINDOW_TOKENS` that triggers context compaction |
+| `CHAT_IDLE_EVICT` | No | `24h` | `24h` (code default) | Idle duration before a resident chat is evicted from gateway memory |
+| `CHAT_TRACE_QUEUE` | No | `4096` | `4096` (code default) | Bounded async queue capacity for `chat_events` trace persistence |
+| `CHAT_TRACE_FLUSH_INTERVAL` | No | `250ms` | `250ms` (code default) | Flush interval for the async `chat_events` writer |
+| `CHAT_TRACE_BATCH` | No | `64` | `64` (code default) | Maximum events written per flush cycle |
+| `CHAT_TRACE_WRITE_TIMEOUT` | No | `5s` | `5s` (code default) | Per-insert timeout for `chat_events` persistence |
+| `ENVAI_CHAT_EVENT_RETENTION_DAYS` | No | `30` (`config/envai.php`) | `30` (code default) | Days before `PruneChatEvents` deletes old `chat_events` rows |
+| `ENVAI_CHAT_CONTEXT_RETENTION_DAYS` | No | `14` (`config/envai.php`) | `14` (code default) | Days before `PruneChatContexts` deletes inactive `chat_contexts` rows |
+| `ENVAI_MODEL_CATALOG_CONNECT_TIMEOUT` | No | `5` (`config/envai.php`) | `5` (code default) | Connect timeout in seconds for `models:sync-openrouter` |
+| `ENVAI_MODEL_CATALOG_TIMEOUT` | No | `30` (`config/envai.php`) | `30` (code default) | Request timeout in seconds for `models:sync-openrouter` |
+| `ENVAI_MODEL_CATALOG_MAX_ATTEMPTS` | No | `3` (`config/envai.php`) | `3` (code default) | Retry attempts for `models:sync-openrouter` (with `ENVAI_MODEL_CATALOG_RETRY_DELAY_MS=250` and `ENVAI_MODEL_CATALOG_MAX_RETRY_AFTER=30`) |
+| `ENVAI_MODEL_CATALOG_SHRINK_PERCENT` | No | `20` (`config/envai.php`) | `20` (code default) | Catalog shrink guard threshold percentage during sync (`ENVAI_MODEL_CATALOG_PAGE_SIZE=500`, `ENVAI_MODEL_CATALOG_MAX_PAGES=20`) |
+| `ENVAI_MODEL_CATALOG_LOCK_KEY` | No | `envai:model-catalog:openrouter-sync` | Code default | Cache lock key preventing concurrent model catalog syncs (`ENVAI_MODEL_CATALOG_LOCK_SECONDS=900`) |
+
+## Optional subsystem settings
+
+The groups below are optional for minimal text-only agent teams. Configure them only when enabling the corresponding capability.
+
+### Workspace fake filesystem (`FAKESYSTEM_*`)
+
+Defined in `apps/control-plane/config/envai.php` and `apps/execution-plane/internal/fakesystem/config.go`:
+
+| Variable | Secret | Default | Purpose |
+| --- | --- | --- | --- |
+| `FAKESYSTEM_API_URL` | No | Empty | Base URL of the `fake-filesystem-for-agents` HTTP service; when empty, the Go gateway uses a non-durable, isolated in-memory filesystem per chat |
+| `FAKESYSTEM_HTTP_TIMEOUT` | No | `30` (PHP seconds) / `30s` (Go duration) | Timeout per HTTP call to the fake filesystem service |
+| `FAKESYSTEM_MAX_CONTENT_BYTES` | No | `1048576` | Control-plane read/write content byte cap (alongside `FAKESYSTEM_MAX_LINES=1000`, `FAKESYSTEM_MAX_MEMORY_CHARS=12000`, `FAKESYSTEM_MAX_ENTRIES=500`, `FAKESYSTEM_MAX_BINARY_BYTES=10485760`) |
+
+### Sandboxed code execution and tool pricing (`SPRITES_*`, `SPRITE_*`, `TOOL_CALL_USD`)
+
+Defined in `apps/execution-plane/internal/sprites/config.go` and `apps/execution-plane/internal/completions/pricing.go`:
+
+| Variable | Secret | Default | Purpose |
+| --- | --- | --- | --- |
+| `SPRITES_TOKEN` | Yes | Empty | Bearer token for Fly.io Sprites; required only when subagents invoke `execute` |
+| `SPRITES_API_URL` | No | `https://api.sprites.dev` | Fly.io Sprites API base URL |
+| `SPRITE_ORG` | No | `personal` | Fly.io organization identifier |
+| `SPRITES_HTTP_TIMEOUT` | No | `120s` | Per-request timeout for Sprite execution calls |
+| `SPRITE_CPU_USD_PER_HOUR` | No | `0.07` | Hourly CPU rate used in completion cost calculation |
+| `SPRITE_RAM_USD_PER_GB_HOUR` | No | `0.04375` | Hourly RAM GB rate used in completion cost calculation |
+| `TOOL_CALL_USD` | No | `0.001` | Flat USD rate per tool invocation in completion cost calculation |
+
+### Client tool request signing (`EXECUTION_SIGNING_KEK`)
+
+Defined in `apps/control-plane/config/services.php` and `apps/execution-plane/internal/gateway/router.go`:
+
+| Variable | Secret | Default | Purpose |
+| --- | --- | --- | --- |
+| `EXECUTION_SIGNING_KEK` | Yes | Empty | Base64-encoded 32-byte key-encryption key used to wrap and unwrap Ed25519 signing keys in `signing_keys`; when unset or invalid, the gateway starts with client-tool signing disabled and fails closed (`ErrSignerNotConfigured`) if a turn invokes a client tool |
+
+Set `EXECUTION_SIGNING_KEK` before the control plane creates signing keys, or wrap keys that already exist by running `php artisan envai:rewrap-signing-keys` (add `--force` to recreate existing envelopes). After the control plane has the value, recreate the `gateway` container so it reads the same KEK. Provide the value through your secret manager or root `.env`, never as a literal in a command line.
+
+### Web search, image generation, media custody, and S3 storage
+
+Defined in `apps/execution-plane/internal/orchestrator/exa.go`, `apps/control-plane/config/services.php`, `apps/control-plane/config/envai.php`, and `apps/control-plane/config/filesystems.php`:
+
+- **Web search (Go execution plane)**: `EXA_API_KEY` (or fallback alias `EXA_API_TOKEN`) enables the `websearch` and `webfetch` tools against Exa. When unset, invoking those tools returns a structured `exa_not_configured` error without blocking gateway startup.
+- **Image generation providers (PHP control plane)**: `REPLICATE_API_TOKEN` (`REPLICATE_BASE_URL=https://api.replicate.com/v1`, `REPLICATE_WEBHOOK_SECRET`), `VERTEX_AI_API_KEY`, `OPENAI_API_KEY` (`OPENAI_BASE_URL=https://api.openai.com`), `FAL_API_KEY` (`FAL_BASE_URL=https://queue.fal.run`, `FAL_WEBHOOK_USER_ID`, `FAL_WEBHOOK_JWKS_CACHE_TTL=86400`, `FAL_WEBHOOK_TIMESTAMP_TOLERANCE=300`, `FAL_WEBHOOK_VERIFICATION_TIMEOUT=10`), `BLACK_FOREST_LABS_API_KEY` (`BLACK_FOREST_LABS_BASE_URL=https://api.bfl.ai`, `BLACK_FOREST_LABS_WEBHOOK_SECRET`), `RECRAFT_API_KEY` (`RECRAFT_BASE_URL=https://external.api.recraft.ai`), and `BYTEPLUS_API_KEY` (`BYTEPLUS_BASE_URL=https://ark.ap-southeast.bytepluses.com/api/v3`).
+- **Generation-scoped media encryption and journal leases (`config/envai.php`)**: `ENVAI_MEDIA_ENCRYPTION_ENABLED` (`false`), `ENVAI_MEDIA_KEY_CONNECTION` (`media_keyring`), `ENVAI_MEDIA_KEY_PREFIX` (`envai:media:key:`), `ENVAI_MEDIA_LOOKUP_SECRET` (secret HMAC key for media identifier lookup), `ENVAI_MEDIA_STORAGE_PREFIX` (`media/v1/local`), `ENVAI_MEDIA_JOURNAL_WRITE_LEASE_SECONDS` (`300`), `ENVAI_MEDIA_JOURNAL_RECLAIM_LEASE_SECONDS` (`120`), `ENVAI_MEDIA_JOURNAL_PENDING_GRACE_SECONDS` (`900`), `ENVAI_MEDIA_JOURNAL_RECLAIM_BATCH` (`50`), `ENVAI_MEDIA_JOURNAL_RECLAIM_OVERLAP_MINUTES` (`30`), and `ENVAI_IMAGE_UPLOAD_QUOTA_LOCK_SECONDS` (`60`).
+- **Private S3 storage (`config/filesystems.php`)**: `FILESYSTEM_DISK` (`local`), `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION` (`us-east-1`), `AWS_BUCKET`, `AWS_URL`, `AWS_ENDPOINT`, `AWS_USE_PATH_STYLE_ENDPOINT` (`false`), `AWS_MUP_THRESHOLD` (`67108864`), `AWS_MAX_RETRIES` (`2`), `AWS_CONNECT_TIMEOUT` (`5`), and `AWS_REQUEST_TIMEOUT` (`30`).
+
+### Chat attachments and native originals (`CHAT_ATTACHMENTS_*`)
+
+Defined in `apps/control-plane/config/chat_attachments.php`, the Go attachment client, and the gateway capability map. Native uploads need private storage and the internal resolver, not a conversion queue. Legacy converted records keep using the existing conversion providers. See [chat attachments](../guides/chat-attachments.md) for the behavior and the full limit table.
+
+| Variable | Secret | Default | Purpose |
+| --- | --- | --- | --- |
+| `CHAT_ATTACHMENTS_ENABLED` | No | `false` | Enables attachment endpoints, preparation and the `chat_attachments` and `chat_attachment_originals` features |
+| `CHAT_ATTACHMENTS_CONTROL_URL` | No | `http://control-plane` | Internal control-plane base URL used by the gateway resolver |
+| `CHAT_ATTACHMENTS_SERVICE_TOKEN` | Yes | Empty | Shared internal bearer token for preparation and accepted-content resolution |
+| `CHAT_ATTACHMENTS_DISK` | No | `s3` | Private storage disk for originals and accepted snapshots |
+| `CHAT_ATTACHMENTS_MAX_ORIGINAL_BYTES` | No | `20971520` | Per-file native transport limit |
+| `CHAT_ATTACHMENTS_MAX_TOTAL_ORIGINAL_BYTES` | No | `25165824` | Total native original bytes in one provider request |
+| `CHAT_ATTACHMENTS_RETENTION_DAYS` | No | `14` | Accepted private snapshot retention |
+
+### Managed wiki, Decisions classifier, and document conversion (`WIKI_*`, `MISTRAL_API_KEY`, `ELEVENLABS_API_KEY`)
+
+Defined in `apps/execution-plane/internal/gateway/wiki.go`, `apps/control-plane/config/wiki.php`, and `apps/control-plane/config/wiki_conversion.php`. See [Wiki V1 integration](../wiki.md), [Wiki document conversion](../wiki-conversion.md), [apps/execution-plane/README.md](../../apps/execution-plane/README.md), and [ScaleDown wiki classifier](../../apps/execution-plane/docs/scaledown-classifier-validation.md) for deployment gates:
+
+| Variable | Secret | Default | Consumer and behavior |
+| --- | --- | --- | --- |
+| `WIKI_ENABLED` | No | `false` | Enables managed wiki endpoints in PHP and the background wiki worker in Go |
+| `WIKI_CONTROL_PLANE_URL` | No | `http://control-plane` (`.env.example` / `compose.yaml`) | Internal control-plane base URL called by the Go wiki worker (required when `WIKI_ENABLED=true`) |
+| `WIKI_SERVICE_TOKEN` | Yes | Empty | Shared internal bearer token authenticating Go wiki worker requests to `/api/v1/internal/wiki/*` |
+| `WIKI_FFS_API_URL` | No | Falls back to `FAKESYSTEM_API_URL` | Control-plane fake-filesystem base URL in `config/wiki.php` |
+| `WIKI_FFS_SERVICE_TOKEN` | Yes | Empty | Control-plane service token for managed fake-filesystem calls (`WIKI_FFS_TIMEOUT=20`) |
+| `FAKESYSTEM_MANAGED_TOKEN` | Yes | Empty | Go wiki worker token for managed retrieval and inbox filesystem calls |
+| `FAKESYSTEM_OUTBOX_TOKEN` | Yes | Empty | Go wiki worker token for managed outbox filesystem calls |
+| `WIKI_SUPERVISOR_MODEL` | No | Empty (required when `WIKI_ENABLED=true`) | Model ID for the managed `inbox` and `outbox` supervisor orchestrator (exported via Compose/shell, not `.env`) |
+| `WIKI_SUBAGENT_MODEL` | No | Empty (required when `WIKI_ENABLED=true`) | Model ID for the managed `inbox` and `outbox` subagents (exported via Compose/shell, not `.env`) |
+| `WIKI_MAINTENANCE_MODEL` | No | Empty | Legacy fallback model ID used independently for `WIKI_SUPERVISOR_MODEL` or `WIKI_SUBAGENT_MODEL` when either is blank |
+| `WIKI_DECISIONS_MODEL` | No | `openai/gpt-6-luna-decisions` | Model ID sent to `OPENROUTER_DECISIONS_URL` (`https://openrouter.ai/api/alpha/decisions`) for `wiki_query_category_index` and source classification |
+| `WIKI_SUMMARY_MODEL` | No | `scaledown/summarize` | Fixed approved model ID for per-file inbox catalog descriptions in PHP (`config/wiki.php`, `SourceSummaryService`) and Go (`internal/gateway/wiki.go`, `orchestrator.SummaryRunner`). Must equal `scaledown/summarize` (`<= 255` chars) and match stored checkpoints; any other value or PHP/Go mismatch fails closed (`summary_configuration_invalid`, `summary_binding_mismatch`). Calls use non-streaming plain-text Chat with no `tools`, `response_format`, or truncation and a dedicated purpose-scoped `provider.only: ["scaledown"]`, `allow_fallbacks: false` policy without changing ordinary Chat or Decisions routing |
+| `WIKI_SUMMARY_PROMPT_VERSION` | No | `wiki-summary-v2` | Non-empty prompt version identifier (`1..64` chars) bound into each new `wiki_operation_files.source_summary` checkpoint in PHP and Go. Existing `ready` `wiki-summary-v1` checkpoints are reused without inference and keep their stored prompt version, model, hash, and text; existing `submitting`, `failed`, and `outcome_unknown` checkpoints are never reset or reinvoked because the configured policy changed. PHP accepts `wiki-summary-v1`, `wiki-summary-v2`, and the configured version only; completing or failing an in-flight checkpoint uses its stored binding, and wrongly supplied bindings or a fresh begin that does not match the active configuration fail closed (`summary_binding_mismatch`) |
+| `WIKI_SUMMARY_MAX_INPUT_BYTES` | No | `4194304` (4 MiB) | Maximum complete source UTF-8 byte length accepted by Go `SummaryRunner` (`1..67108864`); oversized sources fail with `summary_input_too_large` without truncation |
+| `WIKI_SUMMARY_MAX_DESCRIPTION_CHARS` | No | removed | Obsolete. Current runtimes no longer read it, so it can be removed or ignored in existing environments. It is not replaced by another character limit: complete valid summary text, including paragraph breaks and outer whitespace, is stored verbatim, while empty, non-UTF-8, NUL, tool-call, and missing-provenance outputs are still rejected |
+| `WIKI_OPERATION_LEASE` | No | `90s` (minimum `6s`) | Go wiki worker PostgreSQL operation lease duration (`WIKI_LEASE_SECONDS=90` in PHP) |
+| `WIKI_POLL_INTERVAL` | No | `1s` | Go wiki worker queue poll interval |
+| `WIKI_DECISIONS_MAX_INPUT_BYTES` | No | `8388608` (8 MiB) | Maximum serialized input bytes per Decisions request |
+| `WIKI_QUERY_THRESHOLD` | No | `0.5` | Relevance probability threshold (`[0, 1]`) for `wiki_query_category_index` |
+| `WIKI_SOURCE_DISK` | No | `s3` | Laravel filesystem disk used for uploaded wiki originals |
+| `WIKI_WAITING_CAPACITY` | No | `20` | Maximum queued waiting operations per workspace (`WIKI_INBOX_BATCH_SIZE=25` retained as `batch_sizes.inbox` compatibility metadata and ignored by singleton inbox grouping, `WIKI_OUTBOX_BATCH_SIZE=10` for outbox batching, `WIKI_TECHNICAL_ATTEMPTS=3` for technical operation claims) |
+| `MISTRAL_API_KEY` | Yes | Empty | Mistral API key for PDF/DOCX OCR (`mistral-ocr-latest`), paired with `WIKI_MISTRAL_ACCOUNT_ID`, `WIKI_MISTRAL_LIMITS_VERIFIED` (`false`), and `WIKI_MISTRAL_MAX_DOCUMENT_BYTES` (`50000000`) |
+| `ELEVENLABS_API_KEY` | Yes | Empty | ElevenLabs API key for MP3/MP4 transcription (`scribe_v2`), paired with `WIKI_ELEVENLABS_ACCOUNT_ID`, `WIKI_ELEVENLABS_WEBHOOK_ID`, `WIKI_ELEVENLABS_WEBHOOK_SECRET`, `WIKI_ELEVENLABS_LIMITS_VERIFIED` (`false`), `WIKI_ELEVENLABS_MAX_AUDIO_BYTES` (`1000000000`), `WIKI_ELEVENLABS_MAX_AUDIO_SECONDS` (`36000`), and `WIKI_ELEVENLABS_ENABLE_LOGGING` (`true`) |
+| `WIKI_CALLBACK_MAX_BYTES` | No | `8388608` | Maximum byte size for provider conversion callbacks (`WIKI_FFS_DOCUMENT_MAX_BYTES=67108864`, `WIKI_FFMPEG_BINARY=ffmpeg`, `WIKI_FFPROBE_BINARY=ffprobe`, `WIKI_PDFINFO_BINARY=pdfinfo`) |
+
+### Local subagent lab spike (`LAB_*`)
+
+The isolated `/lab/v1` spike (`apps/execution-plane/cmd/subagent-lab` and `cmd/subagent-lab-load`) reads `LAB_BIND_ADDR`, `LAB_DATABASE_PATH`, `LAB_TEMPERATURE`, `LAB_MAX_OUTPUT_TOKENS`, `LAB_MAX_PROVIDER_CONCURRENCY`, `LAB_MAX_BACKGROUND_TASKS`, `LAB_MAX_QUEUED_BACKGROUND_TASKS`, `LAB_MAX_PENDING_EVENTS_PER_SESSION`, `LAB_MAX_DELEGATIONS_PER_TURN`, `LAB_PARENT_TIMEOUT`, `LAB_CHILD_TIMEOUT`, `LAB_PROVIDER_TIMEOUT`, `LAB_LIVE_MAX_REQUESTS`, `LAB_LIVE_MAX_COST_USD`, `LAB_PROVIDER_ORDER`, and `LAB_PROVIDER_ALLOW_FALLBACKS`. These variables apply only to the local lab binary and never affect the production gateway. See [docs/envai-aaas-subagent-lab.md](../envai-aaas-subagent-lab.md) for details.

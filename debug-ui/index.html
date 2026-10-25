@@ -1226,6 +1226,11 @@
           <form id="message-form" class="message-form">
             <label for="message">Message</label>
             <textarea id="message" name="message" autocomplete="off" placeholder="Send a message to the team"></textarea>
+            <label for="attachment-files">Attachments</label>
+            <input id="attachment-files" type="file" multiple accept=".md,.txt,.csv,.xlsx,.pdf,.docx,.mp3,.mp4">
+            <p class="hint">Documents are converted before sending. MP4 uses audio only. Failed files must be retried or explicitly removed.</p>
+            <button id="refresh-attachments" class="secondary" type="button">Recover pending attachments</button>
+            <div id="attachment-list" role="status" aria-live="polite"></div>
             <button id="send-message" type="submit">Send</button>
           </form>
           <p id="stream-status" class="status" role="status" aria-live="polite"></p>
@@ -1253,7 +1258,7 @@
               </div>
               <div class="usage-metric">
                 <span class="usage-label">Cost</span>
-                <span id="cost-count" class="usage-value">$0.00</span>
+                <span id="cost-count" class="usage-value">Unknown</span>
               </div>
             </div>
             <p id="usage-turn-note" class="usage-lifetime" role="status" aria-live="polite"></p>
@@ -1342,6 +1347,8 @@
     const DEFAULT_TOOL_PARAMETERS = '{"type":"object","properties":{}}';
 
     const state = {
+      attachmentDrafts: new Map(),
+      messageRequests: new Map(),
       workspaces: [],
       teams: [],
       chats: [],
@@ -1365,14 +1372,14 @@
       turnUsage: {
         inputTokens: 0,
         outputTokens: 0,
-        costUsd: 0,
+        costUsd: null,
         turnId: '',
         present: false
       },
       chatLifetime: {
         inputTokens: 0,
         outputTokens: 0,
-        costUsd: 0,
+        costUsd: null,
         present: false
       },
       openCompactions: new Map(),
@@ -1425,6 +1432,9 @@
       cancelTurn: document.querySelector('#cancel-turn'),
       steerTurn: document.querySelector('#steer-turn'),
       messageForm: document.querySelector('#message-form'),
+      attachmentFiles: document.querySelector('#attachment-files'),
+      attachmentList: document.querySelector('#attachment-list'),
+      refreshAttachments: document.querySelector('#refresh-attachments'),
       message: document.querySelector('#message'),
       sendMessage: document.querySelector('#send-message'),
       streamStatus: document.querySelector('#stream-status'),
@@ -1545,13 +1555,21 @@
     async function api(path, options = {}) {
       const { stream = false, ...fetchOptions } = options;
       const headers = new Headers(fetchOptions.headers || {});
+      const atpV3 = path.startsWith('/api/v1/atp/v3/') || path.includes('/attachments');
+      if (atpV3) {
+        headers.set('X-Envai-Contract-Version', '3');
+      }
       headers.set('Authorization', `Bearer ${elements.apiKey.value.trim()}`);
       headers.set('Accept', headers.get('Accept') || (stream ? 'text/event-stream' : 'application/json'));
-      if (fetchOptions.body !== undefined && fetchOptions.body !== null && !headers.has('Content-Type')) {
+      if (fetchOptions.body !== undefined && fetchOptions.body !== null && !(typeof FormData !== 'undefined' && fetchOptions.body instanceof FormData) && !headers.has('Content-Type')) {
         headers.set('Content-Type', 'application/json');
       }
 
       const response = await fetch(path, { ...fetchOptions, headers });
+      if (response.ok && atpV3 && response.headers.get('X-Envai-Contract-Version') !== '3') {
+        await response.body?.cancel();
+        throw new Error('The gateway did not acknowledge ATP contract version 3.');
+      }
       if (stream) {
         if (!response.ok) {
           throw errorFromPayload(await responsePayload(response), response.status);
@@ -1627,8 +1645,8 @@
       state.transcript = [];
       state.orchestrator = { instanceId: null, text: '', reasoning: '', entry: null, status: null };
       state.subagents = new Map();
-      state.turnUsage = { inputTokens: 0, outputTokens: 0, costUsd: 0, turnId: '', present: false };
-      state.chatLifetime = { inputTokens: 0, outputTokens: 0, costUsd: 0, present: false };
+      state.turnUsage = { inputTokens: 0, outputTokens: 0, costUsd: null, turnId: '', present: false };
+      state.chatLifetime = { inputTokens: 0, outputTokens: 0, costUsd: null, present: false };
       state.openCompactions = new Map();
       state.seenEventIds = new Set();
       state.seenTerminalKeys = new Set();
@@ -1740,7 +1758,10 @@
       setStatus(elements.streamStatus, state.streamMessage, state.streamMessageKind);
       elements.cancelTurn.disabled = !isTurnActive;
       elements.steerTurn.disabled = !isTurnActive;
-      elements.sendMessage.disabled = isTurnActive;
+      const pending = currentAttachmentDrafts().some(file => file.uploading || file.error || file.conversion?.status !== 'completed');
+      elements.sendMessage.disabled = isTurnActive || pending;
+      elements.attachmentFiles.disabled = isTurnActive;
+      renderAttachments();
     }
 
     function numberValue(value) {
@@ -1756,8 +1777,13 @@
       return Math.round(numberValue(value)).toLocaleString();
     }
 
+    function costValue(value) {
+      return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+    }
+
     function formatCost(value) {
-      return `$${numberValue(value).toFixed(2)}`;
+      const cost = costValue(value);
+      return cost === null ? 'Unknown' : `$${cost.toFixed(2)}`;
     }
 
     function shortSnippet(value, limit = 180) {
@@ -1849,7 +1875,8 @@
           tools: new Map(),
           inputTokens: 0,
           outputTokens: 0,
-          costUsd: 0
+          costUsd: null,
+          usagePresent: false
         };
         state.subagents.set(instanceId, subagent);
       }
@@ -1875,14 +1902,17 @@
       const value = usageValue(usage);
       target.inputTokens += numberValue(value.input_tokens);
       target.outputTokens += numberValue(value.output_tokens);
-      target.costUsd += numberValue(value.cost_usd);
+      const cost = costValue(value.cost_usd);
+      const previous = target.usagePresent ? target.costUsd : 0;
+      target.costUsd = previous === null || cost === null ? null : previous + cost;
+      target.usagePresent = true;
     }
 
     function setTurnUsage(data) {
       const value = usageValue(data.usage);
       state.turnUsage.inputTokens = numberValue(value.input_tokens);
       state.turnUsage.outputTokens = numberValue(value.output_tokens);
-      state.turnUsage.costUsd = numberValue(data.cost !== undefined && data.cost !== null ? data.cost : value.cost_usd);
+      state.turnUsage.costUsd = costValue(data.cost !== undefined ? data.cost : value.cost_usd);
       state.turnUsage.turnId = idValue(data.turn_id);
       state.turnUsage.present = true;
     }
@@ -1891,7 +1921,7 @@
       if (data.chat_usage && typeof data.chat_usage === 'object') {
         state.chatLifetime.inputTokens = numberValue(data.chat_usage.input_tokens);
         state.chatLifetime.outputTokens = numberValue(data.chat_usage.output_tokens);
-        state.chatLifetime.costUsd = numberValue(data.chat_cost !== undefined && data.chat_cost !== null ? data.chat_cost : data.chat_usage.cost_usd);
+        state.chatLifetime.costUsd = costValue(data.chat_cost !== undefined ? data.chat_cost : data.chat_usage.cost_usd);
         state.chatLifetime.present = true;
       }
     }
@@ -1956,11 +1986,11 @@
       const value = usageValue(usage);
       const input = numberValue(value.input_tokens);
       const output = numberValue(value.output_tokens);
-      const cost = numberValue(value.cost_usd);
-      if (!input && !output && !cost) {
+      const cost = costValue(value.cost_usd);
+      if (!input && !output && value.cost_usd === undefined) {
         return '';
       }
-      return `${formatCount(input + output)} tokens${cost ? ` | ${formatCost(cost)}` : ''}`;
+      return `${formatCount(input + output)} tokens | ${formatCost(cost)}`;
     }
 
     function renderUsage() {
@@ -2150,7 +2180,7 @@
 
         const usage = document.createElement('p');
         usage.className = 'subagent-usage';
-        usage.textContent = `Usage: ${formatCount(subagent.inputTokens)} input + ${formatCount(subagent.outputTokens)} output = ${formatCount(subagent.inputTokens + subagent.outputTokens)} tokens${subagent.costUsd ? ` | ${formatCost(subagent.costUsd)}` : ''}`;
+        usage.textContent = `Usage: ${formatCount(subagent.inputTokens)} input + ${formatCount(subagent.outputTokens)} output = ${formatCount(subagent.inputTokens + subagent.outputTokens)} tokens | ${formatCost(subagent.costUsd)}`;
         card.append(usage);
 
         if (subagent.tools.size > 0) {
@@ -2515,7 +2545,7 @@
       entry.submittedOutput = output;
       setStatus(statusEl, 'Submitting tool output.', 'muted');
       try {
-        await api(`/api/v1/chats/${encodeURIComponent(chatId)}/tool-output`, {
+        await api(`/api/v1/atp/v3/chats/${encodeURIComponent(chatId)}/tool-output`, {
           method: 'POST',
           body: JSON.stringify({ call_id: entry.callId, output, is_error: isError })
         });
@@ -3069,6 +3099,112 @@
       }
     }
 
+    function attachmentKey() {
+      return globalThis.crypto?.randomUUID?.() || `attachment-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    }
+
+    function currentAttachmentDrafts(chatId = idValue(state.selectedChat?.id)) {
+      if (!state.attachmentDrafts.has(chatId)) state.attachmentDrafts.set(chatId, []);
+      return state.attachmentDrafts.get(chatId);
+    }
+
+    function attachmentPath(workspaceId, chatId) {
+      return `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/chats/${encodeURIComponent(chatId)}/attachments`;
+    }
+
+    function renderAttachments() {
+      elements.attachmentList.replaceChildren();
+      for (const file of currentAttachmentDrafts()) {
+        const row = document.createElement('div');
+        const label = document.createElement('span');
+        label.textContent = `${file.original_name}: ${file.error || (file.uploading ? 'Uploading' : file.conversion?.error_code || file.conversion?.status || 'Waiting')}`;
+        row.append(label);
+        if (file.usage_cost) {
+          const cost = document.createElement('span');
+          const totals = file.usage_cost.totals;
+          cost.textContent = ` Conversion cost: ${file.usage_cost.status === 'complete' ? (totals || []).map(total => `${total.amount} ${total.currency}`).join(', ') || 'none' : 'pending'}`;
+          row.append(cost);
+        }
+        if (file.conversion?.retryable) {
+          const retry = document.createElement('button');
+          retry.type = 'button'; retry.textContent = 'Retry conversion';
+          retry.addEventListener('click', () => void retryAttachment(file)); row.append(retry);
+        }
+        const remove = document.createElement('button');
+        remove.type = 'button'; remove.textContent = 'Remove from message';
+        remove.addEventListener('click', () => {
+          const draft = currentAttachmentDrafts();
+          draft.splice(draft.indexOf(file), 1);
+          renderTurnControls();
+        });
+        row.append(remove); elements.attachmentList.append(row);
+      }
+    }
+
+    async function checkAttachmentCapability() {
+      const capabilities = await api('/api/v1/atp/v3/capabilities');
+      if (!Array.isArray(capabilities.features) || !capabilities.features.includes('chat_attachments')) throw new Error('This server does not support chat attachments.');
+    }
+
+    async function pollAttachment(file, path, chatId) {
+      const deadline = Date.now() + 600000;
+      while (currentAttachmentDrafts(chatId).includes(file)) {
+        const response = await api(`${path}/${encodeURIComponent(file.attachment_id)}`);
+        Object.assign(file, response.data, { error: '' });
+        if (sameId(state.selectedChat?.id, chatId)) renderTurnControls();
+        if (file.conversion.status === 'completed' || file.conversion.status === 'failed' && !file.conversion.recoverable) return;
+        if (Date.now() >= deadline) { file.error = 'Conversion is still pending; recover its status to continue waiting.'; break; }
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+      if (sameId(state.selectedChat?.id, chatId)) renderTurnControls();
+    }
+
+    async function uploadAttachments() {
+      if (!state.selectedChat || !state.selectedWorkspace) return;
+      const chatId = idValue(state.selectedChat.id);
+      const path = attachmentPath(idValue(state.selectedWorkspace.id), chatId);
+      const files = Array.from(elements.attachmentFiles.files || []);
+      elements.attachmentFiles.value = '';
+      try { await checkAttachmentCapability(); } catch (error) { setTurnMessage(error.message, 'error'); return; }
+      for (const original of files) {
+        const file = { original_name: original.name, uploading: true, uploadKey: attachmentKey() };
+        currentAttachmentDrafts(chatId).push(file);
+        if (sameId(state.selectedChat?.id, chatId)) renderTurnControls();
+        try {
+          const body = new FormData(); body.append('file', original);
+          const result = await api(path, { method: 'POST', headers: { 'Idempotency-Key': file.uploadKey }, body });
+          Object.assign(file, result.data, { uploading: false });
+          void pollAttachment(file, path, chatId).catch(error => { file.error = error.message; if (sameId(state.selectedChat?.id, chatId)) renderTurnControls(); });
+        } catch (error) { file.uploading = false; file.error = error.message; }
+        if (sameId(state.selectedChat?.id, chatId)) renderTurnControls();
+      }
+    }
+
+    async function retryAttachment(file) {
+      const chatId = idValue(state.selectedChat.id);
+      const path = attachmentPath(idValue(state.selectedWorkspace.id), chatId);
+      try {
+        const result = await api(`${path}/${encodeURIComponent(file.attachment_id)}/retry`, { method: 'POST', headers: { 'Idempotency-Key': file.retryKey ||= attachmentKey() } });
+        Object.assign(file, result.data, { error: '' });
+        await pollAttachment(file, path, chatId);
+      } catch (error) { file.error = error.message; }
+      renderTurnControls();
+    }
+
+    async function recoverAttachments() {
+      if (!state.selectedChat || !state.selectedWorkspace) return;
+      const chatId = idValue(state.selectedChat.id);
+      const path = attachmentPath(idValue(state.selectedWorkspace.id), chatId);
+      try {
+        await checkAttachmentCapability();
+        const result = await api(path);
+        const files = result.data.attachments.filter(file => !file.attached_at && !['deleting', 'deleted'].includes(file.lifecycle));
+        state.attachmentDrafts.set(chatId, files);
+        for (const file of files) void pollAttachment(file, path, chatId).catch(error => { file.error = error.message; if (sameId(state.selectedChat?.id, chatId)) renderTurnControls(); });
+        if (sameId(state.selectedChat?.id, chatId)) renderTurnControls();
+      } catch (error) { setTurnMessage(error.message, 'error'); }
+    }
+
     async function sendMessage() {
       if (!state.selectedWorkspace || !state.selectedChat) {
         setTurnMessage('Select a chat to send a message.', 'error');
@@ -3084,12 +3220,22 @@
         return;
       }
       const chatId = idValue(state.selectedChat.id);
+      const drafts = currentAttachmentDrafts(chatId);
+      if (drafts.some(file => file.uploading || file.error || file.conversion?.status !== 'completed')) { setTurnMessage('Wait for conversion, retry failed files or remove them explicitly.', 'error'); return; }
+      const ids = drafts.map(file => file.attachment_id);
+      const signature = JSON.stringify([message, ids]);
+      let request = state.messageRequests.get(chatId);
+      if (!request || request.signature !== signature) { request = { signature, key: attachmentKey() }; state.messageRequests.set(chatId, request); }
       elements.sendMessage.disabled = true;
       try {
-        const payload = await api(`/api/v1/chats/${encodeURIComponent(chatId)}/messages`, {
+        const payload = await api(`/api/v1/atp/v3/chats/${encodeURIComponent(chatId)}/messages`, {
           method: 'POST',
-          body: JSON.stringify({ message })
+          headers: ids.length ? { 'Idempotency-Key': request.key } : {},
+          body: JSON.stringify(ids.length ? { message, attachment_ids: ids } : { message })
         });
+        if (ids.length && JSON.stringify(payload.attachment_ids) !== JSON.stringify(ids)) throw new Error('The server did not acknowledge the complete attachment manifest.');
+        state.attachmentDrafts.set(chatId, []);
+        state.messageRequests.delete(chatId);
         const turnId = payload && payload.turn_id ? String(payload.turn_id) : '';
         if (!turnId) {
           throw new Error('The gateway did not return a turn id.');
@@ -3130,7 +3276,7 @@
       const turnId = state.turnId;
       setTurnMessage('Cancelling turn.', 'muted');
       try {
-        await api(`/api/v1/chats/${encodeURIComponent(chatId)}/cancel`, {
+        await api(`/api/v1/atp/v3/chats/${encodeURIComponent(chatId)}/cancel`, {
           method: 'POST'
         });
         if (state.closedTurnIds.has(turnId)) {
@@ -3163,7 +3309,7 @@
       const turnId = state.turnId;
       setTurnMessage('Recording steer note.', 'muted');
       try {
-        await api(`/api/v1/chats/${encodeURIComponent(chatId)}/steer`, {
+        await api(`/api/v1/atp/v3/chats/${encodeURIComponent(chatId)}/steer`, {
           method: 'POST',
           body: JSON.stringify({ text })
         });
@@ -3429,7 +3575,7 @@
 
       if (type === 'turn.started') {
         state.orchestrator = { instanceId: null, text: '', reasoning: '', entry: null, status: null };
-        state.turnUsage = { inputTokens: 0, outputTokens: 0, costUsd: 0, turnId: '', present: false };
+        state.turnUsage = { inputTokens: 0, outputTokens: 0, costUsd: null, turnId: '', present: false };
         if (data.turn_id) {
           state.turnId = String(data.turn_id);
           setTurnMessage(`Turn ${state.turnId} is active.`, 'success');
@@ -3575,7 +3721,7 @@
       state.streamController = controller;
       try {
         const after = state.lastSeq;
-        const response = await api(`/api/v1/chats/${encodeURIComponent(chatId)}/events?after=${encodeURIComponent(after)}`, {
+        const response = await api(`/api/v1/atp/v3/chats/${encodeURIComponent(chatId)}/events?after=${encodeURIComponent(after)}`, {
           headers: { Accept: 'text/event-stream' },
           signal: controller.signal,
           stream: true
@@ -3658,6 +3804,8 @@
       elements.refreshChats.addEventListener('click', () => void loadChats());
       elements.cancelTurn.addEventListener('click', () => void cancelTurn());
       elements.steerTurn.addEventListener('click', () => void steerTurn());
+      elements.attachmentFiles.addEventListener('change', () => void uploadAttachments());
+      elements.refreshAttachments.addEventListener('click', () => void recoverAttachments());
       elements.messageForm.addEventListener('submit', event => {
         event.preventDefault();
         void sendMessage();

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 )
 
@@ -19,9 +20,13 @@ var ErrInvalidRestoreContext = errors.New("chat: invalid restore context")
 // following entries are kind "assistant" orchestrator messages. TurnID is
 // correlation metadata of the entry and is not persisted.
 type RestoreEntry struct {
-	Kind    string
-	TurnID  string
-	Content string
+	Kind       string
+	TurnID     string
+	Content    string
+	Attachment bool
+	Files      []attachments.NativeFile
+	ToolCalls  []orchestrator.ToolCall
+	ToolCallID string
 }
 
 // Restore replaces the in-memory conversation history with the client-held
@@ -39,7 +44,7 @@ func (c *Chat) Restore(entries []RestoreEntry) error {
 		c.mu.Unlock()
 		return ErrTurnInProgress
 	}
-	c.history = msgs
+	c.history = cloneMessages(msgs)
 	c.compactAtSeq = 0
 	// The restored history size is unknown to the provider accounting, so
 	// the compaction estimate falls back to the chars/4 history estimate.
@@ -64,12 +69,12 @@ func mapRestoreEntries(entries []RestoreEntry) ([]orchestrator.Message, error) {
 	if first.Kind != "compacted" || strings.TrimSpace(first.Content) == "" {
 		return nil, ErrInvalidRestoreContext
 	}
-	msgs := []orchestrator.Message{{Role: "system", Content: first.Content, Compact: true}}
+	msgs := []orchestrator.Message{{Role: "system", Content: first.Content, Compact: true, Attachment: first.Attachment, Files: append([]attachments.NativeFile(nil), first.Files...), ToolCalls: append([]orchestrator.ToolCall(nil), first.ToolCalls...), ToolCallID: first.ToolCallID}}
 	for _, e := range entries[1:] {
 		if e.Kind != "assistant" || strings.TrimSpace(e.Content) == "" {
 			return nil, ErrInvalidRestoreContext
 		}
-		msgs = append(msgs, orchestrator.Message{Role: "assistant", Content: e.Content})
+		msgs = append(msgs, orchestrator.Message{Role: "assistant", Content: e.Content, Attachment: e.Attachment, Files: append([]attachments.NativeFile(nil), e.Files...), ToolCalls: append([]orchestrator.ToolCall(nil), e.ToolCalls...), ToolCallID: e.ToolCallID})
 	}
 	return msgs, nil
 }

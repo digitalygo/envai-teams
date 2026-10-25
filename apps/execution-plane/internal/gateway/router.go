@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chat"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chatcontext"
@@ -14,7 +15,6 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/cron"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
-	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/sprites"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/trace"
 	"github.com/go-chi/chi/v5"
@@ -29,6 +29,11 @@ import (
 // stays public. Dependencies (Redis, Postgres, JWKS) are lazy, so the
 // gateway starts even when they are temporarily unreachable.
 func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
+	provider := orchestrator.NewOpenRouterClient(os.Getenv("OPENROUTER_API_KEY"), os.Getenv("OPENROUTER_BASE_URL"))
+	return newRouter(ctx, provider, productionRouter)
+}
+
+func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (http.Handler, *chat.Manager, error) {
 	cfg := auth.ConfigFromEnv()
 
 	db, err := auth.NewDB(ctx, cfg.DatabaseURL)
@@ -47,8 +52,12 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	authMW := auth.New(jwks, revoker, db)
 
 	subCfg := subagent.ConfigFromEnv()
-	provider := orchestrator.NewOpenRouterClient(os.Getenv("OPENROUTER_API_KEY"), os.Getenv("OPENROUTER_BASE_URL"))
-	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	poolConfig, err := pgxpool.ParseConfig(cfg.DatabaseURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	poolConfig.ConnConfig.RuntimeParams["timezone"] = "UTC"
+	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
 		return nil, nil, fmt.Errorf("orchestrator db: %w", err)
 	}
@@ -69,17 +78,25 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	}
 	rt.SetCronToolCaller(cronClient)
 
-	// The per-workspace fake filesystem adapter is created by the chat
-	// manager at chat creation (see chat.Manager.newWorkspaceFS), so the
-	// runtime here only wires the ephemeral code executor: the execute tool
-	// of every subagent resolves against the sandbox, while the knowledge
-	// tools (read/list/stat/write) resolve against the workspace-scoped
-	// adapter carried by each CompletionRequest.
-	rt.SetCodeExecutor(sprites.New(sprites.ConfigFromEnv()))
 	// Completion metadata persists for every turn: one record per turn
 	// (orchestrator + subagents), written best-effort by the runtime.
 	rt.SetWriter(completions.NewPGWriter(pool))
+	var wikiShutdown func()
+	if mode == scenarioRouter {
+		account := os.Getenv("OPENROUTER_ACCOUNT_ID")
+		if account == "" {
+			account = "default"
+		}
+		_, wikiShutdown, err = wireUsage(ctx, rt, provider, pool, account)
+	} else {
+		wikiShutdown, err = wireWiki(ctx, rt, provider, pool)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
 	mgrCfg := chat.DefaultConfig()
+	configureRouterAdapters(rt, &mgrCfg, mode)
+	mgrCfg.OnClose = wikiShutdown
 	// Event trace: every buffered event, sanitized, metadata only, written
 	// best-effort by an async writer with a bounded queue and a background
 	// flusher, so a slow database never blocks the stream. Conversation
@@ -95,6 +112,26 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	mgr := chat.NewManager(rt, store, mgrCfg)
 
 	api := &api{mgr: mgr, authDB: db, cronClient: cronClient, cronAuth: cron.NewAuthenticator(cronConfig.ServiceSecret)}
+	if mode == productionRouter {
+		base := os.Getenv("CHAT_ATTACHMENTS_CONTROL_URL")
+		token := os.Getenv("CHAT_ATTACHMENTS_SERVICE_TOKEN")
+		if base != "" && token != "" {
+			api.messageInputs = attachments.NewClient(base, token)
+		}
+		if os.Getenv("CHAT_ATTACHMENTS_ENABLED") == "true" {
+			if api.messageInputs == nil {
+				return nil, nil, fmt.Errorf("chat attachments enabled without internal service configuration")
+			}
+			api.attachments = api.messageInputs
+		}
+		if resolver, ok := api.messageInputs.(orchestrator.FileResolver); ok {
+			if setter, ok := provider.(interface {
+				SetFileResolver(orchestrator.FileResolver)
+			}); ok {
+				setter.SetFileResolver(resolver)
+			}
+		}
+	}
 
 	r := chi.NewRouter()
 
@@ -119,6 +156,15 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 	r.Post("/api/v1/chats/{chat_id}/fork", authMW.Wrap(bodyLimit(http.HandlerFunc(api.forkChat))).ServeHTTP)
 	r.Post("/api/v1/chats/{chat_id}/restore", authMW.Wrap(bodyLimit(http.HandlerFunc(api.restoreChat))).ServeHTTP)
 	r.Get("/api/v1/capabilities", authMW.Wrap(http.HandlerFunc(api.capabilities)).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/messages", authMW.Wrap(bodyLimit(http.HandlerFunc(api.messagesChat))).ServeHTTP)
+	r.Get("/api/v1/atp/v3/chats/{chat_id}/events", authMW.Wrap(http.HandlerFunc(api.eventsChat)).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/cancel", authMW.Wrap(http.HandlerFunc(api.cancelChat)).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/steer", authMW.Wrap(bodyLimit(http.HandlerFunc(api.steerChat))).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/tool-output", authMW.Wrap(bodyLimit(http.HandlerFunc(api.toolOutputChat))).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/approval", authMW.Wrap(bodyLimit(http.HandlerFunc(api.approvalChat))).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/fork", authMW.Wrap(bodyLimit(http.HandlerFunc(api.forkChat))).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/restore", authMW.Wrap(bodyLimit(http.HandlerFunc(api.restoreChat))).ServeHTTP)
+	r.Get("/api/v1/atp/v3/capabilities", authMW.Wrap(http.HandlerFunc(api.capabilities)).ServeHTTP)
 
 	return r, mgr, nil
 }

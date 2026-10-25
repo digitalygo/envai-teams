@@ -12,6 +12,16 @@ The run concept is removed from Envai AaaS entirely: public API, Agent Team Prot
 
 Motivation: with a persistent one-to-one mapping between chat and run, exposing both identifiers repeated the same concept twice in the standard. Removing it before any client UI exists keeps the breaking contract change cheap. The chat stays the durable execution entity: the gateway traces every event without content and persists the orchestrator conversation context with content, so the system knows what it did and what it was doing even when the reference container changes or the gateway RAM is cleared, and it rehydrates on demand in a distributed deployment.
 
+## Current precedence
+
+The current protocol and routing follow the [control and execution plane directive](../infrastructure/DRC-envai-aaas-control-execution-plane.md). The [Agent Team Protocol](../../../../../docs/agent-team-protocol.md), [event contract](../../../../../packages/contracts/events.json), [OpenAPI contract](../../../../../packages/contracts/openapi.yaml) and [edge routing](../../../../../infra/edge/Caddyfile) describe that interface. The explicit rules in this section supersede only the older route, team and persistence wording below; other requirements remain in force.
+
+Execution endpoints are canonical under `/api/v1/atp/v3` with header `X-Envai-Contract-Version: 3`. Legacy `/v1` paths are rejected with `404` and non canonical execution mutations fail with `426`. Endpoint tables and example paths below that show `/v1`, unversioned `/api/v1/chats/*` or `/api/v1/runs*` are historical and are not supported aliases.
+
+The externally observable terminal event is `turn.completed`, `turn.cancelled` or `turn.failed`, following the orchestrator's final outcome and the durable journal boundary. An `agent.done` lifecycle event alone is not a turn terminal. A chat requires an explicit `team_id` fixed at creation. There is no default team, no fallback and no per turn override, which supersedes any nullable or default team statement below.
+
+`completions`, the event trace and the Redis spool stay metadata only. Conversation history is persisted in the separate `chat_contexts` store. Cron prompt configuration and occurrence snapshots remain the narrow, bounded content exception defined under persistence layers below. All cron requirements below stay in force: opt in schedules, finite horizon, four delivery attempts, one fresh `new_chat` team inherited from the origin chat, active wakeups, no new SQL grants and no internal route through the edge.
+
 ## Actors and roles
 
 - **Client**: owns workspace and chat resources on the control plane, sends messages to a chat, consumes the chat event stream, steers or cancels the active turn, restores a chat from client held context, and forks a chat by creating the destination chat first.

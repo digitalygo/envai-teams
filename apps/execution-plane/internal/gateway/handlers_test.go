@@ -21,7 +21,7 @@ import (
 func TestCapabilitiesContract(t *testing.T) {
 	a := &api{}
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/capabilities", nil)
+	req := v3TestRequest(http.MethodGet, "/api/v1/capabilities", nil)
 	a.capabilities(rec, req)
 
 	var body struct {
@@ -117,10 +117,10 @@ func TestSteerChatTargetValidation(t *testing.T) {
 	openToolTurn(t, a, mgr)
 
 	serveSteer := func(body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/chats/cht_1/steer", strings.NewReader(body))
+		req := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/cht_1/steer", strings.NewReader(body))
 		req = req.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
 		r := chi.NewRouter()
-		r.Post("/api/v1/chats/{chat_id}/steer", http.HandlerFunc(a.steerChat))
+		r.Post("/api/v1/atp/v3/chats/{chat_id}/steer", http.HandlerFunc(a.steerChat))
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, req)
 		return rec
@@ -192,10 +192,10 @@ func TestMessagesChatDraining(t *testing.T) {
 	a, mgr, _ := newToolAPI(t, time.Hour)
 	mgr.BeginDrain()
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/chats/cht_1/messages", strings.NewReader(`{"message":"x"}`))
+	req := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/cht_1/messages", strings.NewReader(`{"message":"x"}`))
 	req = req.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
 	r := chi.NewRouter()
-	r.Post("/api/v1/chats/{chat_id}/messages", http.HandlerFunc(a.messagesChat))
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/messages", http.HandlerFunc(a.messagesChat))
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 
@@ -336,11 +336,11 @@ func waitForGatewayEvent(t *testing.T, mgr *chat.Manager, typ string) orchestrat
 // agent.tool.request event is buffered.
 func openToolTurn(t *testing.T, a *api, mgr *chat.Manager) string {
 	t.Helper()
-	msgReq := httptest.NewRequest(http.MethodPost, "/api/v1/chats/cht_1/messages", strings.NewReader(`{"message":"send the email"}`))
+	msgReq := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/cht_1/messages", strings.NewReader(`{"message":"send the email"}`))
 	msgReq = msgReq.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
 	msgRec := httptest.NewRecorder()
 	msgRouter := chi.NewRouter()
-	msgRouter.Post("/api/v1/chats/{chat_id}/messages", http.HandlerFunc(a.messagesChat))
+	msgRouter.Post("/api/v1/atp/v3/chats/{chat_id}/messages", http.HandlerFunc(a.messagesChat))
 	msgRouter.ServeHTTP(msgRec, msgReq)
 	if msgRec.Code != http.StatusAccepted {
 		t.Fatalf("messages status = %d, want 202; body %s", msgRec.Code, msgRec.Body.String())
@@ -357,7 +357,7 @@ func openToolTurn(t *testing.T, a *api, mgr *chat.Manager) string {
 // the given raw body.
 func toolOutputRequest(t *testing.T, chatID, body string) *http.Request {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/chats/"+chatID+"/tool-output", strings.NewReader(body))
+	req := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/"+chatID+"/tool-output", strings.NewReader(body))
 	req = req.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
 	return req
 }
@@ -367,7 +367,7 @@ func toolOutputRequest(t *testing.T, chatID, body string) *http.Request {
 func serveToolOutput(t *testing.T, a *api, req *http.Request) *httptest.ResponseRecorder {
 	t.Helper()
 	r := chi.NewRouter()
-	r.Post("/api/v1/chats/{chat_id}/tool-output", http.HandlerFunc(a.toolOutputChat))
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/tool-output", http.HandlerFunc(a.toolOutputChat))
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 	return rec

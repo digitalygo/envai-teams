@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"fmt"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 	"log"
 	"os"
 	"strconv"
@@ -102,7 +103,8 @@ func (rt *Runtime) maybeCompact(st *turnState) error {
 		return nil
 	}
 	compactMsg := Message{Role: "system", Content: compact, Compact: true}
-	st.history = append([]Message{compactMsg}, st.history[idx:]...)
+	st.history = append([]Message{compactMsg}, cloneMessages(st.history[idx:])...)
+	st.syncHistory()
 	if err := st.emit(EventAgentContextCompacted, orchestratorRef(st.team, st.parentInstanceID), map[string]any{
 		"turn_id":        st.turnID,
 		"new_context":    compact,
@@ -119,13 +121,20 @@ func (rt *Runtime) maybeCompact(st *turnState) error {
 func (rt *Runtime) compactHistory(st *turnState, idx int) (string, error) {
 	msgs := []Message{
 		{Role: "system", Content: contextCompactionSystemPrompt},
-		{Role: "user", Content: renderConversation(st.history[:idx])},
+		{Role: "user", Content: renderConversation(st.history[:idx]), Files: nativeFiles(st.history[:idx])},
 	}
-	res, err := rt.provider.Chat(st.ctx, st.model, msgs, nil)
+	if hasAttachmentContext(msgs) {
+		if err := validateNativeFiles(st.ctx, rt.resolver, st.model, msgs); err != nil {
+			return "", err
+		}
+	}
+	finishCost := usage.BeginCost(st.ctx)
+	res, err := rt.provider.Chat(usage.WithPurpose(st.ctx, "compaction", st.team.Orchestrator.ID), st.model, msgs, nil)
+	finishCost(providerCostObservation(res, err))
+	st.lifecycle.addUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
 	if err != nil {
 		return "", fmt.Errorf("orchestrator: compaction provider call: %w", err)
 	}
-	st.lifecycle.addUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
 	return res.Message.Content, nil
 }
 
@@ -141,6 +150,12 @@ func renderConversation(h []Message) string {
 		b.WriteString("[" + role + "] ")
 		b.WriteString(m.Content)
 		b.WriteString("\n")
+		if m.ToolCallID != "" {
+			fmt.Fprintf(&b, "[tool_result call_id=%q]\n", m.ToolCallID)
+		}
+		for _, call := range m.ToolCalls {
+			fmt.Fprintf(&b, "[tool_call id=%q name=%q arguments=%s]\n", call.ID, call.Name, call.Arguments)
+		}
 	}
 	return b.String()
 }

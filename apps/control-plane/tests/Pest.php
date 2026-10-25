@@ -11,6 +11,10 @@ use Tests\TestCase;
 
 pest()->extend(TestCase::class);
 
+pest()->beforeEach(function (): void {
+    $this->withHeaders(['X-Envai-Contract-Version' => '3']);
+})->in('Feature/Http/Actions/v1/Wiki');
+
 function assignGenerationDeadline(ImageGenerationRequestRecord $record, ?DateTimeInterface $expiresAt = null): void
 {
     $expiresAt ??= now()->addHours(2);

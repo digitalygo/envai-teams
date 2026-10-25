@@ -1,5 +1,7 @@
 # Envai AaaS — orchestrazione orchestratore → subagent
 
+**Status:** Orchestration design background (Italian, v1.1) for `delegate_task`, `set_chat_title`, foreground and background subagent execution, depth limits, and derived permissions. Some examples in this document reflect earlier revisions and may not match every current wire detail. For current behavior and reader paths, see the [documentation index](index.md), [agents and teams](concepts/agents-and-teams.md), [chats and turns](concepts/chats-and-turns.md), [Agent Team Protocol](agent-team-protocol.md), and the [API reference](reference/api.md).
+
 > documento orchestrazione — v1.1 — 25 agosto 2026 — modello chat-only (run rimosso)
 > pattern Go ispirato a opencode `task` + team alla agno, per monorepo php+go
 

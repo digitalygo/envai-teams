@@ -3,14 +3,20 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/wiki"
 )
 
 func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member Member, derived subagent.PermissionSet, prompt, parentModel string, child *childTask) (string, error) {
+	ctx = WithProviderIdentity(ctx, ProviderIdentity{AgentName: member.Agent.Name, InstanceID: child.completion.InstanceID, TaskPrompt: prompt})
+	ctx = usage.WithPurpose(ctx, "subagent", member.Agent.ID)
+	ctx = usage.WithCostObserver(ctx, &child.costs)
 	c := child.completion
 	if c.Model == "" {
 		c.Model = parentModel
@@ -41,9 +47,24 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		// keeps working with one-shot ephemeral Sprites, so a session-open
 		// failure never blocks the task.
 	}
+	hasAttachments := false
+	childFiles := make([]Message, 0)
+	for _, message := range child.st.req.Messages {
+		if message.Attachment && len(message.Files) == 0 {
+			hasAttachments = true
+			prompt += "\n\nAttached source context:\n" + message.Content
+		}
+		if len(message.Files) > 0 {
+			hasAttachments = true
+			childFiles = append(childFiles, message)
+		}
+	}
+	if hasAttachments && len(prompt)+16384 > rt.compactionConfig().ContextWindowTokens {
+		return "", errors.New("attachment_context_limit_exceeded")
+	}
 	history := []Message{
 		{Role: "system", Content: SubagentPrompt(member.Agent, member.Role, derived)},
-		{Role: "user", Content: prompt},
+		{Role: "user", Content: prompt, Files: nativeFiles(childFiles)},
 	}
 
 	// The child's client tools are the intersection of its
@@ -61,6 +82,18 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 	var toolFPs []string
 	var loopWarnings int
 	tools := buildSubagentTools(child.st.fs, ce, derived, member.Agent, childClientTools)
+	if rt.wikiService() != nil && derived.Allowed("read") {
+		for _, tool := range WikiTools("retrieval") {
+			if (tool.Name == "wiki_create_artifact" || tool.Name == "wiki_update_artifact" || tool.Name == "wiki_request_artifact_reference") && (!derived.Allowed("write") || !member.Agent.CanWriteKnowledge) {
+				continue
+			}
+			tools = append(tools, tool)
+		}
+	}
+	allowedTools := map[string]bool{}
+	for _, tool := range tools {
+		allowedTools[tool.Name] = true
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", errChildCancelled
@@ -76,9 +109,15 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		}
 		iter++
 
+		if hasAttachments {
+			if err := rt.checkAttachmentProviderInput(ctx, c.Model, history, tools); err != nil {
+				return "", err
+			}
+		}
 		var res ProviderResponse
 		var err error
 		var streamed string
+		finishCost := usage.BeginCost(ctx)
 		if sp, ok := rt.provider.(StreamingProvider); ok {
 			res, err = sp.ChatStream(ctx, c.Model, history, tools, func(delta string) error {
 				streamed += delta
@@ -87,13 +126,14 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		} else {
 			res, err = rt.provider.Chat(ctx, c.Model, history, tools)
 		}
+		finishCost(providerCostObservation(res, err))
+		child.addProviderUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
 		if err != nil {
 			if ctx.Err() != nil {
 				return "", errChildCancelled
 			}
 			return "", err
 		}
-		child.addProviderUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
 		if ctx.Err() != nil {
 			return "", errChildCancelled
 		}
@@ -110,6 +150,16 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 
 		if len(res.Message.ToolCalls) > 0 {
 			for _, tc := range res.Message.ToolCalls {
+				if !allowedTools[tc.Name] {
+					if tc.Name == cronToolName {
+						result := rt.executeCronTool(ctx, child.st, child.agent, child.member.Agent, PermissionSet(child.derived), tc)
+						child.addToolCall()
+						history = append(history, Message{Role: "tool", Content: result.content, ToolCallID: tc.ID})
+					} else {
+						history = append(history, Message{Role: "tool", ToolCallID: tc.ID, Content: StructuredToolError("forbidden_tool", "tool is not authorized")})
+					}
+					continue
+				}
 				fp := toolFingerprint(tc.Name, tc.Arguments)
 				toolFPs = append(toolFPs, fp)
 				if hasRepeatedPattern(toolFPs, 3) {
@@ -120,6 +170,12 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					history = append(history, Message{Role: "user", Content: loopWarningMessage})
 					toolFPs = nil
 					break
+				}
+				if tc.Name == cronToolName {
+					result := rt.executeCronTool(ctx, child.st, child.agent, child.member.Agent, PermissionSet(child.derived), tc)
+					child.addToolCall()
+					history = append(history, Message{Role: "tool", Content: result.content, ToolCallID: tc.ID})
+					continue
 				}
 				// Client tools are delegated to the per-turn broker (the
 				// static switch below never sees them): the broker signs the
@@ -135,12 +191,6 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					history = append(history, Message{Role: "tool", Content: output, ToolCallID: tc.ID})
 					continue
 				}
-				if tc.Name == cronToolName {
-					result := rt.executeCronTool(ctx, child.st, child.agent, child.member.Agent, PermissionSet(child.derived), tc)
-					child.addToolCall()
-					history = append(history, Message{Role: "tool", Content: result.content, ToolCallID: tc.ID})
-					continue
-				}
 				callID := NewCallID()
 				if err := child.st.emit(EventAgentToolStart, child.agent, map[string]any{
 					"call_id":   callID,
@@ -151,7 +201,24 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					return "", err
 				}
 				toolStarted := time.Now()
-				content, _, isError, usage := rt.executeSubagentTool(ctx, child.st.fs, ce, tc)
+				toolCosts := &providerCostState{}
+				toolCtx := usage.AddCostObserver(ctx, toolCosts)
+				var content string
+				var isError bool
+				var usage map[string]any
+				if rt.wikiService() != nil && wiki.Allowed("retrieval", tc.Name) {
+					content, isError = rt.executeWikiTool(toolCtx, child.st, tc)
+				} else {
+					content, _, isError, usage = rt.executeSubagentTool(ctx, child.st.fs, ce, tc)
+				}
+				cost, unknown, _ := toolCosts.freeze()
+				if usage == nil {
+					usage = map[string]any{}
+				}
+				usage["cost_usd"] = cost
+				if unknown {
+					usage["cost_usd"] = nil
+				}
 				child.addToolCall()
 				if usage != nil && !sessionActive {
 					// The per-exec sprite_ms/sprite_ram_gb_ms are informational
@@ -205,7 +272,7 @@ func appendContextUpdateMessages(history []Message, ups []string) []Message {
 
 func toolCompleteUsage(extra map[string]any, elapsed time.Duration) map[string]any {
 	out := UsageObject(Usage{}, 0, elapsed.Milliseconds())
-	for _, key := range []string{"sprite_ms", "sprite_ram_gb_ms"} {
+	for _, key := range []string{"sprite_ms", "sprite_ram_gb_ms", "cost_usd"} {
 		if v, ok := extra[key]; ok {
 			out[key] = v
 		}

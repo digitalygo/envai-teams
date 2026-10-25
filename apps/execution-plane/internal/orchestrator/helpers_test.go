@@ -176,6 +176,7 @@ func respondUsageCost(content string, promptTokens, completionTokens int, costUS
 			PromptTokens:     promptTokens,
 			CompletionTokens: completionTokens,
 			CostUSD:          costUSD,
+			CostPresent:      true,
 			Model:            call.model,
 		}, nil
 	}
@@ -283,6 +284,10 @@ func (r *fakeResolver) ResolveMemberModel(_ context.Context, member AgentDefinit
 		return parentEffective, nil
 	}
 	return r.defaults[RoleSubagent], nil
+}
+
+func (r *fakeResolver) ModelInputModalities(context.Context, string) ([]string, error) {
+	return []string{"text", "file", "image", "audio", "video"}, nil
 }
 
 // testTeam builds a TeamDefinition with the given members and an orchestrator

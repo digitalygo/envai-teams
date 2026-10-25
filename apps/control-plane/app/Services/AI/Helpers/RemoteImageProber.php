@@ -30,20 +30,30 @@ final class RemoteImageProber
         }
 
         try {
-            if (! $this->isHostSafe($url)) {
+            $resolvedIp = HostDnsValidator::resolveSafeIp($url);
+            if ($resolvedIp === null) {
                 return null;
             }
         } catch (\Throwable) {
             return null;
         }
 
+        $host = trim((string) parse_url($url, PHP_URL_HOST), '[]');
+        $port = parse_url($url, PHP_URL_PORT) ?? ($scheme === 'https' ? 443 : 80);
+        $address = str_contains($resolvedIp, ':') ? '['.$resolvedIp.']' : $resolvedIp;
+        $options = [
+            'timeout' => self::TIMEOUT_SECONDS,
+            'allow_redirects' => false,
+            'connect_timeout' => self::CONNECT_TIMEOUT_SECONDS,
+            'proxy' => '',
+        ];
+        if (! filter_var($host, FILTER_VALIDATE_IP)) {
+            $options['curl'] = [CURLOPT_RESOLVE => [$host.':'.$port.':'.$address]];
+        }
+
         try {
             $response = $this->http
-                ->withOptions([
-                    'timeout' => self::TIMEOUT_SECONDS,
-                    'allow_redirects' => false,
-                    'connect_timeout' => self::CONNECT_TIMEOUT_SECONDS,
-                ])
+                ->withOptions($options)
                 ->withHeaders([
                     'Accept' => 'image/*',
                 ])
@@ -74,114 +84,5 @@ final class RemoteImageProber
         }
 
         return [(int) $info[0], (int) $info[1]];
-    }
-
-    private function isHostSafe(string $url): bool
-    {
-        $host = parse_url($url, PHP_URL_HOST);
-        if (! is_string($host) || $host === '' || $host === '0') {
-            return false;
-        }
-
-        $ips = gethostbynamel($host);
-        if ($ips === false) {
-            return false;
-        }
-
-        $aaaaRecords = dns_get_record($host, DNS_AAAA);
-        if ($aaaaRecords !== false) {
-            foreach ($aaaaRecords as $rr) {
-                if (isset($rr['ipv6'])) {
-                    $ips[] = $rr['ipv6'];
-                }
-            }
-        }
-
-        if ($ips === []) {
-            return false;
-        }
-
-        foreach ($ips as $ip) {
-            if ($this->isDeniedIp($ip)) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private function isDeniedIp(string $ip): bool
-    {
-        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-            return $this->isDeniedIpv4($ip);
-        }
-
-        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
-            return $this->isDeniedIpv6($ip);
-        }
-
-        return true;
-    }
-
-    private function isDeniedIpv4(string $ip): bool
-    {
-        $long = ip2long($ip);
-        if ($long === false) {
-            return true;
-        }
-
-        if (($long & 0xFF000000) === 0x7F000000) {
-            return true;
-        }
-        if (($long & 0xFF000000) === 0x0A000000) {
-            return true;
-        }
-        if (($long & 0xFFF00000) === 0xAC100000) {
-            return true;
-        }
-        if (($long & 0xFFFF0000) === 0xC0A80000) {
-            return true;
-        }
-        if (($long & 0xFFFF0000) === 0xA9FE0000) {
-            return true;
-        }
-        if (($long & 0xFF000000) === 0x00000000) {
-            return true;
-        }
-        if (($long & 0xF0000000) === 0xE0000000) {
-            return true;
-        }
-        if (($long & 0xF0000000) === 0xF0000000) {
-            return true;
-        }
-
-        return false;
-    }
-
-    private function isDeniedIpv6(string $ip): bool
-    {
-        $bin = inet_pton($ip);
-        if ($bin === false) {
-            return true;
-        }
-
-        if ($ip === '::1' || $ip === '::') {
-            return true;
-        }
-
-        $firstTwo = (ord($bin[0]) << 8) | ord($bin[1]);
-        if (($firstTwo & 0xFFC0) === 0xFE80) {
-            return true;
-        }
-
-        if ((ord($bin[0]) & 0xFE) === 0xFC) {
-            return true;
-        }
-
-        if (ord($bin[0]) === 0xFF) {
-            return true;
-        }
-
-        return false;
     }
 }

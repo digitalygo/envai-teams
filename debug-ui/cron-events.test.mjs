@@ -19,6 +19,11 @@ const childAgent = agentRef({
   parent_id: 'ag_root_1'
 });
 
+function v3Feeder(ui) {
+  const push = makeFeeder(ui);
+  return partial => push({ v: 3, ...partial });
+}
+
 function wakeData(overrides = {}, omit = []) {
   const data = {
     cron_id: 'cron_01J5ABCDEFGHJKMNPQRSTVWXY1',
@@ -68,7 +73,7 @@ function rawEventDataRow(row) {
 test('a legacy turn start keeps the human bubble while a cron turn start renders none', () => {
   const legacy = createUi();
   attachTestChat(legacy);
-  legacy.invoke('addEvent', makeEvent({ seq: 1, id: 'evt_legacy', type: 'turn.started', turn_id: 'cmpl_t1', data: { turn_id: 'cmpl_t1', input: 'legacy question' } }));
+  legacy.invoke('addEvent', makeEvent({ v: 2, seq: 1, id: 'evt_legacy', type: 'turn.started', turn_id: 'cmpl_t1', data: { turn_id: 'cmpl_t1', input: 'legacy question' } }));
   const legacyUserRows = rowsWithLabel(legacy, 'You');
   assert.equal(legacyUserRows.length, 1);
   assert.equal(legacyUserRows[0].children[0].className, 'message-bubble user-bubble');
@@ -76,7 +81,7 @@ test('a legacy turn start keeps the human bubble while a cron turn start renders
 
   const cron = createUi();
   attachTestChat(cron);
-  const push = makeFeeder(cron);
+  const push = v3Feeder(cron);
   push({ type: 'turn.started', turn_id: 'cmpl_t1', data: { turn_id: 'cmpl_t1', input: 'first question' } });
   push({ type: 'agent.text.done', turn_id: 'cmpl_t1', agent: rootAgent, data: { text: 'first answer' } });
   push({
@@ -111,7 +116,7 @@ test('a legacy turn start keeps the human bubble while a cron turn start renders
 test('an explicit user source still renders the human bubble', () => {
   const ui = createUi();
   attachTestChat(ui);
-  const push = makeFeeder(ui);
+  const push = v3Feeder(ui);
   push({ type: 'turn.started', turn_id: 'cmpl_t1', data: { turn_id: 'cmpl_t1', input: 'typed question', source: 'user' } });
   const userRows = rowsWithLabel(ui, 'You');
   assert.equal(userRows.length, 1);
@@ -124,7 +129,7 @@ test('a wakeup that opens a new turn renders one automatic row and its raw event
   for (const targetMode of ['same_chat', 'new_chat']) {
     const ui = createUi();
     attachTestChat(ui);
-    const push = makeFeeder(ui);
+    const push = v3Feeder(ui);
     const prompt = wakeData().prompt;
     push({ type: 'turn.started', turn_id: 'cmpl_t1', data: { turn_id: 'cmpl_t1', input: prompt, source: 'cron' } });
     push({ type: 'chat.cron.wakeup', turn_id: 'cmpl_t1', data: wakeData({ target_mode: targetMode }) });
@@ -156,7 +161,7 @@ test('a wakeup that opens a new turn renders one automatic row and its raw event
 test('an injected wakeup keeps the active turn text usage and turn untouched', () => {
   const ui = createUi();
   attachTestChat(ui);
-  const push = makeFeeder(ui);
+  const push = v3Feeder(ui);
   push({ type: 'turn.started', turn_id: 'cmpl_t1', data: { turn_id: 'cmpl_t1', input: 'first question' } });
   push({ type: 'agent.text.done', turn_id: 'cmpl_t1', agent: rootAgent, data: { text: 'first answer' } });
   push({
@@ -213,7 +218,7 @@ test('an injected wakeup keeps the active turn text usage and turn untouched', (
 test('independent wakeups with the same prompt stay distinct rows', () => {
   const ui = createUi();
   attachTestChat(ui);
-  const push = makeFeeder(ui);
+  const push = v3Feeder(ui);
   const prompt = wakeData().prompt;
   push({ type: 'chat.cron.wakeup', turn_id: 'cmpl_t1', data: wakeData({ occurrence_id: 'occ_first' }) });
   push({ type: 'chat.cron.wakeup', turn_id: 'cmpl_t1', data: wakeData({ occurrence_id: 'occ_second' }) });
@@ -231,7 +236,7 @@ test('independent wakeups with the same prompt stay distinct rows', () => {
 test('a duplicate occurrence with a new event id adds no row and leaves the cursor unchanged', () => {
   const ui = createUi();
   attachTestChat(ui);
-  const push = makeFeeder(ui);
+  const push = v3Feeder(ui);
   push({ type: 'turn.started', turn_id: 'cmpl_t1', data: { turn_id: 'cmpl_t1', input: 'question' } });
   push({ type: 'chat.cron.wakeup', turn_id: 'cmpl_t1', data: wakeData() });
   assert.equal(ui.state().lastSeq, 2);
@@ -255,7 +260,7 @@ test('a duplicate occurrence with a new event id adds no row and leaves the curs
 test('a stale foreign chat wakeup is ignored before any state cursor or turn mutation', () => {
   const ui = createUi();
   attachTestChat(ui);
-  const push = makeFeeder(ui);
+  const push = v3Feeder(ui);
   push({ type: 'turn.started', turn_id: 'cmpl_t1', data: { turn_id: 'cmpl_t1', input: 'human question' } });
   push({ type: 'agent.text.delta', turn_id: 'cmpl_t1', agent: rootAgent, data: { delta: 'working' } });
   const eventsBefore = ui.state().events.length;
@@ -284,7 +289,7 @@ test('a stale foreign chat wakeup is ignored before any state cursor or turn mut
 test('hiding cron messages keeps state and cursor while only the automatic rows disappear', () => {
   const ui = createUi();
   attachTestChat(ui);
-  const push = makeFeeder(ui);
+  const push = v3Feeder(ui);
   push({ type: 'turn.started', turn_id: 'cmpl_t1', data: { turn_id: 'cmpl_t1', input: 'human question' } });
   push({ type: 'agent.text.done', turn_id: 'cmpl_t1', agent: rootAgent, data: { text: 'normal answer' } });
   push({ type: 'turn.steered', turn_id: 'cmpl_t1', data: { turn_id: 'cmpl_t1', text: 'steer note' } });
@@ -333,7 +338,7 @@ test('hiding cron messages keeps state and cursor while only the automatic rows 
 test('a hostile wakeup prompt renders as plain text in the automatic row', () => {
   const ui = createUi();
   attachTestChat(ui);
-  const push = makeFeeder(ui);
+  const push = v3Feeder(ui);
   const hostile = '<img src=x onerror=alert(1)><script>alert(2)</script>';
   push({ type: 'chat.cron.wakeup', turn_id: 'cmpl_t1', data: wakeData({ prompt: hostile }) });
   const rows = rowsWithLabel(ui, 'Cron wakeup');
@@ -356,7 +361,7 @@ test('a hostile wakeup prompt renders as plain text in the automatic row', () =>
 test('invalid wakeup payloads stay out of the transcript and render only as safe raw JSON', () => {
   const ui = createUi();
   attachTestChat(ui);
-  const push = makeFeeder(ui);
+  const push = v3Feeder(ui);
   const invalidCases = [
     'not an object',
     [],
@@ -406,7 +411,7 @@ test('the show cron messages control is a native labelled checkbox defaulting to
   assert.equal(ui.state().showCronMessages, true);
   assert.ok(ui.elements.showCronMessages.listeners.has('change'));
   attachTestChat(ui);
-  const push = makeFeeder(ui);
+  const push = v3Feeder(ui);
   push({ type: 'chat.cron.wakeup', turn_id: 'cmpl_t1', data: wakeData() });
   assert.equal(rowsWithLabel(ui, 'Cron wakeup').length, 1);
   ui.elements.showCronMessages.checked = true;
@@ -417,4 +422,65 @@ test('the show cron messages control is a native labelled checkbox defaulting to
   ui.elements.showCronMessages.dispatch('change');
   assert.equal(ui.state().showCronMessages, false);
   assert.equal(rowsWithLabel(ui, 'Cron wakeup').length, 0);
+});
+
+test('a cron turn with native attachment context and unknown provider costs never renders zero dollars', () => {
+  const ui = createUi();
+  attachTestChat(ui);
+  const push = v3Feeder(ui);
+  const manifest = {
+    attachment_id: 'catt_native01',
+    original_name: 'brief.pdf',
+    revision: 1,
+    sha256: 'a'.repeat(64),
+    bytes: 2048,
+    conversion: { status: 'completed' }
+  };
+  push({ type: 'turn.started', turn_id: 'cmpl_t1', data: { turn_id: 'cmpl_t1', input: 'scheduled prompt', source: 'cron', attachments: [manifest] } });
+  push({ type: 'chat.cron.wakeup', turn_id: 'cmpl_t1', data: wakeData() });
+  push({ type: 'agent.started', turn_id: 'cmpl_t1', agent: childAgent, data: { model: 'openrouter/model' } });
+  push({ type: 'agent.done', turn_id: 'cmpl_t1', agent: childAgent, data: { status: 'completed', summary: 'child done', usage: usage({ cost_usd: null }), duration_ms: 5 } });
+  push({
+    type: 'turn.completed',
+    turn_id: 'cmpl_t1',
+    data: {
+      turn_id: 'cmpl_t1',
+      usage: usage({ cost_usd: null }),
+      cost: null,
+      chat_usage: usage({ cost_usd: null }),
+      chat_cost: null,
+      finish_reason: 'completed'
+    }
+  });
+  const state = ui.state();
+  assert.equal(state.turnUsage.present, true);
+  assert.equal(state.turnUsage.costUsd, null);
+  assert.equal(state.chatLifetime.present, true);
+  assert.equal(state.chatLifetime.costUsd, null);
+  assert.equal(state.subagents.get('ag_child_1').costUsd, null);
+  assert.equal(ui.elements.costCount.textContent, 'Unknown');
+  assert.match(ui.elements.chatLifetime.textContent, /Unknown/);
+  assert.match(flattenText(ui.elements.subagentList), /Unknown/);
+  const transcript = flattenText(ui.elements.transcriptList);
+  assert.ok(transcript.includes('Unknown'));
+  assert.ok(!transcript.includes('$0.00'));
+  assert.equal(rowsWithLabel(ui, 'You').length, 0);
+  assert.equal(rowsWithLabel(ui, 'Cron wakeup').length, 1);
+  assert.ok(!transcript.includes('brief.pdf'));
+  assert.ok(!transcript.includes('[object Object]'));
+  ui.elements.showCronMessages.checked = false;
+  ui.elements.showCronMessages.dispatch('change');
+  assert.equal(rowsWithLabel(ui, 'Cron wakeup').length, 0);
+  assert.ok(flattenText(ui.elements.transcriptList).includes('child done'));
+  assert.equal(ui.elements.costCount.textContent, 'Unknown');
+  ui.elements.showCronMessages.checked = true;
+  ui.elements.showCronMessages.dispatch('change');
+  assert.equal(rowsWithLabel(ui, 'Cron wakeup').length, 1);
+  push({ id: 'evt_repeat_occurrence', type: 'chat.cron.wakeup', turn_id: 'cmpl_t1', data: wakeData() });
+  assert.equal(state.duplicateEvents, 1);
+  assert.equal(rowsWithLabel(ui, 'Cron wakeup').length, 1);
+  assert.equal(state.seenCronOccurrences.size, 1);
+  assert.equal(state.events.length, 5);
+  assert.equal(state.lastSeq, 5);
+  assert.equal(state.turnId, null);
 });

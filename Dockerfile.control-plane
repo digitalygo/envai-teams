@@ -1,7 +1,7 @@
 ARG VERSION=dev
 ARG REVISION=local
 
-FROM php:8.5-cli@sha256:9ebdf4c28ab12c02085e171c31e22ac5f7bbb6a9f6927e3bc3dfe7ee23df51e0 AS vendor
+FROM php:8.5.12-cli@sha256:595a7cbb1e0547336319f228c4dc991c2a199350ab12b1c8fda05f73abd06e6b AS vendor
 
 COPY --from=composer:2.10.3@sha256:af98f42dfff7c68ba8d53c2164fd9fde1087b7d449514baa38c418b1f6bc4bac /usr/bin/composer /usr/bin/composer
 
@@ -20,7 +20,9 @@ RUN apt-get update \
         libwebp-dev \
         libzip-dev \
     && docker-php-ext-configure gd --with-freetype --with-jpeg --with-webp \
-    && docker-php-ext-install gd intl pdo_pgsql zip pcntl \
+    && docker-php-ext-install bcmath gd intl pdo_pgsql zip pcntl \
+    && php -r 'exit(PHP_VERSION === "8.5.12" ? 0 : 1);' \
+    && [ "$(php -m | grep -cxE 'bcmath|gd|intl|pdo_pgsql|zip|pcntl')" -eq 6 ] \
     && rm -rf /var/lib/apt/lists/*
 
 COPY composer.json composer.lock ./
@@ -47,7 +49,7 @@ COPY resources ./resources
 
 RUN bun run build
 
-FROM php:8.5-apache@sha256:609de4eac65a03f20975441c9c3f313811d785575f0d02413c630753ab5c5532
+FROM php:8.5.12-apache@sha256:e25ab14ef2cfec3bab9dd66c6cf871691146f428fbd72241b1a2c38fcacf92f5
 
 ARG VERSION=dev
 ARG REVISION=local
@@ -66,6 +68,9 @@ RUN apt-get update \
     && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends \
         curl \
+        ffmpeg \
+        poppler-utils \
+        qpdf \
         libcap2-bin \
         procps \
         tini \
@@ -83,8 +88,9 @@ RUN apt-get update \
         libpq-dev \
         libwebp-dev \
         libzip-dev \
+    && php -r 'exit(PHP_VERSION === "8.5.12" ? 0 : 1);' \
     && docker-php-ext-configure gd --with-freetype --with-jpeg --with-webp \
-    && docker-php-ext-install gd intl pdo_pgsql zip pcntl \
+    && docker-php-ext-install bcmath gd intl pdo_pgsql zip pcntl \
     && curl -fsSL https://pecl.php.net/get/redis-6.3.0.tgz -o /tmp/redis-6.3.0.tgz \
     && echo "0d5141f634bd1db6c1ddcda053d25ecf2c4fc1c395430d534fd3f8d51dd7f0b5  /tmp/redis-6.3.0.tgz" | sha256sum -c - \
     && mkdir -p /usr/src/php/ext/redis \
@@ -101,6 +107,8 @@ RUN apt-get update \
         libwebp-dev \
         libzip-dev \
         $PHPIZE_DEPS \
+    && php -r 'exit(PHP_VERSION === "8.5.12" ? 0 : 1);' \
+    && [ "$(php -m | grep -cxE 'bcmath|gd|intl|pdo_pgsql|zip|pcntl|redis')" -eq 7 ] \
     && rm -rf /var/lib/apt/lists/*
 
 COPY docker/production/apache-laravel.conf /etc/apache2/sites-available/000-default.conf

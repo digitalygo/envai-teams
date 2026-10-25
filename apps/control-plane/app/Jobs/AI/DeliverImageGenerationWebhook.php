@@ -8,6 +8,8 @@ use App\Exceptions\MediaPipelineException;
 use App\Models\ImageGenerationDeliveryEvent;
 use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Enums\ClientWebhookDeliveryStatus;
+use App\Services\AI\Helpers\DnsResolver;
+use App\Services\AI\Helpers\HostDnsValidator;
 use App\Services\AI\Lifecycle\GenerationRetentionGuard;
 use App\Services\AI\Lifecycle\OutboundWebhookPayloadFactory;
 use App\Services\Media\MediaClock;
@@ -215,6 +217,7 @@ final class DeliverImageGenerationWebhook implements ShouldQueue
         $options = [
             'timeout' => max(1, min(15, $remainingSeconds)),
             'allow_redirects' => false,
+            'proxy' => '',
         ];
 
         if ($this->hostIsLiteralIp($url)) {
@@ -292,21 +295,7 @@ final class DeliverImageGenerationWebhook implements ShouldQueue
 
     private function resolveHostnameIp(string $host): ?string
     {
-        $allIps = [];
-
-        $aRecords = gethostbynamel($host);
-        if ($aRecords !== false) {
-            $allIps = array_merge($allIps, $aRecords);
-        }
-
-        $aaaaRecords = dns_get_record($host, DNS_AAAA);
-        if ($aaaaRecords !== false) {
-            foreach ($aaaaRecords as $rr) {
-                if (isset($rr['ipv6'])) {
-                    $allIps[] = $rr['ipv6'];
-                }
-            }
-        }
+        $allIps = app(DnsResolver::class)->resolve($host);
 
         if ($allIps === []) {
             return null;
@@ -356,82 +345,11 @@ final class DeliverImageGenerationWebhook implements ShouldQueue
 
     private function isDeniedIpv4(string $ip): bool
     {
-        $long = ip2long($ip);
-        if ($long === false) {
-            return true;
-        }
-
-        if (($long & 0xFF000000) === 0x7F000000) {
-            return true;
-        }
-        if (($long & 0xFF000000) === 0x0A000000) {
-            return true;
-        }
-        if (($long & 0xFFF00000) === 0xAC100000) {
-            return true;
-        }
-        if (($long & 0xFFFF0000) === 0xC0A80000) {
-            return true;
-        }
-        if (($long & 0xFFFF0000) === 0xA9FE0000) {
-            return true;
-        }
-        if (($long & 0xFF000000) === 0x00000000) {
-            return true;
-        }
-        if (($long & 0xF0000000) === 0xE0000000) {
-            return true;
-        }
-        if (($long & 0xF0000000) === 0xF0000000) {
-            return true;
-        }
-
-        return false;
+        return ! filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) || HostDnsValidator::isDeniedIp($ip);
     }
 
     private function isDeniedIpv6(string $ip): bool
     {
-        $bin = inet_pton($ip);
-        if ($bin === false) {
-            return true;
-        }
-
-        if ($ip === '::1' || $ip === '::') {
-            return true;
-        }
-
-        if ($this->isIpv4MappedIpv6($bin)) {
-            return true;
-        }
-
-        $firstTwo = (ord($bin[0]) << 8) | ord($bin[1]);
-        if (($firstTwo & 0xFFC0) === 0xFE80) {
-            return true;
-        }
-
-        if ((ord($bin[0]) & 0xFE) === 0xFC) {
-            return true;
-        }
-
-        if (ord($bin[0]) === 0xFF) {
-            return true;
-        }
-
-        return false;
-    }
-
-    private function isIpv4MappedIpv6(string $bin): bool
-    {
-        if (strlen($bin) !== 16) {
-            return false;
-        }
-
-        for ($i = 0; $i < 10; $i++) {
-            if ($bin[$i] !== "\x00") {
-                return false;
-            }
-        }
-
-        return $bin[10] === "\xFF" && $bin[11] === "\xFF";
+        return ! filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) || HostDnsValidator::isDeniedIp($ip);
     }
 }

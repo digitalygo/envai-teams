@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 )
@@ -156,6 +157,59 @@ func waitForCompactionCall(t *testing.T, provider *barrierCompactionProvider, wa
 	}
 }
 
+func TestRuntimeContextSyncPreservesPendingInputsAndRichCompactionTail(t *testing.T) {
+	store := newFakeContextStore()
+	manager, _ := newPersistTestManager(t, store, nil)
+	live := getTestChat(t, manager)
+	pending := orchestrator.Message{Role: "user", Content: "pending wakeup"}
+	turnID := orchestrator.NewCompletionID()
+	staleTurnID := orchestrator.NewCompletionID()
+	inbox := orchestrator.NewDeliveryInbox(2)
+	initialHistory := []orchestrator.Message{{Role: "user", Content: "current turn input"}}
+	live.mu.Lock()
+	live.turnInProgress = true
+	live.currentTurnID = turnID
+	live.deliveryInbox = inbox
+	live.turnDeliveryMessages = []orchestrator.Message{pending}
+	live.history = cloneMessages(initialHistory)
+	live.mu.Unlock()
+	contextMessages := []orchestrator.Message{
+		{Role: "system", Content: "compact summary", Compact: true},
+		{Role: "user", Content: "attached input", Attachment: true, Files: []attachments.NativeFile{{AttachmentID: "file_1", Name: "source.txt"}}},
+		{Role: "assistant", ToolCalls: []orchestrator.ToolCall{{ID: "call_1", Name: "read", Arguments: `{"path":"/source.txt"}`}}},
+		{Role: "tool", Content: "source result", ToolCallID: "call_1"},
+	}
+	live.syncRuntimeContext(staleTurnID, []orchestrator.Message{{Role: "assistant", Content: "stale runtime context"}})
+	live.mu.Lock()
+	staleHistory := cloneMessages(live.history)
+	stalePending := cloneMessages(live.turnDeliveryMessages)
+	staleSynced := live.runtimeContextSynced
+	staleSnapshotSeq := live.snapSeq
+	staleInbox := live.deliveryInbox
+	live.mu.Unlock()
+	if !reflect.DeepEqual(staleHistory, initialHistory) || !reflect.DeepEqual(stalePending, []orchestrator.Message{pending}) || staleSynced || staleSnapshotSeq != 0 || staleInbox != inbox {
+		t.Fatalf("stale runtime callback changed current turn state: history=%+v pending=%+v synced=%v snapshot=%d inbox=%p", staleHistory, stalePending, staleSynced, staleSnapshotSeq, staleInbox)
+	}
+	if _, ok := store.upsertFor(live.chatID); ok {
+		t.Fatal("stale runtime callback persisted context")
+	}
+	live.syncRuntimeContext(turnID, contextMessages)
+	contextMessages[1].Files[0].Name = "mutated.txt"
+	contextMessages[2].ToolCalls[0].Name = "mutated"
+	live.mu.Lock()
+	history := cloneMessages(live.history)
+	currentSynced := live.runtimeContextSynced
+	live.mu.Unlock()
+	if len(history) != 5 || history[1].Files[0].Name != "source.txt" || history[2].ToolCalls[0].Name != "read" || history[3].ToolCallID != "call_1" || history[4].Content != "pending wakeup" || !currentSynced {
+		t.Fatalf("runtime context sync lost rich tail, pending input, or sync state: %+v", history)
+	}
+	persisted := waitForUpsert(t, store, live.chatID)
+	persistedHistory, err := decodeContext(persisted.context)
+	if err != nil || !reflect.DeepEqual(persistedHistory, history) {
+		t.Fatalf("runtime context sync persisted %+v with error %v, want %+v", persistedHistory, err, history)
+	}
+}
+
 func TestCompactionFallsBackToLatestUserWithoutTurnTracking(t *testing.T) {
 	manager, _ := newTestManager(t, newOKProvider(), DefaultConfig())
 	live := getTestChat(t, manager)
@@ -235,6 +289,7 @@ func TestCompactionPreservesPendingSyntheticInputsAcrossRepeatedCompaction(t *te
 	wantFirstHistory := []orchestrator.Message{
 		{Role: "system", Content: "COMPACTED-1", Compact: true},
 		{Role: "user", Content: "scheduled cron prompt"},
+		{Role: "assistant", Content: "first response"},
 		{Role: "user", Content: uniquePrompt},
 		{Role: "user", Content: identicalPrompt},
 		{Role: "user", Content: identicalPrompt},
@@ -244,6 +299,9 @@ func TestCompactionPreservesPendingSyntheticInputsAcrossRepeatedCompaction(t *te
 	live.mu.Unlock()
 	if !reflect.DeepEqual(gotFirstHistory, wantFirstHistory) {
 		t.Fatalf("history after first compaction = %+v, want %+v", gotFirstHistory, wantFirstHistory)
+	}
+	if !reflect.DeepEqual(gotFirstHistory[2:3], []orchestrator.Message{{Role: "assistant", Content: "first response"}}) {
+		t.Fatalf("compacted history lost the orchestrator response before pending cron inputs: %+v", gotFirstHistory)
 	}
 	firstUpsert := waitForUpsertMatching(t, store, testChatID, func(upsert contextUpsert) bool {
 		if upsert.compactAtSeq == nil || *upsert.compactAtSeq != firstCompaction.Seq {

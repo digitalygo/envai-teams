@@ -7,6 +7,7 @@ namespace App\Services\FakeFilesystem;
 use App\Services\FakeFilesystem\Data\WorkspaceFileData;
 use App\Services\FakeFilesystem\Exceptions\FakeFilesystemException;
 use App\Services\FakeFilesystem\Exceptions\FakeFilesystemFailure;
+use App\Services\Wiki\WikiException;
 use Illuminate\Support\Facades\Log;
 
 final class WorkspaceFileService
@@ -24,6 +25,7 @@ final class WorkspaceFileService
      */
     public function index(string $workspaceId, string $path): array
     {
+        $this->rejectManagedPath($path);
         $metadata = $this->client->metadata($workspaceId, $path);
         $descriptor = WorkspaceFileData::fromMetadata($metadata);
 
@@ -50,6 +52,7 @@ final class WorkspaceFileService
 
     public function create(string $workspaceId, string $path, string $content): void
     {
+        $this->rejectManagedPath($path);
         $this->ensureNotExisting($workspaceId, $path);
 
         $parent = dirname($path);
@@ -63,6 +66,7 @@ final class WorkspaceFileService
 
     public function update(string $workspaceId, string $path, string $content): void
     {
+        $this->rejectManagedPath($path);
         $metadata = $this->client->metadata($workspaceId, $path);
 
         if ($metadata->type === 'directory') {
@@ -74,6 +78,7 @@ final class WorkspaceFileService
 
     public function destroy(string $workspaceId, string $path, bool $recursive): void
     {
+        $this->rejectManagedPath($path);
         if ($path === '/' || $path === '/wiki' || $path === '/skills') {
             $this->throwConflict('destroy');
         }
@@ -86,6 +91,7 @@ final class WorkspaceFileService
      */
     public function download(string $workspaceId, string $path): array
     {
+        $this->rejectManagedPath($path);
         $metadata = $this->client->metadata($workspaceId, $path);
 
         if ($metadata->type === 'directory') {
@@ -106,6 +112,7 @@ final class WorkspaceFileService
      */
     public function convertToPdf(string $workspaceId, string $path): array
     {
+        $this->rejectManagedPath($path);
         $metadata = $this->client->metadata($workspaceId, $path);
 
         if ($metadata->type === 'directory') {
@@ -169,6 +176,9 @@ final class WorkspaceFileService
         $entries = [];
 
         foreach ($names as $name) {
+            if ($prefix === '/wiki' && in_array($name, ['inbox', 'raw', 'outbox', 'artifacts'], true)) {
+                continue;
+            }
             $entries[] = WorkspaceFileData::fromMetadata(
                 $this->client->metadata($workspaceId, $prefix.'/'.$name),
             );
@@ -177,6 +187,13 @@ final class WorkspaceFileService
         usort($entries, static fn (WorkspaceFileData $a, WorkspaceFileData $b): int => $a->name <=> $b->name);
 
         return $entries;
+    }
+
+    private function rejectManagedPath(string $path): void
+    {
+        if (preg_match('#^/wiki/(inbox|raw|outbox|artifacts)(/|$)#', $path)) {
+            throw new WikiException('managed_wiki_namespace', 403);
+        }
     }
 
     private function ensureNotExisting(string $workspaceId, string $path): void

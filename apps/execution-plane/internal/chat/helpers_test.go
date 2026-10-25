@@ -37,6 +37,7 @@ func newOKProvider() *fakeProvider {
 		resp: orchestrator.ProviderResponse{
 			Message:          orchestrator.AssistantMessage{Role: "assistant", Content: "ok"},
 			PromptTokens:     5,
+			CostPresent:      true,
 			CompletionTokens: 3,
 			Model:            testModel,
 		},
@@ -118,6 +119,10 @@ func (r *fakeResolver) ResolveOrchestratorModel(context.Context, string, orchest
 
 func (r *fakeResolver) ResolveMemberModel(context.Context, orchestrator.AgentDefinition, string) (string, error) {
 	return r.model, nil
+}
+
+func (r *fakeResolver) ModelInputModalities(context.Context, string) ([]string, error) {
+	return []string{"text", "file", "image", "audio", "video"}, nil
 }
 
 func testTeam() orchestrator.TeamDefinition {

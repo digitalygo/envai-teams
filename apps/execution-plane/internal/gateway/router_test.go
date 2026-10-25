@@ -2,12 +2,14 @@ package gateway
 
 import (
 	"context"
-	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
+	"encoding/base64"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/pashagolub/pgxmock/v4"
 )
 
@@ -40,6 +42,13 @@ func TestRouterStatusCodes(t *testing.T) {
 		{"removed canonical native completions", http.MethodPost, "/api/v1/completions/native", http.StatusNotFound},
 	}
 
+	for _, test := range append(tests[:0:0], tests...) {
+		if strings.HasPrefix(test.path, "/api/v1/chats/") || test.path == "/api/v1/capabilities" {
+			test.name = "v3 " + test.name
+			test.path = strings.Replace(test.path, "/api/v1/", "/api/v1/atp/v3/", 1)
+			tests = append(tests, test)
+		}
+	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -81,6 +90,13 @@ func TestRouterUnauthenticatedBody(t *testing.T) {
 		{"capabilities", http.MethodGet, "/api/v1/capabilities"},
 	}
 
+	for _, test := range append(tests[:0:0], tests...) {
+		if strings.HasPrefix(test.path, "/api/v1/chats/") || test.path == "/api/v1/capabilities" {
+			test.name = "v3 " + test.name
+			test.path = strings.Replace(test.path, "/api/v1/", "/api/v1/atp/v3/", 1)
+			tests = append(tests, test)
+		}
+	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -209,4 +225,20 @@ func TestNewRouterClientToolsEnv(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMain(m *testing.M) {
+	server, err := miniredis.Run()
+	if err != nil {
+		panic(err)
+	}
+	if err = os.Setenv("REDIS_URL", "redis://"+server.Addr()); err != nil {
+		panic(err)
+	}
+	if err = os.Setenv("EXECUTION_USAGE_REDIS_PREFIX", "test:gateway"); err != nil {
+		panic(err)
+	}
+	code := m.Run()
+	server.Close()
+	os.Exit(code)
 }

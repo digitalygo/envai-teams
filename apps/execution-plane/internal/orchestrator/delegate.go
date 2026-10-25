@@ -297,6 +297,7 @@ func (rt *Runtime) startBackgroundDelegate(st *turnState, a delegateArgs) toolRe
 }
 
 type childTask struct {
+	costs       providerCostState
 	id          string
 	description string
 	role        string
@@ -324,6 +325,11 @@ func (c *childTask) settle(status, reason string) Usage {
 	c.completion.FinishedAt = time.Now().UTC()
 	c.completion.Status = status
 	c.completion.FinishReason = reason
+	amount, unknown, observed := c.costs.freeze()
+	if observed {
+		c.completion.Usage.CostUSD = amount
+	}
+	c.completion.CostUnknown = unknown
 	c.completion.CostUSD = pricedCost(c.completion.Usage)
 	return c.completion.Usage
 }

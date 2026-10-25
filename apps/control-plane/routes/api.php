@@ -14,6 +14,13 @@ use App\Actions\v1\Artifact\Download as ArtifactDownload;
 use App\Actions\v1\Chat\GetChatAction;
 use App\Actions\v1\Chat\IndexChatAction;
 use App\Actions\v1\Chat\StoreChatAction;
+use App\Actions\v1\ChatAttachment\DeleteChatAttachmentAction;
+use App\Actions\v1\ChatAttachment\DownloadChatAttachmentAction;
+use App\Actions\v1\ChatAttachment\GetChatAttachmentAction;
+use App\Actions\v1\ChatAttachment\IndexChatAttachmentAction;
+use App\Actions\v1\ChatAttachment\ResolveChatAttachmentAction;
+use App\Actions\v1\ChatAttachment\RetryChatAttachmentAction;
+use App\Actions\v1\ChatAttachment\UploadChatAttachmentAction;
 use App\Actions\v1\ChatCron\DeleteChatCronAction;
 use App\Actions\v1\ChatCron\GetChatCronAction;
 use App\Actions\v1\ChatCron\IndexChatCronAction;
@@ -38,6 +45,18 @@ use App\Actions\v1\UserTool\GetUserToolAction;
 use App\Actions\v1\UserTool\IndexUserToolAction;
 use App\Actions\v1\UserTool\StoreUserToolAction;
 use App\Actions\v1\UserTool\UpdateUserToolAction;
+use App\Actions\v1\Wiki\DispatchWikiAction;
+use App\Actions\v1\Wiki\DownloadSourceWikiAction;
+use App\Actions\v1\Wiki\GetCategoryIndexWikiAction;
+use App\Actions\v1\Wiki\GetOperationWikiAction;
+use App\Actions\v1\Wiki\GetSourceWikiAction;
+use App\Actions\v1\Wiki\ListCategoriesWikiAction;
+use App\Actions\v1\Wiki\ReceiveElevenLabsCallbackAction;
+use App\Actions\v1\Wiki\RunInboxWikiAction;
+use App\Actions\v1\Wiki\RunOutboxWikiAction;
+use App\Actions\v1\Wiki\StageSourceWikiAction;
+use App\Actions\v1\Wiki\SyncWikiAction;
+use App\Actions\v1\Wiki\UploadSourceWikiAction;
 use App\Actions\v1\Workspace\GetWorkspaceAction;
 use App\Actions\v1\Workspace\IndexWorkspaceAction;
 use App\Actions\v1\Workspace\StoreWorkspaceAction;
@@ -84,6 +103,9 @@ Route::group(['prefix' => 'v1'], function () {
             Route::put('/', UpdateWorkspaceAction::class);
 
             Route::group(['prefix' => 'files'], function () {
+                Route::post('/sources', UploadSourceWikiAction::class)->middleware('contract:3');
+                Route::get('/sources/{file_id}', GetSourceWikiAction::class)->middleware('contract:3');
+                Route::get('/sources/{file_id}/download', DownloadSourceWikiAction::class)->middleware('contract:3');
                 Route::get('/', IndexWorkspaceFileAction::class);
                 Route::get('/download', DownloadWorkspaceFileAction::class);
                 Route::post('/convert-to-pdf', ConvertToPdfWorkspaceFileAction::class)->middleware('throttle:10,1');
@@ -92,12 +114,30 @@ Route::group(['prefix' => 'v1'], function () {
                 Route::delete('/', DeleteWorkspaceFileAction::class);
             });
 
+            Route::group(['prefix' => 'wiki', 'middleware' => 'contract:3'], function () {
+                Route::post('/outbox/files', StageSourceWikiAction::class);
+                Route::post('/inbox/runs', RunInboxWikiAction::class);
+                Route::post('/outbox/runs', RunOutboxWikiAction::class);
+                Route::post('/syncs', SyncWikiAction::class);
+                Route::get('/operations/{operation_id}', GetOperationWikiAction::class);
+                Route::get('/categories', ListCategoriesWikiAction::class);
+                Route::get('/categories/{category_id}/index', GetCategoryIndexWikiAction::class);
+            });
+
             Route::group(['prefix' => 'chats'], function () {
                 Route::post('/', StoreChatAction::class);
                 Route::get('/', IndexChatAction::class);
+                Route::group(['prefix' => '{chat}/attachments', 'middleware' => 'contract:3'], function (): void {
+                    Route::post('/', UploadChatAttachmentAction::class);
+                    Route::get('/', IndexChatAttachmentAction::class);
+                    Route::get('/{attachment_id}', GetChatAttachmentAction::class);
+                    Route::get('/{attachment_id}/download', DownloadChatAttachmentAction::class);
+                    Route::post('/{attachment_id}/retry', RetryChatAttachmentAction::class);
+                    Route::delete('/{attachment_id}', DeleteChatAttachmentAction::class);
+                });
                 Route::get('/{chat}', GetChatAction::class)->scopeBindings();
-                Route::get('/{chat}/completions', IndexCompletionAction::class)->scopeBindings();
-                Route::get('/{chat}/completions/{completion}', GetCompletionAction::class)->scopeBindings();
+                Route::get('/{chat}/completions', IndexCompletionAction::class)->scopeBindings()->middleware('contract');
+                Route::get('/{chat}/completions/{completion}', GetCompletionAction::class)->scopeBindings()->middleware('contract');
             });
 
             Route::group(['prefix' => 'crons'], function () {
@@ -152,3 +192,9 @@ Route::group(['prefix' => 'v1'], function () {
         Route::delete('/{tool}', DeleteUserToolAction::class);
     });
 });
+
+Route::post('/v1/internal/wiki/dispatch', DispatchWikiAction::class);
+
+Route::post('/v1/wiki/providers/elevenlabs/callback', ReceiveElevenLabsCallbackAction::class);
+
+Route::post('/v1/internal/chat-attachments/resolve', ResolveChatAttachmentAction::class);

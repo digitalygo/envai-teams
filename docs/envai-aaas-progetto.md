@@ -1,5 +1,7 @@
 # Envai AaaS — agents as a service
 
+**Status:** Architecture and product design background (Italian, v0.8). Several route and envelope examples in this document reflect earlier design revisions (such as ATP `v: 2` and pre-`/api/v1/atp/v3` execution paths) and may not match the current API. For current behavior and reader paths, see the [documentation index](index.md), [system architecture](concepts/architecture.md), [agents and teams](concepts/agents-and-teams.md), [Agent Team Protocol](agent-team-protocol.md), and the [API reference](reference/api.md).
+
 > documento di progetto — v0.8 — 25 agosto 2026
 
 ## 1. Sommario

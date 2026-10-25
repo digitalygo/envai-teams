@@ -120,7 +120,7 @@ func (f EventSinkFunc) Emit(ctx context.Context, e Event) error {
 // map is stored as given; callers must not mutate it after emission.
 func NewEvent(t string, agent *AgentRef, payload map[string]any) Event {
 	return Event{
-		V:         2,
+		V:         3,
 		ID:        NewEventID(),
 		Timestamp: time.Now().UTC(),
 		Agent:     agent,

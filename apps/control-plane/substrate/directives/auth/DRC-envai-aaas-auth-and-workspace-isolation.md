@@ -10,6 +10,16 @@ area: auth
 
 Envai AaaS is a multi tenant agents as a service platform where every execution is scoped to a workspace and a chat, every stream can run in parallel for a different chat id on the same workspace, and every completion must be billable per token, Sprite time and tool cost without persisting message content. Clients include external programs that call the server with long lived keys, so short lived session tickets are not acceptable. This directive defines the mandatory auth model with jwt long lived api keys, the jwks validation performed directly by the Go gateway, the workspace and chat isolation contract, and the completions metadata only rule. It builds on `docs/envai-aaas-infra.md` authority model and `docs/envai-aaas-progetto.md` section 6.4 for model defaults.
 
+## Current precedence
+
+The current protocol and routing follow the [control and execution plane directive](../infrastructure/DRC-envai-aaas-control-execution-plane.md). The [Agent Team Protocol](../../../../../docs/agent-team-protocol.md), [event contract](../../../../../packages/contracts/events.json), [OpenAPI contract](../../../../../packages/contracts/openapi.yaml) and [edge routing](../../../../../infra/edge/Caddyfile) describe that interface. The explicit rules in this section supersede only the older route, team and persistence wording below; other requirements remain in force.
+
+Execution endpoints are canonical under `/api/v1/atp/v3` with header `X-Envai-Contract-Version: 3`. Legacy `/v1` paths are rejected with `404` and non canonical execution mutations fail with `426`. Endpoint tables and example paths below that show `/v1`, unversioned `/api/v1/chats/*` or `/api/v1/runs*` are historical and are not supported aliases.
+
+A chat requires an explicit `team_id` fixed at creation. There is no default team, no fallback and no per turn override, which supersedes any nullable or default team statement below. Pricing aggregation is reported in the `turn.completed` terminal event.
+
+`completions`, the event trace and the Redis spool stay metadata only. Conversation history is persisted in the separate `chat_contexts` store. Cron prompt configuration and occurrence snapshots remain the narrow, bounded content exception defined in [the chat execution model directive](../streaming/DRC-envai-aaas-chat-execution-model.md). All cron requirements below stay in force: opt in schedules, finite horizon, four delivery attempts, one fresh `new_chat` team inherited from the origin chat, active wakeups, no new SQL grants and no internal route through the edge.
+
 ## Actors and roles
 
 - **Control plane**: Laravel in `apps/control-plane` that creates api keys through `POST /api/v1/api-keys`, stores `jti`, `kid`, expiry and revocation state, signs jwt with EdDSA, exposes `GET /.well-known/jwks.json` for key rotation, and issues `DELETE /api/v1/api-keys/{key_id}` for revocation. It also creates `workspaces` that own the wiki, skills and memory state and `chats` with id `cht_<ulid>`, `workspace_id`, `user_id` (the owner) and nullable `team_id` selected at chat creation.

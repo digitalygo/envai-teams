@@ -111,7 +111,7 @@ func (s *fakeCodeSession) CloseCount() int {
 func TestChildUsesSessionCodeExecutor(t *testing.T) {
 	t.Parallel()
 
-	team := testTeam(nil, member("researcher", PermissionSet{"execute": true}))
+	team := testTeam(PermissionSet{"execute": true}, member("researcher", PermissionSet{"execute": true}))
 	resolver := &fakeResolver{team: team, defaults: map[string]string{
 		RoleOrchestrator: "orch-model",
 		RoleSubagent:     "sub-model",
@@ -190,7 +190,7 @@ func TestChildUsesSessionCodeExecutor(t *testing.T) {
 func TestChildFallsBackWhenStartSessionFails(t *testing.T) {
 	t.Parallel()
 
-	team := testTeam(nil, member("researcher", PermissionSet{"execute": true}))
+	team := testTeam(PermissionSet{"execute": true}, member("researcher", PermissionSet{"execute": true}))
 	resolver := &fakeResolver{team: team, defaults: map[string]string{
 		RoleOrchestrator: "orch-model",
 		RoleSubagent:     "sub-model",

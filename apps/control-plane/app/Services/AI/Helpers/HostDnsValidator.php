@@ -100,19 +100,7 @@ final class HostDnsValidator
 
     private static function isHostnameResolvingToSafe(string $host): bool
     {
-        $ips = gethostbynamel($host);
-        if ($ips === false) {
-            return false;
-        }
-
-        $aaaaRecords = dns_get_record($host, DNS_AAAA);
-        if ($aaaaRecords !== false) {
-            foreach ($aaaaRecords as $rr) {
-                if (isset($rr['ipv6'])) {
-                    $ips[] = $rr['ipv6'];
-                }
-            }
-        }
+        $ips = app(DnsResolver::class)->resolve($host);
 
         if ($ips === []) {
             return false;
@@ -170,19 +158,7 @@ final class HostDnsValidator
 
     private static function resolveToFirstSafeIp(string $host): ?string
     {
-        $ips = gethostbynamel($host);
-        if ($ips === false) {
-            return null;
-        }
-
-        $aaaaRecords = dns_get_record($host, DNS_AAAA);
-        if ($aaaaRecords !== false) {
-            foreach ($aaaaRecords as $rr) {
-                if (isset($rr['ipv6'])) {
-                    $ips[] = $rr['ipv6'];
-                }
-            }
-        }
+        $ips = app(DnsResolver::class)->resolve($host);
 
         if ($ips === []) {
             return null;
@@ -205,43 +181,15 @@ final class HostDnsValidator
 
     private static function isDeniedIpv6(string $ip): bool
     {
-        $bin = inet_pton($ip);
-        if ($bin === false || strlen($bin) !== 16) {
+        $packed = inet_pton($ip);
+        if ($packed === false || strlen($packed) !== 16) {
             return true;
         }
 
-        if ($ip === '::1' || $ip === '::') {
-            return true;
-        }
-
-        if (self::isIpv4MappedIpv6($bin)) {
-            return true;
-        }
-
-        $firstTwo = (ord($bin[0]) << 8) | ord($bin[1]);
-        if (($firstTwo & 0xFFC0) === 0xFE80) {
-            return true;
-        }
-
-        if ((ord($bin[0]) & 0xFE) === 0xFC) {
-            return true;
-        }
-
-        if (ord($bin[0]) === 0xFF) {
-            return true;
-        }
-
-        return false;
-    }
-
-    private static function isIpv4MappedIpv6(string $bin): bool
-    {
-        for ($i = 0; $i < 10; $i++) {
-            if ($bin[$i] !== "\x00") {
-                return false;
-            }
-        }
-
-        return $bin[10] === "\xFF" && $bin[11] === "\xFF";
+        return (ord($packed[0]) & 224) !== 32
+            || (substr($packed, 0, 2) === "\x20\x01" && (ord($packed[2]) & 254) === 0)
+            || substr($packed, 0, 4) === "\x20\x01\x0d\xb8"
+            || substr($packed, 0, 2) === "\x20\x02"
+            || (substr($packed, 0, 2) === "\x3f\xff" && (ord($packed[2]) & 240) === 0);
     }
 }

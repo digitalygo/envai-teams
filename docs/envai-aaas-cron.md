@@ -1,9 +1,9 @@
 # Cron di chat e risvegli programmati
 
-> documento cron, v1.0, 13 ottobre 2026
+> documento cron, v1.1, allineato al protocollo ATP v3 canonico
 > complementare a `envai-aaas-orchestrazione.md` e a `agent-team-protocol.md`
 
-Le chat Envai partono da un messaggio utente su `POST /api/v1/chats/{chat_id}/messages`. Il cron di chat aggiunge un secondo modo di aprire un turno: una schedulazione durevole, finita e opzionale per agente, creata dal tool nativo `cron` e consegnata dal control plane Laravel al gateway Go. Lo stream non passa mai da php.
+Le chat Envai partono da un messaggio utente su `POST /api/v1/atp/v3/chats/{chat_id}/messages` con l'header `X-Envai-Contract-Version: 3`, il percorso canonico del protocollo ATP v3. I percorsi `/v1/*` legacy sono rifiutati con `404` senza alias e le mutazioni non versionate su `/api/v1/chats/{chat_id}/*` falliscono con `426`. Il cron di chat aggiunge un secondo modo di aprire un turno: una schedulazione durevole, finita e opzionale per agente, creata dal tool nativo `cron` e consegnata dal control plane Laravel al gateway Go. Lo stream non passa mai da php.
 
 Il control plane possiede migration, CRUD, ledger delle occorrenze e snapshot di prompt e impostazioni. Il gateway Go espone il tool nativo, l'endpoint interno di consegna e l'evento `chat.cron.wakeup`. Il gateway non riceve grant SQL nuovi: la sua lettura di `workspaces`, `chats`, `teams` e `agent_definitions` resta quella già esistente con ruolo limitato.
 
@@ -55,7 +55,7 @@ Ogni occorrenza accettata è un messaggio distinto: più cron distinti nella ste
 - `same_chat`: la consegna va nella chat di origine. Se il turno è attivo l'occorrenza viene accettata subito, l'evento `chat.cron.wakeup` entra nel turno in corso e il prompt è consumato dall'orchestratore alla successiva iterazione sicura del loop. Se il turno non è attivo si apre un nuovo turno con il prompt come input.
 - `new_chat`: ogni occorrenza crea una chat nuova nello stesso workspace, con il team ereditato esplicitamente dalla chat di origine e history vuota. La destinazione è creata una sola volta per occorrenza ed è stabile: non è un fork, non copia la history e non eredita il titolo. Se una consegna ripetuta della stessa occorrenza arriva dopo che la destinazione esiste, viene riusata.
 
-Il percorso pubblico dei messaggi resta invariato. Un messaggio umano durante un turno attivo risponde ancora `409 turn_in_progress`; il risveglio cron è l'unico ingresso alternativo e non è indirizzabile tramite `POST /api/v1/chats/{chat_id}/messages`. Un `DELETE` sulla schedulazione mette una fence alle occorrenze non ancora ammesse, ma non cancella un turno già ammesso: per quello resta l'API cancel esistente.
+Il percorso pubblico dei messaggi resta invariato. Un messaggio umano durante un turno attivo risponde ancora `409 turn_in_progress`; il risveglio cron è l'unico ingresso alternativo e non è indirizzabile tramite `POST /api/v1/atp/v3/chats/{chat_id}/messages`, né tramite altri endpoint pubblici e non esiste un endpoint pubblico di creazione. Un `DELETE` sulla schedulazione mette una fence alle occorrenze non ancora ammesse, ma non cancella un turno già ammesso: per quello resta l'API cancel esistente.
 
 ## 5. Eventi
 
@@ -71,7 +71,7 @@ Esempio di risveglio che apre un turno:
 
 ```json
 {
-  "v": 2,
+  "v": 3,
   "id": "evt_01j5abcdefghjkmnpqrstvwxy1",
   "seq": 43,
   "ts": "2026-10-14T09:30:01Z",
@@ -102,6 +102,8 @@ Il turno nuovo emette `turn.started` con il prompt cron come `input` e con `sour
 ```
 
 `source` è opzionale e ammette `user` o `cron`: presente solo quando un risveglio apre il turno, assente significa messaggio umano. L'API pubblica dei messaggi non può impostarlo. Un risveglio iniettato non emette un secondo `turn.started`: il turno attivo conserva il proprio `input` e il proprio `source`. `turn.completed`, `turn.cancelled` e `turn.failed` seguono le regole normali, con usage e costo del turno; le risposte dell'orchestratore restano risposte normali sullo stream.
+
+`chat.cron.wakeup` e il campo `source` sono superficie additiva e opzionale del contratto ATP v3: un client che non li conosce li ignora. L'`input` e il `source` di un turno già attivo non vengono mai riscritti dal risveglio iniettato. Il costo provider di un turno cron segue la regola ATP v3: se è sconosciuto resta `null` con `usage_cost` pendente, senza `billing` e senza default a `0`.
 
 Per la UI il filtro riguarda solo il messaggio automatico: un `turn.started` con `source: cron` non deve produrre una bolla utente umana e `chat.cron.wakeup` è la riga filtrabile dell'automatismo. Gli eventi `agent.*` e `turn.*` di lifecycle non cambiano forma.
 
@@ -195,6 +197,7 @@ Lo scanner Laravel `chat-crons:scan` gira ogni minuto con `onOneServer` e `witho
 - La lease di consegna dura 120 secondi; una lease scaduta torna `pending` se il budget lo consente.
 - L'ammissione è idempotente per occorrenza: la stessa occorrenza ritorna lo stesso `turn_id` e lo stesso `dispatch_mode` senza riaprire il turno. Non è exactly-once dell'esecuzione LLM: un crash dopo l'ammissione durevole e prima o durante la chiamata al provider può lasciare un'occorrenza ammessa non confermata. Entro `admission_grace_seconds` (default 300) l'occorrenza viene riconciliata; se resta non confermata diventa `failed admission_unconfirmed` con soli metadata, senza replay del provider.
 - Lo snapshot `alpha` non promette replay SSE durevole: il buffer eventi è in memoria e dopo eviction o restart del gateway il replay riparte da zero senza epoch. Il ledger cron è durevole, il transcript completo no.
+- Un turno aperto da un risveglio usa lo stesso journal durevole dei turni ordinari: PostgreSQL (`execution_turn_journal`) resta l'unica autorità del terminale e il Redis condiviso e volatile conserva solo lo spool di recupero, senza mai autorizzare un `turn.completed` da solo. Il cron non aggiunge né tabelle né grant per questo percorso.
 - Un tentativo ripetuto del client HTTP sulla consegna non produce un secondo turno: il gateway riconcilia con resolve e admit sulla stessa occorrenza e risponde con la stessa ricevuta `accepted`.
 
 ## 9. Autenticazione service-to-service

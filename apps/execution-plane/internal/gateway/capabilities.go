@@ -1,13 +1,18 @@
 package gateway
 
+import "os"
+
 import "github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 
 type CapabilitiesResponse struct {
-	ProtocolVersion int      `json:"protocol_version"`
-	Families        []string `json:"families"`
-	EventTypes      []string `json:"event_types"`
-	ToolKinds       []string `json:"tool_kinds"`
-	Features        []string `json:"features"`
+	ProtocolVersion           int      `json:"protocol_version"`
+	ContractVersion           int      `json:"contract_version,omitempty"`
+	SupportedContractVersions []int    `json:"supported_contract_versions,omitempty"`
+	LegacyV2Mode              string   `json:"legacy_v2_mode,omitempty"`
+	Families                  []string `json:"families"`
+	EventTypes                []string `json:"event_types"`
+	ToolKinds                 []string `json:"tool_kinds"`
+	Features                  []string `json:"features"`
 }
 
 var emittedEventTypes = []string{
@@ -40,4 +45,21 @@ func Capabilities() CapabilitiesResponse {
 		ToolKinds:       []string{orchestrator.ToolKindServer, orchestrator.ToolKindClient, orchestrator.ToolKindKnowledge, orchestrator.ToolKindCode},
 		Features:        []string{"replay", "fork", "restore", "ping", "background_delegation", "client_tools", "chat_title", "cron"},
 	}
+}
+
+func CapabilitiesFor(version int) CapabilitiesResponse {
+	response := Capabilities()
+	if version == 3 {
+		if os.Getenv("CHAT_ATTACHMENTS_ENABLED") == "true" {
+			response.Features = append(response.Features, "chat_attachments", "chat_attachment_originals")
+		}
+		if os.Getenv("WIKI_ENABLED") == "true" {
+			response.Features = append(response.Features, "wiki_original_sources")
+		}
+		response.ProtocolVersion = 3
+		response.ContractVersion = 3
+		response.SupportedContractVersions = []int{2, 3}
+		response.LegacyV2Mode = "historical_reads_replay_only"
+	}
+	return response
 }

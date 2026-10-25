@@ -99,7 +99,7 @@ func (c *Chat) DeliverSynthetic(ctx context.Context, message string, options Del
 					return "", false, err
 				}
 			}
-			if err := c.startTurn(ctx, message, options.Event, turnID, true, options.Source); err != nil {
+			if err := c.startAcceptedTurn(ctx, message, turnStartOptions{initialEvent: options.Event, turnID: turnID, admitted: true, source: options.Source}); err != nil {
 				return "", false, err
 			}
 			if c.manager.isDraining() {
@@ -131,7 +131,9 @@ func (c *Chat) DeliverSynthetic(ctx context.Context, message string, options Del
 			return options.Admission(admitCtx, turnID, DeliveryModeInjected, options.Event)
 		}, func(accepted orchestrator.SyntheticInput) {
 			c.mu.Lock()
-			c.history = append(c.history, orchestrator.Message{Role: "user", Content: accepted.Content})
+			message := orchestrator.Message{Role: "user", Content: accepted.Content}
+			c.history = append(c.history, message)
+			c.turnDeliveryMessages = append(c.turnDeliveryMessages, message)
 			if accepted.Event != nil && !isReservedDeliveryEvent(accepted.Event.Type) {
 				event := normalizeDeliveryEvent(*accepted.Event, turnID)
 				if c.turnStarted {

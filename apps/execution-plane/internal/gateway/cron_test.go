@@ -899,10 +899,10 @@ func TestPublicMessageCannotSetCronSource(t *testing.T) {
 	occurrence := cronOccurrence("dispatching", cronGWOriginChat, "2030-01-01T00:00:00Z")
 	api, manager, server := newCronDeliveryAPI(t, occurrence, &cronGatewayProvider{})
 	defer server.Close()
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/chats/"+cronGWOriginChat+"/messages", strings.NewReader(`{"message":"human","source":"cron"}`))
+	request := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/"+cronGWOriginChat+"/messages", strings.NewReader(`{"message":"human","source":"cron"}`))
 	request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: cronGWUserID}))
 	router := chi.NewRouter()
-	router.Post("/api/v1/chats/{chat_id}/messages", http.HandlerFunc(api.messagesChat))
+	router.Post("/api/v1/atp/v3/chats/{chat_id}/messages", http.HandlerFunc(api.messagesChat))
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, request)
 	if response.Code != http.StatusAccepted {

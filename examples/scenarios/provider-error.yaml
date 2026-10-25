@@ -1,0 +1,13 @@
+version: 1
+name: Scripted provider failure
+turns:
+  - message: Trigger a provider failure.
+    lanes:
+      - id: parent
+        purpose: orchestrator
+        steps:
+          - expect:
+              model: scenario/scripted
+            error:
+              status: 503
+              message: Synthetic provider unavailable

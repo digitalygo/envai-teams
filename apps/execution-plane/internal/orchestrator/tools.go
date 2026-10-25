@@ -71,11 +71,15 @@ var toolKindRegistry = map[string]string{
 	"skill_read":  ToolKindKnowledge,
 	"skill_list":  ToolKindKnowledge,
 	"skill_write": ToolKindKnowledge,
+	"cron":        ToolKindServer,
 }
 
 // kindForTool returns the ATP tool kind of a tool name, ToolKindServer for
 // tools outside the subagent registry.
 func kindForTool(name string) string {
+	if strings.HasPrefix(name, "wiki_") {
+		return ToolKindKnowledge
+	}
 	if kind, ok := toolKindRegistry[name]; ok {
 		return kind
 	}
@@ -409,6 +413,9 @@ func (rt *Runtime) executeSubagentTool(ctx context.Context, fs fakesystem.Filesy
 		if fs == nil {
 			return StructuredToolError("filesystem_error", "filesystem not configured"), kind, true, nil
 		}
+		if _, err := fakesystem.ManagedPath(page); err != nil {
+			return StructuredToolError("invalid_path", "wiki page must be a relative path without traversal"), kind, true, nil
+		}
 		pagePath := path.Join(fakesystem.WikiDir, page)
 		data, err := fs.Read(ctx, pagePath)
 		if err != nil {
@@ -436,6 +443,9 @@ func (rt *Runtime) executeSubagentTool(ctx context.Context, fs fakesystem.Filesy
 		if fs == nil {
 			return StructuredToolError("filesystem_error", "filesystem not configured"), kind, true, nil
 		}
+		if _, err := fakesystem.ManagedPath(page); err != nil {
+			return StructuredToolError("invalid_path", "wiki page must be a relative path without traversal"), kind, true, nil
+		}
 		pagePath := path.Join(fakesystem.WikiDir, page)
 		if err := fs.Write(ctx, pagePath, []byte(content)); err != nil {
 			return writeFileError(pagePath, err), kind, true, nil
@@ -452,6 +462,9 @@ func (rt *Runtime) executeSubagentTool(ctx context.Context, fs fakesystem.Filesy
 		}
 		if fs == nil {
 			return StructuredToolError("filesystem_error", "filesystem not configured"), kind, true, nil
+		}
+		if _, err := fakesystem.ManagedPath(name); err != nil {
+			return StructuredToolError("invalid_path", "skill name must be relative without traversal"), kind, true, nil
 		}
 		data, err := fs.Read(ctx, path.Join(fakesystem.SkillsDir, name))
 		if err != nil {
@@ -492,6 +505,9 @@ func (rt *Runtime) executeSubagentTool(ctx context.Context, fs fakesystem.Filesy
 		}
 		if fs == nil {
 			return StructuredToolError("filesystem_error", "filesystem not configured"), kind, true, nil
+		}
+		if _, err := fakesystem.ManagedPath(name); err != nil {
+			return StructuredToolError("invalid_path", "skill name must be relative without traversal"), kind, true, nil
 		}
 		namePath := path.Join(fakesystem.SkillsDir, name)
 		if err := fs.Write(ctx, namePath, []byte(content)); err != nil {

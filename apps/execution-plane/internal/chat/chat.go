@@ -8,9 +8,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
 // subscriberBuffer is the capacity of every subscriber channel; a slow
@@ -24,13 +26,14 @@ const subscriberBuffer = 256
 // ?after=<seq> returns the full chat tail regardless of how many turns have
 // passed. All methods are safe for concurrent use.
 type Chat struct {
-	manager     *Manager
-	cfg         Config
-	chatID      string
-	userID      string
-	workspaceID string
-	teamID      string
-	model       string
+	chatCostUnknown bool
+	manager         *Manager
+	cfg             Config
+	chatID          string
+	userID          string
+	workspaceID     string
+	teamID          string
+	model           string
 	// fs is the workspace-scoped fake filesystem adapter of this chat,
 	// created by Manager.GetOrCreate and handed to every CompletionRequest.
 	fs fakesystem.Filesystem
@@ -57,9 +60,8 @@ type Chat struct {
 	turnStarted          bool
 	turnInput            string
 	turnSource           string
-	turnHistoryBaseIndex int
-	turnDrainBase        uint64
-	turnHistoryTracked   bool
+	turnDeliveryMessages []orchestrator.Message
+	runtimeContextSynced bool
 	hydrationErr         error
 	// Cumulative turn usage/cost over the chat lifetime: the conversation
 	// totals injected into every terminal event as chat_usage/chat_cost.
@@ -119,7 +121,7 @@ func newChat(m *Manager, cfg Config, userID, workspaceID, chatID, teamID, model 
 		nextSeq:      1,
 		events:       make([]orchestrator.Event, 0, 64),
 		subscribers:  make(map[chan orchestrator.Event]struct{}),
-		history:      initialHistory,
+		history:      cloneMessages(initialHistory),
 		compactAtSeq: compactAtSeq,
 		lastActivity: time.Now(),
 		signer:       cfg.RequestSigner,
@@ -168,76 +170,146 @@ func (c *Chat) TurnInProgress() bool {
 // turn. A message arriving while a turn is active is rejected with
 // ErrTurnInProgress; a blank message is rejected with ErrInvalidMessage.
 func (c *Chat) StartTurn(ctx context.Context, message string) error {
+	return c.startUserTurn(ctx, message, nil)
+}
+
+func (c *Chat) StartPreparedTurn(ctx context.Context, input attachments.Prepared) error {
+	input = clonePrepared(input)
+	return c.startUserTurn(ctx, input.Input, &input)
+}
+
+var ErrAttachmentContext = errors.New("complete attachment context does not fit")
+
+func (c *Chat) startUserTurn(ctx context.Context, message string, prepared *attachments.Prepared) error {
 	if strings.TrimSpace(message) == "" {
 		return ErrInvalidMessage
 	}
+	options := turnStartOptions{prepared: prepared}
 	if !c.deliveryMu.TryLock() {
 		c.mu.Lock()
 		busy := c.turnInProgress
+		samePreparedTurn := busy && prepared != nil && c.currentTurnID == prepared.TurnID
 		c.mu.Unlock()
+		if samePreparedTurn {
+			return nil
+		}
 		if busy {
 			return ErrTurnInProgress
 		}
 		c.deliveryMu.Lock()
 	}
 	defer c.deliveryMu.Unlock()
-	return c.startTurn(ctx, message, nil, "", false, "")
+	return c.startAcceptedTurn(ctx, message, options)
 }
 
-func (c *Chat) startTurn(ctx context.Context, message string, initialEvent *orchestrator.Event, turnID string, admitted bool, source string) error {
+type turnStartOptions struct {
+	prepared     *attachments.Prepared
+	initialEvent *orchestrator.Event
+	turnID       string
+	admitted     bool
+	source       string
+}
+
+func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options turnStartOptions) error {
 	if strings.TrimSpace(message) == "" {
 		return ErrInvalidMessage
 	}
 
+	if options.source != "" && options.source != "cron" {
+		return ErrInvalidDeliverySource
+	}
 	c.mu.Lock()
 	if c.turnInProgress {
+		if options.prepared != nil && c.currentTurnID == options.prepared.TurnID {
+			c.mu.Unlock()
+			return nil
+		}
 		c.mu.Unlock()
 		return ErrTurnInProgress
 	}
-	if !admitted && c.manager.isDraining() {
+	if !options.admitted && c.manager.isDraining() {
 		c.mu.Unlock()
 		return ErrDraining
 	}
-	if !admitted {
+	if !options.admitted {
 		if err := ctx.Err(); err != nil {
 			c.mu.Unlock()
 			return err
 		}
 	}
-	c.turnInProgress = true
-	c.terminalDone = false
-	c.turnStarted = false
+	turnID := options.turnID
+	inputID := ""
+	if options.prepared != nil {
+		turnID = options.prepared.TurnID
+		inputID = options.prepared.InputID
+	}
 	if turnID == "" {
 		turnID = orchestrator.NewCompletionID()
 	}
+	files := []attachments.NativeFile(nil)
+	if options.prepared != nil {
+		files = attachments.NativeFiles(c.userID, c.workspaceID, c.chatID, options.prepared.InputID, options.prepared.Manifest)
+	}
+	history := cloneMessages(c.history)
+	history = append(history, orchestrator.Message{Role: "user", Content: message, Attachment: options.prepared != nil && len(options.prepared.Manifest) > 0, Files: files})
+	strict := false
+	for _, entry := range history {
+		strict = strict || entry.Attachment || len(entry.Files) > 0
+	}
+	if strict {
+		if err := c.manager.rt.ValidateAttachmentContext(ctx, c.userID, c.workspaceID, c.chatID, c.model, history); err != nil {
+			c.mu.Unlock()
+			return fmt.Errorf("%w: %v", ErrAttachmentContext, err)
+		}
+	}
+	snapshot, err := encodeContext(history)
+	if err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	claim, err := c.manager.rt.AcceptTurn(ctx, orchestrator.CompletionRequest{ProtocolVersion: 3, UserID: c.userID, WorkspaceID: c.workspaceID, ChatID: c.chatID, TeamID: c.teamID, CompletionID: turnID, InputID: inputID, ContextSnapshot: snapshot})
+	if err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	if claim != nil && claim.Replayed {
+		c.mu.Unlock()
+		return nil
+	}
+	c.turnInProgress = true
+	c.terminalDone = false
+	c.turnStarted = false
 	c.currentTurnID = turnID
 	c.turnInput = message
-	c.turnSource = source
+	if options.prepared != nil && options.prepared.Message != "" {
+		c.turnInput = options.prepared.Message
+	}
+	c.turnSource = options.source
 	c.turnStart = time.Now()
 	turnInstanceID := orchestrator.NewInstanceID()
-	// A fresh broker per turn: pending client tool calls of the previous
-	// turn are dropped at its terminal event and can no longer be resolved.
 	c.broker = clienttools.NewBroker(c.signer, turnID)
-	c.history = append(c.history, orchestrator.Message{Role: "user", Content: message})
+	c.history = history
 	c.lastActivity = time.Now()
 	turnCtx, turnCancel := context.WithCancel(context.Background())
 	c.turnCtx = turnCtx
 	c.turnCancel = turnCancel
 	c.turnDone = make(chan struct{})
 	c.deliveryInbox = orchestrator.NewDeliveryInbox(orchestrator.DefaultDeliveryInboxCapacity)
-	c.turnHistoryBaseIndex = len(c.history) - 1
-	c.turnDrainBase = c.deliveryInbox.DrainedInputCount()
-	c.turnHistoryTracked = true
+	c.turnDeliveryMessages = nil
+	c.runtimeContextSynced = false
 	c.pendingDeliveryEvents = nil
-	if initialEvent != nil && !isReservedDeliveryEvent(initialEvent.Type) {
-		c.pendingDeliveryEvents = append(c.pendingDeliveryEvents, normalizeDeliveryEvent(*initialEvent, turnID))
+	if options.initialEvent != nil && !isReservedDeliveryEvent(options.initialEvent.Type) {
+		c.pendingDeliveryEvents = append(c.pendingDeliveryEvents, normalizeDeliveryEvent(*options.initialEvent, turnID))
 	}
 	req := orchestrator.CompletionRequest{
+		ProtocolVersion:  3,
+		PrepareTerminal:  c.prepareTerminal,
+		Claim:            claim,
 		UserID:           c.userID,
 		WorkspaceID:      c.workspaceID,
 		ChatID:           c.chatID,
 		TeamID:           c.teamID,
-		TurnSource:       source,
+		TurnSource:       options.source,
 		CompletionID:     turnID,
 		InstanceID:       turnInstanceID,
 		RequestedModel:   c.model,
@@ -247,6 +319,14 @@ func (c *Chat) startTurn(ctx context.Context, message string, initialEvent *orch
 		HintHistoryLen:   c.lastTurnHistoryLen,
 		ClientTools:      c.broker,
 		DeliveryInbox:    c.deliveryInbox,
+		InputID:          inputID,
+		ContextChanged: func(messages []orchestrator.Message) {
+			c.syncRuntimeContext(turnID, messages)
+		},
+	}
+	if options.prepared != nil {
+		req.DisplayInput = options.prepared.Message
+		req.Attachments = cloneManifests(options.prepared.Manifest)
 	}
 	snap := c.snapshotContextLocked()
 	c.mu.Unlock()
@@ -282,7 +362,11 @@ func (c *Chat) startTurn(ctx context.Context, message string, initialEvent *orch
 		})
 		_, _ = c.manager.rt.ExecuteTurn(turnCtx, req, sink)
 
-		c.closeTurnWithoutRuntimeTerminal(turnID, "internal_error", "turn ended without a terminal event")
+		if c.manager.rt.HasJournal() {
+			c.recoverTerminal(req, finalText)
+		} else {
+			c.closeTurnWithoutRuntimeTerminal(turnID, "internal_error", "turn ended without a terminal event")
+		}
 		turnCancel()
 	}()
 
@@ -360,9 +444,8 @@ func (c *Chat) endTurnLocked() {
 	c.turnStart = time.Time{}
 	c.turnInput = ""
 	c.turnSource = ""
-	c.turnHistoryBaseIndex = 0
-	c.turnDrainBase = 0
-	c.turnHistoryTracked = false
+	c.turnDeliveryMessages = nil
+	c.runtimeContextSynced = false
 	c.deliveryInbox = nil
 	c.pendingDeliveryEvents = nil
 	if c.turnDone != nil {
@@ -380,6 +463,9 @@ func (c *Chat) terminalForLocked(e orchestrator.Event, turnID string) bool {
 }
 
 func (c *Chat) closeTurnWithoutRuntimeTerminal(turnID, code, message string) {
+	if c.manager.rt != nil && c.manager.rt.HasJournal() {
+		return
+	}
 	c.mu.Lock()
 	if turnID != c.currentTurnID || !c.turnInProgress || c.terminalDone {
 		c.mu.Unlock()
@@ -401,7 +487,7 @@ func (c *Chat) closeTurnWithoutRuntimeTerminal(turnID, code, message string) {
 		"code":    code,
 		"message": message,
 		"usage":   c.fallbackUsageLocked(),
-		"cost":    float64(0),
+		"cost":    nil,
 	})
 	c.accumulateLocked(e)
 	c.appendEventLocked(e, turnID)
@@ -419,7 +505,11 @@ func (c *Chat) fallbackUsageLocked() map[string]any {
 			elapsed = d
 		}
 	}
-	return orchestrator.UsageObject(orchestrator.Usage{}, 0, elapsed)
+	result := orchestrator.UsageObject(orchestrator.Usage{}, 0, elapsed)
+	result["cost_usd"] = nil
+	result["billing"] = map[string]string{"status": "inactive"}
+	result["usage_cost"] = usage.Summary{Status: "pending", Basis: "none", ScopeStatus: "open", AsOf: time.Now().UTC(), PricedSubtotals: []usage.Money{}}
+	return result
 }
 
 func (c *Chat) interruptActiveTurn() {
@@ -457,6 +547,8 @@ func (c *Chat) accumulateLocked(e orchestrator.Event) {
 	c.chatDurationMS += usageInt64(usage, "duration_ms")
 	if cost, ok := e.Payload["cost"].(float64); ok {
 		c.chatCostUSD += cost
+	} else {
+		c.chatCostUnknown = true
 	}
 	c.injectChatTotalsLocked(e)
 }
@@ -472,6 +564,10 @@ func (c *Chat) injectChatTotalsLocked(e orchestrator.Event) {
 		SpriteRAMGBMs:    c.chatSpriteRAMGBMs,
 	}, c.chatCostUSD, c.chatDurationMS)
 	e.Payload["chat_cost"] = c.chatCostUSD
+	if c.chatCostUnknown {
+		e.Payload["chat_cost"] = nil
+		e.Payload["chat_usage"].(map[string]any)["cost_usd"] = nil
+	}
 }
 
 // usageInt reads an int-valued usage field tolerating int, int64 and float64
@@ -662,7 +758,6 @@ func (c *Chat) flushPendingDeliveryEventsLocked(turnID string) {
 }
 
 func (c *Chat) appendEventLocked(e orchestrator.Event, turnID string) int64 {
-	e.V = 2
 	e.Seq = c.nextSeq
 	c.nextSeq++
 	e.ChatID = c.chatID
@@ -709,16 +804,14 @@ func (c *Chat) applyCompacted(e orchestrator.Event, turnID string) {
 		c.mu.Unlock()
 		return
 	}
-	idx, tracked, drained := c.compactionPreserveIndexLocked()
-	newHistory := []orchestrator.Message{{Role: "system", Content: compact, Compact: true}}
-	if idx > 0 && idx < len(c.history) {
-		newHistory = append(newHistory, c.history[idx:]...)
-	}
-	if idx > 0 {
-		c.history = newHistory
-		if tracked {
-			c.turnHistoryBaseIndex = 1
-			c.turnDrainBase = drained
+	if !c.runtimeContextSynced {
+		idx := lastUserMessageIndexLocked(c.history)
+		newHistory := []orchestrator.Message{{Role: "system", Content: compact, Compact: true}}
+		if idx > 0 && idx < len(c.history) {
+			newHistory = append(newHistory, cloneMessages(c.history[idx:])...)
+		}
+		if idx > 0 {
+			c.history = newHistory
 		}
 	}
 	c.compactAtSeq = seq
@@ -728,22 +821,26 @@ func (c *Chat) applyCompacted(e orchestrator.Event, turnID string) {
 	c.persistContext(snap)
 }
 
-func (c *Chat) compactionPreserveIndexLocked() (int, bool, uint64) {
-	if c.turnHistoryTracked && c.deliveryInbox != nil {
-		drained := c.deliveryInbox.DrainedInputCount()
-		baseIndex := c.turnHistoryBaseIndex
-		if drained >= c.turnDrainBase && baseIndex >= 0 {
-			delta := drained - c.turnDrainBase
-			maxInt := uint64(^uint(0) >> 1)
-			if uint64(baseIndex) <= maxInt && delta <= maxInt-uint64(baseIndex) {
-				idx := baseIndex + int(delta)
-				if idx < len(c.history) && c.history[idx].Role == "user" {
-					return idx, true, drained
-				}
-			}
-		}
+func (c *Chat) syncRuntimeContext(turnID string, messages []orchestrator.Message) {
+	c.mu.Lock()
+	if turnID != c.currentTurnID || !c.turnInProgress || c.terminalDone {
+		c.mu.Unlock()
+		return
 	}
-	return lastUserMessageIndexLocked(c.history), false, 0
+	history := cloneMessages(messages)
+	if c.deliveryInbox != nil {
+		drained := c.deliveryInbox.DrainedInputCount()
+		if drained > uint64(len(c.turnDeliveryMessages)) {
+			drained = uint64(len(c.turnDeliveryMessages))
+		}
+		history = append(history, cloneMessages(c.turnDeliveryMessages[int(drained):])...)
+	}
+	c.history = history
+	c.runtimeContextSynced = true
+	c.lastActivity = time.Now()
+	snap := c.snapshotContextLocked()
+	c.mu.Unlock()
+	c.persistContext(snap)
 }
 
 // lastUserMessageIndexLocked returns the index of the last role=user message
@@ -766,6 +863,19 @@ func (c *Chat) heartbeatPing() orchestrator.Event {
 	e := orchestrator.NewEvent(orchestrator.EventPing, nil, map[string]any{})
 	e.ChatID = c.chatID
 	return e
+}
+
+func clonePrepared(input attachments.Prepared) attachments.Prepared {
+	input.Manifest = cloneManifests(input.Manifest)
+	return input
+}
+
+func cloneManifests(manifests []attachments.Manifest) []attachments.Manifest {
+	cloned := append([]attachments.Manifest(nil), manifests...)
+	for i := range cloned {
+		cloned[i].Conversion = clonePayload(manifests[i].Conversion)
+	}
+	return cloned
 }
 
 // cloneEvent deep-copies an event so replay and fan-out consumers never

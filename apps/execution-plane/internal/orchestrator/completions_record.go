@@ -22,6 +22,7 @@ func RecordFromCompletion(c Completion, userID string) completions.Record {
 		}
 	}
 	return completions.Record{
+		ProtocolVersion:   c.ProtocolVersion,
 		ID:                c.ID,
 		WorkspaceID:       c.WorkspaceID,
 		ChatID:            c.ChatID,
@@ -39,6 +40,7 @@ func RecordFromCompletion(c Completion, userID string) completions.Record {
 			SpriteCPUMs:      c.Usage.SpriteCPUMs,
 			SpriteRAMGBMs:    c.Usage.SpriteRAMGBMs,
 		},
+		CostUnknown:  c.CostUnknown,
 		CostUSD:      c.CostUSD,
 		Status:       c.Status,
 		FinishReason: c.FinishReason,

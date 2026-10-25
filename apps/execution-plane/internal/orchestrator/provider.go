@@ -4,11 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 )
 
 type Message struct {
-	Role    string
-	Content string
+	Role       string
+	Content    string
+	Attachment bool
+	Files      []attachments.NativeFile
 	// ToolCalls carries the assistant tool calls of this message: the
 	// provider wire format serializes them as tool_calls so a multi-turn
 	// tool loop keeps the provider's call ids stable across requests.
@@ -51,9 +55,14 @@ type ProviderResponse struct {
 	PromptTokens     int
 	CompletionTokens int
 	Model            string
-	// CostUSD is the cost in USD reported by OpenRouter usage.cost; 0 when
-	// absent.
-	CostUSD float64
+
+	CostUSD              float64
+	CostPresent          bool
+	ProviderCost         *string
+	RequestID            string
+	InvocationID         string
+	InputTokensObserved  *int
+	OutputTokensObserved *int
 }
 
 // Provider is the LLM contract consumed by the runtime loop.

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chat"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/cron"
@@ -16,10 +17,12 @@ import (
 
 // api carries the chat manager and the auth database into the HTTP handlers.
 type api struct {
-	mgr        *chat.Manager
-	authDB     chatTargetResolver
-	cronClient *cron.Client
-	cronAuth   *cron.Authenticator
+	mgr           *chat.Manager
+	authDB        chatTargetResolver
+	cronClient    *cron.Client
+	cronAuth      *cron.Authenticator
+	attachments   attachments.Resolver
+	messageInputs attachments.Resolver
 }
 
 // chatTargetResolver resolves the workspace/team target of one chat for the
@@ -62,7 +65,7 @@ func (a *api) chatByRequest(w http.ResponseWriter, r *http.Request) (*chat.Chat,
 	}
 	c, err := a.mgr.GetOrCreate(r.Context(), id.UserID, target.WorkspaceID, chatID)
 	if err != nil {
-		if errors.Is(err, chat.ErrChatNotFound) {
+		if errors.Is(err, chat.ErrChatNotFound) || errors.Is(err, chat.ErrWorkspaceMismatch) {
 			writeError(w, http.StatusNotFound, "not_found", "chat not found")
 			return nil, false
 		}
@@ -89,20 +92,63 @@ func parseAfter(r *http.Request) (int64, bool) {
 // messagesChat accepts a user message: it implicitly opens a turn on the
 // chat and answers 202 with the orchestrator completion id of the new turn.
 func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
+	if _, ok := negotiate(w, r, true); !ok {
+		return
+	}
 	c, ok := a.chatByRequest(w, r)
 	if !ok {
 		return
 	}
 
 	var req struct {
-		Message string `json:"message"`
+		Message     string   `json:"message"`
+		Attachments []string `json:"attachment_ids"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
 		return
 	}
 
-	if err := c.StartTurn(r.Context(), req.Message); err != nil {
+	if req.Attachments == nil {
+		req.Attachments = []string{}
+	}
+	var prepared *attachments.Prepared
+	if len(req.Attachments) > 0 || r.Header.Get("Idempotency-Key") != "" {
+		resolver := a.attachments
+		if len(req.Attachments) == 0 && a.messageInputs != nil {
+			resolver = a.messageInputs
+		}
+		if resolver == nil {
+			if len(req.Attachments) > 0 {
+				writeErrorCode(w, 426, "invalid_request", "chat_attachments_unavailable", "chat attachments are unavailable")
+			} else {
+				writeErrorCode(w, 503, "server_error", "message_idempotency_unavailable", "message preparation is unavailable")
+			}
+			return
+		}
+		if r.Header.Get("Idempotency-Key") == "" {
+			writeErrorCode(w, 422, "validation_error", "idempotency_key_required", "Idempotency-Key is required")
+			return
+		}
+		value, err := resolver.Prepare(r.Context(), attachments.Request{UserID: c.UserID(), WorkspaceID: c.WorkspaceID(), ChatID: c.ChatID(), Message: req.Message, IDs: req.Attachments, Key: r.Header.Get("Idempotency-Key")})
+		if err != nil {
+			var failure *attachments.Error
+			if errors.As(err, &failure) {
+				writeErrorCode(w, failure.Status, "validation_error", failure.Code, "attachment preparation failed")
+			} else {
+				writeErrorCode(w, 503, "server_error", "attachment_preparation_failed", "attachment preparation failed")
+			}
+			return
+		}
+		prepared = &value
+	}
+	var startErr error
+	if prepared != nil && !prepared.Accepted {
+		startErr = c.StartPreparedTurn(r.Context(), *prepared)
+	} else if prepared == nil {
+		startErr = c.StartTurn(r.Context(), req.Message)
+	}
+	if err := startErr; err != nil {
 		switch {
 		case errors.Is(err, chat.ErrInvalidMessage):
 			writeError(w, http.StatusUnprocessableEntity, "validation_error", "message is required")
@@ -110,6 +156,8 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			writeErrorCode(w, http.StatusConflict, "conflict", "turn_in_progress", "turn already in progress")
 		case errors.Is(err, chat.ErrDraining):
 			writeErrorCode(w, http.StatusServiceUnavailable, "server_error", "gateway_draining", "gateway draining")
+		case errors.Is(err, chat.ErrAttachmentContext):
+			writeErrorCode(w, 422, "validation_error", "attachment_context_limit_exceeded", "complete attachment context does not fit")
 		default:
 			writeError(w, http.StatusInternalServerError, "internal_error", "internal error")
 		}
@@ -117,12 +165,20 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
-	_ = json.NewEncoder(w).Encode(map[string]any{"status": "accepted", "turn_id": c.TurnID()})
+	turnID := c.TurnID()
+	if prepared != nil {
+		turnID = prepared.TurnID
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"status": "accepted", "turn_id": turnID, "attachment_ids": req.Attachments})
 }
 
 // eventsChat serves the Agent Team Protocol SSE stream of one chat, replaying
 // events with Seq greater than the after cursor.
 func (a *api) eventsChat(w http.ResponseWriter, r *http.Request) {
+	version, ok := negotiate(w, r, false)
+	if !ok {
+		return
+	}
 	c, ok := a.chatByRequest(w, r)
 	if !ok {
 		return
@@ -132,11 +188,16 @@ func (a *api) eventsChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid after cursor")
 		return
 	}
-	c.Stream(w, r, after)
+	if err := c.StreamVersion(w, r, after, version); err != nil {
+		upgradeRequired(w)
+	}
 }
 
 // cancelChat cancels the in-flight turn of the chat.
 func (a *api) cancelChat(w http.ResponseWriter, r *http.Request) {
+	if _, ok := negotiate(w, r, true); !ok {
+		return
+	}
 	c, ok := a.chatByRequest(w, r)
 	if !ok {
 		return
@@ -156,6 +217,9 @@ func (a *api) cancelChat(w http.ResponseWriter, r *http.Request) {
 
 // steerChat emits a turn.steered event for the active turn of the chat.
 func (a *api) steerChat(w http.ResponseWriter, r *http.Request) {
+	if _, ok := negotiate(w, r, true); !ok {
+		return
+	}
 	c, ok := a.chatByRequest(w, r)
 	if !ok {
 		return
@@ -204,6 +268,9 @@ func (a *api) steerChat(w http.ResponseWriter, r *http.Request) {
 // 409 conflict tool_already_resolved and a late output 409 conflict
 // tool_timed_out.
 func (a *api) toolOutputChat(w http.ResponseWriter, r *http.Request) {
+	if _, ok := negotiate(w, r, true); !ok {
+		return
+	}
 	c, ok := a.chatByRequest(w, r)
 	if !ok {
 		return
@@ -254,6 +321,9 @@ func (a *api) toolOutputChat(w http.ResponseWriter, r *http.Request) {
 // approvalChat is wired in a later slice; the endpoint stays registered and
 // auth-protected.
 func (a *api) approvalChat(w http.ResponseWriter, r *http.Request) {
+	if _, ok := negotiate(w, r, true); !ok {
+		return
+	}
 	if _, ok := a.chatByRequest(w, r); !ok {
 		return
 	}
@@ -265,6 +335,9 @@ func (a *api) approvalChat(w http.ResponseWriter, r *http.Request) {
 // destination must exist, belong to the same workspace and user, and have no
 // history and no active turn; violations answer 422 invalid fork destination.
 func (a *api) forkChat(w http.ResponseWriter, r *http.Request) {
+	if _, ok := negotiate(w, r, true); !ok {
+		return
+	}
 	id, ok := auth.IdentityFromContext(r.Context())
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "unauthenticated", "missing bearer token")
@@ -319,6 +392,9 @@ func (a *api) forkChat(w http.ResponseWriter, r *http.Request) {
 // persisted context row. A malformed context answers 422 validation_error
 // invalid orchestrator context; an active turn answers 409 turn_in_progress.
 func (a *api) restoreChat(w http.ResponseWriter, r *http.Request) {
+	if _, ok := negotiate(w, r, true); !ok {
+		return
+	}
 	c, ok := a.chatByRequest(w, r)
 	if !ok {
 		return
@@ -359,6 +435,10 @@ func (a *api) restoreChat(w http.ResponseWriter, r *http.Request) {
 // capabilities advertises the Agent Team Protocol surface served by this
 // gateway.
 func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
+	version, ok := negotiate(w, r, false)
+	if !ok {
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(Capabilities())
+	_ = json.NewEncoder(w).Encode(CapabilitiesFor(version))
 }

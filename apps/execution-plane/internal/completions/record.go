@@ -35,6 +35,7 @@ type Usage struct {
 // Record is one metadata-only completion row, mirroring the completions
 // table columns. Pointer fields are NULL when nil.
 type Record struct {
+	ProtocolVersion   int `json:"protocol_version,omitempty"`
 	ID                string
 	WorkspaceID       string
 	ChatID            string
@@ -48,6 +49,7 @@ type Record struct {
 	Usage             Usage
 	// CostUSD is the total completion cost in USD: LLM cost from OpenRouter
 	// usage.cost plus Sprite runtime priced at the Fly.io rates.
+	CostUnknown  bool
 	CostUSD      float64
 	Status       string
 	FinishReason string
