@@ -159,7 +159,7 @@ func (c *Classifier) Query(ctx context.Context, actor Actor, catalog Index, cate
 func classifierContext(ctx context.Context, actor Actor, purpose string) context.Context {
 	scope := actor.Scope(purpose)
 	current, ok := usage.FromContext(ctx)
-	if ok && current.UserID == scope.UserID && current.WorkspaceID == scope.WorkspaceID && current.OriginType == scope.OriginType && current.OriginID == scope.OriginID {
+	if ok && current.ProjectID == scope.ProjectID && current.APIKeyID == scope.APIKeyID && current.WorkspaceID == scope.WorkspaceID && current.OriginType == scope.OriginType && current.OriginID == scope.OriginID {
 		scope.AgentID = current.AgentID
 	}
 	return usage.WithScope(ctx, scope)

@@ -1,0 +1,38 @@
+{
+  "sessionExpired": "La sessione è scaduta. Accedi di nuovo.",
+  "nav": {
+    "label": "Sezioni della console",
+    "panoramica": "Panoramica",
+    "team": "Team",
+    "agenti": "Agenti",
+    "workspace": "Workspace",
+    "apikeys": "Chiavi API",
+    "account": "Account",
+    "unavailable": "Sezione non ancora disponibile",
+    "projectLabel": "Progetto",
+    "attivita": "Attività",
+    "eventi": "Eventi"
+  },
+  "logout": {
+    "action": "Esci",
+    "pending": "Chiusura della sessione in corso",
+    "failed": "Chiusura della sessione non riuscita. La sessione potrebbe essere ancora attiva: riprova."
+  },
+  "verification": {
+    "title": "Verifica il tuo indirizzo email",
+    "body": "Per usare le funzioni di gestione del progetto devi verificare l'indirizzo email del tuo account.",
+    "action": "Invia di nuovo l'email di verifica",
+    "pending": "Invio dell'email di verifica in corso",
+    "sent": "Email di verifica inviata. Controlla la posta in arrivo.",
+    "failed": "Impossibile inviare l'email di verifica. Riprova tra qualche istante.",
+    "rateLimited": "Troppe richieste di verifica. Attendi qualche minuto e riprova."
+  },
+  "userCardLabel": "Account utente",
+  "skipToContent": "Vai al contenuto",
+  "theme": {
+    "darkLabel": "Tema scuro",
+    "switchToLight": "Passa al tema chiaro",
+    "switchToDark": "Passa al tema scuro",
+    "systemLabel": "Segui il tema di sistema"
+  }
+}

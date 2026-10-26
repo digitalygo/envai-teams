@@ -9,6 +9,7 @@ use App\Models\ConversionSource;
 use App\Models\FileConversionAttempt;
 use App\Models\FileConversionJob;
 use App\Services\Wiki\UsageRecorder;
+use App\Services\Wiki\WikiOrigin;
 use Illuminate\Support\Facades\DB;
 
 final class ConversionAttempts
@@ -43,7 +44,8 @@ final class ConversionAttempts
             }
             $account = (string) config('wiki_conversion.'.$provider.'.account_id');
             $attempt = FileConversionAttempt::query()->create(['conversion_job_id' => $current->id, 'provider' => $provider, 'provider_account' => $account, 'raw_result_mutation_id' => $current->mutation_id, 'status' => 'prepared', 'metadata' => [...$metadata, 'callback_nonce' => bin2hex(random_bytes(24)), 'tariff' => config('wiki_conversion.'.$provider.'.tariff')]]);
-            $invocation = $this->usage->prepare(['origin_type' => 'upload', 'origin_id' => ConversionOwner::scopeId($source), 'chat_id' => $source instanceof ChatAttachment ? $source->chat_id : null, 'user_id' => $source->user_id, 'workspace_id' => $source->workspace_id, 'purpose' => $provider === 'mistral' ? 'ocr' : 'transcription', 'provider' => $provider, 'provider_account' => $account, 'requested_model' => $provider === 'mistral' ? 'mistral-ocr-latest' : 'scribe_v2', 'logical_request_id' => $current->id, 'attempt_id' => $attempt->id]);
+            $origin = WikiOrigin::fromSource($source);
+            $invocation = $this->usage->prepare(['project_id' => $origin->projectId, 'api_key_id' => $origin->apiKeyId, 'actor_user_id' => $origin->actorUserId, 'origin_type' => 'upload', 'origin_id' => ConversionOwner::scopeId($source), 'chat_id' => $source instanceof ChatAttachment ? $source->chat_id : null, 'workspace_id' => $source->workspace_id, 'purpose' => $provider === 'mistral' ? 'ocr' : 'transcription', 'provider' => $provider, 'provider_account' => $account, 'requested_model' => $provider === 'mistral' ? 'mistral-ocr-latest' : 'scribe_v2', 'logical_request_id' => $current->id, 'attempt_id' => $attempt->id]);
             $attempt->update(['invocation_id' => $invocation->id]);
             $metadata = $current->metadata;
             unset($metadata['new_attempt']);

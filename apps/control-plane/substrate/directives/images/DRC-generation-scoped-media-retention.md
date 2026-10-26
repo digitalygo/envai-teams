@@ -16,6 +16,7 @@ This directive governs current image generation and every later media capability
 
 Related directives:
 
+- [Company and project tenancy directive](../auth/DRC-envai-company-project-tenancy.md) defines project ownership of uploads and generations, key attribution, and the content-free billing aggregate that this directive permits to outlive the generation graph.
 - `substrate/directives/images/DRC-canonical-image-generation-contract.md` defines the canonical request and the staged upload contract that binds to a generation.
 - `substrate/directives/images/DRC-async-image-generation-lifecycle.md` defines the persisted request, attempt, provider event, and delivery records that this directive bounds.
 - `substrate/directives/providers/DRC-ai-provider-driver-architecture.md` defines the storage and finalization services that write durable content.
@@ -48,6 +49,16 @@ Related directives:
 - `image_generation_requests.expires_at` is immutable and equals `t0` plus two hours. Once written it must not be extended, refreshed, or recomputed by any code path.
 - A generation is active if and only if `now < expires_at`, evaluated from the authoritative request row. Every read guard, job, webhook handler, poller, finalizer, and delivery path evaluates this bound against one shared clock source and resolves child deadlines through the request relation.
 - The persisted `created_at` is authoritative. Application nodes must not compensate for clock drift in a way that extends the window.
+
+### Project and key attribution and billing aggregates
+
+- Uploads and generations belong to the project of the caller, and every generation request records the `project_id` and `api_key_id` that admitted it, along with an optional hash of the client's opaque `Idempotency-Key` header (`idempotency_key_hash`, indexed as unique with `project_id` on the live request row). These values are non-content routing and authorization metadata. They may be indexed, they are not encrypted content, they live only inside the generation graph, and they are hard-deleted with it at `expires_at`. They must not be copied to `media_storage_objects` or to any structure that outlives the graph, and no plaintext or prompt-derived fingerprint column or permanent deduplication state is stored.
+- On the existing image generation `POST`, omitting `Idempotency-Key` keeps the unchanged new-operation semantics. When `Idempotency-Key` is provided and matches a live active generation of the same project (`now < expires_at` with its Redis unwrapping key available), the submission path decrypts and compares the existing generation-encrypted `request_payload`: an identical payload returns the original generation and preserves its origin `api_key_id` (even when retried with a different valid key of the same project) without dispatching a new attempt or incurring another provider charge, whereas a different payload returns 409. Idempotency is strictly bounded to the live generation graph's lifetime; an expired or key-lost live row cannot be decrypted or replayed, and once purge hard-deletes the graph the hashed identifier is forgotten so the same header can identify a new operation.
+- A generation binds only staged uploads of its own project. Cross-project binding is rejected, and quota is aggregated per project.
+- The only media accounting that survives purge is an aggregate keyed by project, key, UTC day of admission, currency, and cost category, holding exact decimal totals and counters of priced and unknown observations. It contains no generation, request, attempt, provider, or webhook identifier, no per-generation log, and no individual event disguised as an aggregate.
+- The aggregate is updated while the graph is alive, in the same transaction as finalization or observation, applying only the difference against a contribution marker kept on the graph. Duplicate callbacks, fallback, and polling never count twice, and unobserved costs stay unknown.
+- Purge uses only already stored non-content metadata. It never decrypts content after expiry or key loss and is never delayed to reconstruct a bill. Any individual media log follows the same purge, and removing only its identifier does not make it retainable.
+- Deleting a project, workspace, chat, or company never accelerates, delays, or extends the media deadline. The generation still expires and purges at `expires_at`.
 
 ### Managed storage and bucket policy
 
@@ -143,7 +154,7 @@ Chat persistence is outside this directive. Workspace wiki, skills, memory, and 
 
 | Input | Source | Constraint |
 | --- | --- | --- |
-| generation acceptance | Submission Action | Records `created_at`; `t0` is this instant |
+| generation acceptance | Submission Action | Records `created_at` (`t0` is this instant) and optional hashed `Idempotency-Key` routing metadata (`unique(project_id, hash)`) bounded to the live graph |
 | staged upload acceptance | Upload endpoint | Starts a two-hour staging timer |
 | `upload_id` binding | Generation acceptance | Atomic, once per generation, grants a fresh generation deadline |
 | provider callback | Provider webhook route | Processed only when matched to a live active attempt, under the uniform provider webhook rate limit |
@@ -177,6 +188,7 @@ Chat persistence is outside this directive. Workspace wiki, skills, memory, and 
 - **Prompt supplied without generation acceptance**: nothing durable is written. There are no server-side prompt drafts.
 - **Bucket has versioning or object lock enabled**: the guarantee is violated. Deployment validation must fail closed.
 - **Client requests a download after expiry**: 404 without body detail, no signed URL, no recovery.
+- **Image generation `POST` with `Idempotency-Key`**: within the active window, the same project and header with the same decrypted `request_payload` return the original generation and origin `api_key_id` without re-dispatching or re-billing (even across different keys of the project), while a different payload returns 409; an expired or key-lost live graph cannot be decrypted or replayed, and after purge hard-deletes the graph the header is forgotten and starts a new generation.
 - **Purge lock cannot be acquired**: the run skips and retries on the next minute rather than overlapping.
 - **`media_storage_objects` row orphaned by a database restore**: it is content-free and must be reconciled, not decrypted.
 
@@ -209,7 +221,10 @@ Chat persistence is outside this directive. Workspace wiki, skills, memory, and 
 - [ ] No orphan webhook retention exists anywhere in the lifecycle.
 - [ ] Purge hard-deletes the generation request graph in PostgreSQL rather than soft-deleting or flagging it.
 - [ ] Physical S3 deletion runs from a durable content-free `media_storage_objects` journal with idempotent retries and alerts; it has no cascade foreign key to the generation graph, it survives request-graph deletion, and each row is deleted immediately after the object absence is confirmed.
-- [ ] After completion only aggregate content-free operational counters remain, and no per-generation audit record survives the generation.
+- [ ] After completion only aggregate content-free operational counters and the project, key, day, currency billing aggregate remain, and no per-generation audit record survives the generation.
+- [ ] `project_id`, `api_key_id`, and the optional hashed `Idempotency-Key` routing metadata on the generation graph expire and are hard-deleted with it (with no plaintext or prompt-derived fingerprint column and no permanent deduplication state), are absent from `media_storage_objects`, and the billing aggregate holds no generation, request, or provider identifier.
+- [ ] Optional `Idempotency-Key` on image generation `POST` compares against the existing generation-encrypted `request_payload` while the graph is live (`now < expires_at` and key available), returns the original generation and origin `api_key_id` without re-dispatching or provider re-billing on a matching payload (even with another valid project key), returns 409 on payload mismatch, cannot decrypt or replay an expired or key-lost graph, and forgets the identifier after purge so the header can identify a new operation.
+- [ ] The billing aggregate is updated only by the difference against a graph-held marker in the finalize or observation transaction, never double counts duplicate callbacks, and never delays or decrypts at purge.
 - [ ] A deletion failure never retains plaintext or content-bearing rows, and key expiry is the cryptographic boundary.
 - [ ] The guarantee excludes copies downloaded before expiry, external provider or recipient retention, stolen plaintext or key before expiry, and live-memory forensics.
 - [ ] Envai-controlled backup and S3 remnants are undecipherable after key expiry.
@@ -227,7 +242,7 @@ Chat persistence is outside this directive. Workspace wiki, skills, memory, and 
 - This directive does not authorize public objects, per-object ACLs, bucket versioning, or object lock.
 - This directive does not define concrete migration files or exact column names; the schema shape is fixed by the lifecycle directive and the retention plan.
 - This directive performs no schema backfill because the system is not deployed.
-- This directive does not cover billing, pricing, or non-media telemetry.
+- This directive does not cover pricing or non-media telemetry. Billing is limited to the content-free aggregate defined in the project and key attribution section and in [Company and project tenancy directive](../auth/DRC-envai-company-project-tenancy.md).
 
 ## Open Questions
 

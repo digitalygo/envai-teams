@@ -9,22 +9,28 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 )
 
 const (
-	testUserID      = "usr_01J5ABCDEFGHJKMNPQRSTVWXYZ"
-	testWorkspaceID = "wsp_01J5ABCDEFGHJKMNPQRSTVWXYZ"
-	testOriginChat  = "cht_01J5ABCDEFGHJKMNPQRSTVWXYZ"
-	testAgentID     = "agt_01J5ABCDEFGHJKMNPQRSTVWXYZ"
-	testTeamID      = "team_01J5ABCDEFGHJKMNPQRSTVWXYZ"
-	testCronID      = "cron_01J5ABCDEFGHJKMNPQRSTVWXYZ"
-	testOccurrence  = "occ_01J5ABCDEFGHJKMNPQRSTVWXYZ"
-	testTurnID      = "cmpl_01J5ABCDEFGHJKMNPQRSTVWXYZ"
-	testCallID      = "tc_01J5ABCDEFGHJKMNPQRSTVWXYZ"
-	testLeaseToken  = "0123456789abcdef0123456789abcdef"
-	testSecret      = "envai-cron-vector-secret-0123456789abcdef"
+	testProjectID         = "prj_01J5ABCDEFGHJKMNPQRSTVWXYZ"
+	testAPIKeyID          = "key_01J5ABCDEFGHJKMNPQRSTVWXYZ"
+	testExecutionAPIKeyID = "key_01J5ZYXWVTSRQPNMKJHGFEDCBA"
+	testClaimToken        = "claim_01J5ABCDEFGHJKMNPQRSTVWXYZ"
+	testWorkspaceID       = "wsp_01J5ABCDEFGHJKMNPQRSTVWXYZ"
+	testOriginChat        = "cht_01J5ABCDEFGHJKMNPQRSTVWXYZ"
+	testAgentID           = "agt_01J5ABCDEFGHJKMNPQRSTVWXYZ"
+	testTeamID            = "team_01J5ABCDEFGHJKMNPQRSTVWXYZ"
+	testCronID            = "cron_01J5ABCDEFGHJKMNPQRSTVWXYZ"
+	testOccurrence        = "occ_01J5ABCDEFGHJKMNPQRSTVWXYZ"
+	testTurnID            = "cmpl_01J5ABCDEFGHJKMNPQRSTVWXYZ"
+	testCallID            = "tc_01J5ABCDEFGHJKMNPQRSTVWXYZ"
+	testLeaseToken        = "0123456789abcdef0123456789abcdef"
+	testSecret            = "envai-cron-vector-secret-0123456789abcdef"
 )
 
 func TestConfigFromEnvDefaults(t *testing.T) {
@@ -80,6 +86,9 @@ func TestClientSignsToolResolveAndAdmitRequests(t *testing.T) {
 			if err := json.Unmarshal(body, &request); err != nil {
 				t.Errorf("decode tool request: %v", err)
 			}
+			if request.ProjectID != testProjectID || request.APIKeyID != testAPIKeyID || request.ClaimToken != testClaimToken || request.Fence != 3 || strings.Contains(string(body), `"user_id"`) {
+				t.Errorf("tool request provenance = %+v / %s", request, body)
+			}
 			var args map[string]any
 			if err := json.Unmarshal(request.Args, &args); err != nil || args["action"] != "list" {
 				t.Errorf("tool args = %s, want action list", request.Args)
@@ -88,6 +97,15 @@ func TestClientSignsToolResolveAndAdmitRequests(t *testing.T) {
 		case 1:
 			_, _ = io.WriteString(w, occurrenceResponse("dispatching", "", ""))
 		default:
+			var request struct {
+				LeaseToken        string `json:"lease_token"`
+				TurnID            string `json:"turn_id"`
+				DispatchMode      string `json:"dispatch_mode"`
+				ExecutionAPIKeyID string `json:"execution_api_key_id"`
+			}
+			if err := json.Unmarshal(body, &request); err != nil || request.LeaseToken != testLeaseToken || request.TurnID != testTurnID || request.DispatchMode != "turn_started" || request.ExecutionAPIKeyID != testExecutionAPIKeyID {
+				t.Errorf("admission request = %+v", request)
+			}
 			_, _ = io.WriteString(w, admissionResponse("admitted", "admitted", testTurnID, "turn_started"))
 		}
 		requests++
@@ -98,7 +116,8 @@ func TestClientSignsToolResolveAndAdmitRequests(t *testing.T) {
 		t.Fatalf("NewClient() error = %v", err)
 	}
 	data, err := client.CallTool(context.Background(), ToolRequest{
-		UserID: testUserID, WorkspaceID: testWorkspaceID, OriginChatID: testOriginChat,
+		ProjectID: testProjectID, APIKeyID: testAPIKeyID, ClaimToken: testClaimToken, Fence: 3,
+		WorkspaceID: testWorkspaceID, OriginChatID: testOriginChat,
 		AgentID: testAgentID, TurnID: testTurnID, CallID: testCallID,
 		Args: json.RawMessage(`{"action":"list"}`),
 	})
@@ -109,12 +128,27 @@ func TestClientSignsToolResolveAndAdmitRequests(t *testing.T) {
 	if err != nil || occurrence.Status != "dispatching" || occurrence.ChatID != testOriginChat {
 		t.Fatalf("ResolveOccurrence() = %+v, %v", occurrence, err)
 	}
-	admission, err := client.AdmitOccurrence(context.Background(), testOccurrence, testLeaseToken, testTurnID, "turn_started")
+	admission, err := client.AdmitOccurrence(context.Background(), testOccurrence, testLeaseToken, testExecutionAPIKeyID, testTurnID, "turn_started")
 	if err != nil || admission.Outcome != "admitted" || admission.TurnID != testTurnID {
 		t.Fatalf("AdmitOccurrence() = %+v, %v", admission, err)
 	}
 	if requests != 3 {
 		t.Fatalf("request count = %d, want 3", requests)
+	}
+}
+
+func TestClientRejectsLegacyUserProvenance(t *testing.T) {
+	legacy := strings.Replace(occurrenceResponse("dispatching", "", ""), `"workspace_id"`, `"user_id":"usr_01J5ABCDEFGHJKMNPQRSTVWXYZ","workspace_id"`, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, legacy)
+	}))
+	defer server.Close()
+	client, err := NewClient(Config{ControlPlaneURL: server.URL, ServiceSecret: testSecret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.ResolveOccurrence(context.Background(), testOccurrence, testLeaseToken); err == nil {
+		t.Fatal("ResolveOccurrence accepted legacy user provenance")
 	}
 }
 
@@ -180,7 +214,8 @@ func TestClientRejectsInvalidIDsAndResponseShapes(t *testing.T) {
 		t.Fatalf("NewClient() error = %v", err)
 	}
 	request := ToolRequest{
-		UserID: testUserID, WorkspaceID: testWorkspaceID, OriginChatID: testOriginChat,
+		ProjectID: testProjectID, APIKeyID: testAPIKeyID, ClaimToken: testClaimToken, Fence: 3,
+		WorkspaceID: testWorkspaceID, OriginChatID: testOriginChat,
 		AgentID: testAgentID, TurnID: testTurnID, CallID: testCallID, Args: json.RawMessage(`{"action":"list"}`),
 	}
 	request.AgentID = "agt_bad"
@@ -199,6 +234,47 @@ func TestClientRejectsInvalidIDsAndResponseShapes(t *testing.T) {
 	}
 	if ValidateDeliveryReceipt(DeliveryReceipt{Status: "accepted", ChatID: testOriginChat, TurnID: testTurnID, DispatchMode: "wrong"}) == nil {
 		t.Fatal("ValidateDeliveryReceipt accepted an invalid dispatch mode")
+	}
+}
+
+func TestClientReauthorizesBeforeEveryRetry(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if _, err := io.ReadAll(r.Body); err != nil {
+			t.Error(err)
+		}
+		connection, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = connection.Close()
+	}))
+	defer server.Close()
+	client, err := NewClient(Config{ControlPlaneURL: server.URL, ServiceSecret: testSecret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorizationChecks := 0
+	ctx, err := auth.WithInternalIdentity(context.Background(), auth.Identity{ProjectID: testProjectID, KeyID: testAPIKeyID}, func(_ context.Context, projectID, keyID string) error {
+		authorizationChecks++
+		if projectID != testProjectID || keyID != testAPIKeyID {
+			return auth.ErrInvalidClaims
+		}
+		if authorizationChecks == 2 {
+			return auth.ErrKeyRevoked
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.CallTool(ctx, validToolRequest()); !errors.Is(err, auth.ErrKeyRevoked) {
+		t.Fatalf("CallTool() retry error = %v, want revoked key", err)
+	}
+	if authorizationChecks != 2 || requests.Load() != 1 {
+		t.Fatalf("authorization checks=%d requests=%d", authorizationChecks, requests.Load())
 	}
 }
 
@@ -258,13 +334,18 @@ func TestClientRejectsOversizedRequests(t *testing.T) {
 
 func validToolRequest() ToolRequest {
 	return ToolRequest{
-		UserID: testUserID, WorkspaceID: testWorkspaceID, OriginChatID: testOriginChat,
+		ProjectID: testProjectID, APIKeyID: testAPIKeyID, ClaimToken: testClaimToken, Fence: 3,
+		WorkspaceID: testWorkspaceID, OriginChatID: testOriginChat,
 		AgentID: testAgentID, TurnID: testTurnID, CallID: testCallID, Args: json.RawMessage(`{"action":"list"}`),
 	}
 }
 
 func occurrenceResponse(status, turnID, dispatchMode string) string {
-	return `{"data":{"occurrence_id":"` + testOccurrence + `","cron_id":"` + testCronID + `","user_id":"` + testUserID + `","workspace_id":"` + testWorkspaceID + `","origin_chat_id":"` + testOriginChat + `","chat_id":"` + testOriginChat + `","team_id":"` + testTeamID + `","prompt":"scheduled prompt","scheduled_at":"2030-01-01T10:00:00Z","target_mode":"same_chat","status":"` + status + `","turn_id":"` + turnID + `","dispatch_mode":"` + dispatchMode + `"}}`
+	executionAPIKeyID := "null"
+	if status == "admitted" || status == "delivered" {
+		executionAPIKeyID = `"` + testExecutionAPIKeyID + `"`
+	}
+	return `{"data":{"occurrence_id":"` + testOccurrence + `","cron_id":"` + testCronID + `","project_id":"` + testProjectID + `","api_key_id":"` + testAPIKeyID + `","execution_api_key_id":` + executionAPIKeyID + `,"workspace_id":"` + testWorkspaceID + `","origin_chat_id":"` + testOriginChat + `","chat_id":"` + testOriginChat + `","team_id":"` + testTeamID + `","prompt":"scheduled prompt","scheduled_at":"2030-01-01T10:00:00Z","target_mode":"same_chat","status":"` + status + `","turn_id":"` + turnID + `","dispatch_mode":"` + dispatchMode + `"}}`
 }
 
 func admissionResponse(status, outcome, turnID, dispatchMode string) string {

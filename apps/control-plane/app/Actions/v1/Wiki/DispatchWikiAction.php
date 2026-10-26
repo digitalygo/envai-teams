@@ -17,7 +17,7 @@ final class DispatchWikiAction
 
     public function handle(Collection $data): array
     {
-        return app(WikiDispatch::class)->execute(new WikiActor($data['user_id'], $data['workspace_id'], $data['actor']), $data['action'], $data['arguments'] ?? []);
+        return app(WikiDispatch::class)->execute(new WikiActor($data['project_id'], $data['api_key_id'], null, $data['workspace_id'], $data['actor']), $data['action'], $data['arguments'] ?? []);
     }
 
     public function asController(DispatchWikiRequest $request): JsonResponse

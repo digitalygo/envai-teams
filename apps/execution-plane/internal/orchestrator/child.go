@@ -14,6 +14,9 @@ import (
 )
 
 func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member Member, derived subagent.PermissionSet, prompt, parentModel string, child *childTask) (string, error) {
+	if err := child.st.reauthorizeAdmission(); err != nil {
+		return "", err
+	}
 	ctx = WithProviderIdentity(ctx, ProviderIdentity{AgentName: member.Agent.Name, InstanceID: child.completion.InstanceID, TaskPrompt: prompt})
 	ctx = usage.WithPurpose(ctx, "subagent", member.Agent.ID)
 	ctx = usage.WithCostObserver(ctx, &child.costs)
@@ -67,10 +70,6 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		{Role: "user", Content: prompt, Files: nativeFiles(childFiles)},
 	}
 
-	// The child's client tools are the intersection of its
-	// external_tools_enabled names with the user registry, in the
-	// authorized order (DRC client tools §permission model: no derived
-	// restrictions apply to client tools).
 	childClientTools, warnings := resolveClientTools(member.Agent.ExternalToolsEnabled, child.st.clientDefs)
 	logClientToolWarnings(member.Agent.Name, warnings)
 	childClientToolByName := make(map[string]clienttools.Definition, len(childClientTools))
@@ -150,6 +149,9 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 
 		if len(res.Message.ToolCalls) > 0 {
 			for _, tc := range res.Message.ToolCalls {
+				if err := child.st.reauthorizeAdmission(); err != nil {
+					return "", err
+				}
 				if !allowedTools[tc.Name] {
 					if tc.Name == cronToolName {
 						result := rt.executeCronTool(ctx, child.st, child.agent, child.member.Agent, PermissionSet(child.derived), tc)

@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"math/big"
 	"time"
+
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 )
 
 type Scope struct {
@@ -19,7 +21,8 @@ type Scope struct {
 	ClaimToken       string
 	ClaimFence       int64
 	ChatID           string
-	UserID           string
+	ProjectID        string
+	APIKeyID         string
 	WorkspaceID      string
 	OriginType       string
 	OriginID         string
@@ -100,8 +103,19 @@ func ID(prefix string) string {
 
 func Prepare(ctx context.Context, recorder Recorder, provider, account, model, logicalID string) (Intent, error) {
 	scope, ok := FromContext(ctx)
-	if recorder == nil || !ok || scope.UserID == "" || scope.WorkspaceID == "" || scope.OriginID == "" || scope.Purpose == "" {
+	if recorder == nil || !ok || scope.ProjectID == "" || scope.APIKeyID == "" || scope.WorkspaceID == "" || scope.OriginID == "" || scope.Purpose == "" {
 		return Intent{}, ErrUntracked
+	}
+	if auth.HasKeyReauthorization(ctx) {
+		var authorizationErr error
+		if identity, exists := auth.IdentityFromContext(ctx); exists && identity.ProjectID == scope.ProjectID && identity.KeyID == scope.APIKeyID {
+			authorizationErr = auth.Reauthorize(ctx)
+		} else {
+			authorizationErr = auth.ReauthorizeKey(ctx, scope.ProjectID, scope.APIKeyID)
+		}
+		if authorizationErr != nil {
+			return Intent{}, fmt.Errorf("%w: %v", ErrUntracked, authorizationErr)
+		}
 	}
 	if scope.OriginType != "turn" && scope.OriginType != "wiki_operation" && scope.OriginType != "upload" {
 		return Intent{}, ErrUntracked

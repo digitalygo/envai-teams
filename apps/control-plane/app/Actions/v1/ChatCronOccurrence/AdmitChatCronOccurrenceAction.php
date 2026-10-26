@@ -34,6 +34,7 @@ final class AdmitChatCronOccurrenceAction
             $occurrence,
             (string) $data->get('lease_token'),
             (string) $data->get('turn_id'),
+            (string) $data->get('execution_api_key_id'),
             ChatCronDispatchMode::from((string) $data->get('dispatch_mode')),
         );
     }

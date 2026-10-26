@@ -54,6 +54,7 @@ final readonly class CronDeliveryResult
             || $occurrence->status !== ChatCronOccurrenceStatus::Admitted
             || $occurrence->turn_id === null
             || $occurrence->dispatch_mode === null
+            || $occurrence->execution_api_key_id === null
             || $this->turnId !== $occurrence->turn_id
             || $this->dispatchMode !== $occurrence->dispatch_mode->value) {
             return false;

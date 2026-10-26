@@ -1,0 +1,193 @@
+# Console foundation
+
+This guide covers `apps/console/`, the Next.js console: what it is allowed to do, how it reaches the API, and which root `make` targets build, test, and package it.
+
+Normative rules live in [AGENTS.md](../../AGENTS.md), [.github/CONTRIBUTING.md](../../.github/CONTRIBUTING.md), and the [Company and project tenancy directive](../../apps/control-plane/substrate/directives/auth/DRC-envai-company-project-tenancy.md). For general container conventions, see [Development workflow](development.md).
+
+## Scope
+
+The console extends the original account interface with the project management screens described in the [console design research](../../substrate/traces/research/2026-10-22-console-design-competitors.md). The original foundation was verified locally with browser tests and real Laravel/fake-filesystem services. Later UI and observability verification is recorded separately in the operation trace; those baseline checks do not establish browser verification of the new screens.
+
+Implemented foundation:
+
+- Login with email and password.
+- An authenticated account dashboard for the signed-in user.
+- Logout.
+
+Implemented project management:
+
+- Session-authenticated management of agents, prompts and JSON configuration, per-agent tool assignments, team composition, workspaces, text files, skills, and `MEMORY.md`.
+- A project-scoped read-only overview.
+- Project API key listing, creation with a token shown once, and confirmed revocation by human sessions that already have project access, including assigned company users.
+- Project creation by company admins or global super admins through the existing Laravel endpoint. The form requires a name and accepts an optional description; creation selects the new project without creating default resources.
+
+Boundaries of the extension:
+
+- It reuses existing Laravel routes and the unchanged permission matrix, adding no roles or API rights. The authorized observability extension adds a metadata-only analytics representation to the existing project logs contract, described below.
+- Skills, wiki, and memory are workspace-scoped. The browser never calls the fake filesystem directly; every file operation goes through Laravel HTTP endpoints with project authorization.
+- Protected managed wiki namespaces and in-use tombstones keep their current behavior.
+- No paid turns start automatically. Human sessions and project keys stay separate principals, and the UI never picks up a key on its own.
+- No company transfer, no new `maxTokens`, and no new storage versions.
+- Visual references (such as the research proposal) guide form and style only. Do not copy OpenRouter or other competitor assets.
+
+Not authorized and not claimed as implemented:
+
+- Management screens for companies, members, and invitations.
+- Signup, invitation, email verification, or password reset pages. Sign in with an account that already exists.
+- OAuth, SSO, MFA, or any new principal.
+
+The historical tenancy delivery statement of "no new frontend" stays true for that delivery. The [tenancy directive](../../apps/control-plane/substrate/directives/auth/DRC-envai-company-project-tenancy.md) records this extension as the current scope.
+
+`/admin` stays reachable only by super admins through Laravel. The console never replaces it. The full permission matrix and the separation between human sessions and project API keys are unchanged.
+
+## What exists
+
+The project overview shows observed costs for today in UTC, invocation and recorded-turn counts, resource counts, and recent metadata events. Account details remain on the Account page. Company and project selectors preserve scope in URL query parameters. Authorized admins can open Nuovo progetto beside the inline company/project selectors in the header or from the no-projects empty state; the creation page needs a company but no existing project. Failed submissions preserve the draft, and navigation is guarded while dirty or pending. Other accounts do not receive a creation action; Laravel remains authoritative for every request. An explicit unavailable scope shows an error instead of silently selecting another project. Agent and team editors support create, edit, and confirmed deletion. Workspace screens support create/edit and file browsing, text editing, confirmed deletion, skills under `/skills/<name>/SKILL.md`, and `/MEMORY.md`. The tool editor assigns agent tool names; it does not register project client tools. File operations use Laravel, never the raw fake-filesystem API.
+
+## Architecture
+
+| Aspect | Behavior |
+| --- | --- |
+| Framework | Next.js App Router with `output: 'export'` (static files only) |
+| Base path | `/console`, with `trailingSlash: true` |
+| Pages | `/console/` (redirect), `/console/login/`, `/console/dashboard/`, `/console/activity/`, `/console/activity/explore/`, `/console/events/`, `/console/account/`, `/console/agents/`, `/console/team/`, `/console/team/test/`, `/console/workspace/`, `/console/projects/new/`, `/console/api-keys/` |
+| Authentication | Existing Laravel cookie session and CSRF API, called from the browser |
+| Not used | NextAuth, server-side rendering, user data fetched at build time |
+| Language | A single Italian message catalog (`apps/console/messages/it/`) |
+| Tooling | Bun for dependencies and scripts, Node.js for the runtime of the tools |
+| Production runtime | Static files served by Caddy (`Dockerfile.console`, target `console-runtime`) |
+
+The browser calls same-origin relative URLs through `apps/console/src/lib/api/client.ts` (`baseURL: '/api/v1'`, `withCredentials: true`). The login flow in `apps/console/src/lib/auth/service.ts`:
+
+1. `GET /api/v1/auth/csrf` returns a CSRF token.
+2. `POST /api/v1/auth/login` with the `X-CSRF-TOKEN` header sets the session cookie.
+3. `GET /api/v1/auth/me` loads the user for the dashboard.
+4. Logout fetches a fresh CSRF token and calls `DELETE /api/v1/auth/session`. An already expired session counts as closed.
+
+No bearer API key is used to manage keys or authenticate the console. Human sessions and project keys stay separate principals. The Chiavi API section uses the existing project-scoped Laravel session endpoints and fixed `completions:write` scope. Expiry choices are 30 days, 90 days, one year, or never. The creation token is kept only in local ephemeral UI state and is not put in query or mutation cache, storage, URLs, or logs; dismissing it or leaving its scope removes it. Copying over HTTP may require manual selection because the clipboard API needs a secure context. Revocation requires a working Laravel Redis denylist connection, independently of `CACHE_STORE`.
+
+## Internal team test chat
+
+`Prova team` on a persisted team opens `/console/team/test/?company=…&project=…&team_id=…`. Select a workspace explicitly. Opening a fresh chat uses the existing Laravel session/CSRF CRUD endpoint with the selected team; no model message is sent at creation. Sending is an explicit, potentially billable action and may modify workspace knowledge through the team's configured tools.
+
+The existing execution authorization is preserved. The user explicitly supplies an existing project API key in a password field. It is held only by this mounted chat controller, removed from the input immediately, and never stored in query/mutation cache, browser storage, URLs, logs, or server settings. Closing, reloading, changing workspace/team/project/session, unmounting, or an authorization failure erases the local credential. The key is not obtained from key-management endpoints, generated automatically, or borrowed from another principal.
+
+The browser calls same-origin `/api/v1/atp/v3/*` with Bearer authorization, `X-Envai-Project-Id`, and `X-Envai-Contract-Version: 3`. Fetch streaming checks status, content type, and version acknowledgement, refuses redirects, and omits session cookies. Capabilities and project identity are checked before chat creation. Subscribe before sending; reconnect resumes the positive sequence cursor without resubmitting a message. Unknown mutation outcomes block automatic retry. Stop calls the real cancellation endpoint and waits for a terminal event; closing the page or aborting its stream does not stop server work.
+
+The presentation adapts the controlled conversation pattern from the Next.js kit at `cb2e016a6b76a0f6306ccff0b3753ae7cb178300`: user bubbles, coordinator response, collapsible tool/member activity above streamed Markdown, and send/stop in the composer. It deliberately does not reuse the kit's stable ATP v2 transport. Streamdown 2.6.0 is the only new direct dependency; raw HTML, remote media, and non-HTTP(S) links are disabled. Tool arguments, outputs, and hidden reasoning are not rendered, and client tools are never executed by this panel.
+
+This first scope opens fresh chats only. The API exposes no persistent text-transcript endpoint; RAM replay is bounded and may have gaps or restart resets. Missing history is surfaced explicitly rather than presented as complete. Attachments, steering, approval decisions, client-tool result submission, and transcript restoration across reload are outside this feature. The project Eventi/Attività pages remain available for sanitized telemetry.
+
+The separate private preview replaces both the Axios API adapter and native ATP transport with deterministic in-memory fixtures. It never asks for a real key or calls a production backend. Preview scaffolding is not part of the product source.
+
+## Edge routing
+
+[infra/edge/Caddyfile](../../infra/edge/Caddyfile) is the only place where `/console/*` and `/api/v1/*` meet:
+
+- `/console` redirects to `/console/` with 308, and extensionless `/console/<page>` paths redirect to `/console/<page>/`.
+- `/console/*` is proxied to the `console` service (`CONSOLE_UPSTREAM`, default `console:8080`).
+- `/api/v1/auth*` is proxied to the control plane with `Cache-Control: no-store`.
+- Other `/api/v1/*` families keep their existing routing.
+
+Because the browser needs the console and the API on the same origin for cookies and CSRF, a working login exists only through the edge.
+
+## Local workflow
+
+Run everything from the repository root through [Makefile](../../Makefile). Keep secrets in the root `.env`; do not print them or pass credentials on the command line. Prefer Podman when available:
+
+```bash
+make COMPOSE="podman compose" DC="podman compose exec" console-install
+```
+
+Docker users omit `COMPOSE` and `DC`. Console commands use containerized Node.js and Bun tooling, a separate browser-test image, or a static-image build through the root Makefile; no host Node.js or Bun is needed. The root `make test` target now includes `console-test`, and `console-test` depends on `console-install`, so the frozen-lockfile install runs automatically.
+
+| Target | What it does |
+| --- | --- |
+| `console-install` | `bun install --frozen-lockfile` in the `console-tooling` container |
+| `console-lint` | ESLint |
+| `console-formatcheck` | Prettier check |
+| `console-typecheck` | TypeScript `--noEmit` |
+| `console-test` | Vitest unit tests with coverage |
+| `console-build` | Static export, copied to `apps/console/out/` |
+| `console-e2e` | Playwright browser tests in the `console-e2e` container (no network) |
+| `console-image` | `compose build console`, the production runtime image |
+| `console-dev` | Next.js development server, preview only (see below) |
+| `test-console-make` | Checks Makefile defaults and overrides for the console targets |
+| `test-edge` | Runs `console-build`, then the edge and console image integration test |
+
+The tooling containers write to `apps/console/.container-work-<uid>` and `apps/console/node_modules`. Bun uses a separate writable cache at `/bun-cache`, backed by the sibling `.container-work-<uid>-bun-cache` directory so it stays outside source linting and the bounded `/tmp` mount. These are local artifacts. The build tooling has a 4 GB memory limit; the static production console has a separate 256 MB limit. `CONSOLE_USERNS_MODE` defaults to `keep-id` when `COMPOSE` contains `podman` and to `private` otherwise.
+
+### Dev server preview
+
+`console-dev` starts `next dev` on an ephemeral host port bound to `127.0.0.1` (container port 3000). Find the mapped port with your runtime, for example `podman ps`, and open `/console/` on that port.
+
+> [!warning]
+> The preview port serves only the console. There is no `/api/v1` behind it, so the login form cannot succeed there. Use it for layout and copy work only. A real login works only through the edge.
+
+### Real login through the edge
+
+Bring up the stack with the edge profile, which also builds the `console` image:
+
+```bash
+make COMPOSE="podman compose" DC="podman compose exec" up-edge
+```
+
+Then open `/console/login/` on the edge origin (host port `EDGE_PORT`, default `8111`; see [Local installation](../getting-started/installation.md) for port overrides). Sign in with an existing account.
+
+For a local account, the existing `DemoFixtureSeeder` creates demo data, but it is a no-op unless `APP_ENV=local`. Run it explicitly and only when you want it:
+
+```bash
+make COMPOSE="podman compose" DC="podman compose exec" artisan ARGS="db:seed --class=DemoFixtureSeeder"
+```
+
+Read the account email and password from the seeder source. This guide does not copy credentials. Nothing seeds, resets, or runs `migrate:fresh` automatically. Management requires a verified email; Account provides a resend action using the existing Laravel verification flow, so mail delivery must be configured. File browsing requires `FAKESYSTEM_API_URL` to point to a working service. Standard editing limits are 1 MiB and 1000 lines, with 12000 Unicode characters for memory; the server remains authoritative. Binary upload, rename/move, standalone folder creation, and paid conversions are not implemented. Downloads depend on the backend storage configuration.
+
+## Tests
+
+- Unit and component tests live in `apps/console/tests/` and run with Vitest and Testing Library. `console-test` enforces coverage through the Vitest configuration.
+- Browser tests live in `apps/console/e2e/` and run Playwright against the static export served by `e2e/static-server.mjs`. They stub the API at the browser level, so they prove console behavior, not Laravel behavior.
+- Real Laravel login through the edge is verified manually or by a leader run, not by `console-e2e`.
+- Test counts and coverage figures change often. Read them from the command output instead of from documentation.
+
+## Production image and CI
+
+`Dockerfile.console` has these stages:
+
+| Target | Purpose |
+| --- | --- |
+| `console-tooling` | Node.js 24 plus pinned Bun for lint, test, build, and the dev server |
+| `console-e2e-tooling` | Tooling plus Playwright Chromium |
+| `console-build` | Installs dependencies and builds the static export |
+| `console-runtime` | Caddy (no Node.js, no `cap_net_bind_service`) serving `/srv` on port 8080 as user `65534:65534`; this is the Compose `console` service image |
+| `console-runtime-prebuilt` | Same runtime, but copies an existing export from the `console-export` build context. Used by `test-edge` |
+
+The workflow `.github/workflows/console-ci.yml` runs install, lint, format check, typecheck, tests with coverage, build, `console-e2e`, and a `console-runtime` image build. `.github/workflows/release.yml` calls it as the `Console CI` job, and the release publish job depends on it.
+
+Two limits matter:
+
+- The console image is built by CI and by `make console-image`, but it is not published. `.github/workflows/docker-publish.yml` builds and scans exactly three existing components (control-plane, execution-plane, and edge), and no registry publish exists for the console.
+- Having the workflow in the repository does not mean it has passed on GitHub. Local verification does not replace a GitHub run, and the workflow only counts as green after it runs on a pushed branch.
+
+## Change checklist
+
+Before you finish a console change, run `console-lint`, `console-formatcheck`, `console-typecheck`, `console-test`, `console-build`, and `console-e2e`, plus `test-edge` when you touch `Dockerfile.console`, the edge `Caddyfile`, or routing. For documentation-only changes, tests and coverage are N/A: run `markdownlint`, check link targets, and run `git diff --check`.
+
+## Activity and appearance
+
+The Attività page reads full retained-row project observability aggregates; its separate consumptions analysis reads existing project-scoped usage. Eventi reads paginated sanitized event records. A validated inclusive UTC period is limited to 90 days. Complete daily report pages are required before totals are shown; monetary sums use exact decimal arithmetic, keep currencies separate, and do not merge media costs into invocation costs. Unknown costs are not zero-cost requests. The main dashboard keeps operational charts directly visible; the separate usage link opens `/console/activity/explore/` with period, key, metric and currency preserved. A compact period picker offers 7/30/90-day UTC presets and validated custom dates, discarding unapplied drafts on dismissal. The dedicated analysis chart switches between invocations, recorded turns and observed spend in one explicitly selected currency. Selecting a day updates the summary; selecting a key applies the server-side usage filter. The all-project key ranking stays independent of the selected key and follows the selected day. Reset controls remove selections, while the daily table provides exact values and an alternative to chart buttons. Keys identify credentials/integrations, not people.
+
+Event filters use exact type, chat ID and originating/actor API key ID with server pagination. The compact event table opens a native modal side sheet from a row, with keyboard activation, Escape/backdrop dismissal, focus return and navigation within the loaded page. Scope/filter/page changes close the sheet; removed records cannot reopen later without another selection. Details expose selected typed metadata only, never prompts or tool output. Optional per-event tokens and millisecond durations must not be added across overlapping events. Logs are best-effort and normally retained for 30 days, so they are not a billing ledger. Global token/cache/model-spend aggregates are not exposed by this page. Both pages have explicit refresh actions. Period, key, metric, currency, selected day and event pagination/filter state live in scoped URLs, so Back/Forward restores them. Activity links to events for the selected day or period and key. Invalid periods and recognizable secret tokens in key-ID filters fail closed; only credential IDs belong in URLs. Direct report links must include both company and project IDs; the existing canonicalization of incomplete scope links resolves the default context and drops other parameters.
+
+The user-approved Envai app palette follows the zinc/orange reference theme in [the pinned frontend source](https://github.com/digitalygo/1-1-2-envai-fe/blob/03bc44c965b81f4fe1e91b7e400dcfae1027d86b/app/globals.css#L90-L156), with contrast adaptations and distinct text/fill roles. The shell follows system light/dark preference and live changes, with a local light/dark override and explicit return to system; no account preference or browser storage is written. Overrides are scoped to the mounted shell. The multi-palette design playground and synthetic fixture adapter belong only to the separate private preview and must not be shipped as production authentication or settings.
+
+## Operational Activity reporting extension
+
+The authorized observability extension replaces the lightweight Activity overview with directly visible retained-event charts. `/activity/explore` remains the separate exact-decimal daily usage analysis; `/events` remains paginated sanitized rows and a detail sheet. The product calls real project-scoped APIs and never imports the separate preview adapter or falls back to synthetic data.
+
+`GET /api/v1/projects/{project}/logs?view=analytics` is an additive representation of the existing logs action and authorization. The omitted/default `view=events` behavior remains unchanged. Analytics accepts inclusive UTC `from`/`to` up to 90 days and optional project-owned API-key/chat filters. It rejects pagination and type filters rather than silently sampling. Key matching is origin OR actor, not cost attribution. One parameterized PostgreSQL aggregate covers all retained matching rows, with bounded top-50 groups plus exact remainders, zero-filled days, and a transaction-local query timeout. It does not add a route, migration, principal, permission, collector or paid execution.
+
+Charts classify observed tool opening events, separate turn/agent/explicit-tool failures, measured built-in-tool and terminal-turn durations, and the five exact knowledge-read tool names. Missing and invalid durations are not zero. Failure scopes overlap and cannot be summed as incidents or used as an error rate. A recorded tool error is not every failed shell exit. Reads are calls, not unique files or all physical I/O. Trace retention/drop behavior and the configured retention window are visible; zero retained rows does not prove no historical execution. No prompt, argument, result, path or raw payload is aggregated. Existing billing reports remain authoritative for their distinct accounting scope.
+
+Envai app follows system light/dark appearance and live preference changes by default. The local switch can override it until remount, with an explicit system reset and no storage. The isolated preview palette laboratory mirrors the system default while retaining manual experiments, never becoming product configuration.
+
+The PHP/PostgreSQL aggregate delta must be executed against an isolated testing database and meet repository coverage gates before being described as runtime-verified. Source inspection, JSON schema tests, synthetic preview tests and successful static export alone are not evidence of a real database query or rendered-browser pass.

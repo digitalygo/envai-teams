@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Models\Project;
 use App\Models\User;
 use App\Services\Auth\ApiKeyService;
 use App\Services\Auth\SigningKeyService;
@@ -26,14 +27,16 @@ afterEach(function (): void {
 });
 
 describe('ApiKeyService', function (): void {
-    it('creates a key with default scopes and no expiration', function (): void {
-        $user = User::factory()->create();
+    it('creates a project key with default scopes and no expiration', function (): void {
+        $project = Project::factory()->create();
+        $creator = User::factory()->create();
         $service = apiKeyService();
 
-        [$apiKey, $token] = $service->create($user, 'CI token');
+        [$apiKey, $token] = $service->createForProject($project, $creator, 'CI token');
 
         expect($apiKey->id)->toStartWith('key_');
-        expect($apiKey->user_id)->toBe($user->getKey());
+        expect($apiKey->project_id)->toBe($project->getKey());
+        expect($apiKey->created_by_user_id)->toBe($creator->getKey());
         expect($apiKey->name)->toBe('CI token');
         expect($apiKey->scopes)->toBe(['completions:write']);
         expect($apiKey->expires_at)->toBeNull();
@@ -47,10 +50,19 @@ describe('ApiKeyService', function (): void {
         expect($apiKey->token_hash)->not->toBe($jwt);
     });
 
-    it('stores only the sha256 hash of the token', function (): void {
-        $user = User::factory()->create();
+    it('creates a key without a human creator', function (): void {
+        $project = Project::factory()->create();
 
-        [$apiKey, $token] = apiKeyService()->create($user, 'CI token');
+        [$apiKey] = apiKeyService()->createForProject($project, null, 'Automation key');
+
+        expect($apiKey->created_by_user_id)->toBeNull()
+            ->and($apiKey->project_id)->toBe($project->getKey());
+    });
+
+    it('stores only the sha256 hash of the token', function (): void {
+        $project = Project::factory()->create();
+
+        [$apiKey, $token] = apiKeyService()->createForProject($project, null, 'CI token');
 
         $jwt = substr($token, strlen((string) config('envai.api_keys.token_prefix')) + 26);
         foreach ($apiKey->fresh()->getAttributes() as $value) {
@@ -64,18 +76,18 @@ describe('ApiKeyService', function (): void {
     });
 
     it('honours custom scopes', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
 
-        [$apiKey] = apiKeyService()->create($user, 'CI token', ['completions:write']);
+        [$apiKey] = apiKeyService()->createForProject($project, null, 'CI token', ['completions:write']);
 
         expect($apiKey->scopes)->toBe(['completions:write']);
     });
 
     it('resolves every expiration preset to the matching expires_at', function (string $preset, int $seconds): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
         $before = now();
 
-        [$apiKey, $token] = apiKeyService()->create($user, 'CI token', null, $preset);
+        [$apiKey, $token] = apiKeyService()->createForProject($project, null, 'CI token', null, $preset);
 
         expect($apiKey->expires_at)->not->toBeNull();
         expect($apiKey->expires_at->timestamp)->toBeGreaterThanOrEqual($before->timestamp + $seconds - 5);
@@ -91,9 +103,9 @@ describe('ApiKeyService', function (): void {
     ]);
 
     it('maps never and null to no expiration and no exp claim', function (?string $preset): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
 
-        [$apiKey, $token] = apiKeyService()->create($user, 'CI token', null, $preset);
+        [$apiKey, $token] = apiKeyService()->createForProject($project, null, 'CI token', null, $preset);
 
         expect($apiKey->expires_at)->toBeNull();
 
@@ -105,9 +117,26 @@ describe('ApiKeyService', function (): void {
         'null' => [null],
     ]);
 
+    it('signs the configured typed claims and project subject', function (): void {
+        $project = Project::factory()->create();
+
+        [$apiKey, $token] = apiKeyService()->createForProject($project, null, 'CI token');
+
+        $jwt = substr($token, strlen((string) config('envai.api_keys.token_prefix')) + 26);
+        $payload = json_decode((string) base64_decode(strtr(explode('.', $jwt)[1], '-_', '+/'), true), true);
+
+        expect($payload['sub'])->toBe($project->getKey())
+            ->and($payload['jti'])->toBe($apiKey->getKey())
+            ->and($payload['token_use'])->toBe('project_api_key')
+            ->and($payload['iss'])->toBe('envai-teams')
+            ->and($payload['aud'])->toBe('envai-project-api')
+            ->and($payload['scopes'])->toBe(['completions:write'])
+            ->and($payload)->not->toHaveKey('user_id');
+    });
+
     it('revokes a key, stamps revoked_at and adds the jti to the denylist', function (): void {
-        $user = User::factory()->create();
-        [$apiKey] = apiKeyService()->create($user, 'CI token');
+        $project = Project::factory()->create();
+        [$apiKey] = apiKeyService()->createForProject($project, null, 'CI token');
 
         $result = apiKeyService()->revoke($apiKey);
 
@@ -117,8 +146,8 @@ describe('ApiKeyService', function (): void {
     });
 
     it('is idempotent when revoking twice', function (): void {
-        $user = User::factory()->create();
-        [$apiKey] = apiKeyService()->create($user, 'CI token');
+        $project = Project::factory()->create();
+        [$apiKey] = apiKeyService()->createForProject($project, null, 'CI token');
 
         apiKeyService()->revoke($apiKey);
         $revokedAt = $apiKey->fresh()->revoked_at;
@@ -137,5 +166,9 @@ describe('ApiKeyService', function (): void {
         expect($jwks)->toHaveCount(1);
         expect($jwks[0]['kty'])->toBe('OKP');
         expect($jwks[0]['kid'])->toBe(app(SigningKeyService::class)->ensureActive()->id);
+    });
+
+    it('does not expose a user-scoped create method', function (): void {
+        expect(method_exists(ApiKeyService::class, 'create'))->toBeFalse();
     });
 });

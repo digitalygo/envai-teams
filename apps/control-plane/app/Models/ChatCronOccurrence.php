@@ -24,6 +24,9 @@ class ChatCronOccurrence extends Model
 
     protected $fillable = [
         'cron_id',
+        'project_id',
+        'api_key_id',
+        'execution_api_key_id',
         'scheduled_at',
         'prompt',
         'settings',
@@ -54,6 +57,21 @@ class ChatCronOccurrence extends Model
     public function cron(): BelongsTo
     {
         return $this->belongsTo(ChatCron::class, 'cron_id');
+    }
+
+    public function project(): BelongsTo
+    {
+        return $this->belongsTo(Project::class);
+    }
+
+    public function apiKey(): BelongsTo
+    {
+        return $this->belongsTo(ApiKey::class);
+    }
+
+    public function executionApiKey(): BelongsTo
+    {
+        return $this->belongsTo(ApiKey::class, 'execution_api_key_id');
     }
 
     public function destinationChat(): BelongsTo

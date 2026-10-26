@@ -18,6 +18,127 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
+type mutableTargetResolver struct {
+	mu        sync.Mutex
+	available bool
+	err       error
+}
+
+func (r *mutableTargetResolver) ResolveChatTarget(_ context.Context, chatID, projectID string) (auth.ChatTarget, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err != nil {
+		return auth.ChatTarget{}, r.err
+	}
+	if !r.available || chatID != "cht_1" || projectID != "prj_test" {
+		return auth.ChatTarget{}, auth.ErrChatNotFound
+	}
+	return auth.ChatTarget{ChatID: chatID, ProjectID: projectID, WorkspaceID: "wsp_1", TeamID: "team_1"}, nil
+}
+
+func TestCachedChatRechecksProjectAndDeletionBeforeUse(t *testing.T) {
+	a, manager, _ := newToolAPI(t, time.Hour)
+	resolver := &mutableTargetResolver{available: true}
+	a.authDB = resolver
+	if _, err := manager.GetOrCreate(context.Background(), "prj_test", "wsp_1", "cht_1"); err != nil {
+		t.Fatal(err)
+	}
+	router := chi.NewRouter()
+	router.Get("/api/v1/chats/{chat_id}", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := a.chatByRequest(w, r); ok {
+			w.WriteHeader(http.StatusOK)
+		}
+	})
+	serve := func(projectID string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/chats/cht_1", nil)
+		req = req.WithContext(auth.WithIdentity(req.Context(), auth.Identity{ProjectID: projectID, KeyID: "key_test"}))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := serve("prj_test"); rec.Code != http.StatusOK {
+		t.Fatalf("cached authorized project status = %d", rec.Code)
+	}
+	if rec := serve("prj_other"); rec.Code != http.StatusNotFound {
+		t.Fatalf("foreign project using cached chat status = %d", rec.Code)
+	}
+	resolver.mu.Lock()
+	resolver.available = false
+	resolver.mu.Unlock()
+	if rec := serve("prj_test"); rec.Code != http.StatusNotFound {
+		t.Fatalf("deleted chat using cached state status = %d", rec.Code)
+	}
+}
+
+type unavailableParentChecker struct{}
+
+func (unavailableParentChecker) CheckChatParents(context.Context, []auth.ChatTarget) (map[string]bool, error) {
+	return nil, auth.ErrDatabase
+}
+
+func TestChatByRequestFailsClosedOnCacheParentCheckError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	resolver := &gwFakeResolver{team: gwTeam(), model: "model_test"}
+	manager := chat.NewManager(orchestrator.NewRuntime(resolver, &gwProvider{}, subagent.Config{SubagentDepth: 1}), resolver, chat.Config{ParentLiveness: unavailableParentChecker{}, LifecycleContext: ctx})
+	t.Cleanup(manager.Close)
+	api := &api{mgr: manager, authDB: gwTargetResolver{}}
+	router := chi.NewRouter()
+	router.Get("/api/v1/chats/{chat_id}", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := api.chatByRequest(w, r); ok {
+			w.WriteHeader(http.StatusOK)
+		}
+	})
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/chats/cht_1", nil)
+	request = request.WithContext(auth.WithIdentity(request.Context(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("cache parent database error status = %d, want %d", response.Code, http.StatusServiceUnavailable)
+	}
+	if _, cached := manager.Get("cht_1"); cached {
+		t.Fatal("chat was cached after the cache parent check error")
+	}
+}
+
+func TestChatByRequestFailsClosedOnParentDatabaseError(t *testing.T) {
+	api, manager, _ := newToolAPI(t, time.Hour)
+	api.authDB = &mutableTargetResolver{err: auth.ErrDatabase}
+	router := chi.NewRouter()
+	router.Get("/api/v1/chats/{chat_id}", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := api.chatByRequest(w, r); ok {
+			w.WriteHeader(http.StatusOK)
+		}
+	})
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/chats/cht_1", nil)
+	request = request.WithContext(auth.WithIdentity(request.Context(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("parent database error status = %d, want %d", response.Code, http.StatusServiceUnavailable)
+	}
+	if _, cached := manager.Get("cht_1"); cached {
+		t.Fatal("chat was cached after the parent database error")
+	}
+}
+
+func TestForkChatKeepsCallerProjectScope(t *testing.T) {
+	api, manager := newRestoreAPI(t, newGWContextStore())
+	request := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/cht_1/fork", strings.NewReader(`{"destination_chat_id":"cht_2"}`))
+	request = request.WithContext(auth.WithIdentity(request.Context(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
+	router := chi.NewRouter()
+	router.Post("/api/v1/atp/v3/chats/{chat_id}/fork", http.HandlerFunc(api.forkChat))
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("fork status = %d, body %s", response.Code, response.Body.String())
+	}
+	destination, ok := manager.Get("cht_2")
+	if !ok || destination.ProjectID() != "prj_test" || destination.WorkspaceID() != "wsp_1" {
+		t.Fatalf("destination project/workspace = %v", destination)
+	}
+}
+
 func TestCapabilitiesContract(t *testing.T) {
 	a := &api{}
 	rec := httptest.NewRecorder()
@@ -118,7 +239,7 @@ func TestSteerChatTargetValidation(t *testing.T) {
 
 	serveSteer := func(body string) *httptest.ResponseRecorder {
 		req := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/cht_1/steer", strings.NewReader(body))
-		req = req.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+		req = req.WithContext(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
 		r := chi.NewRouter()
 		r.Post("/api/v1/atp/v3/chats/{chat_id}/steer", http.HandlerFunc(a.steerChat))
 		rec := httptest.NewRecorder()
@@ -193,7 +314,7 @@ func TestMessagesChatDraining(t *testing.T) {
 	mgr.BeginDrain()
 
 	req := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/cht_1/messages", strings.NewReader(`{"message":"x"}`))
-	req = req.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+	req = req.WithContext(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
 	r := chi.NewRouter()
 	r.Post("/api/v1/atp/v3/chats/{chat_id}/messages", http.HandlerFunc(a.messagesChat))
 	rec := httptest.NewRecorder()
@@ -226,7 +347,7 @@ type gwToolRegistry struct {
 	defs []clienttools.Definition
 }
 
-func (r *gwToolRegistry) ForUser(context.Context, string) ([]clienttools.Definition, error) {
+func (r *gwToolRegistry) ForProject(context.Context, string) ([]clienttools.Definition, error) {
 	return r.defs, nil
 }
 
@@ -337,7 +458,7 @@ func waitForGatewayEvent(t *testing.T, mgr *chat.Manager, typ string) orchestrat
 func openToolTurn(t *testing.T, a *api, mgr *chat.Manager) string {
 	t.Helper()
 	msgReq := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/cht_1/messages", strings.NewReader(`{"message":"send the email"}`))
-	msgReq = msgReq.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+	msgReq = msgReq.WithContext(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
 	msgRec := httptest.NewRecorder()
 	msgRouter := chi.NewRouter()
 	msgRouter.Post("/api/v1/atp/v3/chats/{chat_id}/messages", http.HandlerFunc(a.messagesChat))
@@ -358,7 +479,7 @@ func openToolTurn(t *testing.T, a *api, mgr *chat.Manager) string {
 func toolOutputRequest(t *testing.T, chatID, body string) *http.Request {
 	t.Helper()
 	req := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/"+chatID+"/tool-output", strings.NewReader(body))
-	req = req.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+	req = req.WithContext(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
 	return req
 }
 

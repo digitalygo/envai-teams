@@ -5,12 +5,11 @@ declare(strict_types=1);
 use App\Models\Chat;
 use App\Models\ChatCron;
 use App\Models\User;
-use App\Models\Workspace;
 
 function indexCronWorkspaceCron(User $user, string $status = 'active'): ChatCron
 {
-    $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-    $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'user_id' => $user->getKey()]);
+    $workspace = cronWorkspaceFor($user);
+    $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
 
     return ChatCron::factory()->forChat($chat)->create(['status' => $status]);
 }
@@ -18,21 +17,21 @@ function indexCronWorkspaceCron(User $user, string $status = 'active'): ChatCron
 describe('Index Chat Cron endpoint', function (): void {
     it('lists only the crons of the requested workspace excluding cancelled ones', function (): void {
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'user_id' => $user->getKey()]);
+        $workspace = cronWorkspaceFor($user);
+        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
         $cron = ChatCron::factory()->forChat($chat)->create([
             'prompt' => 'Morning report',
             'status' => 'active',
         ]);
         ChatCron::factory()->forChat($chat)->cancelled()->create();
 
-        $otherWorkspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $otherChat = Chat::factory()->create(['workspace_id' => $otherWorkspace->getKey(), 'user_id' => $user->getKey()]);
+        $otherWorkspace = cronWorkspaceFor($user);
+        $otherChat = Chat::factory()->create(['workspace_id' => $otherWorkspace->getKey(), 'project_id' => $otherWorkspace->project_id]);
         ChatCron::factory()->forChat($otherChat)->create();
 
         $foreignUser = User::factory()->create();
-        $foreignWorkspace = Workspace::factory()->create(['user_id' => $foreignUser->getKey()]);
-        $foreignChat = Chat::factory()->create(['workspace_id' => $foreignWorkspace->getKey(), 'user_id' => $foreignUser->getKey()]);
+        $foreignWorkspace = cronWorkspaceFor($foreignUser);
+        $foreignChat = Chat::factory()->create(['workspace_id' => $foreignWorkspace->getKey(), 'project_id' => $foreignWorkspace->project_id]);
         ChatCron::factory()->forChat($foreignChat)->create();
 
         $response = $this->actingAs($user)->getJson("/api/v1/workspaces/{$workspace->getKey()}/crons");
@@ -80,9 +79,9 @@ describe('Index Chat Cron endpoint', function (): void {
 
     it('filters by origin chat and status and orders by created_at then id', function (): void {
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $firstChat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'user_id' => $user->getKey()]);
-        $secondChat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'user_id' => $user->getKey()]);
+        $workspace = cronWorkspaceFor($user);
+        $firstChat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
+        $secondChat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
 
         $first = ChatCron::factory()->forChat($firstChat)->create([
             'status' => 'completed',
@@ -112,8 +111,8 @@ describe('Index Chat Cron endpoint', function (): void {
 
     it('rejects a cancelled status filter and a foreign workspace', function (): void {
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $foreign = Workspace::factory()->create(['user_id' => User::factory()->create()->getKey()]);
+        $workspace = cronWorkspaceFor($user);
+        $foreign = cronWorkspaceFor(User::factory()->create());
 
         $this->actingAs($user)
             ->getJson("/api/v1/workspaces/{$workspace->getKey()}/crons?status=cancelled")
@@ -122,8 +121,8 @@ describe('Index Chat Cron endpoint', function (): void {
 
         $this->actingAs($user)
             ->getJson("/api/v1/workspaces/{$foreign->getKey()}/crons")
-            ->assertStatus(403)
-            ->assertJsonPath('error.type', 'access_denied');
+            ->assertNotFound()
+            ->assertJsonPath('error.type', 'not_found');
     });
 
     it('returns 401 for unauthenticated requests', function (): void {

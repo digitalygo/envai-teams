@@ -6,6 +6,8 @@ namespace App\Services\ChatAttachments;
 
 use App\Models\Chat;
 use App\Models\ChatAttachment;
+use App\Services\Tenancy\ProjectAccess;
+use App\Services\Tenancy\TenantMutationGuard;
 use App\Services\Wiki\Conversion\ConversionMemory;
 use App\Services\Wiki\WikiException;
 use Illuminate\Support\Facades\DB;
@@ -15,24 +17,55 @@ final class MessagePreparation
 {
     public function prepare(array $data): array
     {
-        $chat = Chat::query()->whereKey($data['chat_id'])->where('workspace_id', $data['workspace_id'])->where('user_id', $data['user_id'])->firstOrFail();
+        $projectId = (string) ($data['project_id'] ?? '');
+        $apiKeyId = (string) ($data['api_key_id'] ?? '');
+        $workspaceId = (string) ($data['workspace_id'] ?? '');
+        $chatId = (string) ($data['chat_id'] ?? '');
+        $idempotencyKey = (string) ($data['idempotency_key'] ?? '');
+        $message = $data['message'] ?? null;
+        if ($projectId === '' || $apiKeyId === '' || $workspaceId === '' || $chatId === '' || $idempotencyKey === '' || ! is_string($message)) {
+            throw new WikiException('missing_provenance', 403);
+        }
+        try {
+            app(ProjectAccess::class)->activeKey($projectId, $apiKeyId);
+        } catch (\Throwable) {
+            throw new WikiException('forbidden_scope', 403);
+        }
+        $chat = Chat::query()
+            ->whereKey($chatId)
+            ->where('project_id', $projectId)
+            ->where('workspace_id', $workspaceId)
+            ->whereHas('workspace', fn ($query) => $query->where('project_id', $projectId)->whereHas('project', fn ($project) => $project->whereNull('deleted_at')->whereHas('company', fn ($company) => $company->whereNull('deleted_at'))))
+            ->firstOrFail();
         $ids = $data['attachment_ids'] ?? [];
+        if (! is_array($ids)) {
+            throw new WikiException('invalid_attachment_ids', 422);
+        }
         if ($ids !== [] && ! config('chat_attachments.enabled')) {
             throw new WikiException('chat_attachments_unavailable', 426);
         }
         if (count($ids) !== count(array_unique($ids)) || count($ids) > config('chat_attachments.max_attachments')) {
             throw new WikiException('invalid_attachment_ids', 422);
         }
-        $hash = hash('sha256', json_encode([$data['message'], $ids], JSON_THROW_ON_ERROR));
-        $existing = DB::table('chat_message_inputs')->where('chat_id', $chat->id)->where('idempotency_key', $data['idempotency_key'])->first();
+
+        $existing = DB::table('chat_message_inputs')->where('project_id', $projectId)->where('chat_id', $chat->id)->where('idempotency_key', $idempotencyKey)->first();
+        $hash = hash('sha256', json_encode([$message, $ids], JSON_THROW_ON_ERROR));
         if ($existing !== null) {
-            return $this->replay($existing, $hash);
+            return $this->replay($existing, $hash, $projectId);
         }
+
         $manifest = [];
-        $input = $data['message'];
+        $input = $message;
         $totalOriginalBytes = 0;
         foreach ($ids as $id) {
-            $source = ChatAttachment::query()->whereKey($id)->where('chat_id', $chat->id)->where('workspace_id', $chat->workspace_id)->where('user_id', $chat->user_id)->whereNull('withdrawn_at')->where('expires_at', '>', now())->firstOrFail();
+            $source = ChatAttachment::query()
+                ->whereKey($id)
+                ->where('project_id', $projectId)
+                ->where('chat_id', $chat->id)
+                ->where('workspace_id', $chat->workspace_id)
+                ->whereNull('withdrawn_at')
+                ->where('expires_at', '>', now())
+                ->firstOrFail();
             $native = ($source->metadata['native_original'] ?? false) === true || $source->conversion_status === 'not_required';
             if ($native) {
                 if ($source->conversion_status !== 'not_required' || $source->lifecycle !== 'ready') {
@@ -73,50 +106,74 @@ final class MessagePreparation
             throw new WikiException('attachment_context_limit_exceeded', 422);
         }
 
-        $inputId = DB::transaction(function () use ($chat, $data, $hash, $input, $manifest): string {
-            $chat->newQuery()->whereKey($chat->id)->lockForUpdate()->firstOrFail();
-            $existing = DB::table('chat_message_inputs')->where('chat_id', $chat->id)->where('idempotency_key', $data['idempotency_key'])->first();
+        $inputId = DB::transaction(function () use ($chat, $projectId, $apiKeyId, $workspaceId, $chatId, $idempotencyKey, $hash, $message, $input, $manifest): string {
+            $guard = app(TenantMutationGuard::class);
+            $guard->lockProject($projectId);
+            app(ProjectAccess::class)->activeKey($projectId, $apiKeyId);
+            $guard->lockApiKey($projectId, $apiKeyId);
+            $guard->lockWorkspace($projectId, $workspaceId);
+            $guard->lockChat($projectId, $workspaceId, $chatId);
+            $chat->newQuery()->whereKey($chat->id)->where('project_id', $projectId)->where('workspace_id', $workspaceId)->lockForUpdate()->firstOrFail();
+            $existing = DB::table('chat_message_inputs')->where('chat_id', $chat->id)->where('idempotency_key', $idempotencyKey)->lockForUpdate()->first();
             if ($existing !== null) {
+                $this->assertExistingProject($existing, $projectId);
                 if (! hash_equals($existing->payload_hash, $hash)) {
                     throw new WikiException('idempotency_conflict');
                 }
 
-                return $existing->id;
+                return (string) $existing->id;
             }
             $id = 'cmi_'.Str::ulid();
             $snapshotPlan = [];
             foreach ($manifest as $file) {
-                if (($file['mode'] ?? null) !== 'native') {
+                $source = ChatAttachment::query()
+                    ->whereKey($file['attachment_id'])
+                    ->where('project_id', $projectId)
+                    ->where('chat_id', $chat->id)
+                    ->where('workspace_id', $chat->workspace_id)
+                    ->where('source_revision', $file['revision'])
+                    ->where('lifecycle', 'ready')
+                    ->whereNull('withdrawn_at')
+                    ->where('expires_at', '>', now())
+                    ->lockForUpdate()
+                    ->firstOrFail();
+                if (($file['mode'] ?? null) === 'native') {
+                    if ($source->conversion_status !== 'not_required' || ! hash_equals($source->original_sha256, $file['sha256']) || (int) $source->byte_size !== (int) $file['bytes']) {
+                        throw new WikiException('attachment_checksum_mismatch', 409);
+                    }
+                    $snapshotPlan[] = [
+                        'attachment_id' => $source->id,
+                        'revision' => (int) $source->source_revision,
+                        'original_name' => $source->original_name,
+                        'mime_type' => $source->mime_type,
+                        'sha256' => $source->original_sha256,
+                        'bytes' => (int) $source->byte_size,
+                        'source_storage_disk' => $source->storage_disk,
+                        'source_storage_key' => $source->storage_key,
+                        'source_storage_version_id' => $source->storage_version_id,
+                        'storage_disk' => $source->storage_disk,
+                        'storage_key' => 'chat-message-inputs/'.$projectId.'/'.$chat->workspace_id.'/'.$chat->id.'/'.$id.'/'.$source->id,
+                    ];
+
                     continue;
                 }
-                $source = ChatAttachment::query()->whereKey($file['attachment_id'])->where('chat_id', $chat->id)->where('workspace_id', $chat->workspace_id)->where('user_id', $chat->user_id)->where('source_revision', $file['revision'])->where('lifecycle', 'ready')->whereNull('withdrawn_at')->where('expires_at', '>', now())->lockForUpdate()->firstOrFail();
-                if (! hash_equals($source->original_sha256, $file['sha256']) || (int) $source->byte_size !== (int) $file['bytes']) {
+                $derived = $source->metadata['derived'] ?? null;
+                if ($source->conversion_status !== 'completed' || $derived === null || ! hash_equals((string) ($derived['sha256'] ?? ''), (string) $file['sha256']) || (int) ($derived['bytes'] ?? -1) !== (int) $file['bytes']) {
                     throw new WikiException('attachment_checksum_mismatch', 409);
                 }
-                $snapshotPlan[] = [
-                    'attachment_id' => $source->id,
-                    'revision' => (int) $source->source_revision,
-                    'original_name' => $source->original_name,
-                    'mime_type' => $source->mime_type,
-                    'sha256' => $source->original_sha256,
-                    'bytes' => (int) $source->byte_size,
-                    'source_storage_disk' => $source->storage_disk,
-                    'source_storage_key' => $source->storage_key,
-                    'source_storage_version_id' => $source->storage_version_id,
-                    'storage_disk' => $source->storage_disk,
-                    'storage_key' => 'chat-message-inputs/'.$chat->user_id.'/'.$chat->workspace_id.'/'.$chat->id.'/'.$id.'/'.$source->id,
-                ];
             }
             $createdAt = DB::scalar(DB::getDriverName() === 'pgsql' ? 'SELECT clock_timestamp()' : 'SELECT CURRENT_TIMESTAMP');
             DB::table('chat_message_inputs')->insert([
                 'id' => $id,
-                'user_id' => $chat->user_id,
+                'project_id' => $projectId,
+                'api_key_id' => $apiKeyId,
+                'actor_user_id' => null,
                 'workspace_id' => $chat->workspace_id,
                 'chat_id' => $chat->id,
-                'idempotency_key' => $data['idempotency_key'],
+                'idempotency_key' => $idempotencyKey,
                 'payload_hash' => $hash,
                 'turn_id' => 'cmpl_'.Str::ulid(),
-                'message' => $data['message'],
+                'message' => $message,
                 'prepared_input' => $input,
                 'manifest' => json_encode($manifest, JSON_THROW_ON_ERROR),
                 'private_files' => json_encode([], JSON_THROW_ON_ERROR),
@@ -138,12 +195,13 @@ final class MessagePreparation
         return $this->result(DB::table('chat_message_inputs')->where('id', $inputId)->firstOrFail(), $hash);
     }
 
-    private function replay(object $row, string $hash): array
+    private function replay(object $row, string $hash, string $projectId): array
     {
+        $this->assertExistingProject($row, $projectId);
         if (! hash_equals($row->payload_hash, $hash)) {
             throw new WikiException('idempotency_conflict');
         }
-        app(AcceptedInputStore::class)->snapshot($row->id);
+        app(AcceptedInputStore::class)->snapshot((string) $row->id);
 
         return $this->result(DB::table('chat_message_inputs')->where('id', $row->id)->firstOrFail(), $hash);
     }
@@ -158,15 +216,25 @@ final class MessagePreparation
         return $text;
     }
 
+    private function assertExistingProject(object $row, string $projectId): void
+    {
+        if (! is_string($row->project_id ?? null) || ! hash_equals($projectId, $row->project_id)) {
+            throw new WikiException('forbidden_scope', 403);
+        }
+    }
+
     private function result(object $row, string $hash): array
     {
         if (! hash_equals($row->payload_hash, $hash)) {
             throw new WikiException('idempotency_conflict');
         }
+        if (! is_string($row->project_id) || $row->project_id === '' || ! is_string($row->api_key_id) || $row->api_key_id === '') {
+            throw new WikiException('missing_provenance', 403);
+        }
         if (($row->snapshot_state ?? 'ready') !== 'ready') {
             throw new WikiException('attachment_input_preparation_pending', 503);
         }
 
-        return ['input_id' => $row->id, 'turn_id' => $row->turn_id, 'message' => $row->message, 'prepared_input' => $row->prepared_input, 'manifest' => json_decode($row->manifest, true, 64, JSON_THROW_ON_ERROR), 'accepted' => $row->accepted_at !== null];
+        return ['project_id' => $row->project_id, 'api_key_id' => $row->api_key_id, 'input_id' => $row->id, 'turn_id' => $row->turn_id, 'message' => $row->message, 'prepared_input' => $row->prepared_input, 'manifest' => json_decode($row->manifest, true, 64, JSON_THROW_ON_ERROR), 'accepted' => $row->accepted_at !== null];
     }
 }

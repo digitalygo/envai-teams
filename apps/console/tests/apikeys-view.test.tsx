@@ -1,0 +1,1142 @@
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { useLayoutEffect } from 'react';
+import { createRoot } from 'react-dom/client';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import apikeysMessages from '../messages/it/apikeys.json';
+import { ApiKeysView } from '@/components/apikeys/api-keys-view';
+import { ApiError } from '@/lib/api/errors';
+import { useSession } from '@/lib/auth/hooks';
+import { apiKeysQueryKey, createApiKey, listApiKeys, revokeApiKey } from '@/lib/apikeys/service';
+import type { ApiKeyMetadata } from '@/lib/apikeys/schemas';
+import { confirmNavigationLeave } from '@/lib/tenancy/navigation-guard';
+import { ProjectProvider } from '@/lib/tenancy/project-context';
+import {
+  createProvidersWrapper,
+  createTestQueryClient,
+  renderWithProviders,
+  secondaryCompany,
+  secondaryProject,
+  setTenancyMock,
+  testCompany,
+  testProject,
+  testUser,
+  unverifiedUser,
+} from './helpers';
+
+const navigation = vi.hoisted(() => ({
+  replace: vi.fn(),
+  push: vi.fn(),
+  pathname: '/api-keys',
+  searchParams: new URLSearchParams(''),
+}));
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({
+    replace: navigation.replace,
+    push: navigation.push,
+    prefetch: vi.fn(),
+    back: vi.fn(),
+  }),
+  usePathname: () => navigation.pathname,
+  useSearchParams: () => navigation.searchParams,
+}));
+
+vi.mock('@/lib/apikeys/service', async () => {
+  const actual =
+    await vi.importActual<typeof import('@/lib/apikeys/service')>('@/lib/apikeys/service');
+  return {
+    ...actual,
+    listApiKeys: vi.fn(),
+    createApiKey: vi.fn(),
+    revokeApiKey: vi.fn(),
+  };
+});
+
+const mockedlistApiKeys = vi.mocked(listApiKeys);
+const mockedCreate = vi.mocked(createApiKey);
+const mockedRevoke = vi.mocked(revokeApiKey);
+
+vi.mock('@/lib/auth/hooks', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/auth/hooks')>('@/lib/auth/hooks');
+  return {
+    ...actual,
+    useSession: vi.fn(),
+  };
+});
+
+const mockedUseSession = vi.mocked(useSession);
+
+function sessionFor(user: typeof testUser | typeof unverifiedUser) {
+  return {
+    data: user,
+    error: null,
+    isFetchedAfterMount: true,
+  } as unknown as ReturnType<typeof useSession>;
+}
+
+const syntheticToken = 'envai_sk_synthetic-view-test-token-not-real';
+
+const activeKey: ApiKeyMetadata = {
+  id: 'key_01j5viewactive0000000a',
+  project_id: testProject.id,
+  created_by_user_id: testUser.id,
+  name: 'ci-deploy',
+  scopes: ['completions:write'],
+  expires_at: '2099-01-01T00:00:00.000000Z',
+  revoked_at: null,
+  created_at: '2026-10-01T09:00:00.000000Z',
+};
+
+const expiredKey: ApiKeyMetadata = {
+  ...activeKey,
+  id: 'key_01j5viewexpired000000b',
+  name: 'export-one-shot',
+  expires_at: '2020-01-01T00:00:00.000000Z',
+};
+
+const revokedKey: ApiKeyMetadata = {
+  ...activeKey,
+  id: 'key_01j5viewrevoked00000c',
+  name: 'vecchia-integrazione',
+  revoked_at: '2020-02-01T00:00:00.000000Z',
+};
+
+const createdKey: ApiKeyMetadata = {
+  id: 'key_01j5viewcreated000000d',
+  project_id: testProject.id,
+  created_by_user_id: testUser.id,
+  name: 'nuova-chiave',
+  scopes: ['completions:write'],
+  expires_at: '2026-11-22T09:00:00.000000Z',
+  revoked_at: null,
+  created_at: '2026-10-23T09:00:00.000000Z',
+};
+
+function deferred<Value>(): {
+  promise: Promise<Value>;
+  resolve: (value: Value) => void;
+} {
+  let resolve!: (value: Value) => void;
+  const promise = new Promise<Value>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
+type ReactActGlobal = typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
+
+function readReactActEnvironment(): boolean | undefined {
+  return (globalThis as ReactActGlobal).IS_REACT_ACT_ENVIRONMENT;
+}
+
+function writeReactActEnvironment(value: boolean | undefined) {
+  (globalThis as ReactActGlobal).IS_REACT_ACT_ENVIRONMENT = value;
+}
+
+async function awaitMacrotasks(count = 2) {
+  for (let task = 0; task < count; task += 1) {
+    await new Promise((resolveTimer) => {
+      setTimeout(resolveTimer, 0);
+    });
+  }
+}
+
+function CompletionDriver({
+  generation,
+  target,
+  onTransition,
+}: {
+  generation: number;
+  target: number;
+  onTransition: () => void;
+}) {
+  useLayoutEffect(() => {
+    if (generation === target) {
+      onTransition();
+    }
+  }, [generation, target, onTransition]);
+  return null;
+}
+
+function renderApiKeysView(user: typeof testUser = testUser) {
+  mockedUseSession.mockReturnValue(sessionFor(user));
+  return renderWithProviders(
+    <ProjectProvider user={user}>
+      <ApiKeysView />
+    </ProjectProvider>,
+  );
+}
+
+function createSuccess(payload: ApiKeyMetadata = createdKey, token = syntheticToken) {
+  return vi.fn().mockImplementation(({ onToken }: { onToken: (token: string) => void }) => {
+    onToken(token);
+    return Promise.resolve(payload);
+  });
+}
+
+function createDeferredWithToken(pending: Promise<ApiKeyMetadata>, token = syntheticToken) {
+  return vi.fn().mockImplementationOnce(({ onToken }: { onToken: (token: string) => void }) =>
+    pending.then((metadata) => {
+      onToken(token);
+      return metadata;
+    }),
+  );
+}
+
+function revokeLabelFor(name: string): string {
+  return apikeysMessages.list.revokeKey.replace('{name}', name);
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  navigation.pathname = '/api-keys';
+  navigation.searchParams = new URLSearchParams(
+    `company=${testCompany.id}&project=${testProject.id}`,
+  );
+  setTenancyMock({ companies: [[testCompany]], projects: [[testProject]] });
+});
+
+describe('ApiKeysView list', () => {
+  it('renders the accessible header with the loading state', async () => {
+    mockedlistApiKeys.mockReturnValue(new Promise(() => {}));
+    renderApiKeysView();
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: apikeysMessages.title }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(apikeysMessages.states.loading)).toBeInTheDocument();
+    expect(mockedlistApiKeys).toHaveBeenCalledWith({
+      projectId: testProject.id,
+      signal: expect.anything(),
+    });
+  });
+
+  it('renders every metadata state with revoke only for active keys', async () => {
+    mockedlistApiKeys.mockResolvedValue([activeKey, expiredKey, revokedKey]);
+    renderApiKeysView();
+
+    expect(await screen.findByText('ci-deploy')).toBeInTheDocument();
+    expect(screen.getByText('export-one-shot')).toBeInTheDocument();
+    expect(screen.getByText('vecchia-integrazione')).toBeInTheDocument();
+    expect(screen.getByText(apikeysMessages.list.state.active)).toBeInTheDocument();
+    expect(screen.getByText(apikeysMessages.list.state.expired)).toBeInTheDocument();
+    expect(screen.getByText(apikeysMessages.list.state.revoked)).toBeInTheDocument();
+    expect(screen.getAllByText('completions:write')).toHaveLength(3);
+    expect(screen.getByText(activeKey.id)).toBeInTheDocument();
+
+    const revokeButtons = screen.getAllByRole('button', { name: revokeLabelFor(activeKey.name) });
+    expect(revokeButtons).toHaveLength(1);
+    expect(
+      screen.queryByRole('button', { name: revokeLabelFor(expiredKey.name) }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: revokeLabelFor(revokedKey.name) }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('renders the empty state that points to the create form', async () => {
+    mockedlistApiKeys.mockResolvedValue([]);
+    renderApiKeysView();
+
+    expect(await screen.findByText(apikeysMessages.list.emptyTitle)).toBeInTheDocument();
+    expect(screen.getByText(apikeysMessages.list.emptyBody)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: apikeysMessages.create.submit })).toBeEnabled();
+  });
+
+  it('renders a key without expiry and falls back to raw unparseable dates', async () => {
+    mockedlistApiKeys.mockResolvedValue([
+      { ...activeKey, expires_at: null },
+      {
+        ...activeKey,
+        id: 'key_01j5viewbroken000000e',
+        name: 'date-rotta',
+        expires_at: 'not-a-date',
+      },
+    ]);
+    renderApiKeysView();
+
+    expect(await screen.findByText(apikeysMessages.list.expiresNever)).toBeInTheDocument();
+    expect(screen.getByText('date-rotta')).toBeInTheDocument();
+    expect(screen.getByText('not-a-date')).toBeInTheDocument();
+  });
+
+  it('reports typed failures with a retry action', async () => {
+    const user = userEvent.setup();
+    mockedlistApiKeys.mockRejectedValueOnce(new ApiError('forbidden', 403));
+    renderApiKeysView();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Non hai i permessi per accedere a questa risorsa.',
+    );
+    mockedlistApiKeys.mockResolvedValue([activeKey]);
+    await user.click(screen.getByRole('button', { name: 'Riprova' }));
+
+    expect(await screen.findByText('ci-deploy')).toBeInTheDocument();
+  });
+
+  it('renders nothing while the session is still loading', async () => {
+    mockedUseSession.mockReturnValue({
+      isFetchedAfterMount: false,
+    } as unknown as ReturnType<typeof useSession>);
+    renderApiKeysView();
+
+    expect(
+      screen.queryByRole('heading', { level: 1, name: apikeysMessages.title }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('offers the same management surface to assigned company members', async () => {
+    navigation.searchParams = new URLSearchParams(
+      `company=${secondaryCompany.id}&project=${secondaryProject.id}`,
+    );
+    setTenancyMock({
+      companies: [[testCompany], [secondaryCompany]],
+      projectsByCompany: {
+        [testCompany.id]: [[testProject]],
+        [secondaryCompany.id]: [[secondaryProject]],
+      },
+    });
+    mockedlistApiKeys.mockResolvedValue([activeKey]);
+    renderApiKeysView();
+
+    expect(await screen.findByText('ci-deploy')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: apikeysMessages.create.submit })).toBeEnabled();
+    expect(screen.getByRole('button', { name: revokeLabelFor(activeKey.name) })).toBeEnabled();
+    expect(mockedlistApiKeys).toHaveBeenCalledWith({
+      projectId: secondaryProject.id,
+      signal: expect.anything(),
+    });
+  });
+});
+
+describe('ApiKeysView create form', () => {
+  it('reports missing client validation without posting', async () => {
+    const user = userEvent.setup();
+    mockedlistApiKeys.mockResolvedValue([]);
+    renderApiKeysView();
+
+    await screen.findByText(apikeysMessages.list.emptyTitle);
+    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+
+    expect(screen.getByText(apikeysMessages.create.errors.nameRequired)).toBeInTheDocument();
+    expect(screen.getByText(apikeysMessages.create.errors.summary)).toBeInTheDocument();
+    expect(mockedCreate).not.toHaveBeenCalled();
+  });
+
+  it('reports the 255 codepoint limit without posting', async () => {
+    const user = userEvent.setup();
+    mockedlistApiKeys.mockResolvedValue([]);
+    renderApiKeysView();
+
+    await screen.findByText(apikeysMessages.list.emptyTitle);
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), '🚀'.repeat(256));
+    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+
+    expect(screen.getByText(apikeysMessages.create.errors.nameTooLong)).toBeInTheDocument();
+    expect(mockedCreate).not.toHaveBeenCalled();
+  });
+
+  it('submits the contract body once despite repeated clicks', async () => {
+    const user = userEvent.setup();
+    const pending = deferred<ApiKeyMetadata>();
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockImplementationOnce(() => pending.promise);
+    renderApiKeysView();
+
+    await screen.findByText(apikeysMessages.list.emptyTitle);
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+
+    const pendingButton = screen.getByRole('button', { name: apikeysMessages.create.pending });
+    expect(pendingButton).toBeDisabled();
+    fireEvent.submit(pendingButton.closest('form') as HTMLFormElement);
+
+    await act(async () => {
+      pending.resolve(createdKey);
+    });
+
+    expect(mockedCreate).toHaveBeenCalledTimes(1);
+    expect(mockedCreate).toHaveBeenCalledWith({
+      projectId: testProject.id,
+      body: { name: 'nuova-chiave', expires_at: '30d' },
+      onToken: expect.any(Function),
+    });
+  });
+
+  it('keeps the draft and shows the server field error on a rejected create', async () => {
+    const user = userEvent.setup();
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockRejectedValue(
+      new ApiError('validation', 422, { name: ['Nome già presente.'] }),
+    );
+    renderApiKeysView();
+
+    await screen.findByText(apikeysMessages.list.emptyTitle);
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'duplicata');
+    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+
+    expect(await screen.findByText('Nome già presente.')).toBeInTheDocument();
+    expect(screen.getByLabelText(apikeysMessages.create.name)).toHaveValue('duplicata');
+  });
+
+  it('dismisses a failed create without reporting success and keeps the draft', async () => {
+    const user = userEvent.setup();
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockRejectedValue(new ApiError('network'));
+    renderApiKeysView();
+
+    await screen.findByText(apikeysMessages.list.emptyTitle);
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+
+    expect(await screen.findByText('Connessione assente')).toBeInTheDocument();
+    expect(screen.queryByText(apikeysMessages.reveal.title)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: apikeysMessages.dismiss }));
+    expect(screen.queryByText('Connessione assente')).not.toBeInTheDocument();
+    expect(screen.getByLabelText(apikeysMessages.create.name)).toHaveValue('nuova-chiave');
+  });
+});
+
+describe('ApiKeysView token reveal', () => {
+  it('shows the token exactly once and never puts it in caches, storage, URL or logs', async () => {
+    const user = userEvent.setup();
+    const logSpies = ['log', 'info', 'warn', 'error', 'debug'].map((method) =>
+      vi.spyOn(console, method as 'log').mockImplementation(() => {}),
+    );
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockImplementation(createSuccess());
+    const { queryClient } = renderApiKeysView();
+
+    await screen.findByRole('button', { name: apikeysMessages.create.submit });
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+
+    const tokenInput = await screen.findByLabelText(apikeysMessages.reveal.tokenLabel);
+    expect(tokenInput).toHaveValue(syntheticToken);
+    expect(screen.getAllByDisplayValue(syntheticToken)).toHaveLength(1);
+
+    await waitFor(() => expect(mockedlistApiKeys).toHaveBeenCalledTimes(2));
+
+    const queryDump = JSON.stringify(
+      queryClient
+        .getQueryCache()
+        .getAll()
+        .map((query) => query.state.data),
+    );
+    const mutationDump = JSON.stringify(
+      queryClient
+        .getMutationCache()
+        .getAll()
+        .map((mutation) => mutation.state),
+    );
+    expect(queryDump).not.toContain(syntheticToken);
+    expect(mutationDump).not.toContain(syntheticToken);
+    expect(sessionStorage.length).toBe(0);
+    expect(localStorage.length).toBe(0);
+    expect(window.location.search).not.toContain(syntheticToken);
+    for (const spy of logSpies) {
+      for (const call of spy.mock.calls) {
+        expect(JSON.stringify(call)).not.toContain(syntheticToken);
+      }
+    }
+    logSpies.forEach((spy) => spy.mockRestore());
+  });
+
+  it('submits the selected expiration in the contract body', async () => {
+    const user = userEvent.setup();
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockImplementation(createSuccess());
+    renderApiKeysView();
+
+    await screen.findByRole('button', { name: apikeysMessages.create.submit });
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'annuale');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '1y');
+    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+
+    await screen.findByLabelText(apikeysMessages.reveal.tokenLabel);
+    expect(mockedCreate).toHaveBeenCalledWith({
+      projectId: testProject.id,
+      body: { name: 'annuale', expires_at: '1y' },
+      onToken: expect.any(Function),
+    });
+  });
+
+  it('ignores a select change that does not match an allowed expiration', async () => {
+    const user = userEvent.setup();
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockImplementation(createSuccess());
+    renderApiKeysView();
+
+    await screen.findByRole('button', { name: apikeysMessages.create.submit });
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'impostata');
+    fireEvent.change(screen.getByLabelText(apikeysMessages.create.expiration), {
+      target: { value: '7d' },
+    });
+    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+
+    await screen.findByLabelText(apikeysMessages.reveal.tokenLabel);
+    expect(mockedCreate).toHaveBeenCalledWith({
+      projectId: testProject.id,
+      body: { name: 'impostata', expires_at: '30d' },
+      onToken: expect.any(Function),
+    });
+  });
+
+  it('clears the token on explicit dismissal and never redisplays it after refetch', async () => {
+    const user = userEvent.setup();
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockImplementation(createSuccess());
+    const { queryClient } = renderApiKeysView();
+
+    await screen.findByRole('button', { name: apikeysMessages.create.submit });
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+    await screen.findByDisplayValue(syntheticToken);
+
+    await user.click(screen.getByRole('button', { name: apikeysMessages.reveal.dismiss }));
+    expect(screen.queryByDisplayValue(syntheticToken)).not.toBeInTheDocument();
+
+    mockedlistApiKeys.mockResolvedValue([createdKey]);
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: apiKeysQueryKey({ companyId: testCompany.id, projectId: testProject.id }),
+      });
+    });
+
+    expect(await screen.findByText('nuova-chiave')).toBeInTheDocument();
+    expect(screen.queryByDisplayValue(syntheticToken)).not.toBeInTheDocument();
+  });
+
+  it('copies the token with the clipboard when the context is secure', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true });
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockImplementation(createSuccess());
+    renderApiKeysView();
+
+    await screen.findByRole('button', { name: apikeysMessages.create.submit });
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+    await screen.findByDisplayValue(syntheticToken);
+
+    await user.click(screen.getByRole('button', { name: apikeysMessages.reveal.copy }));
+
+    await waitFor(() =>
+      expect(screen.getByText(apikeysMessages.reveal.copied)).toBeInTheDocument(),
+    );
+    expect(writeText).toHaveBeenCalledWith(syntheticToken);
+    Reflect.deleteProperty(window, 'isSecureContext');
+    Reflect.deleteProperty(navigator, 'clipboard');
+  });
+
+  it('falls back to manual selection when the clipboard is unavailable', async () => {
+    const user = userEvent.setup();
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+    Object.defineProperty(window, 'isSecureContext', { value: false, configurable: true });
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockImplementation(createSuccess());
+    renderApiKeysView();
+
+    await screen.findByRole('button', { name: apikeysMessages.create.submit });
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+    await screen.findByDisplayValue(syntheticToken);
+
+    await user.click(screen.getByRole('button', { name: apikeysMessages.reveal.copy }));
+
+    await waitFor(() =>
+      expect(screen.getByText(apikeysMessages.reveal.copyUnavailable)).toBeInTheDocument(),
+    );
+    const tokenInput = screen.getByLabelText(apikeysMessages.reveal.tokenLabel);
+    expect(tokenInput).toHaveFocus();
+    expect((tokenInput as HTMLInputElement).selectionStart).toBe(0);
+    expect((tokenInput as HTMLInputElement).selectionEnd).toBe(syntheticToken.length);
+    Reflect.deleteProperty(window, 'isSecureContext');
+    Reflect.deleteProperty(navigator, 'clipboard');
+  });
+
+  it('falls back to manual selection when the clipboard write fails', async () => {
+    const user = userEvent.setup();
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: vi.fn().mockRejectedValue(new Error('denied')) },
+      configurable: true,
+    });
+    Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true });
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockImplementation(createSuccess());
+    renderApiKeysView();
+
+    await screen.findByRole('button', { name: apikeysMessages.create.submit });
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+    await screen.findByDisplayValue(syntheticToken);
+
+    await user.click(screen.getByRole('button', { name: apikeysMessages.reveal.copy }));
+
+    await waitFor(() =>
+      expect(screen.getByText(apikeysMessages.reveal.copyFailed)).toBeInTheDocument(),
+    );
+    expect(screen.getByLabelText(apikeysMessages.reveal.tokenLabel)).toHaveFocus();
+    Reflect.deleteProperty(window, 'isSecureContext');
+    Reflect.deleteProperty(navigator, 'clipboard');
+  });
+});
+
+describe('ApiKeysView revoke', () => {
+  it('revokes after confirmation and marks the key revoked without a second button', async () => {
+    const user = userEvent.setup();
+    mockedlistApiKeys
+      .mockResolvedValueOnce([activeKey])
+      .mockResolvedValue([{ ...activeKey, revoked_at: '2026-10-23T10:00:00.000000Z' }]);
+    mockedRevoke.mockResolvedValue(undefined);
+    renderApiKeysView();
+
+    const revokeButton = await screen.findByRole('button', {
+      name: revokeLabelFor(activeKey.name),
+    });
+    await user.click(revokeButton);
+
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent(
+      apikeysMessages.list.revokeBody.replace('{name}', activeKey.name),
+    );
+    await user.click(
+      within(dialog).getByRole('button', { name: apikeysMessages.list.revokeConfirm }),
+    );
+
+    expect(mockedRevoke).toHaveBeenCalledWith({
+      projectId: testProject.id,
+      keyId: activeKey.id,
+    });
+    await waitFor(() => expect(mockedlistApiKeys).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(apikeysMessages.list.state.revoked)).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: revokeLabelFor(activeKey.name) }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('reports a failed revoke without marking the key revoked', async () => {
+    const user = userEvent.setup();
+    mockedlistApiKeys.mockResolvedValue([activeKey]);
+    mockedRevoke.mockRejectedValue(new ApiError('unavailable', 503));
+    renderApiKeysView();
+
+    const revokeButton = await screen.findByRole('button', {
+      name: revokeLabelFor(activeKey.name),
+    });
+    await user.click(revokeButton);
+    const dialog = screen.getByRole('dialog');
+    await user.click(
+      within(dialog).getByRole('button', { name: apikeysMessages.list.revokeConfirm }),
+    );
+
+    expect(await screen.findByText('Servizio non disponibile')).toBeInTheDocument();
+    expect(screen.getByText(apikeysMessages.list.state.active)).toBeInTheDocument();
+    expect(screen.queryByText(apikeysMessages.list.state.revoked)).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('cancels the revocation without touching the backend', async () => {
+    const user = userEvent.setup();
+    mockedlistApiKeys.mockResolvedValue([activeKey]);
+    renderApiKeysView();
+
+    const revokeButton = await screen.findByRole('button', {
+      name: revokeLabelFor(activeKey.name),
+    });
+    await user.click(revokeButton);
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: apikeysMessages.cancel }),
+    );
+
+    expect(mockedRevoke).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('blocks navigation while a revoke is pending and ignores repeated confirmations', async () => {
+    const user = userEvent.setup();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const pending = deferred<void>();
+    mockedlistApiKeys.mockResolvedValue([activeKey]);
+    mockedRevoke.mockImplementationOnce(() => pending.promise);
+    renderApiKeysView();
+
+    const revokeButton = await screen.findByRole('button', {
+      name: revokeLabelFor(activeKey.name),
+    });
+    await user.click(revokeButton);
+    const dialog = screen.getByRole('dialog');
+    await user.click(
+      within(dialog).getByRole('button', { name: apikeysMessages.list.revokeConfirm }),
+    );
+
+    expect(mockedRevoke).toHaveBeenCalledTimes(1);
+    expect(revokeButton).toBeDisabled();
+    expect(confirmNavigationLeave()).toBe(false);
+    expect(confirm).not.toHaveBeenCalled();
+
+    await user.click(within(dialog).getByRole('button', { name: apikeysMessages.cancel }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: apikeysMessages.list.revokeConfirm,
+      }),
+    );
+    expect(mockedRevoke).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      pending.resolve(undefined);
+    });
+    await act(async () => {});
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    confirm.mockRestore();
+  });
+
+  it('blocks the create submit while a revoke is pending', async () => {
+    const user = userEvent.setup();
+    const pending = deferred<void>();
+    mockedlistApiKeys.mockResolvedValue([activeKey]);
+    mockedRevoke.mockImplementationOnce(() => pending.promise);
+    renderApiKeysView();
+
+    await screen.findByRole('button', { name: revokeLabelFor(activeKey.name) });
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.click(screen.getByRole('button', { name: revokeLabelFor(activeKey.name) }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: apikeysMessages.list.revokeConfirm,
+      }),
+    );
+
+    fireEvent.submit(document.body.querySelector('form') as HTMLFormElement);
+    expect(mockedRevoke).toHaveBeenCalledTimes(1);
+    expect(mockedCreate).not.toHaveBeenCalled();
+
+    await act(async () => {
+      pending.resolve(undefined);
+    });
+    await act(async () => {});
+  });
+
+  it('blocks the revoke confirmation while a create is pending', async () => {
+    const user = userEvent.setup();
+    const pending = deferred<ApiKeyMetadata>();
+    mockedlistApiKeys.mockResolvedValue([activeKey]);
+    mockedCreate.mockImplementationOnce(() => pending.promise);
+    renderApiKeysView();
+
+    const revokeButton = await screen.findByRole('button', {
+      name: revokeLabelFor(activeKey.name),
+    });
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+
+    expect(revokeButton).toBeDisabled();
+    await user.click(revokeButton);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(mockedRevoke).not.toHaveBeenCalled();
+
+    await act(async () => {
+      pending.resolve(createdKey);
+    });
+    await act(async () => {});
+  });
+
+  it('ignores a deferred revoke that settles after the view unmounts', async () => {
+    const user = userEvent.setup();
+    const pending = deferred<void>();
+    const scope = { companyId: testCompany.id, projectId: testProject.id };
+    mockedlistApiKeys.mockResolvedValue([activeKey]);
+    mockedRevoke.mockImplementationOnce(() => pending.promise);
+    const view = renderApiKeysView();
+
+    await screen.findByText('ci-deploy');
+    await user.click(screen.getByRole('button', { name: revokeLabelFor(activeKey.name) }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: apikeysMessages.list.revokeConfirm,
+      }),
+    );
+
+    view.unmount();
+    await act(async () => {
+      pending.resolve(undefined);
+    });
+    await act(async () => {});
+
+    const [mutation] = view.queryClient.getMutationCache().getAll();
+    expect(mutation?.state.status).toBe('success');
+    expect(view.queryClient.getQueryData(apiKeysQueryKey(scope))).toEqual([activeKey]);
+    expect(mockedlistApiKeys).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a deferred revoke after the selected project changes', async () => {
+    const user = userEvent.setup();
+    setTenancyMock({
+      companies: [[testCompany], [secondaryCompany]],
+      projectsByCompany: {
+        [testCompany.id]: [[testProject]],
+        [secondaryCompany.id]: [[secondaryProject]],
+      },
+    });
+    const pending = deferred<void>();
+    mockedlistApiKeys.mockResolvedValue([activeKey]);
+    mockedRevoke.mockImplementationOnce(() => pending.promise);
+    const view = renderApiKeysView();
+
+    await screen.findByText('ci-deploy');
+    await user.click(screen.getByRole('button', { name: revokeLabelFor(activeKey.name) }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: apikeysMessages.list.revokeConfirm,
+      }),
+    );
+
+    const primaryScope = { companyId: testCompany.id, projectId: testProject.id };
+    const primaryList = view.queryClient.getQueryData(apiKeysQueryKey(primaryScope));
+
+    navigation.searchParams = new URLSearchParams(
+      `company=${secondaryCompany.id}&project=${secondaryProject.id}`,
+    );
+    await act(async () => {
+      view.rerender(
+        <ProjectProvider user={testUser}>
+          <ApiKeysView />
+        </ProjectProvider>,
+      );
+    });
+    await act(async () => {
+      pending.resolve(undefined);
+    });
+    await act(async () => {});
+
+    const [mutation] = view.queryClient.getMutationCache().getAll();
+    expect(mutation?.state.status).toBe('success');
+    const primaryAfter = view.queryClient.getQueryData<ApiKeyMetadata[]>(
+      apiKeysQueryKey(primaryScope),
+    );
+    expect(primaryAfter ?? primaryList).toEqual(primaryList);
+    expect(
+      mockedlistApiKeys.mock.calls.filter(([args]) => args.projectId === testProject.id),
+    ).toHaveLength(1);
+  });
+
+  it('ignores a deferred revoke after the session user changes', async () => {
+    const user = userEvent.setup();
+    const switchedUser = {
+      ...testUser,
+      id: 'usr_01j7abcdefghjkmnpqrstvwxyz',
+      name: 'Alan Turing',
+      email: 'alan@example.com',
+    };
+    const pending = deferred<void>();
+    let currentUser = testUser;
+    mockedUseSession.mockImplementation(() => sessionFor(currentUser));
+    mockedlistApiKeys.mockResolvedValue([activeKey]);
+    mockedRevoke.mockImplementationOnce(() => pending.promise);
+    const view = renderWithProviders(
+      <ProjectProvider user={currentUser}>
+        <ApiKeysView />
+      </ProjectProvider>,
+    );
+
+    await screen.findByText('ci-deploy');
+    await user.click(screen.getByRole('button', { name: revokeLabelFor(activeKey.name) }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: apikeysMessages.list.revokeConfirm,
+      }),
+    );
+
+    const scope = { companyId: testCompany.id, projectId: testProject.id };
+    const cachedList = view.queryClient.getQueryData(apiKeysQueryKey(scope));
+    let sawRevokedWrite = false;
+    const unsubscribeCache = view.queryClient.getQueryCache().subscribe((event) => {
+      const data = event.query?.state.data as ApiKeyMetadata[] | undefined;
+      if (
+        Array.isArray(data) &&
+        data.some((key) => key.id === activeKey.id && key.revoked_at !== null)
+      ) {
+        sawRevokedWrite = true;
+      }
+    });
+
+    currentUser = switchedUser;
+    await act(async () => {
+      view.rerender(
+        <ProjectProvider user={switchedUser}>
+          <ApiKeysView />
+        </ProjectProvider>,
+      );
+    });
+    await act(async () => {
+      pending.resolve(undefined);
+    });
+    await act(async () => {});
+    unsubscribeCache();
+
+    const [mutation] = view.queryClient.getMutationCache().getAll();
+    expect(mutation?.state.status).toBe('success');
+    expect(sawRevokedWrite).toBe(false);
+    expect(view.queryClient.getQueryData(apiKeysQueryKey(scope))).toEqual(cachedList);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+});
+
+describe('ApiKeysView identity transitions', () => {
+  it('never restores the token when the view is gone before the response', async () => {
+    const user = userEvent.setup();
+    const pending = deferred<ApiKeyMetadata>();
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockImplementation(createDeferredWithToken(pending.promise));
+    const view = renderApiKeysView();
+
+    await screen.findByRole('button', { name: apikeysMessages.create.submit });
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+    view.unmount();
+
+    await act(async () => {
+      pending.resolve(createdKey);
+    });
+    await act(async () => {});
+
+    expect(document.body.textContent).not.toContain(syntheticToken);
+  });
+
+  it('does not invalidate the list when a create settles after the view unmounts', async () => {
+    const user = userEvent.setup();
+    const pending = deferred<ApiKeyMetadata>();
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockImplementation(createDeferredWithToken(pending.promise));
+    const view = renderApiKeysView();
+
+    await screen.findByRole('button', { name: apikeysMessages.create.submit });
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+    view.unmount();
+
+    await act(async () => {
+      pending.resolve(createdKey);
+    });
+    await act(async () => {});
+
+    const [mutation] = view.queryClient.getMutationCache().getAll();
+    expect(mutation?.state.status).toBe('success');
+    expect(mockedlistApiKeys).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).not.toContain(syntheticToken);
+  });
+
+  it('ignores a deferred create after the selected project changes', async () => {
+    const user = userEvent.setup();
+    setTenancyMock({
+      companies: [[testCompany], [secondaryCompany]],
+      projectsByCompany: {
+        [testCompany.id]: [[testProject]],
+        [secondaryCompany.id]: [[secondaryProject]],
+      },
+    });
+    const pending = deferred<ApiKeyMetadata>();
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockImplementation(createDeferredWithToken(pending.promise));
+    const view = renderApiKeysView();
+
+    await screen.findByRole('button', { name: apikeysMessages.create.submit });
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+
+    navigation.searchParams = new URLSearchParams(
+      `company=${secondaryCompany.id}&project=${secondaryProject.id}`,
+    );
+    await act(async () => {
+      view.rerender(
+        <ProjectProvider user={testUser}>
+          <ApiKeysView />
+        </ProjectProvider>,
+      );
+    });
+    await act(async () => {
+      pending.resolve({ ...createdKey, project_id: secondaryProject.id });
+    });
+    await act(async () => {});
+
+    expect(document.body.textContent).not.toContain(syntheticToken);
+    const [mutation] = view.queryClient.getMutationCache().getAll();
+    expect(mutation?.state.status).toBe('success');
+  });
+
+  it('ignores a create that resolves between a user change and its passive effects', async () => {
+    const switchedUser = {
+      ...testUser,
+      id: 'usr_01j7abcdefghjkmnpqrstvwxyz',
+      name: 'Alan Turing',
+      email: 'alan@example.com',
+    };
+    const queryClient = createTestQueryClient();
+    const pending = deferred<ApiKeyMetadata>();
+    let currentUser = testUser;
+    mockedUseSession.mockImplementation(() => sessionFor(currentUser));
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockImplementation(createDeferredWithToken(pending.promise));
+    const Providers = createProvidersWrapper(queryClient);
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    let generation = 0;
+    const treeFor = (user: typeof testUser) => {
+      generation += 1;
+      return (
+        <Providers>
+          <CompletionDriver
+            generation={generation}
+            target={2}
+            onTransition={() => {
+              pending.resolve(createdKey);
+            }}
+          />
+          <ProjectProvider user={user}>
+            <ApiKeysView />
+          </ProjectProvider>
+        </Providers>
+      );
+    };
+    const previousActEnvironment = readReactActEnvironment();
+    try {
+      await act(async () => {
+        root.render(treeFor(testUser));
+      });
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: apikeysMessages.create.submit })).toBeEnabled(),
+      );
+
+      await act(async () => {
+        fireEvent.change(screen.getByLabelText(apikeysMessages.create.name), {
+          target: { value: 'nuova-chiave' },
+        });
+        fireEvent.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+      });
+      expect(mockedCreate).toHaveBeenCalledTimes(1);
+
+      currentUser = switchedUser;
+      writeReactActEnvironment(false);
+      root.render(treeFor(switchedUser));
+      await awaitMacrotasks();
+      writeReactActEnvironment(previousActEnvironment);
+
+      const [mutation] = queryClient.getMutationCache().getAll();
+      expect(mutation?.state.status).toBe('success');
+      expect(document.body.textContent).not.toContain(syntheticToken);
+    } finally {
+      writeReactActEnvironment(previousActEnvironment);
+      act(() => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
+
+  it('ignores a deferred create after the session user changes', async () => {
+    const user = userEvent.setup();
+    const switchedUser = {
+      ...testUser,
+      id: 'usr_01j7abcdefghjkmnpqrstvwxyz',
+      name: 'Alan Turing',
+      email: 'alan@example.com',
+    };
+    const pending = deferred<ApiKeyMetadata>();
+    let currentUser = testUser;
+    mockedUseSession.mockImplementation(() => sessionFor(currentUser));
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockImplementation(createDeferredWithToken(pending.promise));
+    const view = renderWithProviders(
+      <ProjectProvider user={currentUser}>
+        <ApiKeysView />
+      </ProjectProvider>,
+    );
+
+    await screen.findByRole('button', { name: apikeysMessages.create.submit });
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+
+    currentUser = switchedUser;
+    await act(async () => {
+      view.rerender(
+        <ProjectProvider user={switchedUser}>
+          <ApiKeysView />
+        </ProjectProvider>,
+      );
+    });
+    await act(async () => {
+      pending.resolve(createdKey);
+    });
+    await act(async () => {});
+
+    expect(document.body.textContent).not.toContain(syntheticToken);
+  });
+
+  it('clears the management cache when a create turns unauthenticated', async () => {
+    const user = userEvent.setup();
+    const queryClient = createTestQueryClient();
+    const scope = { companyId: testCompany.id, projectId: testProject.id };
+    queryClient.setQueryData(apiKeysQueryKey(scope), [activeKey]);
+    mockedlistApiKeys.mockResolvedValue([activeKey]);
+    mockedCreate.mockRejectedValue(new ApiError('unauthenticated', 401));
+    mockedUseSession.mockReturnValue(sessionFor(testUser));
+    renderWithProviders(
+      <ProjectProvider user={testUser}>
+        <ApiKeysView />
+      </ProjectProvider>,
+      { queryClient },
+    );
+
+    await screen.findByText('ci-deploy');
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+
+    await waitFor(() => expect(queryClient.getQueryData(apiKeysQueryKey(scope))).toBeUndefined());
+  });
+});
+
+describe('ApiKeysView navigation guard', () => {
+  it('asks before leaving with a dirty draft and honors the answer', async () => {
+    const user = userEvent.setup();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    mockedlistApiKeys.mockResolvedValue([]);
+    renderApiKeysView();
+
+    await screen.findByRole('button', { name: apikeysMessages.create.submit });
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'bozza');
+
+    expect(confirmNavigationLeave()).toBe(false);
+    expect(confirm).toHaveBeenCalledWith(apikeysMessages.create.leaveWarning);
+
+    confirm.mockReturnValue(true);
+    expect(confirmNavigationLeave()).toBe(true);
+    confirm.mockRestore();
+  });
+
+  it('blocks leaving while the create is pending without asking', async () => {
+    const user = userEvent.setup();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const pending = deferred<ApiKeyMetadata>();
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockImplementationOnce(() => pending.promise);
+    renderApiKeysView();
+
+    await screen.findByRole('button', { name: apikeysMessages.create.submit });
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+
+    expect(confirmNavigationLeave()).toBe(false);
+    expect(confirm).not.toHaveBeenCalled();
+
+    await act(async () => {
+      pending.resolve(createdKey);
+    });
+    confirm.mockRestore();
+  });
+});

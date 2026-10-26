@@ -11,8 +11,11 @@ use Carbon\CarbonImmutable;
 
 describe('ChatCronOccurrence', function (): void {
     it('uses the occ_ prefix and casts its state', function (): void {
+        $cron = ChatCron::factory()->create();
         $occurrence = ChatCronOccurrence::factory()->create([
+            'cron_id' => $cron->getKey(),
             'status' => 'admitted',
+            'execution_api_key_id' => $cron->api_key_id,
             'dispatch_mode' => 'turn_started',
             'settings' => [
                 'interval_minutes' => 60,
@@ -73,8 +76,14 @@ describe('ChatCronOccurrence', function (): void {
     });
 
     it('resolves its cron and destination chat', function (): void {
-        $destination = Chat::factory()->create();
+        $cron = ChatCron::factory()->newChat()->create();
+        $destination = Chat::factory()->create([
+            'workspace_id' => $cron->workspace_id,
+            'project_id' => $cron->project_id,
+            'team_id' => $cron->team_id,
+        ]);
         $occurrence = ChatCronOccurrence::factory()->create([
+            'cron_id' => $cron->getKey(),
             'destination_chat_id' => $destination->getKey(),
         ]);
 

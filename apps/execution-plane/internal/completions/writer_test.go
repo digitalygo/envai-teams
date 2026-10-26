@@ -38,7 +38,8 @@ func TestWriteUpsert(t *testing.T) {
 		WorkspaceID:       "wsp_01ARZ3NDEKTSV4RRFFQ69G5FAV",
 		ChatID:            "cht_01ARZ3NDEKTSV4RRFFQ69G5FAV",
 		TeamID:            "team_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-		UserID:            "usr_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+		ProjectID:         "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+		APIKeyID:          "key_01ARZ3NDEKTSV4RRFFQ69G5FAV",
 		ModelOrchestrator: "anthropic/claude-sonnet-4-5",
 		ModelsSubagents:   []string{"openai/gpt-5-mini", "openai/gpt-4o"},
 		StartedAt:         started,
@@ -62,7 +63,7 @@ func TestWriteUpsert(t *testing.T) {
 
 	mock.ExpectExec(regexp.QuoteMeta(upsertCompletion)).
 		WithArgs(
-			r.ID, r.WorkspaceID, r.ChatID, r.TeamID, r.UserID,
+			r.ID, r.ProjectID, r.APIKeyID, r.WorkspaceID, r.ChatID, r.TeamID,
 			r.ModelOrchestrator, []byte(`["openai/gpt-5-mini","openai/gpt-4o"]`), r.StartedAt,
 			&finished, &duration,
 			[]byte(`{"prompt_tokens":1200,"completion_tokens":340,"sprite_cpu_ms":1500,"sprite_ram_gb_ms":12}`),
@@ -92,7 +93,8 @@ func TestWriteRunningRecord(t *testing.T) {
 		WorkspaceID: "wsp_1",
 		ChatID:      "cht_1",
 		TeamID:      "team_1",
-		UserID:      "usr_1",
+		ProjectID:   "prj_1",
+		APIKeyID:    "key_1",
 		StartedAt:   time.Date(2026, 8, 19, 8, 0, 0, 0, time.UTC),
 		Usage: Usage{
 			PromptTokens: 10,
@@ -102,7 +104,7 @@ func TestWriteRunningRecord(t *testing.T) {
 
 	mock.ExpectExec(regexp.QuoteMeta(upsertCompletion)).
 		WithArgs(
-			r.ID, r.WorkspaceID, r.ChatID, r.TeamID, r.UserID,
+			r.ID, r.ProjectID, r.APIKeyID, r.WorkspaceID, r.ChatID, r.TeamID,
 			nil, []byte(`[]`), r.StartedAt,
 			(*time.Time)(nil), (*int64)(nil),
 			[]byte(`{"prompt_tokens":10,"completion_tokens":0,"sprite_cpu_ms":0,"sprite_ram_gb_ms":0}`),
@@ -121,13 +123,24 @@ func TestWriteRunningRecord(t *testing.T) {
 // TestWriteDBError propagates the database error, so the runtime can ignore
 // it best-effort without losing the distinction between a failed write and
 // no write at all.
+func TestWriteRequiresProjectKeyAttribution(t *testing.T) {
+	t.Parallel()
+	mock, writer := newWriterMock(t)
+	if err := writer.Write(context.Background(), Record{ID: "cmpl_test"}); err != ErrTurnClaim {
+		t.Fatalf("Write() error = %v, want ErrTurnClaim", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestWriteDBError(t *testing.T) {
 	t.Parallel()
 
 	mock, w := newWriterMock(t)
 	mock.ExpectExec(regexp.QuoteMeta(upsertCompletion)).
 		WithArgs(
-			"cmpl_x", "w", "c", "t", "u", nil, []byte(`[]`), time.Time{},
+			"cmpl_x", "prj_x", "key_x", "w", "c", "t", nil, []byte(`[]`), time.Time{},
 			(*time.Time)(nil), (*int64)(nil),
 			[]byte(`{"prompt_tokens":0,"completion_tokens":0,"sprite_cpu_ms":0,"sprite_ram_gb_ms":0}`),
 			0.0, StatusRunning, nil, (*string)(nil),
@@ -139,7 +152,8 @@ func TestWriteDBError(t *testing.T) {
 		WorkspaceID: "w",
 		ChatID:      "c",
 		TeamID:      "t",
-		UserID:      "u",
+		ProjectID:   "prj_x",
+		APIKeyID:    "key_x",
 		Status:      StatusRunning,
 	}
 	if err := w.Write(context.Background(), r); err == nil {

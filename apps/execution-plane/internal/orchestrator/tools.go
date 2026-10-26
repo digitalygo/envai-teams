@@ -310,20 +310,12 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 	if derived.Allowed(cronToolName) && nativeToolEnabled(def) {
 		tools = append(tools, CronTool())
 	}
-	// Client tools are appended after every built-in/server tool, in the
-	// external_tools_enabled order (the resolver already intersected the
-	// authorized names with the user registry and kept that order).
 	for _, def := range clientTools {
 		tools = append(tools, clientToolToTool(def))
 	}
 	return tools
 }
 
-// clientToolToTool converts a user client tool definition into the
-// provider tool shape the LLM sees: kind client, the registry description
-// and the JSON Schema parameters (DRC client tools §runtime resolution step
-// 3). Parameters is raw JSON in the registry and must become the provider's
-// map shape; invalid schema degrades to an empty object.
 func clientToolToTool(def clienttools.Definition) Tool {
 	var params map[string]any
 	if len(def.Parameters) > 0 {

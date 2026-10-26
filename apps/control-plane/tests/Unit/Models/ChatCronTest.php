@@ -7,7 +7,6 @@ use App\Models\ChatCron;
 use App\Models\ChatCronGuard;
 use App\Models\ChatCronOccurrence;
 use App\Models\Team;
-use App\Models\User;
 use App\Models\Workspace;
 use App\Services\ChatCron\Enums\ChatCronMode;
 use App\Services\ChatCron\Enums\ChatCronStatus;
@@ -27,23 +26,25 @@ describe('ChatCron', function (): void {
         expect($cron->delivery_count)->toBe(0);
     });
 
-    it('does not mass assign ownership columns', function (): void {
+    it('does not mass assign project provenance columns', function (): void {
         $cron = new ChatCron([
-            'user_id' => 'usr_forged',
+            'project_id' => 'prj_forged',
+            'api_key_id' => 'key_forged',
             'workspace_id' => 'wsp_forged',
             'origin_chat_id' => 'cht_forged',
             'team_id' => 'team_forged',
             'mode' => 'same_chat',
         ]);
 
-        expect($cron->user_id)->toBeNull();
+        expect($cron->project_id)->toBeNull();
+        expect($cron->api_key_id)->toBeNull();
         expect($cron->workspace_id)->toBeNull();
         expect($cron->origin_chat_id)->toBeNull();
         expect($cron->team_id)->toBeNull();
         expect($cron->mode)->toBe(ChatCronMode::SameChat);
     });
 
-    it('resolves its origin chat, workspace, team, owner, occurrences and guards', function (): void {
+    it('resolves its project, api key, origin chat, workspace, team, occurrences and guards', function (): void {
         $chat = Chat::factory()->create();
         $cron = ChatCron::factory()->forChat($chat)->create();
 
@@ -53,8 +54,8 @@ describe('ChatCron', function (): void {
         expect($cron->workspace)->toBeInstanceOf(Workspace::class);
         expect($cron->team->getKey())->toBe($chat->team_id);
         expect($cron->team)->toBeInstanceOf(Team::class);
-        expect($cron->owner)->toBeInstanceOf(User::class);
-        expect($cron->owner->getKey())->toBe($chat->user_id);
+        expect($cron->project->getKey())->toBe($chat->project_id);
+        expect($cron->apiKey->project_id)->toBe($chat->project_id);
 
         ChatCronOccurrence::factory()->create(['cron_id' => $cron->getKey()]);
         ChatCronGuard::factory()->create(['cron_id' => $cron->getKey()]);

@@ -5,13 +5,16 @@ declare(strict_types=1);
 use App\Models\Chat;
 use App\Models\ChatCron;
 use App\Models\User;
-use App\Models\Workspace;
+use Tests\Support\InteractsWithContentCleanup;
+use Tests\Support\InteractsWithTenancy;
+
+uses(InteractsWithTenancy::class, InteractsWithContentCleanup::class);
 
 describe('Get Chat Cron endpoint', function (): void {
-    it('returns a cron of the workspace owned by the authenticated user', function (): void {
+    it('returns a cron of a project the authenticated user can access', function (): void {
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'user_id' => $user->getKey()]);
+        $workspace = cronWorkspaceFor($user);
+        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
         $cron = ChatCron::factory()->forChat($chat)->create([
             'prompt' => 'Nightly digest',
             'status' => 'active',
@@ -35,11 +38,11 @@ describe('Get Chat Cron endpoint', function (): void {
     it('returns 404 for a foreign cron without leaking it', function (): void {
         $owner = User::factory()->create();
         $intruder = User::factory()->create();
-        $ownerWorkspace = Workspace::factory()->create(['user_id' => $owner->getKey()]);
-        $ownerChat = Chat::factory()->create(['workspace_id' => $ownerWorkspace->getKey(), 'user_id' => $owner->getKey()]);
+        $ownerWorkspace = cronWorkspaceFor($owner);
+        $ownerChat = Chat::factory()->create(['workspace_id' => $ownerWorkspace->getKey(), 'project_id' => $ownerWorkspace->project_id]);
         $cron = ChatCron::factory()->forChat($ownerChat)->create();
 
-        $intruderWorkspace = Workspace::factory()->create(['user_id' => $intruder->getKey()]);
+        $intruderWorkspace = cronWorkspaceFor($intruder);
 
         $this->actingAs($intruder)
             ->getJson("/api/v1/workspaces/{$ownerWorkspace->getKey()}/crons/{$cron->getKey()}")
@@ -55,14 +58,43 @@ describe('Get Chat Cron endpoint', function (): void {
         expect(ChatCron::query()->find($cron->getKey()))->not->toBeNull();
     });
 
+    it('scopes assigned humans and project keys to one project within a shared company', function (): void {
+        $company = $this->createCompany();
+        $user = $this->companyUser($company);
+        $project = $this->createProject($company);
+        $unassignedProject = $this->createProject($company);
+        $this->assignProject($project, $user);
+        [$workspace, , $chat] = $this->conversation($project);
+        [$unassignedWorkspace] = $this->conversation($unassignedProject);
+        $cron = ChatCron::factory()->forChat($chat)->create();
+        [, $token] = $this->projectKey($project);
+
+        $this->actingAs($user)
+            ->getJson('/api/v1/workspaces/'.$workspace->getKey().'/crons/'.$cron->getKey())
+            ->assertOk();
+
+        $this->actingAs($user)
+            ->getJson('/api/v1/workspaces/'.$unassignedWorkspace->getKey().'/crons')
+            ->assertNotFound();
+
+        $this->withToken($token)
+            ->getJson('/api/v1/workspaces/'.$unassignedWorkspace->getKey().'/crons')
+            ->assertNotFound();
+
+        $this->withToken($token)
+            ->withHeader('X-Envai-Project-Id', $unassignedProject->getKey())
+            ->getJson('/api/v1/workspaces/'.$workspace->getKey().'/crons')
+            ->assertForbidden();
+    });
+
     it('returns 404 for a cancelled cron and for a cron of another workspace', function (): void {
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'user_id' => $user->getKey()]);
+        $workspace = cronWorkspaceFor($user);
+        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
         $cancelled = ChatCron::factory()->forChat($chat)->cancelled()->create();
 
-        $otherWorkspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $otherChat = Chat::factory()->create(['workspace_id' => $otherWorkspace->getKey(), 'user_id' => $user->getKey()]);
+        $otherWorkspace = cronWorkspaceFor($user);
+        $otherChat = Chat::factory()->create(['workspace_id' => $otherWorkspace->getKey(), 'project_id' => $otherWorkspace->project_id]);
         $other = ChatCron::factory()->forChat($otherChat)->create();
 
         $this->actingAs($user)
@@ -76,7 +108,7 @@ describe('Get Chat Cron endpoint', function (): void {
 
     it('returns 404 for a non-existent cron', function (): void {
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        $workspace = cronWorkspaceFor($user);
 
         $this->actingAs($user)
             ->getJson("/api/v1/workspaces/{$workspace->getKey()}/crons/cron_01j5abcdefghjkmnpqrstvwxyz")
@@ -85,8 +117,8 @@ describe('Get Chat Cron endpoint', function (): void {
 
     it('returns 401 for unauthenticated requests', function (): void {
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'user_id' => $user->getKey()]);
+        $workspace = cronWorkspaceFor($user);
+        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
         $cron = ChatCron::factory()->forChat($chat)->create();
 
         $this->getJson("/api/v1/workspaces/{$workspace->getKey()}/crons/{$cron->getKey()}")

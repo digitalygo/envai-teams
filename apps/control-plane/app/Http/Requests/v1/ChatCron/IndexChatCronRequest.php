@@ -28,6 +28,8 @@ final class IndexChatCronRequest extends FormRequest
             'origin_chat_id' => ['sometimes', 'string', 'max:30'],
             'status' => ['sometimes', 'string', Rule::in([ChatCronStatus::Active->value, ChatCronStatus::Completed->value])],
             'workspace_id' => ['prohibited'],
+            'project_id' => ['prohibited'],
+            'api_key_id' => ['prohibited'],
             'user_id' => ['prohibited'],
         ];
     }

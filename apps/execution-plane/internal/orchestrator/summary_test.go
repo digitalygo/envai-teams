@@ -30,7 +30,7 @@ func TestSummaryRunnerSendsCompleteSourceWithoutToolsOrSamplingAndMetersFileScop
 	client.SetUsageRecorder(recorder, "account")
 	runner := &SummaryRunner{Provider: client, MaxInputBytes: 4096}
 	content := strings.Repeat("complete source line\n", 32) + "last source line"
-	result, err := runner.Summarize(context.Background(), wiki.Actor{UserID: "usr_a", WorkspaceID: "wsp_a", OperationID: "wop_a", ClaimToken: "claim", Fence: 4, Phase: "inbox"}, wiki.SummaryRequest{FileID: "wsrc_a", SourceChecksum: summaryChecksum(content), SourceRevision: 1, Content: content, Model: "scaledown/summarize", PromptVersion: "wiki-summary-v1"})
+	result, err := runner.Summarize(context.Background(), wiki.Actor{ProjectID: "prj_a", APIKeyID: "key_a", WorkspaceID: "wsp_a", OperationID: "wop_a", ClaimToken: "claim", Fence: 4, Phase: "inbox"}, wiki.SummaryRequest{FileID: "wsrc_a", SourceChecksum: summaryChecksum(content), SourceRevision: 1, Content: content, Model: "scaledown/summarize", PromptVersion: "wiki-summary-v1"})
 	if err != nil || result.Description != "  Authoritative catalog description.  " || result.InvocationID == "" {
 		t.Fatal(result, err)
 	}
@@ -65,7 +65,7 @@ func TestSummaryRunnerSendsCompleteSourceWithoutToolsOrSamplingAndMetersFileScop
 }
 
 func TestSummaryRunnerFailsClosedOnBoundsModelAndInvalidOutput(t *testing.T) {
-	actor := wiki.Actor{UserID: "usr_a", WorkspaceID: "wsp_a", OperationID: "wop_a", ClaimToken: "claim", Fence: 1, Phase: "inbox"}
+	actor := wiki.Actor{ProjectID: "prj_a", APIKeyID: "key_a", WorkspaceID: "wsp_a", OperationID: "wop_a", ClaimToken: "claim", Fence: 1, Phase: "inbox"}
 	valid := wiki.SummaryRequest{FileID: "wsrc_a", SourceChecksum: summaryChecksum("complete source"), SourceRevision: 1, Content: "complete source", Model: "scaledown/summarize", PromptVersion: "wiki-summary-v1"}
 	for _, tc := range []struct {
 		name   string
@@ -141,7 +141,7 @@ func TestSummaryRunnerPreservesLongMultilineDescriptionVerbatim(t *testing.T) {
 	description := " \t" + strings.Repeat("界", 12001) + "\n\n" + strings.Repeat("é", 12001) + " \n"
 	runner := summaryRunnerForResponse(ProviderResponse{Message: AssistantMessage{Content: description}, InvocationID: "ainv_long"})
 	source := "complete source"
-	result, err := runner.Summarize(context.Background(), wiki.Actor{UserID: "usr_a", WorkspaceID: "wsp_a", OperationID: "wop_a", ClaimToken: "claim", Fence: 1, Phase: "inbox"}, wiki.SummaryRequest{FileID: "wsrc_a", SourceChecksum: summaryChecksum(source), SourceRevision: 1, Content: source, Model: "scaledown/summarize", PromptVersion: "wiki-summary-v2"})
+	result, err := runner.Summarize(context.Background(), wiki.Actor{ProjectID: "prj_a", APIKeyID: "key_a", WorkspaceID: "wsp_a", OperationID: "wop_a", ClaimToken: "claim", Fence: 1, Phase: "inbox"}, wiki.SummaryRequest{FileID: "wsrc_a", SourceChecksum: summaryChecksum(source), SourceRevision: 1, Content: source, Model: "scaledown/summarize", PromptVersion: "wiki-summary-v2"})
 	if err != nil || result.Description != description {
 		t.Fatalf("description was changed: runes=%d error=%v", len([]rune(result.Description)), err)
 	}
@@ -164,7 +164,7 @@ func summaryChecksum(content string) string {
 }
 
 func TestSummaryRunnerDistinguishesDefiniteAndUnknownProviderFailures(t *testing.T) {
-	actor := wiki.Actor{UserID: "usr_a", WorkspaceID: "wsp_a", OperationID: "wop_a", ClaimToken: "claim", Fence: 1, Phase: "inbox"}
+	actor := wiki.Actor{ProjectID: "prj_a", APIKeyID: "key_a", WorkspaceID: "wsp_a", OperationID: "wop_a", ClaimToken: "claim", Fence: 1, Phase: "inbox"}
 	request := wiki.SummaryRequest{FileID: "wsrc_a", SourceChecksum: summaryChecksum("source"), SourceRevision: 1, Content: "source", Model: "scaledown/summarize", PromptVersion: "wiki-summary-v1"}
 	for _, tc := range []struct {
 		name        string
@@ -219,7 +219,7 @@ func TestSummaryRunnerHonorsCancellationWithoutCallingProviderTwice(t *testing.T
 	}), MaxInputBytes: 100}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := runner.Summarize(ctx, wiki.Actor{UserID: "u", WorkspaceID: "w", OperationID: "o", ClaimToken: "c", Fence: 1, Phase: "inbox"}, wiki.SummaryRequest{FileID: "f", SourceChecksum: summaryChecksum("source"), SourceRevision: 1, Content: "source", Model: "scaledown/summarize", PromptVersion: "wiki-summary-v1"})
+	_, err := runner.Summarize(ctx, wiki.Actor{ProjectID: "prj_a", APIKeyID: "key_a", WorkspaceID: "w", OperationID: "o", ClaimToken: "c", Fence: 1, Phase: "inbox"}, wiki.SummaryRequest{FileID: "f", SourceChecksum: summaryChecksum("source"), SourceRevision: 1, Content: "source", Model: "scaledown/summarize", PromptVersion: "wiki-summary-v1"})
 	if !errors.Is(err, context.Canceled) || calls.Load() != 0 {
 		t.Fatalf("error=%v calls=%d", err, calls.Load())
 	}
@@ -245,7 +245,7 @@ func TestSummaryRunnerRejectsProviderModelMismatchAfterMetering(t *testing.T) {
 	client.SetUsageRecorder(recorder, "account")
 	runner := &SummaryRunner{Provider: client, MaxInputBytes: 100}
 	request := wiki.SummaryRequest{FileID: "wsrc_a", SourceChecksum: summaryChecksum("source"), SourceRevision: 1, Content: "source", Model: "scaledown/summarize", PromptVersion: "wiki-summary-v1"}
-	_, err := runner.Summarize(context.Background(), wiki.Actor{UserID: "usr_a", WorkspaceID: "wsp_a", OperationID: "wop_a", ClaimToken: "claim", Fence: 1, Phase: "inbox"}, request)
+	_, err := runner.Summarize(context.Background(), wiki.Actor{ProjectID: "prj_a", APIKeyID: "key_a", WorkspaceID: "wsp_a", OperationID: "wop_a", ClaimToken: "claim", Fence: 1, Phase: "inbox"}, request)
 	if wiki.ErrorCode(err) != "summary_model_mismatch" || recorder.calls != 1 || recorder.observed.Status != "completed" {
 		t.Fatalf("error=%v recorder=%+v", err, recorder)
 	}

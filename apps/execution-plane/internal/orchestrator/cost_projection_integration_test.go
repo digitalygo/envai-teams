@@ -125,7 +125,7 @@ func TestLateOwnCostDoesNotMutateDurableTerminal(t *testing.T) {
 			case <-time.After(3 * time.Second):
 				t.Fatal("late completion stuck")
 			}
-			summary, err := rec.Summary(context.Background(), usage.Scope{UserID: req.UserID, WorkspaceID: req.WorkspaceID, ChatID: req.ChatID, OriginType: "turn", OriginID: req.CompletionID})
+			summary, err := rec.Summary(context.Background(), usage.Scope{ProjectID: req.ProjectID, APIKeyID: req.APIKeyID, WorkspaceID: req.WorkspaceID, ChatID: req.ChatID, OriginType: "turn", OriginID: req.CompletionID})
 			if err != nil || summary.Status != "complete" || len(summary.Totals) != 1 || summary.Totals[0].Amount != "0.125000000000" {
 				t.Fatal(summary, err)
 			}

@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/cron"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
 const cronToolName = "cron"
@@ -304,32 +305,44 @@ func (rt *Runtime) executeCronTool(ctx context.Context, st *turnState, ref *Agen
 			result = StructuredToolError("configuration_error", "cron service is not configured")
 			isError = true
 		} else {
-			argsJSON, marshalErr := json.Marshal(parsed)
-			if marshalErr != nil {
-				result = StructuredToolError("invalid_args", "cron arguments are invalid")
+			scope, hasScope := usage.FromContext(ctx)
+			if !hasScope || scope.ProjectID != st.req.ProjectID || scope.APIKeyID != st.req.APIKeyID || scope.WorkspaceID != st.req.WorkspaceID || scope.ChatID != st.req.ChatID || scope.OriginType != "turn" || scope.OriginID != st.turnID || !cron.ValidID(scope.ClaimToken, "claim") || scope.ClaimFence < 1 {
+				result = StructuredToolError("permission_denied", "cron turn provenance is unavailable")
+				isError = true
+			} else if authErr := st.reauthorizeAdmission(); authErr != nil {
+				result = StructuredToolError("authorization_revoked", "cron turn authorization is no longer active")
 				isError = true
 			} else {
-				response, callErr := caller.CallTool(ctx, cron.ToolRequest{
-					UserID:       st.req.UserID,
-					WorkspaceID:  st.req.WorkspaceID,
-					OriginChatID: st.req.ChatID,
-					AgentID:      agent.ID,
-					TurnID:       st.turnID,
-					CallID:       callID,
-					Args:         argsJSON,
-				})
-				if callErr != nil {
-					code := "cron_service_error"
-					var remote *cron.Error
-					if errors.As(callErr, &remote) && remote.Code != "" {
-						code = remote.Code
-					} else if errors.Is(callErr, cron.ErrNotConfigured) {
-						code = "configuration_error"
-					}
-					result = StructuredToolError(code, "cron operation failed")
+				argsJSON, marshalErr := json.Marshal(parsed)
+				if marshalErr != nil {
+					result = StructuredToolError("invalid_args", "cron arguments are invalid")
 					isError = true
 				} else {
-					result = string(response)
+					response, callErr := caller.CallTool(ctx, cron.ToolRequest{
+						ProjectID:    scope.ProjectID,
+						APIKeyID:     scope.APIKeyID,
+						ClaimToken:   scope.ClaimToken,
+						Fence:        scope.ClaimFence,
+						WorkspaceID:  scope.WorkspaceID,
+						OriginChatID: scope.ChatID,
+						AgentID:      agent.ID,
+						TurnID:       scope.OriginID,
+						CallID:       callID,
+						Args:         argsJSON,
+					})
+					if callErr != nil {
+						code := "cron_service_error"
+						var remote *cron.Error
+						if errors.As(callErr, &remote) && remote.Code != "" {
+							code = remote.Code
+						} else if errors.Is(callErr, cron.ErrNotConfigured) {
+							code = "configuration_error"
+						}
+						result = StructuredToolError(code, "cron operation failed")
+						isError = true
+					} else {
+						result = string(response)
+					}
 				}
 			}
 		}

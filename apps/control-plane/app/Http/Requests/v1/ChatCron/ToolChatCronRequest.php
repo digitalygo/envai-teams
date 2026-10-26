@@ -16,12 +16,15 @@ use InvalidArgumentException;
 final class ToolChatCronRequest extends FormRequest
 {
     private const array ROUTING_FIELDS = [
-        'user_id',
+        'project_id',
+        'api_key_id',
         'workspace_id',
         'origin_chat_id',
         'agent_id',
         'turn_id',
         'call_id',
+        'claim_token',
+        'fence',
         'args',
     ];
 
@@ -33,12 +36,15 @@ final class ToolChatCronRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'user_id' => ['required', 'string', 'max:30'],
+            'project_id' => ['required', 'string', 'max:30'],
+            'api_key_id' => ['required', 'string', 'max:30'],
             'workspace_id' => ['required', 'string', 'max:30'],
             'origin_chat_id' => ['required', 'string', 'max:30'],
             'agent_id' => ['required', 'string', 'max:31'],
             'turn_id' => ['required', 'string', 'max:128'],
             'call_id' => ['required', 'string', 'max:128'],
+            'claim_token' => ['required', 'string', 'min:1', 'max:128'],
+            'fence' => ['required', 'integer', 'min:1', 'max:'.PHP_INT_MAX],
             'args' => [
                 'required',
                 'array',

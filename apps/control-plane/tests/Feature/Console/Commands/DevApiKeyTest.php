@@ -44,9 +44,10 @@ describe('DevApiKey command', function (): void {
         $user = User::query()->firstOrFail();
         $apiKey = ApiKey::query()->firstOrFail();
 
-        expect($user->email)->toMatch('/^dev\+[A-Z0-9]{26}@example\.com$/');
+        expect($user->email)->toMatch('/^dev\+[a-z0-9]{26}@example\.com$/');
         expect($user->name)->toBe('Dev test user');
-        expect($apiKey->user_id)->toBe($user->getKey());
+        expect($apiKey->created_by_user_id)->toBe($user->getKey());
+        expect($apiKey->project_id)->not->toBeNull();
         expect($apiKey->name)->toBe('dev test key');
 
         $output = Artisan::output();
@@ -62,13 +63,13 @@ describe('DevApiKey command', function (): void {
         Artisan::call('dev:api-key');
 
         $token = devApiKeyTokenFromOutput(Artisan::output());
-        $user = User::query()->firstOrFail();
+        $apiKey = ApiKey::query()->firstOrFail();
 
         expect($token)->toStartWith('envai_sk_');
         $resolved = app(ApiKeyGuard::class)->verify($token);
 
         expect($resolved)->not->toBeNull();
-        expect($resolved->getKey())->toBe($user->getKey());
+        expect($resolved->projectId())->toBe($apiKey->project_id);
     });
 
     it('honours the never expiry with no exp claim', function (): void {
@@ -125,7 +126,7 @@ describe('DevApiKey command', function (): void {
         $usersBefore = User::query()->count();
 
         $exitCode = Artisan::call('dev:api-key', [
-            '--email' => 'existing@example.com',
+            '--email' => 'Existing@Example.COM',
             '--name' => 'existing key',
         ]);
 
@@ -134,7 +135,8 @@ describe('DevApiKey command', function (): void {
         expect(ApiKey::query()->count())->toBe(1);
 
         $apiKey = ApiKey::query()->firstOrFail();
-        expect($apiKey->user_id)->toBe($existing->getKey());
+        expect($apiKey->created_by_user_id)->toBe($existing->getKey());
+        expect($apiKey->project_id)->not->toBeNull();
         expect($apiKey->name)->toBe('existing key');
 
         $output = Artisan::output();

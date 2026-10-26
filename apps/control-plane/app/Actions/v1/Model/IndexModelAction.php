@@ -9,7 +9,7 @@ use App\Http\Resources\v1\Model\ModelCatalogResource;
 use App\Models\LlmModel;
 use App\Models\ModelDefault;
 use App\Models\Team;
-use App\Models\User;
+use App\Services\Tenancy\ProjectContext;
 use Illuminate\Http\JsonResponse;
 use Lorisleiva\Actions\Concerns\AsAction;
 
@@ -20,7 +20,7 @@ final class IndexModelAction
     /**
      * @return array<string, mixed>
      */
-    public function handle(User $user): array
+    public function handle(ProjectContext $context): array
     {
         $models = LlmModel::query()
             ->upstreamAvailable()
@@ -57,11 +57,13 @@ final class IndexModelAction
             ];
         }
 
-        $teams = Team::query()
-            ->where('user_id', $user->getKey())
-            ->orderBy('created_at')
-            ->orderBy('id')
-            ->get();
+        $teams = $context->projectIdOrNull() === null
+            ? collect()
+            : Team::query()
+                ->where('project_id', $context->projectId())
+                ->orderBy('created_at')
+                ->orderBy('id')
+                ->get();
 
         foreach ($teams as $team) {
             $data[] = [
@@ -88,8 +90,8 @@ final class IndexModelAction
         ];
     }
 
-    public function asController(IndexModelRequest $request): JsonResponse
+    public function asController(IndexModelRequest $request, ProjectContext $context): JsonResponse
     {
-        return (new ModelCatalogResource($this->handle($request->user())))->response();
+        return (new ModelCatalogResource($this->handle($context)))->response();
     }
 }

@@ -19,6 +19,7 @@ final class IndexChatCronAction
     public function handle(Workspace $workspace, array $filters): EloquentCollection
     {
         return ChatCron::query()
+            ->where('project_id', $workspace->project_id)
             ->where('workspace_id', $workspace->getKey())
             ->where('status', '!=', ChatCronStatus::Cancelled->value)
             ->when(

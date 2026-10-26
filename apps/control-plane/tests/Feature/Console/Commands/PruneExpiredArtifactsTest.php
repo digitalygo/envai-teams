@@ -2,12 +2,14 @@
 
 declare(strict_types=1);
 
+use App\Models\ApiKey;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationDeliveryEvent;
 use App\Models\ImageGenerationProviderEvent;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
 use App\Models\MediaStorageObject;
+use App\Models\Project;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\Media\Contracts\MediaKeyStore;
 use App\Services\Media\GenerationPurgeService;
@@ -28,9 +30,20 @@ beforeEach(function (): void {
     app()->instance(MediaKeyStore::class, $this->keys);
 });
 
+function scopedPurgeRequest(): ImageGenerationRequestRecord
+{
+    $project = Project::factory()->create();
+    $apiKey = ApiKey::factory()->for($project)->create();
+    $record = new ImageGenerationRequestRecord;
+    $record->project_id = (string) $project->getKey();
+    $record->api_key_id = (string) $apiKey->getKey();
+
+    return $record;
+}
+
 function expiredRequest(string $status = 'succeeded'): ImageGenerationRequestRecord
 {
-    $record = new ImageGenerationRequestRecord;
+    $record = scopedPurgeRequest();
     $record->model = 'test/model';
     $record->status = GenerationStatus::from($status);
     $record->expires_at = now()->subMinute();
@@ -163,7 +176,7 @@ it('isolates a per-row reclamation failure so the next row still completes', fun
 it('hard-deletes an expired unbound upload and its staging key', function (): void {
     Storage::disk('local')->put('media/v1/local/uploads/upl/original.enc', 'ciphertext');
 
-    $upload = ImageUploadRecord::query()->create([
+    $upload = ImageUploadRecord::factory()->create([
         'disk' => 'local',
         'file_path' => 'media/v1/local/uploads/upl/original.enc',
         'mime_type' => 'image/png',
@@ -185,7 +198,9 @@ it('cascades a bound upload and journals its object without an independent deadl
     $record = expiredRequest();
     $requestId = (string) $record->getKey();
 
-    $upload = ImageUploadRecord::query()->create([
+    $upload = ImageUploadRecord::factory()->create([
+        'project_id' => $record->project_id,
+        'api_key_id' => $record->api_key_id,
         'request_id' => $requestId,
         'disk' => 'local',
         'file_path' => 'media/v1/local/uploads/bound/original.enc',
@@ -206,13 +221,13 @@ it('cascades a bound upload and journals its object without an independent deadl
 });
 
 it('does not purge an active generation or an active staged upload', function (): void {
-    $record = new ImageGenerationRequestRecord;
+    $record = scopedPurgeRequest();
     $record->model = 'test/model';
     $record->status = GenerationStatus::Succeeded;
     $record->expires_at = now()->addHour();
     $record->save();
 
-    $upload = ImageUploadRecord::query()->create([
+    $upload = ImageUploadRecord::factory()->create([
         'disk' => 'local',
         'file_path' => 'media/v1/local/uploads/active/original.enc',
         'mime_type' => 'image/png',
@@ -245,12 +260,14 @@ it('emits only aggregate counts without content, keys or exception text', functi
 });
 
 it('keeps a bound upload out of the staging purge when a binding wins the race', function (): void {
-    $record = new ImageGenerationRequestRecord;
+    $record = scopedPurgeRequest();
     $record->model = 'test/model';
     $record->expires_at = now()->addHour();
     $record->save();
 
-    $upload = ImageUploadRecord::query()->create([
+    $upload = ImageUploadRecord::factory()->create([
+        'project_id' => $record->project_id,
+        'api_key_id' => $record->api_key_id,
         'disk' => 'local',
         'file_path' => 'media/v1/local/uploads/raced/original.enc',
         'mime_type' => 'image/png',

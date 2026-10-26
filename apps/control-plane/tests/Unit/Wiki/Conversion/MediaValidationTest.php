@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+require_once __DIR__.'/../../../Support/ConversionFixtures.php';
+
 use App\Jobs\Wiki\ConvertWikiSource;
 use App\Services\Wiki\Conversion\AudioPreparer;
 use App\Services\Wiki\Conversion\ConversionException;

@@ -58,7 +58,7 @@ describe('NanoBanana2', function (): void {
     });
 
     it('sanitizes failure payload not leaking raw provider error text', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = 'test-token';
@@ -94,7 +94,7 @@ describe('NanoBanana2', function (): void {
     });
 
     it('sanitizes failure with null error field', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = 'test-token';
@@ -1194,14 +1194,12 @@ describe('RecraftV4Pro', function (): void {
 describe('Pricing', function (): void {
     function makeRecordWithPayload(string $model, array $effectivePayload, int $imageCount = 1): ImageGenerationRequestRecord
     {
-        $record = new ImageGenerationRequestRecord;
-        $record->model = $model;
-        $record->webhook_url = 'https://example.com/webhook';
-        $record->callback_token = 'test-token';
-        $record->effective_payload = $effectivePayload;
-        $record->save();
-
-        return $record;
+        return ImageGenerationRequestRecord::factory()->create([
+            'model' => $model,
+            'webhook_url' => 'https://example.com/webhook',
+            'callback_token' => 'test-token',
+            'effective_payload' => $effectivePayload,
+        ]);
     }
 
     function makeResponse(int $imageCount): ImageGenerationResponseData

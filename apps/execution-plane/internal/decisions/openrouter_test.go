@@ -39,7 +39,7 @@ func (l *ledger) Finish(_ context.Context, _ usage.Intent, observation usage.Obs
 	return nil
 }
 func decisionContext() context.Context {
-	return usage.WithScope(context.Background(), usage.Scope{UserID: "usr_a", WorkspaceID: "wsp_a", OriginType: "wiki_operation", OriginID: "wop_a", Purpose: "classification"})
+	return usage.WithScope(context.Background(), usage.Scope{ProjectID: "prj_a", APIKeyID: "key_a", WorkspaceID: "wsp_a", OriginType: "wiki_operation", OriginID: "wop_a", Purpose: "classification"})
 }
 func choiceRequest() Request {
 	return Request{State: map[string]any{"source": "complete raw text"}, Questions: map[string]Question{"source": {Type: "choice", Instructions: "Choose", Criteria: map[string]string{"cat_a": "Category A", "new_category": "None fits"}}}}

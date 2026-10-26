@@ -17,15 +17,17 @@ final class ChatCronAdmitter
 {
     public function __construct(
         private readonly ChatCronLocking $locking,
+        private readonly ChatCronOriginAccess $originAccess,
     ) {}
 
     public function admit(
         ChatCronOccurrence $occurrence,
         string $leaseToken,
         string $turnId,
+        string $executionApiKeyId,
         ChatCronDispatchMode $dispatchMode,
     ): ChatCronAdmission {
-        return DB::transaction(function () use ($occurrence, $leaseToken, $turnId, $dispatchMode): ChatCronAdmission {
+        return DB::transaction(function () use ($occurrence, $leaseToken, $turnId, $executionApiKeyId, $dispatchMode): ChatCronAdmission {
             [$cron, $locked] = $this->locking->lockOccurrence($occurrence->getKey());
 
             if ($cron === null || $locked === null) {
@@ -40,20 +42,39 @@ final class ChatCronAdmitter
                 throw CronApiException::conflict('occurrence_terminal');
             }
 
+            $this->originAccess->assertActiveCronOrigin($cron);
             $this->assertLease($locked, $leaseToken);
             $this->assertTargetScope($cron, $locked);
 
-            if ($turnId === '') {
+            if ($turnId === '' || $executionApiKeyId === '') {
                 throw CronApiException::conflict('occurrence_receipt_invalid');
             }
 
+            $targetChatId = ChatCronOccurrenceSettings::targetChatId($cron, $locked);
+
+            if ($targetChatId === null) {
+                throw CronApiException::conflict('occurrence_destination_conflict');
+            }
+
+            $this->originAccess->assertAdmittedTurn(
+                $cron,
+                $turnId,
+                $executionApiKeyId,
+                $dispatchMode,
+                $targetChatId,
+            );
+
             $affected = ChatCronOccurrence::query()
                 ->whereKey($locked->getKey())
+                ->where('project_id', $cron->project_id)
+                ->where('api_key_id', $cron->api_key_id)
+                ->whereNull('execution_api_key_id')
                 ->where('status', ChatCronOccurrenceStatus::Dispatching->value)
                 ->where('lease_token', $leaseToken)
                 ->where('lease_expires_at', '>', now())
                 ->update([
                     'status' => ChatCronOccurrenceStatus::Admitted->value,
+                    'execution_api_key_id' => $executionApiKeyId,
                     'turn_id' => $turnId,
                     'dispatch_mode' => $dispatchMode->value,
                     'lease_token' => null,
@@ -91,8 +112,9 @@ final class ChatCronAdmitter
         if ($occurrence->destination_chat_id === null
             || ! Chat::query()
                 ->whereKey($occurrence->destination_chat_id)
+                ->where('project_id', $cron->project_id)
                 ->where('workspace_id', $cron->workspace_id)
-                ->where('user_id', $cron->user_id)
+                ->where('team_id', $cron->team_id)
                 ->exists()) {
             throw CronApiException::conflict('occurrence_destination_conflict');
         }

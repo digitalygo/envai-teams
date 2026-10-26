@@ -6,12 +6,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 )
 
 var (
-	ErrDeliveryInboxFull = orchestrator.ErrDeliveryInboxFull
-	ErrDeliveryCancelled = errors.New("chat: active turn is cancelling")
+	ErrDeliveryInboxFull  = orchestrator.ErrDeliveryInboxFull
+	ErrDeliveryCancelled  = errors.New("chat: active turn is cancelling")
+	ErrCronTargetNotFresh = errors.New("chat: cron target is not fresh")
 )
 
 type DeliveryMode string
@@ -23,10 +25,27 @@ const (
 
 type AdmissionCallback func(context.Context, string, DeliveryMode, *orchestrator.Event) error
 
+type DeliveryAdmission struct {
+	ProjectID         string
+	ExecutionAPIKeyID string
+}
+
+type deliveryAdmissionKey struct{}
+
+func DeliveryAdmissionFromContext(ctx context.Context) (DeliveryAdmission, bool) {
+	admission, ok := ctx.Value(deliveryAdmissionKey{}).(DeliveryAdmission)
+	return admission, ok
+}
+
+func withDeliveryAdmission(ctx context.Context, admission DeliveryAdmission) context.Context {
+	return context.WithValue(ctx, deliveryAdmissionKey{}, admission)
+}
+
 type DeliveryOptions struct {
-	Event     *orchestrator.Event
-	Admission AdmissionCallback
-	Source    string
+	Event        *orchestrator.Event
+	Admission    AdmissionCallback
+	Source       string
+	RequireFresh bool
 }
 
 func isReservedDeliveryEvent(eventType string) bool {
@@ -80,6 +99,19 @@ func (c *Chat) DeliverSynthetic(ctx context.Context, message string, options Del
 	c.deliveryMu.Lock()
 	defer c.deliveryMu.Unlock()
 
+	if options.RequireFresh {
+		c.mu.Lock()
+		invalidated := c.invalidated
+		fresh := !c.turnInProgress && len(c.history) == 0
+		c.mu.Unlock()
+		if invalidated {
+			return "", false, ErrChatNotFound
+		}
+		if !fresh {
+			return "", false, ErrCronTargetNotFresh
+		}
+	}
+
 	for {
 		if c.manager.isDraining() {
 			return "", false, ErrDraining
@@ -95,7 +127,9 @@ func (c *Chat) DeliverSynthetic(ctx context.Context, message string, options Del
 			c.lastActivity = time.Now()
 			c.mu.Unlock()
 			if options.Admission != nil {
-				if err := options.Admission(ctx, turnID, DeliveryModeNewTurn, options.Event); err != nil {
+				identity, _ := auth.IdentityFromContext(ctx)
+				admissionCtx := withDeliveryAdmission(ctx, DeliveryAdmission{ProjectID: c.projectID, ExecutionAPIKeyID: identity.KeyID})
+				if err := options.Admission(admissionCtx, turnID, DeliveryModeNewTurn, options.Event); err != nil {
 					return "", false, err
 				}
 			}
@@ -109,6 +143,7 @@ func (c *Chat) DeliverSynthetic(ctx context.Context, message string, options Del
 		}
 
 		turnID := c.currentTurnID
+		executionAPIKeyID := c.currentTurnAPIKeyID
 		inbox := c.deliveryInbox
 		turnCtx := c.turnCtx
 		done := c.turnDone
@@ -128,7 +163,8 @@ func (c *Chat) DeliverSynthetic(ctx context.Context, message string, options Del
 			if options.Admission == nil {
 				return nil
 			}
-			return options.Admission(admitCtx, turnID, DeliveryModeInjected, options.Event)
+			trustedAdmissionCtx := withDeliveryAdmission(admitCtx, DeliveryAdmission{ProjectID: c.projectID, ExecutionAPIKeyID: executionAPIKeyID})
+			return options.Admission(trustedAdmissionCtx, turnID, DeliveryModeInjected, options.Event)
 		}, func(accepted orchestrator.SyntheticInput) {
 			c.mu.Lock()
 			message := orchestrator.Message{Role: "user", Content: accepted.Content}

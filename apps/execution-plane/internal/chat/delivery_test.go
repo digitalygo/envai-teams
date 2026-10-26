@@ -11,6 +11,7 @@ import (
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 )
 
 type deliveryContextKey struct{}
@@ -19,6 +20,29 @@ type cancelOnSecondErr struct {
 	context.Context
 	cancel context.CancelFunc
 	checks atomic.Int32
+}
+
+type deliveryResolverGate struct {
+	*fakeResolver
+	entered chan struct{}
+	release chan struct{}
+	gate    bool
+}
+
+func (r *deliveryResolverGate) ResolveTeam(ctx context.Context, projectID, workspaceID, chatID string) (orchestrator.TeamDefinition, error) {
+	if !r.gate {
+		return r.fakeResolver.ResolveTeam(ctx, projectID, workspaceID, chatID)
+	}
+	select {
+	case r.entered <- struct{}{}:
+	default:
+	}
+	select {
+	case <-r.release:
+		return r.fakeResolver.ResolveTeam(ctx, projectID, workspaceID, chatID)
+	case <-ctx.Done():
+		return orchestrator.TeamDefinition{}, ctx.Err()
+	}
 }
 
 func (ctx *cancelOnSecondErr) Err() error {
@@ -49,7 +73,7 @@ func TestDeliverSyntheticCallbackFailureHasNoSideEffects(t *testing.T) {
 	c := getTestChat(t, mgr)
 	boom := errors.New("ledger rejected")
 
-	if err := c.StartTurn(context.Background(), "initial"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "initial"); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForCall(t, provider, 1)
@@ -83,15 +107,35 @@ func TestDeliverSyntheticCallbackFailureHasNoSideEffects(t *testing.T) {
 
 func TestDeliverSyntheticImmediatelyAfterStartUsesActiveInbox(t *testing.T) {
 	provider := newBlockingProvider()
-	mgr, _ := newTestManager(t, provider, DefaultConfig())
+	resolver := &deliveryResolverGate{
+		fakeResolver: &fakeResolver{team: testTeam(), model: testModel},
+		entered:      make(chan struct{}, 1),
+		release:      make(chan struct{}),
+	}
+	runtime := orchestrator.NewRuntime(resolver, provider, subagent.Config{SubagentDepth: 1})
+	mgr := NewManager(runtime, resolver, DefaultConfig())
+	t.Cleanup(mgr.Close)
 	c := getTestChat(t, mgr)
-	if err := c.StartTurn(context.Background(), "initial"); err != nil {
+	resolver.gate = true
+	var releaseOnce sync.Once
+	releaseResolver := func() { releaseOnce.Do(func() { close(resolver.release) }) }
+	defer releaseResolver()
+	if err := c.StartTurn(testAuthContext(), "initial"); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
+	}
+	select {
+	case <-resolver.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("turn did not reach the pre-request boundary")
 	}
 	turnID, injected, err := c.DeliverSynthetic(context.Background(), "starting-window input", DeliveryOptions{})
 	if err != nil || !injected || turnID != c.TurnID() {
 		t.Fatalf("DeliverSynthetic() = %q, %v, %v", turnID, injected, err)
 	}
+	if provider.CallCount() != 0 {
+		t.Fatalf("provider calls before releasing the pre-request boundary = %d", provider.CallCount())
+	}
+	releaseResolver()
 	waitForCall(t, provider, 1)
 	calls := provider.RecordedMessages()
 	users := make([]orchestrator.Message, 0)
@@ -111,7 +155,7 @@ func TestDeliverSyntheticInjectsInActiveTurnAndMirrorsHistoryOnce(t *testing.T) 
 	provider := newBlockingProvider()
 	mgr, _ := newTestManager(t, provider, DefaultConfig())
 	c := getTestChat(t, mgr)
-	if err := c.StartTurn(context.Background(), "initial"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "initial"); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForCall(t, provider, 1)
@@ -205,7 +249,7 @@ func TestDeliverSyntheticStartsIdleTurnAndOrdersEventAfterStart(t *testing.T) {
 	var gotMode DeliveryMode
 	var gotCallbackID string
 	event := orchestrator.NewEvent(orchestrator.EventAgentArtifact, nil, map[string]any{"turn_id": "stale", "dispatch_mode": "premature"})
-	turnID, injected, err := c.DeliverSynthetic(context.Background(), "scheduled prompt", DeliveryOptions{
+	turnID, injected, err := c.DeliverSynthetic(testAuthContext(), "scheduled prompt", DeliveryOptions{
 		Event:  &event,
 		Source: "cron",
 		Admission: func(_ context.Context, id string, mode DeliveryMode, acceptedEvent *orchestrator.Event) error {
@@ -250,7 +294,7 @@ func TestDeliverSyntheticRejectsFullInboxBeforeCallback(t *testing.T) {
 	provider := newBlockingProvider()
 	mgr, _ := newTestManager(t, provider, DefaultConfig())
 	c := getTestChat(t, mgr)
-	if err := c.StartTurn(context.Background(), "initial"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "initial"); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForCall(t, provider, 1)
@@ -311,7 +355,7 @@ func TestStartTurnRejectsBusyChatWhileAdmissionCallbackWaits(t *testing.T) {
 	var providerReleaseOnce sync.Once
 	releaseProvider := func() { providerReleaseOnce.Do(func() { close(provider.release) }) }
 	defer releaseProvider()
-	if err := c.StartTurn(context.Background(), "initial"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "initial"); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForCall(t, provider, 1)
@@ -354,7 +398,7 @@ func TestDeliverSyntheticCancellationCancelsAdmissionCallback(t *testing.T) {
 	provider := newBlockingProvider()
 	mgr, _ := newTestManager(t, provider, DefaultConfig())
 	c := getTestChat(t, mgr)
-	if err := c.StartTurn(context.Background(), "initial"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "initial"); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForCall(t, provider, 1)
@@ -371,7 +415,7 @@ func TestDeliverSyntheticCancellationCancelsAdmissionCallback(t *testing.T) {
 		delivered <- err
 	}()
 	<-entered
-	if err := c.CancelTurn(); err != nil {
+	if err := c.CancelTurn(testAPIKeyID); err != nil {
 		t.Fatalf("CancelTurn() error = %v", err)
 	}
 	if err := <-delivered; !errors.Is(err, ErrDeliveryCancelled) {
@@ -396,7 +440,7 @@ func TestConcurrentSyntheticDeliveriesRemainOrderedAndIndependent(t *testing.T) 
 	provider := newBlockingProvider()
 	mgr, _ := newTestManager(t, provider, DefaultConfig())
 	c := getTestChat(t, mgr)
-	if err := c.StartTurn(context.Background(), "initial"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "initial"); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForCall(t, provider, 1)
@@ -480,7 +524,7 @@ func TestSyntheticAcceptancePersistsMirroredHistory(t *testing.T) {
 	store := newFakeContextStore()
 	mgr, _ := newTestManager(t, provider, Config{ContextStore: store})
 	c := getTestChat(t, mgr)
-	if err := c.StartTurn(context.Background(), "initial"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "initial"); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForCall(t, provider, 1)
@@ -539,7 +583,7 @@ func TestNewTurnAdmissionCommitsAfterRequestCancellation(t *testing.T) {
 	provider := newBlockingProvider()
 	mgr, _ := newTestManager(t, provider, DefaultConfig())
 	c := getTestChat(t, mgr)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(testAuthContext())
 	defer cancel()
 	var durableAdmission atomic.Bool
 	turnID, injected, err := c.DeliverSynthetic(ctx, "durably accepted", DeliveryOptions{
@@ -570,7 +614,7 @@ func TestNewTurnAdmissionCommitsAfterRequestCancellation(t *testing.T) {
 	if accepted != 1 {
 		t.Fatalf("accepted prompt occurrences = %d, want 1", accepted)
 	}
-	if err := c.CancelTurn(); err != nil {
+	if err := c.CancelTurn(testAPIKeyID); err != nil {
 		t.Fatalf("CancelTurn() error = %v", err)
 	}
 	waitForEventType(t, c, orchestrator.EventTurnCancelled)
@@ -617,7 +661,7 @@ func TestDeliverSyntheticCannotOverrideTurnLifecycleEvents(t *testing.T) {
 		orchestrator.EventPing,
 	} {
 		event := orchestrator.NewEvent(eventType, nil, map[string]any{})
-		turnID, injected, err := c.DeliverSynthetic(context.Background(), "scheduled prompt", DeliveryOptions{Event: &event})
+		turnID, injected, err := c.DeliverSynthetic(testAuthContext(), "scheduled prompt", DeliveryOptions{Event: &event})
 		if err != nil || injected || turnID == "" {
 			t.Fatalf("DeliverSynthetic(%q) = %q, %v, %v", eventType, turnID, injected, err)
 		}

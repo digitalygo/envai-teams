@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace App\Console\Commands;
 
+use App\Models\Company;
+use App\Models\CompanyMembership;
+use App\Models\Project;
 use App\Models\User;
 use App\Services\Auth\ApiKeyService;
 use Illuminate\Console\Command;
@@ -50,7 +53,33 @@ final class DevApiKey extends Command
             ]);
         }
 
-        [$apiKey, $token] = $this->apiKeys->create(
+        $company = Company::query()
+            ->whereHas('memberships', fn ($query) => $query->where('user_id', $user->getKey())->where('role', 'admin'))
+            ->orderBy('created_at')
+            ->first();
+
+        if ($company === null) {
+            $company = new Company(['name' => 'Dev workspace']);
+            $company->forceFill(['created_by_user_id' => $user->getKey()])->save();
+            CompanyMembership::query()->create([
+                'company_id' => $company->getKey(),
+                'user_id' => $user->getKey(),
+                'role' => 'admin',
+            ]);
+        }
+
+        $project = Project::query()
+            ->where('company_id', $company->getKey())
+            ->where('name', 'Dev project')
+            ->first();
+
+        if ($project === null) {
+            $project = new Project(['name' => 'Dev project', 'description' => 'Local development project.']);
+            $project->forceFill(['company_id' => $company->getKey()])->save();
+        }
+
+        [$apiKey, $token] = $this->apiKeys->createForProject(
+            $project,
             $user,
             (string) $this->option('name'),
             null,
@@ -60,6 +89,7 @@ final class DevApiKey extends Command
         $rows = [
             ['user id', $user->getKey()],
             ['email', $user->email],
+            ['project id', $project->getKey()],
         ];
 
         if ($email === null) {

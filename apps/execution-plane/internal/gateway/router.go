@@ -17,6 +17,7 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/trace"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/vfsguard"
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -64,11 +65,8 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 	store := orchestrator.NewStore(pool)
 	rt := orchestrator.NewRuntime(store, provider, subCfg)
 	rt.SetChatTitleStore(store)
+	contentGuard := vfsguard.NewGuard(pool, vfsguard.DefaultLockWait)
 
-	// Client tools wiring: the user registry is ALWAYS installed so
-	// the runtime resolves the registered tools of every calling user (DRC
-	// client tools §runtime resolution); the request signer is optional
-	// and its absence never blocks the gateway (see wireClientTools).
 	ctw := wireClientTools(pool, os.Getenv("EXECUTION_SIGNING_KEK"))
 	rt.SetClientToolsRegistry(ctw.registry)
 	cronConfig := cron.ConfigFromEnv()
@@ -89,7 +87,7 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 		}
 		_, wikiShutdown, err = wireUsage(ctx, rt, provider, pool, account)
 	} else {
-		wikiShutdown, err = wireWiki(ctx, rt, provider, pool)
+		wikiShutdown, err = wireWiki(ctx, rt, provider, pool, contentGuard)
 	}
 	if err != nil {
 		return nil, nil, err
@@ -105,13 +103,15 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 	// limited Go role and never run DDL.
 	mgrCfg.Trace = trace.NewAsyncWriter(trace.NewPGWriter(pool), trace.AsyncConfigFromEnv())
 	mgrCfg.ContextStore = chatcontext.NewStore(pool)
+	mgrCfg.ContentGuard = contentGuard
+	mgrCfg.ParentLiveness = db
+	mgrCfg.LifecycleContext = ctx
 	// RequestSigner signs the canonical payload of every client tool
 	// request of the chat (DRC client tools §signature): nil leaves the
 	// broker fail-closed with clienttools.ErrSignerNotConfigured.
 	mgrCfg.RequestSigner = ctw.signer
-	mgr := chat.NewManager(rt, store, mgrCfg)
 
-	api := &api{mgr: mgr, authDB: db, cronClient: cronClient, cronAuth: cron.NewAuthenticator(cronConfig.ServiceSecret)}
+	api := &api{authDB: db, cronClient: cronClient, cronAuth: cron.NewAuthenticator(cronConfig.ServiceSecret)}
 	if mode == productionRouter {
 		base := os.Getenv("CHAT_ATTACHMENTS_CONTROL_URL")
 		token := os.Getenv("CHAT_ATTACHMENTS_SERVICE_TOKEN")
@@ -120,6 +120,12 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 		}
 		if os.Getenv("CHAT_ATTACHMENTS_ENABLED") == "true" {
 			if api.messageInputs == nil {
+				if mgrCfg.Trace != nil {
+					mgrCfg.Trace.Close()
+				}
+				if wikiShutdown != nil {
+					wikiShutdown()
+				}
 				return nil, nil, fmt.Errorf("chat attachments enabled without internal service configuration")
 			}
 			api.attachments = api.messageInputs
@@ -132,6 +138,8 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 			}
 		}
 	}
+	mgr := chat.NewManager(rt, store, mgrCfg)
+	api.mgr = mgr
 
 	r := chi.NewRouter()
 
@@ -169,8 +177,6 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 	return r, mgr, nil
 }
 
-// clientToolsWiring is the result of wireClientTools: the user-scoped
-// client tool registry, always installed, and the optional request signer.
 type clientToolsWiring struct {
 	registry clienttools.Registry
 	signer   clienttools.RequestSigner
@@ -185,9 +191,6 @@ type clientToolsPool interface {
 	clienttools.RowQueryer
 }
 
-// wireClientTools builds the gateway client tool dependencies over pool.
-// The user registry is ALWAYS installed (the tool schema must be exposed
-// even when signing is disabled); the request signer is optional.
 // kekBase64 is the raw EXECUTION_SIGNING_KEK value: when empty, or present
 // but not a base64 of exactly 32 bytes, the gateway still boots with a nil
 // signer so client tool calls fail closed at request time

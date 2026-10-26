@@ -16,13 +16,11 @@ final class GetChatCronRequest extends FormRequest
     {
         $cron = $this->route('cron');
         $workspace = $this->route('workspace');
-        $user = $this->user();
-
-        if (! $cron instanceof ChatCron || ! $workspace instanceof Workspace || $user === null) {
+        if (! $cron instanceof ChatCron || ! $workspace instanceof Workspace || $this->user() === null) {
             return false;
         }
 
-        if ($cron->user_id !== $user->getKey() || $cron->workspace_id !== $workspace->getKey()) {
+        if ($cron->project_id !== $workspace->project_id || $cron->workspace_id !== $workspace->getKey()) {
             throw new NotFoundHttpException;
         }
 

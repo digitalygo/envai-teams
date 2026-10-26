@@ -17,7 +17,9 @@ final class ChatCronOccurrenceResource extends JsonResource
         return [
             'occurrence_id' => $this->getKey(),
             'cron_id' => $this->cron_id,
-            'user_id' => $cron?->user_id,
+            'project_id' => $this->project_id,
+            'api_key_id' => $this->api_key_id,
+            'execution_api_key_id' => $this->execution_api_key_id,
             'workspace_id' => $cron?->workspace_id,
             'origin_chat_id' => $cron?->origin_chat_id,
             'chat_id' => $this->destination_chat_id ?? $cron?->origin_chat_id,

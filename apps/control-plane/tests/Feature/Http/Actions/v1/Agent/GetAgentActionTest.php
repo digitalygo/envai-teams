@@ -3,14 +3,15 @@
 declare(strict_types=1);
 
 use App\Models\AgentDefinition;
-use App\Models\User;
+use App\Models\Project;
 use Illuminate\Support\Str;
 
 describe('Get Agent endpoint', function (): void {
-    it('returns an agent owned by the authenticated user', function (): void {
-        $user = User::factory()->create();
+    it('returns an agent of the authenticated project', function (): void {
+        $project = Project::factory()->create();
+        $token = projectToken($project);
         $agent = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'name' => 'Support agent',
             'description' => 'Handles support tickets',
             'system_prompt' => 'You are a support agent.',
@@ -24,12 +25,12 @@ describe('Get Agent endpoint', function (): void {
             'config' => ['temperature' => 0.2],
         ]);
 
-        $response = $this->actingAs($user)->getJson("/api/v1/agents/{$agent->getKey()}");
+        $response = $this->withToken($token)->getJson("/api/v1/agents/{$agent->getKey()}");
 
         $response
             ->assertOk()
             ->assertJsonPath('data.id', $agent->getKey())
-            ->assertJsonPath('data.user_id', $user->getKey())
+            ->assertJsonPath('data.project_id', $project->getKey())
             ->assertJsonPath('data.name', 'Support agent')
             ->assertJsonPath('data.description', 'Handles support tickets')
             ->assertJsonPath('data.system_prompt', 'You are a support agent.')
@@ -44,7 +45,8 @@ describe('Get Agent endpoint', function (): void {
             ->assertJsonStructure([
                 'data' => [
                     'id',
-                    'user_id',
+                    'project_id',
+                    'created_by_user_id',
                     'name',
                     'description',
                     'system_prompt',
@@ -62,28 +64,30 @@ describe('Get Agent endpoint', function (): void {
             ]);
     });
 
-    it('returns 403 for an agent owned by another user', function (): void {
-        $owner = User::factory()->create();
-        $intruder = User::factory()->create();
+    it('returns 404 for an agent of another project', function (): void {
+        $project = Project::factory()->create();
+        $token = projectToken($project);
+        $otherProject = Project::factory()->create();
         $agent = AgentDefinition::factory()->create([
-            'user_id' => $owner->getKey(),
+            'project_id' => $otherProject->getKey(),
             'name' => 'Secret agent',
             'system_prompt' => 'You are secret.',
         ]);
 
-        $response = $this->actingAs($intruder)->getJson("/api/v1/agents/{$agent->getKey()}");
+        $response = $this->withToken($token)->getJson("/api/v1/agents/{$agent->getKey()}");
 
         $response
-            ->assertForbidden()
-            ->assertJsonPath('error.type', 'access_denied')
+            ->assertNotFound()
+            ->assertJsonPath('error.type', 'not_found')
             ->assertJsonMissingPath('data')
             ->assertDontSee('Secret agent');
     });
 
     it('returns 404 for a non-existent agent', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
 
-        $response = $this->actingAs($user)->getJson('/api/v1/agents/agt_doesnotexist');
+        $response = $this->withToken($token)->getJson('/api/v1/agents/agt_doesnotexist');
 
         $response
             ->assertNotFound()
@@ -92,9 +96,10 @@ describe('Get Agent endpoint', function (): void {
     });
 
     it('rejects an agent route id with a foreign prefix', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
 
-        $response = $this->actingAs($user)->getJson('/api/v1/agents/team_'.Str::ulid());
+        $response = $this->withToken($token)->getJson('/api/v1/agents/team_'.Str::ulid());
 
         $response
             ->assertNotFound()
@@ -103,9 +108,10 @@ describe('Get Agent endpoint', function (): void {
     });
 
     it('rejects an agent route id with a wrong prefix', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
 
-        $response = $this->actingAs($user)->getJson('/api/v1/agents/usr_'.Str::ulid());
+        $response = $this->withToken($token)->getJson('/api/v1/agents/usr_'.Str::ulid());
 
         $response
             ->assertNotFound()
@@ -114,8 +120,8 @@ describe('Get Agent endpoint', function (): void {
     });
 
     it('returns 401 for unauthenticated requests', function (): void {
-        $user = User::factory()->create();
-        $agent = AgentDefinition::factory()->create(['user_id' => $user->getKey()]);
+        $project = Project::factory()->create();
+        $agent = AgentDefinition::factory()->create(['project_id' => $project->getKey()]);
 
         $response = $this->getJson("/api/v1/agents/{$agent->getKey()}");
 

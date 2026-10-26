@@ -3,10 +3,9 @@
 declare(strict_types=1);
 
 use App\Models\User;
-use App\Models\Workspace;
-use App\Services\Auth\ApiKeyService;
 use Illuminate\Support\Str;
 use Tests\Support\FakeFilesystemHttpFake;
+use Tests\Support\WikiFixtures;
 
 beforeEach(function (): void {
     config()->set('envai.fake_filesystem.api_url', 'http://vfs.test');
@@ -14,8 +13,7 @@ beforeEach(function (): void {
 
 describe('Update workspace file endpoint', function (): void {
     it('updates an existing file and returns the descriptor', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         $fake = new FakeFilesystemHttpFake([$prefix.'/wiki/guide.md' => 'old'], [$prefix, $prefix.'/wiki']);
 
@@ -42,8 +40,7 @@ describe('Update workspace file endpoint', function (): void {
     });
 
     it('round-trips an updated file through index', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         new FakeFilesystemHttpFake([$prefix.'/wiki/guide.md' => 'old'], [$prefix, $prefix.'/wiki']);
 
@@ -58,8 +55,7 @@ describe('Update workspace file endpoint', function (): void {
     });
 
     it('updates MEMORY.md within the cap', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         new FakeFilesystemHttpFake([$prefix.'/MEMORY.md' => 'old'], [$prefix]);
 
@@ -70,8 +66,7 @@ describe('Update workspace file endpoint', function (): void {
     });
 
     it('enforces the MEMORY.md 12000 character cap on update', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         $fake = new FakeFilesystemHttpFake([$prefix.'/MEMORY.md' => 'old'], [$prefix]);
 
@@ -86,8 +81,7 @@ describe('Update workspace file endpoint', function (): void {
     });
 
     it('maps a missing file to 404', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         new FakeFilesystemHttpFake([], ['/workspaces/'.$workspace->getKey()]);
 
         $this->actingAs($user)->putJson("/api/v1/workspaces/{$workspace->getKey()}/files", [
@@ -99,8 +93,7 @@ describe('Update workspace file endpoint', function (): void {
     });
 
     it('maps a directory target to 409', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         new FakeFilesystemHttpFake([], ['/workspaces/'.$workspace->getKey(), '/workspaces/'.$workspace->getKey().'/wiki']);
 
         $this->actingAs($user)->putJson("/api/v1/workspaces/{$workspace->getKey()}/files", [
@@ -112,8 +105,7 @@ describe('Update workspace file endpoint', function (): void {
     });
 
     it('rejects a missing or empty content', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         new FakeFilesystemHttpFake([], ['/workspaces/'.$workspace->getKey()]);
 
         $this->actingAs($user)->putJson("/api/v1/workspaces/{$workspace->getKey()}/files", [
@@ -131,8 +123,7 @@ describe('Update workspace file endpoint', function (): void {
     });
 
     it('rejects the filesystem root as target', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         new FakeFilesystemHttpFake([], ['/workspaces/'.$workspace->getKey()]);
 
         $this->actingAs($user)->putJson("/api/v1/workspaces/{$workspace->getKey()}/files", [
@@ -155,11 +146,9 @@ describe('Update workspace file endpoint', function (): void {
     });
 
     it('is accessible with a bearer api key', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         new FakeFilesystemHttpFake([$prefix.'/MEMORY.md' => 'old'], [$prefix]);
-        [, $token] = app(ApiKeyService::class)->create($user, 'CI token');
 
         $this->withToken($token)->putJson("/api/v1/workspaces/{$workspace->getKey()}/files", [
             'path' => '/MEMORY.md',
@@ -171,16 +160,16 @@ describe('Update workspace file endpoint', function (): void {
 
     it('returns 403 for a foreign workspace without vfs calls', function (): void {
         $owner = User::factory()->create();
+        $workspace = WikiFixtures::humanTenant($owner)[1];
         $intruder = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $owner->getKey()]);
         $fake = new FakeFilesystemHttpFake;
 
         $this->actingAs($intruder)->putJson("/api/v1/workspaces/{$workspace->getKey()}/files", [
             'path' => '/wiki/guide.md',
             'content' => 'new',
         ])
-            ->assertForbidden()
-            ->assertJsonPath('error.type', 'access_denied');
+            ->assertNotFound()
+            ->assertJsonPath('error.type', 'not_found');
 
         expect($fake->payloads('write_file'))->toBeEmpty();
         expect($fake->payloads('get_file_metadata'))->toBeEmpty();

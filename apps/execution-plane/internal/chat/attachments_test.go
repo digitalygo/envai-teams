@@ -1,7 +1,6 @@
 package chat
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
@@ -14,26 +13,26 @@ import (
 func TestPreparedAttachmentTurnPersistsCompleteContextBeforeProviderAndNeverRepeats(t *testing.T) {
 	pool, _, manager, provider, chat := reviewChatJournal(t)
 	manager.rt.SetCompaction(orchestrator.CompactionConfig{ContextWindowTokens: 128000, Threshold: .8})
-	ctx := context.Background()
+	ctx := testAuthContext()
 	file, input, turn := usage.ID("catt_"), usage.ID("cmi_"), usage.ID("cmpl_")
-	_, err := pool.Exec(ctx, `INSERT INTO chat_attachments(id,user_id,workspace_id,chat_id,idempotency_key,payload_hash,original_name,mime_type,byte_size,original_sha256,storage_disk,storage_key,lifecycle,conversion_status,expires_at) VALUES($1::text,'user_1','wsp_1','cht_1',$1::text,repeat('a',64),'synthetic.txt','text/plain',1,repeat('a',64),'fixture',$1::text,'ready','completed',clock_timestamp()+interval '1 day')`, file)
+	_, err := pool.Exec(ctx, `INSERT INTO chat_attachments(id,project_id,api_key_id,workspace_id,chat_id,idempotency_key,payload_hash,original_name,mime_type,byte_size,original_sha256,storage_disk,storage_key,lifecycle,conversion_status,expires_at) VALUES($1::text,$2,$3,'wsp_1','cht_1',$1::text,repeat('a',64),'synthetic.txt','text/plain',1,repeat('a',64),'fixture',$1::text,'ready','completed',clock_timestamp()+interval '1 day')`, file, testProjectID, testAPIKeyID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	manifest := []attachments.Manifest{{ID: file, Name: "synthetic.txt", Revision: 1, SHA256: strings.Repeat("a", 64), Bytes: 22, Conversion: map[string]any{"converter": "native_text"}}}
 	raw, _ := json.Marshal(manifest)
 	text := "Read the file.\n\nComplete synthetic source context"
-	_, err = pool.Exec(ctx, `INSERT INTO chat_message_inputs(id,user_id,workspace_id,chat_id,idempotency_key,payload_hash,turn_id,message,prepared_input,manifest,retention_days,private_files,snapshot_plan,snapshot_state,snapshot_fence,snapshot_claim_token,snapshot_lease_expires_at,draft_retention_hours,created_at,updated_at) VALUES($1::text,'user_1','wsp_1','cht_1',$1::text,repeat('b',64),$2,'Read the file.',$3,$4,14,'[]','[]','ready',0,NULL,NULL,24,clock_timestamp(),clock_timestamp())`, input, turn, text, raw)
+	_, err = pool.Exec(ctx, `INSERT INTO chat_message_inputs(id,project_id,api_key_id,workspace_id,chat_id,idempotency_key,payload_hash,turn_id,message,prepared_input,manifest,retention_days,created_at,updated_at) VALUES($1::text,$2,$3,'wsp_1','cht_1',$1::text,repeat('b',64),$4,'Read the file.',$5,$6,14,clock_timestamp(),clock_timestamp())`, input, testProjectID, testAPIKeyID, turn, text, raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepared := attachments.Prepared{InputID: input, TurnID: turn, Message: "Read the file.", Input: text, Manifest: manifest}
+	prepared := attachments.Prepared{ProjectID: testProjectID, APIKeyID: testAPIKeyID, InputID: input, TurnID: turn, Message: "Read the file.", Input: text, Manifest: manifest}
 	if err = chat.StartPreparedTurn(ctx, prepared); err != nil {
 		t.Fatal(err)
 	}
 	waitForCall(t, provider, 1)
 	var persisted []byte
-	if err = pool.QueryRow(ctx, `SELECT context FROM chat_contexts WHERE chat_id='cht_1'`).Scan(&persisted); err != nil || !strings.Contains(string(persisted), "Complete synthetic source context") {
+	if err = pool.QueryRow(ctx, `SELECT context FROM chat_contexts WHERE project_id=$1 AND workspace_id='wsp_1' AND chat_id='cht_1'`, testProjectID).Scan(&persisted); err != nil || !strings.Contains(string(persisted), "Complete synthetic source context") {
 		t.Fatal(string(persisted), err)
 	}
 	if err = chat.StartPreparedTurn(ctx, prepared); err != nil {

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/testredis"
@@ -30,14 +31,19 @@ func reviewChatJournal(t *testing.T) (*pgxpool.Pool, *completions.Journal, *Mana
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	for _, sql := range []string{
-		`INSERT INTO users(id,name,email,password)VALUES('user_1','test','test-chat@example.test','not-a-login')`,
-		`INSERT INTO workspaces(id,user_id,name)VALUES('wsp_1','user_1','test')`,
-		`INSERT INTO agent_definitions(id,user_id,name,system_prompt,mode)VALUES('agt_o','user_1','test','test','orchestrator')`,
-		`INSERT INTO teams(id,user_id,name,orchestrator_id)VALUES('team_test','user_1','test','agt_o')`,
-		`INSERT INTO chats(id,workspace_id,user_id,team_id)VALUES('cht_1','wsp_1','user_1','team_test')`,
+	for _, query := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO companies(id,name,created_at,updated_at)VALUES($1,'fixture',clock_timestamp(),clock_timestamp()) ON CONFLICT DO NOTHING`, []any{"com_01ARZ3NDEKTSV4RRFFQ69G5FAV"}},
+		{`INSERT INTO projects(id,company_id,name,created_at,updated_at)VALUES($1,$2,'fixture',clock_timestamp(),clock_timestamp()) ON CONFLICT DO NOTHING`, []any{testProjectID, "com_01ARZ3NDEKTSV4RRFFQ69G5FAV"}},
+		{`INSERT INTO api_keys(id,project_id,name,token_hash,kid,created_at,updated_at)VALUES($1,$2,'fixture',repeat('a',64),$3,clock_timestamp(),clock_timestamp()) ON CONFLICT DO NOTHING`, []any{testAPIKeyID, testProjectID, "sig_01ARZ3NDEKTSV4RRFFQ69G5FAV"}},
+		{`INSERT INTO workspaces(id,project_id,name)VALUES('wsp_1',$1,'test') ON CONFLICT DO NOTHING`, []any{testProjectID}},
+		{`INSERT INTO agent_definitions(id,project_id,name,system_prompt,mode)VALUES('agt_o',$1,'test','test','orchestrator') ON CONFLICT DO NOTHING`, []any{testProjectID}},
+		{`INSERT INTO teams(id,project_id,name,orchestrator_id)VALUES('team_test',$1,'test','agt_o') ON CONFLICT DO NOTHING`, []any{testProjectID}},
+		{`INSERT INTO chats(id,workspace_id,project_id,team_id)VALUES('cht_1','wsp_1',$1,'team_test') ON CONFLICT DO NOTHING`, []any{testProjectID}},
 	} {
-		if _, err = pool.Exec(ctx, sql+` ON CONFLICT DO NOTHING`); err != nil {
+		if _, err = pool.Exec(ctx, query.sql, query.args...); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -56,7 +62,7 @@ func reviewChatJournal(t *testing.T) (*pgxpool.Pool, *completions.Journal, *Mana
 func TestReviewChatExpiredTerminalMismatch(t *testing.T) {
 	pool, j, _, provider, c := reviewChatJournal(t)
 	ctx := context.Background()
-	if err := c.StartTurn(ctx, "test"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "test"); err != nil {
 		t.Fatal(err)
 	}
 	waitForCall(t, provider, 1)
@@ -108,6 +114,15 @@ func TestReviewChatExpiredTerminalMismatch(t *testing.T) {
 func TestReviewCronNewTurnClaimsAdmittedTurnIDInJournal(t *testing.T) {
 	pool, _, _, provider, c := reviewChatJournal(t)
 	ctx := context.Background()
+	var reauthorizationCalls atomic.Int32
+	authDB := auth.NewDBWithPool(pool)
+	ctx, err := auth.WithInternalIdentity(ctx, auth.Identity{ProjectID: testProjectID, KeyID: testAPIKeyID}, func(ctx context.Context, projectID, keyID string) error {
+		reauthorizationCalls.Add(1)
+		return authDB.AuthorizeAttributedKey(ctx, keyID, projectID)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	wakeup := orchestrator.NewEvent(orchestrator.EventChatCronWakeup, nil, map[string]any{
 		"cron_id":       "cron_01J5ABCDEFGHJKMNPQRSTVWXYZ",
 		"occurrence_id": "occ_01J5ABCDEFGHJKMNPQRSTVWXYZ",
@@ -120,10 +135,14 @@ func TestReviewCronNewTurnClaimsAdmittedTurnIDInJournal(t *testing.T) {
 	turnID, injected, err := c.DeliverSynthetic(ctx, "scheduled prompt", DeliveryOptions{
 		Event:  &wakeup,
 		Source: "cron",
-		Admission: func(_ context.Context, id string, mode DeliveryMode, acceptedEvent *orchestrator.Event) error {
+		Admission: func(admissionCtx context.Context, id string, mode DeliveryMode, acceptedEvent *orchestrator.Event) error {
 			admittedTurnID = id
+			admission, ok := DeliveryAdmissionFromContext(admissionCtx)
+			if !ok || admission.ProjectID != testProjectID || admission.ExecutionAPIKeyID != testAPIKeyID {
+				return auth.ErrInvalidClaims
+			}
 			if mode != DeliveryModeNewTurn {
-				t.Fatalf("admission mode = %q, want new turn", mode)
+				return errors.New("admission mode was not new_turn")
 			}
 			acceptedEvent.Payload["dispatch_mode"] = "turn_started"
 			return nil
@@ -131,6 +150,9 @@ func TestReviewCronNewTurnClaimsAdmittedTurnIDInJournal(t *testing.T) {
 	})
 	if err != nil || injected || turnID == "" || turnID != admittedTurnID || c.TurnID() != admittedTurnID {
 		t.Fatalf("DeliverSynthetic() = %q/%v/%v, admitted=%q active=%q", turnID, injected, err, admittedTurnID, c.TurnID())
+	}
+	if reauthorizationCalls.Load() == 0 {
+		t.Fatal("admitted cron turn did not reauthorize its project key")
 	}
 	waitForCall(t, provider, 1)
 	var claims int
@@ -154,7 +176,7 @@ func TestReviewCronNewTurnClaimsAdmittedTurnIDInJournal(t *testing.T) {
 func TestReviewChatTerminalBodyMismatch(t *testing.T) {
 	pool, _, _, provider, c := reviewChatJournal(t)
 	ctx := context.Background()
-	if err := c.StartTurn(ctx, "test"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "test"); err != nil {
 		t.Fatal(err)
 	}
 	close(provider.release)
@@ -180,7 +202,7 @@ func TestReviewChatTerminalBodyMismatch(t *testing.T) {
 	if !reflect.DeepEqual(body, actual) {
 		t.Fatalf("durable body differs from wire: stored=%s wire=%s", raw, encoded)
 	}
-	if err = c.StartTurn(ctx, "second turn"); err != nil {
+	if err = c.StartTurn(testAuthContext(), "second turn"); err != nil {
 		t.Fatal(err)
 	}
 	sent = waitForNthTerminal(t, c, 2)
@@ -202,13 +224,13 @@ func TestReviewChatTerminalBodyMismatch(t *testing.T) {
 	}
 }
 
-func TestManagerCachedChatRemainsOwnerScopedAndCloseCallbackRuns(t *testing.T) {
+func TestManagerCachedChatRemainsProjectScopedAndCloseCallbackRuns(t *testing.T) {
 	mgr, _ := newTestManager(t, newOKProvider(), DefaultConfig())
 	getTestChat(t, mgr)
-	if _, err := mgr.GetOrCreate(context.Background(), "foreign", testWSPID, testChatID); err != ErrChatNotFound {
+	if _, err := mgr.GetOrCreate(context.Background(), "prj_foreign", testWSPID, testChatID); err != ErrChatNotFound {
 		t.Fatal(err)
 	}
-	if _, err := mgr.GetOrCreate(context.Background(), testUserID, "foreign", testChatID); err != ErrWorkspaceMismatch {
+	if _, err := mgr.GetOrCreate(context.Background(), testProjectID, "foreign", testChatID); err != ErrWorkspaceMismatch {
 		t.Fatal(err)
 	}
 	closed := false
@@ -235,7 +257,7 @@ func TestChatDoesNotPublishLocalTerminalBeforeDatabaseAuthority(t *testing.T) {
 	ctx := context.Background()
 	dbA := &partitionedJournalDB{DB: pool}
 	a.DB = dbA
-	if err := c.StartTurn(ctx, "partition test"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "partition test"); err != nil {
 		t.Fatal(err)
 	}
 	waitForCall(t, provider, 1)
@@ -263,7 +285,7 @@ func TestChatDoesNotPublishLocalTerminalBeforeDatabaseAuthority(t *testing.T) {
 	if err = b.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := b.TerminalSnapshot(ctx, c.TurnID(), testUserID, testWSPID, testChatID, "team_test")
+	raw, err := b.TerminalSnapshot(ctx, c.TurnID(), testProjectID, testAPIKeyID, testWSPID, testChatID, "team_test")
 	if err != nil {
 		t.Fatal(err)
 	}

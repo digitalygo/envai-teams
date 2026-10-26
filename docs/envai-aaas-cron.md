@@ -5,7 +5,7 @@
 
 Le chat Envai partono da un messaggio utente su `POST /api/v1/atp/v3/chats/{chat_id}/messages` con l'header `X-Envai-Contract-Version: 3`, il percorso canonico del protocollo ATP v3. I percorsi `/v1/*` legacy sono rifiutati con `404` senza alias e le mutazioni non versionate su `/api/v1/chats/{chat_id}/*` falliscono con `426`. Il cron di chat aggiunge un secondo modo di aprire un turno: una schedulazione durevole, finita e opzionale per agente, creata dal tool nativo `cron` e consegnata dal control plane Laravel al gateway Go. Lo stream non passa mai da php.
 
-Il control plane possiede migration, CRUD, ledger delle occorrenze e snapshot di prompt e impostazioni. Il gateway Go espone il tool nativo, l'endpoint interno di consegna e l'evento `chat.cron.wakeup`. Il gateway non riceve grant SQL nuovi: la sua lettura di `workspaces`, `chats`, `teams` e `agent_definitions` resta quella già esistente con ruolo limitato.
+Il control plane possiede migration, CRUD, ledger delle occorrenze e snapshot di prompt e impostazioni. Il gateway Go espone il tool nativo, l'endpoint interno di consegna e l'evento `chat.cron.wakeup`. Il gateway non riceve grant SQL nuovi: la sua lettura di `workspaces`, `chats`, `teams`, `agent_definitions` e delle righe di progetto e API key necessarie all'autorizzazione resta quella già esistente con ruolo limitato. La proprietà e l'attribuzione seguono il modello di tenancy per progetto (`company -> projects`): ogni schedulazione e ogni occorrenza appartengono al progetto del workspace e registrano in modo immutabile `(project_id, api_key_id)` della chiave di progetto che ha avviato il turno di origine, senza alcuna proprietà legata all'utente (`usr_`).
 
 ## 1. Modello della schedulazione
 
@@ -24,7 +24,7 @@ Una schedulazione (`chat_crons`) porta sempre una ricorrenza e almeno un limite 
 
 ## 2. Tool nativo cron
 
-Il tool è di kind `server`, nome `cron`, e viene esposto a un agente solo quando la sua `agent_definition.tools_enabled` contiene un oggetto `{ "name": "cron" }`. Il nome è riservato: non è un `user_tool`, non compare nel registro client (`POST /api/v1/tools` lo rifiuta) e una registrazione legacy con lo stesso nome viene filtrata in esposizione e dispatch.
+Il tool è di kind `server`, nome `cron`, e viene esposto a un agente solo quando la sua `agent_definition.tools_enabled` contiene un oggetto `{ "name": "cron" }`. Il nome è riservato: non è un `project_tool` (né un vecchio `user_tool`), non compare nel registro dei client tool (`POST /api/v1/tools` lo rifiuta) e una registrazione legacy con lo stesso nome viene filtrata in esposizione e dispatch.
 
 Argomenti accettati, da `apps/execution-plane/internal/orchestrator/cron.go`:
 
@@ -36,7 +36,7 @@ Argomenti accettati, da `apps/execution-plane/internal/orchestrator/cron.go`:
 
 `additionalProperties` è `false`. In `create` il prompt è obbligatorio e non blank; `daily_at` richiede `timezone` valido e `interval_minutes` non lo ammette; `cron_id` in `cancel` deve rispettare `^cron_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$`. In `list` non ci sono filtri: vengono restituite le schedulazioni non cancellate della chat di origine.
 
-`user_id`, `workspace_id`, `origin_chat_id`, `agent_id`, `turn_id` e `call_id` non sono argomenti del modello: il runtime li deriva dall'esecuzione autenticata. Il control plane ricontrolla che l'agente appartenga al team della chat e che il tool sia abilitato; in caso contrario risponde `403 cron_scope_denied`.
+`project_id`, `api_key_id`, `claim_token`, `fence`, `workspace_id`, `origin_chat_id`, `agent_id`, `turn_id` e `call_id` non sono argomenti del modello: il runtime li deriva dall'esecuzione autenticata e dallo scope del turno in corso e li invia a `POST /internal/v1/crons/tool`. Oltre alla firma HMAC di servizio, il control plane verifica che `project_id` e `api_key_id` corrispondano a una chiave di progetto attiva, che `(turn_id, claim_token, fence)` provino il turno `running` nel journal (`execution_turn_journal`) con lease valida e `ai_usage_scopes` aperto, e che l'agente appartenga al team della chat nel progetto e abbia il tool abilitato; in caso contrario risponde `403 cron_scope_denied` (o `authorization_revoked` se la chiave o lo scope non sono più attivi prima della chiamata).
 
 Risultato del tool: `list` restituisce una collezione di risorse cron, `create` e `cancel` una singola risorsa. Un `create` ripetuto con la stessa terna `(origin_chat_id, turn_id, call_id)` è idempotente: se il payload coincide ritorna la schedulazione esistente, altrimenti `409 cron_call_conflict`. Un errore locale produce `invalid_args`, `permission_denied` o `configuration_error`; un errore remoto conserva il codice del control plane (`cron_scope_denied`, `cron_not_found`, `cron_not_active`, `cron_schedule_invalid`, `cron_service_unavailable`) oppure `cron_service_error`.
 
@@ -53,7 +53,14 @@ Per i subagent vale la derivazione standard (`DeriveSubagentPermission` in Go): 
 Ogni occorrenza accettata è un messaggio distinto: più cron distinti nella stessa chat non si accorpano. Se le scadenze coincidono, con `same_chat` il primo risveglio apre il turno e gli altri entrano nello stesso turno; con `new_chat` ogni occorrenza ha la sua chat e può girare in parallelo.
 
 - `same_chat`: la consegna va nella chat di origine. Se il turno è attivo l'occorrenza viene accettata subito, l'evento `chat.cron.wakeup` entra nel turno in corso e il prompt è consumato dall'orchestratore alla successiva iterazione sicura del loop. Se il turno non è attivo si apre un nuovo turno con il prompt come input.
-- `new_chat`: ogni occorrenza crea una chat nuova nello stesso workspace, con il team ereditato esplicitamente dalla chat di origine e history vuota. La destinazione è creata una sola volta per occorrenza ed è stabile: non è un fork, non copia la history e non eredita il titolo. Se una consegna ripetuta della stessa occorrenza arriva dopo che la destinazione esiste, viene riusata.
+- `new_chat`: ogni occorrenza crea una chat nuova nello stesso workspace e progetto, con il team ereditato esplicitamente dalla chat di origine e history vuota. La destinazione è creata una sola volta per occorrenza ed è stabile: non è un fork, non copia la history e non eredita il titolo. Se una consegna ripetuta della stessa occorrenza arriva dopo che la destinazione esiste, viene riusata.
+
+Attribuzione della chiave e autorizzazione per turno:
+
+- Ogni schedulazione e ogni occorrenza conservano in modo immutabile `(project_id, api_key_id)` della chiave di progetto A che ha creato il cron.
+- Quando un risveglio apre un nuovo turno su chat inattiva (`dispatch_mode: "turn_started"`, sia in `same_chat` sia in `new_chat`), la chiave di origine A deve essere ancora attiva al momento dell'ammissione e diventa il pagatore immutabile del nuovo turno (`execution_api_key_id = api_key_id`).
+- Quando un risveglio `same_chat` viene iniettato in un turno già attivo (`dispatch_mode: "turn_injected"`) aperto da una chiave B dello stesso progetto, il turno attivo mantiene invariati il proprio pagatore B (`execution_api_key_id = B`), il proprio `input` e il proprio `source`, mentre la chiave A del cron viene registrata separatamente come attore dell'azione di wakeup (`ActorAPIKeyID`). Al momento della nuova ammissione dell'occorrenza sia la chiave di origine A sia la chiave del turno attivo B devono essere attive e autorizzate nel progetto.
+- La rimozione o cancellazione dell'utente umano che aveva creato la chiave di progetto non revoca la chiave e non cancella le schedulazioni cron. Se invece la chiave di origine A viene revocata (o il progetto o la company vengono cancellati), le nuove consegne e le nuove ammissioni vengono rifiutate (`origin_scope_denied`), mentre il lavoro già ammesso può soltanto riconciliare i propri metadata senza mai schedulare o ripetere chiamate al provider.
 
 Il percorso pubblico dei messaggi resta invariato. Un messaggio umano durante un turno attivo risponde ancora `409 turn_in_progress`; il risveglio cron è l'unico ingresso alternativo e non è indirizzabile tramite `POST /api/v1/atp/v3/chats/{chat_id}/messages`, né tramite altri endpoint pubblici e non esiste un endpoint pubblico di creazione. Un `DELETE` sulla schedulazione mette una fence alle occorrenze non ancora ammesse, ma non cancella un turno già ammesso: per quello resta l'API cancel esistente.
 
@@ -109,7 +116,7 @@ Per la UI il filtro riguarda solo il messaggio automatico: un `turn.started` con
 
 ## 6. API manuali
 
-Il control plane espone la gestione manuale, workspace-scoped e riservata al proprietario. L'attore è l'utente autenticato con sessione web o bearer api key; workspace e proprietà sono scope della richiesta e i corpi non possono impostarli.
+Il control plane espone la gestione manuale sotto `/api/v1/workspaces/{workspace_id}/crons`, nel contesto del progetto a cui appartiene il workspace. L'attore è una chiave API di progetto attiva del progetto oppure una sessione umana verificata già autorizzata sul progetto secondo i diritti esistenti (`user` assegnato al progetto, `admin` della company o `super_admin` globale); le sessioni umane gestiscono le risorse CRUD ma non avviano mai esecuzioni a pagamento, non prendono in prestito chiavi e non ricevono nuovi diritti API o UI. Workspace e progetto sono scope della richiesta e i corpi non possono impostarli.
 
 | Metodo | Path | Effetto |
 | --- | --- | --- |
@@ -118,7 +125,7 @@ Il control plane espone la gestione manuale, workspace-scoped e riservata al pro
 | PATCH | `/api/v1/workspaces/{workspace_id}/crons/{cron_id}` | aggiorna prompt e pianificazione futura |
 | DELETE | `/api/v1/workspaces/{workspace_id}/crons/{cron_id}` | cancella la schedulazione, risponde `204` |
 
-La lista accetta i filtri opzionali `origin_chat_id` e `status` (`active` o `completed`), è ordinata per `created_at` e `id` e nasconde le schedulazioni cancellate. La lettura di dettaglio, l'update e la delete di una schedulazione cancellata rispondono `404`, come un id di un altro workspace o di un altro utente.
+La lista accetta i filtri opzionali `origin_chat_id` e `status` (`active` o `completed`), rifiuta parametri di ownership nel query/body (`workspace_id`, `project_id`, `api_key_id`, `user_id`), è ordinata per `created_at` e `id` e nasconde le schedulazioni cancellate. La lettura di dettaglio, l'update e la delete di una schedulazione cancellata rispondono `404`, come un id di un altro workspace o di un altro progetto.
 
 Esempio di lista:
 
@@ -164,7 +171,7 @@ curl -X PATCH "https://api.example.test/api/v1/workspaces/wsp_01j5abcdefghjkmnpq
   -d '{"prompt":"Riassumi le novità della settimana.","repeat_count":8}'
 ```
 
-L'update è solo per schedulazioni `active`; altrimenti risponde `409 cron_not_active`. Gli attributi aggiornabili sono `target_mode`, `prompt`, `interval_minutes`, `daily_at`, `timezone`, `start_at`, `repeat_count` e `until`. `workspace_id`, `user_id`, `origin_chat_id`, `team_id`, `mode`, `status`, `scheduled_count`, `delivery_count`, `next_due_at`, `max_until`, `created_at`, `updated_at`, `turn_id` e `call_id` sono proibiti e un payload che li contiene risponde `422`. L'orizzonte `max_until` resta immutato e uno schedule che lo supera è rifiutato; `repeat_count` non può scendere sotto `scheduled_count`; `until` deve restare nel futuro. Le occorrenze già materializzate mantengono il loro snapshot immutabile di prompt e impostazioni e seguono la vecchia pianificazione; le sole occorrenze future adottano le nuove impostazioni. Se un update esaurisce lo schedule, la schedulazione passa a `completed` e il prompt viene azzerato. Le guardie dell'origine restano finché esistono consegne pendenti rilevanti.
+L'update è solo per schedulazioni `active`; altrimenti risponde `409 cron_not_active`. Gli attributi aggiornabili sono `target_mode`, `prompt`, `interval_minutes`, `daily_at`, `timezone`, `start_at`, `repeat_count` e `until`. `workspace_id`, `project_id`, `api_key_id`, `execution_api_key_id`, `user_id`, `origin_chat_id`, `team_id`, `mode`, `status`, `scheduled_count`, `delivery_count`, `next_due_at`, `max_until`, `created_at`, `updated_at`, `turn_id` e `call_id` sono proibiti e un payload che li contiene risponde `422`. L'orizzonte `max_until` resta immutato e uno schedule che lo supera è rifiutato; `repeat_count` non può scendere sotto `scheduled_count`; `until` deve restare nel futuro. Le occorrenze già materializzate mantengono il loro snapshot immutabile di prompt, impostazioni e provenance `(project_id, api_key_id)` e seguono la vecchia pianificazione; le sole occorrenze future adottano le nuove impostazioni. Se un update esaurisce lo schedule, la schedulazione passa a `completed` e il prompt viene azzerato. Le guardie dell'origine restano finché esistono consegne pendenti rilevanti.
 
 Esempio di delete:
 
@@ -177,11 +184,13 @@ La delete cancella la schedulazione, annulla le occorrenze `pending` e `dispatch
 
 ## 7. Persistenza, guardie e retention
 
-Lo schema è creato solo da migration Laravel; il gateway Go non esegue DDL e non riceve grant nuovi. Tre tabelle reggono il cron:
+Lo schema è creato solo da migration Laravel (`2026_10_25_000001_create_project_chat_crons_tables.php`, ordinata dopo le migration di project tenancy senza riscrivere la storia già applicata, senza colonne `user_id` e senza backfill o reset); il gateway Go non esegue DDL e non riceve grant nuovi. Tre tabelle reggono il cron:
 
-- `chat_crons`: schedulazione, prompt corrente, stato `active|completed|cancelled`, contatori e `next_due_at`. Un trigger DB rende immutabili `created_at`, `max_until`, `user_id`, `workspace_id`, `origin_chat_id` e `team_id`, e vieta la decrescita dei contatori. La unique `(origin_chat_id, turn_id, call_id)` rende idempotente il create per tool call.
-- `chat_cron_occurrences`: ledger di consegna, uno per slot, con unique `(cron_id, scheduled_at)`, status `pending|dispatching|admitted|delivered|failed|cancelled`, lease e `retry_at`, `destination_chat_id`, `turn_id`, `dispatch_mode`, `last_error_code` e lo snapshot di prompt e impostazioni. Un trigger DB fissa cron, scadenza e snapshot; `destination_chat_id`, `turn_id` e `dispatch_mode` non cambiano una volta valorizzati; il prompt può essere azzerato solo su un'occorrenza terminale.
-- `chat_cron_guards`: guardie di protezione per chat. La chat di origine è protetta finché la schedulazione è attiva o esiste un'occorrenza non terminale; una destinazione `new_chat` è protetta finché esiste un'occorrenza non terminale che la targetta. Le FK sono `RESTRICT`: la cancellazione di una chat protetta fallisce a livello DB, quindi la guardia protegge anche i cascade di chat, workspace, team e utente. Nessun endpoint di delete chat o workspace è aggiunto per il cron.
+- `chat_crons`: schedulazione, `project_id`, `api_key_id` di origine, `workspace_id`, `origin_chat_id`, `team_id`, prompt corrente, stato `active|completed|cancelled`, contatori e `next_due_at`. Un trigger DB rende immutabili `created_at`, `max_until`, `project_id`, `api_key_id`, `workspace_id`, `origin_chat_id` e `team_id`, e vieta la decrescita dei contatori. Le chiavi esterne compongono lo scope di progetto su `projects`, `api_keys (id, project_id)`, `workspaces (id, project_id)`, `chats (workspace_id, id, project_id)` e `teams (id, project_id)`. La unique `(origin_chat_id, turn_id, call_id)` rende idempotente il create per tool call.
+- `chat_cron_occurrences`: ledger di consegna, uno per slot, con unique `(cron_id, scheduled_at)`, `project_id`, `api_key_id` di origine, `execution_api_key_id` (la chiave del turno effettivamente ammesso: uguale a `api_key_id` su `turn_started`, oppure la chiave del turno attivo su `turn_injected`), status `pending|dispatching|admitted|delivered|failed|cancelled`, lease e `retry_at`, `destination_chat_id`, `turn_id`, `dispatch_mode`, `last_error_code` e lo snapshot di prompt e impostazioni. Un trigger DB fissa cron, `project_id`, `api_key_id`, scadenza e snapshot; `execution_api_key_id`, `destination_chat_id`, `turn_id` e `dispatch_mode` non cambiano una volta valorizzati; il prompt può essere azzerato solo su un'occorrenza terminale (o durante il taglio di cancellazione quando nessuna guardia blocca più la chat).
+- `chat_cron_guards`: guardie di protezione per chat. La chat di origine è protetta finché la schedulazione è attiva o esiste un'occorrenza non terminale; una destinazione `new_chat` è protetta finché esiste un'occorrenza non terminale che la targetta. Le FK sono `RESTRICT` e il servizio di taglio (`ChatCronGuardService::assertDeletableChats`) blocca con `409 Conflict` prima di qualsiasi tombstone la cancellazione di una chat protetta e la cancellazione di un workspace, progetto o company antenato che contenga contesti protetti attivi.
+
+Quando nessuna guardia attiva o occorrenza non terminale blocca la cancellazione, la delete di chat, workspace, progetto o company taglia subito l'accesso, azzera i prompt residui di `chat_crons` e `chat_cron_occurrences` e rimuove i contenuti tramite `ContentCleanupIntent` entro la SLA configurabile di 60 secondi (`ENVAI_CLEANUP_DEADLINE_SECONDS`), verificando che nessun prompt sopravviva sotto un parent cancellato mentre i record terminali content-free e l'accounting restano intatti.
 
 Il job `PruneChatContexts` esclude dalla retention i contesti con una guardia, con una schedulazione attiva come origine o con un'occorrenza non terminale come destinazione o origine. `PruneChatEvents` non è modificato: il trace eventi resta metadata only.
 
@@ -202,7 +211,7 @@ Lo scanner Laravel `chat-crons:scan` gira ogni minuto con `onOneServer` e `witho
 
 ## 9. Autenticazione service-to-service
 
-Le chiamate interne in entrambe le direzioni usano un segreto dedicato `ENVAI_CRON_SERVICE_SECRET`, distinto dalle API key utente e dalla firma EdDSA dei client tool. Il segreto è raw ASCII, lungo almeno 32 byte; se manca o è più corto, entrambi i piani falliscono chiusi con `503` e non firmano né accettano richieste.
+Le chiamate interne in entrambe le direzioni usano un segreto dedicato `ENVAI_CRON_SERVICE_SECRET`, distinto dalle API key di progetto e dalla firma EdDSA dei client tool. Il segreto è raw ASCII, lungo almeno 32 byte; se manca o è più corto, entrambi i piani falliscono chiusi con `503` e non firmano né accettano richieste. La firma HMAC autentica il canale tra servizi ma non è mai l'unica autorità di autorizzazione: ogni richiesta interna deve inoltre presentare la prova del lavoro di origine o della lease attiva e superare la verifica di scope e chiave sul database.
 
 - Header: `X-Envai-Cron-Audience`, `X-Envai-Cron-Timestamp`, `X-Envai-Cron-Nonce` (32 hex), `X-Envai-Cron-Signature` (HMAC-SHA256, 64 hex).
 - Payload canonico: `audience\ntimestamp\nnonce\nMETHOD\npath\nhex(sha256(body))`, con `path` senza query e senza fragment.
@@ -220,7 +229,10 @@ L'output va salvato solo nel gestore di segreti del deployment e impostato su tu
 
 Le route interne non fanno parte del contratto pubblico:
 
-- Laravel: `POST /internal/v1/crons/tool`, `POST /internal/v1/crons/occurrences/{occurrence_id}/resolve`, `POST /internal/v1/crons/occurrences/{occurrence_id}/admit`.
+- Laravel:
+  - `POST /internal/v1/crons/tool`: richiede `project_id`, `api_key_id`, `claim_token`, `fence`, `workspace_id`, `origin_chat_id`, `agent_id`, `turn_id`, `call_id` e `args`, verificati contro il turno `running` in `execution_turn_journal` (con `claim_token`, `fence` e lease non scaduta), lo scope `open` in `ai_usage_scopes` e la chiave di progetto attiva.
+  - `POST /internal/v1/crons/occurrences/{occurrence_id}/resolve`: richiede `lease_token`, verifica che l'origine (`project_id`, `api_key_id`, `workspace_id`, `origin_chat_id`, `team_id`) sia attiva e prepara in modo idempotente la chat di destinazione in modalità `new_chat`.
+  - `POST /internal/v1/crons/occurrences/{occurrence_id}/admit`: richiede `lease_token`, `turn_id`, `execution_api_key_id` e `dispatch_mode`, verifica l'occorrenza persistita in stato `dispatching` con lease valida, l'origine attiva (progetto, chiave A e parent) e lo scope della chat target, e controlla che `execution_api_key_id` sia attiva nello stesso progetto: su `turn_started` l'ammissione avviene prima che il gateway crei il nuovo turno in `execution_turn_journal` e `ai_usage_scopes`, imponendo `execution_api_key_id == api_key_id` senza richiedere un journal di esecuzione non ancora esistente; su `turn_injected` richiede inoltre la prova durevole del turno già `running` sulla chat target in `execution_turn_journal` (con lease non scaduta) e lo scope `open` corrispondente in `ai_usage_scopes` per la chiave attiva B.
 - Go: `POST /internal/v1/crons/occurrences/{occurrence_id}/deliver`.
 
 Non compaiono in `packages/contracts/openapi.yaml` né in `docs/openapi.yaml`. Il Caddyfile edge risponde `404` a `/internal` e `/internal/*` prima di qualunque fallback, quindi non sono raggiungibili dall'edge; restano raggiungibili solo sulla rete interna con la firma corretta.
@@ -244,9 +256,9 @@ Il cron mappa gli errori in codici stabili e fallisce chiuso:
 
 - `503 configuration_error` o `cron_service_unavailable`: segreto mancante, servizio non configurato o control plane irraggiungibile.
 - `401 invalid_signature` / `invalid_cron_signature`: firma non valida o skew. Un nonce riusato riceve `409 replay_detected` dal gateway e `401 cron_replay_detected` da Laravel.
-- `403 cron_scope_denied`: agente fuori team o tool non abilitato.
-- `404 cron_not_found`, `occurrence_not_found`: id inesistente o fuori scope.
-- `409 cron_not_active`, `cron_call_conflict`, `cron_schedule_invalid`, `occurrence_conflict`, `occurrence_not_deliverable`: conflitto di stato, payload non coerente con la tool call, schedule invalido, occorrenza non consegnabile.
+- `403 cron_scope_denied`: agente fuori team, tool non abilitato, chiave o parent di progetto non attivi, oppure prova del turno (`claim_token`, `fence`, journal/scope) non valida.
+- `404 cron_not_found`, `occurrence_not_found`: id inesistente o fuori scope del progetto/workspace.
+- `409 cron_not_active`, `cron_call_conflict`, `cron_schedule_invalid`, `occurrence_conflict`, `occurrence_execution_key_conflict`, `occurrence_lease_invalid`, `occurrence_not_deliverable`, `occurrence_receipt_invalid`, `occurrence_terminal`: conflitto di stato, payload non coerente con la tool call, schedule invalido, chiave di esecuzione o ricevuta non coerente, occorrenza non consegnabile.
 - `422 validation_error`: input non valido, incluso un corpo di update con campi proibiti.
 - `413 payload_too_large`: body oltre il limite.
 - `invalid_args` e `permission_denied`: rifiuto locale del tool prima della chiamata HTTP.

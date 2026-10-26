@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,18 +12,148 @@ import (
 	"testing"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 )
 
+type completionCapture struct {
+	mu      sync.Mutex
+	records []completions.Record
+}
+
+func (w *completionCapture) Write(_ context.Context, record completions.Record) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.records = append(w.records, record)
+	return nil
+}
+
+func (w *completionCapture) snapshot() []completions.Record {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]completions.Record(nil), w.records...)
+}
+
+func TestSuccessiveProjectKeysKeepSharedHistoryAndTurnAttribution(t *testing.T) {
+	provider := newOKProvider()
+	mgr, _ := newTestManager(t, provider, DefaultConfig())
+	t.Cleanup(mgr.Close)
+	store := newFakeContextStore()
+	mgr.cfg.ContextStore = store
+	writer := &completionCapture{}
+	mgr.rt.SetWriter(writer)
+	c := getTestChat(t, mgr)
+	keyIDs := []string{"key_01ARZ3NDEKTSV4RRFFQ69G5FAV", "key_01ARZ3NDEKTSV4RRFFQ69G5FAW", "key_01ARZ3NDEKTSV4RRFFQ69G5FAX"}
+	for index, keyID := range keyIDs[:2] {
+		if err := c.StartTurn(testAuthContextForKey(keyID), fmt.Sprintf("turn %d", index+1)); err != nil {
+			t.Fatalf("StartTurn(%s) error = %v", keyID, err)
+		}
+		waitForEventType(t, c, orchestrator.EventTurnCompleted)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for len(writer.snapshot()) < 2 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+
+	records := writer.snapshot()
+	if len(records) != 2 {
+		t.Fatalf("completion records = %d, want 2", len(records))
+	}
+	for index, record := range records {
+		if record.ProjectID != testProjectID || record.APIKeyID != keyIDs[index] {
+			t.Fatalf("turn %d attribution = %s/%s", index, record.ProjectID, record.APIKeyID)
+		}
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		store.mu.Lock()
+		row, ok := store.rows[contextScopeKey(testProjectID, testWSPID, testChatID)]
+		store.mu.Unlock()
+		if ok {
+			persisted, decodeErr := decodeContext(row.Context)
+			if decodeErr == nil && len(persisted) == 4 {
+				break
+			}
+		}
+		time.Sleep(time.Millisecond)
+	}
+	c.mu.Lock()
+	history := append([]orchestrator.Message(nil), c.history...)
+	c.lastActivity = time.Now().Add(-mgr.cfg.IdleEvictAfter - time.Second)
+	c.mu.Unlock()
+	if len(history) != 4 || history[0].Role != "user" || history[1].Role != "assistant" || history[2].Role != "user" || history[3].Role != "assistant" {
+		t.Fatalf("shared history = %+v", history)
+	}
+	mgr.evictIdle(c)
+	if c.idleTimer != nil {
+		c.idleTimer.Stop()
+	}
+	reloaded, err := mgr.GetOrCreate(context.Background(), testProjectID, testWSPID, testChatID)
+	if err != nil || reloaded == c {
+		t.Fatalf("evicted chat hydration = %v, %v", reloaded, err)
+	}
+	reloaded.mu.Lock()
+	reloadedHistory := append([]orchestrator.Message(nil), reloaded.history...)
+	reloaded.mu.Unlock()
+	if len(reloadedHistory) != 4 {
+		t.Fatalf("reloaded history length = %d, want 4", len(reloadedHistory))
+	}
+	if err := reloaded.StartTurn(testAuthContextForKey(keyIDs[2]), "turn 3"); err != nil {
+		t.Fatal(err)
+	}
+	waitForEventType(t, reloaded, orchestrator.EventTurnCompleted)
+	deadline = time.Now().Add(5 * time.Second)
+	for len(writer.snapshot()) < 3 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	records = writer.snapshot()
+	if len(records) != 3 || records[2].ProjectID != testProjectID || records[2].APIKeyID != keyIDs[2] {
+		t.Fatalf("post-eviction attribution = %+v", records)
+	}
+	reloaded.mu.Lock()
+	reloadedHistory = append([]orchestrator.Message(nil), reloaded.history...)
+	reloaded.mu.Unlock()
+	if len(reloadedHistory) != 6 || reloadedHistory[4].Role != "user" || reloadedHistory[5].Role != "assistant" {
+		t.Fatalf("post-eviction shared history = %+v", reloadedHistory)
+	}
+}
+
 // TestCancelNoTurnInProgress verifies CancelTurn without an active turn
 // answers ErrNoTurnInProgress.
+func TestPreparedTurnUsesPersistedOriginalProjectKey(t *testing.T) {
+	provider := newOKProvider()
+	manager, _ := newTestManager(t, provider, DefaultConfig())
+	writer := &completionCapture{}
+	manager.rt.SetWriter(writer)
+	conversation := getTestChat(t, manager)
+	originalKey := "key_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	prepared := attachments.Prepared{ProjectID: testProjectID, APIKeyID: originalKey, TurnID: "cmpl_prepared", Message: "read", Input: "prepared source context"}
+	if err := conversation.StartPreparedTurn(testAuthContextForKey("key_01ARZ3NDEKTSV4RRFFQ69G5FAW"), prepared); err != nil {
+		t.Fatal(err)
+	}
+	waitForEventType(t, conversation, orchestrator.EventTurnCompleted)
+	deadline := time.Now().Add(5 * time.Second)
+	for len(writer.snapshot()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	records := writer.snapshot()
+	if len(records) != 1 || records[0].ProjectID != testProjectID || records[0].APIKeyID != originalKey {
+		t.Fatalf("prepared turn attribution = %+v", records)
+	}
+	prepared.ProjectID = "prj_other"
+	if err := conversation.StartPreparedTurn(testAuthContext(), prepared); !errors.Is(err, attachments.ErrAttributionMismatch) {
+		t.Fatalf("foreign prepared project error = %v", err)
+	}
+}
+
 func TestCancelNoTurnInProgress(t *testing.T) {
 	t.Parallel()
 
 	mgr, _ := newTestManager(t, newOKProvider(), DefaultConfig())
 	c := getTestChat(t, mgr)
 
-	if err := c.CancelTurn(); !errors.Is(err, ErrNoTurnInProgress) {
+	if err := c.CancelTurn("key_actor"); !errors.Is(err, ErrNoTurnInProgress) {
 		t.Errorf("CancelTurn() without turn error = %v, want ErrNoTurnInProgress", err)
 	}
 }
@@ -37,17 +168,20 @@ func TestCancelEmitsTurnCancelled(t *testing.T) {
 	mgr, _ := newTestManager(t, provider, DefaultConfig())
 	c := getTestChat(t, mgr)
 
-	if err := c.StartTurn(context.Background(), "Vai"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "Vai"); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForCall(t, provider, 1)
 
-	if err := c.CancelTurn(); err != nil {
+	if err := c.CancelTurn("key_actor"); err != nil {
 		t.Fatalf("CancelTurn() error = %v", err)
 	}
 	ev := waitForEventType(t, c, orchestrator.EventTurnCancelled)
 	if ev.Payload["reason"] != "user_cancelled" {
 		t.Errorf("turn.cancelled reason = %v, want user_cancelled", ev.Payload["reason"])
+	}
+	if ev.ActorAPIKeyID != "key_actor" {
+		t.Errorf("turn.cancelled actor key = %q, want key_actor", ev.ActorAPIKeyID)
 	}
 	if ev.Agent != nil {
 		t.Errorf("turn.cancelled agent = %+v, want nil", ev.Agent)
@@ -59,7 +193,7 @@ func TestCancelEmitsTurnCancelled(t *testing.T) {
 
 	// A cancelled chat accepts a new turn; release the provider first.
 	close(provider.release)
-	if err := c.StartTurn(context.Background(), "Di nuovo"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "Di nuovo"); err != nil {
 		t.Errorf("StartTurn() after cancel error = %v, want nil", err)
 	}
 	waitForEventType(t, c, orchestrator.EventTurnCompleted)
@@ -75,16 +209,16 @@ func TestSteerEmitsTurnSteered(t *testing.T) {
 	mgr, _ := newTestManager(t, provider, DefaultConfig())
 	c := getTestChat(t, mgr)
 
-	if err := c.SteerTurn("Fai prima", "researcher"); !errors.Is(err, ErrNoTurnInProgress) {
+	if err := c.SteerTurn("Fai prima", "researcher", "key_actor"); !errors.Is(err, ErrNoTurnInProgress) {
 		t.Errorf("SteerTurn() without turn error = %v, want ErrNoTurnInProgress", err)
 	}
 
-	if err := c.StartTurn(context.Background(), "Vai"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "Vai"); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForCall(t, provider, 1)
 
-	if err := c.SteerTurn("Fai prima", "researcher"); err != nil {
+	if err := c.SteerTurn("Fai prima", "researcher", "key_actor"); err != nil {
 		t.Fatalf("SteerTurn() error = %v", err)
 	}
 	ev := waitForEventType(t, c, orchestrator.EventTurnSteered)
@@ -94,11 +228,14 @@ func TestSteerEmitsTurnSteered(t *testing.T) {
 	if ev.Payload["turn_id"] != c.TurnID() {
 		t.Errorf("turn.steered turn_id = %v, want %v (the active turn)", ev.Payload["turn_id"], c.TurnID())
 	}
+	if ev.ActorAPIKeyID != "key_actor" {
+		t.Errorf("turn.steered actor key = %q, want key_actor", ev.ActorAPIKeyID)
+	}
 	if ev.TurnID == nil || *ev.TurnID != c.TurnID() {
 		t.Errorf("turn.steered envelope turn_id = %v, want the active turn", ev.TurnID)
 	}
 
-	if err := c.SteerTurn("Solo testo", ""); err != nil {
+	if err := c.SteerTurn("Solo testo", "", "key_actor"); err != nil {
 		t.Fatalf("SteerTurn() error = %v", err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -133,7 +270,7 @@ func TestEnvelopeFields(t *testing.T) {
 	mgr, _ := newTestManager(t, newOKProvider(), DefaultConfig())
 	c := getTestChat(t, mgr)
 
-	if err := c.StartTurn(context.Background(), "Ciao"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "Ciao"); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForEventType(t, c, orchestrator.EventTurnCompleted)
@@ -168,7 +305,7 @@ func TestCumulativeChatUsage(t *testing.T) {
 	c := getTestChat(t, mgr)
 
 	for i := 0; i < 3; i++ {
-		if err := c.StartTurn(context.Background(), "turn"); err != nil {
+		if err := c.StartTurn(testAuthContext(), "turn"); err != nil {
 			t.Fatalf("StartTurn(%d) error = %v", i, err)
 		}
 		waitForEventType(t, c, orchestrator.EventTurnCompleted)
@@ -226,7 +363,7 @@ func TestSubscribeReceivesLiveEvents(t *testing.T) {
 	ch, cancel := c.Subscribe()
 	defer cancel()
 
-	if err := c.StartTurn(context.Background(), "Ciao"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "Ciao"); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 
@@ -274,7 +411,7 @@ func TestStreamReplaysAndStreams(t *testing.T) {
 
 	mgr, _ := newTestManager(t, newOKProvider(), Config{MaxBufferedEvents: 10000, HeartbeatInterval: 10 * time.Millisecond})
 	c := getTestChat(t, mgr)
-	if err := c.StartTurn(context.Background(), "Ciao"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "Ciao"); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForEventType(t, c, orchestrator.EventTurnCompleted)

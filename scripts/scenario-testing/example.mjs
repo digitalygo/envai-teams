@@ -19,9 +19,15 @@ export async function loadFixtures(path) {
   } catch {
     throw new Error('Cannot parse fixture manifest');
   }
-  if (fixture.version !== 1 || ['api_key', 'user_id', 'workspace_id', 'chat_id', 'gateway_url', 'controller_url', 'jwks_url', 'controller_token']
-    .some(key => typeof fixture[key] !== 'string' || fixture[key].length === 0)) {
+  const requiredStrings = ['api_key', 'api_key_id', 'company_id', 'project_id', 'workspace_id', 'chat_id', 'gateway_url', 'controller_url', 'jwks_url', 'controller_token'];
+  if (fixture.version !== 1 || requiredStrings.some(key => typeof fixture[key] !== 'string' || fixture[key].length === 0)) {
     throw new Error('Fixture manifest is missing required fields');
+  }
+  if (!fixture.api_key.startsWith('envai_sk_')
+    || !/^key_[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(fixture.api_key_id)
+    || !/^cmp_[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(fixture.company_id)
+    || !/^prj_[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(fixture.project_id)) {
+    throw new Error('Fixture manifest carries an invalid project api key subject');
   }
   return fixture;
 }
@@ -61,7 +67,8 @@ export async function runExample({ fixture, scenario, fetchImpl = fetch, signal 
   const controller = createScenarioController({ fixture, fetchImpl, signal });
   await controller('/runs', { method: 'POST', body: {
     run_id: runId,
-    user_id: fixture.user_id,
+    project_id: fixture.project_id,
+    api_key_id: fixture.api_key_id,
     workspace_id: fixture.workspace_id,
     chat_id: fixture.chat_id,
     scenario,

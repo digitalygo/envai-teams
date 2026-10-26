@@ -5,8 +5,12 @@ declare(strict_types=1);
 use App\Models\AgentDefinition;
 use App\Models\LlmModel;
 use App\Models\ModelDefault;
+use App\Models\Project;
 use App\Models\Team;
 use App\Models\User;
+use Tests\Support\InteractsWithTenancy;
+
+uses(InteractsWithTenancy::class);
 
 describe('Index Model endpoint', function (): void {
     beforeEach(function (): void {
@@ -51,17 +55,20 @@ describe('Index Model endpoint', function (): void {
             ->assertDontSee('openai/gpt-4o');
     });
 
-    it('lists user teams with their ids among the catalog entries', function (): void {
+    it('lists project teams with their ids among the catalog entries', function (): void {
         $user = User::factory()->create();
+        $project = $this->projectFor($user);
         $orchestrator = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
         ]);
         $team = Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
 
-        $response = $this->actingAs($user)->getJson('/api/v1/models');
+        $response = $this->actingAs($user)
+            ->withHeader('X-Envai-Project-Id', $project->getKey())
+            ->getJson('/api/v1/models');
 
         $response
             ->assertOk()
@@ -77,23 +84,26 @@ describe('Index Model endpoint', function (): void {
 
     it('orders llm entries by id, then teams by created_at and id', function (): void {
         $user = User::factory()->create();
+        $project = $this->projectFor($user);
         $orchestrator = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
         ]);
         LlmModel::factory()->create(['id' => 'openai/gpt-5-mini']);
         LlmModel::factory()->create(['id' => 'anthropic/claude-sonnet-4-5']);
         $first = Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'created_at' => '2026-01-01 00:00:00',
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
         $second = Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'created_at' => '2026-01-02 00:00:00',
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
 
-        $response = $this->actingAs($user)->getJson('/api/v1/models');
+        $response = $this->actingAs($user)
+            ->withHeader('X-Envai-Project-Id', $project->getKey())
+            ->getJson('/api/v1/models');
 
         $response
             ->assertOk()
@@ -124,19 +134,22 @@ describe('Index Model endpoint', function (): void {
             ->assertJsonPath('defaults.subagent', 'openai/gpt-5-mini');
     });
 
-    it('never includes teams owned by other users', function (): void {
+    it('never includes teams of other projects', function (): void {
         $user = User::factory()->create();
-        $other = User::factory()->create();
+        $project = $this->projectFor($user);
+        $other = Project::factory()->create();
         $orchestrator = AgentDefinition::factory()->create([
-            'user_id' => $other->getKey(),
+            'project_id' => $other->getKey(),
         ]);
         Team::factory()->create([
-            'user_id' => $other->getKey(),
+            'project_id' => $other->getKey(),
             'name' => 'Secret team',
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
 
-        $response = $this->actingAs($user)->getJson('/api/v1/models');
+        $response = $this->actingAs($user)
+            ->withHeader('X-Envai-Project-Id', $project->getKey())
+            ->getJson('/api/v1/models');
 
         $response
             ->assertOk()
@@ -179,6 +192,20 @@ describe('Index Model endpoint', function (): void {
                     'subagent',
                 ],
             ]);
+    });
+
+    it('returns only the key project teams with a project key', function (): void {
+        $project = Project::factory()->create();
+        $otherProject = Project::factory()->create();
+        Team::factory()->create(['project_id' => $project->getKey(), 'name' => 'Visible team']);
+        Team::factory()->create(['project_id' => $otherProject->getKey(), 'name' => 'Hidden team']);
+        [, $token] = $this->projectKey($project);
+
+        $response = $this->withToken($token)->getJson('/api/v1/models');
+
+        $response->assertOk()->assertJsonCount(1, 'data');
+        expect(collect($response->json('data'))->pluck('team_id')->all())->toBe([$project->teams()->firstOrFail()->getKey()]);
+        $response->assertDontSee('Hidden team');
     });
 
     it('returns 401 for unauthenticated requests', function (): void {

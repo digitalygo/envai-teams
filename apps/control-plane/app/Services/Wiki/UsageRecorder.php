@@ -6,15 +6,43 @@ namespace App\Services\Wiki;
 
 use App\Models\AiInvocation;
 use App\Models\AiUsageScope;
+use App\Models\Chat;
+use App\Models\ChatAttachment;
 use App\Models\UsageCostObservation;
+use App\Models\WikiOperation;
+use App\Models\WikiSource;
+use App\Models\Workspace;
+use App\Services\Tenancy\ProjectAccess;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 final class UsageRecorder
 {
+    public function openScope(array $attributes): AiUsageScope
+    {
+        $this->assertScopeAttributes($attributes);
+
+        return DB::transaction(function () use ($attributes): AiUsageScope {
+            $scope = AiUsageScope::query()->firstOrCreate(
+                ['origin_type' => $attributes['origin_type'], 'origin_id' => $attributes['origin_id']],
+                [
+                    'project_id' => $attributes['project_id'],
+                    'api_key_id' => $attributes['api_key_id'],
+                    'actor_user_id' => $attributes['actor_user_id'] ?? null,
+                    'workspace_id' => $attributes['workspace_id'],
+                    'chat_id' => $attributes['chat_id'] ?? null,
+                ],
+            );
+            $scope = AiUsageScope::query()->lockForUpdate()->findOrFail($scope->id);
+            $this->assertScopeMatches($scope, $attributes);
+
+            return $scope;
+        });
+    }
+
     public function prepare(array $attributes): AiInvocation
     {
-        foreach (['user_id', 'workspace_id', 'origin_type', 'origin_id', 'purpose', 'provider', 'provider_account', 'requested_model', 'logical_request_id'] as $field) {
+        foreach (['project_id', 'api_key_id', 'workspace_id', 'origin_type', 'origin_id', 'purpose', 'provider', 'provider_account', 'requested_model', 'logical_request_id'] as $field) {
             if (! isset($attributes[$field]) || ! is_string($attributes[$field]) || $attributes[$field] === '') {
                 throw new WikiException('invalid_invocation', 422);
             }
@@ -22,17 +50,12 @@ final class UsageRecorder
         if (! in_array($attributes['origin_type'], ['upload', 'wiki_operation', 'turn'], true)) {
             throw new WikiException('invalid_invocation_origin', 422);
         }
+        $this->assertActiveOrigin($attributes);
 
         return DB::transaction(function () use ($attributes): AiInvocation {
-            $scope = AiUsageScope::query()->firstOrCreate(
-                ['origin_type' => $attributes['origin_type'], 'origin_id' => $attributes['origin_id']],
-                ['user_id' => $attributes['user_id'], 'workspace_id' => $attributes['workspace_id'], 'chat_id' => $attributes['chat_id'] ?? null],
-            );
+            $scope = $this->openScope($attributes);
             $scope = AiUsageScope::query()->lockForUpdate()->findOrFail($scope->id);
-            if ($scope->user_id !== $attributes['user_id'] || $scope->workspace_id !== $attributes['workspace_id']) {
-                throw new WikiException('forbidden_scope', 403);
-            }
-            $values = array_intersect_key($attributes, array_flip(['attempt_id', 'logical_request_id', 'previous_invocation_id', 'user_id', 'workspace_id', 'origin_type', 'origin_id', 'phase', 'purpose', 'provider', 'provider_account', 'requested_model']));
+            $values = array_intersect_key($attributes, array_flip(['attempt_id', 'logical_request_id', 'previous_invocation_id', 'project_id', 'api_key_id', 'actor_user_id', 'workspace_id', 'origin_type', 'origin_id', 'phase', 'purpose', 'provider', 'provider_account', 'requested_model']));
             $values['attempt_id'] ??= 'iat_'.Str::ulid();
             $existing = AiInvocation::query()->where('attempt_id', $values['attempt_id'])->first();
             if ($existing !== null) {
@@ -212,6 +235,83 @@ final class UsageRecorder
         $complete = $closed && $pending === 0;
 
         return ['status' => $complete ? 'complete' : 'pending', 'basis' => count($basis) > 1 ? 'mixed' : (isset($basis['provider_reported']) ? 'reported' : (isset($basis['tariff_calculated']) ? 'calculated' : 'none')), 'scope_status' => $closed ? 'closed' : 'open', 'revision' => $scope?->revision ?? 0, 'as_of' => $scope?->updated_at?->toISOString(), 'invocation_count' => $invocationCount, 'pending_invocation_count' => $pending, 'totals' => $complete ? $subtotals : null, 'priced_subtotals' => $subtotals];
+    }
+
+    private function assertScopeAttributes(array $attributes): void
+    {
+        foreach (['project_id', 'api_key_id', 'workspace_id', 'origin_type', 'origin_id'] as $field) {
+            if (! isset($attributes[$field]) || ! is_string($attributes[$field]) || $attributes[$field] === '') {
+                throw new WikiException('invalid_usage_scope', 422);
+            }
+        }
+        if (! in_array($attributes['origin_type'], ['upload', 'wiki_operation', 'turn'], true)) {
+            throw new WikiException('invalid_invocation_origin', 422);
+        }
+        foreach (['actor_user_id', 'chat_id'] as $field) {
+            if (isset($attributes[$field]) && (! is_string($attributes[$field]) || $attributes[$field] === '')) {
+                throw new WikiException('invalid_usage_scope', 422);
+            }
+        }
+    }
+
+    private function assertScopeMatches(AiUsageScope $scope, array $attributes): void
+    {
+        if ($scope->project_id !== $attributes['project_id']
+            || $scope->api_key_id !== $attributes['api_key_id']
+            || $scope->workspace_id !== $attributes['workspace_id']
+            || $scope->chat_id !== ($attributes['chat_id'] ?? null)) {
+            throw new WikiException('forbidden_scope', 403);
+        }
+    }
+
+    private function assertActiveOrigin(array $attributes): void
+    {
+        $projectId = $attributes['project_id'];
+        $workspaceId = $attributes['workspace_id'];
+        $chatId = $attributes['chat_id'] ?? null;
+        $workspace = Workspace::query()
+            ->whereKey($workspaceId)
+            ->where('project_id', $projectId)
+            ->whereHas('project', fn ($query) => $query->whereNull('deleted_at')->whereHas('company', fn ($company) => $company->whereNull('deleted_at')))
+            ->exists();
+        if (! $workspace) {
+            throw new WikiException('forbidden_scope', 403);
+        }
+        try {
+            app(ProjectAccess::class)->activeKey($projectId, $attributes['api_key_id']);
+        } catch (\Throwable) {
+            throw new WikiException('forbidden_scope', 403);
+        }
+        if ($chatId !== null && ! Chat::query()->whereKey($chatId)->where('project_id', $projectId)->where('workspace_id', $workspaceId)->exists()) {
+            throw new WikiException('forbidden_scope', 403);
+        }
+        $originType = $attributes['origin_type'];
+        $originId = $attributes['origin_id'];
+        if ($originType === 'upload') {
+            if (str_starts_with($originId, 'wsrc_')) {
+                $source = WikiSource::query()->whereKey($originId)->where('project_id', $projectId)->where('workspace_id', $workspaceId)->first();
+                if ($source === null || $source->withdrawn_at !== null || in_array($source->lifecycle, ['outbox', 'deleting', 'deleted'], true)) {
+                    throw new WikiException('forbidden_scope', 403);
+                }
+            } elseif (str_starts_with($originId, 'catt_')) {
+                $attachment = ChatAttachment::query()->whereKey($originId)->where('project_id', $projectId)->where('workspace_id', $workspaceId)->first();
+                if ($attachment === null || $attachment->withdrawn_at !== null || ($chatId !== null && $attachment->chat_id !== $chatId) || in_array($attachment->lifecycle, ['deleting', 'deleted'], true) || $attachment->expires_at->isPast()) {
+                    throw new WikiException('forbidden_scope', 403);
+                }
+            }
+
+            return;
+        }
+        if ($originType === 'wiki_operation') {
+            if (! WikiOperation::query()->whereKey($originId)->where('project_id', $projectId)->where('api_key_id', $attributes['api_key_id'])->where('workspace_id', $workspaceId)->whereIn('status', ['queued', 'running'])->exists()) {
+                throw new WikiException('forbidden_scope', 403);
+            }
+
+            return;
+        }
+        if (! AiUsageScope::query()->where('origin_type', 'turn')->where('origin_id', $originId)->where('project_id', $projectId)->where('api_key_id', $attributes['api_key_id'])->where('workspace_id', $workspaceId)->where('status', 'open')->whereNull('close_requested_at')->exists()) {
+            throw new WikiException('forbidden_scope', 403);
+        }
     }
 
     private function lockInvocation(string $invocationId): AiInvocation

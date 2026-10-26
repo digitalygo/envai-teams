@@ -14,6 +14,9 @@ class ChatCronOccurrenceFactory extends Factory
     {
         return [
             'cron_id' => ChatCron::factory(),
+            'project_id' => fn (array $attributes): string => ChatCron::query()->findOrFail($attributes['cron_id'])->project_id,
+            'api_key_id' => fn (array $attributes): string => ChatCron::query()->findOrFail($attributes['cron_id'])->api_key_id,
+            'execution_api_key_id' => null,
             'scheduled_at' => now(),
             'prompt' => fake()->sentence(),
             'settings' => fn (array $attributes): array => $this->settingsForCron($attributes),
@@ -48,6 +51,9 @@ class ChatCronOccurrenceFactory extends Factory
     {
         return $this->state(fn (): array => [
             'status' => ChatCronOccurrenceStatus::Delivered->value,
+            'execution_api_key_id' => fn (array $attributes): string => ChatCron::query()
+                ->findOrFail($attributes['cron_id'])
+                ->api_key_id,
         ]);
     }
 

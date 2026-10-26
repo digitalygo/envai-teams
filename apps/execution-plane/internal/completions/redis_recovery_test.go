@@ -56,7 +56,7 @@ func TestSharedRedisTerminalRecoveryRaceAndIdempotency(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	before, err := b.TerminalSnapshot(ctx, r.ID, r.UserID, r.WorkspaceID, r.ChatID, r.TeamID)
+	before, err := b.TerminalSnapshot(ctx, r.ID, r.ProjectID, r.APIKeyID, r.WorkspaceID, r.ChatID, r.TeamID)
 	if err != nil || string(before) != string(terminal.Payload) {
 		var stored any
 		_ = json.Unmarshal(before, &stored)
@@ -69,7 +69,7 @@ func TestSharedRedisTerminalRecoveryRaceAndIdempotency(t *testing.T) {
 	if err = b.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
-	after, err := a.TerminalSnapshot(ctx, r.ID, r.UserID, r.WorkspaceID, r.ChatID, r.TeamID)
+	after, err := a.TerminalSnapshot(ctx, r.ID, r.ProjectID, r.APIKeyID, r.WorkspaceID, r.ChatID, r.TeamID)
 	if err != nil || string(before) != string(after) {
 		t.Fatal("canonical terminal changed", err)
 	}
@@ -92,7 +92,7 @@ func TestRedisTerminalEvidenceLossPreservesCommittedPGAndInterruptsUnknown(t *te
 	if err = j.Finish(ctx, terminal); err != nil {
 		t.Fatal(err)
 	}
-	before, err := j.TerminalSnapshot(ctx, r.ID, r.UserID, r.WorkspaceID, r.ChatID, r.TeamID)
+	before, err := j.TerminalSnapshot(ctx, r.ID, r.ProjectID, r.APIKeyID, r.WorkspaceID, r.ChatID, r.TeamID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestRedisTerminalEvidenceLossPreservesCommittedPGAndInterruptsUnknown(t *te
 	if err = j.Finish(ctx, terminalFixture(next, nextClaim)); !errors.Is(err, ErrTurnClaim) {
 		t.Fatal("late success replaced interrupted terminal", err)
 	}
-	after, err := j.TerminalSnapshot(ctx, r.ID, r.UserID, r.WorkspaceID, r.ChatID, r.TeamID)
+	after, err := j.TerminalSnapshot(ctx, r.ID, r.ProjectID, r.APIKeyID, r.WorkspaceID, r.ChatID, r.TeamID)
 	if err != nil || string(before) != string(after) {
 		t.Fatal("Redis loss modified PG commit", err)
 	}

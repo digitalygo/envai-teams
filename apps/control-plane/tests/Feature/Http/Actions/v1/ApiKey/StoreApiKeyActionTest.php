@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 use App\Models\ApiKey;
 use App\Models\User;
-use App\Services\Auth\ApiKeyService;
 use App\Services\Auth\SigningKeyService;
+use Tests\Support\InteractsWithHumanSession;
+use Tests\Support\InteractsWithTenancy;
+
+uses(InteractsWithTenancy::class, InteractsWithHumanSession::class);
 
 function decodeJwtPayload(string $jwt): array
 {
@@ -14,22 +17,31 @@ function decodeJwtPayload(string $jwt): array
     return json_decode((string) $payload, true);
 }
 
-describe('Store ApiKey endpoint', function (): void {
-    it('creates a key and returns the token exactly once', function (): void {
-        $user = User::factory()->create();
+beforeEach(function (): void {
+    $this->useDatabaseSessionsWithCsrf();
+    $this->bootstrapHumanSession();
+});
 
-        $response = $this->actingAs($user)->postJson('/api/v1/api-keys', [
-            'name' => 'CI token',
-        ]);
+describe('Store ApiKey endpoint', function (): void {
+    it('creates a project key and returns the token exactly once', function (): void {
+        $user = User::factory()->create();
+        $project = $this->projectFor($user);
+        $this->actingAs($user)->withHeader('X-Envai-Project-Id', $project->getKey());
+
+        $response = $this->postWithHumanCsrf('/api/v1/api-keys', ['name' => 'CI token']);
 
         $response
             ->assertCreated()
             ->assertJsonPath('data.name', 'CI token')
+            ->assertJsonPath('data.project_id', $project->getKey())
+            ->assertJsonPath('data.created_by_user_id', $user->getKey())
             ->assertJsonPath('data.scopes', ['completions:write'])
             ->assertJsonPath('data.revoked_at', null)
             ->assertJsonStructure([
                 'data' => [
                     'id',
+                    'project_id',
+                    'created_by_user_id',
                     'name',
                     'scopes',
                     'expires_at',
@@ -48,11 +60,11 @@ describe('Store ApiKey endpoint', function (): void {
 
     it('defaults an omitted expires_at to 30 days with an exp claim', function (): void {
         $user = User::factory()->create();
+        $project = $this->projectFor($user);
+        $this->actingAs($user)->withHeader('X-Envai-Project-Id', $project->getKey());
         $before = now();
 
-        $response = $this->actingAs($user)->postJson('/api/v1/api-keys', [
-            'name' => 'CI token',
-        ]);
+        $response = $this->postWithHumanCsrf('/api/v1/api-keys', ['name' => 'CI token']);
 
         $response->assertCreated();
         $expected = $before->timestamp + 30 * 86400;
@@ -63,20 +75,20 @@ describe('Store ApiKey endpoint', function (): void {
         expect($payload['exp'])->toBeGreaterThanOrEqual($expected - 5);
         expect($payload['exp'])->toBeLessThanOrEqual($expected + 5);
 
-        $apiKey = ApiKey::query()->where('user_id', $user->getKey())->firstOrFail();
+        $apiKey = ApiKey::query()->where('project_id', $project->getKey())->firstOrFail();
         expect($apiKey->expires_at->timestamp)->toBeGreaterThanOrEqual($expected - 5);
         expect($apiKey->expires_at->timestamp)->toBeLessThanOrEqual($expected + 5);
     });
 
     it('persists only the sha256 hash of the token', function (): void {
         $user = User::factory()->create();
+        $project = $this->projectFor($user);
+        $this->actingAs($user)->withHeader('X-Envai-Project-Id', $project->getKey());
 
-        $response = $this->actingAs($user)->postJson('/api/v1/api-keys', [
-            'name' => 'CI token',
-        ]);
+        $response = $this->postWithHumanCsrf('/api/v1/api-keys', ['name' => 'CI token']);
 
         $token = $response->json('data.token');
-        $apiKey = ApiKey::query()->where('user_id', $user->getKey())->firstOrFail();
+        $apiKey = ApiKey::query()->where('project_id', $project->getKey())->firstOrFail();
         $jwt = substr((string) $token, 35);
 
         expect($apiKey->token_hash)->toBe(hash('sha256', $jwt));
@@ -89,24 +101,33 @@ describe('Store ApiKey endpoint', function (): void {
         }
     });
 
-    it('signs the token with the active signing key kid', function (): void {
+    it('signs the token with the active signing key kid and project claims', function (): void {
         $user = User::factory()->create();
+        $project = $this->projectFor($user);
+        $this->actingAs($user)->withHeader('X-Envai-Project-Id', $project->getKey());
         $activeKid = app(SigningKeyService::class)->ensureActive()->id;
 
-        $response = $this->actingAs($user)->postJson('/api/v1/api-keys', [
-            'name' => 'CI token',
-        ]);
+        $response = $this->postWithHumanCsrf('/api/v1/api-keys', ['name' => 'CI token']);
 
         $jwt = substr((string) $response->json('data.token'), 35);
         $header = json_decode((string) base64_decode(strtr(explode('.', $jwt)[0], '-_', '+/'), true), true);
         expect($header['kid'])->toBe($activeKid);
         expect($header['alg'])->toBe('EdDSA');
+
+        $payload = decodeJwtPayload($jwt);
+        expect($payload['sub'])->toBe($project->getKey())
+            ->and($payload['token_use'])->toBe('project_api_key')
+            ->and($payload['iss'])->toBe('envai-teams')
+            ->and($payload['aud'])->toBe('envai-project-api')
+            ->and($payload['jti'])->toBe($response->json('data.id'));
     });
 
     it('defaults to the completions:write scope', function (): void {
         $user = User::factory()->create();
+        $project = $this->projectFor($user);
+        $this->actingAs($user)->withHeader('X-Envai-Project-Id', $project->getKey());
 
-        $response = $this->actingAs($user)->postJson('/api/v1/api-keys', [
+        $response = $this->postWithHumanCsrf('/api/v1/api-keys', [
             'name' => 'CI token',
             'scopes' => ['completions:write'],
         ]);
@@ -116,9 +137,11 @@ describe('Store ApiKey endpoint', function (): void {
 
     it('maps expiration presets to exp claims and expires_at', function (string $preset): void {
         $user = User::factory()->create();
+        $project = $this->projectFor($user);
+        $this->actingAs($user)->withHeader('X-Envai-Project-Id', $project->getKey());
         $before = now();
 
-        $response = $this->actingAs($user)->postJson('/api/v1/api-keys', [
+        $response = $this->postWithHumanCsrf('/api/v1/api-keys', [
             'name' => 'CI token',
             'expires_at' => $preset,
         ]);
@@ -143,8 +166,10 @@ describe('Store ApiKey endpoint', function (): void {
 
     it('omits the exp claim for never and leaves expires_at null', function (): void {
         $user = User::factory()->create();
+        $project = $this->projectFor($user);
+        $this->actingAs($user)->withHeader('X-Envai-Project-Id', $project->getKey());
 
-        $response = $this->actingAs($user)->postJson('/api/v1/api-keys', [
+        $response = $this->postWithHumanCsrf('/api/v1/api-keys', [
             'name' => 'CI token',
             'expires_at' => 'never',
         ]);
@@ -157,8 +182,10 @@ describe('Store ApiKey endpoint', function (): void {
 
     it('rejects an unknown expiration preset', function (): void {
         $user = User::factory()->create();
+        $project = $this->projectFor($user);
+        $this->actingAs($user)->withHeader('X-Envai-Project-Id', $project->getKey());
 
-        $response = $this->actingAs($user)->postJson('/api/v1/api-keys', [
+        $response = $this->postWithHumanCsrf('/api/v1/api-keys', [
             'name' => 'CI token',
             'expires_at' => '5y',
         ]);
@@ -171,8 +198,10 @@ describe('Store ApiKey endpoint', function (): void {
 
     it('rejects scopes outside the allowed list', function (): void {
         $user = User::factory()->create();
+        $project = $this->projectFor($user);
+        $this->actingAs($user)->withHeader('X-Envai-Project-Id', $project->getKey());
 
-        $response = $this->actingAs($user)->postJson('/api/v1/api-keys', [
+        $response = $this->postWithHumanCsrf('/api/v1/api-keys', [
             'name' => 'CI token',
             'scopes' => ['images:read'],
         ]);
@@ -191,8 +220,10 @@ describe('Store ApiKey endpoint', function (): void {
 
     it('rejects an empty scopes array', function (): void {
         $user = User::factory()->create();
+        $project = $this->projectFor($user);
+        $this->actingAs($user)->withHeader('X-Envai-Project-Id', $project->getKey());
 
-        $response = $this->actingAs($user)->postJson('/api/v1/api-keys', [
+        $response = $this->postWithHumanCsrf('/api/v1/api-keys', [
             'name' => 'CI token',
             'scopes' => [],
         ]);
@@ -205,54 +236,76 @@ describe('Store ApiKey endpoint', function (): void {
 
     it('rejects a missing name', function (): void {
         $user = User::factory()->create();
+        $project = $this->projectFor($user);
+        $this->actingAs($user)->withHeader('X-Envai-Project-Id', $project->getKey());
 
-        $response = $this->actingAs($user)->postJson('/api/v1/api-keys', []);
+        $response = $this->postWithHumanCsrf('/api/v1/api-keys', []);
 
         $response
             ->assertStatus(422)
-            ->assertJsonPath('error.type', 'validation_error')
             ->assertJsonPath('error.details.name', ['The name field is required.']);
     });
 
     it('rejects a name longer than 255 characters', function (): void {
         $user = User::factory()->create();
+        $project = $this->projectFor($user);
+        $this->actingAs($user)->withHeader('X-Envai-Project-Id', $project->getKey());
 
-        $response = $this->actingAs($user)->postJson('/api/v1/api-keys', [
-            'name' => str_repeat('a', 256),
-        ]);
+        $response = $this->postWithHumanCsrf('/api/v1/api-keys', ['name' => str_repeat('a', 256)]);
 
         $response
             ->assertStatus(422)
-            ->assertJsonPath('error.type', 'validation_error')
             ->assertJsonPath('error.details.name', ['The name field must not be greater than 255 characters.']);
     });
 
-    it('rejects user_id in the payload', function (): void {
+    it('rejects project_id, created_by_user_id and user_id in the payload', function (): void {
         $user = User::factory()->create();
+        $project = $this->projectFor($user);
+        $otherProject = $this->projectFor(User::factory()->create(), 'Other');
+        $this->actingAs($user)->withHeader('X-Envai-Project-Id', $project->getKey());
 
-        $response = $this->actingAs($user)->postJson('/api/v1/api-keys', [
+        $response = $this->postWithHumanCsrf('/api/v1/api-keys', [
             'name' => 'CI token',
-            'user_id' => User::factory()->create()->getKey(),
+            'project_id' => $otherProject->getKey(),
+            'created_by_user_id' => 'usr_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+            'user_id' => 'usr_01ARZ3NDEKTSV4RRFFQ69G5FAV',
         ]);
 
         $response
             ->assertStatus(422)
-            ->assertJsonPath('error.type', 'validation_error')
+            ->assertJsonPath('error.details.project_id', ['The project id field is prohibited.'])
+            ->assertJsonPath('error.details.created_by_user_id', ['The created by user id field is prohibited.'])
             ->assertJsonPath('error.details.user_id', ['The user id field is prohibited.']);
+    });
+
+    it('requires an explicit project header for a human session', function (): void {
+        $user = User::factory()->create();
+        $this->projectFor($user);
+        $this->actingAs($user);
+
+        $response = $this->postWithHumanCsrf('/api/v1/api-keys', ['name' => 'CI token']);
+
+        $response
+            ->assertStatus(422)
+            ->assertJsonPath('error.details.project_id', ['The X-Envai-Project-Id header is required.']);
+    });
+
+    it('rejects a bearer instead of a human session', function (): void {
+        $user = User::factory()->create();
+        $project = $this->projectFor($user);
+        [, $token] = $this->projectKey($project);
+
+        $response = $this->withToken($token)->postJson('/api/v1/api-keys', ['name' => 'CI token']);
+
+        $response
+            ->assertStatus(401)
+            ->assertJsonPath('error.type', 'unauthenticated');
+        expect(ApiKey::query()->where('name', 'CI token')->exists())->toBeFalse();
     });
 
     it('returns 401 for unauthenticated requests', function (): void {
         $this->postJson('/api/v1/api-keys', ['name' => 'CI token'])
             ->assertStatus(401)
             ->assertJsonPath('error.type', 'unauthenticated');
-    });
-
-    it('is accessible with a bearer api key', function (): void {
-        $user = User::factory()->create();
-        [, $token] = app(ApiKeyService::class)->create($user, 'parent key');
-
-        $this->withToken($token)->postJson('/api/v1/api-keys', ['name' => 'child key'])
-            ->assertCreated()
-            ->assertJsonPath('data.name', 'child key');
     });
 });

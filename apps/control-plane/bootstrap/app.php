@@ -1,24 +1,39 @@
 <?php
 
+declare(strict_types=1);
+
 use App\Exceptions\CronApiException;
 use App\Http\Middleware\AuthenticateCronService;
+use App\Http\Middleware\AuthenticatePrincipal;
+use App\Http\Middleware\GuardCompanyContent;
+use App\Http\Middleware\GuardProjectContent;
+use App\Http\Middleware\HumanCsrf;
+use App\Http\Middleware\HumanSessionIntegrity;
 use App\Http\Middleware\NegotiateContractVersion;
 use App\Http\Middleware\PreserveWikiRawDescriptionWhitespace;
+use App\Http\Middleware\RejectBearerOnHumanRoutes;
 use App\Http\Middleware\RequireDevelopmentOrTestingEnvironment;
+use App\Http\Middleware\RequireProjectKey;
+use App\Http\Middleware\RequireVerifiedHumanEmail;
+use App\Http\Middleware\ResolveProjectContext;
 use App\Services\AI\Exceptions\ProviderResponseException;
 use App\Services\AI\Exceptions\UnknownModelException;
 use App\Services\FakeFilesystem\Exceptions\FakeFilesystemException;
 use App\Services\FakeFilesystem\Exceptions\FakeFilesystemFailure;
 use Illuminate\Auth\AuthenticationException;
+use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
+use Illuminate\Cookie\Middleware\EncryptCookies;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Exceptions\InvalidSignatureException;
+use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\HttpKernel\Exception\TooManyRequestsHttpException;
 
@@ -39,12 +54,29 @@ return Application::configure(basePath: dirname(__DIR__))
             'env.local_testing' => RequireDevelopmentOrTestingEnvironment::class,
             'cron.service' => AuthenticateCronService::class,
             'contract' => NegotiateContractVersion::class,
+            'human.bearer' => RejectBearerOnHumanRoutes::class,
+            'human.csrf' => HumanCsrf::class,
+            'human.session.integrity' => HumanSessionIntegrity::class,
+            'auth.principal' => AuthenticatePrincipal::class,
+            'project.context' => ResolveProjectContext::class,
+            'project.live' => GuardProjectContent::class,
+            'company.live' => GuardCompanyContent::class,
+            'project.paid' => RequireProjectKey::class,
+            'verified.human' => RequireVerifiedHumanEmail::class,
+        ]);
+
+        $middleware->group('human.session', [
+            EncryptCookies::class,
+            AddQueuedCookiesToResponse::class,
+            StartSession::class,
         ]);
 
         $middleware->trustProxies(
             at: '*',
             headers: Request::HEADER_X_FORWARDED_FOR | Request::HEADER_X_FORWARDED_PORT | Request::HEADER_X_FORWARDED_PROTO,
         );
+
+        $middleware->redirectGuestsTo(fn (Request $request): ?string => $request->is('api/*') ? null : '/admin/login');
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->render(function (AuthenticationException $e, Request $request): ?JsonResponse {
@@ -98,6 +130,28 @@ return Application::configure(basePath: dirname(__DIR__))
             }
 
             return null;
+        });
+
+        $exceptions->render(function (HttpException $e, Request $request): ?JsonResponse {
+            if (! $request->is('api/*')) {
+                return null;
+            }
+
+            return match ($e->getStatusCode()) {
+                409 => response()->json([
+                    'error' => [
+                        'type' => 'conflict',
+                        'message' => 'The request conflicts with the current state.',
+                    ],
+                ], 409),
+                419 => response()->json([
+                    'error' => [
+                        'type' => 'csrf_token_mismatch',
+                        'message' => 'CSRF token mismatch.',
+                    ],
+                ], 419),
+                default => null,
+            };
         });
 
         $exceptions->render(function (AccessDeniedHttpException $e, Request $request): ?JsonResponse {

@@ -7,6 +7,7 @@ use App\Http\Requests\v1\ChatCron\GetChatCronRequest;
 use App\Models\ChatCron;
 use App\Models\User;
 use App\Models\Workspace;
+use App\Services\Tenancy\ProjectContext;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Routing\Route;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
@@ -33,44 +34,48 @@ function chatCronAuthorizationRequest(
 
 function chatCronAuthorizationFixture(): array
 {
-    $owner = new User;
-    $owner->id = 'usr_01j5abcdefghjkmnpqrstvwxyz';
+    $actor = new User;
+    $actor->id = 'usr_01j5abcdefghjkmnpqrstvwxyz';
 
-    $intruder = new User;
-    $intruder->id = 'usr_01j5abcdefghjkmnpqrstvwxy0';
+    $otherActor = new User;
+    $otherActor->id = 'usr_01j5abcdefghjkmnpqrstvwxy0';
 
     $workspace = new Workspace;
     $workspace->id = 'wsp_01j5abcdefghjkmnpqrstvwxyz';
-    $workspace->user_id = $owner->getKey();
+    $workspace->project_id = 'prj_01j5abcdefghjkmnpqrstvwxyz';
 
     $cron = new ChatCron;
     $cron->id = 'cron_01j5abcdefghjkmnpqrstvwxyz';
-    $cron->user_id = $owner->getKey();
+    $cron->project_id = $workspace->project_id;
     $cron->workspace_id = $workspace->getKey();
 
-    return [$owner, $intruder, $workspace, $cron];
+    return [$actor, $otherActor, $workspace, $cron];
 }
 
 describe('chat cron request authorization', function (): void {
     it('fails closed when the bound context is missing', function (string $requestClass): void {
-        [$owner, $intruder, $workspace, $cron] = chatCronAuthorizationFixture();
+        [$actor, $otherActor, $workspace, $cron] = chatCronAuthorizationFixture();
 
-        expect(chatCronAuthorizationRequest($requestClass, null, $workspace, $owner)->authorize())->toBeFalse()
-            ->and(chatCronAuthorizationRequest($requestClass, $cron, null, $owner)->authorize())->toBeFalse()
+        expect(chatCronAuthorizationRequest($requestClass, null, $workspace, $actor)->authorize())->toBeFalse()
+            ->and(chatCronAuthorizationRequest($requestClass, $cron, null, $actor)->authorize())->toBeFalse()
             ->and(chatCronAuthorizationRequest($requestClass, $cron, $workspace, null)->authorize())->toBeFalse();
 
-        expect($intruder->getKey())->not->toBe($owner->getKey());
+        expect($otherActor->getKey())->not->toBe($actor->getKey());
     })->with([[GetChatCronRequest::class], [DeleteChatCronRequest::class]]);
 
-    it('hides a foreign owner behind a not found and allows the owner', function (string $requestClass): void {
-        [$owner, $intruder, $workspace, $cron] = chatCronAuthorizationFixture();
+    it('hides a cron from another project and allows a different creator in the same project', function (string $requestClass): void {
+        [$actor, $otherActor, $workspace, $cron] = chatCronAuthorizationFixture();
+        $context = app(ProjectContext::class);
+        $context->initializeForHuman($otherActor, $cron->project_id);
+        $this->actingAs($otherActor);
 
-        $foreign = chatCronAuthorizationRequest($requestClass, $cron, $workspace, $intruder);
+        expect(chatCronAuthorizationRequest($requestClass, $cron, $workspace, $otherActor)->authorize())->toBeTrue();
+
+        $foreignWorkspace = clone $workspace;
+        $foreignWorkspace->project_id = 'prj_01j5abcdefghjkmnpqrstvwxy0';
+        $context->initializeForHuman($actor, $foreignWorkspace->project_id);
+        $foreign = chatCronAuthorizationRequest($requestClass, $cron, $foreignWorkspace, $actor);
 
         expect(fn () => $foreign->authorize())->toThrow(NotFoundHttpException::class);
-
-        $this->actingAs($owner);
-
-        expect(chatCronAuthorizationRequest($requestClass, $cron, $workspace, $owner)->authorize())->toBeTrue();
     })->with([[GetChatCronRequest::class], [DeleteChatCronRequest::class]]);
 });

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
 // providerCall records one Chat invocation for assertions.
@@ -36,6 +37,7 @@ type fakeProvider struct {
 	parentHandlers []providerHandler
 	childHandlers  []providerHandler
 	titleHandlers  []providerHandler
+	scopes         []usage.Scope
 }
 
 // newFakeProvider returns a provider serving the given parent and child
@@ -54,6 +56,9 @@ func (f *fakeProvider) Chat(ctx context.Context, model string, messages []Messag
 		ctxDone:  ctx.Err() != nil,
 	}
 	f.calls = append(f.calls, call)
+	if scope, ok := usage.FromContext(ctx); ok {
+		f.scopes = append(f.scopes, scope)
+	}
 	var queue *[]providerHandler
 	switch {
 	case isTitleCall(call):
@@ -108,6 +113,18 @@ func (f *fakeProvider) Calls() []providerCall {
 }
 
 // CallCount returns the number of recorded calls.
+func (f *fakeProvider) ScopesByPurpose(purpose string) []usage.Scope {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]usage.Scope, 0)
+	for _, scope := range f.scopes {
+		if scope.Purpose == purpose {
+			out = append(out, scope)
+		}
+	}
+	return out
+}
+
 func (f *fakeProvider) CallCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -323,7 +340,8 @@ func member(name string, perms PermissionSet) Member {
 // testRequest builds a completion request for chatID with the given messages.
 func testRequest(chatID string, messages ...Message) CompletionRequest {
 	return CompletionRequest{
-		UserID:      "user_1",
+		ProjectID:   "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+		APIKeyID:    "key_01ARZ3NDEKTSV4RRFFQ69G5FAV",
 		WorkspaceID: "wsp_1",
 		ChatID:      chatID,
 		Messages:    messages,

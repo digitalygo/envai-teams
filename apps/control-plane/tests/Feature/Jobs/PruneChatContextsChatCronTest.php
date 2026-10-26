@@ -7,7 +7,6 @@ use App\Models\Chat;
 use App\Models\ChatCron;
 use App\Models\ChatCronOccurrence;
 use App\Models\User;
-use App\Models\Workspace;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -15,15 +14,16 @@ use Illuminate\Support\Facades\Schema;
 function pruneContextChat(): Chat
 {
     $user = User::factory()->create();
-    $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+    $workspace = cronWorkspaceFor($user);
 
-    return Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'user_id' => $user->getKey()]);
+    return Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
 }
 
 function insertPrunableContext(Chat $chat, DateTimeInterface $updatedAt): void
 {
     DB::table('chat_contexts')->insert([
         'chat_id' => $chat->getKey(),
+        'project_id' => $chat->project_id,
         'workspace_id' => $chat->workspace_id,
         'context' => json_encode([], JSON_THROW_ON_ERROR),
         'updated_at' => $updatedAt,
@@ -73,6 +73,7 @@ describe('Prune chat contexts with chat crons', function (): void {
             'cron_id' => $cron->getKey(),
             'scheduled_at' => now(),
             'status' => 'admitted',
+            'execution_api_key_id' => $cron->api_key_id,
             'turn_id' => 'turn-1',
             'dispatch_mode' => 'turn_started',
         ]);
@@ -96,7 +97,11 @@ describe('Prune chat contexts with chat crons', function (): void {
         $this->freezeTime();
 
         $origin = pruneContextChat();
-        $destination = pruneContextChat();
+        $destination = Chat::factory()->create([
+            'workspace_id' => $origin->workspace_id,
+            'project_id' => $origin->project_id,
+            'team_id' => $origin->team_id,
+        ]);
 
         $cron = ChatCron::factory()->forChat($origin)->create([
             'status' => 'completed',

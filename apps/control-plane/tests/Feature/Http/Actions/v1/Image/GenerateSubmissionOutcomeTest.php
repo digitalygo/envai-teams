@@ -15,6 +15,9 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Testing\TestResponse;
 use Tests\Support\InMemoryMediaKeyStore;
+use Tests\Support\InteractsWithMediaTenancy;
+
+uses(InteractsWithMediaTenancy::class);
 
 beforeEach(function (): void {
     Http::fake(['https://example.com/webhook' => Http::response('', 204)]);
@@ -27,7 +30,7 @@ beforeEach(function (): void {
     app()->instance(MediaKeyStore::class, $this->keys);
 
     $this->user = User::factory()->create();
-    $this->actingAs($this->user);
+    $this->prepareMediaProject($this->user);
 });
 
 function generateFromUpload(ImageUploadRecord $upload): TestResponse

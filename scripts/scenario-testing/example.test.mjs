@@ -65,7 +65,10 @@ async function startServer(t, options = {}) {
       if (url.pathname.startsWith('/runs')) {
         assert.equal(request.headers.authorization, 'Bearer test-controller-credential');
         if (request.method === 'POST') {
-          assert.equal(body.user_id, 'usr_example');
+          assert.equal(body.user_id, undefined);
+          assert.equal(body.project_id, 'prj_01ARZ3NDEKTSV4RRFFQ69G5FAV');
+          assert.equal(body.api_key_id, 'key_01ARZ3NDEKTSV4RRFFQ69G5FAV');
+          assert.equal(body.company_id, undefined);
           assert.equal(body.workspace_id, 'wsp_example');
           assert.equal(body.chat_id, 'cht_example');
           assert.equal(body.api_key, undefined);
@@ -78,7 +81,7 @@ async function startServer(t, options = {}) {
         }
         return;
       }
-      assert.equal(request.headers.authorization, 'Bearer test-api-credential');
+      assert.equal(request.headers.authorization, `Bearer ${apiKey}`);
       assert.equal(request.headers['x-envai-contract-version'], '3');
       response.setHeader('X-Envai-Contract-Version', '3');
       if (url.pathname.endsWith('/messages')) {
@@ -107,9 +110,12 @@ async function startServer(t, options = {}) {
   await once(server, 'listening');
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
   const origin = `http://127.0.0.1:${server.address().port}`;
+  const apiKey = 'envai_sk_01ARZ3NDEKTSV4RRFFQ69G5FAV';
   const fixture = {
-    version: 1, user_id: 'usr_example', workspace_id: 'wsp_example', chat_id: 'cht_example',
-    api_key: 'test-api-credential', controller_token: 'test-controller-credential',
+    version: 1, user_id: 'usr_example', company_id: 'cmp_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+    project_id: 'prj_01ARZ3NDEKTSV4RRFFQ69G5FAV', api_key_id: 'key_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+    workspace_id: 'wsp_example', chat_id: 'cht_example',
+    api_key: apiKey, controller_token: 'test-controller-credential',
     gateway_url: origin, controller_url: origin, jwks_url: `${origin}/.well-known/jwks.json`,
   };
   return { fixture, state };
@@ -194,6 +200,14 @@ test('fixture loader enforces private permissions and validates the manifest', a
   await assert.rejects(loadFixtures(path), /private file/);
   await chmod(path, 0o600);
   await assert.rejects(loadFixtures(path), /missing required/);
+  await writeFile(path, JSON.stringify({
+    version: 1, user_id: 'usr_example', company_id: 'cmp_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+    project_id: 'prj_user_scoped', api_key_id: 'key_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+    workspace_id: 'wsp_example', chat_id: 'cht_example',
+    api_key: 'envai_sk_01ARZ3NDEKTSV4RRFFQ69G5FAV', controller_token: 'test-controller-credential',
+    gateway_url: 'http://localhost:1', controller_url: 'http://localhost:1', jwks_url: 'http://localhost:1/.well-known/jwks.json',
+  }), { mode: 0o600 });
+  await assert.rejects(loadFixtures(path), /invalid project api key subject/);
   await writeFile(path, '{broken "secret":');
   await assert.rejects(loadFixtures(path), /^Error: Cannot parse fixture manifest$/);
 });

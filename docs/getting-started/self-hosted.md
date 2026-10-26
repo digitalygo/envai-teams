@@ -20,16 +20,16 @@ When you self-host Envai Teams, you handle both operator setup and API client co
 | Infrastructure | Runs PostgreSQL, non-persistent Redis, PgBouncer, control-plane workers, Go gateway, and edge proxy | Connects only to the single HTTP origin (`BASE_URL`) |
 | Schema and configuration | Manages root `.env` secrets (`APP_KEY`, the signing-key encryption key, provider tokens), versioned non-secret deployment settings such as `EXECUTION_USAGE_REDIS_PREFIX`, and runs Laravel migrations | Uses standard `/api/v1/*` and `/api/v1/atp/v3/*` HTTP endpoints |
 | Upstream AI providers | Configures `OPENROUTER_API_KEY` (and optional media or sandbox tokens) and runs `models:sync-openrouter` | Queries `GET /api/v1/models` and chooses a model ID |
-| Accounts and keys | Provisions user accounts and issues the initial `envai_sk_` API key | Sends `Authorization: Bearer $ENVAI_API_KEY` on requests |
+| Accounts and keys | Bootstraps the first global super admin (`envai:grant-super-admin`) or provisions initial companies, projects, and project API keys | Sends `Authorization: Bearer $ENVAI_API_KEY` on project and execution requests |
 
 ## Prepare for the first-agent-team tutorial
 
 Complete these three steps before starting [First agent team](first-agent-team.md).
 
-### 1. Start your server stack and issue a user API key
+### 1. Start your server stack and issue a project API key
 
-- For a local workstation stack, complete [Local installation](installation.md), start the Caddy edge proxy on port `8111` (`up-edge`), run `models:sync-openrouter`, and issue your local user key as shown in that guide.
-- For a custom deployment, verify that your reverse proxy routes both control-plane and `/api/v1/atp/v3/*` execution paths as described in [Deployment](../self-hosting/deployment.md), confirm that `models:sync-openrouter` has populated `GET /api/v1/models`, and issue an `envai_sk_` API key for your user account (see [Authentication reference](../reference/authentication.md)).
+- For a local workstation stack, complete [Local installation](installation.md), start the Caddy edge proxy on port `8111` (`up-edge`), run `models:sync-openrouter`, and issue your local project API key (`dev:api-key`) as shown in that guide.
+- For a custom deployment, verify that your reverse proxy routes both control-plane and `/api/v1/atp/v3/*` execution paths as described in [Deployment](../self-hosting/deployment.md), confirm that `models:sync-openrouter` has populated `GET /api/v1/models`, and issue an `envai_sk_` project API key through a verified human session on `POST /api/v1/api-keys` with `X-Envai-Project-Id` (see [Authentication reference](../reference/authentication.md)).
 
 ### 2. Export your shell variables
 

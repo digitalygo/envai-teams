@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Database\Factories;
 
+use App\Models\ApiKey;
 use App\Models\Chat;
+use App\Models\ChatCron;
 use App\Models\Workspace;
 use App\Services\ChatCron\Enums\ChatCronMode;
 use App\Services\ChatCron\Enums\ChatCronStatus;
@@ -12,16 +14,21 @@ use Illuminate\Database\Eloquent\Factories\Factory;
 
 class ChatCronFactory extends Factory
 {
+    protected $model = ChatCron::class;
+
     public function definition(): array
     {
         return [
             'workspace_id' => Workspace::factory(),
-            'user_id' => fn (array $attributes): string => Workspace::query()
+            'project_id' => fn (array $attributes): string => Workspace::query()
                 ->findOrFail($attributes['workspace_id'])
-                ->user_id,
+                ->project_id,
+            'api_key_id' => fn (array $attributes): string => ApiKey::factory()->create([
+                'project_id' => $attributes['project_id'],
+            ])->getKey(),
             'origin_chat_id' => fn (array $attributes): string => Chat::factory()->create([
                 'workspace_id' => $attributes['workspace_id'],
-                'user_id' => $attributes['user_id'],
+                'project_id' => $attributes['project_id'],
             ])->getKey(),
             'team_id' => fn (array $attributes): string => Chat::query()
                 ->findOrFail($attributes['origin_chat_id'])
@@ -47,8 +54,9 @@ class ChatCronFactory extends Factory
     public function forChat(Chat $chat): static
     {
         return $this->state(fn (): array => [
+            'project_id' => $chat->project_id,
+            'api_key_id' => ApiKey::factory()->create(['project_id' => $chat->project_id])->getKey(),
             'workspace_id' => $chat->workspace_id,
-            'user_id' => $chat->user_id,
             'origin_chat_id' => $chat->getKey(),
             'team_id' => $chat->team_id,
         ]);

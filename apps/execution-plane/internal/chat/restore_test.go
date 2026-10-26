@@ -1,7 +1,6 @@
 package chat
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -72,7 +71,7 @@ func TestRestoreReplacesHistory(t *testing.T) {
 	}
 
 	// The next turn sends the restored context to the model.
-	if err := c.StartTurn(context.Background(), "continue"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "continue"); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForEventType(t, c, orchestrator.EventTurnCompleted)
@@ -137,7 +136,7 @@ func TestRestoreRejectsActiveTurn(t *testing.T) {
 	provider := newBlockingProvider()
 	mgr, _ := newTestManager(t, provider, DefaultConfig())
 	c := getTestChat(t, mgr)
-	if err := c.StartTurn(context.Background(), "running"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "running"); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForCall(t, provider, 1)

@@ -49,8 +49,8 @@ func TestProviderIdentitySeparatesParallelChildrenAndAuxiliaryCalls(t *testing.T
 			t.Error("provider identity missing")
 		}
 		scope, ok := usage.FromContext(ctx)
-		if !ok || scope.ChatID != "cht_identity" || scope.OriginID == "" {
-			t.Errorf("usage scope missing: %+v", scope)
+		if !ok || scope.ChatID != "cht_identity" || scope.OriginID == "" || scope.ProjectID != "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV" || scope.APIKeyID != "key_01ARZ3NDEKTSV4RRFFQ69G5FAV" {
+			t.Errorf("project key usage scope missing: %+v", scope)
 		}
 		mu.Lock()
 		identities[scope.Purpose] = append(identities[scope.Purpose], identity)

@@ -17,6 +17,7 @@ import (
 
 // contextUpsert records one chat_contexts write for assertions.
 type contextUpsert struct {
+	projectID    string
 	chatID       string
 	workspaceID  string
 	context      []byte
@@ -26,32 +27,40 @@ type contextUpsert struct {
 // fakeContextStore is an in-memory chatcontext.Store for chat tests: Load
 // returns a preloaded row (or an optional error), Upsert records the write.
 type fakeContextStore struct {
-	mu      sync.Mutex
-	rows    map[string]chatcontext.Row
-	upserts []contextUpsert
-	loadErr error
+	mu        sync.Mutex
+	rows      map[string]chatcontext.Row
+	upserts   []contextUpsert
+	loadErr   error
+	upsertErr error
 }
 
 func newFakeContextStore() *fakeContextStore {
 	return &fakeContextStore{rows: make(map[string]chatcontext.Row)}
 }
 
-func (f *fakeContextStore) Load(_ context.Context, chatID string) (chatcontext.Row, error) {
+func (f *fakeContextStore) Load(_ context.Context, projectID, workspaceID, chatID string) (chatcontext.Row, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.loadErr != nil {
 		return chatcontext.Row{}, f.loadErr
 	}
-	return f.rows[chatID], nil
+	return f.rows[contextScopeKey(projectID, workspaceID, chatID)], nil
 }
 
-func (f *fakeContextStore) Upsert(_ context.Context, chatID, workspaceID string, context []byte, compactAtSeq *int64) error {
+func (f *fakeContextStore) Upsert(_ context.Context, projectID, workspaceID, chatID string, context []byte, compactAtSeq *int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.upserts = append(f.upserts, contextUpsert{chatID: chatID, workspaceID: workspaceID, context: append([]byte(nil), context...), compactAtSeq: compactAtSeq})
+	if f.upsertErr != nil {
+		return f.upsertErr
+	}
+	f.upserts = append(f.upserts, contextUpsert{projectID: projectID, chatID: chatID, workspaceID: workspaceID, context: append([]byte(nil), context...), compactAtSeq: compactAtSeq})
 	row := chatcontext.Row{Found: true, Context: append([]byte(nil), context...), CompactAtSeq: compactAtSeq}
-	f.rows[chatID] = row
+	f.rows[contextScopeKey(projectID, workspaceID, chatID)] = row
 	return nil
+}
+
+func contextScopeKey(projectID, workspaceID, chatID string) string {
+	return strings.Join([]string{projectID, workspaceID, chatID}, "\x00")
 }
 
 // upsertFor returns the most recent recorded upsert for chatID (the context
@@ -206,6 +215,58 @@ func TestContextSerdePreservesFilesAndToolCallBindings(t *testing.T) {
 }
 
 // assertNoKeys walks the value tree and fails when any excluded key exists.
+type toolHistoryProvider struct {
+	mu        sync.Mutex
+	responses []orchestrator.ProviderResponse
+	requests  [][]orchestrator.Message
+}
+
+func (p *toolHistoryProvider) Chat(_ context.Context, _ string, messages []orchestrator.Message, _ []orchestrator.Tool) (orchestrator.ProviderResponse, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.requests = append(p.requests, cloneMessages(messages))
+	index := len(p.requests) - 1
+	if index >= len(p.responses) {
+		return orchestrator.ProviderResponse{}, errors.New("unexpected provider call")
+	}
+	return p.responses[index], nil
+}
+
+func (p *toolHistoryProvider) request(index int) []orchestrator.Message {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if index >= len(p.requests) {
+		return nil
+	}
+	return cloneMessages(p.requests[index])
+}
+
+type historyTitleStore struct {
+	mu      sync.Mutex
+	title   string
+	updates int
+}
+
+func (s *historyTitleStore) GetChatTitle(context.Context, string, string, string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.title, nil
+}
+
+func (s *historyTitleStore) SetChatTitle(_ context.Context, _, _, _, title string, _ bool) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.title = title
+	s.updates++
+	return true, nil
+}
+
+func (s *historyTitleStore) updateCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.updates
+}
+
 func assertNoKeys(t *testing.T, v any, excluded []string) {
 	t.Helper()
 	switch x := v.(type) {
@@ -237,7 +298,7 @@ func TestHydrationFromPersistedContext(t *testing.T) {
 
 	store := newFakeContextStore()
 	seq := int64(7)
-	store.rows["cht_1"] = chatcontext.Row{
+	store.rows[contextScopeKey(testProjectID, "wsp_1", "cht_1")] = chatcontext.Row{
 		Found:        true,
 		Context:      []byte(`[{"role":"system","compact":true,"content":"dense summary"},{"role":"user","content":"hi"}]`),
 		CompactAtSeq: &seq,
@@ -263,7 +324,7 @@ func TestHydrationFromPersistedContext(t *testing.T) {
 	}
 
 	// The next turn sends the persisted context to the model.
-	if err := c.StartTurn(context.Background(), "second"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "second"); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForEventType(t, c, orchestrator.EventTurnCompleted)
@@ -276,6 +337,58 @@ func TestHydrationFromPersistedContext(t *testing.T) {
 	}
 	if msgs[2].Content != "hi" || msgs[3].Content != "second" {
 		t.Errorf("parent messages tail = %q, %q, want hi, second", msgs[2].Content, msgs[3].Content)
+	}
+}
+
+func TestToolCallsAndResultsSurviveHydrationAndDoNotReexecute(t *testing.T) {
+	t.Parallel()
+
+	store := newFakeContextStore()
+	titleStore := &historyTitleStore{title: "Existing title"}
+	firstProvider := &toolHistoryProvider{responses: []orchestrator.ProviderResponse{
+		{Message: orchestrator.AssistantMessage{Role: "assistant", ToolCalls: []orchestrator.ToolCall{{ID: "call_1", Name: "set_chat_title", Arguments: `{"title":"Updated title"}`}}}},
+		{Message: orchestrator.AssistantMessage{Role: "assistant", Content: "first answer"}},
+	}}
+	resolver := &fakeResolver{team: testTeam(), model: testModel}
+	firstRuntime := orchestrator.NewRuntime(resolver, firstProvider, subagent.Config{SubagentDepth: 1})
+	firstRuntime.SetChatTitleStore(titleStore)
+	firstManager := NewManager(firstRuntime, resolver, Config{ContextStore: store})
+	t.Cleanup(firstManager.Close)
+	firstChat := getTestChat(t, firstManager)
+	if err := firstChat.StartTurn(testAuthContext(), "first question"); err != nil {
+		t.Fatal(err)
+	}
+	waitForEventType(t, firstChat, orchestrator.EventTurnCompleted)
+	waitForUpsertMessages(t, store, testChatID, 4)
+
+	firstFollowup := firstProvider.request(1)
+	if len(firstFollowup) < 4 || firstFollowup[2].Role != "assistant" || len(firstFollowup[2].ToolCalls) != 1 || firstFollowup[3].Role != "tool" || firstFollowup[3].ToolCallID != "call_1" {
+		t.Fatalf("provider follow-up history = %+v, want paired assistant call and tool result", firstFollowup)
+	}
+
+	secondProvider := &toolHistoryProvider{responses: []orchestrator.ProviderResponse{
+		{Message: orchestrator.AssistantMessage{Role: "assistant", Content: "continued answer"}},
+	}}
+	secondRuntime := orchestrator.NewRuntime(resolver, secondProvider, subagent.Config{SubagentDepth: 1})
+	secondRuntime.SetChatTitleStore(titleStore)
+	secondManager := NewManager(secondRuntime, resolver, Config{ContextStore: store})
+	t.Cleanup(secondManager.Close)
+	secondChat := getTestChat(t, secondManager)
+	secondHistory := cloneMessages(secondChat.history)
+	if len(secondHistory) != 4 || secondHistory[1].Role != "assistant" || len(secondHistory[1].ToolCalls) != 1 || secondHistory[1].ToolCalls[0].ID != "call_1" || secondHistory[2].Role != "tool" || secondHistory[2].ToolCallID != "call_1" {
+		t.Fatalf("hydrated history = %+v, want paired assistant call and tool result", secondHistory)
+	}
+	if err := secondChat.StartTurn(testAuthContext(), "second question"); err != nil {
+		t.Fatal(err)
+	}
+	waitForEventType(t, secondChat, orchestrator.EventTurnCompleted)
+
+	restartedRequest := secondProvider.request(0)
+	if len(restartedRequest) < 6 || restartedRequest[2].Role != "assistant" || len(restartedRequest[2].ToolCalls) != 1 || restartedRequest[3].Role != "tool" || restartedRequest[3].ToolCallID != "call_1" {
+		t.Fatalf("post-reload provider request = %+v, want paired calls and results", restartedRequest)
+	}
+	if titleStore.updateCount() != 1 {
+		t.Errorf("tool execution count after reload = %d, want 1", titleStore.updateCount())
 	}
 }
 
@@ -312,6 +425,81 @@ func TestHydrationLoadErrorDegradesToFresh(t *testing.T) {
 	c.mu.Unlock()
 	if histLen != 0 {
 		t.Errorf("history length after load error = %d, want 0 (fresh)", histLen)
+	}
+}
+
+func TestHydrationDecodeErrorDegradesToFresh(t *testing.T) {
+	t.Parallel()
+
+	store := newFakeContextStore()
+	store.rows[contextScopeKey(testProjectID, testWSPID, testChatID)] = chatcontext.Row{Found: true, Context: []byte(`invalid`)}
+	mgr, _ := newPersistTestManager(t, store, nil)
+	c := getTestChat(t, mgr)
+	c.mu.Lock()
+	historyLength := len(c.history)
+	c.mu.Unlock()
+	if historyLength != 0 {
+		t.Fatalf("history length after decode error = %d, want 0", historyLength)
+	}
+}
+
+func TestAppendRuntimeHistoryRejectsStaleCallbacks(t *testing.T) {
+	t.Parallel()
+
+	mgr, _ := newPersistTestManager(t, nil, nil)
+	t.Cleanup(mgr.Close)
+	c := getTestChat(t, mgr)
+	message := []orchestrator.Message{{Role: "tool", Content: "result", ToolCallID: "call_1"}}
+	c.appendRuntimeHistory("cmpl_current", message)
+
+	c.mu.Lock()
+	c.currentTurnID = "cmpl_current"
+	c.mu.Unlock()
+	c.appendRuntimeHistory("cmpl_current", message)
+
+	c.mu.Lock()
+	c.turnInProgress = true
+	c.terminalDone = true
+	c.mu.Unlock()
+	c.appendRuntimeHistory("cmpl_current", message)
+
+	c.mu.Lock()
+	c.terminalDone = false
+	c.mu.Unlock()
+	c.appendRuntimeHistory("cmpl_current", message)
+	c.mu.Lock()
+	invalidated := c.invalidated
+	historyLength := len(c.history)
+	c.mu.Unlock()
+	if invalidated {
+		t.Fatal("chat invalidated before the stale callback check")
+	}
+	if historyLength != 1 {
+		t.Fatalf("history length after stale callbacks = %d, want 1", historyLength)
+	}
+	mgr.invalidateParent(c)
+	c.appendRuntimeHistory("cmpl_current", message)
+	c.mu.Lock()
+	historyLength = len(c.history)
+	c.mu.Unlock()
+	if historyLength != 0 {
+		t.Fatalf("history length after invalidation callback = %d, want 0", historyLength)
+	}
+}
+
+func TestContextPersistenceFailureDoesNotFailTurn(t *testing.T) {
+	t.Parallel()
+
+	store := newFakeContextStore()
+	store.upsertErr = errors.New("database unavailable")
+	mgr, _ := newPersistTestManager(t, store, nil)
+	c := getTestChat(t, mgr)
+	if err := c.StartTurn(testAuthContext(), "persist best effort"); err != nil {
+		t.Fatal(err)
+	}
+	waitForEventType(t, c, orchestrator.EventTurnCompleted)
+	if c.TurnInProgress() {
+		t.Fatal("context persistence failure left turn active")
 	}
 }
 
@@ -359,7 +547,7 @@ func TestForkPersistsDestinationContext(t *testing.T) {
 	turnOn(t, src, "one")
 	turnOn(t, src, "two")
 
-	if err := mgr.Fork(context.Background(), testUserID, testWSPID, testChatID, "cht_fork"); err != nil {
+	if err := mgr.Fork(context.Background(), testProjectID, testWSPID, testChatID, "cht_fork"); err != nil {
 		t.Fatalf("Fork() error = %v", err)
 	}
 
@@ -455,16 +643,17 @@ func TestEncodeDecodeRoundTrip(t *testing.T) {
 
 	history := []orchestrator.Message{
 		{Role: "system", Content: "dense summary", Compact: true},
-		{Role: "user", Content: "hi"},
+		{Role: "user", Content: "hi", Attachment: true},
+		{Role: "assistant", ToolCalls: []orchestrator.ToolCall{{ID: "call_1", Name: "lookup", Arguments: `{"query":"value"}`}}},
+		{Role: "tool", Content: "result text", ToolCallID: "call_1"},
 		{Role: "assistant", Content: "ok"},
-		{Role: "tool", Content: "result text"},
 	}
 	raw, err := encodeContext(history)
 	if err != nil {
 		t.Fatalf("encodeContext() error = %v", err)
 	}
 	// The compact marker is exposed in the persisted JSON shape.
-	for _, want := range []string{`"role":"system"`, `"compact":true`, `"content":"dense summary"`} {
+	for _, want := range []string{`"role":"system"`, `"compact":true`, `"content":"dense summary"`, `"attachment":true`, `"tool_calls":[{"id":"call_1","name":"lookup","arguments":"{\"query\":\"value\"}"}]`, `"tool_call_id":"call_1"`} {
 		if !containsBytes(raw, want) {
 			t.Errorf("encoded context %s missing %s", raw, want)
 		}
@@ -480,5 +669,20 @@ func TestEncodeDecodeRoundTrip(t *testing.T) {
 		if !messagesEqual(got[i], history[i]) {
 			t.Errorf("round-trip[%d] = %+v, want %+v", i, got[i], history[i])
 		}
+	}
+}
+
+func TestDecodeContextAcceptsRecordsWithoutToolFields(t *testing.T) {
+	t.Parallel()
+
+	messages, err := decodeContext([]byte(`[{"role":"assistant","content":"legacy"},{"role":"tool","content":"result"}]`))
+	if err != nil {
+		t.Fatalf("decodeContext() error = %v", err)
+	}
+	if len(messages) != 2 || messages[0].Content != "legacy" || messages[1].Role != "tool" {
+		t.Fatalf("decoded legacy messages = %+v", messages)
+	}
+	if len(messages[0].ToolCalls) != 0 || messages[0].ToolCallID != "" || messages[1].ToolCallID != "" {
+		t.Errorf("legacy tool fields = %+v", messages)
 	}
 }

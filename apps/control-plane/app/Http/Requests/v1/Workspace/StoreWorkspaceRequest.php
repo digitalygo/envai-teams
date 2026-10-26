@@ -24,6 +24,8 @@ final class StoreWorkspaceRequest extends FormRequest
             'name' => ['required', 'string', 'max:255'],
             'metadata' => ['sometimes', 'array'],
             'team_id' => ['prohibited'],
+            'project_id' => ['prohibited'],
+            'created_by_user_id' => ['prohibited'],
             'user_id' => ['prohibited'],
         ];
     }

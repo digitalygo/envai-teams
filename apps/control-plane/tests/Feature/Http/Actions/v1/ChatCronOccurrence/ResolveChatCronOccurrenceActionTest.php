@@ -17,16 +17,22 @@ beforeEach(function (): void {
 
 function resolveCronOccurrence(User $user, string $mode = 'same_chat', array $occurrenceOverrides = [], array $cronOverrides = []): array
 {
-    $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-    $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'user_id' => $user->getKey()]);
+    $workspace = cronWorkspaceFor($user);
+    $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
     $cron = ChatCron::factory()->forChat($chat)->create(array_merge(['mode' => $mode, 'scheduled_count' => 1], $cronOverrides));
-    $occurrence = ChatCronOccurrence::factory()->create(array_merge([
+    $occurrenceAttributes = array_merge([
         'cron_id' => $cron->getKey(),
         'status' => 'dispatching',
         'prompt' => 'Wake up and report',
         'lease_token' => 'lease-token-1',
         'lease_expires_at' => now()->addMinutes(2),
-    ], $occurrenceOverrides));
+    ], $occurrenceOverrides);
+
+    if (in_array($occurrenceAttributes['status'], ['admitted', 'delivered'], true)) {
+        $occurrenceAttributes['execution_api_key_id'] ??= $cron->api_key_id;
+    }
+
+    $occurrence = ChatCronOccurrence::factory()->create($occurrenceAttributes);
 
     return [$cron, $occurrence, $chat, $workspace];
 }
@@ -51,7 +57,9 @@ describe('Resolve Chat Cron Occurrence endpoint', function (): void {
             ->assertOk()
             ->assertJsonPath('data.occurrence_id', $occurrence->getKey())
             ->assertJsonPath('data.cron_id', $cron->getKey())
-            ->assertJsonPath('data.user_id', $user->getKey())
+            ->assertJsonPath('data.project_id', $cron->project_id)
+            ->assertJsonPath('data.api_key_id', $cron->api_key_id)
+            ->assertJsonPath('data.execution_api_key_id', null)
             ->assertJsonPath('data.workspace_id', $workspace->getKey())
             ->assertJsonPath('data.origin_chat_id', $chat->getKey())
             ->assertJsonPath('data.chat_id', $chat->getKey())
@@ -64,7 +72,9 @@ describe('Resolve Chat Cron Occurrence endpoint', function (): void {
             ->assertJsonStructure(['data' => [
                 'occurrence_id',
                 'cron_id',
-                'user_id',
+                'project_id',
+                'api_key_id',
+                'execution_api_key_id',
                 'workspace_id',
                 'origin_chat_id',
                 'chat_id',
@@ -141,6 +151,38 @@ describe('Resolve Chat Cron Occurrence endpoint', function (): void {
             ->and($occurrence->fresh()->destination_chat_id)->toBeNull();
     });
 
+    it('requires an active origin key before resolving a new delivery', function (): void {
+        $user = User::factory()->create();
+        [$cron, $occurrence, , $workspace] = resolveCronOccurrence($user, 'new_chat');
+        $cron->apiKey->forceFill(['revoked_at' => now()])->save();
+
+        resolveCronCall($this, $occurrence)
+            ->assertStatus(403)
+            ->assertJsonPath('error.type', 'cron_scope_denied');
+
+        expect($occurrence->fresh()->destination_chat_id)->toBeNull()
+            ->and(Chat::query()->where('workspace_id', $workspace->getKey())->count())->toBe(1);
+    });
+
+    it('reconciles an admitted receipt after origin key revocation without reopening work', function (): void {
+        $user = User::factory()->create();
+        [$cron, $occurrence] = resolveCronOccurrence($user);
+        $occurrence->forceFill([
+            'status' => 'admitted',
+            'execution_api_key_id' => $cron->api_key_id,
+            'turn_id' => 'turn-reconcile',
+            'dispatch_mode' => 'turn_started',
+        ])->save();
+        $cron->apiKey->forceFill(['revoked_at' => now()])->save();
+
+        resolveCronCall($this, $occurrence, 'expired-lease')
+            ->assertOk()
+            ->assertJsonPath('data.status', 'admitted')
+            ->assertJsonPath('data.turn_id', 'turn-reconcile')
+            ->assertJsonPath('data.api_key_id', $cron->api_key_id)
+            ->assertJsonPath('data.execution_api_key_id', $cron->api_key_id);
+    });
+
     it('creates a single destination chat for a new chat occurrence and protects it', function (): void {
         $this->freezeTime();
 
@@ -161,7 +203,7 @@ describe('Resolve Chat Cron Occurrence endpoint', function (): void {
         $destination = Chat::query()->findOrFail($destinationId);
 
         expect($destination->workspace_id)->toBe($workspace->getKey())
-            ->and($destination->user_id)->toBe($user->getKey())
+            ->and($destination->project_id)->toBe($cron->project_id)
             ->and($destination->team_id)->toBe($chat->team_id);
 
         expect(ChatCronGuard::query()
@@ -260,16 +302,15 @@ describe('Resolve Chat Cron Occurrence endpoint', function (): void {
 
     it('fails closed on a cross tenant destination chat', function (): void {
         $user = User::factory()->create();
-        $intruder = User::factory()->create();
-        [, $occurrence] = resolveCronOccurrence($user, 'new_chat');
+        [, $occurrence, , $workspace] = resolveCronOccurrence($user, 'new_chat');
 
-        $intruderWorkspace = Workspace::factory()->create(['user_id' => $intruder->getKey()]);
-        $intruderChat = Chat::factory()->create([
-            'workspace_id' => $intruderWorkspace->getKey(),
-            'user_id' => $intruder->getKey(),
+        $foreignWorkspace = Workspace::factory()->create(['project_id' => $workspace->project_id]);
+        $foreignChat = Chat::factory()->create([
+            'workspace_id' => $foreignWorkspace->getKey(),
+            'project_id' => $workspace->project_id,
         ]);
 
-        $occurrence->forceFill(['destination_chat_id' => $intruderChat->getKey()])->save();
+        $occurrence->forceFill(['destination_chat_id' => $foreignChat->getKey()])->save();
 
         resolveCronCall($this, $occurrence)
             ->assertStatus(409)

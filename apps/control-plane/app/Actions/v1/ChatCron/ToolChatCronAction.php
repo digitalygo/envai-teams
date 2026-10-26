@@ -11,10 +11,10 @@ use App\Models\AgentDefinition;
 use App\Models\Chat;
 use App\Models\ChatCron;
 use App\Models\Team;
-use App\Models\User;
 use App\Models\Workspace;
 use App\Services\ChatCron\ChatCronCanceller;
 use App\Services\ChatCron\ChatCronGuardService;
+use App\Services\ChatCron\ChatCronOriginAccess;
 use App\Services\ChatCron\ChatCronSchedule;
 use App\Services\ChatCron\Enums\ChatCronStatus;
 use Carbon\CarbonImmutable;
@@ -32,49 +32,32 @@ final class ToolChatCronAction
         Collection $data,
         ChatCronGuardService $guards,
         ChatCronCanceller $canceller,
+        ChatCronOriginAccess $originAccess,
     ): ChatCron|EloquentCollection {
-        $args = $data->get('args');
-        $userId = (string) $data->get('user_id');
+        return DB::transaction(function () use ($data, $guards, $canceller, $originAccess): ChatCron|EloquentCollection {
+            [$workspace, $chat, $agent, $team] = $originAccess->assertToolCall($data->all());
 
-        $user = User::query()->whereKey($userId)->first();
-        $workspace = Workspace::query()
-            ->whereKey($data->get('workspace_id'))
-            ->where('user_id', $userId)
-            ->first();
-        $chat = Chat::query()
-            ->whereKey($data->get('origin_chat_id'))
-            ->where('workspace_id', $data->get('workspace_id'))
-            ->where('user_id', $userId)
-            ->first();
-        $agent = AgentDefinition::query()
-            ->whereKey($data->get('agent_id'))
-            ->where('user_id', $userId)
-            ->first();
-        $team = $chat?->team_id !== null
-            ? Team::query()->whereKey($chat->team_id)->where('user_id', $userId)->first()
-            : null;
+            if (! $this->actorBelongsToTeam($agent, $team) || ! $this->toolEnabled($agent)) {
+                throw CronApiException::scopeDenied();
+            }
 
-        if ($user === null || $workspace === null || $chat === null || $agent === null || $team === null) {
-            throw CronApiException::scopeDenied();
-        }
+            $args = $data->get('args');
 
-        if (! $this->actorBelongsToTeam($agent, $team) || ! $this->toolEnabled($agent)) {
-            throw CronApiException::scopeDenied();
-        }
-
-        return match ($args['action']) {
-            'create' => $this->create($data->all(), $user, $workspace, $chat, $guards),
-            'cancel' => $this->cancel($args, $user, $workspace, $chat, $canceller),
-            default => $this->list($user, $workspace, $chat),
-        };
+            return match ($args['action']) {
+                'create' => $this->create($data->all(), $workspace, $chat, $guards),
+                'cancel' => $this->cancel($args, (string) $data->get('project_id'), $workspace, $chat, $canceller),
+                default => $this->list((string) $data->get('project_id'), $workspace, $chat),
+            };
+        });
     }
 
     public function asController(
         ToolChatCronRequest $request,
         ChatCronGuardService $guards,
         ChatCronCanceller $canceller,
+        ChatCronOriginAccess $originAccess,
     ): JsonResponse {
-        $result = $this->handle(collect($request->validated()), $guards, $canceller);
+        $result = $this->handle(collect($request->validated()), $guards, $canceller, $originAccess);
 
         $data = $result instanceof EloquentCollection
             ? ChatCronResource::collection($result)->resolve()
@@ -108,18 +91,19 @@ final class ToolChatCronAction
 
     private function create(
         array $data,
-        User $user,
         Workspace $workspace,
         Chat $chat,
         ChatCronGuardService $guards,
     ): ChatCron {
         $args = $data['args'];
 
-        return DB::transaction(function () use ($data, $args, $user, $workspace, $chat, $guards): ChatCron {
+        return DB::transaction(function () use ($data, $args, $workspace, $chat, $guards): ChatCron {
             DB::table('workspaces')->where('id', $workspace->getKey())->lockForUpdate()->first();
             DB::table('chats')->where('id', $chat->getKey())->lockForUpdate()->first();
 
             $existing = ChatCron::query()
+                ->where('project_id', $data['project_id'])
+                ->where('workspace_id', $workspace->getKey())
                 ->where('origin_chat_id', $chat->getKey())
                 ->where('turn_id', $data['turn_id'])
                 ->where('call_id', $data['call_id'])
@@ -149,11 +133,13 @@ final class ToolChatCronAction
                 'turn_id' => $data['turn_id'],
                 'call_id' => $data['call_id'],
             ]);
-            $cron->user_id = $user->getKey();
-            $cron->workspace_id = $workspace->getKey();
-            $cron->origin_chat_id = $chat->getKey();
-            $cron->team_id = (string) $chat->team_id;
-            $cron->save();
+            $cron->forceFill([
+                'project_id' => $data['project_id'],
+                'api_key_id' => $data['api_key_id'],
+                'workspace_id' => $workspace->getKey(),
+                'origin_chat_id' => $chat->getKey(),
+                'team_id' => (string) $chat->team_id,
+            ])->save();
 
             $guards->protect($cron);
 
@@ -161,10 +147,10 @@ final class ToolChatCronAction
         });
     }
 
-    private function list(User $user, Workspace $workspace, Chat $chat): EloquentCollection
+    private function list(string $projectId, Workspace $workspace, Chat $chat): EloquentCollection
     {
         return ChatCron::query()
-            ->where('user_id', $user->getKey())
+            ->where('project_id', $projectId)
             ->where('workspace_id', $workspace->getKey())
             ->where('origin_chat_id', $chat->getKey())
             ->where('status', '!=', ChatCronStatus::Cancelled->value)
@@ -175,14 +161,14 @@ final class ToolChatCronAction
 
     private function cancel(
         array $args,
-        User $user,
+        string $projectId,
         Workspace $workspace,
         Chat $chat,
         ChatCronCanceller $canceller,
     ): ChatCron {
         $cron = ChatCron::query()
             ->whereKey($args['cron_id'])
-            ->where('user_id', $user->getKey())
+            ->where('project_id', $projectId)
             ->where('workspace_id', $workspace->getKey())
             ->where('origin_chat_id', $chat->getKey())
             ->first();

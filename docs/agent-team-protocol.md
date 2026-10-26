@@ -205,7 +205,13 @@ public endpoint, and its internal admission is idempotent per occurrence.
   never a fork.
 - The prompt reaches the orchestrator as the turn input or as a synthetic
   message at the next safe point. The `input` and `source` of an already active
-  turn are never rewritten.
+  turn are never rewritten. When a wakeup opens a new idle turn
+  (`turn_started`), the schedule's origin project API key must still be active
+  and is recorded as the immutable turn payer; when a `same_chat` wakeup joins
+  an active turn (`turn_injected`) started by another key of the same project,
+  the active turn keeps its existing payer, `input`, and `source` while the
+  schedule's origin key is recorded separately as the wakeup action actor, and
+  both keys must be active at admission.
 - A human message during an active turn still answers `409 turn_in_progress`.
 - Usage and cost of a cron turn follow section 8: an unknown provider cost
   stays `null` and is never defaulted to zero or presented as billing.
@@ -324,7 +330,7 @@ Copies conversation context from the source chat into the destination chat.
 The client creates the destination chat first through the control plane
 (`POST /api/v1/workspaces/{workspace_id}/chats`), choosing the team there. The
 gateway validates that the destination chat exists, belongs to the same
-workspace and user, and has no history and no active turn. The source must also
+workspace and project, and has no history and no active turn. The source must also
 be idle; an active source turn answers `409`, while destination validation
 violations answer `422`.
 
@@ -529,9 +535,9 @@ strings). The client verifies with the public key from
 
 ### Client tool registration and permissions
 
-Client tools are **user-scoped resources** registered by the caller on the
+Client tools are **project-scoped resources** registered by the caller on the
 control plane (`POST /api/v1/tools`) and shared across every workspace of the
-owner. A tool carries a name, JSON Schema parameters, description, and an
+project. A tool carries a name, JSON Schema parameters, description, and an
 optional timeout (default 120s). Once registered, the tool is assigned to
 agents through `agent_definition.external_tools_enabled`, an array of
 `AgentTool` objects. Each object requires at least
@@ -540,7 +546,7 @@ agents through `agent_definition.external_tools_enabled`, an array of
 An agent sees a client tool only when:
 
 1. An object in `agent_definition.external_tools_enabled` has the tool name, and
-2. The owning user has registered that tool in their `user_tools` registry.
+2. The owning project has registered that tool in its `project_tools` registry.
 
 The external tools list is the sole authorization mechanism for client tools:
 if `coder` has `send_email`, instances of that agent definition can call it.
@@ -653,7 +659,7 @@ POST /api/v1/atp/v3/chats/{chat_id}/fork
 
 The gateway validates:
 
-- The destination chat exists, belongs to the same workspace and user.
+- The destination chat exists, belongs to the same workspace and project.
 - The destination chat has no history and no active turn.
 
 After a successful fork, sending the first message to the destination starts
@@ -759,6 +765,6 @@ agent.started { role: "orchestrator" }
 
 ## Durable terminal metadata on completion GET
 
-The existing owner/workspace/chat-scoped completion GET may include `terminal_snapshot`: an immutable object with `event_id`, `occurred_at`, `event_type` (`turn.completed`, `turn.cancelled` or `turn.failed`) and `data`. Legacy records may omit it or return null. The data is terminal metadata only: `turn_id`, usage/cost, optional chat lifetime totals (`chat_usage`, `chat_cost`) and the applicable finish reason, cancellation reason or sanitized failure code/message. The chat totals use ATP usage fields with nullable USD costs and are frozen before the journal write, like the rest of the terminal data. Older crash-recovered snapshots may omit chat totals or have a smaller metadata set. The snapshot is not an ATP replay envelope and does not contain or recover assistant response text, input text or streamed deltas.
+The existing project/workspace/chat-scoped completion GET may include `terminal_snapshot`: an immutable object with `event_id`, `occurred_at`, `event_type` (`turn.completed`, `turn.cancelled` or `turn.failed`) and `data`. Legacy records may omit it or return null. The data is terminal metadata only: `turn_id`, usage/cost, optional chat lifetime totals (`chat_usage`, `chat_cost`) and the applicable finish reason, cancellation reason or sanitized failure code/message. The chat totals use ATP usage fields with nullable USD costs and are frozen before the journal write, like the rest of the terminal data. Older crash-recovered snapshots may omit chat totals or have a smaller metadata set. The snapshot is not an ATP replay envelope and does not contain or recover assistant response text, input text or streamed deltas.
 
 Late provider-cost reconciliation can advance the completion's current `usage_cost.revision` and `cost_usd` without altering snapshot identity, occurrence time or data. Read current costs from the completion, not from the immutable historical snapshot. For a tracked scope, legacy `cost_usd` is populated only for a complete USD-only total, or zero for a closed scope with no invocations; pending and non-USD/mixed-currency totals remain null. Historical records without a tracked scope preserve their existing legacy value. No currency conversion or customer charge is implied.

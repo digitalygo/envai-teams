@@ -21,6 +21,10 @@ type cronDeliveryBody struct {
 	LeaseToken string `json:"lease_token"`
 }
 
+type cronKeyAuthorizer interface {
+	AuthorizeAttributedKey(context.Context, string, string) error
+}
+
 func (a *api) deliverCronOccurrence(w http.ResponseWriter, r *http.Request) {
 	if a.cronAuth == nil {
 		writeCronError(w, http.StatusServiceUnavailable, "configuration_error", "cron service is not configured")
@@ -50,10 +54,6 @@ func (a *api) deliverCronOccurrence(w http.ResponseWriter, r *http.Request) {
 		writeCronRemoteError(w, err)
 		return
 	}
-	if err := validateCronTarget(r.Context(), a.authDB, occurrence); err != nil {
-		writeCronTargetError(w, err)
-		return
-	}
 	if occurrence.Status == "admitted" || occurrence.Status == "delivered" {
 		receipt := receiptFromOccurrence(occurrence)
 		if cron.ValidateDeliveryReceipt(receipt) != nil {
@@ -67,12 +67,28 @@ func (a *api) deliverCronOccurrence(w http.ResponseWriter, r *http.Request) {
 		writeCronError(w, http.StatusConflict, "occurrence_not_deliverable", "occurrence is not deliverable")
 		return
 	}
-	c, err := a.mgr.GetOrCreateForCron(r.Context(), occurrence.UserID, occurrence.WorkspaceID, occurrence.ChatID)
+	if err := validateCronTarget(r.Context(), a.authDB, occurrence); err != nil {
+		writeCronTargetError(w, err)
+		return
+	}
+	keyAuthorizer, ok := a.authDB.(cronKeyAuthorizer)
+	if !ok {
+		writeCronTargetError(w, auth.ErrDatabase)
+		return
+	}
+	internalCtx, err := auth.WithInternalIdentity(r.Context(), auth.Identity{ProjectID: occurrence.ProjectID, KeyID: occurrence.APIKeyID}, func(ctx context.Context, projectID, keyID string) error {
+		return keyAuthorizer.AuthorizeAttributedKey(ctx, keyID, projectID)
+	})
+	if err != nil {
+		writeCronTargetError(w, auth.ErrChatNotFound)
+		return
+	}
+	c, err := a.mgr.GetOrCreateForCron(internalCtx, occurrence.ProjectID, occurrence.WorkspaceID, occurrence.ChatID)
 	if err != nil {
 		writeCronError(w, http.StatusServiceUnavailable, "chat_context_unavailable", "chat context is unavailable")
 		return
 	}
-	if c.UserID() != occurrence.UserID || c.WorkspaceID() != occurrence.WorkspaceID || c.ChatID() != occurrence.ChatID || c.TeamID() != occurrence.TeamID {
+	if c.ProjectID() != occurrence.ProjectID || c.WorkspaceID() != occurrence.WorkspaceID || c.ChatID() != occurrence.ChatID || c.TeamID() != occurrence.TeamID {
 		writeCronError(w, http.StatusConflict, "occurrence_scope_mismatch", "occurrence target does not match the chat")
 		return
 	}
@@ -87,14 +103,26 @@ func (a *api) deliverCronOccurrence(w http.ResponseWriter, r *http.Request) {
 		"prompt":        occurrence.Prompt,
 		"target_mode":   occurrence.TargetMode,
 	})
-	turnID, injected, deliverErr := c.DeliverSynthetic(r.Context(), occurrence.Prompt, chat.DeliveryOptions{
-		Event:  &wakeup,
-		Source: "cron",
+	wakeup.ActorAPIKeyID = occurrence.APIKeyID
+	turnID, injected, deliverErr := c.DeliverSynthetic(internalCtx, occurrence.Prompt, chat.DeliveryOptions{
+		Event:        &wakeup,
+		Source:       "cron",
+		RequireFresh: occurrence.TargetMode == "new_chat",
 		Admission: func(ctx context.Context, turnID string, mode chat.DeliveryMode, event *orchestrator.Event) error {
 			dispatchMode = cronDispatchMode(mode)
-			admission, admitErr := a.cronClient.AdmitOccurrence(ctx, occurrence.OccurrenceID, request.LeaseToken, turnID, dispatchMode)
+			deliveryIdentity, ok := chat.DeliveryAdmissionFromContext(ctx)
+			if !ok || deliveryIdentity.ProjectID != occurrence.ProjectID || !cron.ValidID(deliveryIdentity.ExecutionAPIKeyID, "key") || (mode == chat.DeliveryModeNewTurn && deliveryIdentity.ExecutionAPIKeyID != occurrence.APIKeyID) {
+				return errors.New("cron execution key provenance is unavailable")
+			}
+			if err := auth.Reauthorize(ctx); err != nil {
+				return err
+			}
+			if err := auth.ReauthorizeKey(ctx, deliveryIdentity.ProjectID, deliveryIdentity.ExecutionAPIKeyID); err != nil {
+				return err
+			}
+			admission, admitErr := a.cronClient.AdmitOccurrence(ctx, occurrence.OccurrenceID, request.LeaseToken, deliveryIdentity.ExecutionAPIKeyID, turnID, dispatchMode)
 			if admitErr != nil {
-				admission, admitErr = a.reconcileCronAdmission(ctx, occurrence, request.LeaseToken, turnID, dispatchMode)
+				admission, admitErr = a.reconcileCronAdmission(ctx, occurrence, request.LeaseToken, deliveryIdentity.ExecutionAPIKeyID, turnID, dispatchMode)
 			}
 			if admitErr != nil {
 				return admitErr
@@ -106,7 +134,7 @@ func (a *api) deliverCronOccurrence(w http.ResponseWriter, r *http.Request) {
 				duplicateReceipt = receiptFromOccurrence(admission.Occurrence)
 				return chat.ErrCronAlreadyAdmitted
 			}
-			if admission.Status != "admitted" && admission.Status != "delivered" || admission.TurnID != turnID || admission.DispatchMode != dispatchMode {
+			if admission.Status != "admitted" && admission.Status != "delivered" || admission.TurnID != turnID || admission.DispatchMode != dispatchMode || admission.ExecutionAPIKeyID == nil || *admission.ExecutionAPIKeyID != deliveryIdentity.ExecutionAPIKeyID {
 				return errors.New("cron admission receipt mismatch")
 			}
 			event.Payload["dispatch_mode"] = dispatchMode
@@ -148,7 +176,7 @@ func (a *api) deliverCronOccurrence(w http.ResponseWriter, r *http.Request) {
 	writeCronReceipt(w, receipt)
 }
 
-func (a *api) reconcileCronAdmission(ctx context.Context, occurrence cron.Occurrence, leaseToken, turnID, dispatchMode string) (cron.Admission, error) {
+func (a *api) reconcileCronAdmission(ctx context.Context, occurrence cron.Occurrence, leaseToken, executionAPIKeyID, turnID, dispatchMode string) (cron.Admission, error) {
 	resolveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	resolved, err := a.cronClient.ResolveOccurrence(resolveCtx, occurrence.OccurrenceID, leaseToken)
@@ -160,7 +188,7 @@ func (a *api) reconcileCronAdmission(ctx context.Context, occurrence cron.Occurr
 	}
 	if resolved.Status == "admitted" || resolved.Status == "delivered" {
 		outcome := "already_admitted"
-		if resolved.TurnID == turnID && resolved.DispatchMode == dispatchMode {
+		if resolved.TurnID == turnID && resolved.DispatchMode == dispatchMode && resolved.ExecutionAPIKeyID != nil && *resolved.ExecutionAPIKeyID == executionAPIKeyID {
 			outcome = "admitted"
 		}
 		return cron.Admission{Occurrence: resolved, Outcome: outcome}, nil
@@ -168,7 +196,7 @@ func (a *api) reconcileCronAdmission(ctx context.Context, occurrence cron.Occurr
 	if resolved.Status != "dispatching" || ctx.Err() != nil {
 		return cron.Admission{}, errors.New("cron admission could not be confirmed")
 	}
-	return a.cronClient.AdmitOccurrence(resolveCtx, occurrence.OccurrenceID, leaseToken, turnID, dispatchMode)
+	return a.cronClient.AdmitOccurrence(resolveCtx, occurrence.OccurrenceID, leaseToken, executionAPIKeyID, turnID, dispatchMode)
 }
 
 func (a *api) resolveCronForReconciliation(ctx context.Context, occurrenceID, leaseToken string) (cron.Occurrence, error) {
@@ -178,21 +206,34 @@ func (a *api) resolveCronForReconciliation(ctx context.Context, occurrenceID, le
 }
 
 func validateCronTarget(ctx context.Context, resolver chatTargetResolver, occurrence cron.Occurrence) error {
-	if resolver == nil || (occurrence.TargetMode == "same_chat" && occurrence.ChatID != occurrence.OriginChatID) || (occurrence.TargetMode == "new_chat" && occurrence.ChatID == occurrence.OriginChatID) {
+	if resolver == nil || !cron.ValidID(occurrence.ProjectID, "prj") || !cron.ValidID(occurrence.APIKeyID, "key") || (occurrence.TargetMode == "same_chat" && occurrence.ChatID != occurrence.OriginChatID) || (occurrence.TargetMode == "new_chat" && occurrence.ChatID == occurrence.OriginChatID) {
 		return auth.ErrChatNotFound
 	}
-	target, err := resolver.ResolveChatTarget(ctx, occurrence.ChatID, occurrence.UserID)
+	origin, err := resolver.ResolveChatTarget(ctx, occurrence.OriginChatID, occurrence.ProjectID)
 	if err != nil {
 		return err
 	}
-	if target.ChatID != occurrence.ChatID || target.WorkspaceID != occurrence.WorkspaceID || target.TeamID != occurrence.TeamID {
+	if origin.ChatID != occurrence.OriginChatID || origin.ProjectID != occurrence.ProjectID || origin.WorkspaceID != occurrence.WorkspaceID || origin.TeamID != occurrence.TeamID {
 		return auth.ErrChatNotFound
 	}
-	return nil
+	if occurrence.ChatID != occurrence.OriginChatID {
+		target, err := resolver.ResolveChatTarget(ctx, occurrence.ChatID, occurrence.ProjectID)
+		if err != nil {
+			return err
+		}
+		if target.ChatID != occurrence.ChatID || target.ProjectID != occurrence.ProjectID || target.WorkspaceID != occurrence.WorkspaceID || target.TeamID != occurrence.TeamID {
+			return auth.ErrChatNotFound
+		}
+	}
+	keyAuthorizer, ok := resolver.(cronKeyAuthorizer)
+	if !ok {
+		return auth.ErrDatabase
+	}
+	return keyAuthorizer.AuthorizeAttributedKey(ctx, occurrence.APIKeyID, occurrence.ProjectID)
 }
 
 func sameCronTarget(expected, actual cron.Occurrence) bool {
-	return expected.OccurrenceID == actual.OccurrenceID && expected.CronID == actual.CronID && expected.UserID == actual.UserID && expected.WorkspaceID == actual.WorkspaceID && expected.OriginChatID == actual.OriginChatID && expected.ChatID == actual.ChatID && expected.TeamID == actual.TeamID && expected.TargetMode == actual.TargetMode
+	return expected.OccurrenceID == actual.OccurrenceID && expected.CronID == actual.CronID && expected.ProjectID == actual.ProjectID && expected.APIKeyID == actual.APIKeyID && expected.WorkspaceID == actual.WorkspaceID && expected.OriginChatID == actual.OriginChatID && expected.ChatID == actual.ChatID && expected.TeamID == actual.TeamID && expected.TargetMode == actual.TargetMode
 }
 
 func receiptFromOccurrence(occurrence cron.Occurrence) cron.DeliveryReceipt {
@@ -236,6 +277,18 @@ func writeCronTargetError(w http.ResponseWriter, err error) {
 }
 
 func writeCronRemoteError(w http.ResponseWriter, err error) {
+	if errors.Is(err, auth.ErrDatabase) {
+		writeCronError(w, http.StatusServiceUnavailable, "target_unavailable", "chat target could not be verified")
+		return
+	}
+	if errors.Is(err, auth.ErrKeyRevoked) || errors.Is(err, auth.ErrKeyExpired) || errors.Is(err, auth.ErrKeyNotFound) || errors.Is(err, auth.ErrKeyProjectMismatch) || errors.Is(err, auth.ErrProjectUnavailable) || errors.Is(err, auth.ErrInvalidClaims) {
+		writeCronError(w, http.StatusForbidden, "cron_scope_denied", "occurrence execution key is not active")
+		return
+	}
+	if errors.Is(err, chat.ErrCronTargetNotFresh) {
+		writeCronError(w, http.StatusConflict, "occurrence_scope_mismatch", "new-chat target is not empty")
+		return
+	}
 	if errors.Is(err, chat.ErrDeliveryInboxFull) || errors.Is(err, chat.ErrDeliveryCancelled) || errors.Is(err, chat.ErrDraining) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		writeCronError(w, http.StatusServiceUnavailable, "delivery_unavailable", "cron delivery could not be admitted")
 		return

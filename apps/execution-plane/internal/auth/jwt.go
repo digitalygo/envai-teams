@@ -38,6 +38,9 @@ type tokenHeader struct {
 type Claims struct {
 	Subject   string   `json:"sub"`
 	JTI       string   `json:"jti"`
+	TokenUse  string   `json:"token_use"`
+	Issuer    string   `json:"iss"`
+	Audience  string   `json:"aud"`
 	Scopes    []string `json:"scopes"`
 	IssuedAt  int64    `json:"iat"`
 	ExpiresAt *int64   `json:"exp,omitempty"`
@@ -67,6 +70,10 @@ func SplitAPIKey(raw string) (ulid string, jwtRaw string, err error) {
 // ParseToken parses the JWT and validates structure, algorithm, expiry and
 // scope. It does not verify the signature; call Token.Verify for that.
 func ParseToken(raw string) (*Token, error) {
+	return ParseTokenForKey(raw, "")
+}
+
+func ParseTokenForKey(raw, outerULID string) (*Token, error) {
 	parts := strings.Split(raw, ".")
 	if len(parts) != 3 {
 		return nil, ErrMalformedToken
@@ -80,7 +87,7 @@ func ParseToken(raw string) (*Token, error) {
 	if err := json.Unmarshal(headerBytes, &header); err != nil {
 		return nil, ErrInvalidHeader
 	}
-	if header.Alg != "EdDSA" || header.Kid == "" {
+	if header.Alg != "EdDSA" || !validEntityID(header.Kid, "sig_") {
 		return nil, ErrInvalidHeader
 	}
 
@@ -88,11 +95,25 @@ func ParseToken(raw string) (*Token, error) {
 	if err != nil {
 		return nil, ErrMalformedToken
 	}
+	var rawClaims map[string]json.RawMessage
+	if err := json.Unmarshal(claimsBytes, &rawClaims); err != nil {
+		return nil, ErrInvalidClaims
+	}
+	for name := range rawClaims {
+		switch name {
+		case "sub", "jti", "token_use", "iss", "aud", "scopes", "iat", "exp":
+		default:
+			return nil, ErrInvalidClaims
+		}
+	}
 	var claims Claims
 	if err := json.Unmarshal(claimsBytes, &claims); err != nil {
 		return nil, ErrInvalidClaims
 	}
-	if claims.Subject == "" || claims.JTI == "" || claims.IssuedAt == 0 {
+	if claims.IssuedAt <= 0 || claims.TokenUse != "project_api_key" || claims.Issuer != "envai-teams" || claims.Audience != "envai-project-api" || !validEntityID(claims.Subject, "prj_") || !validEntityID(claims.JTI, "key_") {
+		return nil, ErrInvalidClaims
+	}
+	if outerULID != "" && (len(outerULID) != TokenULIDLength || !validULID(outerULID) || claims.JTI != "key_"+outerULID) {
 		return nil, ErrInvalidClaims
 	}
 	now := time.Now().Unix()
@@ -122,6 +143,22 @@ func (t *Token) Verify(pub ed25519.PublicKey) error {
 		return ErrInvalidSignature
 	}
 	return nil
+}
+
+func validEntityID(value, prefix string) bool {
+	return strings.HasPrefix(value, prefix) && len(value) == len(prefix)+TokenULIDLength && validULID(value[len(prefix):])
+}
+
+func validULID(value string) bool {
+	if len(value) != TokenULIDLength || value[0] > '7' {
+		return false
+	}
+	for _, character := range value {
+		if !strings.ContainsRune("0123456789ABCDEFGHJKMNPQRSTVWXYZ", character) {
+			return false
+		}
+	}
+	return true
 }
 
 func hasScope(scopes []string, want string) bool {

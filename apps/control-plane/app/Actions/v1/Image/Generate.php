@@ -12,7 +12,6 @@ use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
 use App\Models\MediaStorageObject;
-use App\Models\User;
 use App\Services\AI\Data\Requests\ImageDimensionsData;
 use App\Services\AI\Data\Requests\ImageGenerationRequestData;
 use App\Services\AI\Data\Requests\InputImageData;
@@ -20,16 +19,22 @@ use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Enums\InputImageType;
 use App\Services\AI\ProviderRegistry;
 use App\Services\AI\Routing\ImageRouter;
+use App\Services\Media\ImageGenerationIdempotency;
+use App\Services\Media\MediaBillingAggregateService;
 use App\Services\Media\MediaClock;
 use App\Services\Media\MediaObjectJournal;
 use App\Services\Media\MediaObjectLockOrder;
 use App\Services\Media\StagedUploadService;
 use App\Services\Media\UploadContentReader;
+use App\Services\Tenancy\ProjectAccess;
+use App\Services\Tenancy\ProjectContext;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Lorisleiva\Actions\Concerns\AsAction;
+use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Throwable;
 
 final class Generate
@@ -45,17 +50,33 @@ final class Generate
         private readonly MediaClock $clock,
         private readonly UploadContentReader $uploadReader,
         private readonly MediaObjectLockOrder $lockOrder,
+        private readonly ProjectContext $projectContext,
+        private readonly ProjectAccess $projectAccess,
+        private readonly MediaBillingAggregateService $billingAggregates,
+        private readonly ImageGenerationIdempotency $idempotency,
     ) {}
 
-    public function handle(ImageGenerationRequestData $data, array $requestPayload, ?User $user = null): ImageGenerationRequestRecord
-    {
+    public function handle(
+        ImageGenerationRequestData $data,
+        array $requestPayload,
+        ProjectContext $context,
+        ?string $idempotencyKeyHash = null,
+    ): ImageGenerationRequestRecord {
+        $apiKeyId = $this->projectAccess->assertPaidBoundary($context);
+        $projectId = $context->projectId();
+        $actorUserId = $context->actorUserId();
+
+        if ($idempotencyKeyHash !== null) {
+            $existing = $this->idempotency->replay($projectId, $idempotencyKeyHash, $requestPayload);
+            if ($existing !== null) {
+                return $existing;
+            }
+        }
+
         $routingDecision = $this->imageRouter->route($data->model, $data->providers, $data);
 
         $pair = $this->providerRegistry->resolveConcrete($routingDecision->concreteModel);
         $normalized = $pair->modelDriver->normalizeRequest($data)->toArray();
-
-        $userKey = $user?->getAuthIdentifier();
-        $userKey = $userKey !== null ? (string) $userKey : null;
 
         $encryptionEnabled = $this->stagedUploads->enabled();
         $uploadIds = array_values(array_unique($this->collectUploadIds($requestPayload)));
@@ -65,14 +86,27 @@ final class Generate
         $record = null;
         $attempt = null;
         $generationKey = null;
+        $replayed = false;
 
         try {
-            DB::transaction(function () use ($data, $requestPayload, $normalized, $routingDecision, $userKey, $encryptionEnabled, $uploadIds, $requestId, &$record, &$attempt, &$generationKey): void {
-                $uploads = $uploadIds === [] ? [] : $this->lockUploads($uploadIds);
+            DB::transaction(function () use ($data, $requestPayload, $normalized, $routingDecision, $projectId, $apiKeyId, $actorUserId, $encryptionEnabled, $uploadIds, $requestId, $idempotencyKeyHash, &$record, &$attempt, &$generationKey, &$replayed): void {
+                if ($idempotencyKeyHash !== null) {
+                    $this->idempotency->lock($projectId, $idempotencyKeyHash);
+                    $existing = $this->idempotency->replay($projectId, $idempotencyKeyHash, $requestPayload, true);
+
+                    if ($existing !== null) {
+                        $record = $existing;
+                        $replayed = true;
+
+                        return;
+                    }
+                }
+
+                $uploads = $uploadIds === [] ? [] : $this->lockUploads($uploadIds, $projectId);
                 $journals = collect();
 
                 if ($uploadIds !== []) {
-                    $this->assertBindable($uploads, $uploadIds, $userKey);
+                    $this->assertBindable($uploads, $uploadIds, $projectId);
                     $journals = $this->lockOrder->lockStagedUploadJournalsForUploads($uploadIds);
                     $this->assertJournalsBindable($uploads, $journals);
                 }
@@ -86,6 +120,10 @@ final class Generate
 
                 $record = new ImageGenerationRequestRecord;
                 $record->id = $requestId;
+                $record->project_id = $projectId;
+                $record->api_key_id = $apiKeyId;
+                $record->idempotency_key_hash = $idempotencyKeyHash;
+                $record->created_by_user_id = $actorUserId;
                 $record->model = $data->model;
                 $record->webhook_url = $data->webhookUrl;
                 $record->request_payload = $requestPayload;
@@ -100,9 +138,6 @@ final class Generate
                 $record->effective_payload = $normalized;
                 $record->created_at = $t0;
                 $record->expires_at = $expiresAt;
-                if ($userKey !== null) {
-                    $record->user_id = $userKey;
-                }
 
                 $attempt = new ImageGenerationAttemptRecord;
                 $attempt->request_id = $requestId;
@@ -127,17 +162,33 @@ final class Generate
                     'current_attempt_id' => (string) $attempt->getKey(),
                     'callback_token' => $attempt->callback_token,
                 ]);
+                $this->billingAggregates->captureUnknown($record);
 
                 if ($uploadIds !== []) {
                     $this->bindUploads($uploads, $journals, $record, $generationKey);
                 }
             });
-        } catch (ValidationException $e) {
+        } catch (ValidationException|ConflictHttpException $e) {
             if ($generationKey !== null) {
                 $this->deleteGenerationKeyQuietly($requestId);
             }
 
             throw $e;
+        } catch (QueryException $e) {
+            if ($generationKey !== null) {
+                $this->deleteGenerationKeyQuietly($requestId);
+            }
+
+            if ($idempotencyKeyHash !== null && $this->isIdempotencyUniqueViolation($e)) {
+                $existing = $this->idempotency->replay($projectId, $idempotencyKeyHash, $requestPayload);
+                if ($existing !== null) {
+                    return $existing;
+                }
+
+                throw new ConflictHttpException('The idempotency key cannot be replayed.');
+            }
+
+            throw MediaPipelineException::unexpected();
         } catch (Throwable) {
             if ($generationKey !== null) {
                 $this->deleteGenerationKeyQuietly($requestId);
@@ -147,6 +198,11 @@ final class Generate
         }
 
         assert($record instanceof ImageGenerationRequestRecord);
+
+        if ($replayed) {
+            return $record;
+        }
+
         assert($attempt instanceof ImageGenerationAttemptRecord);
 
         $attemptId = (string) $attempt->getKey();
@@ -172,21 +228,48 @@ final class Generate
     public function asController(GenerateRequest $request): ImageGenerationAcceptedResource
     {
         $validated = $request->validated();
+        $context = $this->projectContext;
+        $this->projectAccess->assertPaidBoundary($context);
+        $projectId = $context->projectId();
+        $idempotencyKey = $request->header('Idempotency-Key');
+        $idempotencyKeyHash = is_string($idempotencyKey) ? $this->idempotency->hash($idempotencyKey) : null;
 
+        if ($idempotencyKeyHash === null) {
+            return $this->generateFromValidated($validated, $context, null);
+        }
+
+        $this->idempotency->lockSession($projectId, $idempotencyKeyHash);
+
+        try {
+            $existing = $this->idempotency->replay($projectId, $idempotencyKeyHash, $validated);
+
+            if ($existing !== null) {
+                return new ImageGenerationAcceptedResource($existing);
+            }
+
+            return $this->generateFromValidated($validated, $context, $idempotencyKeyHash);
+        } finally {
+            $this->idempotency->unlockSession($projectId, $idempotencyKeyHash);
+        }
+    }
+
+    private function generateFromValidated(
+        array $validated,
+        ProjectContext $context,
+        ?string $idempotencyKeyHash,
+    ): ImageGenerationAcceptedResource {
+        $projectId = $context->projectId();
         $uploadLookup = [];
         $uploadBudget = 0;
-
         $uploadIdOccurrences = $this->collectUploadIds($validated);
         $uploadIds = array_values(array_unique($uploadIdOccurrences));
-
-        $user = $request->user();
 
         if ($uploadIds !== []) {
             $uploadLookup = ImageUploadRecord::query()
                 ->whereIn('id', $uploadIds)
+                ->where('project_id', $projectId)
                 ->where('status', ImageUploadRecord::STATUS_READY)
                 ->whereNull('request_id')
-                ->when($user !== null, fn ($query) => $query->where('user_id', $user->getAuthIdentifier()))
                 ->where(function ($query): void {
                     $query->whereNull('expires_at')->orWhere('expires_at', '>', $this->clock->now());
                 })
@@ -258,9 +341,7 @@ final class Generate
             providers: $providers,
         );
 
-        $record = $this->handle($dto, $validated, $user);
-
-        return new ImageGenerationAcceptedResource($record);
+        return new ImageGenerationAcceptedResource($this->handle($dto, $validated, $context, $idempotencyKeyHash));
     }
 
     /**
@@ -293,12 +374,13 @@ final class Generate
         return array_values($ids);
     }
 
-    private function lockUploads(array $uploadIds): array
+    private function lockUploads(array $uploadIds, string $projectId): array
     {
         $ids = $uploadIds;
         sort($ids, SORT_STRING);
 
         return ImageUploadRecord::query()
+            ->where('project_id', $projectId)
             ->whereIn('id', $ids)
             ->orderBy('id')
             ->lockForUpdate()
@@ -306,7 +388,7 @@ final class Generate
             ->all();
     }
 
-    private function assertBindable(array $uploads, array $uploadIds, ?string $userId): void
+    private function assertBindable(array $uploads, array $uploadIds, string $projectId): void
     {
         if (count($uploads) !== count($uploadIds)) {
             throw ValidationException::withMessages([
@@ -317,10 +399,10 @@ final class Generate
         $clockNow = $this->clock->now();
 
         foreach ($uploads as $upload) {
-            $ownedByUser = $userId === null || (string) $upload->user_id === $userId;
+            $belongsToProject = (string) $upload->project_id === $projectId;
             $stagingActive = $upload->expires_at !== null && $upload->expires_at->greaterThan($clockNow);
 
-            if (! $ownedByUser || ! $upload->isReady() || $upload->isBound() || ! $stagingActive) {
+            if (! $belongsToProject || ! $upload->isReady() || $upload->isBound() || ! $stagingActive) {
                 throw ValidationException::withMessages([
                     'input_images' => ['Upload record is not available for this generation.'],
                 ]);
@@ -389,6 +471,12 @@ final class Generate
                 ]);
             }
         }
+    }
+
+    private function isIdempotencyUniqueViolation(QueryException $exception): bool
+    {
+        return $exception->getCode() === '23505'
+            && str_contains($exception->getMessage(), 'image_generation_idempotency_unique');
     }
 
     private function deleteGenerationKeyQuietly(string $requestId): void

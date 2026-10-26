@@ -10,8 +10,10 @@ use App\Models\ChatCronGuard;
 use App\Models\ChatCronOccurrence;
 use App\Services\ChatCron\Enums\ChatCronOccurrenceStatus;
 use App\Services\ChatCron\Enums\ChatCronStatus;
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 final class ChatCronGuardService
 {
@@ -94,35 +96,15 @@ final class ChatCronGuardService
                 return 0;
             }
 
-            $references = DB::table('chat_crons')
-                ->whereIn('id', $cronIds->all())
-                ->orderBy('id')
-                ->get(['id', 'workspace_id', 'origin_chat_id']);
+            $crons = new EloquentCollection;
 
-            if ($references->isEmpty()) {
-                return 0;
-            }
+            foreach ($cronIds as $cronId) {
+                $cron = $this->locking->lockCron((string) $cronId, [$chatId]);
 
-            $workspaceIds = $references->pluck('workspace_id')->unique()->sort()->values();
-
-            foreach ($workspaceIds as $workspaceId) {
-                if (! $this->locking->lockWorkspace((string) $workspaceId)) {
-                    return 0;
+                if ($cron !== null) {
+                    $crons->put($cron->getKey(), $cron);
                 }
             }
-
-            $chatIds = $references->pluck('origin_chat_id')->push($chatId)->unique()->all();
-
-            if (! $this->locking->lockChats($chatIds)) {
-                return 0;
-            }
-
-            $crons = ChatCron::query()
-                ->whereIn('id', $cronIds->all())
-                ->orderBy('id')
-                ->lockForUpdate()
-                ->get()
-                ->keyBy(static fn (ChatCron $cron): string => $cron->getKey());
 
             if ($crons->isEmpty()) {
                 return 0;
@@ -158,6 +140,82 @@ final class ChatCronGuardService
         });
     }
 
+    public function assertDeletableChats(array $chatIds): void
+    {
+        $chatIds = array_values(array_unique(array_filter($chatIds, 'is_string')));
+        sort($chatIds, SORT_STRING);
+
+        if ($chatIds === []) {
+            return;
+        }
+
+        $chatsByProject = Chat::withTrashed()
+            ->whereIn('id', $chatIds)
+            ->orderBy('project_id')
+            ->orderBy('id')
+            ->get(['id', 'project_id'])
+            ->groupBy('project_id');
+        $nonTerminal = ChatCronOccurrenceStatus::nonTerminalValues();
+
+        foreach ($chatsByProject as $projectId => $projectChats) {
+            $projectChatIds = $projectChats->pluck('id')->all();
+            $cronIds = DB::table('chat_crons')
+                ->where('project_id', $projectId)
+                ->whereIn('origin_chat_id', $projectChatIds)
+                ->pluck('id')
+                ->merge(DB::table('chat_cron_occurrences')
+                    ->where('project_id', $projectId)
+                    ->whereIn('destination_chat_id', $projectChatIds)
+                    ->pluck('cron_id'))
+                ->unique()
+                ->sort()
+                ->values();
+
+            if ($cronIds->isEmpty()) {
+                continue;
+            }
+
+            $crons = ChatCron::query()
+                ->where('project_id', $projectId)
+                ->whereIn('id', $cronIds->all())
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
+            $occurrences = ChatCronOccurrence::query()
+                ->where('project_id', $projectId)
+                ->where(function ($query) use ($cronIds, $projectChatIds): void {
+                    $query->whereIn('cron_id', $cronIds->all())
+                        ->orWhereIn('destination_chat_id', $projectChatIds);
+                })
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
+            $hasGuard = ChatCronGuard::query()
+                ->whereIn('cron_id', $cronIds->all())
+                ->whereIn('protected_chat_id', $projectChatIds)
+                ->exists();
+            $activeOrigin = $crons->contains(fn (ChatCron $cron): bool => in_array($cron->origin_chat_id, $projectChatIds, true)
+                && $cron->status === ChatCronStatus::Active);
+            $hasNonTerminalOccurrence = $occurrences->contains(function (ChatCronOccurrence $occurrence) use ($nonTerminal, $projectChatIds, $crons): bool {
+                if (! in_array($occurrence->status->value, $nonTerminal, true)) {
+                    return false;
+                }
+
+                if (in_array($occurrence->destination_chat_id, $projectChatIds, true)) {
+                    return true;
+                }
+
+                $cron = $crons->firstWhere('id', $occurrence->cron_id);
+
+                return $cron !== null && in_array($cron->origin_chat_id, $projectChatIds, true);
+            });
+
+            if ($hasGuard || $activeOrigin || $hasNonTerminalOccurrence) {
+                throw new HttpException(409, 'The chat is protected by an active chat cron.');
+            }
+        }
+    }
+
     public function isProtected(string $chatId): bool
     {
         return ChatCronGuard::query()->where('protected_chat_id', $chatId)->exists();
@@ -180,8 +238,8 @@ final class ChatCronGuardService
 
         return Chat::query()
             ->whereKey($chatId)
+            ->where('project_id', $cron->project_id)
             ->where('workspace_id', $cron->workspace_id)
-            ->where('user_id', $cron->user_id)
             ->exists();
     }
 

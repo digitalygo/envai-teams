@@ -7,7 +7,6 @@ use App\Models\ChatCron;
 use App\Models\ChatCronGuard;
 use App\Models\ChatCronOccurrence;
 use App\Models\User;
-use App\Models\Workspace;
 use App\Services\ChatCron\ChatCronGuardService;
 
 describe('Delete Chat Cron endpoint', function (): void {
@@ -15,8 +14,8 @@ describe('Delete Chat Cron endpoint', function (): void {
         $this->freezeTime();
 
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'user_id' => $user->getKey()]);
+        $workspace = cronWorkspaceFor($user);
+        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
         $cron = ChatCron::factory()->forChat($chat)->create([
             'prompt' => 'Keep this out of storage',
             'next_due_at' => now()->addHour(),
@@ -40,6 +39,7 @@ describe('Delete Chat Cron endpoint', function (): void {
             'cron_id' => $cron->getKey(),
             'scheduled_at' => now()->addMinutes(3),
             'status' => 'admitted',
+            'execution_api_key_id' => $cron->api_key_id,
             'prompt' => 'Admitted prompt',
             'turn_id' => 'turn-1',
             'dispatch_mode' => 'turn_started',
@@ -74,8 +74,8 @@ describe('Delete Chat Cron endpoint', function (): void {
 
     it('hides the cancelled cron from the read endpoints and keeps receipt metadata', function (): void {
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'user_id' => $user->getKey()]);
+        $workspace = cronWorkspaceFor($user);
+        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
         $cron = ChatCron::factory()->forChat($chat)->create();
         $occurrence = ChatCronOccurrence::factory()->delivered()->create([
             'cron_id' => $cron->getKey(),
@@ -110,8 +110,8 @@ describe('Delete Chat Cron endpoint', function (): void {
 
     it('releases the origin guard once no non terminal occurrence remains', function (): void {
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'user_id' => $user->getKey()]);
+        $workspace = cronWorkspaceFor($user);
+        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
         $cron = ChatCron::factory()->forChat($chat)->create();
 
         app(ChatCronGuardService::class)->protect($cron);
@@ -126,12 +126,13 @@ describe('Delete Chat Cron endpoint', function (): void {
 
     it('keeps the origin guard while an admitted occurrence is still open', function (): void {
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'user_id' => $user->getKey()]);
+        $workspace = cronWorkspaceFor($user);
+        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
         $cron = ChatCron::factory()->forChat($chat)->create();
         ChatCronOccurrence::factory()->create([
             'cron_id' => $cron->getKey(),
             'status' => 'admitted',
+            'execution_api_key_id' => $cron->api_key_id,
             'turn_id' => 'turn-1',
             'dispatch_mode' => 'turn_started',
         ]);
@@ -147,10 +148,10 @@ describe('Delete Chat Cron endpoint', function (): void {
 
     it('returns 404 for a foreign cron', function (): void {
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        $workspace = cronWorkspaceFor($user);
         $foreign = User::factory()->create();
-        $foreignWorkspace = Workspace::factory()->create(['user_id' => $foreign->getKey()]);
-        $foreignChat = Chat::factory()->create(['workspace_id' => $foreignWorkspace->getKey(), 'user_id' => $foreign->getKey()]);
+        $foreignWorkspace = cronWorkspaceFor($foreign);
+        $foreignChat = Chat::factory()->create(['workspace_id' => $foreignWorkspace->getKey(), 'project_id' => $foreignWorkspace->project_id]);
         $cron = ChatCron::factory()->forChat($foreignChat)->create();
 
         $this->actingAs($foreign)
@@ -162,8 +163,8 @@ describe('Delete Chat Cron endpoint', function (): void {
 
     it('returns 401 for unauthenticated requests without cancelling the cron', function (): void {
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'user_id' => $user->getKey()]);
+        $workspace = cronWorkspaceFor($user);
+        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
         $cron = ChatCron::factory()->forChat($chat)->create();
 
         $this->deleteJson("/api/v1/workspaces/{$workspace->getKey()}/crons/{$cron->getKey()}")

@@ -1,0 +1,10 @@
+**
+!src
+!src/**
+!messages
+!messages/**
+!package.json
+!bun.lock
+!next.config.ts
+!tsconfig.json
+!postcss.config.mjs

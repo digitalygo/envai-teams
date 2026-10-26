@@ -13,7 +13,10 @@ var (
 )
 
 type ToolRequest struct {
-	UserID       string          `json:"user_id"`
+	ProjectID    string          `json:"project_id"`
+	APIKeyID     string          `json:"api_key_id"`
+	ClaimToken   string          `json:"claim_token"`
+	Fence        int64           `json:"fence"`
 	WorkspaceID  string          `json:"workspace_id"`
 	OriginChatID string          `json:"origin_chat_id"`
 	AgentID      string          `json:"agent_id"`
@@ -23,19 +26,21 @@ type ToolRequest struct {
 }
 
 type Occurrence struct {
-	OccurrenceID string `json:"occurrence_id"`
-	CronID       string `json:"cron_id"`
-	UserID       string `json:"user_id"`
-	WorkspaceID  string `json:"workspace_id"`
-	OriginChatID string `json:"origin_chat_id"`
-	ChatID       string `json:"chat_id"`
-	TeamID       string `json:"team_id"`
-	Prompt       string `json:"prompt"`
-	ScheduledAt  string `json:"scheduled_at"`
-	TargetMode   string `json:"target_mode"`
-	Status       string `json:"status"`
-	TurnID       string `json:"turn_id"`
-	DispatchMode string `json:"dispatch_mode"`
+	OccurrenceID      string  `json:"occurrence_id"`
+	CronID            string  `json:"cron_id"`
+	ProjectID         string  `json:"project_id"`
+	APIKeyID          string  `json:"api_key_id"`
+	ExecutionAPIKeyID *string `json:"execution_api_key_id"`
+	WorkspaceID       string  `json:"workspace_id"`
+	OriginChatID      string  `json:"origin_chat_id"`
+	ChatID            string  `json:"chat_id"`
+	TeamID            string  `json:"team_id"`
+	Prompt            string  `json:"prompt"`
+	ScheduledAt       string  `json:"scheduled_at"`
+	TargetMode        string  `json:"target_mode"`
+	Status            string  `json:"status"`
+	TurnID            string  `json:"turn_id"`
+	DispatchMode      string  `json:"dispatch_mode"`
 }
 
 type Admission struct {
@@ -80,15 +85,30 @@ func ValidLeaseToken(value string) bool {
 	return tokenPattern.MatchString(value)
 }
 
+func validDispatchMode(value string) bool {
+	return value == "turn_started" || value == "turn_injected"
+}
+
 func (o Occurrence) Validate(expectedOccurrenceID string) error {
 	if !ValidID(o.OccurrenceID, "occ") || o.OccurrenceID != expectedOccurrenceID ||
-		!ValidID(o.CronID, "cron") || !ValidID(o.UserID, "usr") ||
+		!ValidID(o.CronID, "cron") || !ValidID(o.ProjectID, "prj") || !ValidID(o.APIKeyID, "key") ||
 		!ValidID(o.WorkspaceID, "wsp") || !ValidID(o.OriginChatID, "cht") ||
 		!ValidID(o.ChatID, "cht") || !ValidID(o.TeamID, "team") {
 		return errors.New("invalid occurrence identity")
 	}
+	if o.ExecutionAPIKeyID != nil && !ValidID(*o.ExecutionAPIKeyID, "key") {
+		return errors.New("invalid occurrence execution key")
+	}
 	if o.ScheduledAt == "" || (o.TargetMode != "same_chat" && o.TargetMode != "new_chat") || o.Status == "" {
 		return errors.New("invalid occurrence data")
+	}
+	if o.Status == "dispatching" && o.ExecutionAPIKeyID != nil {
+		return errors.New("invalid occurrence execution key")
+	}
+	if o.Status == "admitted" || o.Status == "delivered" {
+		if o.ExecutionAPIKeyID == nil || !ValidID(o.TurnID, "cmpl") || !validDispatchMode(o.DispatchMode) {
+			return errors.New("invalid occurrence admission")
+		}
 	}
 	if o.Status != "admitted" && o.Status != "delivered" && o.Prompt == "" {
 		return errors.New("invalid occurrence data")

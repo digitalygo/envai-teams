@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 )
 
 const defaultControlPlaneURL = "http://control-plane"
@@ -36,7 +38,7 @@ type ToolCaller interface {
 
 type OccurrenceCaller interface {
 	ResolveOccurrence(context.Context, string, string) (Occurrence, error)
-	AdmitOccurrence(context.Context, string, string, string, string) (Admission, error)
+	AdmitOccurrence(context.Context, string, string, string, string, string) (Admission, error)
 }
 
 func ConfigFromEnv() Config {
@@ -79,7 +81,7 @@ func (c *Client) Configured() bool {
 }
 
 func (c *Client) CallTool(ctx context.Context, request ToolRequest) (json.RawMessage, error) {
-	if !ValidID(request.UserID, "usr") || !ValidID(request.WorkspaceID, "wsp") || !ValidID(request.OriginChatID, "cht") || !ValidID(request.AgentID, "agt") || !ValidID(request.TurnID, "cmpl") || !ValidID(request.CallID, "tc") || len(request.Args) == 0 || !json.Valid(request.Args) {
+	if !ValidID(request.ProjectID, "prj") || !ValidID(request.APIKeyID, "key") || !ValidID(request.ClaimToken, "claim") || request.Fence < 1 || !ValidID(request.WorkspaceID, "wsp") || !ValidID(request.OriginChatID, "cht") || !ValidID(request.AgentID, "agt") || !ValidID(request.TurnID, "cmpl") || !ValidID(request.CallID, "tc") || len(request.Args) == 0 || !json.Valid(request.Args) {
 		return nil, errors.New("invalid cron tool request")
 	}
 	body, err := json.Marshal(request)
@@ -87,7 +89,12 @@ func (c *Client) CallTool(ctx context.Context, request ToolRequest) (json.RawMes
 		return nil, errors.New("invalid cron tool request")
 	}
 	var envelope dataEnvelope
-	if err := c.post(ctx, "/internal/v1/crons/tool", body, &envelope); err != nil {
+	if err := c.post(ctx, "/internal/v1/crons/tool", body, &envelope, func(ctx context.Context) error {
+		if auth.HasKeyReauthorization(ctx) {
+			return auth.ReauthorizeKey(ctx, request.ProjectID, request.APIKeyID)
+		}
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	if len(envelope.Data) == 0 || !json.Valid(envelope.Data) {
@@ -104,7 +111,12 @@ func (c *Client) ResolveOccurrence(ctx context.Context, occurrenceID, leaseToken
 	var envelope struct {
 		Data Occurrence `json:"data"`
 	}
-	if err := c.post(ctx, "/internal/v1/crons/occurrences/"+occurrenceID+"/resolve", body, &envelope); err != nil {
+	if err := c.post(ctx, "/internal/v1/crons/occurrences/"+occurrenceID+"/resolve", body, &envelope, func(ctx context.Context) error {
+		if auth.HasReauthorization(ctx) {
+			return auth.Reauthorize(ctx)
+		}
+		return nil
+	}); err != nil {
 		return Occurrence{}, err
 	}
 	if err := envelope.Data.Validate(occurrenceID); err != nil {
@@ -116,28 +128,43 @@ func (c *Client) ResolveOccurrence(ctx context.Context, occurrenceID, leaseToken
 	return envelope.Data, nil
 }
 
-func (c *Client) AdmitOccurrence(ctx context.Context, occurrenceID, leaseToken, turnID, dispatchMode string) (Admission, error) {
-	if !ValidID(occurrenceID, "occ") || !ValidLeaseToken(leaseToken) || !ValidID(turnID, "cmpl") || (dispatchMode != "turn_started" && dispatchMode != "turn_injected") {
+func (c *Client) AdmitOccurrence(ctx context.Context, occurrenceID, leaseToken, executionAPIKeyID, turnID, dispatchMode string) (Admission, error) {
+	if !ValidID(occurrenceID, "occ") || !ValidLeaseToken(leaseToken) || !ValidID(executionAPIKeyID, "key") || !ValidID(turnID, "cmpl") || !validDispatchMode(dispatchMode) {
 		return Admission{}, errors.New("invalid cron admission request")
 	}
 	body, _ := json.Marshal(struct {
-		LeaseToken   string `json:"lease_token"`
-		TurnID       string `json:"turn_id"`
-		DispatchMode string `json:"dispatch_mode"`
-	}{leaseToken, turnID, dispatchMode})
+		LeaseToken        string `json:"lease_token"`
+		TurnID            string `json:"turn_id"`
+		DispatchMode      string `json:"dispatch_mode"`
+		ExecutionAPIKeyID string `json:"execution_api_key_id"`
+	}{LeaseToken: leaseToken, TurnID: turnID, DispatchMode: dispatchMode, ExecutionAPIKeyID: executionAPIKeyID})
 	var envelope struct {
 		Data Admission `json:"data"`
 	}
-	if err := c.post(ctx, "/internal/v1/crons/occurrences/"+occurrenceID+"/admit", body, &envelope); err != nil {
+	if err := c.post(ctx, "/internal/v1/crons/occurrences/"+occurrenceID+"/admit", body, &envelope, func(ctx context.Context) error {
+		if auth.HasReauthorization(ctx) {
+			if err := auth.Reauthorize(ctx); err != nil {
+				return err
+			}
+		}
+		if auth.HasKeyReauthorization(ctx) {
+			identity, ok := auth.IdentityFromContext(ctx)
+			if !ok {
+				return auth.ErrInvalidClaims
+			}
+			return auth.ReauthorizeKey(ctx, identity.ProjectID, executionAPIKeyID)
+		}
+		return nil
+	}); err != nil {
 		return Admission{}, err
 	}
-	if err := envelope.Data.Validate(occurrenceID); err != nil || (envelope.Data.Outcome != "admitted" && envelope.Data.Outcome != "already_admitted") {
+	if err := envelope.Data.Validate(occurrenceID); err != nil || (envelope.Data.Outcome != "admitted" && envelope.Data.Outcome != "already_admitted") || envelope.Data.ExecutionAPIKeyID == nil {
 		return Admission{}, errors.New("invalid cron admission response")
 	}
 	return envelope.Data, nil
 }
 
-func (c *Client) post(ctx context.Context, path string, body []byte, target any) error {
+func (c *Client) post(ctx context.Context, path string, body []byte, target any, beforeAttempt func(context.Context) error) error {
 	if c == nil || c.baseURL == nil || c.auth == nil || !c.auth.Configured() {
 		return ErrNotConfigured
 	}
@@ -150,6 +177,11 @@ func (c *Client) post(ctx context.Context, path string, body []byte, target any)
 	for attempt := 0; attempt < 2; attempt++ {
 		if err := bounded.Err(); err != nil {
 			return errors.New("cron control-plane request failed")
+		}
+		if beforeAttempt != nil {
+			if err := beforeAttempt(bounded); err != nil {
+				return err
+			}
 		}
 		requestURL := *c.baseURL
 		requestURL.Path = path

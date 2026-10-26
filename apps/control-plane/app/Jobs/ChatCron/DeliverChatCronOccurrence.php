@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace App\Jobs\ChatCron;
 
+use App\Exceptions\CronApiException;
 use App\Models\ChatCronOccurrence;
 use App\Services\ChatCron\ChatCronLocking;
 use App\Services\ChatCron\ChatCronOccurrenceTerminator;
+use App\Services\ChatCron\ChatCronOriginAccess;
 use App\Services\ChatCron\CronServiceClient;
 use App\Services\ChatCron\Enums\ChatCronOccurrenceStatus;
 use Illuminate\Bus\Queueable;
@@ -30,6 +32,7 @@ final class DeliverChatCronOccurrence implements ShouldQueue
         CronServiceClient $client,
         ChatCronOccurrenceTerminator $terminator,
         ChatCronLocking $locking,
+        ChatCronOriginAccess $originAccess,
     ): void {
         $claim = $this->claim($locking);
 
@@ -44,7 +47,16 @@ final class DeliverChatCronOccurrence implements ShouldQueue
         }
 
         $leaseToken = $claim['lease_token'];
-        $occurrence = $claim['occurrence'];
+        $occurrence = $claim['occurrence']->load('cron');
+
+        try {
+            DB::transaction(fn () => $originAccess->assertActiveCronOrigin($occurrence->cron));
+        } catch (CronApiException) {
+            $terminator->failDispatch($occurrence, $leaseToken, 'origin_scope_denied');
+
+            return;
+        }
+
         $result = $client->deliver($occurrence->getKey(), $leaseToken);
 
         if ($result->accepted) {

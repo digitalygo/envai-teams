@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
@@ -29,8 +30,11 @@ type Chat struct {
 	chatCostUnknown bool
 	manager         *Manager
 	cfg             Config
+	lifecycleCtx    context.Context
+	cancelLifecycle context.CancelFunc
+	invalidated     bool
 	chatID          string
-	userID          string
+	projectID       string
 	workspaceID     string
 	teamID          string
 	model           string
@@ -65,14 +69,18 @@ type Chat struct {
 	hydrationErr         error
 	// Cumulative turn usage/cost over the chat lifetime: the conversation
 	// totals injected into every terminal event as chat_usage/chat_cost.
-	chatInputTokens   int
-	chatOutputTokens  int
-	chatToolCalls     int
-	chatSpriteMS      int64
-	chatSpriteRAMGBMs int64
-	chatDurationMS    int64
-	chatCostUSD       float64
-	forkInitialized   bool
+	chatInputTokens             int
+	chatOutputTokens            int
+	chatToolCalls               int
+	chatSpriteMS                int64
+	chatSpriteRAMGBMs           int64
+	chatDurationMS              int64
+	chatCostUSD                 float64
+	forkInitialized             bool
+	currentTurnAPIKeyID         string
+	controlActorAPIKeyID        string
+	pendingControlActorAPIKeyID string
+	controlMu                   sync.Mutex
 
 	// compactAtSeq is the seq of the last compaction event (0 = none): the
 	// value persisted into chat_contexts.compact_at_seq.
@@ -108,23 +116,26 @@ type Chat struct {
 // starts, so the first event of a new chat is the first turn.started.
 // initialHistory is the hydrated conversation context (empty for a fresh
 // chat) and compactAtSeq its compaction marker.
-func newChat(m *Manager, cfg Config, userID, workspaceID, chatID, teamID, model string, fs fakesystem.Filesystem, initialHistory []orchestrator.Message, compactAtSeq int64) *Chat {
+func newChat(m *Manager, cfg Config, projectID, workspaceID, chatID, teamID, model string, fs fakesystem.Filesystem, initialHistory []orchestrator.Message, compactAtSeq int64) *Chat {
+	lifecycleCtx, cancelLifecycle := context.WithCancel(m.ctx)
 	c := &Chat{
-		manager:      m,
-		cfg:          cfg,
-		chatID:       chatID,
-		userID:       userID,
-		workspaceID:  workspaceID,
-		teamID:       teamID,
-		model:        model,
-		fs:           fs,
-		nextSeq:      1,
-		events:       make([]orchestrator.Event, 0, 64),
-		subscribers:  make(map[chan orchestrator.Event]struct{}),
-		history:      cloneMessages(initialHistory),
-		compactAtSeq: compactAtSeq,
-		lastActivity: time.Now(),
-		signer:       cfg.RequestSigner,
+		manager:         m,
+		cfg:             cfg,
+		lifecycleCtx:    lifecycleCtx,
+		cancelLifecycle: cancelLifecycle,
+		chatID:          chatID,
+		projectID:       projectID,
+		workspaceID:     workspaceID,
+		teamID:          teamID,
+		model:           model,
+		fs:              fs,
+		nextSeq:         1,
+		events:          make([]orchestrator.Event, 0, 64),
+		subscribers:     make(map[chan orchestrator.Event]struct{}),
+		history:         cloneMessages(initialHistory),
+		compactAtSeq:    compactAtSeq,
+		lastActivity:    time.Now(),
+		signer:          cfg.RequestSigner,
 	}
 	if m.cfg.IdleEvictAfter > 0 {
 		c.idleTimer = time.AfterFunc(m.cfg.IdleEvictAfter, func() { m.evictIdle(c) })
@@ -135,8 +146,7 @@ func newChat(m *Manager, cfg Config, userID, workspaceID, chatID, teamID, model 
 // ChatID returns the chat id.
 func (c *Chat) ChatID() string { return c.chatID }
 
-// UserID returns the owner user id.
-func (c *Chat) UserID() string { return c.userID }
+func (c *Chat) ProjectID() string { return c.projectID }
 
 // WorkspaceID returns the workspace the chat belongs to.
 func (c *Chat) WorkspaceID() string { return c.workspaceID }
@@ -219,6 +229,10 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		return ErrInvalidDeliverySource
 	}
 	c.mu.Lock()
+	if c.invalidated {
+		c.mu.Unlock()
+		return ErrChatNotFound
+	}
 	if c.turnInProgress {
 		if options.prepared != nil && c.currentTurnID == options.prepared.TurnID {
 			c.mu.Unlock()
@@ -248,16 +262,40 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 	}
 	files := []attachments.NativeFile(nil)
 	if options.prepared != nil {
-		files = attachments.NativeFiles(c.userID, c.workspaceID, c.chatID, options.prepared.InputID, options.prepared.Manifest)
+		files = attachments.NativeFiles(options.prepared.ProjectID, options.prepared.APIKeyID, c.workspaceID, c.chatID, options.prepared.InputID, options.prepared.Manifest)
 	}
-	history := cloneMessages(c.history)
-	history = append(history, orchestrator.Message{Role: "user", Content: message, Attachment: options.prepared != nil && len(options.prepared.Manifest) > 0, Files: files})
+	history := append(cloneMessages(c.history), orchestrator.Message{Role: "user", Content: message, Attachment: options.prepared != nil && len(options.prepared.Manifest) > 0, Files: files})
 	strict := false
 	for _, entry := range history {
 		strict = strict || entry.Attachment || len(entry.Files) > 0
 	}
+	identity, ok := auth.IdentityFromContext(ctx)
+	if !ok || identity.ProjectID != c.projectID || identity.KeyID == "" {
+		c.mu.Unlock()
+		return auth.ErrInvalidClaims
+	}
+	if auth.HasReauthorization(ctx) {
+		if err := auth.Reauthorize(ctx); err != nil {
+			c.mu.Unlock()
+			return err
+		}
+	}
+	if options.prepared != nil {
+		if options.prepared.ProjectID != c.projectID || options.prepared.APIKeyID == "" {
+			c.mu.Unlock()
+			return attachments.ErrAttributionMismatch
+		}
+		if auth.HasKeyReauthorization(ctx) {
+			if err := auth.ReauthorizeKey(ctx, options.prepared.ProjectID, options.prepared.APIKeyID); err != nil {
+				c.mu.Unlock()
+				return err
+			}
+		}
+		identity.ProjectID = options.prepared.ProjectID
+		identity.KeyID = options.prepared.APIKeyID
+	}
 	if strict {
-		if err := c.manager.rt.ValidateAttachmentContext(ctx, c.userID, c.workspaceID, c.chatID, c.model, history); err != nil {
+		if err := c.manager.rt.ValidateAttachmentContext(ctx, c.projectID, c.workspaceID, c.chatID, c.model, history); err != nil {
 			c.mu.Unlock()
 			return fmt.Errorf("%w: %v", ErrAttachmentContext, err)
 		}
@@ -267,7 +305,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		c.mu.Unlock()
 		return err
 	}
-	claim, err := c.manager.rt.AcceptTurn(ctx, orchestrator.CompletionRequest{ProtocolVersion: 3, UserID: c.userID, WorkspaceID: c.workspaceID, ChatID: c.chatID, TeamID: c.teamID, CompletionID: turnID, InputID: inputID, ContextSnapshot: snapshot})
+	claim, err := c.manager.rt.AcceptTurn(ctx, orchestrator.CompletionRequest{ProtocolVersion: 3, ProjectID: c.projectID, APIKeyID: identity.KeyID, WorkspaceID: c.workspaceID, ChatID: c.chatID, TeamID: c.teamID, CompletionID: turnID, InputID: inputID, ContextSnapshot: snapshot})
 	if err != nil {
 		c.mu.Unlock()
 		return err
@@ -280,6 +318,9 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 	c.terminalDone = false
 	c.turnStarted = false
 	c.currentTurnID = turnID
+	c.currentTurnAPIKeyID = identity.KeyID
+	c.controlActorAPIKeyID = ""
+	c.pendingControlActorAPIKeyID = ""
 	c.turnInput = message
 	if options.prepared != nil && options.prepared.Message != "" {
 		c.turnInput = options.prepared.Message
@@ -291,6 +332,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 	c.history = history
 	c.lastActivity = time.Now()
 	turnCtx, turnCancel := context.WithCancel(context.Background())
+	turnCtx = auth.CopyReauthorization(ctx, turnCtx)
 	c.turnCtx = turnCtx
 	c.turnCancel = turnCancel
 	c.turnDone = make(chan struct{})
@@ -302,19 +344,23 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		c.pendingDeliveryEvents = append(c.pendingDeliveryEvents, normalizeDeliveryEvent(*options.initialEvent, turnID))
 	}
 	req := orchestrator.CompletionRequest{
-		ProtocolVersion:  3,
-		PrepareTerminal:  c.prepareTerminal,
-		Claim:            claim,
-		UserID:           c.userID,
-		WorkspaceID:      c.workspaceID,
-		ChatID:           c.chatID,
-		TeamID:           c.teamID,
-		TurnSource:       options.source,
-		CompletionID:     turnID,
-		InstanceID:       turnInstanceID,
-		RequestedModel:   c.model,
-		Filesystem:       c.fs,
-		Messages:         cloneMessages(c.history),
+		ProtocolVersion: 3,
+		PrepareTerminal: c.prepareTerminal,
+		Claim:           claim,
+		ProjectID:       c.projectID,
+		APIKeyID:        identity.KeyID,
+		WorkspaceID:     c.workspaceID,
+		ChatID:          c.chatID,
+		TeamID:          c.teamID,
+		TurnSource:      options.source,
+		CompletionID:    turnID,
+		InstanceID:      turnInstanceID,
+		RequestedModel:  c.model,
+		Filesystem:      c.fs,
+		Messages:        cloneMessages(c.history),
+		HistoryAppend: func(messages []orchestrator.Message) {
+			c.appendRuntimeHistory(turnID, messages)
+		},
 		PromptTokensHint: c.lastTurnPromptTokens,
 		HintHistoryLen:   c.lastTurnHistoryLen,
 		ClientTools:      c.broker,
@@ -373,9 +419,21 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 	return nil
 }
 
+func (c *Chat) appendRuntimeHistory(turnID string, messages []orchestrator.Message) {
+	c.mu.Lock()
+	if c.invalidated || turnID != c.currentTurnID || !c.turnInProgress || c.terminalDone {
+		c.mu.Unlock()
+		return
+	}
+	c.history = append(c.history, cloneMessages(messages)...)
+	snapshot := c.snapshotContextLocked()
+	c.mu.Unlock()
+	c.persistContext(snapshot)
+}
+
 func (c *Chat) appendTerminalTurn(e orchestrator.Event, finalText string, completed bool, turnID string) {
 	c.mu.Lock()
-	if !c.terminalForLocked(e, turnID) {
+	if c.invalidated || !c.terminalForLocked(e, turnID) {
 		c.mu.Unlock()
 		return
 	}
@@ -407,7 +465,7 @@ func (c *Chat) appendTerminalTurn(e orchestrator.Event, finalText string, comple
 // used for turn.cancelled, turn.failed and the shutdown interruption event.
 func (c *Chat) appendTerminalEvent(e orchestrator.Event, turnID string) {
 	c.mu.Lock()
-	if !c.terminalForLocked(e, turnID) {
+	if c.invalidated || !c.terminalForLocked(e, turnID) {
 		c.mu.Unlock()
 		return
 	}
@@ -444,6 +502,9 @@ func (c *Chat) endTurnLocked() {
 	c.turnStart = time.Time{}
 	c.turnInput = ""
 	c.turnSource = ""
+	c.currentTurnAPIKeyID = ""
+	c.controlActorAPIKeyID = ""
+	c.pendingControlActorAPIKeyID = ""
 	c.turnDeliveryMessages = nil
 	c.runtimeContextSynced = false
 	c.deliveryInbox = nil
@@ -602,11 +663,14 @@ func usageInt64(usage map[string]any, key string) int64 {
 // cancelled and the runtime emits turn.cancelled as its terminal event (see
 // internal/orchestrator/runtime.go finish). Without an active turn it
 // answers ErrNoTurnInProgress.
-func (c *Chat) CancelTurn() error {
+func (c *Chat) CancelTurn(actorAPIKeyID string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.turnInProgress {
 		return ErrNoTurnInProgress
+	}
+	if actorAPIKeyID != c.currentTurnAPIKeyID {
+		c.controlActorAPIKeyID = actorAPIKeyID
 	}
 	if c.turnCancel != nil {
 		c.turnCancel()
@@ -624,14 +688,26 @@ func (c *Chat) CancelTurn() error {
 // released before the broker is called because the broker emits the
 // agent.tool.result event into the chat buffer: holding c.mu across the
 // broker call would deadlock with that emission.
-func (c *Chat) ResolveClientTool(callID, output string, isError bool) error {
+func (c *Chat) ResolveClientTool(callID, output string, isError bool, actorAPIKeyID string) error {
+	c.controlMu.Lock()
+	defer c.controlMu.Unlock()
 	c.mu.Lock()
 	b := c.broker
+	if b != nil && actorAPIKeyID != c.currentTurnAPIKeyID {
+		c.pendingControlActorAPIKeyID = actorAPIKeyID
+	}
 	c.mu.Unlock()
 	if b == nil {
 		return fmt.Errorf("%w: no active turn", ErrClientToolNotFound)
 	}
 	err := b.Resolve(callID, output, isError)
+	if err != nil {
+		c.mu.Lock()
+		if c.pendingControlActorAPIKeyID == actorAPIKeyID {
+			c.pendingControlActorAPIKeyID = ""
+		}
+		c.mu.Unlock()
+	}
 	switch {
 	case errors.Is(err, clienttools.ErrNotFound):
 		return fmt.Errorf("%w: call_id %s", ErrClientToolNotFound, callID)
@@ -669,7 +745,7 @@ func cancelBroker(b *clienttools.Broker) {
 // turn it answers ErrNoTurnInProgress. Actual mid-turn delivery to the LLM
 // is out of scope for this slice: the event is echoed so clients can trace
 // steering.
-func (c *Chat) SteerTurn(text, targetAgentID string) error {
+func (c *Chat) SteerTurn(text, targetAgentID, actorAPIKeyID string) error {
 	c.mu.Lock()
 	if !c.turnInProgress || c.terminalDone {
 		c.mu.Unlock()
@@ -683,6 +759,9 @@ func (c *Chat) SteerTurn(text, targetAgentID string) error {
 		payload["target_agent_id"] = targetAgentID
 	}
 	e := orchestrator.NewEvent(orchestrator.EventTurnSteered, nil, payload)
+	if actorAPIKeyID != c.currentTurnAPIKeyID {
+		e.ActorAPIKeyID = actorAPIKeyID
+	}
 	c.appendEventLocked(e, c.currentTurnID)
 	c.lastActivity = time.Now()
 	c.mu.Unlock()
@@ -708,6 +787,11 @@ func (c *Chat) Replay(after int64) []orchestrator.Event {
 func (c *Chat) Subscribe() (<-chan orchestrator.Event, func()) {
 	ch := make(chan orchestrator.Event, subscriberBuffer)
 	c.mu.Lock()
+	if c.invalidated {
+		close(ch)
+		c.mu.Unlock()
+		return ch, func() {}
+	}
 	c.subscribers[ch] = struct{}{}
 	c.mu.Unlock()
 
@@ -758,9 +842,28 @@ func (c *Chat) flushPendingDeliveryEventsLocked(turnID string) {
 }
 
 func (c *Chat) appendEventLocked(e orchestrator.Event, turnID string) int64 {
+	if c.invalidated {
+		return 0
+	}
 	e.Seq = c.nextSeq
 	c.nextSeq++
 	e.ChatID = c.chatID
+	e.ProjectID = c.projectID
+	if e.APIKeyID == "" {
+		e.APIKeyID = c.currentTurnAPIKeyID
+	}
+	if e.ActorAPIKeyID == "" {
+		switch {
+		case e.Type == orchestrator.EventAgentToolResult && c.pendingControlActorAPIKeyID != "":
+			e.ActorAPIKeyID = c.pendingControlActorAPIKeyID
+			c.pendingControlActorAPIKeyID = ""
+		case e.Type == orchestrator.EventTurnCompleted || e.Type == orchestrator.EventTurnCancelled || e.Type == orchestrator.EventTurnFailed:
+			e.ActorAPIKeyID = c.controlActorAPIKeyID
+		}
+	}
+	if e.ActorAPIKeyID == e.APIKeyID {
+		e.ActorAPIKeyID = ""
+	}
 	if turnID != "" {
 		id := turnID
 		e.TurnID = &id
@@ -795,7 +898,7 @@ func (c *Chat) appendEventLocked(e orchestrator.Event, turnID string) int64 {
 func (c *Chat) applyCompacted(e orchestrator.Event, turnID string) {
 	compact, _ := e.Payload["new_context"].(string)
 	c.mu.Lock()
-	if turnID != c.currentTurnID || !c.turnInProgress || c.terminalDone {
+	if c.invalidated || turnID != c.currentTurnID || !c.turnInProgress || c.terminalDone {
 		c.mu.Unlock()
 		return
 	}

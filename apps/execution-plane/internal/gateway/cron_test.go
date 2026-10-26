@@ -22,16 +22,18 @@ import (
 )
 
 const (
-	cronGWUserID      = "usr_01J5ABCDEFGHJKMNPQRSTVWXYZ"
-	cronGWWorkspaceID = "wsp_01J5ABCDEFGHJKMNPQRSTVWXYZ"
-	cronGWOriginChat  = "cht_01J5ABCDEFGHJKMNPQRSTVWXYZ"
-	cronGWChatID      = "cht_01J5ZYXWVTSRQPNMKJHGFEDCBA"
-	cronGWTeamID      = "team_01J5ABCDEFGHJKMNPQRSTVWXYZ"
-	cronGWAgentID     = "agt_01J5ABCDEFGHJKMNPQRSTVWXYZ"
-	cronGWCronID      = "cron_01J5ABCDEFGHJKMNPQRSTVWXYZ"
-	cronGWOccurrence  = "occ_01J5ABCDEFGHJKMNPQRSTVWXYZ"
-	cronGWLease       = "0123456789abcdef0123456789abcdef"
-	cronGWSecret      = "envai-cron-vector-secret-0123456789abcdef"
+	cronGWProjectID         = "prj_01J5ABCDEFGHJKMNPQRSTVWXYZ"
+	cronGWOriginAPIKeyID    = "key_01J5ABCDEFGHJKMNPQRSTVWXYZ"
+	cronGWExecutionAPIKeyID = "key_01J5ZYXWVTSRQPNMKJHGFEDCBA"
+	cronGWWorkspaceID       = "wsp_01J5ABCDEFGHJKMNPQRSTVWXYZ"
+	cronGWOriginChat        = "cht_01J5ABCDEFGHJKMNPQRSTVWXYZ"
+	cronGWChatID            = "cht_01J5ZYXWVTSRQPNMKJHGFEDCBA"
+	cronGWTeamID            = "team_01J5ABCDEFGHJKMNPQRSTVWXYZ"
+	cronGWAgentID           = "agt_01J5ABCDEFGHJKMNPQRSTVWXYZ"
+	cronGWCronID            = "cron_01J5ABCDEFGHJKMNPQRSTVWXYZ"
+	cronGWOccurrence        = "occ_01J5ABCDEFGHJKMNPQRSTVWXYZ"
+	cronGWLease             = "0123456789abcdef0123456789abcdef"
+	cronGWSecret            = "envai-cron-vector-secret-0123456789abcdef"
 )
 
 type cronGatewayResolver struct {
@@ -51,18 +53,29 @@ func (cronGatewayResolver) ResolveMemberModel(context.Context, orchestrator.Agen
 }
 
 type cronGatewayTargets struct {
-	teamID string
-	err    error
+	teamID    string
+	err       error
+	keyErrors map[string]error
 }
 
-func (targets cronGatewayTargets) ResolveChatTarget(_ context.Context, chatID, subject string) (auth.ChatTarget, error) {
+func (targets cronGatewayTargets) ResolveChatTarget(_ context.Context, chatID, projectID string) (auth.ChatTarget, error) {
 	if targets.err != nil {
 		return auth.ChatTarget{}, targets.err
 	}
-	if subject != cronGWUserID || (chatID != cronGWChatID && chatID != cronGWOriginChat) {
+	if projectID != cronGWProjectID || (chatID != cronGWChatID && chatID != cronGWOriginChat) {
 		return auth.ChatTarget{}, auth.ErrChatNotFound
 	}
-	return auth.ChatTarget{ChatID: chatID, WorkspaceID: cronGWWorkspaceID, TeamID: targets.teamID}, nil
+	return auth.ChatTarget{ChatID: chatID, ProjectID: projectID, WorkspaceID: cronGWWorkspaceID, TeamID: targets.teamID}, nil
+}
+
+func (targets cronGatewayTargets) AuthorizeAttributedKey(_ context.Context, keyID, projectID string) error {
+	if projectID != cronGWProjectID {
+		return auth.ErrKeyProjectMismatch
+	}
+	if err := targets.keyErrors[keyID]; err != nil {
+		return err
+	}
+	return nil
 }
 
 type cronDeliveryOverride struct {
@@ -120,11 +133,12 @@ func (stub *cronControlPlaneStub) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		writeCronStubData(w, occurrence)
 	case strings.HasSuffix(r.URL.Path, "/admit"):
 		var request struct {
-			LeaseToken   string `json:"lease_token"`
-			TurnID       string `json:"turn_id"`
-			DispatchMode string `json:"dispatch_mode"`
+			LeaseToken        string `json:"lease_token"`
+			TurnID            string `json:"turn_id"`
+			DispatchMode      string `json:"dispatch_mode"`
+			ExecutionAPIKeyID string `json:"execution_api_key_id"`
 		}
-		if json.Unmarshal(body, &request) != nil || request.LeaseToken != cronGWLease {
+		if json.Unmarshal(body, &request) != nil || request.LeaseToken != cronGWLease || !cron.ValidID(request.ExecutionAPIKeyID, "key") {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -137,6 +151,7 @@ func (stub *cronControlPlaneStub) ServeHTTP(w http.ResponseWriter, r *http.Reque
 			outcome = "already_admitted"
 		} else if !failBeforeUpdate {
 			stub.occurrence.Status = "admitted"
+			stub.occurrence.ExecutionAPIKeyID = &request.ExecutionAPIKeyID
 			stub.occurrence.TurnID = request.TurnID
 			stub.occurrence.DispatchMode = request.DispatchMode
 		}
@@ -209,7 +224,7 @@ type cronGatewayContextStore struct {
 	err  error
 }
 
-func (store *cronGatewayContextStore) Load(_ context.Context, chatID string) (chatcontext.Row, error) {
+func (store *cronGatewayContextStore) Load(_ context.Context, _, _, chatID string) (chatcontext.Row, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	if store.err != nil {
@@ -218,7 +233,7 @@ func (store *cronGatewayContextStore) Load(_ context.Context, chatID string) (ch
 	return store.rows[chatID], nil
 }
 
-func (store *cronGatewayContextStore) Upsert(_ context.Context, chatID, _ string, contents []byte, compactAtSeq *int64) error {
+func (store *cronGatewayContextStore) Upsert(_ context.Context, _, _, chatID string, contents []byte, compactAtSeq *int64) error {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	store.rows[chatID] = chatcontext.Row{Found: true, Context: append([]byte(nil), contents...), CompactAtSeq: compactAtSeq}
@@ -259,12 +274,17 @@ func newCronDeliveryAPIWithStoreAndTeams(t *testing.T, occurrence cron.Occurrenc
 }
 
 func cronOccurrence(status, chatID, scheduledAt string) cron.Occurrence {
-	return cron.Occurrence{
-		OccurrenceID: cronGWOccurrence, CronID: cronGWCronID, UserID: cronGWUserID,
+	occurrence := cron.Occurrence{
+		OccurrenceID: cronGWOccurrence, CronID: cronGWCronID, ProjectID: cronGWProjectID, APIKeyID: cronGWOriginAPIKeyID,
 		WorkspaceID: cronGWWorkspaceID, OriginChatID: cronGWOriginChat, ChatID: chatID,
 		TeamID: cronGWTeamID, Prompt: "scheduled prompt", ScheduledAt: scheduledAt,
 		TargetMode: "same_chat", Status: status,
 	}
+	if status == "admitted" || status == "delivered" {
+		executionAPIKeyID := cronGWExecutionAPIKeyID
+		occurrence.ExecutionAPIKeyID = &executionAPIKeyID
+	}
+	return occurrence
 }
 
 func serveCronDelivery(t *testing.T, api *api, baseURL, occurrenceID, leaseToken string, override *cronDeliveryOverride) *httptest.ResponseRecorder {
@@ -329,6 +349,10 @@ func TestCronDeliveryStartsTurnWithSignedReceiptAndExactWakeup(t *testing.T) {
 		t.Fatal("delivery did not create the destination chat")
 	}
 	waitForCronChatEvent(t, live, orchestrator.EventTurnCompleted)
+	admitted, _ := server.Config.Handler.(*cronControlPlaneStub).snapshot()
+	if admitted.ExecutionAPIKeyID == nil || *admitted.ExecutionAPIKeyID != cronGWOriginAPIKeyID {
+		t.Fatalf("new-turn execution key = %v, want origin key", admitted.ExecutionAPIKeyID)
+	}
 	starts, wakeups := 0, 0
 	for _, event := range live.Replay(0) {
 		switch event.Type {
@@ -358,13 +382,13 @@ func TestCronDeliveryInjectsActiveTurnAndKeepsHumanSource(t *testing.T) {
 	releaseProvider := func() { releaseOnce.Do(func() { close(provider.release) }) }
 	defer releaseProvider()
 	occurrence := cronOccurrence("dispatching", cronGWOriginChat, "2035-01-01T00:00:00Z")
-	api, manager, server := newCronDeliveryAPI(t, occurrence, provider)
+	api, manager, server, store := newCronDeliveryAPIWithStore(t, occurrence, provider)
 	defer server.Close()
-	live, err := manager.GetOrCreate(context.Background(), cronGWUserID, cronGWWorkspaceID, cronGWOriginChat)
+	live, err := manager.GetOrCreate(context.Background(), cronGWProjectID, cronGWWorkspaceID, cronGWOriginChat)
 	if err != nil {
 		t.Fatalf("GetOrCreate() error = %v", err)
 	}
-	if err := live.StartTurn(context.Background(), "human message"); err != nil {
+	if err := live.StartTurn(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: cronGWProjectID, KeyID: cronGWExecutionAPIKeyID}), "human message"); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	select {
@@ -377,13 +401,20 @@ func TestCronDeliveryInjectsActiveTurnAndKeepsHumanSource(t *testing.T) {
 		t.Fatalf("delivery status = %d, want 202: %s", recorder.Code, recorder.Body.String())
 	}
 	wakeup := waitForCronChatEvent(t, live, orchestrator.EventChatCronWakeup)
-	if wakeup.TurnID == nil || *wakeup.TurnID != live.TurnID() || wakeup.Payload["dispatch_mode"] != "turn_injected" {
+	if wakeup.TurnID == nil || *wakeup.TurnID != live.TurnID() || wakeup.Payload["dispatch_mode"] != "turn_injected" || wakeup.APIKeyID != cronGWExecutionAPIKeyID || wakeup.ActorAPIKeyID != cronGWOriginAPIKeyID {
 		t.Fatalf("injected wakeup = %+v", wakeup)
+	}
+	admitted, _ := server.Config.Handler.(*cronControlPlaneStub).snapshot()
+	if admitted.ExecutionAPIKeyID == nil || *admitted.ExecutionAPIKeyID != cronGWExecutionAPIKeyID {
+		t.Fatalf("injected execution key = %v, want active turn key", admitted.ExecutionAPIKeyID)
 	}
 	starts := 0
 	for _, event := range live.Replay(0) {
 		if event.Type == orchestrator.EventTurnStarted {
 			starts++
+			if event.Payload["input"] != "human message" {
+				t.Errorf("active turn input changed after injection: %+v", event.Payload)
+			}
 			if _, exists := event.Payload["source"]; exists {
 				t.Errorf("human turn.started has source field: %+v", event.Payload)
 			}
@@ -394,6 +425,183 @@ func TestCronDeliveryInjectsActiveTurnAndKeepsHumanSource(t *testing.T) {
 	}
 	releaseProvider()
 	waitForCronChatEvent(t, live, orchestrator.EventTurnCompleted)
+	var contextMessages []struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	}
+	userMessages := make(map[string]int)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		row, err := store.Load(context.Background(), cronGWProjectID, cronGWWorkspaceID, cronGWOriginChat)
+		if err != nil {
+			t.Fatalf("load persisted chat context: %v", err)
+		}
+		if row.Found {
+			if err := json.Unmarshal(row.Context, &contextMessages); err != nil {
+				t.Fatalf("decode persisted chat context: %v", err)
+			}
+			userMessages = make(map[string]int)
+			for _, message := range contextMessages {
+				if message.Role == "user" {
+					userMessages[message.Content]++
+				}
+			}
+			if userMessages["human message"] == 1 && userMessages["scheduled prompt"] == 1 {
+				break
+			}
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if userMessages["human message"] != 1 || userMessages["scheduled prompt"] != 1 {
+		t.Fatalf("injected turn context = %+v", contextMessages)
+	}
+}
+
+func TestCronDeliveryRejectsRevokedOriginAndExecutionKeys(t *testing.T) {
+	occurrence := cronOccurrence("dispatching", cronGWOriginChat, "2030-01-01T00:00:00Z")
+	api, originManager, server := newCronDeliveryAPI(t, occurrence, &cronGatewayProvider{})
+	defer originManager.Close()
+	defer server.Close()
+	api.authDB = cronGatewayTargets{teamID: cronGWTeamID, keyErrors: map[string]error{cronGWOriginAPIKeyID: auth.ErrKeyRevoked}}
+	response := serveCronDelivery(t, api, server.URL, cronGWOccurrence, cronGWLease, nil)
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("revoked origin delivery status = %d, want 404", response.Code)
+	}
+	stub := server.Config.Handler.(*cronControlPlaneStub)
+	unadmitted, count := stub.snapshot()
+	if count != 0 || unadmitted.Status != "dispatching" {
+		t.Fatalf("revoked origin was admitted: count=%d occurrence=%+v", count, unadmitted)
+	}
+
+	provider := &cronBlockingProvider{started: make(chan struct{}), release: make(chan struct{})}
+	var releaseOnce sync.Once
+	releaseProvider := func() { releaseOnce.Do(func() { close(provider.release) }) }
+	defer releaseProvider()
+	api, manager, server := newCronDeliveryAPI(t, occurrence, provider)
+	defer manager.Close()
+	defer server.Close()
+	api.authDB = cronGatewayTargets{teamID: cronGWTeamID, keyErrors: map[string]error{cronGWExecutionAPIKeyID: auth.ErrKeyRevoked}}
+	live, err := manager.GetOrCreate(context.Background(), cronGWProjectID, cronGWWorkspaceID, cronGWOriginChat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := live.StartTurn(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: cronGWProjectID, KeyID: cronGWExecutionAPIKeyID}), "active turn"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-provider.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("provider did not start")
+	}
+	response = serveCronDelivery(t, api, server.URL, cronGWOccurrence, cronGWLease, nil)
+	if response.Code == http.StatusAccepted {
+		t.Fatal("revoked execution key admitted a cron injection")
+	}
+	if !live.TurnInProgress() {
+		t.Fatal("failed injection cancelled the unrelated active turn")
+	}
+	for _, event := range live.Replay(0) {
+		if event.Type == orchestrator.EventChatCronWakeup {
+			t.Fatal("revoked execution key emitted a cron wakeup")
+		}
+	}
+	_, count = server.Config.Handler.(*cronControlPlaneStub).snapshot()
+	if count != 0 {
+		t.Fatalf("revoked execution key reached admission %d times", count)
+	}
+	releaseProvider()
+	waitForCronChatEvent(t, live, orchestrator.EventTurnCompleted)
+}
+
+func TestRevokedCronOriginKeepsOriginalAdmissionReceiptAndActiveTurn(t *testing.T) {
+	provider := &cronBlockingProvider{started: make(chan struct{}), release: make(chan struct{})}
+	var releaseOnce sync.Once
+	releaseProvider := func() { releaseOnce.Do(func() { close(provider.release) }) }
+	defer releaseProvider()
+	occurrence := cronOccurrence("dispatching", cronGWOriginChat, "2030-01-01T00:00:00Z")
+	api, manager, server := newCronDeliveryAPI(t, occurrence, provider)
+	defer manager.Close()
+	defer server.Close()
+	live, err := manager.GetOrCreate(context.Background(), cronGWProjectID, cronGWWorkspaceID, cronGWOriginChat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := live.StartTurn(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: cronGWProjectID, KeyID: cronGWExecutionAPIKeyID}), "active turn"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-provider.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("provider did not start")
+	}
+	stub := server.Config.Handler.(*cronControlPlaneStub)
+	stub.mu.Lock()
+	stub.occurrence.Status = "admitted"
+	stub.occurrence.ExecutionAPIKeyID = stringPointer(cronGWExecutionAPIKeyID)
+	stub.occurrence.TurnID = live.TurnID()
+	stub.occurrence.DispatchMode = "turn_injected"
+	stub.mu.Unlock()
+	api.authDB = cronGatewayTargets{teamID: cronGWTeamID, keyErrors: map[string]error{cronGWOriginAPIKeyID: auth.ErrKeyRevoked}}
+	response := serveCronDelivery(t, api, server.URL, cronGWOccurrence, cronGWLease, nil)
+	if response.Code != http.StatusAccepted || !strings.Contains(response.Body.String(), `"turn_id":"`+live.TurnID()+`"`) {
+		t.Fatalf("duplicate admitted receipt = %d %s", response.Code, response.Body.String())
+	}
+	if !live.TurnInProgress() {
+		t.Fatal("revoking the origin key cancelled the active execution-key turn")
+	}
+	for _, event := range live.Replay(0) {
+		if event.Type == orchestrator.EventChatCronWakeup {
+			t.Fatal("duplicate admitted occurrence replayed the provider input")
+		}
+	}
+	releaseProvider()
+	waitForCronChatEvent(t, live, orchestrator.EventTurnCompleted)
+}
+
+func TestNewCronTurnReauthorizationOutlivesDeliveryRequest(t *testing.T) {
+	provider := &cronBlockingProvider{started: make(chan struct{}), release: make(chan struct{})}
+	var releaseOnce sync.Once
+	releaseProvider := func() { releaseOnce.Do(func() { close(provider.release) }) }
+	defer releaseProvider()
+	occurrence := cronOccurrence("dispatching", cronGWOriginChat, "2030-01-01T00:00:00Z")
+	api, manager, server := newCronDeliveryAPI(t, occurrence, provider)
+	defer manager.Close()
+	defer server.Close()
+	path := "/internal/v1/crons/occurrences/" + cronGWOccurrence + "/deliver"
+	requestCtx, cancel := context.WithCancel(context.Background())
+	request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"lease_token":"`+cronGWLease+`"}`)).WithContext(requestCtx)
+	body := `{"lease_token":"` + cronGWLease + `"}`
+	headers, err := cron.NewAuthenticator(cronGWSecret).Headers(cron.AudienceExecutionPlane, http.MethodPost, request.URL.EscapedPath(), []byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header = headers
+	router := chi.NewRouter()
+	router.Post("/internal/v1/crons/occurrences/{occurrence_id}/deliver", http.HandlerFunc(api.deliverCronOccurrence))
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	cancel()
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("delivery status = %d, want 202: %s", response.Code, response.Body.String())
+	}
+	live, ok := manager.Get(cronGWOriginChat)
+	if !ok {
+		t.Fatal("delivery did not create the chat")
+	}
+	select {
+	case <-provider.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("provider did not start")
+	}
+	if !live.TurnInProgress() {
+		t.Fatal("request cancellation stopped the admitted turn")
+	}
+	releaseProvider()
+	waitForCronChatEvent(t, live, orchestrator.EventTurnCompleted)
+}
+
+func stringPointer(value string) *string {
+	return &value
 }
 
 func TestCronNewChatUsesControlPlaneDestinationWithoutCopyingHistory(t *testing.T) {
@@ -542,11 +750,11 @@ func TestCronDeliveryRejectsFullInboxBeforeAdmissionAndReconcilesPending(t *test
 	occurrence := cronOccurrence("dispatching", cronGWOriginChat, "2030-01-01T00:00:00Z")
 	api, manager, server := newCronDeliveryAPI(t, occurrence, provider)
 	defer server.Close()
-	live, err := manager.GetOrCreate(context.Background(), cronGWUserID, cronGWWorkspaceID, cronGWOriginChat)
+	live, err := manager.GetOrCreate(context.Background(), cronGWProjectID, cronGWWorkspaceID, cronGWOriginChat)
 	if err != nil {
 		t.Fatalf("GetOrCreate() error = %v", err)
 	}
-	if err := live.StartTurn(context.Background(), "active human turn"); err != nil {
+	if err := live.StartTurn(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: cronGWProjectID, KeyID: cronGWExecutionAPIKeyID}), "active human turn"); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	select {
@@ -599,6 +807,15 @@ func TestCronDeliveryRejectsForeignTargetAndTeamMismatch(t *testing.T) {
 			}
 		})
 	}
+	foreignProject := cronOccurrence("dispatching", cronGWOriginChat, "2030-01-01T00:00:00Z")
+	foreignProject.ProjectID = "prj_01J5ZYXWVTSRQPNMKJHGFEDCBA"
+	foreignAPI, _, foreignServer := newCronDeliveryAPI(t, foreignProject, &cronGatewayProvider{})
+	defer foreignServer.Close()
+	foreignResponse := serveCronDelivery(t, foreignAPI, foreignServer.URL, cronGWOccurrence, cronGWLease, nil)
+	if foreignResponse.Code != http.StatusNotFound {
+		t.Fatalf("cross-project occurrence status = %d, want 404", foreignResponse.Code)
+	}
+
 	occurrence := cronOccurrence("dispatching", cronGWOriginChat, "2030-01-01T00:00:00Z")
 	api, _, server, _ := newCronDeliveryAPIWithStoreAndTeams(t, occurrence, &cronGatewayProvider{}, "team_01J5ZYXWVTSRQPNMKJHGFEDCBA", cronGWTeamID)
 	defer server.Close()
@@ -802,7 +1019,7 @@ func TestCronAdmissionReconciliationFailsClosed(t *testing.T) {
 				ctx, cancel = context.WithCancel(ctx)
 				cancel()
 			}
-			admission, err := api.reconcileCronAdmission(ctx, occurrence, cronGWLease, "cmpl_01J5ABCDEFGHJKMNPQRSTVWXYZ", "turn_started")
+			admission, err := api.reconcileCronAdmission(ctx, occurrence, cronGWLease, cronGWExecutionAPIKeyID, "cmpl_01J5ABCDEFGHJKMNPQRSTVWXYZ", "turn_started")
 			if (err != nil) != test.wantError || (test.wantResult != "" && admission.Outcome != test.wantResult) {
 				t.Fatalf("reconcileCronAdmission() = %+v, %v", admission, err)
 			}
@@ -856,6 +1073,9 @@ func TestCronDeliveryTargetAndRemoteErrorMappings(t *testing.T) {
 		err  error
 		want int
 	}{
+		{name: "revoked execution key", err: auth.ErrKeyRevoked, want: http.StatusForbidden},
+		{name: "key authorization database unavailable", err: auth.ErrDatabase, want: http.StatusServiceUnavailable},
+		{name: "new chat already has history", err: chat.ErrCronTargetNotFresh, want: http.StatusConflict},
 		{name: "inbox full", err: chat.ErrDeliveryInboxFull, want: http.StatusServiceUnavailable},
 		{name: "turn cancelled", err: chat.ErrDeliveryCancelled, want: http.StatusServiceUnavailable},
 		{name: "draining", err: chat.ErrDraining, want: http.StatusServiceUnavailable},
@@ -900,7 +1120,7 @@ func TestPublicMessageCannotSetCronSource(t *testing.T) {
 	api, manager, server := newCronDeliveryAPI(t, occurrence, &cronGatewayProvider{})
 	defer server.Close()
 	request := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/"+cronGWOriginChat+"/messages", strings.NewReader(`{"message":"human","source":"cron"}`))
-	request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: cronGWUserID}))
+	request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: cronGWProjectID, KeyID: cronGWOriginAPIKeyID}))
 	router := chi.NewRouter()
 	router.Post("/api/v1/atp/v3/chats/{chat_id}/messages", http.HandlerFunc(api.messagesChat))
 	response := httptest.NewRecorder()
@@ -923,7 +1143,7 @@ func TestCronDeliveryStrictHydrationFailsClosed(t *testing.T) {
 	api, manager, server, store := newCronDeliveryAPIWithStore(t, occurrence, &cronGatewayProvider{})
 	defer server.Close()
 	store.err = errors.New("context storage unavailable")
-	if _, err := manager.GetOrCreate(context.Background(), cronGWUserID, cronGWWorkspaceID, cronGWOriginChat); err != nil {
+	if _, err := manager.GetOrCreate(context.Background(), cronGWProjectID, cronGWWorkspaceID, cronGWOriginChat); err != nil {
 		t.Fatalf("normal GetOrCreate() error = %v", err)
 	}
 	recorder := serveCronDelivery(t, api, server.URL, cronGWOccurrence, cronGWLease, nil)

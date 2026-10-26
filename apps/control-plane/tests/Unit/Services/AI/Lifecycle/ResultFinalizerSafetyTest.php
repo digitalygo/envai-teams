@@ -15,16 +15,19 @@ use App\Services\AI\Lifecycle\ResultFinalizer;
 use App\Services\Media\MediaClock;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Storage;
 
 beforeEach(function (): void {
     Storage::fake('public');
     Storage::fake('local');
+    Event::fake();
     config()->set('filesystems.default', 'public');
     Carbon::setTestNow();
 
     $this->makeRequest = function (?Carbon $expiresAt = null): ImageGenerationRequestRecord {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Processing;
@@ -80,8 +83,12 @@ afterEach(function (): void {
 it('deletes stored artifacts and preserves the db exception when the legacy transaction fails', function (): void {
     $record = ($this->makeRequest)();
 
-    ImageGenerationRequestRecord::updating(function (): void {
-        throw new RuntimeException('db unavailable');
+    $databaseUpdateFailed = false;
+    DB::beforeExecuting(function (string $query) use (&$databaseUpdateFailed): void {
+        if (! $databaseUpdateFailed && str_contains(mb_strtolower($query), 'update "image_generation_requests"')) {
+            $databaseUpdateFailed = true;
+            throw new RuntimeException('db unavailable');
+        }
     });
 
     expect(fn () => app(ResultFinalizer::class)->finalize($record, ($this->makeUpdate)()))
@@ -95,8 +102,12 @@ it('deletes stored attempt artifacts and preserves the db exception when the att
     $record = ($this->makeRequest)();
     $attempt = ($this->makeAttempt)($record);
 
-    ImageGenerationAttemptRecord::updating(function (): void {
-        throw new RuntimeException('attempt db unavailable');
+    $databaseUpdateFailed = false;
+    DB::beforeExecuting(function (string $query) use (&$databaseUpdateFailed): void {
+        if (! $databaseUpdateFailed && str_contains(mb_strtolower($query), 'update "image_generation_attempts"')) {
+            $databaseUpdateFailed = true;
+            throw new RuntimeException('attempt db unavailable');
+        }
     });
 
     expect(fn () => app(ResultFinalizer::class)->finalizeAttempt($attempt, ($this->makeUpdate)()))

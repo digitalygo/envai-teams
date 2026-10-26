@@ -42,16 +42,19 @@ describe('ChatCronGuardService', function (): void {
         expect(chatCronGuardService()->isProtected($cron->origin_chat_id))->toBeTrue();
     });
 
-    it('blocks chat, workspace and owner deletion while the cron is active', function (): void {
-        $cron = ChatCron::factory()->create();
+    it('keeps a cron when its key creator is removed', function (): void {
+        $creator = User::factory()->create();
+        $workspace = Workspace::factory()->create();
+        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
+        $cron = ChatCron::factory()->forChat($chat)->create();
+        $cron->apiKey->forceFill(['created_by_user_id' => $creator->getKey()])->save();
         chatCronGuardService()->protect($cron);
 
-        expect(chatCronGuardDeleteFails(fn () => Chat::query()->whereKey($cron->origin_chat_id)->firstOrFail()->delete()))->toBeTrue();
-        expect(chatCronGuardDeleteFails(fn () => Workspace::query()->whereKey($cron->workspace_id)->firstOrFail()->delete()))->toBeTrue();
-        expect(chatCronGuardDeleteFails(fn () => User::query()->whereKey($cron->user_id)->firstOrFail()->delete()))->toBeTrue();
+        $creator->delete();
 
-        expect(ChatCron::query()->count())->toBe(1);
-        expect(ChatCronGuard::query()->count())->toBe(1);
+        expect(ChatCron::query()->whereKey($cron->getKey())->exists())->toBeTrue()
+            ->and($cron->apiKey->fresh()->created_by_user_id)->toBeNull()
+            ->and(ChatCronGuard::query()->where('cron_id', $cron->getKey())->exists())->toBeTrue();
     });
 
     it('blocks direct cron deletion while the guard exists', function (): void {
@@ -88,7 +91,7 @@ describe('ChatCronGuardService', function (): void {
         'cancelled' => ChatCronOccurrenceStatus::Cancelled,
     ]);
 
-    it('releases and then lets the chat cascade its crons', function (): void {
+    it('releases the guard before the chat is tombstoned', function (): void {
         $cron = ChatCron::factory()->cancelled()->create();
         chatCronGuardService()->protect($cron);
         ChatCronOccurrence::factory()->delivered()->create(['cron_id' => $cron->getKey()]);
@@ -98,8 +101,9 @@ describe('ChatCronGuardService', function (): void {
 
         Chat::query()->whereKey($cron->origin_chat_id)->firstOrFail()->delete();
 
-        expect(ChatCron::query()->count())->toBe(0);
-        expect(ChatCronOccurrence::query()->count())->toBe(0);
+        expect(Chat::withTrashed()->whereKey($cron->origin_chat_id)->firstOrFail()->trashed())->toBeTrue();
+        expect(ChatCron::query()->count())->toBe(1);
+        expect(ChatCronOccurrence::query()->count())->toBe(1);
         expect(ChatCronGuard::query()->count())->toBe(0);
     });
 
@@ -143,7 +147,7 @@ describe('ChatCronGuardService', function (): void {
         $cron = ChatCron::factory()->newChat()->create();
         $destination = Chat::factory()->create([
             'workspace_id' => $cron->workspace_id,
-            'user_id' => $cron->user_id,
+            'project_id' => $cron->project_id,
         ]);
 
         ChatCronOccurrence::factory()->delivered()->create([
@@ -163,7 +167,7 @@ describe('ChatCronGuardService', function (): void {
         $cron = ChatCron::factory()->newChat()->create();
         $destination = Chat::factory()->create([
             'workspace_id' => $cron->workspace_id,
-            'user_id' => $cron->user_id,
+            'project_id' => $cron->project_id,
         ]);
 
         ChatCronOccurrence::factory()->delivered()->create([
@@ -183,11 +187,11 @@ describe('ChatCronGuardService', function (): void {
         $cron = ChatCron::factory()->newChat()->create();
         $delivered = Chat::factory()->create([
             'workspace_id' => $cron->workspace_id,
-            'user_id' => $cron->user_id,
+            'project_id' => $cron->project_id,
         ]);
         $waiting = Chat::factory()->create([
             'workspace_id' => $cron->workspace_id,
-            'user_id' => $cron->user_id,
+            'project_id' => $cron->project_id,
         ]);
 
         ChatCronOccurrence::factory()->delivered()->create([
@@ -248,11 +252,11 @@ describe('ChatCronGuardService', function (): void {
         expect(chatCronGuardService()->releaseForChat($chat->getKey()))->toBe(0);
     });
 
-    it('protects a generated occurrence destination in the same owner and workspace', function (): void {
+    it('protects a generated occurrence destination in the same project and workspace', function (): void {
         $cron = ChatCron::factory()->newChat()->create();
         $destination = Chat::factory()->create([
             'workspace_id' => $cron->workspace_id,
-            'user_id' => $cron->user_id,
+            'project_id' => $cron->project_id,
         ]);
 
         ChatCronOccurrence::factory()->create([
@@ -285,32 +289,39 @@ describe('ChatCronGuardService', function (): void {
         expect(ChatCronGuard::query()->count())->toBe(0);
     });
 
-    it('fails closed for a destination chat of another workspace or owner', function (): void {
+    it('rejects destination chats from another workspace or project', function (): void {
         $cron = ChatCron::factory()->newChat()->create();
 
-        $sameOwnerOtherWorkspace = Workspace::factory()->create(['user_id' => $cron->user_id]);
-        $sameOwnerChat = Chat::factory()->create(['workspace_id' => $sameOwnerOtherWorkspace->getKey()]);
+        $sameProjectOtherWorkspace = Workspace::factory()->create(['project_id' => $cron->project_id]);
+        $sameProjectChat = Chat::factory()->create(['workspace_id' => $sameProjectOtherWorkspace->getKey()]);
 
         ChatCronOccurrence::factory()->create([
             'cron_id' => $cron->getKey(),
             'scheduled_at' => now(),
-            'destination_chat_id' => $sameOwnerChat->getKey(),
+            'destination_chat_id' => $sameProjectChat->getKey(),
         ]);
 
-        expect(fn () => chatCronGuardService()->protect($cron, $sameOwnerChat->getKey()))
+        expect(fn () => chatCronGuardService()->protect($cron, $sameProjectChat->getKey()))
             ->toThrow(InvalidArgumentException::class);
 
         $foreignWorkspace = Workspace::factory()->create();
         $foreignChat = Chat::factory()->create(['workspace_id' => $foreignWorkspace->getKey()]);
+        $foreignDestinationWasRejected = false;
 
-        ChatCronOccurrence::factory()->create([
-            'cron_id' => $cron->getKey(),
-            'scheduled_at' => now()->addMinute(),
-            'destination_chat_id' => $foreignChat->getKey(),
-        ]);
+        try {
+            DB::transaction(fn () => ChatCronOccurrence::factory()->create([
+                'cron_id' => $cron->getKey(),
+                'scheduled_at' => now()->addMinute(),
+                'destination_chat_id' => $foreignChat->getKey(),
+            ]));
+        } catch (QueryException $exception) {
+            $foreignDestinationWasRejected = str_contains(
+                $exception->getMessage(),
+                'chat_cron_occurrences_destination_chat_id_project_id_foreign',
+            );
+        }
 
-        expect(fn () => chatCronGuardService()->protect($cron, $foreignChat->getKey()))
-            ->toThrow(InvalidArgumentException::class);
+        expect($foreignDestinationWasRejected)->toBeTrue();
         expect(ChatCronGuard::query()->count())->toBe(0);
     });
 

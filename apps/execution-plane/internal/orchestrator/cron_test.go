@@ -9,12 +9,15 @@ import (
 	"testing"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/cron"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 )
 
 const (
-	cronTestUserID      = "usr_01J5ABCDEFGHJKMNPQRSTVWXYZ"
+	cronTestProjectID   = "prj_01J5ABCDEFGHJKMNPQRSTVWXYZ"
+	cronTestAPIKeyID    = "key_01J5ABCDEFGHJKMNPQRSTVWXYZ"
+	cronTestClaimToken  = "claim_01J5ABCDEFGHJKMNPQRSTVWXYZ"
 	cronTestWorkspaceID = "wsp_01J5ABCDEFGHJKMNPQRSTVWXYZ"
 	cronTestChatID      = "cht_01J5ABCDEFGHJKMNPQRSTVWXYZ"
 	cronTestTeamID      = "team_01J5ABCDEFGHJKMNPQRSTVWXYZ"
@@ -38,7 +41,7 @@ type cronToolRegistry struct {
 	definitions []clienttools.Definition
 }
 
-func (registry cronToolRegistry) ForUser(context.Context, string) ([]clienttools.Definition, error) {
+func (registry cronToolRegistry) ForProject(context.Context, string) ([]clienttools.Definition, error) {
 	return registry.definitions, nil
 }
 
@@ -255,7 +258,7 @@ func TestCronToolUsesServerContextAndEmitsUsageEvents(t *testing.T) {
 		t.Fatalf("CallTool requests = %d, want 1", len(caller.requests))
 	}
 	request := caller.requests[0]
-	if request.UserID != cronTestUserID || request.WorkspaceID != cronTestWorkspaceID || request.OriginChatID != cronTestChatID || request.AgentID != cronTestAgentID || !ValidCompletionID(request.TurnID) || !cron.ValidID(request.CallID, "tc") {
+	if request.ProjectID != cronTestProjectID || request.APIKeyID != cronTestAPIKeyID || request.ClaimToken != cronTestClaimToken || request.Fence != 7 || request.WorkspaceID != cronTestWorkspaceID || request.OriginChatID != cronTestChatID || request.AgentID != cronTestAgentID || !ValidCompletionID(request.TurnID) || !cron.ValidID(request.CallID, "tc") {
 		t.Errorf("tool route context = %+v", request)
 	}
 	if request.CallID == "provider-call" {
@@ -276,6 +279,31 @@ func TestCronToolUsesServerContextAndEmitsUsageEvents(t *testing.T) {
 	usage, ok := completes[0].Payload["usage"].(map[string]any)
 	if !ok || usage["duration_ms"] == nil {
 		t.Errorf("complete usage = %v", completes[0].Payload["usage"])
+	}
+}
+
+func TestCronToolRejectsMissingClaimProvenance(t *testing.T) {
+	team := cronTestTeam()
+	team.Orchestrator.ToolsEnabled = []ToolSpec{{Name: cronToolName}}
+	provider := newFakeProvider([]providerHandler{
+		respondUsage("", 1, 1, ToolCall{ID: "provider-call", Name: cronToolName, Arguments: `{"action":"list"}`}),
+		respondUsage("done", 1, 1),
+	}, nil)
+	runtime := newTestRuntime(&fakeResolver{team: team, defaults: map[string]string{RoleOrchestrator: "model"}}, provider)
+	caller := &recordingCronCaller{}
+	runtime.SetCronToolCaller(caller)
+	request := cronTestRequest(testUser("start"))
+	request.Claim = nil
+	buffer := &EventBuffer{}
+	if _, err := runtime.ExecuteTurn(context.Background(), request, buffer); err != nil {
+		t.Fatal(err)
+	}
+	if len(caller.requests) != 0 {
+		t.Fatalf("cron request without a running claim reached the control plane: %+v", caller.requests)
+	}
+	completed := eventsOfType(buffer.Events(), EventAgentToolComplete)
+	if len(completed) != 1 || completed[0].Payload["is_error"] != true || !strings.Contains(completed[0].Payload["result"].(string), "permission_denied") {
+		t.Fatalf("missing claim result = %+v", completed)
 	}
 }
 
@@ -360,7 +388,7 @@ func TestCronToolIsInheritedBySubagentsOnlyThroughBothCaps(t *testing.T) {
 			}
 			if test.wantServiceHit {
 				request := caller.requests[0]
-				if request.AgentID != child.ID || request.UserID != cronTestUserID || request.WorkspaceID != cronTestWorkspaceID || request.OriginChatID != cronTestChatID || !cron.ValidID(request.TurnID, "cmpl") || !cron.ValidID(request.CallID, "tc") {
+				if request.AgentID != child.ID || request.ProjectID != cronTestProjectID || request.APIKeyID != cronTestAPIKeyID || request.ClaimToken != cronTestClaimToken || request.Fence != 7 || request.WorkspaceID != cronTestWorkspaceID || request.OriginChatID != cronTestChatID || !cron.ValidID(request.TurnID, "cmpl") || !cron.ValidID(request.CallID, "tc") {
 					t.Errorf("child cron route context = %+v", request)
 				}
 			}
@@ -465,8 +493,8 @@ func cronTestTeam() TeamDefinition {
 
 func cronTestRequest(message Message) CompletionRequest {
 	return CompletionRequest{
-		UserID: cronTestUserID, WorkspaceID: cronTestWorkspaceID, ChatID: cronTestChatID,
-		TeamID: cronTestTeamID, Messages: []Message{message},
+		ProjectID: cronTestProjectID, APIKeyID: cronTestAPIKeyID, WorkspaceID: cronTestWorkspaceID, ChatID: cronTestChatID,
+		TeamID: cronTestTeamID, CompletionID: "cmpl_01J5ABCDEFGHJKMNPQRSTVWXYZ", Claim: &completions.Claim{Token: cronTestClaimToken, Fence: 7}, Messages: []Message{message},
 	}
 }
 

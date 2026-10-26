@@ -113,13 +113,13 @@ For HTTP status codes and error payload shapes returned to API clients, see [Err
 
 - **Symptom**: Running `php artisan dev:api-key` returns exit code `1` with an environment error.
 - **Cause**: `DevApiKey` is restricted to `APP_ENV=local` and `APP_ENV=testing`.
-- **Fix**: In non-local environments, create a user interactively with `php artisan make:filament-user --panel=admin`, sign in at `/admin/login`, and create your API key at `/admin/api-keys` (see [Production deployment](deployment.md)).
+- **Fix**: In non-local environments, register a user and company via `POST /api/v1/auth/register` (with CSRF from `GET /api/v1/auth/csrf`), verify the email address, create a project via `POST /api/v1/companies/{company}/projects`, and create your project API key via `POST /api/v1/api-keys` with `X-Envai-Project-Id` (see [Authentication reference](../reference/authentication.md) and [Production deployment](deployment.md)).
 
 ### Created agents, teams, workspaces, or chats are not accessible
 
-- **Symptom**: Resources you created earlier return `403 Forbidden` (`access_denied`), `404 Not Found` (`not_found`), or `422 Unprocessable Entity` when referenced by ID. The status depends on the route: control-plane owner policy denials are commonly `403`, foreign IDs in request bodies are `422`, and execution-plane chat lookups are `404`.
-- **Cause**: Running `php artisan dev:api-key` a second time without `--email` created a new user account. Every resource is scoped to its owner user (`user_id`), so a key belonging to a second user cannot read or bind resources owned by the first user.
-- **Fix**: Use the original `ENVAI_API_KEY`, or issue a new key for the original user by passing `--email=<original-user-email>` to `dev:api-key`.
+- **Symptom**: Resources you created earlier return `404 Not Found` (`not_found`) on route lookups or `422 Unprocessable Entity` when referenced by ID in a request body.
+- **Cause**: Running `php artisan dev:api-key` a second time without `--email` created a new user account, company, and project (`prj_<ulid>`). Every resource is scoped to its owning project (`project_id`), so a key belonging to a second project cannot read or bind resources owned by the first project.
+- **Fix**: Use the original `ENVAI_API_KEY`, or issue a new key for the original local user's project by passing `--email=<original-user-email>` to `dev:api-key`.
 
 ### `503 Service Unavailable` (`unavailable`) on authenticated gateway endpoints
 
@@ -145,7 +145,7 @@ For HTTP status codes and error payload shapes returned to API clients, see [Err
 
 - **Symptom**: Creating or updating an agent definition fails validation on the `model` field with `The selected model is not available in the catalog.`
 - **Cause**: The model catalog in PostgreSQL is empty or out of date, or the requested model ID is marked upstream-unavailable or past its sunset date. Deprecated models remain selectable until they sunset.
-- **Fix**: Run `php artisan models:sync-openrouter`, then query `GET /api/v1/models` and pick an available entry with `"type": "llm"`, preferably with `"deprecated": false`.
+- **Fix**: Run `make COMPOSE="podman compose" DC="podman compose exec" artisan ARGS="models:sync-openrouter"` (or `php artisan models:sync-openrouter` inside the control-plane container), then query `GET /api/v1/models` and pick an available entry with `"type": "llm"`, preferably with `"deprecated": false`.
 
 ### SSE stream emits `turn.failed`
 

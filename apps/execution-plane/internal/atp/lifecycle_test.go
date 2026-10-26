@@ -383,7 +383,7 @@ func TestClientToolCountedInRootUsage(t *testing.T) {
 	h.start(t, "client tool")
 	request := waitForType(t, h.chat, orchestrator.EventAgentToolRequest)
 	callID, _ := request.Payload["call_id"].(string)
-	if err := h.chat.ResolveClientTool(callID, `{"sent":true}`, false); err != nil {
+	if err := h.chat.ResolveClientTool(callID, `{"sent":true}`, false, "key_actor"); err != nil {
 		t.Fatalf("ResolveClientTool() error = %v", err)
 	}
 	terminal := waitTerminal(t, h.chat, 1)
@@ -514,7 +514,7 @@ func TestUncooperativeProviderFinalizesWithinGrace(t *testing.T) {
 	h := newHarness(t, provider, nil)
 	h.start(t, "BLOCK")
 	<-providerCalled
-	if err := h.chat.CancelTurn(); err != nil {
+	if err := h.chat.CancelTurn("key_actor"); err != nil {
 		t.Fatalf("CancelTurn() error = %v", err)
 	}
 

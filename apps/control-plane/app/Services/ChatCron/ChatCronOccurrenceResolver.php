@@ -4,12 +4,11 @@ declare(strict_types=1);
 
 namespace App\Services\ChatCron;
 
-use App\Actions\v1\Chat\StoreChatAction;
 use App\Exceptions\CronApiException;
 use App\Models\Chat;
 use App\Models\ChatCron;
 use App\Models\ChatCronOccurrence;
-use App\Models\User;
+use App\Models\Team;
 use App\Models\Workspace;
 use App\Services\ChatCron\Enums\ChatCronMode;
 use App\Services\ChatCron\Enums\ChatCronOccurrenceStatus;
@@ -20,6 +19,7 @@ final class ChatCronOccurrenceResolver
     public function __construct(
         private readonly ChatCronGuardService $guards,
         private readonly ChatCronLocking $locking,
+        private readonly ChatCronOriginAccess $originAccess,
     ) {}
 
     public function resolve(ChatCronOccurrence $occurrence, string $leaseToken): ChatCronOccurrence
@@ -43,12 +43,18 @@ final class ChatCronOccurrenceResolver
                             throw CronApiException::conflict('occurrence_destination_conflict');
                         }
 
+                        if (! in_array($occurrence->status, [ChatCronOccurrenceStatus::Admitted, ChatCronOccurrenceStatus::Delivered], true)) {
+                            $this->originAccess->assertActiveCronOrigin($cron);
+                        }
+
                         return $occurrence->destination_chat_id;
                     }
 
                     if (in_array($occurrence->status, [ChatCronOccurrenceStatus::Admitted, ChatCronOccurrenceStatus::Delivered], true)) {
                         throw CronApiException::conflict('occurrence_destination_conflict');
                     }
+
+                    $this->originAccess->assertActiveCronOrigin($cron);
 
                     return $this->createDestinationChat($cron);
                 },
@@ -66,6 +72,7 @@ final class ChatCronOccurrenceResolver
                 throw CronApiException::conflict('occurrence_not_dispatching');
             }
 
+            $this->originAccess->assertActiveCronOrigin($cron);
             $this->assertLease($locked, $leaseToken);
 
             if (ChatCronOccurrenceSettings::targetMode($locked) === ChatCronMode::NewChat) {
@@ -90,16 +97,23 @@ final class ChatCronOccurrenceResolver
     {
         $workspace = Workspace::query()
             ->whereKey($cron->workspace_id)
-            ->where('user_id', $cron->user_id)
+            ->where('project_id', $cron->project_id)
+            ->first();
+        $team = Team::query()
+            ->whereKey($cron->team_id)
+            ->where('project_id', $cron->project_id)
             ->first();
 
-        $user = User::query()->whereKey($cron->user_id)->first();
-
-        if ($workspace === null || $user === null) {
+        if ($workspace === null || $team === null) {
             throw CronApiException::conflict('occurrence_destination_conflict');
         }
 
-        $chat = StoreChatAction::make()->handle(collect(['team_id' => $cron->team_id]), $workspace, $user);
+        $chat = new Chat(['team_id' => $team->getKey()]);
+        $chat->forceFill([
+            'project_id' => $cron->project_id,
+            'created_by_user_id' => null,
+        ]);
+        $workspace->chats()->save($chat);
 
         return $chat->getKey();
     }
@@ -108,8 +122,9 @@ final class ChatCronOccurrenceResolver
     {
         return Chat::query()
             ->whereKey($destinationChatId)
+            ->where('project_id', $cron->project_id)
             ->where('workspace_id', $cron->workspace_id)
-            ->where('user_id', $cron->user_id)
+            ->where('team_id', $cron->team_id)
             ->exists();
     }
 

@@ -3,15 +3,17 @@
 declare(strict_types=1);
 
 use App\Models\AgentDefinition;
+use App\Models\ApiKey;
 use App\Models\Chat;
 use App\Models\ChatCron;
 use App\Models\ChatCronGuard;
 use App\Models\ChatCronOccurrence;
+use App\Models\Project;
 use App\Models\Team;
 use App\Models\User;
-use App\Models\Workspace;
 use App\Services\ChatCron\CronServiceSignature;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Tests\Support\CronServiceRequest;
 
@@ -21,32 +23,34 @@ beforeEach(function (): void {
 
 function toolCronActor(User $user, array $overrides = []): array
 {
+    $workspace = cronWorkspaceFor($user);
+    $projectId = $workspace->project_id;
     $agent = AgentDefinition::factory()->create([
-        'user_id' => $user->getKey(),
+        'project_id' => $projectId,
         'mode' => 'primary',
         'tools_enabled' => [['name' => 'cron']],
         'permissions' => $overrides['permissions'] ?? [],
         'name' => 'Primary '.uniqid(),
     ]);
     $team = Team::factory()->create([
-        'user_id' => $user->getKey(),
+        'project_id' => $projectId,
         'orchestrator_id' => $agent->getKey(),
     ]);
-    $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
     $chat = Chat::factory()->create([
         'workspace_id' => $workspace->getKey(),
-        'user_id' => $user->getKey(),
+        'project_id' => $projectId,
         'team_id' => $team->getKey(),
     ]);
+    $apiKey = ApiKey::factory()->create(['project_id' => $projectId]);
 
-    return [$agent, $team, $workspace, $chat];
+    return [$agent, $team, $workspace, $chat, $apiKey];
 }
 
 function toolCronAttachMember(Team $team, AgentDefinition $agent, int $position): void
 {
     DB::table('team_agents')->insert([
         'team_id' => $team->getKey(),
-        'user_id' => $team->user_id,
+        'project_id' => $team->project_id,
         'agent_definition_id' => $agent->getKey(),
         'position' => $position,
         'role' => 'worker',
@@ -57,15 +61,19 @@ function toolCronAttachMember(Team $team, AgentDefinition $agent, int $position)
 
 function toolCronPayload(array $actor, array $args, string $turnId = 'turn-1', string $callId = 'tc_call_1'): array
 {
-    [$agent, $team, $workspace, $chat] = $actor;
+    [$agent, $team, $workspace, $chat, $apiKey] = $actor;
+    $proof = cronRunningTurn($workspace, $chat, $apiKey->getKey(), $turnId);
 
     return [
-        'user_id' => $workspace->user_id,
+        'project_id' => $workspace->project_id,
+        'api_key_id' => $apiKey->getKey(),
         'workspace_id' => $workspace->getKey(),
         'origin_chat_id' => $chat->getKey(),
         'agent_id' => $agent->getKey(),
         'turn_id' => $turnId,
         'call_id' => $callId,
+        'claim_token' => $proof['claim_token'],
+        'fence' => $proof['fence'],
         'args' => $args,
     ];
 }
@@ -97,7 +105,8 @@ describe('Tool Chat Cron endpoint', function (): void {
 
         $cron = ChatCron::query()->firstOrFail();
 
-        expect($cron->user_id)->toBe($user->getKey())
+        expect($cron->project_id)->toBe($actor[2]->project_id)
+            ->and($cron->api_key_id)->toBe($actor[4]->getKey())
             ->and($cron->workspace_id)->toBe($actor[2]->getKey())
             ->and($cron->origin_chat_id)->toBe($actor[3]->getKey())
             ->and($cron->team_id)->toBe($actor[1]->getKey())
@@ -180,7 +189,6 @@ describe('Tool Chat Cron endpoint', function (): void {
 
         $owner = User::factory()->create();
         $actor = toolCronActor($owner);
-
         $intruder = User::factory()->create();
 
         $foreignPayload = toolCronPayload($actor, [
@@ -189,14 +197,27 @@ describe('Tool Chat Cron endpoint', function (): void {
             'interval_minutes' => 60,
             'repeat_count' => 1,
         ]);
-        $foreignPayload['user_id'] = $intruder->getKey();
+        $sameCompanyProject = Project::factory()->create(['company_id' => $actor[2]->project->company_id]);
+        $sameCompanyKey = ApiKey::factory()->create(['project_id' => $sameCompanyProject->getKey()]);
+        $sameCompanyPayload = $foreignPayload;
+        $sameCompanyPayload['project_id'] = $sameCompanyProject->getKey();
+        $sameCompanyPayload['api_key_id'] = $sameCompanyKey->getKey();
+
+        CronServiceRequest::controlPlane($this, '/internal/v1/crons/tool', $sameCompanyPayload)
+            ->assertStatus(403)
+            ->assertJsonPath('error.type', 'cron_scope_denied');
+
+        $foreignWorkspace = cronWorkspaceFor($intruder);
+        $foreignKey = ApiKey::factory()->create(['project_id' => $foreignWorkspace->project_id]);
+        $foreignPayload['project_id'] = $foreignWorkspace->project_id;
+        $foreignPayload['api_key_id'] = $foreignKey->getKey();
 
         CronServiceRequest::controlPlane($this, '/internal/v1/crons/tool', $foreignPayload)
             ->assertStatus(403)
             ->assertJsonPath('error.type', 'cron_scope_denied');
 
         $unrelatedAgent = AgentDefinition::factory()->create([
-            'user_id' => $owner->getKey(),
+            'project_id' => $actor[2]->project_id,
             'mode' => 'subagent',
             'tools_enabled' => [['name' => 'cron']],
         ]);
@@ -214,7 +235,7 @@ describe('Tool Chat Cron endpoint', function (): void {
             ->assertJsonPath('error.type', 'cron_scope_denied');
 
         $disabledAgent = AgentDefinition::factory()->create([
-            'user_id' => $owner->getKey(),
+            'project_id' => $actor[2]->project_id,
             'mode' => 'subagent',
             'tools_enabled' => [],
         ]);
@@ -233,7 +254,7 @@ describe('Tool Chat Cron endpoint', function (): void {
             ->assertJsonPath('error.type', 'cron_scope_denied');
 
         $forbiddenAgent = AgentDefinition::factory()->create([
-            'user_id' => $owner->getKey(),
+            'project_id' => $actor[2]->project_id,
             'mode' => 'subagent',
             'tools_enabled' => [['name' => 'cron']],
             'permissions' => ['cron' => false],
@@ -259,32 +280,77 @@ describe('Tool Chat Cron endpoint', function (): void {
         $this->freezeTime();
 
         $user = User::factory()->create();
-        [$primary, $team, $workspace, $chat] = toolCronActor($user);
+        [$primary, $team, $workspace, $chat, $apiKey] = toolCronActor($user);
 
         $member = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $workspace->project_id,
             'mode' => 'subagent',
             'tools_enabled' => [['name' => 'cron']],
             'permissions' => ['cron' => true],
         ]);
         toolCronAttachMember($team, $member, 1);
 
-        $response = CronServiceRequest::controlPlane($this, '/internal/v1/crons/tool', [
-            'user_id' => $user->getKey(),
-            'workspace_id' => $workspace->getKey(),
-            'origin_chat_id' => $chat->getKey(),
-            'agent_id' => $member->getKey(),
-            'turn_id' => 'turn-member',
-            'call_id' => 'tc_member',
-            'args' => [
-                'action' => 'create',
-                'prompt' => 'Member cron',
-                'interval_minutes' => 30,
-                'repeat_count' => 2,
-            ],
-        ]);
+        $memberPayload = toolCronPayload([$primary, $team, $workspace, $chat, $apiKey], [
+            'action' => 'create',
+            'prompt' => 'Member cron',
+            'interval_minutes' => 30,
+            'repeat_count' => 2,
+        ], 'turn-member', 'tc_member');
+        $memberPayload['agent_id'] = $member->getKey();
+        $response = CronServiceRequest::controlPlane($this, '/internal/v1/crons/tool', $memberPayload);
 
         $response->assertOk()->assertJsonPath('data.prompt', 'Member cron');
+    });
+
+    it('requires a live origin key, parent graph, running journal, open usage scope and exact claim fence', function (): void {
+        $payloadFor = static function (): array {
+            $actor = toolCronActor(User::factory()->create());
+            $payload = toolCronPayload($actor, [
+                'action' => 'create',
+                'prompt' => 'Proof-bound cron',
+                'interval_minutes' => 60,
+                'repeat_count' => 1,
+            ], 'turn_'.Str::ulid(), 'tc_'.Str::ulid());
+
+            return [$actor, $payload];
+        };
+        $reject = fn (array $payload) => CronServiceRequest::controlPlane($this, '/internal/v1/crons/tool', $payload)
+            ->assertStatus(403)
+            ->assertJsonPath('error.type', 'cron_scope_denied');
+
+        [$actor, $staleClaim] = $payloadFor();
+        $staleClaim['claim_token'] .= '-stale';
+        $reject($staleClaim);
+
+        [$actor, $staleFence] = $payloadFor();
+        $staleFence['fence']++;
+        $reject($staleFence);
+
+        [$actor, $expiredLease] = $payloadFor();
+        DB::table('execution_turn_journal')->where('turn_id', $expiredLease['turn_id'])->update([
+            'lease_expires_at' => now()->subSecond(),
+        ]);
+        $reject($expiredLease);
+
+        [$actor, $closedScope] = $payloadFor();
+        DB::table('ai_usage_scopes')->where('origin_type', 'turn')->where('origin_id', $closedScope['turn_id'])->update([
+            'status' => 'closed',
+        ]);
+        $reject($closedScope);
+
+        [$actor, $revokedKey] = $payloadFor();
+        $actor[4]->forceFill(['revoked_at' => now()])->save();
+        $reject($revokedKey);
+
+        [$actor, $expiredKey] = $payloadFor();
+        $actor[4]->forceFill(['expires_at' => now()->subSecond()])->save();
+        $reject($expiredKey);
+
+        [$actor, $deletedProject] = $payloadFor();
+        $actor[2]->project->delete();
+        $reject($deletedProject);
+
+        expect(ChatCron::query()->count())->toBe(0);
     });
 
     it('lists only the crons of the origin chat without cancelled ones', function (): void {
@@ -294,7 +360,8 @@ describe('Tool Chat Cron endpoint', function (): void {
 
         $kept = ChatCron::factory()->forChat($chat)->create();
         ChatCron::factory()->forChat($chat)->cancelled()->create();
-        ChatCron::factory()->create(['workspace_id' => $workspace->getKey(), 'user_id' => $user->getKey()]);
+        $otherChat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
+        ChatCron::factory()->forChat($otherChat)->create();
 
         $response = CronServiceRequest::controlPlane($this, '/internal/v1/crons/tool', toolCronPayload($actor, [
             'action' => 'list',
@@ -334,7 +401,7 @@ describe('Tool Chat Cron endpoint', function (): void {
         expect($occurrence->fresh()->status->value)->toBe('cancelled')
             ->and($occurrence->fresh()->prompt)->toBeNull();
 
-        $foreign = toolCronPayload($actor, ['action' => 'cancel', 'cron_id' => 'cron_01j5abcdefghjkmnpqrstvwxyz'], 'turn-3', 'tc_missing');
+        $foreign = toolCronPayload($actor, ['action' => 'cancel', 'cron_id' => 'cron_01j5abcdefghjkmnpqrstvwxyz'], 'turn-2', 'tc_missing');
 
         CronServiceRequest::controlPlane($this, '/internal/v1/crons/tool', $foreign)
             ->assertNotFound()
@@ -356,7 +423,9 @@ describe('Tool Chat Cron endpoint', function (): void {
         'unknown create field' => [['action' => 'create', 'prompt' => 'Ping', 'interval_minutes' => 60, 'repeat_count' => 1, 'owner_id' => 'usr_override']],
         'list cannot carry create fields' => [['action' => 'list', 'prompt' => 'override']],
         'cancel cannot carry create fields' => [['action' => 'cancel', 'cron_id' => 'cron_01j5abcdefghjkmnpqrstvwxyz', 'target_mode' => 'new_chat']],
-        'unknown top level routing override' => [['action' => 'list'], ['owner_id' => 'usr_override']],
+        'user owner override' => [['action' => 'list'], ['user_id' => 'usr_override']],
+        'nonpositive claim fence' => [['action' => 'list'], ['fence' => 0]],
+        'empty claim token' => [['action' => 'list'], ['claim_token' => '']],
     ]);
 
     it('validates the schedule and prompt constraints', function (array $args, string $expectedError): void {
@@ -428,6 +497,11 @@ describe('Tool Chat Cron endpoint', function (): void {
 
         $cron = ChatCron::query()->findOrFail($created->json('data.id'));
         $leaseToken = 'lease-token-max-unicode';
+        DB::table('execution_turn_journal')
+            ->where('turn_id', 'turn-1')
+            ->where('status', 'running')
+            ->update(['status' => 'completed', 'finished_at' => now()]);
+        cronRunningTurn($actor[2], $actor[3], $actor[4]->getKey(), 'turn-max-unicode');
         $occurrence = ChatCronOccurrence::factory()->create([
             'cron_id' => $cron->getKey(),
             'status' => 'dispatching',
@@ -449,6 +523,7 @@ describe('Tool Chat Cron endpoint', function (): void {
             [
                 'lease_token' => $leaseToken,
                 'turn_id' => 'turn-max-unicode',
+                'execution_api_key_id' => $actor[4]->getKey(),
                 'dispatch_mode' => 'turn_started',
             ],
         );

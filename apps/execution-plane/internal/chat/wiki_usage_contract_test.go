@@ -59,17 +59,17 @@ func TestWikiUsageActualRuntimeTerminalWire(t *testing.T) {
 			mgr, _ := newTestManager(t, provider, DefaultConfig())
 			defer mgr.Close()
 			mgr.rt.SetUsageReporter(contractUsageReporter{missing: mode == "scope_unavailable", summary: usage.Summary{Status: "pending", Basis: "reported", ScopeStatus: "closed", Revision: 3, AsOf: time.Now().UTC(), InvocationCount: 2, PendingInvocationCount: 1, Totals: nil, PricedSubtotals: []usage.Money{{Currency: "USD", Amount: "0.01234000"}}}})
-			c, err := mgr.GetOrCreate(context.Background(), testUserID, testWSPID, "cht_01J5ABCDEFGHJKMNPQRSTVWXYZ")
+			c, err := mgr.GetOrCreate(context.Background(), testProjectID, testWSPID, "cht_01J5ABCDEFGHJKMNPQRSTVWXYZ")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err = c.StartTurn(context.Background(), "test usage"); err != nil {
+			if err = c.StartTurn(testAuthContext(), "test usage"); err != nil {
 				t.Fatal(err)
 			}
 			terminalType := orchestrator.EventTurnCompleted
 			if mode == "cancelled_pending" {
 				waitForCall(t, provider, 1)
-				if err = c.CancelTurn(); err != nil {
+				if err = c.CancelTurn("key_actor"); err != nil {
 					t.Fatal(err)
 				}
 				terminalType = orchestrator.EventTurnCancelled

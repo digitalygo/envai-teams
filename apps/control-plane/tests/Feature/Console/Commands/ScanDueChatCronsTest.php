@@ -8,7 +8,6 @@ use App\Models\ChatCron;
 use App\Models\ChatCronGuard;
 use App\Models\ChatCronOccurrence;
 use App\Models\User;
-use App\Models\Workspace;
 use App\Services\ChatCron\ChatCronAdmitter;
 use App\Services\ChatCron\ChatCronGuardService;
 use App\Services\ChatCron\ChatCronOccurrenceTerminator;
@@ -30,8 +29,8 @@ beforeEach(function (): void {
 function scanDueCron(array $cronOverrides = []): ChatCron
 {
     $user = User::factory()->create();
-    $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-    $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'user_id' => $user->getKey()]);
+    $workspace = cronWorkspaceFor($user);
+    $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
     $createdAt = $cronOverrides['created_at'] ?? now()->subHours(3)->format('Y-m-d H:i:s');
 
     return ChatCron::factory()->forChat($chat)->create(array_merge([
@@ -241,10 +240,14 @@ describe('Scan due chat crons', function (): void {
             'lease_expires_at' => now()->addMinute(),
         ])->save();
 
+        $workspace = $cron->workspace;
+        $chat = $cron->originChat;
+        cronRunningTurn($workspace, $chat, $cron->api_key_id, 'turn-1');
         $admitted = app(ChatCronAdmitter::class)->admit(
             $occurrence->fresh(),
             'lease-token',
             'turn-1',
+            $cron->api_key_id,
             ChatCronDispatchMode::TurnStarted,
         );
         $receipt = $admitted->occurrence;
@@ -344,6 +347,7 @@ describe('Scan due chat crons', function (): void {
 
         $unconfirmed = ChatCronOccurrence::factory()->create([
             'cron_id' => $cron->getKey(),
+            'execution_api_key_id' => $cron->api_key_id,
             'scheduled_at' => now()->subMinutes(30),
             'status' => 'admitted',
             'prompt' => 'Admitted but unconfirmed',
@@ -352,6 +356,7 @@ describe('Scan due chat crons', function (): void {
         ]);
         $freshAdmission = ChatCronOccurrence::factory()->create([
             'cron_id' => $cron->getKey(),
+            'execution_api_key_id' => $cron->api_key_id,
             'scheduled_at' => now()->subMinutes(1),
             'status' => 'admitted',
             'prompt' => 'Recent',

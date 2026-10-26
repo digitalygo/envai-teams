@@ -253,7 +253,7 @@ func TestCompactionPreservesPendingSyntheticInputsAcrossRepeatedCompaction(t *te
 	turnAfter := lastBufferedSeq(live)
 	marker := "CRON_EVENT_MARKER_NOT_CONTEXT"
 	startEvent := orchestrator.NewEvent(orchestrator.EventAgentArtifact, nil, map[string]any{"marker": marker})
-	turnID, injected, err := live.DeliverSynthetic(context.Background(), "scheduled cron prompt", DeliveryOptions{Event: &startEvent, Source: "cron"})
+	turnID, injected, err := live.DeliverSynthetic(testAuthContext(), "scheduled cron prompt", DeliveryOptions{Event: &startEvent, Source: "cron"})
 	if err != nil || injected || turnID == "" {
 		t.Fatalf("DeliverSynthetic(new turn) = %q, %v, %v", turnID, injected, err)
 	}

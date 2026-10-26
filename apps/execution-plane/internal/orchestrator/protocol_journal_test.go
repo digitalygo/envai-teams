@@ -71,7 +71,7 @@ func TestAcceptedProtocolSurvivesSpoolTerminalAndRecovery(t *testing.T) {
 	if err != nil || recovered.V != 3 || recovered.ID != terminal.ID {
 		t.Fatal(recovered, err)
 	}
-	after, err := rt.journal.TerminalSnapshot(context.Background(), request.CompletionID, request.UserID, request.WorkspaceID, request.ChatID, request.TeamID)
+	after, err := rt.journal.TerminalSnapshot(context.Background(), request.CompletionID, request.ProjectID, request.APIKeyID, request.WorkspaceID, request.ChatID, request.TeamID)
 	if err != nil || string(before) != string(after) || len(eventsOfType(buffer.Events(), EventTurnCompleted)) != 1 {
 		t.Fatal("terminal rewritten or reemitted", err)
 	}
@@ -94,7 +94,7 @@ func TestCommittedLegacyTerminalRemainsExactAndInvalidLegacyFailsClosed(t *testi
 		if _, err := pool.Exec(context.Background(), `UPDATE execution_turn_journal SET terminal_payload=$2 WHERE turn_id=$1`, request.CompletionID, encoded); err != nil {
 			t.Fatal(err)
 		}
-		before, err := rt.journal.TerminalSnapshot(context.Background(), request.CompletionID, request.UserID, request.WorkspaceID, request.ChatID, request.TeamID)
+		before, err := rt.journal.TerminalSnapshot(context.Background(), request.CompletionID, request.ProjectID, request.APIKeyID, request.WorkspaceID, request.ChatID, request.TeamID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -110,7 +110,7 @@ func TestCommittedLegacyTerminalRemainsExactAndInvalidLegacyFailsClosed(t *testi
 		} else if err != nil || event.V != want || event.ID != snapshot["event_id"] {
 			t.Fatal(event, err)
 		}
-		after, err := rt.journal.TerminalSnapshot(context.Background(), request.CompletionID, request.UserID, request.WorkspaceID, request.ChatID, request.TeamID)
+		after, err := rt.journal.TerminalSnapshot(context.Background(), request.CompletionID, request.ProjectID, request.APIKeyID, request.WorkspaceID, request.ChatID, request.TeamID)
 		if err != nil || string(after) != string(before) {
 			t.Fatal("committed history changed", err)
 		}
@@ -130,6 +130,18 @@ func TestExpiredLegacyTurnProducesV3RecoveryWithAcceptedProvenance(t *testing.T)
 	for _, version := range []int{0, 2, 3} {
 		t.Run(map[int]string{0: "unversioned", 2: "legacy", 3: "current"}[version], func(t *testing.T) {
 			pool, rt, request := journalRuntimeFixture(t)
+			t.Cleanup(func() {
+				for _, query := range []string{
+					`DELETE FROM execution_turn_journal WHERE project_id=$1`,
+					`DELETE FROM ai_usage_scopes WHERE project_id=$1`,
+					`DELETE FROM completions WHERE project_id=$1`,
+					`DELETE FROM chats WHERE project_id=$1`,
+				} {
+					if _, cleanupErr := pool.Exec(context.Background(), query, request.ProjectID); cleanupErr != nil {
+						t.Errorf("journal sweep: %v", cleanupErr)
+					}
+				}
+			})
 			claim, err := rt.AcceptTurn(context.Background(), request)
 			if err != nil {
 				t.Fatal(err)
@@ -141,7 +153,7 @@ func TestExpiredLegacyTurnProducesV3RecoveryWithAcceptedProvenance(t *testing.T)
 			if err = rt.journal.Spool.DeleteIf(context.Background(), "turn_"+request.CompletionID, entry); err != nil {
 				t.Fatal(err)
 			}
-			record := completions.Record{ProtocolVersion: version, ID: request.CompletionID, UserID: request.UserID, WorkspaceID: request.WorkspaceID, ChatID: request.ChatID, TeamID: request.TeamID, StartedAt: claim.StartedAt, CostUnknown: true}
+			record := completions.Record{ProtocolVersion: version, ID: request.CompletionID, ProjectID: request.ProjectID, APIKeyID: request.APIKeyID, WorkspaceID: request.WorkspaceID, ChatID: request.ChatID, TeamID: request.TeamID, StartedAt: claim.StartedAt, CostUnknown: true}
 			raw, _ := json.Marshal(record)
 			if _, err = pool.Exec(context.Background(), `UPDATE execution_turn_journal SET completion_payload=$2,lease_expires_at=clock_timestamp()-interval '1 second' WHERE turn_id=$1`, request.CompletionID, raw); err != nil {
 				t.Fatal(err)
@@ -150,7 +162,7 @@ func TestExpiredLegacyTurnProducesV3RecoveryWithAcceptedProvenance(t *testing.T)
 			if err != nil || event.V != 3 || event.Type != EventTurnFailed || event.Payload["cost"] != nil {
 				t.Fatal(event, err)
 			}
-			before, err := rt.journal.TerminalSnapshot(context.Background(), request.CompletionID, request.UserID, request.WorkspaceID, request.ChatID, request.TeamID)
+			before, err := rt.journal.TerminalSnapshot(context.Background(), request.CompletionID, request.ProjectID, request.APIKeyID, request.WorkspaceID, request.ChatID, request.TeamID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -169,7 +181,7 @@ func TestExpiredLegacyTurnProducesV3RecoveryWithAcceptedProvenance(t *testing.T)
 			if err != nil || again.ID != event.ID {
 				t.Fatal(again, err)
 			}
-			after, err := rt.journal.TerminalSnapshot(context.Background(), request.CompletionID, request.UserID, request.WorkspaceID, request.ChatID, request.TeamID)
+			after, err := rt.journal.TerminalSnapshot(context.Background(), request.CompletionID, request.ProjectID, request.APIKeyID, request.WorkspaceID, request.ChatID, request.TeamID)
 			if err != nil || string(after) != string(before) {
 				t.Fatal("recovery rewrote terminal", err)
 			}

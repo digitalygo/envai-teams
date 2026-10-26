@@ -9,6 +9,7 @@ use App\Models\WikiCategoryEntry;
 use App\Models\WikiMutationIntent;
 use App\Models\WikiOperationFile;
 use App\Models\WikiSource;
+use App\Services\Tenancy\WorkspaceContentGuard;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -23,7 +24,7 @@ final class SourceLifecycleService
         if ($fileId === null && $operation !== null) {
             $fileId = WikiOperationFile::query()->where('operation_id', $operation->id)->where('phase', $operation->phase)->where('assigned_path', $arguments['path'] ?? '')->value('file_id');
         }
-        $query = WikiSource::query()->where('workspace_id', $actor->workspaceId);
+        $query = WikiSource::query()->where('workspace_id', $actor->workspaceId)->where('project_id', $actor->projectId);
         $source = $fileId !== null ? $query->whereKey($fileId)->firstOrFail() : $query->where('canonical_raw_path', $arguments['path'] ?? '')->firstOrFail();
         $role = $operation?->phase ?? 'retrieval';
         $allowed = $source->lifecycle === 'raw' && $source->withdrawn_at === null;
@@ -52,7 +53,7 @@ final class SourceLifecycleService
         $prepared = $actor->transaction(function () use ($actor, $assignment): array {
             $this->state->lock($actor->workspaceId);
             $actor->assigned($assignment->file_id, 'inbox');
-            $source = WikiSource::query()->lockForUpdate()->findOrFail($assignment->file_id);
+            $source = WikiSource::query()->where('project_id', $actor->projectId)->lockForUpdate()->findOrFail($assignment->file_id);
             if ($source->withdrawn_at !== null || in_array($source->lifecycle, ['outbox', 'deleting', 'deleted'], true)) {
                 $assignment->update(['status' => 'withdrawn']);
 
@@ -82,7 +83,7 @@ final class SourceLifecycleService
         return $actor->transaction(function () use ($actor, $assignment, $receipt): array {
             $state = $this->state->lock($actor->workspaceId);
             $operation = $actor->operation();
-            $source = WikiSource::query()->lockForUpdate()->findOrFail($assignment->file_id);
+            $source = WikiSource::query()->where('project_id', $actor->projectId)->lockForUpdate()->findOrFail($assignment->file_id);
             if ($receipt['revision'] >= $source->ffs_revision) {
                 $source->fill(['ffs_revision' => $receipt['revision'], 'ffs_checksum' => $receipt['checksum']]);
             }
@@ -112,7 +113,7 @@ final class SourceLifecycleService
         $source = $actor->transaction(function () use ($actor, $fileId): WikiSource {
             $this->state->lock($actor->workspaceId);
             $assignment = $actor->assigned($fileId, 'outbox');
-            $source = WikiSource::query()->lockForUpdate()->findOrFail($fileId);
+            $source = WikiSource::query()->where('project_id', $actor->projectId)->lockForUpdate()->findOrFail($fileId);
             if ($source->lifecycle === 'deleted') {
                 $this->summaries->clearForSource($actor->workspaceId, $fileId);
 
@@ -167,7 +168,7 @@ final class SourceLifecycleService
             $this->state->lock($actor->workspaceId);
             $operation = $actor->operation();
             $assignment = $actor->assigned($fileId, 'outbox');
-            $source = WikiSource::query()->lockForUpdate()->findOrFail($fileId);
+            $source = WikiSource::query()->where('project_id', $actor->projectId)->lockForUpdate()->findOrFail($fileId);
             if ($source->original_deleted_at === null || $source->markdown_deleted_at === null) {
                 throw new WikiException('source_delete_unconfirmed', 503);
             }
@@ -189,7 +190,7 @@ final class SourceLifecycleService
             return $source;
         }
         $actor->operation();
-        $this->filesystem->registerScope($actor->workspaceId);
+        app(WorkspaceContentGuard::class)->run($actor->workspaceId, fn (): array => $this->filesystem->registerScope($actor->workspaceId));
         $receipt = $this->filesystem->receipt($actor->workspaceId, $job->mutation_id);
         if ($receipt === null) {
             $path = 'inbox/'.$source->id.'.md';
@@ -202,10 +203,10 @@ final class SourceLifecycleService
                     return $waiting;
                 }
 
-                return WikiMutationIntent::query()->create(['workspace_id' => $actor->workspaceId, 'user_id' => $actor->userId, 'operation_id' => $actor->originId(), 'file_id' => $source->id, 'kind' => 'conversion_barrier', 'payload_hash' => hash('sha256', $path), 'priority' => 'lifecycle', 'metadata' => ['lease_request_id' => 'wl_'.Str::ulid(), 'expected_fence' => $fence, 'path' => $path, 'holder' => $actor->holder(), 'operation_id' => $actor->originId()]]);
+                return WikiMutationIntent::query()->create(['workspace_id' => $actor->workspaceId, 'created_by_user_id' => $actor->actorUserId, 'operation_id' => $actor->originId(), 'file_id' => $source->id, 'kind' => 'conversion_barrier', 'payload_hash' => hash('sha256', $path), 'priority' => 'lifecycle', 'metadata' => ['lease_request_id' => 'wl_'.Str::ulid(), 'expected_fence' => $fence, 'path' => $path, 'holder' => $actor->holder(), 'operation_id' => $actor->originId()]]);
             });
             try {
-                $this->filesystem->fenceMissingCreation($actor->workspaceId, $path, $intent->metadata['lease_request_id'], $intent->metadata['expected_fence'], $intent->metadata['holder'], $intent->metadata['operation_id']);
+                app(WorkspaceContentGuard::class)->run($actor->workspaceId, fn (): mixed => $this->filesystem->fenceMissingCreation($actor->workspaceId, $path, $intent->metadata['lease_request_id'], $intent->metadata['expected_fence'], $intent->metadata['holder'], $intent->metadata['operation_id']));
                 $actor->transaction(function () use ($actor, $intent): void {
                     $this->state->lock($actor->workspaceId);
                     $actor->operation();
@@ -230,7 +231,7 @@ final class SourceLifecycleService
         return $actor->transaction(function () use ($actor, $source, $receipt): WikiSource {
             $this->state->lock($actor->workspaceId);
             $actor->operation();
-            $current = WikiSource::query()->lockForUpdate()->findOrFail($source->id);
+            $current = WikiSource::query()->where('project_id', $actor->projectId)->lockForUpdate()->findOrFail($source->id);
             $values = ['metadata' => [...$current->metadata, 'conversion_creation_fenced' => true]];
             if ($receipt !== null) {
                 if (($receipt['kind'] ?? null) !== 'raw' || ($receipt['status'] ?? null) !== 'applied') {
@@ -253,13 +254,13 @@ final class SourceLifecycleService
                 $this->state->lock($actor->workspaceId);
                 $actor->operation();
 
-                return WikiMutationIntent::query()->firstOrCreate(['id' => $payload['mutation_id']], ['workspace_id' => $actor->workspaceId, 'user_id' => $actor->userId, 'operation_id' => $actor->originId(), 'file_id' => $source->id, 'kind' => 'source_'.$payload['operation'], 'payload_hash' => hash('sha256', json_encode($payload, JSON_THROW_ON_ERROR)), 'expected_revision' => $payload['expected_revision'], 'priority' => 'lifecycle', 'metadata' => ['payload' => $payload, 'lease_request_id' => 'wl_'.Str::ulid(), 'expected_fence' => $expectedFence, 'holder' => $actor->holder()]]);
+                return WikiMutationIntent::query()->firstOrCreate(['id' => $payload['mutation_id']], ['workspace_id' => $actor->workspaceId, 'created_by_user_id' => $actor->actorUserId, 'operation_id' => $actor->originId(), 'file_id' => $source->id, 'kind' => 'source_'.$payload['operation'], 'payload_hash' => hash('sha256', json_encode($payload, JSON_THROW_ON_ERROR)), 'expected_revision' => $payload['expected_revision'], 'priority' => 'lifecycle', 'metadata' => ['payload' => $payload, 'lease_request_id' => 'wl_'.Str::ulid(), 'expected_fence' => $expectedFence, 'holder' => $actor->holder()]]);
             });
         }
         $actor->operation();
         $metadata = $existing->metadata;
         try {
-            $receipt = $this->filesystem->mutate($actor->workspaceId, $metadata['payload'], $metadata['holder'], $actor->originId(), 'lifecycle', $metadata['lease_request_id'], $metadata['expected_fence']);
+            $receipt = app(WorkspaceContentGuard::class)->run($actor->workspaceId, fn (): array => $this->filesystem->mutate($actor->workspaceId, $metadata['payload'], $metadata['holder'], $actor->originId(), 'lifecycle', $metadata['lease_request_id'], $metadata['expected_fence']));
         } catch (WikiException $error) {
             if ($error->errorCode !== 'lease_lost') {
                 throw $error;
@@ -274,7 +275,7 @@ final class SourceLifecycleService
                 $metadata = $actor->transaction(function () use ($actor, $source, $existing, $fence): array {
                     $this->state->lock($actor->workspaceId);
                     $actor->operation();
-                    $current = WikiSource::query()->lockForUpdate()->findOrFail($source->id);
+                    $current = WikiSource::query()->where('project_id', $actor->projectId)->lockForUpdate()->findOrFail($source->id);
                     if ($existing->kind === 'source_move' && $current->withdrawn_at !== null) {
                         throw new WikiException('source_withdrawn');
                     }
@@ -287,7 +288,7 @@ final class SourceLifecycleService
 
                     return $metadata;
                 });
-                $receipt = $this->filesystem->mutate($actor->workspaceId, $metadata['payload'], $metadata['holder'], $actor->originId(), 'lifecycle', $metadata['lease_request_id'], $metadata['expected_fence']);
+                $receipt = app(WorkspaceContentGuard::class)->run($actor->workspaceId, fn (): array => $this->filesystem->mutate($actor->workspaceId, $metadata['payload'], $metadata['holder'], $actor->originId(), 'lifecycle', $metadata['lease_request_id'], $metadata['expected_fence']));
             }
         }
         $actor->transaction(function () use ($actor, $existing, $receipt): void {
@@ -304,7 +305,7 @@ final class SourceLifecycleService
         $actor->transaction(function () use ($actor, $fileId, $values): void {
             $this->state->lock($actor->workspaceId);
             $actor->assigned($fileId, 'outbox');
-            WikiSource::query()->whereKey($fileId)->where('lifecycle', 'deleting')->update($values);
+            WikiSource::query()->whereKey($fileId)->where('project_id', $actor->projectId)->where('lifecycle', 'deleting')->update($values);
         });
     }
 

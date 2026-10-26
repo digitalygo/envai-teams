@@ -13,6 +13,7 @@ use App\Services\ChatCron\ChatCronGuardService;
 use App\Services\ChatCron\ChatCronLocking;
 use App\Services\ChatCron\ChatCronOccurrenceResolver;
 use App\Services\ChatCron\ChatCronOccurrenceTerminator;
+use App\Services\ChatCron\ChatCronOriginAccess;
 use App\Services\ChatCron\ChatCronScanner;
 use App\Services\ChatCron\CronServiceClient;
 use App\Services\ChatCron\CronServiceSignature;
@@ -30,9 +31,12 @@ beforeEach(function (): void {
 function deliverJobOccurrence(array $overrides = [], array $cronOverrides = []): ChatCronOccurrence
 {
     $user = User::factory()->create();
-    $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-    $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'user_id' => $user->getKey()]);
+    $workspace = cronWorkspaceFor($user);
+    $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
     $cron = ChatCron::factory()->forChat($chat)->create(['scheduled_count' => 1, ...$cronOverrides]);
+    $occurrenceOverrides['execution_api_key_id'] ??= in_array($occurrenceOverrides['status'] ?? 'pending', ['admitted', 'delivered'], true)
+        ? $cron->api_key_id
+        : null;
 
     return ChatCronOccurrence::factory()->create(array_merge([
         'cron_id' => $cron->getKey(),
@@ -51,6 +55,7 @@ function runDeliverJob(string $occurrenceId): void
         app(CronServiceClient::class),
         app(ChatCronOccurrenceTerminator::class),
         app(ChatCronLocking::class),
+        app(ChatCronOriginAccess::class),
     );
 }
 
@@ -67,10 +72,15 @@ function fakeCronGatewayAdmission(ChatCronOccurrence $occurrence, array $respons
         'http://gateway:8081/internal/v1/crons/occurrences/*/deliver' => function (Request $request) use ($occurrence, $responseOverrides) {
             $leaseToken = (string) $request->data()['lease_token'];
             $resolved = app(ChatCronOccurrenceResolver::class)->resolve($occurrence->fresh(), $leaseToken);
+            $targetChatId = $resolved->destination_chat_id ?? $resolved->cron->origin_chat_id;
+            $workspace = Workspace::query()->whereKey($resolved->cron->workspace_id)->firstOrFail();
+            $chat = Chat::query()->whereKey($targetChatId)->firstOrFail();
+            cronRunningTurn($workspace, $chat, $resolved->cron->api_key_id, 'turn-1');
             $admission = app(ChatCronAdmitter::class)->admit(
                 $resolved,
                 $leaseToken,
                 'turn-1',
+                $resolved->cron->api_key_id,
                 ChatCronDispatchMode::TurnStarted,
             );
             $receipt = $admission->occurrence;
@@ -125,6 +135,19 @@ describe('Deliver chat cron occurrence job', function (): void {
                 && is_string($data['lease_token'] ?? null)
                 && $data['lease_token'] !== '';
         });
+    });
+
+    it('does not dispatch a new delivery after the origin key is revoked', function (): void {
+        $occurrence = deliverJobOccurrence();
+        $occurrence->cron->apiKey->forceFill(['revoked_at' => now()])->save();
+        Http::fake();
+
+        runDeliverJob($occurrence->getKey());
+
+        expect($occurrence->fresh()->status->value)->toBe('failed')
+            ->and($occurrence->fresh()->last_error_code)->toBe('origin_scope_denied')
+            ->and($occurrence->fresh()->prompt)->toBeNull();
+        Http::assertNothingSent();
     });
 
     it('retries transient failures with fifteen, thirty and sixty second delays and stops after four attempts', function (): void {

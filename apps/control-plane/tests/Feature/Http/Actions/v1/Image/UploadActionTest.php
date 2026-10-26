@@ -11,11 +11,14 @@ use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Tests\Support\InteractsWithMediaTenancy;
+
+uses(InteractsWithMediaTenancy::class);
 
 beforeEach(function (): void {
     Storage::fake('local');
     $this->user = User::factory()->create();
-    $this->actingAs($this->user);
+    $this->prepareMediaProject($this->user);
 });
 
 describe('Image Upload endpoint', function (): void {
@@ -102,11 +105,13 @@ describe('Image Upload endpoint', function (): void {
 });
 
 describe('Image Upload storage quota', function (): void {
-    it('rejects an upload that exceeds the per-user storage quota', function (): void {
+    it('rejects an upload that exceeds the per-project storage quota', function (): void {
         config(['envai.images.upload_quota_bytes' => 1000]);
 
         ImageUploadRecord::factory()->count(2)->create([
-            'user_id' => $this->user->getKey(),
+            'project_id' => (string) $this->mediaProject->getKey(),
+            'api_key_id' => (string) $this->mediaApiKey->getKey(),
+            'created_by_user_id' => (string) $this->user->getKey(),
             'size' => 600,
         ]);
 
@@ -126,7 +131,9 @@ describe('Image Upload storage quota', function (): void {
         config(['envai.images.upload_quota_bytes' => 1000]);
 
         ImageUploadRecord::factory()->count(2)->create([
-            'user_id' => $this->user->getKey(),
+            'project_id' => (string) $this->mediaProject->getKey(),
+            'api_key_id' => (string) $this->mediaApiKey->getKey(),
+            'created_by_user_id' => (string) $this->user->getKey(),
             'size' => 600,
             'expires_at' => now()->subHour(),
         ]);
@@ -138,12 +145,15 @@ describe('Image Upload storage quota', function (): void {
         $response->assertStatus(201);
     });
 
-    it('does not count other users uploads toward the quota', function (): void {
+    it('shares quota across users and keys in the same project', function (): void {
         config(['envai.images.upload_quota_bytes' => 10 * 1024 * 1024]);
 
         $other = User::factory()->create();
+        [$otherKey] = $this->projectKey($this->mediaProject, $other);
         ImageUploadRecord::factory()->count(2)->create([
-            'user_id' => $other->getKey(),
+            'project_id' => (string) $this->mediaProject->getKey(),
+            'api_key_id' => (string) $otherKey->getKey(),
+            'created_by_user_id' => (string) $other->getKey(),
             'size' => 6 * 1024 * 1024,
         ]);
 
@@ -151,14 +161,18 @@ describe('Image Upload storage quota', function (): void {
             'file' => UploadedFile::fake()->image('mine.png', 100, 100),
         ]);
 
-        $response->assertStatus(201);
+        $response->assertUnprocessable()
+            ->assertJsonPath('error.type', 'validation_error')
+            ->assertJsonPath('error.details.file.0', 'The upload storage quota has been exceeded.');
     });
 
     it('counts uploading reservations toward the quota', function (): void {
         config(['envai.images.upload_quota_bytes' => 1000]);
 
         ImageUploadRecord::factory()->create([
-            'user_id' => $this->user->getKey(),
+            'project_id' => (string) $this->mediaProject->getKey(),
+            'api_key_id' => (string) $this->mediaApiKey->getKey(),
+            'created_by_user_id' => (string) $this->user->getKey(),
             'size' => 900,
             'status' => ImageUploadRecord::STATUS_UPLOADING,
             'expires_at' => now()->addMinutes(30),
@@ -192,11 +206,13 @@ describe('Image Upload storage quota', function (): void {
         $request = new ImageGenerationRequestRecord;
         $request->model = 'test/model';
         $request->status = GenerationStatus::Accepted;
-        assignGenerationDeadline($request, now()->addHour());
+        $this->assignMediaGenerationScope($request, $this->user, now()->addHour());
         $request->save();
 
         $upload = ImageUploadRecord::factory()->create([
-            'user_id' => $this->user->getKey(),
+            'project_id' => (string) $this->mediaProject->getKey(),
+            'api_key_id' => (string) $this->mediaApiKey->getKey(),
+            'created_by_user_id' => (string) $this->user->getKey(),
             'request_id' => $request->getKey(),
             'size' => 900,
             'status' => ImageUploadRecord::STATUS_READY,
@@ -210,7 +226,7 @@ describe('Image Upload storage quota', function (): void {
         $expired = new ImageGenerationRequestRecord;
         $expired->model = 'test/model';
         $expired->status = GenerationStatus::Accepted;
-        assignGenerationDeadline($expired, now()->subMinute());
+        $this->assignMediaGenerationScope($expired, $this->user, now()->subMinute());
         $expired->save();
 
         $upload->update(['request_id' => $expired->getKey()]);

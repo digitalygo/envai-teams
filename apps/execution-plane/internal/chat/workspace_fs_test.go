@@ -54,7 +54,7 @@ func TestManagerGetOrCreateCreatesWorkspaceFS(t *testing.T) {
 	cfg.FSCfg = fakesystem.Config{} // empty APIURL: in-memory adapter
 	mgr, _ := newTestManager(t, newOKProvider(), cfg)
 
-	cA, err := mgr.GetOrCreate(context.Background(), testUserID, "ws_alpha", "cht_alpha")
+	cA, err := mgr.GetOrCreate(context.Background(), testProjectID, "ws_alpha", "cht_alpha")
 	if err != nil {
 		t.Fatalf("GetOrCreate(ws_alpha) error = %v", err)
 	}
@@ -66,7 +66,7 @@ func TestManagerGetOrCreateCreatesWorkspaceFS(t *testing.T) {
 		t.Errorf("chat fs WorkspaceID() = %q, want ws_alpha", fsA.WorkspaceID())
 	}
 
-	cB, err := mgr.GetOrCreate(context.Background(), testUserID, "ws_beta", "cht_beta")
+	cB, err := mgr.GetOrCreate(context.Background(), testProjectID, "ws_beta", "cht_beta")
 	if err != nil {
 		t.Fatalf("GetOrCreate(ws_beta) error = %v", err)
 	}
@@ -89,14 +89,14 @@ func TestNewWorkspaceFSSelectsAdapter(t *testing.T) {
 	t.Parallel()
 
 	memMgr := &Manager{cfg: Config{FSCfg: fakesystem.Config{}}}
-	if got, ok := memMgr.newWorkspaceFS("ws_mem").(*fakesystem.Memory); !ok {
+	if got, ok := memMgr.newWorkspaceFS(testProjectID, "ws_mem").(*fakesystem.Memory); !ok {
 		t.Errorf("empty APIURL: got %T, want *fakesystem.Memory", got)
 	} else if got.WorkspaceID() != "ws_mem" {
 		t.Errorf("in-memory adapter WorkspaceID() = %q, want ws_mem", got.WorkspaceID())
 	}
 
 	remMgr := &Manager{cfg: Config{FSCfg: fakesystem.Config{APIURL: "http://vfs.invalid", HTTPTimeout: time.Second}}}
-	got, ok := remMgr.newWorkspaceFS("ws_rem").(*fakesystem.Remote)
+	got, ok := remMgr.newWorkspaceFS(testProjectID, "ws_rem").(*fakesystem.Remote)
 	if !ok {
 		t.Fatalf("configured APIURL: got %T, want *fakesystem.Remote", got)
 	}
@@ -158,7 +158,7 @@ func TestChatStartTurnPassesWorkspaceFS(t *testing.T) {
 	}
 	resolver.team = team
 
-	c, err := mgr.GetOrCreate(context.Background(), testUserID, wsID, testChatID)
+	c, err := mgr.GetOrCreate(context.Background(), testProjectID, wsID, testChatID)
 	if err != nil {
 		t.Fatalf("GetOrCreate() error = %v", err)
 	}
@@ -170,7 +170,7 @@ func TestChatStartTurnPassesWorkspaceFS(t *testing.T) {
 		t.Fatalf("preseed: %v", err)
 	}
 
-	if err := c.StartTurn(context.Background(), "Vai"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "Vai"); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForEventType(t, c, orchestrator.EventTurnCompleted)

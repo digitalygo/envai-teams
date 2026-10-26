@@ -11,6 +11,7 @@ use App\Services\AI\Lifecycle\ArtifactStorageService;
 use App\Services\Media\Contracts\MediaKeyStore;
 use App\Services\Media\StagedUploadService;
 use Illuminate\Contracts\Filesystem\Filesystem;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
@@ -233,15 +234,23 @@ describe('Artifact Download signed route', function (): void {
     });
 
     it('returns a generic 404 once the generation deadline has passed', function (): void {
-        $binary = 'artifact-bytes';
-        [$record, $file] = downloadArtifact($binary, recordDeadline: now()->addSecond());
+        $frozen = Carbon::parse('2026-10-20 10:00:00 UTC');
+        Carbon::setTestNow($frozen);
+        DB::statement("create or replace function public.clock_timestamp() returns timestamptz language sql immutable as \$body\$ select timestamptz '2026-10-20 10:00:00+00' \$body\$");
+        DB::statement('set local search_path = public, pg_catalog');
 
-        usleep(1_500_000);
+        try {
+            $binary = 'artifact-bytes';
+            [$record, $file] = downloadArtifact($binary, recordDeadline: $frozen->copy()->addSecond());
+            DB::statement("create or replace function public.clock_timestamp() returns timestamptz language sql immutable as \$body\$ select timestamptz '2026-10-20 10:00:02+00' \$body\$");
 
-        $response = $this->get($file->downloadUrl);
+            $response = $this->get($file->downloadUrl);
 
-        $response->assertNotFound();
-        expect($response->json('error.message'))->toBe('Artifact not found.');
+            $response->assertNotFound();
+            expect($response->json('error.message'))->toBe('Artifact not found.');
+        } finally {
+            Carbon::setTestNow();
+        }
     });
 
     it('returns a generic 404 for a malformed artifact identifier', function (): void {

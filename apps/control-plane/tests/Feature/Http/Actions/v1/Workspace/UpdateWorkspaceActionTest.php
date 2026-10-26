@@ -2,20 +2,30 @@
 
 declare(strict_types=1);
 
-use App\Models\User;
+use App\Models\Project;
 use App\Models\Workspace;
+use Tests\Support\InteractsWithTenancy;
+
+uses(InteractsWithTenancy::class);
+
+function updateWorkspaceBearer(Project $project): string
+{
+    [, $token] = test()->projectKey($project);
+
+    return $token;
+}
 
 describe('Update Workspace endpoint', function (): void {
     it('updates the workspace name', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
         $workspace = Workspace::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'name' => 'Old name',
         ]);
+        $token = updateWorkspaceBearer($project);
 
-        $response = $this->actingAs($user)->putJson("/api/v1/workspaces/{$workspace->getKey()}", [
-            'name' => 'New name',
-        ]);
+        $response = $this->withHeader('Authorization', "Bearer {$token}")
+            ->putJson("/api/v1/workspaces/{$workspace->getKey()}", ['name' => 'New name']);
 
         $response
             ->assertOk()
@@ -26,15 +36,15 @@ describe('Update Workspace endpoint', function (): void {
     });
 
     it('updates the workspace metadata', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
         $workspace = Workspace::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'metadata' => ['region' => 'eu'],
         ]);
+        $token = updateWorkspaceBearer($project);
 
-        $response = $this->actingAs($user)->putJson("/api/v1/workspaces/{$workspace->getKey()}", [
-            'metadata' => ['region' => 'us'],
-        ]);
+        $response = $this->withHeader('Authorization', "Bearer {$token}")
+            ->putJson("/api/v1/workspaces/{$workspace->getKey()}", ['metadata' => ['region' => 'us']]);
 
         $response
             ->assertOk()
@@ -44,10 +54,12 @@ describe('Update Workspace endpoint', function (): void {
     });
 
     it('rejects a payload without name or metadata', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        $project = Project::factory()->create();
+        $workspace = Workspace::factory()->create(['project_id' => $project->getKey()]);
+        $token = updateWorkspaceBearer($project);
 
-        $response = $this->actingAs($user)->putJson("/api/v1/workspaces/{$workspace->getKey()}", []);
+        $response = $this->withHeader('Authorization', "Bearer {$token}")
+            ->putJson("/api/v1/workspaces/{$workspace->getKey()}", []);
 
         $response
             ->assertStatus(422)
@@ -56,58 +68,59 @@ describe('Update Workspace endpoint', function (): void {
             ->assertJsonPath('error.details.metadata', ['The metadata field is required when none of name are present.']);
     });
 
-    it('rejects team_id and user_id in the payload', function (): void {
-        $user = User::factory()->create();
-        $other = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+    it('rejects team_id, project_id, created_by_user_id and user_id in the payload', function (): void {
+        $project = Project::factory()->create();
+        $other = Project::factory()->create();
+        $workspace = Workspace::factory()->create(['project_id' => $project->getKey()]);
+        $token = updateWorkspaceBearer($project);
 
-        $response = $this->actingAs($user)->putJson("/api/v1/workspaces/{$workspace->getKey()}", [
-            'name' => 'New name',
-            'team_id' => 'team_01ARZ3NDEKTSV4RRFFQ69G5FAV',
-            'user_id' => $other->getKey(),
-        ]);
+        $response = $this->withHeader('Authorization', "Bearer {$token}")
+            ->putJson("/api/v1/workspaces/{$workspace->getKey()}", [
+                'name' => 'New name',
+                'team_id' => 'team_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+                'project_id' => $other->getKey(),
+                'created_by_user_id' => 'usr_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+                'user_id' => 'usr_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+            ]);
 
         $response
             ->assertStatus(422)
             ->assertJsonPath('error.type', 'validation_error')
             ->assertJsonPath('error.details.team_id', ['The team id field is prohibited.'])
+            ->assertJsonPath('error.details.project_id', ['The project id field is prohibited.'])
+            ->assertJsonPath('error.details.created_by_user_id', ['The created by user id field is prohibited.'])
             ->assertJsonPath('error.details.user_id', ['The user id field is prohibited.'])
             ->assertJsonMissingPath('data');
     });
 
-    it('returns 403 for a workspace owned by another user', function (): void {
-        $owner = User::factory()->create();
-        $intruder = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $owner->getKey()]);
+    it('returns 404 for a workspace of another project', function (): void {
+        $project = Project::factory()->create();
+        $otherProject = Project::factory()->create();
+        $workspace = Workspace::factory()->create(['project_id' => $otherProject->getKey()]);
+        $token = updateWorkspaceBearer($project);
 
-        $response = $this->actingAs($intruder)->putJson("/api/v1/workspaces/{$workspace->getKey()}", [
-            'name' => 'Hijacked',
-        ]);
+        $response = $this->withHeader('Authorization', "Bearer {$token}")
+            ->putJson("/api/v1/workspaces/{$workspace->getKey()}", ['name' => 'Hijacked']);
 
-        $response
-            ->assertStatus(403)
-            ->assertJsonPath('error.type', 'access_denied');
+        $response->assertNotFound()->assertJsonPath('error.type', 'not_found');
+        expect($workspace->fresh()->name)->not->toBe('Hijacked');
     });
 
     it('returns 404 for a non-existent workspace', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = updateWorkspaceBearer($project);
 
-        $response = $this->actingAs($user)->putJson('/api/v1/workspaces/wsp_doesnotexist', [
-            'name' => 'New name',
-        ]);
+        $response = $this->withHeader('Authorization', "Bearer {$token}")
+            ->putJson('/api/v1/workspaces/wsp_doesnotexist', ['name' => 'New name']);
 
-        $response
-            ->assertStatus(404)
-            ->assertJsonPath('error.type', 'not_found');
+        $response->assertNotFound()->assertJsonPath('error.type', 'not_found');
     });
 
     it('returns 401 for unauthenticated requests', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        $project = Project::factory()->create();
+        $workspace = Workspace::factory()->create(['project_id' => $project->getKey()]);
 
-        $response = $this->putJson("/api/v1/workspaces/{$workspace->getKey()}", [
-            'name' => 'New name',
-        ]);
+        $response = $this->putJson("/api/v1/workspaces/{$workspace->getKey()}", ['name' => 'New name']);
 
         $response
             ->assertStatus(401)

@@ -10,6 +10,7 @@ use App\Console\Commands\RefreshImageRoutingSnapshots;
 use App\Console\Commands\ScanDueChatCrons;
 use App\Console\Commands\SyncApiKeyDenyList;
 use App\Console\Commands\SyncOpenRouterModels;
+use App\Jobs\ProcessContentCleanup;
 use App\Jobs\PruneChatContexts;
 use App\Jobs\PruneChatEvents;
 use Illuminate\Foundation\Inspiring;
@@ -25,6 +26,7 @@ Schedule::command(ReclaimMediaStorageObjects::class)->everyMinute()->withoutOver
 Schedule::command(RecoverImageGenerationDeliveries::class)->everyMinute()->withoutOverlapping(10);
 Schedule::job(PruneChatEvents::class)->daily()->withoutOverlapping();
 Schedule::job(PruneChatContexts::class)->daily()->withoutOverlapping();
+Schedule::job(ProcessContentCleanup::class)->everyMinute()->withoutOverlapping(10);
 Schedule::command(DispatchImageGenerationPolling::class)->everyMinute();
 Schedule::command(RefreshImageRoutingSnapshots::class)->everyMinute()->withoutOverlapping();
 Schedule::command(SyncApiKeyDenyList::class)->everyMinute()->withoutOverlapping();

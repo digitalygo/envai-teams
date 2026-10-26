@@ -234,9 +234,9 @@ func TestStoreGetChatTitle(t *testing.T) {
 		t.Parallel()
 		mock := newStoreMock(t)
 		store := NewStore(mock)
-		expectQuery(mock, chatTitleGetQuery).WithArgs(testChatID, testWsID, testUserID).
+		expectQuery(mock, chatTitleGetQuery).WithArgs(testChatID, testWsID, testProjectID).
 			WillReturnRows(pgxmock.NewRows(titleCols).AddRow(nil))
-		title, err := store.GetChatTitle(context.Background(), testUserID, testWsID, testChatID)
+		title, err := store.GetChatTitle(context.Background(), testProjectID, testWsID, testChatID)
 		if err != nil || title != "" {
 			t.Errorf("GetChatTitle() = %q, %v, want empty nil", title, err)
 		}
@@ -249,9 +249,9 @@ func TestStoreGetChatTitle(t *testing.T) {
 		t.Parallel()
 		mock := newStoreMock(t)
 		store := NewStore(mock)
-		expectQuery(mock, chatTitleGetQuery).WithArgs(testChatID, testWsID, testUserID).
+		expectQuery(mock, chatTitleGetQuery).WithArgs(testChatID, testWsID, testProjectID).
 			WillReturnRows(pgxmock.NewRows(titleCols).AddRow("Titolo"))
-		title, err := store.GetChatTitle(context.Background(), testUserID, testWsID, testChatID)
+		title, err := store.GetChatTitle(context.Background(), testProjectID, testWsID, testChatID)
 		if err != nil || title != "Titolo" {
 			t.Errorf("GetChatTitle() = %q, %v, want Titolo nil", title, err)
 		}
@@ -261,9 +261,9 @@ func TestStoreGetChatTitle(t *testing.T) {
 		t.Parallel()
 		mock := newStoreMock(t)
 		store := NewStore(mock)
-		expectQuery(mock, chatTitleGetQuery).WithArgs(testChatID, testWsID, testUserID).
+		expectQuery(mock, chatTitleGetQuery).WithArgs(testChatID, testWsID, testProjectID).
 			WillReturnError(pgx.ErrNoRows)
-		_, err := store.GetChatTitle(context.Background(), testUserID, testWsID, testChatID)
+		_, err := store.GetChatTitle(context.Background(), testProjectID, testWsID, testChatID)
 		if !errors.Is(err, ErrChatNotFound) {
 			t.Errorf("GetChatTitle() error = %v, want ErrChatNotFound", err)
 		}
@@ -274,9 +274,9 @@ func TestStoreGetChatTitle(t *testing.T) {
 		mock := newStoreMock(t)
 		store := NewStore(mock)
 		boom := errors.New("db down")
-		expectQuery(mock, chatTitleGetQuery).WithArgs(testChatID, testWsID, testUserID).
+		expectQuery(mock, chatTitleGetQuery).WithArgs(testChatID, testWsID, testProjectID).
 			WillReturnError(boom)
-		_, err := store.GetChatTitle(context.Background(), testUserID, testWsID, testChatID)
+		_, err := store.GetChatTitle(context.Background(), testProjectID, testWsID, testChatID)
 		if !errors.Is(err, boom) {
 			t.Errorf("GetChatTitle() error = %v, want wrapped db error", err)
 		}
@@ -290,9 +290,9 @@ func TestStoreSetChatTitle(t *testing.T) {
 		t.Parallel()
 		mock := newStoreMock(t)
 		store := NewStore(mock)
-		expectQuery(mock, chatTitleSetQuery).WithArgs(testChatID, testWsID, testUserID, "Nuovo titolo", false).
+		expectQuery(mock, chatTitleSetQuery).WithArgs(testChatID, testWsID, testProjectID, "Nuovo titolo", false).
 			WillReturnRows(pgxmock.NewRows(titleCols).AddRow("Nuovo titolo"))
-		changed, err := store.SetChatTitle(context.Background(), testUserID, testWsID, testChatID, "Nuovo titolo", false)
+		changed, err := store.SetChatTitle(context.Background(), testProjectID, testWsID, testChatID, "Nuovo titolo", false)
 		if err != nil || !changed {
 			t.Errorf("SetChatTitle() = %v, %v, want true nil", changed, err)
 		}
@@ -305,11 +305,11 @@ func TestStoreSetChatTitle(t *testing.T) {
 		t.Parallel()
 		mock := newStoreMock(t)
 		store := NewStore(mock)
-		expectQuery(mock, chatTitleSetQuery).WithArgs(testChatID, testWsID, testUserID, "Stesso", false).
+		expectQuery(mock, chatTitleSetQuery).WithArgs(testChatID, testWsID, testProjectID, "Stesso", false).
 			WillReturnError(pgx.ErrNoRows)
-		expectQuery(mock, chatTitleGetQuery).WithArgs(testChatID, testWsID, testUserID).
+		expectQuery(mock, chatTitleGetQuery).WithArgs(testChatID, testWsID, testProjectID).
 			WillReturnRows(pgxmock.NewRows(titleCols).AddRow("Stesso"))
-		changed, err := store.SetChatTitle(context.Background(), testUserID, testWsID, testChatID, "Stesso", false)
+		changed, err := store.SetChatTitle(context.Background(), testProjectID, testWsID, testChatID, "Stesso", false)
 		if err != nil || changed {
 			t.Errorf("SetChatTitle() = %v, %v, want false nil", changed, err)
 		}
@@ -322,11 +322,11 @@ func TestStoreSetChatTitle(t *testing.T) {
 		t.Parallel()
 		mock := newStoreMock(t)
 		store := NewStore(mock)
-		expectQuery(mock, chatTitleSetQuery).WithArgs(testChatID, testWsID, testUserID, "Nuovo", true).
+		expectQuery(mock, chatTitleSetQuery).WithArgs(testChatID, testWsID, testProjectID, "Nuovo", true).
 			WillReturnError(pgx.ErrNoRows)
-		expectQuery(mock, chatTitleGetQuery).WithArgs(testChatID, testWsID, testUserID).
+		expectQuery(mock, chatTitleGetQuery).WithArgs(testChatID, testWsID, testProjectID).
 			WillReturnRows(pgxmock.NewRows(titleCols).AddRow("Esistente"))
-		changed, err := store.SetChatTitle(context.Background(), testUserID, testWsID, testChatID, "Nuovo", true)
+		changed, err := store.SetChatTitle(context.Background(), testProjectID, testWsID, testChatID, "Nuovo", true)
 		if err != nil || changed {
 			t.Errorf("SetChatTitle(initialOnly) = %v, %v, want false nil", changed, err)
 		}
@@ -339,11 +339,11 @@ func TestStoreSetChatTitle(t *testing.T) {
 		t.Parallel()
 		mock := newStoreMock(t)
 		store := NewStore(mock)
-		expectQuery(mock, chatTitleSetQuery).WithArgs(testChatID, testWsID, testUserID, "Nuovo", true).
+		expectQuery(mock, chatTitleSetQuery).WithArgs(testChatID, testWsID, testProjectID, "Nuovo", true).
 			WillReturnError(pgx.ErrNoRows)
-		expectQuery(mock, chatTitleGetQuery).WithArgs(testChatID, testWsID, testUserID).
+		expectQuery(mock, chatTitleGetQuery).WithArgs(testChatID, testWsID, testProjectID).
 			WillReturnError(pgx.ErrNoRows)
-		changed, err := store.SetChatTitle(context.Background(), testUserID, testWsID, testChatID, "Nuovo", true)
+		changed, err := store.SetChatTitle(context.Background(), testProjectID, testWsID, testChatID, "Nuovo", true)
 		if changed || !errors.Is(err, ErrChatNotFound) {
 			t.Errorf("SetChatTitle(unknown) = %v, %v, want false ErrChatNotFound", changed, err)
 		}
@@ -354,11 +354,11 @@ func TestStoreSetChatTitle(t *testing.T) {
 		mock := newStoreMock(t)
 		store := NewStore(mock)
 		boom := errors.New("read down")
-		expectQuery(mock, chatTitleSetQuery).WithArgs(testChatID, testWsID, testUserID, "Nuovo", true).
+		expectQuery(mock, chatTitleSetQuery).WithArgs(testChatID, testWsID, testProjectID, "Nuovo", true).
 			WillReturnError(pgx.ErrNoRows)
-		expectQuery(mock, chatTitleGetQuery).WithArgs(testChatID, testWsID, testUserID).
+		expectQuery(mock, chatTitleGetQuery).WithArgs(testChatID, testWsID, testProjectID).
 			WillReturnError(boom)
-		_, err := store.SetChatTitle(context.Background(), testUserID, testWsID, testChatID, "Nuovo", true)
+		_, err := store.SetChatTitle(context.Background(), testProjectID, testWsID, testChatID, "Nuovo", true)
 		if !errors.Is(err, boom) {
 			t.Errorf("SetChatTitle() error = %v, want wrapped reread error", err)
 		}
@@ -369,9 +369,9 @@ func TestStoreSetChatTitle(t *testing.T) {
 		mock := newStoreMock(t)
 		store := NewStore(mock)
 		boom := errors.New("write down")
-		expectQuery(mock, chatTitleSetQuery).WithArgs(testChatID, testWsID, testUserID, "Nuovo", false).
+		expectQuery(mock, chatTitleSetQuery).WithArgs(testChatID, testWsID, testProjectID, "Nuovo", false).
 			WillReturnError(boom)
-		_, err := store.SetChatTitle(context.Background(), testUserID, testWsID, testChatID, "Nuovo", false)
+		_, err := store.SetChatTitle(context.Background(), testProjectID, testWsID, testChatID, "Nuovo", false)
 		if !errors.Is(err, boom) {
 			t.Errorf("SetChatTitle() error = %v, want wrapped write error", err)
 		}

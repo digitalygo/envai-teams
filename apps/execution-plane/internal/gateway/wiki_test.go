@@ -172,28 +172,51 @@ func TestWikiWiringRecoveryShutdownAndRequiredSpool(t *testing.T) {
 	rt := orchestrator.NewRuntime(nil, provider, subagent.Config{SubagentDepth: 1})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	stop, err := wireWiki(ctx, rt, provider, pool)
+	stop, err := wireWiki(ctx, rt, provider, pool, wikiTestGuard{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	stop()
 	t.Setenv("WIKI_ENABLED", "false")
-	stop, err = wireWiki(ctx, rt, provider, pool)
+	stop, err = wireWiki(ctx, rt, provider, pool, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	stop()
 	t.Setenv("EXECUTION_USAGE_REDIS_PREFIX", "")
-	if _, err = wireWiki(ctx, rt, provider, pool); err == nil {
+	if _, err = wireWiki(ctx, rt, provider, pool, wikiTestGuard{}); err == nil {
 		t.Fatal("missing Redis prefix silently accepted")
 	}
+}
+
+func TestWikiWiringRequiresContentGuardWhenEnabled(t *testing.T) {
+	configureWikiTest(t)
+	pool, err := pgxpool.New(context.Background(), "postgres://localhost/unused")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	provider := orchestrator.NewOpenRouterClient("fixture-not-a-credential", "http://127.0.0.1:1")
+	rt := orchestrator.NewRuntime(nil, provider, subagent.Config{SubagentDepth: 1})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	defer cancel()
+	if _, err := wireWiki(ctx, rt, provider, pool, nil); err == nil {
+		t.Fatal("wiki enabled without a workspace content guard must fail to wire")
+	}
+}
+
+type wikiTestGuard struct{}
+
+func (wikiTestGuard) Shared(ctx context.Context, projectID, workspaceID string, mutate func(context.Context) error) error {
+	return mutate(ctx)
 }
 
 func TestUsageSpoolRejectsInvalidRedisURLWithWikiDisabled(t *testing.T) {
 	configureWikiTest(t)
 	t.Setenv("WIKI_ENABLED", "false")
 	t.Setenv("REDIS_URL", "://invalid")
-	if _, err := wireWiki(context.Background(), nil, nil, nil); err == nil {
+	if _, err := wireWiki(context.Background(), nil, nil, nil, nil); err == nil {
 		t.Fatal("invalid Redis URL accepted")
 	}
 }

@@ -109,6 +109,11 @@ These variables configure the Go gateway (`apps/execution-plane/cmd/gateway`, `i
 | `CHAT_TRACE_WRITE_TIMEOUT` | No | `5s` | `5s` (code default) | Per-insert timeout for `chat_events` persistence |
 | `ENVAI_CHAT_EVENT_RETENTION_DAYS` | No | `30` (`config/envai.php`) | `30` (code default) | Days before `PruneChatEvents` deletes old `chat_events` rows |
 | `ENVAI_CHAT_CONTEXT_RETENTION_DAYS` | No | `14` (`config/envai.php`) | `14` (code default) | Days before `PruneChatContexts` deletes inactive `chat_contexts` rows |
+| `ENVAI_PASSWORD_RESET_URL` | No | `null` (`config/envai.php`) | Unset | Optional frontend URL prefix for password reset emails |
+| `ENVAI_INVITATION_EXPIRY_DAYS` | No | `7` (`config/envai.php`) | `7` (code default) | Days before a pending company invitation expires |
+| `ENVAI_INVITATION_LANDING_URL` | No | `<APP_URL>/invitations/accept` | Code default | Frontend landing URL included in company invitation emails |
+| `ENVAI_CLEANUP_DEADLINE_SECONDS` | No | `60` (`config/envai.php`) | `60` (code default) | Seconds before an open `content_cleanup_intents` row emits a `content_cleanup_overrun` warning |
+| `ENVAI_REPORTING_MAX_DAYS` | No | `90` (`config/envai.php`) | `90` (code default) | Maximum date window (`from`..`to`) on project/company usage and project log queries (`ENVAI_REPORTING_DEFAULT_DAYS=30`, `ENVAI_REPORTING_PER_PAGE=31`, `ENVAI_REPORTING_MAX_PER_PAGE=90`, `ENVAI_REPORTING_MAX_LOG_PER_PAGE=100`) |
 | `ENVAI_MODEL_CATALOG_CONNECT_TIMEOUT` | No | `5` (`config/envai.php`) | `5` (code default) | Connect timeout in seconds for `models:sync-openrouter` |
 | `ENVAI_MODEL_CATALOG_TIMEOUT` | No | `30` (`config/envai.php`) | `30` (code default) | Request timeout in seconds for `models:sync-openrouter` |
 | `ENVAI_MODEL_CATALOG_MAX_ATTEMPTS` | No | `3` (`config/envai.php`) | `3` (code default) | Retry attempts for `models:sync-openrouter` (with `ENVAI_MODEL_CATALOG_RETRY_DELAY_MS=250` and `ENVAI_MODEL_CATALOG_MAX_RETRY_AFTER=30`) |
@@ -151,7 +156,7 @@ Defined in `apps/control-plane/config/services.php` and `apps/execution-plane/in
 | --- | --- | --- | --- |
 | `EXECUTION_SIGNING_KEK` | Yes | Empty | Base64-encoded 32-byte key-encryption key used to wrap and unwrap Ed25519 signing keys in `signing_keys`; when unset or invalid, the gateway starts with client-tool signing disabled and fails closed (`ErrSignerNotConfigured`) if a turn invokes a client tool |
 
-Set `EXECUTION_SIGNING_KEK` before the control plane creates signing keys, or wrap keys that already exist by running `php artisan envai:rewrap-signing-keys` (add `--force` to recreate existing envelopes). After the control plane has the value, recreate the `gateway` container so it reads the same KEK. Provide the value through your secret manager or root `.env`, never as a literal in a command line.
+Set `EXECUTION_SIGNING_KEK` before the control plane creates signing keys, or wrap keys that already exist by running `make COMPOSE="podman compose" DC="podman compose exec" artisan ARGS="envai:rewrap-signing-keys"` (or `php artisan envai:rewrap-signing-keys` inside the `control-plane` container; add `--force` to recreate existing envelopes). After the control plane has the value, recreate the `gateway` container so it reads the same KEK. Provide the value through your secret manager or root `.env`, never as a literal in a command line.
 
 ### Web search, image generation, media custody, and S3 storage
 
@@ -175,6 +180,18 @@ Defined in `apps/control-plane/config/chat_attachments.php`, the Go attachment c
 | `CHAT_ATTACHMENTS_MAX_ORIGINAL_BYTES` | No | `20971520` | Per-file native transport limit |
 | `CHAT_ATTACHMENTS_MAX_TOTAL_ORIGINAL_BYTES` | No | `25165824` | Total native original bytes in one provider request |
 | `CHAT_ATTACHMENTS_RETENTION_DAYS` | No | `14` | Accepted private snapshot retention |
+
+### Chat cron scheduling and wakeups (`ENVAI_CRON_SERVICE_SECRET`, `CHAT_CRON_*`, `CRON_*`)
+
+Defined in `apps/control-plane/config/envai.php` (`crons` section) and `apps/execution-plane/internal/cron/client.go`. See [docs/envai-aaas-cron.md](../envai-aaas-cron.md) for the scheduling contract, project and API-key provenance rules, and deployment steps:
+
+| Variable | Secret | Default | Purpose |
+| --- | --- | --- | --- |
+| `ENVAI_CRON_SERVICE_SECRET` | Yes | Empty | Shared raw ASCII secret (`>= 32` bytes) used for HMAC-SHA256 signing and verification on `/internal/v1/crons/*` between control plane (`control-plane`, `scheduler`, `queue-worker`) and Go `gateway`; when unset or shorter than 32 bytes, both planes fail closed with `503` |
+| `CHAT_CRON_MAX_DURATION_DAYS` | No | `30` (`config/envai.php`) | Maximum schedule horizon in days (`created_at + CHAT_CRON_MAX_DURATION_DAYS`, positive integer, exported via `compose.yaml`) |
+| `CHAT_CRON_TERMINAL_RETENTION_DAYS` | No | `30` (`config/envai.php`) | Days before `chat-crons:scan` prunes terminal `chat_cron_occurrences` metadata rows |
+| `CRON_GATEWAY_URL` | No | `http://gateway:8081` (`config/envai.php`) | Internal Go gateway base URL called by Laravel occurrence delivery jobs |
+| `CRON_CONTROL_PLANE_URL` | No | `http://control-plane` (`internal/cron/client.go`) | Internal control-plane base URL called by Go for the native `cron` tool and occurrence resolution/admission |
 
 ### Managed wiki, Decisions classifier, and document conversion (`WIKI_*`, `MISTRAL_API_KEY`, `ELEVENLABS_API_KEY`)
 

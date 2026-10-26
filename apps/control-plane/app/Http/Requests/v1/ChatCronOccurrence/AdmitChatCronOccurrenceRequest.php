@@ -20,6 +20,7 @@ final class AdmitChatCronOccurrenceRequest extends FormRequest
         return [
             'lease_token' => ['required', 'string', 'max:64'],
             'turn_id' => ['required', 'string', 'max:128'],
+            'execution_api_key_id' => ['required', 'string', 'max:30'],
             'dispatch_mode' => ['required', 'string', Rule::in([
                 ChatCronDispatchMode::TurnStarted->value,
                 ChatCronDispatchMode::TurnInjected->value,

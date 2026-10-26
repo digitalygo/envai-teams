@@ -63,6 +63,9 @@ final class ChatCronScanner
                     $occurrence = ChatCronOccurrence::query()->firstOrCreate(
                         ['cron_id' => $cron->getKey(), 'scheduled_at' => $slot],
                         [
+                            'project_id' => $cron->project_id,
+                            'api_key_id' => $cron->api_key_id,
+                            'execution_api_key_id' => null,
                             'prompt' => $cron->prompt,
                             'settings' => $this->snapshotSettings($cron, $schedule),
                             'status' => ChatCronOccurrenceStatus::Pending->value,

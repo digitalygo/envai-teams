@@ -17,21 +17,22 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // pgbEnv holds the fixture ids created by the Laravel control plane, read
 // from the environment.
 type pgbEnv struct {
-	userID           string
-	otherUserID      string
+	projectID        string
+	otherProjectID   string
 	workspaceID      string
 	chatID           string
-	chatNoTeamID     string
 	teamID           string
 	orchestratorName string
 	memberName       string
 	keyID            string
+	keyHash          string
 }
 
 // pgbTestPool returns a pool connected through PgBouncer, skipping the test
@@ -65,26 +66,26 @@ func pgbTestPool(t *testing.T) *pgxpool.Pool {
 func pgbFixture(t *testing.T) pgbEnv {
 	t.Helper()
 	fx := pgbEnv{
-		userID:           os.Getenv("ENVAI_TEST_USER_ID"),
-		otherUserID:      os.Getenv("ENVAI_TEST_OTHER_USER_ID"),
+		projectID:        os.Getenv("ENVAI_TEST_PROJECT_ID"),
+		otherProjectID:   os.Getenv("ENVAI_TEST_OTHER_PROJECT_ID"),
 		workspaceID:      os.Getenv("ENVAI_TEST_WORKSPACE_ID"),
 		chatID:           os.Getenv("ENVAI_TEST_CHAT_ID"),
-		chatNoTeamID:     os.Getenv("ENVAI_TEST_CHAT_NO_TEAM_ID"),
 		teamID:           os.Getenv("ENVAI_TEST_TEAM_ID"),
 		orchestratorName: os.Getenv("ENVAI_TEST_ORCHESTRATOR_NAME"),
 		memberName:       os.Getenv("ENVAI_TEST_MEMBER_NAME"),
 		keyID:            os.Getenv("ENVAI_TEST_KEY_ID"),
+		keyHash:          os.Getenv("ENVAI_TEST_KEY_TOKEN_HASH"),
 	}
 	required := []struct{ name, value string }{
-		{"ENVAI_TEST_USER_ID", fx.userID},
-		{"ENVAI_TEST_OTHER_USER_ID", fx.otherUserID},
+		{"ENVAI_TEST_PROJECT_ID", fx.projectID},
+		{"ENVAI_TEST_OTHER_PROJECT_ID", fx.otherProjectID},
 		{"ENVAI_TEST_WORKSPACE_ID", fx.workspaceID},
 		{"ENVAI_TEST_CHAT_ID", fx.chatID},
-		{"ENVAI_TEST_CHAT_NO_TEAM_ID", fx.chatNoTeamID},
 		{"ENVAI_TEST_TEAM_ID", fx.teamID},
 		{"ENVAI_TEST_ORCHESTRATOR_NAME", fx.orchestratorName},
 		{"ENVAI_TEST_MEMBER_NAME", fx.memberName},
 		{"ENVAI_TEST_KEY_ID", fx.keyID},
+		{"ENVAI_TEST_KEY_TOKEN_HASH", fx.keyHash},
 	}
 	for _, r := range required {
 		if r.value == "" {
@@ -105,7 +106,7 @@ func TestPgbouncerTeamResolution(t *testing.T) {
 	defer cancel()
 
 	store := NewStore(pool)
-	team, err := store.ResolveTeam(ctx, fx.userID, fx.workspaceID, fx.chatID)
+	team, err := store.ResolveTeam(ctx, fx.projectID, fx.workspaceID, fx.chatID)
 	if err != nil {
 		t.Fatalf("ResolveTeam() error = %v", err)
 	}
@@ -147,19 +148,42 @@ func TestPgbouncerTeamResolution(t *testing.T) {
 	}
 }
 
-// TestPgbouncerNullTeamErrors proves that a chat with a NULL team_id is
-// rejected with ErrTeamRequired: team_id is mandatory at the runtime, since
-// without a team there is no orchestrator or member set to execute the
-// completion.
 func TestPgbouncerNullTeamErrors(t *testing.T) {
 	pool := pgbTestPool(t)
 	fx := pgbFixture(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL required")
+	}
+	owner, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	_, err = owner.Exec(ctx, `INSERT INTO chats(id,workspace_id,project_id,team_id)VALUES('cht_pgbouncer_noteam',$1,$2,NULL)`, fx.workspaceID, fx.projectID)
+	if err == nil {
+		t.Fatal("a chat without a team was accepted although team_id is mandatory")
+	}
+	var notNullViolated bool
+	var constraint string
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		notNullViolated = pgErr.Code == "23502"
+		constraint = pgErr.ConstraintName
+	}
+	if !notNullViolated && !strings.Contains(err.Error(), "team_id") {
+		t.Fatalf("NULL team_id rejected with %v, want the team_id not-null violation", err)
+	}
+	_ = constraint
+	if _, err = owner.Exec(ctx, `INSERT INTO chats(id,workspace_id,project_id,team_id)VALUES('cht_pgbouncer_noteam',$1,$2,'team_missing')`, fx.workspaceID, fx.projectID); err == nil {
+		t.Fatal("a chat pointing at a foreign team was accepted")
+	}
 	store := NewStore(pool)
-	if _, err := store.ResolveTeam(ctx, fx.userID, fx.workspaceID, fx.chatNoTeamID); !errors.Is(err, ErrTeamRequired) {
-		t.Errorf("ResolveTeam() error = %v, want ErrTeamRequired", err)
+	if _, err = store.ResolveTeam(ctx, fx.projectID, fx.workspaceID, "cht_pgbouncer_noteam"); !errors.Is(err, ErrChatNotFound) {
+		t.Errorf("ResolveTeam() error = %v, want ErrChatNotFound for the rejected chat", err)
 	}
 }
 
@@ -207,10 +231,6 @@ func TestPgbouncerModelCascade(t *testing.T) {
 	}
 }
 
-// TestPgbouncerIsolation proves workspace isolation and the auth queries
-// through the SAME PgBouncer pool: another user's chat resolves as
-// ErrChatNotFound (no data leaks), and every auth check runs twice
-// sequentially to prove transaction-pooling round trips are stable.
 func TestPgbouncerIsolation(t *testing.T) {
 	pool := pgbTestPool(t)
 	fx := pgbFixture(t)
@@ -218,8 +238,8 @@ func TestPgbouncerIsolation(t *testing.T) {
 	defer cancel()
 
 	store := NewStore(pool)
-	if _, err := store.ResolveTeam(ctx, fx.otherUserID, fx.workspaceID, fx.chatID); !errors.Is(err, ErrChatNotFound) {
-		t.Errorf("ResolveTeam(other user) error = %v, want ErrChatNotFound", err)
+	if _, err := store.ResolveTeam(ctx, fx.otherProjectID, fx.workspaceID, fx.chatID); !errors.Is(err, ErrChatNotFound) {
+		t.Errorf("ResolveTeam(other project) error = %v, want ErrChatNotFound", err)
 	}
 
 	authdb := auth.NewDBWithPool(pool)
@@ -231,15 +251,15 @@ func TestPgbouncerIsolation(t *testing.T) {
 			}
 		}
 	}
-	check("AuthorizeKey", func() error { return authdb.AuthorizeKey(ctx, fx.keyID, fx.userID) }, nil)
-	check("AuthorizeKey mismatch", func() error { return authdb.AuthorizeKey(ctx, fx.keyID, fx.otherUserID) }, auth.ErrKeyUserMismatch)
-	check("AuthorizeKey missing", func() error { return authdb.AuthorizeKey(ctx, "key_does_not_exist", fx.userID) }, auth.ErrKeyNotFound)
+	check("AuthorizeKey", func() error { return authdb.AuthorizeKey(ctx, fx.keyID, fx.projectID, fx.keyHash) }, nil)
+	check("AuthorizeKey mismatch", func() error { return authdb.AuthorizeKey(ctx, fx.keyID, fx.otherProjectID, fx.keyHash) }, auth.ErrKeyProjectMismatch)
+	check("AuthorizeKey missing", func() error { return authdb.AuthorizeKey(ctx, "key_does_not_exist", fx.projectID, fx.keyHash) }, auth.ErrKeyNotFound)
 	check("ResolveChatTarget", func() error {
-		_, err := authdb.ResolveChatTarget(ctx, fx.chatID, fx.userID)
+		_, err := authdb.ResolveChatTarget(ctx, fx.chatID, fx.projectID)
 		return err
 	}, nil)
 	check("ResolveChatTarget foreign", func() error {
-		_, err := authdb.ResolveChatTarget(ctx, fx.chatID, fx.otherUserID)
+		_, err := authdb.ResolveChatTarget(ctx, fx.chatID, fx.otherProjectID)
 		return err
 	}, auth.ErrChatNotFound)
 }
@@ -274,7 +294,8 @@ func TestPgbouncerRuntimeForegroundWithRealTeam(t *testing.T) {
 
 	buf := &EventBuffer{}
 	completion, err := rt.ExecuteTurn(ctx, CompletionRequest{
-		UserID:      fx.userID,
+		ProjectID:   fx.projectID,
+		APIKeyID:    fx.keyID,
 		WorkspaceID: fx.workspaceID,
 		ChatID:      fx.chatID,
 		Messages:    []Message{{Role: "user", Content: "Vai"}},
@@ -307,8 +328,20 @@ func TestPgbouncerRuntimeForegroundWithRealTeam(t *testing.T) {
 	if got := len(eventsOfType(events, EventAgentDelegated)); got != 1 {
 		t.Errorf("agent.delegated count = %d, want 1", got)
 	}
-	if got := len(eventsOfType(events, EventAgentDone)); got != 1 {
-		t.Errorf("agent.done count = %d, want 1", got)
+	if got := len(eventsOfType(events, EventAgentDone)); got != 2 {
+		t.Errorf("agent.done count = %d, want 2 (child + root)", got)
+	}
+	if done := eventsOfType(events, EventAgentDone); len(done) == 2 {
+		childRef := eventsOfType(events, EventAgentStarted)[1]
+		matched := false
+		for _, e := range done {
+			if e.Agent != nil && childRef.Agent != nil && e.Agent.InstanceID == childRef.Agent.InstanceID && e.Payload["status"] == "completed" {
+				matched = true
+			}
+		}
+		if !matched {
+			t.Error("the delegated child has no completed agent.done")
+		}
 	}
 	if last := events[len(events)-1]; last.Type != EventTurnCompleted {
 		t.Errorf("final event = %q, want turn.completed", last.Type)
@@ -342,7 +375,8 @@ func TestPgbouncerRuntimeBackgroundWithRealTeam(t *testing.T) {
 
 	buf := &EventBuffer{}
 	completion, err := rt.ExecuteTurn(ctx, CompletionRequest{
-		UserID:      fx.userID,
+		ProjectID:   fx.projectID,
+		APIKeyID:    fx.keyID,
 		WorkspaceID: fx.workspaceID,
 		ChatID:      fx.chatID,
 		Messages:    []Message{{Role: "user", Content: "Vai"}},

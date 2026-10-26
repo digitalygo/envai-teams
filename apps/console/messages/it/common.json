@@ -1,0 +1,43 @@
+{
+  "meta": {
+    "title": "Console Envai Teams",
+    "description": "Console Envai Teams per la gestione di progetto: team, agenti, workspace e account."
+  },
+  "brand": {
+    "name": "Envai Teams",
+    "product": "console"
+  },
+  "status": {
+    "loading": "Caricamento in corso…",
+    "redirecting": "Reindirizzamento in corso…"
+  },
+  "actions": {
+    "retry": "Riprova"
+  },
+  "errors": {
+    "network": "Impossibile contattare il server. Controlla la connessione e riprova.",
+    "server": "Si è verificato un problema del server. Riprova tra qualche istante.",
+    "unauthenticated": "La sessione non è valida. Accedi di nuovo.",
+    "emailNotVerified": "Devi verificare il tuo indirizzo email per usare le funzioni di gestione.",
+    "forbidden": "Non hai i permessi per accedere a questa risorsa.",
+    "notFound": "La risorsa richiesta non esiste o non è più disponibile.",
+    "conflict": "L'operazione entra in conflitto con lo stato attuale della risorsa. Ricarica e riprova.",
+    "csrf": "Errore di sicurezza temporaneo. Riprova.",
+    "validation": "I dati inseriti non sono validi.",
+    "rateLimit": "Troppe richieste. Attendi qualche minuto e riprova.",
+    "unavailable": "Il servizio non è temporaneamente disponibile. Riprova tra qualche istante.",
+    "titles": {
+      "unauthenticated": "Sessione non valida",
+      "emailNotVerified": "Email non verificata",
+      "forbidden": "Accesso non consentito",
+      "notFound": "Risorsa non trovata",
+      "conflict": "Conflitto di stato",
+      "csrf": "Errore di sicurezza",
+      "validation": "Dati non validi",
+      "rateLimit": "Troppe richieste",
+      "unavailable": "Servizio non disponibile",
+      "network": "Connessione assente",
+      "server": "Problema del server"
+    }
+  }
+}

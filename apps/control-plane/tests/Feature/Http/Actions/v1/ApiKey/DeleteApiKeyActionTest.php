@@ -3,10 +3,14 @@
 declare(strict_types=1);
 
 use App\Http\Requests\v1\ApiKey\DeleteApiKeyRequest;
+use App\Models\Project;
 use App\Models\User;
-use App\Services\Auth\ApiKeyService;
 use Illuminate\Support\Facades\Redis;
 use Illuminate\Support\Facades\Route;
+use Tests\Support\InteractsWithHumanSession;
+use Tests\Support\InteractsWithTenancy;
+
+uses(InteractsWithTenancy::class, InteractsWithHumanSession::class);
 
 function deleteDenyListKey(): string
 {
@@ -15,6 +19,8 @@ function deleteDenyListKey(): string
 
 beforeEach(function (): void {
     Redis::connection(config('envai.api_keys.deny_list.connection'))->del(deleteDenyListKey());
+    $this->useDatabaseSessionsWithCsrf();
+    $this->bootstrapHumanSession();
 });
 
 afterEach(function (): void {
@@ -24,9 +30,11 @@ afterEach(function (): void {
 describe('Delete ApiKey endpoint', function (): void {
     it('revokes the key with 204 and keeps the row', function (): void {
         $user = User::factory()->create();
-        [$apiKey] = app(ApiKeyService::class)->create($user, 'CI token');
+        $project = $this->projectFor($user);
+        [$apiKey] = $this->projectKey($project, $user, 'CI token');
+        $this->actingAs($user)->withHeader('X-Envai-Project-Id', $project->getKey());
 
-        $response = $this->actingAs($user)->deleteJson("/api/v1/api-keys/{$apiKey->id}");
+        $response = $this->deleteWithHumanCsrf("/api/v1/api-keys/{$apiKey->id}");
 
         $response->assertNoContent();
         expect($apiKey->fresh())->not->toBeNull();
@@ -36,54 +44,75 @@ describe('Delete ApiKey endpoint', function (): void {
 
     it('is idempotent on a second delete', function (): void {
         $user = User::factory()->create();
-        [$apiKey] = app(ApiKeyService::class)->create($user, 'CI token');
+        $project = $this->projectFor($user);
+        [$apiKey] = $this->projectKey($project, $user, 'CI token');
+        $this->actingAs($user)->withHeader('X-Envai-Project-Id', $project->getKey());
 
-        $this->actingAs($user)->deleteJson("/api/v1/api-keys/{$apiKey->id}")->assertNoContent();
+        $this->deleteWithHumanCsrf("/api/v1/api-keys/{$apiKey->id}")->assertNoContent();
         $revokedAt = $apiKey->fresh()->revoked_at;
-        $this->actingAs($user)->deleteJson("/api/v1/api-keys/{$apiKey->id}")->assertNoContent();
+        $this->deleteWithHumanCsrf("/api/v1/api-keys/{$apiKey->id}")->assertNoContent();
 
         expect($apiKey->fresh()->revoked_at->toDateTimeString())->toBe($revokedAt->toDateTimeString());
         expect(Redis::connection(config('envai.api_keys.deny_list.connection'))->scard(deleteDenyListKey()))->toBe(1);
     });
 
-    it('cannot revoke another user key', function (): void {
+    it('cannot revoke another project key', function (): void {
         $owner = User::factory()->create();
+        $ownerProject = $this->projectFor($owner);
         $attacker = User::factory()->create();
-        [$apiKey] = app(ApiKeyService::class)->create($owner, 'CI token');
+        $attackerProject = $this->projectFor($attacker, 'Attacker');
+        [$apiKey] = $this->projectKey($ownerProject, $owner, 'CI token');
+        $this->actingAs($attacker)->withHeader('X-Envai-Project-Id', $attackerProject->getKey());
 
-        $response = $this->actingAs($attacker)->deleteJson("/api/v1/api-keys/{$apiKey->id}");
+        $response = $this->deleteWithHumanCsrf("/api/v1/api-keys/{$apiKey->id}");
 
         $response
-            ->assertStatus(403)
-            ->assertJsonPath('error.type', 'access_denied');
+            ->assertStatus(404)
+            ->assertJsonPath('error.type', 'not_found');
         expect($apiKey->fresh()->revoked_at)->toBeNull();
     });
 
     it('returns 404 for a missing key', function (): void {
         $user = User::factory()->create();
+        $project = $this->projectFor($user);
+        $this->actingAs($user)->withHeader('X-Envai-Project-Id', $project->getKey());
 
-        $this->actingAs($user)->deleteJson('/api/v1/api-keys/key_01ARZ3NDEKTSV4RRFFQ69G5FAV')
+        $this->deleteWithHumanCsrf('/api/v1/api-keys/key_01ARZ3NDEKTSV4RRFFQ69G5FAV')
             ->assertStatus(404)
             ->assertJsonPath('error.type', 'not_found');
     });
 
     it('returns 401 for unauthenticated requests', function (): void {
-        $user = User::factory()->create();
-        [$apiKey] = app(ApiKeyService::class)->create($user, 'CI token');
+        $project = Project::factory()->create();
+        [$apiKey] = $this->projectKey($project);
 
         $this->deleteJson("/api/v1/api-keys/{$apiKey->id}")
             ->assertStatus(401)
             ->assertJsonPath('error.type', 'unauthenticated');
     });
 
-    it('is accessible with a bearer api key of the same user', function (): void {
-        $user = User::factory()->create();
-        [$apiKey] = app(ApiKeyService::class)->create($user, 'target');
-        [, $token] = app(ApiKeyService::class)->create($user, 'revoker');
+    it('rejects a bearer API key', function (): void {
+        $project = Project::factory()->create();
+        [$apiKey] = $this->projectKey($project, null, 'target');
+        [, $token] = $this->projectKey($project, null, 'revoker');
 
         $response = $this->withToken($token)->deleteJson("/api/v1/api-keys/{$apiKey->id}");
 
-        $response->assertNoContent();
+        $response
+            ->assertStatus(401)
+            ->assertJsonPath('error.type', 'unauthenticated');
+        expect($apiKey->fresh()->revoked_at)->toBeNull();
+    });
+
+    it('lets a human with project access revoke a key they did not create', function (): void {
+        $admin = User::factory()->create();
+        $project = $this->projectFor($admin);
+        $creator = User::factory()->create();
+        [$apiKey] = $this->projectKey($project, $creator, 'Created by another member');
+        $this->actingAs($admin)->withHeader('X-Envai-Project-Id', $project->getKey());
+
+        $this->deleteWithHumanCsrf("/api/v1/api-keys/{$apiKey->id}")->assertNoContent();
+
         expect($apiKey->fresh()->revoked_at)->not->toBeNull();
     });
 

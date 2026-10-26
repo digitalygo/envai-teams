@@ -11,14 +11,32 @@ final class ResolveChatAttachmentRequest extends FormRequest
     public function authorize(): bool
     {
         $token = (string) config('chat_attachments.service_token');
+        $bearer = (string) $this->bearerToken();
+        $projectKeyPrefix = (string) config('envai.api_keys.token_prefix', 'envai_sk_');
 
-        return $token !== '' && hash_equals($token, (string) $this->bearerToken());
+        return $token !== '' && ! str_starts_with($bearer, $projectKeyPrefix) && hash_equals($token, $bearer);
     }
 
     public function rules(): array
     {
         $content = $this->has('content');
 
-        return ['user_id' => ['required', 'string', 'max:40'], 'workspace_id' => ['required', 'string', 'max:40'], 'chat_id' => ['required', 'string', 'max:40'], 'message' => $content ? ['sometimes', 'string'] : ['required', 'string'], 'idempotency_key' => $content ? ['sometimes', 'string'] : ['required', 'string', 'max:255', 'regex:/^[\x21-\x7e]+$/D'], 'attachment_ids' => $content ? ['sometimes', 'array'] : ['present', 'array', 'max:'.config('chat_attachments.max_attachments')], 'attachment_ids.*' => ['required', 'string', 'max:40', 'distinct'], 'content' => ['sometimes', 'array'], 'content.input_id' => ['required_with:content', 'string', 'max:40'], 'content.attachment_id' => ['required_with:content', 'string', 'max:40'], 'content.revision' => ['required_with:content', 'integer', 'min:1'], 'content.sha256' => ['required_with:content', 'string', 'regex:/^[a-f0-9]{64}$/D'], 'content.bytes' => ['required_with:content', 'integer', 'min:0']];
+        return [
+            'project_id' => ['required', 'string', 'max:30'],
+            'api_key_id' => ['required', 'string', 'max:30'],
+            'workspace_id' => ['required', 'string', 'max:40'],
+            'chat_id' => ['required', 'string', 'max:40'],
+            'user_id' => ['prohibited'],
+            'message' => $content ? ['prohibited'] : ['required', 'string'],
+            'idempotency_key' => $content ? ['prohibited'] : ['required', 'string', 'max:255', 'regex:/^[\x21-\x7e]+$/D'],
+            'attachment_ids' => $content ? ['prohibited'] : ['present', 'array', 'max:'.config('chat_attachments.max_attachments')],
+            'attachment_ids.*' => ['required', 'string', 'max:40', 'distinct'],
+            'content' => ['sometimes', 'array:input_id,attachment_id,revision,sha256,bytes'],
+            'content.input_id' => ['required_with:content', 'string', 'max:40'],
+            'content.attachment_id' => ['required_with:content', 'string', 'max:40'],
+            'content.revision' => ['required_with:content', 'integer', 'min:1'],
+            'content.sha256' => ['required_with:content', 'string', 'regex:/^[a-f0-9]{64}$/D'],
+            'content.bytes' => ['required_with:content', 'integer', 'min:0'],
+        ];
     }
 }

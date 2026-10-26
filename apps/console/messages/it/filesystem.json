@@ -1,0 +1,113 @@
+{
+  "title": "File del workspace",
+  "description": "Modifica solo file testuali. I contenuti HTML, Markdown e SVG restano testo e non vengono eseguiti o visualizzati come anteprima.",
+  "leaveWarning": "La bozza del file non è salvata. Vuoi lasciarla?",
+  "breadcrumbs": {
+    "label": "Percorso del workspace"
+  },
+  "shortcuts": {
+    "wiki": "Wiki",
+    "skills": "Skill",
+    "memory": "Memoria"
+  },
+  "states": {
+    "loading": "Caricamento dei file",
+    "folderEmpty": "Questa cartella è vuota. Puoi creare un file o una skill.",
+    "searchEmpty": "Nessun elemento corrisponde alla ricerca in questa cartella.",
+    "memoryMissingTitle": "File della memoria non presente",
+    "memoryMissingBody": "Crea il file MEMORY.md per aggiungere note condivise al workspace."
+  },
+  "actions": {
+    "createFile": "Crea file",
+    "createSkill": "Crea skill",
+    "createMemory": "Crea file della memoria",
+    "createFileSubmit": "Crea file",
+    "createSkillSubmit": "Crea skill",
+    "createMemorySubmit": "Crea file della memoria",
+    "saveFile": "Salva file",
+    "saving": "Salvataggio in corso",
+    "download": "Scarica file",
+    "deleteFile": "Elimina file",
+    "deleteFolder": "Elimina cartella",
+    "cancel": "Annulla"
+  },
+  "search": {
+    "label": "Cerca nella cartella corrente",
+    "placeholder": "Nome del file o della cartella"
+  },
+  "types": {
+    "folder": "Cartella",
+    "file": "File"
+  },
+  "folder": {
+    "title": "Contenuto della cartella",
+    "currentOnly": "La ricerca riguarda solo questa cartella e non include le sottocartelle."
+  },
+  "editor": {
+    "label": "Contenuto del file",
+    "readOnly": "Questo formato non è disponibile nell'editor. Scarica il file per aprirlo con un'applicazione adatta.",
+    "unsaved": "Modifiche non salvate",
+    "saved": "Nessuna modifica da salvare"
+  },
+  "create": {
+    "file": {
+      "title": "Crea un file",
+      "description": "Inserisci un percorso assoluto. Le cartelle mancanti vengono create insieme al file."
+    },
+    "skill": {
+      "title": "Crea una skill",
+      "description": "La skill viene salvata come file SKILL.md nel workspace."
+    },
+    "memory": {
+      "title": "Crea il file della memoria",
+      "description": "Il file contiene la memoria corrente del workspace. Non vengono create versioni o cronologia."
+    },
+    "path": "Percorso del file",
+    "skillName": "Nome della skill",
+    "content": "Contenuto iniziale",
+    "template": "Modello Markdown"
+  },
+  "delete": {
+    "fileTitle": "Eliminare il file?",
+    "fileBody": "Il file {path} verrà eliminato senza possibilità di ripristino.",
+    "folderTitle": "Eliminare la cartella?",
+    "folderBody": "La cartella {path} e tutti i suoi file verranno eliminati senza possibilità di ripristino."
+  },
+  "errors": {
+    "invalidPathTitle": "Percorso non valido",
+    "invalidCreatePath": "Inserisci un percorso assoluto valido senza segmenti riservati o caratteri di controllo.",
+    "invalidSkillName": "Usa lettere e numeri separati da trattini.",
+    "api": {
+      "unauthenticated": "La sessione non è valida. Accedi di nuovo.",
+      "emailNotVerified": "Verifica l'indirizzo email prima di modificare i file del progetto.",
+      "forbidden": "Non hai accesso a questo percorso nel progetto selezionato.",
+      "notFound": "Il file o la cartella non esiste più.",
+      "conflict": "Il file è cambiato o l'operazione non è consentita. Ricarica e riprova.",
+      "csrf": "La sessione è scaduta. Ricarica la pagina e riprova.",
+      "validation": "Il contenuto o il percorso non rispetta i limiti del servizio.",
+      "unavailable": "Il servizio non è disponibile. I file binari potrebbero richiedere uno storage non configurato.",
+      "rateLimit": "Troppe richieste. Attendi qualche minuto e riprova.",
+      "network": "Connessione non disponibile. Controlla la rete e riprova.",
+      "server": "Impossibile completare l'operazione. Riprova."
+    },
+    "path": {
+      "absolute": "Il percorso deve iniziare con una barra.",
+      "root": "Questa operazione non è consentita sulla radice.",
+      "trailingSlash": "Il percorso non può terminare con una barra.",
+      "emptySegment": "Il percorso non può contenere segmenti vuoti.",
+      "dotSegment": "Il percorso non può contenere punti o segmenti relativi.",
+      "backslash": "Il percorso non può contenere barre rovesciate.",
+      "control": "Il percorso non può contenere caratteri di controllo.",
+      "tooLong": "Il percorso supera il limite di 1024 byte.",
+      "segmentTooLong": "Un segmento del percorso supera il limite di 255 byte."
+    },
+    "content": {
+      "empty": "Il contenuto non può essere vuoto.",
+      "invalidUtf8": "Il contenuto deve usare caratteri Unicode validi.",
+      "tooManyBytes": "Il contenuto supera il limite di 1 MiB.",
+      "tooManyLines": "Il contenuto supera il limite di 1000 righe.",
+      "memoryTooLong": "Il file della memoria supera il limite di 12000 caratteri Unicode.",
+      "invalidCreateContent": "Il contenuto deve essere valido e rispettare i limiti del servizio."
+    }
+  }
+}

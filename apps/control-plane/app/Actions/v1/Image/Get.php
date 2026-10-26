@@ -8,7 +8,7 @@ use App\Http\Resources\v1\Image\ImageGenerationStatusResource;
 use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Lifecycle\GenerationRetentionGuard;
 use App\Services\Media\StagedUploadService;
-use Illuminate\Auth\AuthenticationException;
+use App\Services\Tenancy\ProjectContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Lorisleiva\Actions\Concerns\AsAction;
@@ -25,24 +25,19 @@ final class Get
 
     public function asController(Request $request): JsonResponse
     {
-        $user = $request->user();
-        if ($user === null) {
-            throw new AuthenticationException;
-        }
-
+        $projectId = app(ProjectContext::class)->projectId();
         $id = $request->route('record');
         \assert(is_string($id));
 
         $guard = app(GenerationRetentionGuard::class);
-        $userId = (string) $user->getAuthIdentifier();
 
-        if ($guard->activeRequest($id, $userId) === null) {
+        if ($guard->activeRequest($id, $projectId) === null) {
             abort(404);
         }
 
         $record = ImageGenerationRequestRecord::query()
+            ->where('project_id', $projectId)
             ->whereKey($id)
-            ->where('user_id', $user->getAuthIdentifier())
             ->first();
 
         if ($record === null) {
@@ -57,7 +52,7 @@ final class Get
             abort(404);
         }
 
-        if ($guard->activeRequest($id, $userId) === null) {
+        if ($guard->activeRequest($id, $projectId) === null) {
             abort(404);
         }
 

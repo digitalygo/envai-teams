@@ -30,7 +30,7 @@ func (r *captureUsageRecorder) Finish(_ context.Context, _ usage.Intent, o usage
 	return r.finishErr
 }
 func TestProviderUsageRecorderPreservesKnownUnknownAndErrorEvidence(t *testing.T) {
-	ctx := usage.WithScope(context.Background(), usage.Scope{UserID: "u", WorkspaceID: "w", ChatID: "c", OriginType: "turn", OriginID: "turn", Purpose: "title"})
+	ctx := usage.WithScope(context.Background(), usage.Scope{ProjectID: "prj_test", APIKeyID: "key_test", WorkspaceID: "w", ChatID: "c", OriginType: "turn", OriginID: "turn", Purpose: "title"})
 	client := NewOpenRouterClient("fixture", "")
 	if i, err := client.beginUsage(ctx, "m"); err != nil || i.ID != "" {
 		t.Fatal(i, err)
@@ -126,7 +126,7 @@ func TestOpenRouterTrackedAdmissionBlocksRequestsAndCapturesChatAndStream(t *tes
 	client := NewOpenRouterClient("fixture-not-a-secret", server.URL)
 	recorder := &captureUsageRecorder{beginErr: errors.New("intent unavailable")}
 	client.SetUsageRecorder(recorder, "fixture")
-	ctx := usage.WithScope(context.Background(), usage.Scope{UserID: "u", WorkspaceID: "w", OriginType: "turn", OriginID: "turn", Purpose: "orchestrator"})
+	ctx := usage.WithScope(context.Background(), usage.Scope{ProjectID: "prj_test", APIKeyID: "key_test", WorkspaceID: "w", OriginType: "turn", OriginID: "turn", Purpose: "orchestrator"})
 	if _, err := client.Chat(ctx, "m", nil, nil); !errors.Is(err, usage.ErrUntracked) {
 		t.Fatal(err)
 	}

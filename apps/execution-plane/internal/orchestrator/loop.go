@@ -58,6 +58,17 @@ type turnState struct {
 	parentClientToolByName map[string]clienttools.Definition
 }
 
+func (st *turnState) appendHistory(messages ...Message) {
+	st.history = append(st.history, messages...)
+	st.recordHistory(messages)
+}
+
+func (st *turnState) recordHistory(messages []Message) {
+	if st.req.HistoryAppend != nil && len(messages) > 0 {
+		st.req.HistoryAppend(messages)
+	}
+}
+
 func (st *turnState) emit(t string, agent *AgentRef, payload map[string]any) error {
 	if st.lifecycle != nil {
 		if err := st.lifecycle.event(t, agent, payload); err != nil {
@@ -154,8 +165,7 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 					if delegateWarnings >= loopEscalateAfter {
 						return fmt.Errorf("%w: delegate_task", errToolLoop)
 					}
-					st.history = append(st.history, Message{Role: "user", Content: loopWarningMessage})
-					st.syncHistory()
+					st.appendHistory(Message{Role: "user", Content: loopWarningMessage})
 					delegateFPs = nil
 					looped = true
 					break
@@ -164,16 +174,19 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			if looped {
 				continue
 			}
-			st.history = append(st.history, Message{Role: "assistant", Content: "", ToolCalls: append([]ToolCall(nil), res.Message.ToolCalls...)})
-			st.syncHistory()
+			assistantCall := Message{Role: "assistant", Content: "", ToolCalls: append([]ToolCall(nil), res.Message.ToolCalls...)}
+			st.history = append(st.history, assistantCall)
 			results, err := rt.executeParentTools(st, res.Message.ToolCalls)
+			added := []Message{assistantCall}
+			for i, result := range results {
+				message := Message{Role: "tool", Content: result.content, ToolCallID: res.Message.ToolCalls[i].ID}
+				st.history = append(st.history, message)
+				added = append(added, message)
+			}
+			st.recordHistory(added)
 			if err != nil {
 				return err
 			}
-			for i, r := range results {
-				st.history = append(st.history, Message{Role: "tool", Content: r.content, ToolCallID: res.Message.ToolCalls[i].ID})
-			}
-			st.syncHistory()
 			continue
 		}
 
@@ -239,7 +252,6 @@ func invocableDescriptions(team TeamDefinition) []string {
 
 // resolveClientTools intersects an agent's authorized client tool names
 // (agent_definition.external_tools_enabled, converted to the resolver's
-// minimal AuthorizedTool shape) with the user registry, keeping the
 // authorized order and reporting the dropped names as warnings (DRC client
 // tools §permission model).
 func resolveClientTools(authorized []ToolSpec, registered []clienttools.Definition) ([]clienttools.Definition, []clienttools.Warning) {
@@ -309,7 +321,10 @@ func historyOverBytes(h []Message) bool {
 func estimateBytes(h []Message) int {
 	n := 0
 	for _, m := range h {
-		n += len(m.Role) + len(m.Content) + 32
+		n += len(m.Role) + len(m.Content) + len(m.ToolCallID) + 32
+		for _, call := range m.ToolCalls {
+			n += len(call.ID) + len(call.Name) + len(call.Arguments)
+		}
 	}
 	return n
 }

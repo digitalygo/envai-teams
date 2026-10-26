@@ -40,7 +40,7 @@ func (d *managedDomain) Call(_ context.Context, a wiki.Actor, action string, arg
 	return nil
 }
 func managedActor() wiki.Actor {
-	return wiki.Actor{UserID: "user", WorkspaceID: "workspace", OperationID: "operation", ClaimToken: "claim", Fence: 1, Phase: "inbox"}
+	return wiki.Actor{ProjectID: "user", WorkspaceID: "workspace", OperationID: "operation", ClaimToken: "claim", Fence: 1, Phase: "inbox"}
 }
 
 func managedInboxFile() wiki.AssignedFile {

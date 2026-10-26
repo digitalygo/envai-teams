@@ -55,9 +55,14 @@ class ChatCron extends Model
         ];
     }
 
-    public function owner(): BelongsTo
+    public function project(): BelongsTo
     {
-        return $this->belongsTo(User::class, 'user_id');
+        return $this->belongsTo(Project::class);
+    }
+
+    public function apiKey(): BelongsTo
+    {
+        return $this->belongsTo(ApiKey::class);
     }
 
     public function workspace(): BelongsTo
@@ -96,8 +101,17 @@ class ChatCron extends Model
             return null;
         }
 
+        $projectId = $workspace instanceof Workspace
+            ? (string) $workspace->project_id
+            : Workspace::query()->whereKey($workspaceId)->value('project_id');
+
+        if (! is_string($projectId) || $projectId === '') {
+            return null;
+        }
+
         return static::query()
             ->where($field ?? $this->getRouteKeyName(), $value)
+            ->where('project_id', $projectId)
             ->where('workspace_id', $workspaceId)
             ->where('status', '!=', ChatCronStatus::Cancelled->value)
             ->first();

@@ -9,7 +9,6 @@ use App\Models\ChatCron;
 use App\Models\ChatCronGuard;
 use App\Models\ChatCronOccurrence;
 use App\Models\User;
-use App\Models\Workspace;
 use App\Services\ChatCron\ChatCronGuardService;
 use App\Services\ChatCron\ChatCronLocking;
 use Carbon\CarbonImmutable;
@@ -20,8 +19,8 @@ describe('Update Chat Cron endpoint', function (): void {
         $this->travelTo(CarbonImmutable::parse('2026-06-01 10:00:00', 'UTC'));
 
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'user_id' => $user->getKey()]);
+        $workspace = cronWorkspaceFor($user);
+        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
         $cron = ChatCron::factory()->forChat($chat)->create([
             'created_at' => '2026-06-01 09:00:00',
             'max_until' => '2026-07-01 09:00:00',
@@ -73,8 +72,8 @@ describe('Update Chat Cron endpoint', function (): void {
         $this->travelTo(CarbonImmutable::parse('2026-06-01 10:00:00', 'UTC'));
 
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'user_id' => $user->getKey()]);
+        $workspace = cronWorkspaceFor($user);
+        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
         $cron = ChatCron::factory()->forChat($chat)->create([
             'created_at' => '2026-06-01 09:00:00',
             'max_until' => '2026-07-01 09:00:00',
@@ -121,8 +120,8 @@ describe('Update Chat Cron endpoint', function (): void {
         $this->travelTo(CarbonImmutable::parse('2026-06-01 10:00:00', 'UTC'));
 
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'user_id' => $user->getKey()]);
+        $workspace = cronWorkspaceFor($user);
+        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
         $cron = ChatCron::factory()->forChat($chat)->create([
             'created_at' => '2026-06-01 09:00:00',
             'max_until' => '2026-07-01 09:00:00',
@@ -181,8 +180,8 @@ describe('Update Chat Cron endpoint', function (): void {
         $this->travelTo(CarbonImmutable::parse('2026-06-01 12:00:00', 'UTC'));
 
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'user_id' => $user->getKey()]);
+        $workspace = cronWorkspaceFor($user);
+        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
         $cron = ChatCron::factory()->forChat($chat)->create([
             'created_at' => '2026-06-01 11:30:00',
             'max_until' => '2026-07-01 11:30:00',
@@ -202,8 +201,8 @@ describe('Update Chat Cron endpoint', function (): void {
         $this->travelTo(CarbonImmutable::parse('2026-06-01 10:00:00', 'UTC'));
 
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'user_id' => $user->getKey()]);
+        $workspace = cronWorkspaceFor($user);
+        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
         $cron = ChatCron::factory()->forChat($chat)->create([
             'created_at' => '2026-06-01 09:00:00',
             'max_until' => '2026-07-01 09:00:00',
@@ -234,13 +233,16 @@ describe('Update Chat Cron endpoint', function (): void {
         $this->freezeTime();
 
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'user_id' => $user->getKey()]);
+        $workspace = cronWorkspaceFor($user);
+        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
         $cron = ChatCron::factory()->forChat($chat)->create();
 
         foreach ([
             'workspace_id' => $workspace->getKey(),
             'user_id' => $user->getKey(),
+            'project_id' => $workspace->project_id,
+            'api_key_id' => $cron->api_key_id,
+            'execution_api_key_id' => $cron->api_key_id,
             'origin_chat_id' => $chat->getKey(),
             'team_id' => $chat->team_id,
             'status' => 'completed',
@@ -273,8 +275,8 @@ describe('Update Chat Cron endpoint', function (): void {
 
     it('rejects Unicode whitespace-only prompt updates without changing the cron', function (string $prompt): void {
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'user_id' => $user->getKey()]);
+        $workspace = cronWorkspaceFor($user);
+        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
         $cron = ChatCron::factory()->forChat($chat)->create(['prompt' => 'Existing prompt']);
 
         $this->actingAs($user)->patchJson(
@@ -296,8 +298,8 @@ describe('Update Chat Cron endpoint', function (): void {
 
     it('preserves a valid multiline Unicode prompt', function (): void {
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'user_id' => $user->getKey()]);
+        $workspace = cronWorkspaceFor($user);
+        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
         $cron = ChatCron::factory()->forChat($chat)->create();
         $prompt = "Résumé 東京\nMorning check";
 
@@ -315,8 +317,8 @@ describe('Update Chat Cron endpoint', function (): void {
         $this->freezeTime();
 
         $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
-        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'user_id' => $user->getKey()]);
+        $workspace = cronWorkspaceFor($user);
+        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
         $completed = ChatCron::factory()->forChat($chat)->completed()->create();
         $cancelled = ChatCron::factory()->forChat($chat)->cancelled()->create();
 
@@ -331,8 +333,8 @@ describe('Update Chat Cron endpoint', function (): void {
         )->assertNotFound();
 
         $foreign = User::factory()->create();
-        $foreignWorkspace = Workspace::factory()->create(['user_id' => $foreign->getKey()]);
-        $foreignChat = Chat::factory()->create(['workspace_id' => $foreignWorkspace->getKey(), 'user_id' => $foreign->getKey()]);
+        $foreignWorkspace = cronWorkspaceFor($foreign);
+        $foreignChat = Chat::factory()->create(['workspace_id' => $foreignWorkspace->getKey(), 'project_id' => $foreignWorkspace->project_id]);
         $foreignCron = ChatCron::factory()->forChat($foreignChat)->create();
 
         $this->actingAs($foreign)->patchJson(

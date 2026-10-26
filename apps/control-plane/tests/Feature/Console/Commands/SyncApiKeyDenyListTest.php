@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Models\ApiKey;
+use App\Models\Project;
 use App\Models\User;
 use App\Services\Auth\ApiKeyService;
 use Illuminate\Support\Facades\Redis;
@@ -23,9 +24,10 @@ afterEach(function (): void {
 describe('SyncApiKeyDenyList command', function (): void {
     it('adds revoked jtis and removes stale entries', function (): void {
         $user = User::factory()->create();
-        [$revokedOne] = app(ApiKeyService::class)->create($user, 'revoked one');
-        [$revokedTwo] = app(ApiKeyService::class)->create($user, 'revoked two');
-        [$active] = app(ApiKeyService::class)->create($user, 'active');
+        $project = Project::factory()->create();
+        [$revokedOne] = app(ApiKeyService::class)->createForProject($project, $user, 'revoked one');
+        [$revokedTwo] = app(ApiKeyService::class)->createForProject($project, $user, 'revoked two');
+        [$active] = app(ApiKeyService::class)->createForProject($project, $user, 'active');
         app(ApiKeyService::class)->revoke($revokedOne);
         app(ApiKeyService::class)->revoke($revokedTwo);
 
@@ -44,7 +46,8 @@ describe('SyncApiKeyDenyList command', function (): void {
 
     it('removes entries whose api key row was deleted', function (): void {
         $user = User::factory()->create();
-        [$revoked] = app(ApiKeyService::class)->create($user, 'revoked');
+        $project = Project::factory()->create();
+        [$revoked] = app(ApiKeyService::class)->createForProject($project, $user, 'revoked');
         app(ApiKeyService::class)->revoke($revoked);
 
         $connection = Redis::connection(config('envai.api_keys.deny_list.connection'));
@@ -60,7 +63,8 @@ describe('SyncApiKeyDenyList command', function (): void {
 
     it('is a no-op when the set is already in sync', function (): void {
         $user = User::factory()->create();
-        [$revoked] = app(ApiKeyService::class)->create($user, 'revoked');
+        $project = Project::factory()->create();
+        [$revoked] = app(ApiKeyService::class)->createForProject($project, $user, 'revoked');
         app(ApiKeyService::class)->revoke($revoked);
 
         $connection = Redis::connection(config('envai.api_keys.deny_list.connection'));
@@ -74,7 +78,10 @@ describe('SyncApiKeyDenyList command', function (): void {
 
     it('ignores non-revoked keys entirely', function (): void {
         $user = User::factory()->create();
-        $active = ApiKey::factory()->create(['user_id' => $user->getKey()]);
+        $active = ApiKey::factory()->create([
+            'project_id' => Project::factory()->create()->getKey(),
+            'created_by_user_id' => $user->getKey(),
+        ]);
 
         $this->artisan('api-keys:sync-deny-list')->assertSuccessful();
 
