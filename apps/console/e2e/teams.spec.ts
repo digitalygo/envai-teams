@@ -202,17 +202,17 @@ test.describe('teams management', () => {
 
     await expect(page).toHaveURL(/team=team_01j5e2eteam0000000000000a/);
     await expect
-      .poll(() =>
-        requestsToUrl(requests, '/api/v1/teams').find(
-          (request) => request.method === 'POST',
-        )?.body,
+      .poll(
+        () =>
+          requestsToUrl(requests, '/api/v1/teams').find((request) => request.method === 'POST')
+            ?.body,
       )
       .toEqual({
-      name: 'team-nuovo',
-      description: null,
-      orchestrator_id: orchestratorAgent.id,
-      members: [{ agent_definition_id: writerAgent.id, role: null }],
-    });
+        name: 'team-nuovo',
+        description: null,
+        orchestrator_id: orchestratorAgent.id,
+        members: [{ agent_definition_id: writerAgent.id, role: null }],
+      });
   });
 
   test('shows a conflict alert when the team deletion conflicts', async ({ page }) => {

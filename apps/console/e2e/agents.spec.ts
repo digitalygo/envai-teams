@@ -183,16 +183,16 @@ test.describe('agents management', () => {
 
     await expect(page).toHaveURL(/agent=agt_01j5e2eprimary00000000000a/);
     await expect
-      .poll(() =>
-        requestsToUrl(requests, '/api/v1/agents').find(
-          (request) => request.method === 'POST',
-        )?.body,
+      .poll(
+        () =>
+          requestsToUrl(requests, '/api/v1/agents').find((request) => request.method === 'POST')
+            ?.body,
       )
       .toMatchObject({
-      name: 'nuovo-agente',
-      system_prompt: 'Prompt del nuovo agente.',
-      mode: 'primary',
-    });
+        name: 'nuovo-agente',
+        system_prompt: 'Prompt del nuovo agente.',
+        mode: 'primary',
+      });
   });
 
   test('keeps the row and shows a conflict alert when deletion conflicts', async ({ page }) => {

@@ -3,6 +3,9 @@ status: completed
 created_at: 2026-10-25
 updated_at: 2026-10-26
 files_edited:
+  - apps/console/e2e/agents.spec.ts
+  - apps/console/e2e/filesystem.spec.ts
+  - apps/console/e2e/teams.spec.ts
   - apps/control-plane/app/Http/Resources/v1/Wiki/WikiOperationResource.php
   - apps/control-plane/database/migrations/2026_10_25_000001_add_error_message_to_wiki_operation_files.php
   - apps/control-plane/tests/Feature/Http/Actions/v1/Wiki/GetOperationWikiActionTest.php
@@ -38,6 +41,7 @@ rationale:
   - Merge alpha into the requested feature branch while preserving project tenancy and local work.
   - Integrate native-file and wiki changes without restoring legacy user ownership or hidden conversion.
 supporting_docs:
+  - docs/contributing/console.md
   - substrate/traces/plans/2026-10-26-alpha-wiki-merge-into-company-projects.md
   - substrate/traces/plans/2026-10-24-merge-alpha-into-user-company-projects.md
   - apps/control-plane/substrate/directives/auth/DRC-envai-company-project-tenancy.md
@@ -127,3 +131,29 @@ Final quality-gate-b and security-review-specialist-a verdicts: PASS. Frozen pac
 No migration, seed, rebuild or restart was performed on the demo, whose original eight services remain healthy with their existing uptime. The source fast-forward changes the bind-mounted PHP code only; this is not a coordinated deployment. Apply the imported Laravel migration before deploying updated wiki consumers.
 
 All task-owned containers, networks and the private PostgreSQL volume were removed. The temporary worktree, integration branch and copied module cache were removed; the original host module cache, cron/native-files worktrees, telemetry and load-test binary were preserved. Rootless UID mapping was needed only to remove container-owned scratch files created by a delegated fixture bootstrap. Retained snapshots and evidence are passive private audit artifacts. Publication and GitHub CI verification follow this local merge record under the user's existing push authorization; this record does not claim a remote CI result.
+
+## Update 2026-10-26: console CI formatting follow-up
+
+### Formatting correction
+
+After publication at `3db91e629cfc5e79827f6b3c771ad2463f17b25e`, control-plane, execution-plane and release-automation CI passed. The [Console CI run](https://github.com/digitalygo/envai-teams/actions/runs/40390158386) failed only at `Check formatting`, naming `e2e/agents.spec.ts`, `e2e/filesystem.spec.ts` and `e2e/teams.spec.ts`. The user explicitly authorized this follow-up correction and publication on the same feature branch.
+
+The delegated frontend writer applied the existing locked Prettier 3.9.10 to exactly those three files. No formatter configuration, dependency, production source, string value, mock response or assertion changed. The leader independently compared ordered TypeScript syntax trees, including literal and identifier values, after omitting source positions and transparent parentheses: all three trees are identical, with zero parse diagnostics.
+
+### Independent verification
+
+All console checks required by the [contributor guide](../../../docs/contributing/console.md) passed through root Make and the existing isolated cached Podman profile:
+
+- Frozen-lockfile install, full-console format check, lint and typecheck passed.
+- Unit suite: 1131 tests in 56 files passed. Global production line coverage was 97.97%; statements 97.84%, branches 94.56%, functions 97.83%. These are whole-suite metrics, not coverage of the formatted test lines.
+- Static export build passed for 15 routes.
+- Full Playwright suite: 85 tests passed, including all 12 cases in the three formatted files.
+- Delta executable coverage is N/A: formatting-only changes with independently identical normalized syntax trees and no new or changed executable behavior. No test was weakened, deleted or skipped to obtain a passing result.
+
+Quality-gate-b returned PASS. Frozen evidence package: `/home/lorenzo/.cache/envai-console-formatting-20261026/evidence/format-review-package.json`, SHA-256 `fb1c5cb61d952f72a392a2d4c899942f3b15dae09d44cd367a17f77069012df8`. Automatic security review is N/A for this frontend-test-only formatting delta; no API, schema, authorization, secret handling or runtime behavior changed.
+
+### Verification boundaries
+
+The tooling profile does not bind the E2E directory, so the leader seeded a fresh private workspace with the current tracked files rather than validating stale cached specs. The source snapshot hashes match all three working files. The existing network isolation, read-only source mounts, UID mapping, resource limits and dropped capabilities were preserved. Two pre-existing unused-variable lint warnings remain out of scope and were not suppressed.
+
+No demo service, datastore, migration, provider call or other worktree was touched. One-off test containers and the temporary image alias are removed during closure; logs, syntax-tree proof and passive source evidence remain private. Remote CI verification follows publication of this formatting correction and is not claimed in advance by this record.
