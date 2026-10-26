@@ -1,9 +1,15 @@
 ---
 status: completed
 created_at: 2026-10-14
-updated_at: 2026-10-25
+updated_at: 2026-10-26
 files_edited:
   - apps/control-plane/database/migrations/2026_10_13_000001_create_chat_crons_tables.php
+  - apps/control-plane/database/migrations/2026_10_25_000001_create_project_chat_crons_tables.php
+  - apps/control-plane/app/Services/ChatCron/ChatCronOriginAccess.php
+  - apps/control-plane/app/Services/Cleanup/ContentCutService.php
+  - apps/control-plane/app/Services/Cleanup/WorkspaceContentCleanup.php
+  - apps/console/src/lib/test-chat/reducer.ts
+  - apps/console/src/lib/test-chat/events.ts
   - apps/control-plane/app/Models/ChatCron.php
   - apps/control-plane/app/Models/ChatCronOccurrence.php
   - apps/control-plane/app/Models/ChatCronGuard.php
@@ -51,7 +57,10 @@ rationale:
   - Affidare scheduler, schema e ledger a Laravel senza ampliare i grant SQL Go.
   - Rendere i messaggi automatici filtrabili mantenendo invariati lifecycle, stream e accounting.
   - Integrare alpha prima della successiva integrazione company/project, preservando journal durevole, contesto ricco e contratti ATP v3.
+  - Integrare company/project e provenienza immutabile delle chiavi senza prestare credenziali, cambiare il pagante del turno o attivare scheduler e deployment.
 supporting_docs:
+  - substrate/traces/plans/2026-10-25-merge-company-projects-into-chat-cron.md
+  - apps/control-plane/substrate/directives/auth/DRC-envai-company-project-tenancy.md
   - substrate/traces/plans/2026-10-25-merge-alpha-into-chat-cron.md
   - substrate/traces/plans/2026-10-13-chat-cron-wakeups.md
   - substrate/traces/research/2026-10-13-chat-cron-requirements-revision.md
@@ -68,6 +77,7 @@ supporting_docs:
   - ENVAS-40
 review_manifest_sha256: 72d92112fd4d9e7228a25ac4301b0082792ea28af8e1bc14bafb9e4e35e8c298
 alpha_integration_review_manifest_sha256: 78316d225f0b236937df266934f7422fe30245b04396d9f04d561cf6116948d5
+company_project_integration_review_manifest_sha256: cdc4bbc00e88e028aef33e86718e609fcc29151cfc0ba88ca62d3a213eed42fe
 ---
 
 # Cron di chat e invio dei messaggi programmati
@@ -147,3 +157,33 @@ Nessuna migration, seed, riavvio, rebuild, attivazione scheduler, operazione su 
 - Quality-gate-b PASS e security-review-specialist-b PASS, entrambi strict read-only e response-only, sul tree 654672f16cc1be82f6312d9e921b9b5c341e3bb8 e sul manifest di 514 file non-trace 78316d225f0b236937df266934f7422fe30245b04396d9f04d561cf6116948d5. Un refuso del tree nel primo report security è stato corretto con nuova verifica di oggetto, foglie dell'indice e hash; nessun sorgente è cambiato.
 
 Tutti i fallimenti intermedi e le correzioni sono nel piano: bootstrap del test harness, formati reali del comando migration status, regressioni di permessi/fixture e due fixture SQL importate prive di timestamp e stato ready validi. Nessun test è stato eliminato o saltato per rendere verde il delta. Le evidenze e gli snapshot pubblici congelati restano in `/home/lorenzo/.cache/envai-cron-alpha-merge-20261025/`; container, rete, volume database e archivio sorgenti temporanei sono rimossi. La demo utente resta attiva. L'unica CI rossa sulla branch sorgente è il precedente problema di formattazione di tre spec Console, fuori dal delta documentale pubblicato.
+
+## Aggiornamento 2026-10-26: company/project integrata nella branch cron
+
+### Riepilogo
+
+Completata la seconda integrazione richiesta, dopo alpha. Il merge locale è 023561dfebcf2ee6f3d4c106751a349e23976abe: parent cron b572576aae3fe8eddab5c2d260e073cd9e6f0a15 e parent feature/user-company-projects 2bc9ae66ae77860d8cb9dec4c7fb1cd8c139602b. I 21 conflitti sono risolti; il tree accettato è 3eb52a703b1ebd30a6dd05c1782ae71e3950a748. Il [piano della seconda integrazione](../plans/2026-10-25-merge-company-projects-into-chat-cron.md) conserva il ledger completo.
+
+### Motivazione del porting company/project
+
+Le schedulazioni e le occorrenze appartengono al progetto e mantengono la chiave di origine immutabile. Il tool interno richiede HMAC e prova del turno corrente tramite claim, fence, journal e scope aperto; la sola dichiarazione del progetto non basta. Una nuova consegna richiede chiave e genitori ancora attivi. Rimozione del creatore umano e revoca della chiave restano operazioni distinte.
+
+Un nuovo turno cron usa la chiave di origine A. Se il risveglio entra nel turno attivo della chiave B dello stesso progetto, B rimane il pagante e A è l'attore separato: input e source originali non cambiano. L'ammissione di un nuovo turno precede la creazione del suo journal e usa la prova dell'occorrenza leased; l'iniezione verifica invece il journal e lo scope del turno B già esistente. I replay ammessi riconciliano metadata senza ripetere richieste a pagamento.
+
+L'utente ha confermato che la migration cron originale era stata eseguita soltanto in un database locale di test. Quella definizione non rilasciata è sostituita dalla migration schema-only 2026_10_25_000001, successiva alla tenancy. Nessuna migration applicata è stata riscritta, nessun owner è stato assegnato automaticamente e gli oggetti legacy inattesi fanno fallire la nuova migration prima della DDL. Le guardie attive mantengono il 409 prima del tombstone; dopo una cancellazione accettata il contenuto cron rientra nel cleanup durevole con deadline predefinita di 60 secondi.
+
+### Impatto della seconda integrazione
+
+La console riconosce i risvegli e il source cron senza fingere input umani, cambiare attribuzione o abilitare strumenti automaticamente. L'assegnazione del tool nativo resta opt-in; non sono introdotti pannelli scheduler o nuovi diritti. ATP v3, file nativi, history, costi sconosciuti e ricevute durevoli restano coerenti; l'edge blocca i canali privati.
+
+Cron non è stata pushata né distribuita. Nessuna migration, reset, seed, chiave, scheduler o richiesta reale a pagamento ha interessato la demo. Il checkout montato dalla demo è ancora feature/user-company-projects a 2bc9ae6, con i due artefatti locali estranei preservati e gli otto servizi healthy. Il worktree cron resta disponibile come lavoro dell'utente.
+
+### Verifiche indipendenti
+
+- PHP completo: 3947 PASS, 20245 assertion; un solo skip preesistente per CLI Docker assente nel container, compensato dal controllo statico Compose/Redis. I dodici test Redis opzionali sono stati abilitati sul Redis isolato e passano. Pint: 1102 file PASS. Coverage del delta: 7019/7363 righe, 95,33%, tutti i 164 file endpoint almeno al 90%.
+- Go completo con race detector, vet e build: PASS. Suite reale PostgreSQL/PgBouncer: 768 casi top-level PASS, relativi sottotest PASS, uno skip opzionale preesistente per lifecycle HTTP wiki esterno. Ruolo runtime ristretto e pooling transaction verificati. Coverage: 1207/1331 statement, 90,68%; sole dichiarazioni non eseguibili esplicitamente N/A.
+- Console: 1131 test unitari e 85 casi browser PASS; lint, Prettier, tipi e build PASS. Coverage: 3290/3358 statement, 97,97%. Edge: 133 assertion PASS. Node: 170 PASS; scenario: 23 PASS; CI Python: 270 PASS; contratto HTTP reale gateway/Node: tre scenari PASS con race detector.
+- Migration completa su PostgreSQL 18, upgrade da tenancy già applicata con righe preservate e rifiuto di schema legacy senza variazioni a righe o fingerprint DDL: PASS. Test privati di verifica: 275 PASS, 21 moduli almeno all'83%.
+- Quality-gate-b PASS e security-review-specialist-a PASS in modalità read-only e response-only sul manifest finale indicato nel frontmatter: 1028 percorsi non-trace e 75 helper privati, hash e tree verificati senza drift. Una segnalazione quality su PHPDoc identici al baseline è stata verificata come fuori delta e rivalutata PASS senza cambiare sorgenti o derogare alle regole.
+
+Gli snapshot, i profili e i log restano privati in /home/lorenzo/.cache/envai-cron-tenancy-20261025. Le verifiche usano soltanto provider fake e risorse dedicate. Container, reti e volumi database temporanei dei tre progetti di test sono rimossi tramite Make; la demo rimane attiva. I warning PSR-4 di fixture pregresse restano non bloccanti; non viene dichiarato un nuovo run di golangci-lint non disponibile. La sola chiusura documentale ha test eseguibili e coverage N/A, con Markdown, link e whitespace verificati.
