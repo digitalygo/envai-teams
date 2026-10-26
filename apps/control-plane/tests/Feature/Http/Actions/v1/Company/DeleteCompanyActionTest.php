@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Enums\CompanyRole;
 use App\Models\Chat;
 use App\Models\ChatCron;
+use App\Models\ChatCronOccurrence;
 use App\Models\Company;
 use App\Models\CompanyInvitation;
 use App\Models\CompanyMembership;
@@ -80,6 +81,31 @@ describe('Delete Company endpoint', function (): void {
             ->and(Project::query()->whereKey($project->getKey())->exists())->toBeTrue()
             ->and(Workspace::query()->whereKey($workspace->getKey())->exists())->toBeTrue()
             ->and($cron->fresh()->prompt)->toBe('company-protected-prompt')
+            ->and(ContentCleanupIntent::query()->count())->toBe(0);
+    });
+
+    it('rejects company deletion for a terminal receipt with a running turn without a guard row', function (): void {
+        $company = $this->createCompany();
+        $admin = $this->companyAdmin($company);
+        $project = $this->createProject($company);
+        [$workspace, , $chat] = $this->conversation($project);
+        $cron = ChatCron::factory()->forChat($chat)->cancelled()->create();
+        $occurrence = ChatCronOccurrence::factory()->delivered()->create([
+            'cron_id' => $cron->getKey(),
+            'turn_id' => 'turn-company-delete-active-terminal',
+            'dispatch_mode' => 'turn_started',
+        ]);
+        cronRunningTurn($workspace, $chat, $cron->api_key_id, $occurrence->turn_id);
+
+        $this->actingAs($admin)
+            ->deleteJson('/api/v1/companies/'.$company->getKey())
+            ->assertStatus(409)
+            ->assertJsonPath('error.type', 'conflict');
+
+        expect(Company::query()->whereKey($company->getKey())->exists())->toBeTrue()
+            ->and(Project::query()->whereKey($project->getKey())->exists())->toBeTrue()
+            ->and(Workspace::query()->whereKey($workspace->getKey())->exists())->toBeTrue()
+            ->and($chat->fresh()->deleted_at)->toBeNull()
             ->and(ContentCleanupIntent::query()->count())->toBe(0);
     });
 

@@ -82,6 +82,28 @@ describe('Delete Workspace endpoint', function (): void {
             ->and(ContentCleanupIntent::query()->count())->toBe(0);
     });
 
+    it('rejects workspace deletion for a terminal receipt with a running turn without a guard row', function (): void {
+        $project = $this->projectFor($this->companyAdmin($this->createCompany()));
+        [, $token] = $this->projectKey($project);
+        [$workspace, , $chat] = $this->conversation($project);
+        $cron = ChatCron::factory()->forChat($chat)->cancelled()->create();
+        $occurrence = ChatCronOccurrence::factory()->delivered()->create([
+            'cron_id' => $cron->getKey(),
+            'turn_id' => 'turn-workspace-delete-active-terminal',
+            'dispatch_mode' => 'turn_started',
+        ]);
+        cronRunningTurn($workspace, $chat, $cron->api_key_id, $occurrence->turn_id);
+
+        $this->withToken($token)
+            ->deleteJson('/api/v1/workspaces/'.$workspace->getKey())
+            ->assertStatus(409)
+            ->assertJsonPath('error.type', 'conflict');
+
+        expect($workspace->fresh()->deleted_at)->toBeNull()
+            ->and($chat->fresh()->deleted_at)->toBeNull()
+            ->and(ContentCleanupIntent::query()->count())->toBe(0);
+    });
+
     it('lets an assigned company user delete with a real cookie and csrf session', function (): void {
         $company = $this->createCompany();
         $project = $this->createProject($company);

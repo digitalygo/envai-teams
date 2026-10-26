@@ -17,6 +17,7 @@ final class ChatCronScanner
         private readonly ChatCronGuardService $guards,
         private readonly ChatCronOccurrenceTerminator $terminator,
         private readonly ChatCronLocking $locking,
+        private readonly ChatCronTurnProtection $turnProtection,
     ) {}
 
     public function scan(): void
@@ -25,6 +26,7 @@ final class ChatCronScanner
         $this->reconcileUnconfirmedAdmissions();
         $this->materializeDueCrons();
         $this->dispatchPendingOccurrences();
+        $this->guards->releaseTerminalBatch((int) config('envai.crons.dispatch_batch_size'));
         $this->pruneTerminalMetadata();
     }
 
@@ -154,19 +156,24 @@ final class ChatCronScanner
     {
         $cutoff = now()->subDays((int) config('envai.crons.terminal_retention_days'));
 
-        $occurrenceIds = DB::table('chat_cron_occurrences')
-            ->whereIn('status', [
-                ChatCronOccurrenceStatus::Delivered->value,
-                ChatCronOccurrenceStatus::Failed->value,
-                ChatCronOccurrenceStatus::Cancelled->value,
-            ])
-            ->where('updated_at', '<', $cutoff)
-            ->orderBy('id')
-            ->limit((int) config('envai.crons.dispatch_batch_size'))
-            ->pluck('id');
+        $occurrenceIds = $this->turnProtection->prunableTerminalOccurrenceIds(
+            $cutoff,
+            (int) config('envai.crons.dispatch_batch_size'),
+        );
 
-        if ($occurrenceIds->isNotEmpty()) {
-            DB::table('chat_cron_occurrences')->whereIn('id', $occurrenceIds->all())->delete();
+        foreach ($occurrenceIds as $occurrenceId) {
+            DB::transaction(function () use ($occurrenceId, $cutoff): void {
+                [$cron, $occurrence] = $this->locking->lockOccurrence((string) $occurrenceId);
+
+                if ($cron === null || $occurrence === null
+                    || ! $occurrence->status->isTerminal()
+                    || $occurrence->updated_at->greaterThanOrEqualTo($cutoff)
+                    || $this->turnProtection->protectsOccurrence($cron, $occurrence)) {
+                    return;
+                }
+
+                $occurrence->delete();
+            });
         }
     }
 

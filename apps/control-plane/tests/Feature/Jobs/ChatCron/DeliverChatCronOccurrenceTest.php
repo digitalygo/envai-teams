@@ -116,7 +116,7 @@ describe('Deliver chat cron occurrence job', function (): void {
             ->and($occurrence->cron->fresh()->delivery_count)->toBe(1)
             ->and($occurrence->destination_chat_id)->not->toBeNull()
             ->and(app(ChatCronGuardService::class)->isProtected($occurrence->cron->origin_chat_id))->toBeTrue()
-            ->and(app(ChatCronGuardService::class)->isProtected($occurrence->destination_chat_id))->toBeFalse();
+            ->and(app(ChatCronGuardService::class)->isProtected($occurrence->destination_chat_id))->toBeTrue();
 
         runDeliverJob($occurrence->getKey());
 
@@ -310,7 +310,8 @@ describe('Deliver chat cron occurrence job', function (): void {
             ->and($occurrence->last_error_code)->toBe('admission_unconfirmed')
             ->and($occurrence->prompt)->toBeNull()
             ->and($occurrence->cron->fresh()->delivery_count)->toBe(0)
-            ->and(app(ChatCronGuardService::class)->isProtected($occurrence->destination_chat_id))->toBeFalse();
+            ->and(app(ChatCronGuardService::class)->isProtected($occurrence->cron->origin_chat_id))->toBeTrue()
+            ->and(app(ChatCronGuardService::class)->isProtected($occurrence->destination_chat_id))->toBeTrue();
 
         Queue::assertNotPushed(DeliverChatCronOccurrence::class);
         Http::assertSentCount(1);

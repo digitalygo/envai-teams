@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Jobs\ChatCron\DeliverChatCronOccurrence;
+use App\Models\ApiKey;
 use App\Models\Chat;
 use App\Models\ChatCron;
 use App\Models\ChatCronGuard;
@@ -12,6 +13,7 @@ use App\Services\ChatCron\ChatCronAdmitter;
 use App\Services\ChatCron\ChatCronGuardService;
 use App\Services\ChatCron\ChatCronOccurrenceTerminator;
 use App\Services\ChatCron\ChatCronScanner;
+use App\Services\ChatCron\ChatCronTurnProtection;
 use App\Services\ChatCron\CronDeliveryResult;
 use App\Services\ChatCron\Enums\ChatCronDispatchMode;
 use Carbon\CarbonImmutable;
@@ -44,6 +46,15 @@ function scanDueCron(array $cronOverrides = []): ChatCron
         'next_due_at' => CarbonImmutable::parse($createdAt)->addMinutes(60)->format('Y-m-d H:i:s'),
         'status' => 'active',
     ], $cronOverrides));
+}
+
+function scanDueCronDestinationChat(ChatCron $cron): Chat
+{
+    return Chat::factory()->create([
+        'workspace_id' => $cron->workspace_id,
+        'project_id' => $cron->project_id,
+        'team_id' => $cron->team_id,
+    ]);
 }
 
 function scanChatCrons(): void
@@ -264,7 +275,7 @@ describe('Scan due chat crons', function (): void {
         );
 
         expect($delivered)->toBeTrue()
-            ->and(ChatCronGuard::query()->where('cron_id', $cron->getKey())->exists())->toBeFalse();
+            ->and(ChatCronGuard::query()->where('cron_id', $cron->getKey())->exists())->toBeTrue();
     });
 
     it('redispatches pending occurrences whose retry window is due', function (): void {
@@ -406,6 +417,210 @@ describe('Scan due chat crons', function (): void {
             ->and($cron->status->value)->toBe('active')
             ->and($cron->next_due_at->toIso8601String())->toBe('2026-06-01T13:00:00+00:00')
             ->and(ChatCronOccurrence::query()->where('status', 'pending')->count())->toBe(2);
+    });
+
+    it('releases terminal receipt guards only after the matching journal is terminal despite a late open usage scope', function (string $journalStatus): void {
+        $this->freezeTime();
+
+        $cron = scanDueCron(['status' => 'cancelled', 'next_due_at' => null, 'mode' => 'new_chat']);
+        $destination = Chat::factory()->create([
+            'workspace_id' => $cron->workspace_id,
+            'project_id' => $cron->project_id,
+            'team_id' => $cron->team_id,
+        ]);
+        $occurrence = ChatCronOccurrence::factory()->delivered()->create([
+            'cron_id' => $cron->getKey(),
+            'destination_chat_id' => $destination->getKey(),
+            'turn_id' => 'turn-terminal-release-'.$journalStatus,
+            'dispatch_mode' => 'turn_started',
+        ]);
+        cronRunningTurn($cron->workspace, $destination, $cron->api_key_id, $occurrence->turn_id);
+        DB::table('execution_turn_journal')->where('turn_id', $occurrence->turn_id)->update([
+            'status' => $journalStatus,
+            'finished_at' => now(),
+            'terminal_event_type' => match ($journalStatus) {
+                'completed' => 'turn.completed',
+                'failed' => 'turn.failed',
+                'cancelled' => 'turn.cancelled',
+            },
+            'terminal_payload' => json_encode([], JSON_THROW_ON_ERROR),
+        ]);
+        DB::table('ai_usage_scopes')->where('origin_id', $occurrence->turn_id)->update(['close_requested_at' => now()]);
+        app(ChatCronGuardService::class)->protect($cron);
+        app(ChatCronGuardService::class)->protect($cron, $destination->getKey());
+
+        scanChatCrons();
+
+        expect(DB::table('ai_usage_scopes')->where('origin_id', $occurrence->turn_id)->value('status'))->toBe('open')
+            ->and(DB::table('ai_usage_scopes')->where('origin_id', $occurrence->turn_id)->value('close_requested_at'))->not->toBeNull()
+            ->and(ChatCronGuard::query()->where('protected_chat_id', $cron->origin_chat_id)->exists())->toBeFalse()
+            ->and(ChatCronGuard::query()->where('protected_chat_id', $destination->getKey())->exists())->toBeFalse();
+    })->with(['completed', 'failed', 'cancelled']);
+
+    it('keeps old delivered and failed receipts out of reaping and terminal gc when open usage has a close request but no journal', function (string $status): void {
+        $this->freezeTime();
+
+        $cron = scanDueCron(['status' => 'cancelled', 'next_due_at' => null]);
+        $executionKey = ApiKey::factory()->create(['project_id' => $cron->project_id]);
+        $occurrence = ChatCronOccurrence::factory()->create([
+            'cron_id' => $cron->getKey(),
+            'status' => $status,
+            'execution_api_key_id' => $executionKey->getKey(),
+            'turn_id' => 'turn-close-request-scanner-'.$status,
+            'dispatch_mode' => ChatCronDispatchMode::TurnInjected->value,
+        ]);
+        cronRunningTurn($cron->workspace, $cron->originChat, $executionKey->getKey(), $occurrence->turn_id);
+        DB::table('execution_turn_journal')
+            ->where('turn_id', $occurrence->turn_id)
+            ->where('api_key_id', $executionKey->getKey())
+            ->delete();
+        DB::table('ai_usage_scopes')
+            ->where('origin_id', $occurrence->turn_id)
+            ->where('api_key_id', $executionKey->getKey())
+            ->update(['close_requested_at' => now()]);
+        DB::table('chat_cron_occurrences')->where('id', $occurrence->getKey())->update(['updated_at' => now()->subDays(40)]);
+        app(ChatCronGuardService::class)->protect($cron);
+
+        $protection = app(ChatCronTurnProtection::class);
+        $reapCandidates = $protection->releasableGuardChatIds(10)->all();
+        $gcCandidates = $protection->prunableTerminalOccurrenceIds(
+            now()->subDays((int) config('envai.crons.terminal_retention_days')),
+            10,
+        )->all();
+
+        expect($reapCandidates)->not->toContain($cron->origin_chat_id)
+            ->and($gcCandidates)->not->toContain($occurrence->getKey());
+
+        scanChatCrons();
+
+        expect(ChatCronOccurrence::query()->whereKey($occurrence->getKey())->exists())->toBeTrue()
+            ->and(ChatCronGuard::query()->where('protected_chat_id', $cron->origin_chat_id)->exists())->toBeTrue()
+            ->and(DB::table('ai_usage_scopes')->where('origin_id', $occurrence->turn_id)->where('status', 'open')->value('close_requested_at'))->not->toBeNull();
+    })->with(['delivered', 'failed']);
+
+    it('keeps active terminal receipts out of the cleanup batch while releasing a later terminal guard', function (): void {
+        $this->freezeTime();
+        config(['envai.crons.dispatch_batch_size' => 1]);
+
+        $activeCron = scanDueCron(['status' => 'cancelled', 'next_due_at' => null]);
+        $activeOccurrence = ChatCronOccurrence::factory()->delivered()->create([
+            'cron_id' => $activeCron->getKey(),
+            'turn_id' => 'turn-active-cleanup-batch',
+            'dispatch_mode' => 'turn_started',
+        ]);
+        cronRunningTurn($activeCron->workspace, $activeCron->originChat, $activeCron->api_key_id, $activeOccurrence->turn_id);
+        app(ChatCronGuardService::class)->protect($activeCron);
+
+        $terminalCron = scanDueCron(['status' => 'cancelled', 'next_due_at' => null]);
+        $terminalOccurrence = ChatCronOccurrence::factory()->delivered()->create([
+            'cron_id' => $terminalCron->getKey(),
+            'turn_id' => 'turn-terminal-cleanup-batch',
+            'dispatch_mode' => 'turn_started',
+        ]);
+        cronRunningTurn($terminalCron->workspace, $terminalCron->originChat, $terminalCron->api_key_id, $terminalOccurrence->turn_id);
+        DB::table('execution_turn_journal')->where('turn_id', $terminalOccurrence->turn_id)->update([
+            'status' => 'completed',
+            'finished_at' => now(),
+            'terminal_event_type' => 'turn.completed',
+            'terminal_payload' => json_encode([], JSON_THROW_ON_ERROR),
+        ]);
+        app(ChatCronGuardService::class)->protect($terminalCron);
+
+        scanChatCrons();
+
+        expect(ChatCronGuard::query()->where('protected_chat_id', $activeCron->origin_chat_id)->exists())->toBeTrue()
+            ->and(ChatCronGuard::query()->where('protected_chat_id', $terminalCron->origin_chat_id)->exists())->toBeFalse();
+    });
+
+    it('retains terminal occurrence metadata and guards while its exact execution is running', function (): void {
+        $this->freezeTime();
+
+        $cron = scanDueCron(['status' => 'cancelled', 'next_due_at' => null]);
+        $occurrence = ChatCronOccurrence::factory()->delivered()->create([
+            'cron_id' => $cron->getKey(),
+            'turn_id' => 'turn-active-terminal-retention',
+            'dispatch_mode' => 'turn_started',
+        ]);
+        DB::table('chat_cron_occurrences')->where('id', $occurrence->getKey())->update(['updated_at' => now()->subDays(40)]);
+        cronRunningTurn($cron->workspace, $cron->originChat, $cron->api_key_id, $occurrence->turn_id);
+        DB::table('execution_turn_journal')->where('turn_id', $occurrence->turn_id)->update(['lease_expires_at' => now()->subMinute()]);
+        app(ChatCronGuardService::class)->protect($cron);
+
+        scanChatCrons();
+
+        expect(ChatCronOccurrence::query()->whereKey($occurrence->getKey())->exists())->toBeTrue()
+            ->and(ChatCronGuard::query()->where('protected_chat_id', $cron->origin_chat_id)->exists())->toBeTrue();
+    });
+
+    it('filters running turns before applying the bounded terminal metadata batch limit', function (): void {
+        $this->freezeTime();
+        config(['envai.crons.dispatch_batch_size' => 2]);
+
+        $cron = scanDueCron(['status' => 'cancelled', 'next_due_at' => null, 'mode' => 'new_chat']);
+        $activeOccurrenceIds = [];
+        $activeTurnIds = [];
+
+        foreach (['first', 'second'] as $index => $suffix) {
+            $turnId = 'turn-active-prune-'.$suffix;
+            $destination = scanDueCronDestinationChat($cron);
+            $occurrence = ChatCronOccurrence::factory()->delivered()->create([
+                'id' => sprintf('occ_%026d', $index + 1),
+                'cron_id' => $cron->getKey(),
+                'scheduled_at' => now()->addMinutes($index),
+                'destination_chat_id' => $destination->getKey(),
+                'turn_id' => $turnId,
+                'dispatch_mode' => 'turn_started',
+            ]);
+            cronRunningTurn($cron->workspace, $destination, $cron->api_key_id, $turnId);
+            DB::table('execution_turn_journal')->where('turn_id', $turnId)->update(['lease_expires_at' => now()->subMinute()]);
+            DB::table('chat_cron_occurrences')->where('id', $occurrence->getKey())->update(['updated_at' => now()->subDays(40)->addSeconds($index)]);
+            $activeOccurrenceIds[] = $occurrence->getKey();
+            $activeTurnIds[] = $turnId;
+        }
+
+        $completedOccurrenceIds = [];
+        $completedTurnIds = [];
+
+        foreach (['first', 'second'] as $index => $suffix) {
+            $turnId = 'turn-completed-prune-'.$suffix;
+            $destination = scanDueCronDestinationChat($cron);
+            $occurrence = ChatCronOccurrence::factory()->delivered()->create([
+                'id' => sprintf('occ_%026d', $index + 3),
+                'cron_id' => $cron->getKey(),
+                'scheduled_at' => now()->addMinutes($index + 2),
+                'destination_chat_id' => $destination->getKey(),
+                'turn_id' => $turnId,
+                'dispatch_mode' => 'turn_started',
+            ]);
+            cronRunningTurn($cron->workspace, $destination, $cron->api_key_id, $turnId);
+            DB::table('execution_turn_journal')->where('turn_id', $turnId)->update([
+                'status' => 'completed',
+                'finished_at' => now(),
+                'terminal_event_type' => 'turn.completed',
+                'terminal_payload' => json_encode([], JSON_THROW_ON_ERROR),
+            ]);
+            DB::table('chat_cron_occurrences')->where('id', $occurrence->getKey())->update(['updated_at' => now()->subDays(40)->addSeconds($index + 2)]);
+            $completedOccurrenceIds[] = $occurrence->getKey();
+            $completedTurnIds[] = $turnId;
+        }
+
+        $candidateIds = [...$activeOccurrenceIds, ...$completedOccurrenceIds];
+        $orderedCandidateIds = ChatCronOccurrence::query()
+            ->whereIn('id', $candidateIds)
+            ->orderBy('id')
+            ->pluck('id')
+            ->all();
+
+        expect($orderedCandidateIds)->toBe($candidateIds)
+            ->and(ChatCronOccurrence::query()->whereIn('id', $candidateIds)->whereJsonContains('settings->target_mode', 'new_chat')->count())->toBe(4);
+
+        scanChatCrons();
+
+        expect(ChatCronOccurrence::query()->whereIn('id', $activeOccurrenceIds)->count())->toBe(2)
+            ->and(ChatCronOccurrence::query()->whereIn('id', $completedOccurrenceIds)->count())->toBe(0)
+            ->and(DB::table('ai_usage_scopes')->whereIn('origin_id', $completedTurnIds)->where('status', 'open')->count())->toBe(2)
+            ->and(DB::table('execution_turn_journal')->whereIn('turn_id', $activeTurnIds)->where('status', 'running')->count())->toBe(2)
+            ->and(DB::table('execution_turn_journal')->whereIn('turn_id', $activeTurnIds)->where('lease_expires_at', '<', now())->count())->toBe(2);
     });
 
     it('prunes only terminal occurrence metadata past the retention window', function (): void {

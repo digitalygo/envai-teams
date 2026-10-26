@@ -19,6 +19,7 @@ final class ChatCronGuardService
 {
     public function __construct(
         private readonly ChatCronLocking $locking,
+        private readonly ChatCronTurnProtection $turnProtection,
     ) {}
 
     public function protect(ChatCron $cron, ?string $protectedChatId = null): ChatCronGuard
@@ -209,8 +210,23 @@ final class ChatCronGuardService
 
                 return $cron !== null && in_array($cron->origin_chat_id, $projectChatIds, true);
             });
+            $hasActiveTurn = $occurrences->contains(function (ChatCronOccurrence $occurrence) use ($nonTerminal, $projectChatIds, $crons): bool {
+                if (in_array($occurrence->status->value, $nonTerminal, true)) {
+                    return false;
+                }
 
-            if ($hasGuard || $activeOrigin || $hasNonTerminalOccurrence) {
+                $cron = $crons->firstWhere('id', $occurrence->cron_id);
+
+                if ($cron === null
+                    || (! in_array($cron->origin_chat_id, $projectChatIds, true)
+                        && ! in_array($occurrence->destination_chat_id, $projectChatIds, true))) {
+                    return false;
+                }
+
+                return $this->turnProtection->protectsOccurrence($cron, $occurrence);
+            });
+
+            if ($hasGuard || $activeOrigin || $hasNonTerminalOccurrence || $hasActiveTurn) {
                 throw new HttpException(409, 'The chat is protected by an active chat cron.');
             }
         }
@@ -219,6 +235,17 @@ final class ChatCronGuardService
     public function isProtected(string $chatId): bool
     {
         return ChatCronGuard::query()->where('protected_chat_id', $chatId)->exists();
+    }
+
+    public function releaseTerminalBatch(int $limit): int
+    {
+        $released = 0;
+
+        foreach ($this->turnProtection->releasableGuardChatIds($limit) as $chatId) {
+            $released += $this->releaseForChat((string) $chatId);
+        }
+
+        return $released;
     }
 
     private function isProtectableChat(ChatCron $cron, string $chatId): bool
@@ -246,11 +273,30 @@ final class ChatCronGuardService
     private function blocksRelease(ChatCron $cron, string $protectedChatId): bool
     {
         if ($protectedChatId === $cron->origin_chat_id) {
-            return $cron->status === ChatCronStatus::Active
-                || $this->hasNonTerminalOccurrence($cron);
+            if ($cron->status === ChatCronStatus::Active || $this->hasNonTerminalOccurrence($cron)) {
+                return true;
+            }
+        } elseif ($this->hasNonTerminalOccurrence($cron, $protectedChatId)) {
+            return true;
         }
 
-        return $this->hasNonTerminalOccurrence($cron, $protectedChatId);
+        $occurrences = ChatCronOccurrence::query()
+            ->where('cron_id', $cron->getKey())
+            ->whereIn('status', [
+                ChatCronOccurrenceStatus::Delivered->value,
+                ChatCronOccurrenceStatus::Failed->value,
+                ChatCronOccurrenceStatus::Cancelled->value,
+            ])
+            ->when($protectedChatId !== $cron->origin_chat_id, fn ($query) => $query->where('destination_chat_id', $protectedChatId))
+            ->get();
+
+        foreach ($occurrences as $occurrence) {
+            if ($this->turnProtection->protectsOccurrence($cron, $occurrence)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function hasNonTerminalOccurrence(ChatCron $cron, ?string $destinationChatId = null): bool

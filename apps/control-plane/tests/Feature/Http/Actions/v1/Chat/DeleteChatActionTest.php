@@ -80,6 +80,28 @@ describe('Delete Chat endpoint', function (): void {
             ->and(ContentCleanupIntent::query()->count())->toBe(0);
     });
 
+    it('rejects deletion for a terminal cron receipt with a running turn when its guard row is missing', function (): void {
+        $project = $this->projectFor($this->companyAdmin($this->createCompany()));
+        [, $token] = $this->projectKey($project);
+        [$workspace, , $chat] = $this->conversation($project);
+        $cron = ChatCron::factory()->forChat($chat)->cancelled()->create();
+        $occurrence = ChatCronOccurrence::factory()->delivered()->create([
+            'cron_id' => $cron->getKey(),
+            'turn_id' => 'turn-chat-delete-active-terminal',
+            'dispatch_mode' => 'turn_started',
+        ]);
+        cronRunningTurn($workspace, $chat, $cron->api_key_id, $occurrence->turn_id);
+
+        $this->withToken($token)
+            ->deleteJson('/api/v1/workspaces/'.$workspace->getKey().'/chats/'.$chat->getKey())
+            ->assertStatus(409)
+            ->assertJsonPath('error.type', 'conflict');
+
+        expect($chat->fresh()->deleted_at)->toBeNull()
+            ->and(ContentCleanupIntent::query()->count())->toBe(0)
+            ->and(DB::table('chat_cron_guards')->where('protected_chat_id', $chat->getKey())->exists())->toBeFalse();
+    });
+
     it('purges cron prompts and occurrence snapshots when deletion is allowed', function (): void {
         $project = $this->projectFor($this->companyAdmin($this->createCompany()));
         [, $token] = $this->projectKey($project);

@@ -2,16 +2,21 @@
 
 declare(strict_types=1);
 
+use App\Models\ApiKey;
 use App\Models\Chat;
 use App\Models\ChatCron;
 use App\Models\ChatCronGuard;
 use App\Models\ChatCronOccurrence;
+use App\Models\Team;
 use App\Models\User;
 use App\Models\Workspace;
 use App\Services\ChatCron\ChatCronGuardService;
+use App\Services\ChatCron\ChatCronTurnProtection;
+use App\Services\ChatCron\Enums\ChatCronDispatchMode;
 use App\Services\ChatCron\Enums\ChatCronOccurrenceStatus;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 function chatCronGuardDeleteFails(callable $callback): bool
 {
@@ -381,4 +386,252 @@ describe('ChatCronGuardService', function (): void {
         expect($guardLock)->not->toBeFalse();
         expect($cronLock)->toBeLessThan($guardLock);
     });
+
+    it('uses the occurrence target mode snapshot for running turn protection after a cron patch', function (string $snapshotMode, string $patchedMode): void {
+        $origin = Chat::factory()->create();
+        $cron = ChatCron::factory()->forChat($origin)->cancelled()->create(['mode' => $snapshotMode]);
+        $destination = $snapshotMode === 'new_chat'
+            ? Chat::factory()->create([
+                'workspace_id' => $cron->workspace_id,
+                'project_id' => $cron->project_id,
+                'team_id' => $cron->team_id,
+            ])
+            : null;
+        $targetChat = $destination ?? $origin;
+        $turnId = 'turn-snapshot-'.$snapshotMode;
+        $occurrence = ChatCronOccurrence::factory()->delivered()->create([
+            'cron_id' => $cron->getKey(),
+            'destination_chat_id' => $destination?->getKey(),
+            'settings' => ['target_mode' => $snapshotMode],
+            'turn_id' => $turnId,
+            'dispatch_mode' => ChatCronDispatchMode::TurnStarted->value,
+        ]);
+        cronRunningTurn($cron->workspace, $targetChat, $cron->api_key_id, $turnId);
+        DB::table('execution_turn_journal')->where('turn_id', $turnId)->update(['lease_expires_at' => now()->subMinute()]);
+
+        $eligibleOccurrence = ChatCronOccurrence::factory()->delivered()->create([
+            'cron_id' => $cron->getKey(),
+            'scheduled_at' => now()->addMinute(),
+            'destination_chat_id' => $destination?->getKey(),
+            'execution_api_key_id' => null,
+            'settings' => ['target_mode' => $snapshotMode],
+            'turn_id' => null,
+        ]);
+        DB::table('chat_cron_occurrences')
+            ->where('id', $eligibleOccurrence->getKey())
+            ->update(['updated_at' => now()->subDays(40)]);
+
+        $cron->forceFill(['mode' => $patchedMode])->save();
+        chatCronGuardService()->protect($cron);
+
+        if ($destination !== null) {
+            chatCronGuardService()->protect($cron, $destination->getKey());
+        }
+
+        $protection = app(ChatCronTurnProtection::class);
+        $releasableChatIds = $protection->releasableGuardChatIds(10)->all();
+
+        expect($protection->protectsOccurrence($cron->fresh(), $occurrence->fresh()))->toBeTrue()
+            ->and($releasableChatIds)->not->toContain($origin->getKey());
+
+        if ($destination !== null) {
+            expect($releasableChatIds)->not->toContain($destination->getKey());
+        }
+    })->with([
+        'new chat snapshot after patch to same chat' => ['new_chat', 'same_chat'],
+        'same chat snapshot after patch to new chat' => ['same_chat', 'new_chat'],
+    ]);
+
+    it('retains source and destination guards for a delivered occurrence with a running turn after its lease expires', function (): void {
+        $origin = Chat::factory()->create();
+        $cron = ChatCron::factory()->forChat($origin)->newChat()->cancelled()->create();
+        $destination = Chat::factory()->create([
+            'workspace_id' => $cron->workspace_id,
+            'project_id' => $cron->project_id,
+            'team_id' => $cron->team_id,
+        ]);
+        $occurrence = ChatCronOccurrence::factory()->delivered()->create([
+            'cron_id' => $cron->getKey(),
+            'destination_chat_id' => $destination->getKey(),
+            'turn_id' => 'turn-running-destination',
+            'dispatch_mode' => ChatCronDispatchMode::TurnStarted->value,
+        ]);
+        cronRunningTurn($cron->workspace, $destination, $cron->api_key_id, $occurrence->turn_id);
+        DB::table('execution_turn_journal')->where('turn_id', $occurrence->turn_id)->update(['lease_expires_at' => now()->subMinute()]);
+
+        chatCronGuardService()->protect($cron);
+        chatCronGuardService()->protect($cron, $destination->getKey());
+
+        expect(chatCronGuardService()->release($cron))->toBe(0)
+            ->and(chatCronGuardService()->isProtected($cron->origin_chat_id))->toBeTrue()
+            ->and(chatCronGuardService()->isProtected($destination->getKey()))->toBeTrue();
+    });
+
+    it('uses the injected execution key rather than the revoked origin key for turn protection after its creator is deleted', function (): void {
+        $chat = Chat::factory()->create();
+        $cron = ChatCron::factory()->forChat($chat)->cancelled()->create();
+        $creator = User::factory()->create();
+        $executionKey = ApiKey::factory()->create(['project_id' => $cron->project_id]);
+        $occurrence = ChatCronOccurrence::factory()->delivered()->create([
+            'cron_id' => $cron->getKey(),
+            'execution_api_key_id' => $executionKey->getKey(),
+            'turn_id' => 'turn-injected-by-second-key',
+            'dispatch_mode' => ChatCronDispatchMode::TurnInjected->value,
+        ]);
+        cronRunningTurn($cron->workspace, $chat, $executionKey->getKey(), $occurrence->turn_id);
+        $cron->apiKey->forceFill(['revoked_at' => now(), 'created_by_user_id' => $creator->getKey()])->save();
+        $creator->delete();
+        chatCronGuardService()->protect($cron);
+
+        expect(chatCronGuardService()->release($cron))->toBe(0)
+            ->and(chatCronGuardService()->isProtected($chat->getKey()))->toBeTrue();
+    });
+
+    it('keeps a terminal occurrence protected by a scoped open usage record without a journal row', function (): void {
+        $chat = Chat::factory()->create();
+        $cron = ChatCron::factory()->forChat($chat)->cancelled()->create();
+        $occurrence = ChatCronOccurrence::factory()->delivered()->create([
+            'cron_id' => $cron->getKey(),
+            'turn_id' => 'turn-open-usage-without-journal',
+            'dispatch_mode' => ChatCronDispatchMode::TurnStarted->value,
+        ]);
+        cronRunningTurn($cron->workspace, $chat, $cron->api_key_id, $occurrence->turn_id);
+        DB::table('execution_turn_journal')->where('turn_id', $occurrence->turn_id)->delete();
+        DB::table('chat_cron_occurrences')->where('id', $occurrence->getKey())->update(['updated_at' => now()->subDays(5)]);
+        chatCronGuardService()->protect($cron);
+
+        expect(chatCronGuardService()->release($cron))->toBe(0)
+            ->and(chatCronGuardService()->isProtected($chat->getKey()))->toBeTrue();
+    });
+
+    it('keeps old delivered and failed receipts protected by an open usage scope with a close request and no journal', function (string $status): void {
+        $chat = Chat::factory()->create();
+        $cron = ChatCron::factory()->forChat($chat)->cancelled()->create();
+        $executionKey = ApiKey::factory()->create(['project_id' => $cron->project_id]);
+        $occurrence = ChatCronOccurrence::factory()->create([
+            'cron_id' => $cron->getKey(),
+            'status' => $status,
+            'execution_api_key_id' => $executionKey->getKey(),
+            'turn_id' => 'turn-close-open-'.$status,
+            'dispatch_mode' => ChatCronDispatchMode::TurnInjected->value,
+        ]);
+        DB::table('chat_cron_occurrences')->where('id', $occurrence->getKey())->update(['updated_at' => now()->subDays(40)]);
+        cronRunningTurn($cron->workspace, $chat, $executionKey->getKey(), $occurrence->turn_id);
+        DB::table('execution_turn_journal')
+            ->where('turn_id', $occurrence->turn_id)
+            ->where('api_key_id', $executionKey->getKey())
+            ->delete();
+        DB::table('ai_usage_scopes')
+            ->where('origin_id', $occurrence->turn_id)
+            ->where('api_key_id', $executionKey->getKey())
+            ->update(['close_requested_at' => now()]);
+
+        $protection = app(ChatCronTurnProtection::class);
+        $deletionStatus = null;
+
+        try {
+            chatCronGuardService()->assertDeletableChats([$chat->getKey()]);
+        } catch (HttpException $exception) {
+            $deletionStatus = $exception->getStatusCode();
+        }
+
+        expect($deletionStatus)->toBe(409)
+            ->and(ChatCronGuard::query()->where('protected_chat_id', $chat->getKey())->exists())->toBeFalse()
+            ->and($protection->protectsOccurrence($cron, $occurrence->fresh()))->toBeTrue();
+
+        chatCronGuardService()->protect($cron);
+
+        expect(chatCronGuardService()->release($cron))->toBe(0)
+            ->and(chatCronGuardService()->isProtected($chat->getKey()))->toBeTrue();
+    })->with(['delivered', 'failed']);
+
+    it('keeps terminal occurrences during the bounded missing admission grace and releases them afterwards', function (): void {
+        $chat = Chat::factory()->create();
+        $cron = ChatCron::factory()->forChat($chat)->cancelled()->create();
+        $occurrence = ChatCronOccurrence::factory()->delivered()->create([
+            'cron_id' => $cron->getKey(),
+            'turn_id' => 'turn-missing-admission-proof',
+            'dispatch_mode' => ChatCronDispatchMode::TurnStarted->value,
+        ]);
+        chatCronGuardService()->protect($cron);
+
+        expect(chatCronGuardService()->release($cron))->toBe(0)
+            ->and(chatCronGuardService()->isProtected($chat->getKey()))->toBeTrue();
+
+        DB::table('chat_cron_occurrences')->where('id', $occurrence->getKey())->update(['updated_at' => now()->subSeconds(301)]);
+
+        expect(chatCronGuardService()->release($cron))->toBe(1)
+            ->and(chatCronGuardService()->isProtected($chat->getKey()))->toBeFalse();
+    });
+
+    it('does not let a different turn on the same chat pin a terminal occurrence', function (): void {
+        $chat = Chat::factory()->create();
+        $cron = ChatCron::factory()->forChat($chat)->cancelled()->create();
+        $occurrence = ChatCronOccurrence::factory()->delivered()->create([
+            'cron_id' => $cron->getKey(),
+            'turn_id' => 'turn-old-occurrence',
+            'dispatch_mode' => ChatCronDispatchMode::TurnStarted->value,
+        ]);
+        DB::table('chat_cron_occurrences')->where('id', $occurrence->getKey())->update(['updated_at' => now()->subSeconds(301)]);
+        cronRunningTurn($cron->workspace, $chat, $cron->api_key_id, 'turn-later-execution');
+        chatCronGuardService()->protect($cron);
+
+        expect(chatCronGuardService()->release($cron))->toBe(1)
+            ->and(chatCronGuardService()->isProtected($chat->getKey()))->toBeFalse();
+    });
+
+    it('does not treat a journal from another tenant scope as the occurrence execution', function (string $mismatch): void {
+        $chat = Chat::factory()->create();
+        $cron = ChatCron::factory()->forChat($chat)->cancelled()->create();
+        $executionKey = ApiKey::factory()->create(['project_id' => $cron->project_id]);
+        $occurrence = ChatCronOccurrence::factory()->delivered()->create([
+            'cron_id' => $cron->getKey(),
+            'execution_api_key_id' => $executionKey->getKey(),
+            'turn_id' => 'turn-scope-mismatch',
+            'dispatch_mode' => ChatCronDispatchMode::TurnInjected->value,
+        ]);
+        DB::table('chat_cron_occurrences')->where('id', $occurrence->getKey())->update(['updated_at' => now()->subSeconds(301)]);
+
+        [$journalWorkspace, $journalChat, $journalKey] = match ($mismatch) {
+            'key' => [$cron->workspace, $chat, $cron->api_key_id],
+            'workspace' => (function () use ($cron, $executionKey): array {
+                $workspace = Workspace::factory()->create(['project_id' => $cron->project_id]);
+
+                return [$workspace, Chat::factory()->create([
+                    'workspace_id' => $workspace->getKey(),
+                    'project_id' => $cron->project_id,
+                    'team_id' => $cron->team_id,
+                ]), $executionKey->getKey()];
+            })(),
+            'chat' => [$cron->workspace, Chat::factory()->create([
+                'workspace_id' => $cron->workspace_id,
+                'project_id' => $cron->project_id,
+                'team_id' => $cron->team_id,
+            ]), $executionKey->getKey()],
+            'team' => [$cron->workspace, Chat::factory()->create([
+                'workspace_id' => $cron->workspace_id,
+                'project_id' => $cron->project_id,
+                'team_id' => Team::factory()->create(['project_id' => $cron->project_id])->getKey(),
+            ]), $executionKey->getKey()],
+            'project' => (function (): array {
+                $workspace = Workspace::factory()->create();
+                $foreignChat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
+                $foreignKey = ApiKey::factory()->create(['project_id' => $workspace->project_id]);
+
+                return [$workspace, $foreignChat, $foreignKey->getKey()];
+            })(),
+        };
+
+        cronRunningTurn($journalWorkspace, $journalChat, $journalKey, $occurrence->turn_id);
+        chatCronGuardService()->protect($cron);
+
+        expect(chatCronGuardService()->release($cron))->toBe(1)
+            ->and(chatCronGuardService()->isProtected($chat->getKey()))->toBeFalse();
+    })->with([
+        'wrong key' => 'key',
+        'wrong workspace' => 'workspace',
+        'wrong chat' => 'chat',
+        'wrong team' => 'team',
+        'wrong project' => 'project',
+    ]);
 });

@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Jobs\PruneChatContexts;
+use App\Models\ApiKey;
 use App\Models\Chat;
 use App\Models\ChatCron;
 use App\Models\ChatCronOccurrence;
@@ -92,6 +93,58 @@ describe('Prune chat contexts with chat crons', function (): void {
 
         expect(DB::table('chat_contexts')->where('chat_id', $chat->getKey())->exists())->toBeTrue();
     });
+
+    it('keeps a terminal occurrence context with a running turn even when its guard row is missing', function (): void {
+        $this->freezeTime();
+
+        $chat = pruneContextChat();
+        $cron = ChatCron::factory()->forChat($chat)->cancelled()->create();
+        $occurrence = ChatCronOccurrence::factory()->delivered()->create([
+            'cron_id' => $cron->getKey(),
+            'turn_id' => 'turn-prune-active-terminal',
+            'dispatch_mode' => 'turn_started',
+        ]);
+        cronRunningTurn($cron->workspace, $chat, $cron->api_key_id, $occurrence->turn_id);
+        insertPrunableContext($chat, now()->subDays(30));
+
+        pruneChatContexts();
+
+        expect(DB::table('chat_contexts')->where('chat_id', $chat->getKey())->exists())->toBeTrue()
+            ->and(DB::table('chat_cron_guards')->where('protected_chat_id', $chat->getKey())->exists())->toBeFalse();
+    });
+
+    it('keeps prunable contexts for old delivered and failed receipts with close-requested open usage and no journal', function (string $status): void {
+        $this->freezeTime();
+
+        $chat = pruneContextChat();
+        $cron = ChatCron::factory()->forChat($chat)->cancelled()->create();
+        $executionKey = ApiKey::factory()->create(['project_id' => $cron->project_id]);
+        $occurrence = ChatCronOccurrence::factory()->create([
+            'cron_id' => $cron->getKey(),
+            'status' => $status,
+            'execution_api_key_id' => $executionKey->getKey(),
+            'turn_id' => 'turn-prune-close-request-'.$status,
+            'dispatch_mode' => 'turn_injected',
+        ]);
+        cronRunningTurn($cron->workspace, $chat, $executionKey->getKey(), $occurrence->turn_id);
+        DB::table('execution_turn_journal')
+            ->where('turn_id', $occurrence->turn_id)
+            ->where('api_key_id', $executionKey->getKey())
+            ->delete();
+        DB::table('ai_usage_scopes')
+            ->where('origin_id', $occurrence->turn_id)
+            ->where('api_key_id', $executionKey->getKey())
+            ->update(['close_requested_at' => now()]);
+        DB::table('chat_cron_occurrences')->where('id', $occurrence->getKey())->update(['updated_at' => now()->subDays(40)]);
+        insertPrunableContext($chat, now()->subDays(30));
+
+        pruneChatContexts();
+
+        expect(DB::table('chat_contexts')->where('chat_id', $chat->getKey())->exists())->toBeTrue()
+            ->and(DB::table('chat_cron_guards')->where('protected_chat_id', $chat->getKey())->exists())->toBeFalse()
+            ->and(DB::table('execution_turn_journal')->where('turn_id', $occurrence->turn_id)->exists())->toBeFalse()
+            ->and(DB::table('ai_usage_scopes')->where('origin_id', $occurrence->turn_id)->where('status', 'open')->value('close_requested_at'))->not->toBeNull();
+    })->with(['delivered', 'failed']);
 
     it('keeps contexts that are still pending delivery targets or origins', function (): void {
         $this->freezeTime();

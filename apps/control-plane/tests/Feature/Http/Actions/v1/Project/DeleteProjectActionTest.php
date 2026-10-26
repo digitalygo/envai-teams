@@ -85,7 +85,7 @@ describe('Delete Project endpoint', function (): void {
 
         $activeCron->forceFill(['status' => 'cancelled', 'prompt' => ''])->save();
         $pendingCron = ChatCron::factory()->forChat($chat)->cancelled()->create(['prompt' => '']);
-        ChatCronOccurrence::factory()->create([
+        $pendingOccurrence = ChatCronOccurrence::factory()->create([
             'cron_id' => $pendingCron->getKey(),
             'status' => 'admitted',
             'execution_api_key_id' => $pendingCron->api_key_id,
@@ -96,6 +96,14 @@ describe('Delete Project endpoint', function (): void {
         $this->actingAs($admin)
             ->deleteJson('/api/v1/projects/'.$project->getKey())
             ->assertStatus(409);
+
+        $pendingOccurrence->forceFill(['status' => 'delivered', 'prompt' => null])->save();
+        cronRunningTurn($workspace, $chat, $pendingCron->api_key_id, $pendingOccurrence->turn_id);
+
+        $this->actingAs($admin)
+            ->deleteJson('/api/v1/projects/'.$project->getKey())
+            ->assertStatus(409)
+            ->assertJsonPath('error.type', 'conflict');
 
         expect(Project::query()->whereKey($project->getKey())->exists())->toBeTrue()
             ->and($workspace->fresh()->deleted_at)->toBeNull()

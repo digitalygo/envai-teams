@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Jobs;
 
+use App\Services\ChatCron\ChatCronTurnProtection;
 use App\Services\ChatCron\Enums\ChatCronOccurrenceStatus;
 use App\Services\ChatCron\Enums\ChatCronStatus;
 use Illuminate\Bus\Queueable;
@@ -66,9 +67,13 @@ final class PruneChatContexts implements ShouldQueue
                         return 0;
                     }
 
+                    $turnProtectedChatIds = $cronTablesPresent
+                        ? app(ChatCronTurnProtection::class)->protectedChatIds($locked)
+                        : [];
                     $contexts = DB::table('chat_contexts')
                         ->whereIn('chat_id', $locked)
-                        ->where('updated_at', '<', $cutoff);
+                        ->where('updated_at', '<', $cutoff)
+                        ->when($turnProtectedChatIds !== [], fn ($query) => $query->whereNotIn('chat_id', $turnProtectedChatIds));
 
                     if ($cronTablesPresent) {
                         $nonTerminal = ChatCronOccurrenceStatus::nonTerminalValues();
