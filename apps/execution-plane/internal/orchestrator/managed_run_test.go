@@ -30,7 +30,7 @@ func (d *managedDomain) Call(_ context.Context, a wiki.Actor, action string, arg
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.calls = append(d.calls, action)
-	if a.Phase != "inbox" {
+	if a.Role() == "" {
 		return errors.New("untrusted role")
 	}
 	if output != nil {
@@ -45,6 +45,16 @@ func managedActor() wiki.Actor {
 
 func managedInboxFile() wiki.AssignedFile {
 	return wiki.AssignedFile{ID: "file", Path: "inbox/file.md", ClassificationStatus: "new_category", SummaryDescription: "prepared summary"}
+}
+
+func managedOutboxActor() wiki.Actor {
+	actor := managedActor()
+	actor.Phase = "outbox"
+	return actor
+}
+
+func managedOutboxFile() wiki.AssignedFile {
+	return wiki.AssignedFile{ID: "file", Path: "outbox/file.md"}
 }
 
 func TestManagedRuntimeSequentialForegroundAndInjectedDispatch(t *testing.T) {
@@ -75,16 +85,16 @@ func TestManagedRuntimeSequentialForegroundAndInjectedDispatch(t *testing.T) {
 			}
 		}
 		if childCalls == 1 {
-			return ProviderResponse{Message: AssistantMessage{ToolCalls: []ToolCall{{ID: "inject", Name: "wiki_delete_artifact", Arguments: `{"artifact_id":"x","expected_revision":1}`}, {ID: "valid", Name: "wiki_confirm_inbox_file", Arguments: `{"path":"inbox/file.md"}`}}}}, nil
+			return ProviderResponse{Message: AssistantMessage{ToolCalls: []ToolCall{{ID: "inject", Name: "wiki_create_artifact", Arguments: `{"mutation_id":"x","path":"artifacts/x.md","content":"x"}`}, {ID: "valid", Name: "wiki_confirm_outbox_file", Arguments: `{"file_id":"file"}`}}}}, nil
 		}
 		return ProviderResponse{Message: AssistantMessage{Content: "indexed"}}, nil
 	})
 	runner := &ManagedRunner{Provider: provider, Wiki: &wiki.Service{Domain: domain}, SupervisorModel: "supervisor-model", SubagentModel: "subagent-model"}
-	err := runner.RunFile(context.Background(), managedActor(), managedInboxFile())
+	err := runner.RunFile(context.Background(), managedOutboxActor(), managedOutboxFile())
 	if err == nil || !strings.Contains(err.Error(), "already been delegated") {
 		t.Fatalf("multiple delegation not explicitly rejected: %v", err)
 	}
-	if strings.Join(order, ",") != "root,child,child" || strings.Join(domain.calls, ",") != "confirm_inbox_file" {
+	if strings.Join(order, ",") != "root,child,child" || strings.Join(domain.calls, ",") != "confirm_outbox_file" {
 		t.Fatal(order, domain.calls)
 	}
 }
@@ -104,7 +114,7 @@ func TestManagedBackgroundDeniedBeforeAnySubagent(t *testing.T) {
 		return ProviderResponse{Message: AssistantMessage{Content: "done"}}, nil
 	})
 	runner := &ManagedRunner{Provider: provider, Wiki: &wiki.Service{Domain: domain}, SupervisorModel: "supervisor-model", SubagentModel: "subagent-model"}
-	if err := runner.RunFile(context.Background(), managedActor(), managedInboxFile()); err == nil || len(domain.calls) != 0 {
+	if err := runner.RunFile(context.Background(), managedOutboxActor(), managedOutboxFile()); err == nil || len(domain.calls) != 0 {
 		t.Fatal("background delegation accepted", err)
 	}
 	if err := runner.RunFile(context.Background(), wiki.Actor{}, wiki.AssignedFile{}); err == nil {
@@ -131,12 +141,12 @@ func TestManagedValidRuntimeAndDomainFailure(t *testing.T) {
 					return ProviderResponse{}, errors.New("fake provider failed")
 				}
 				if child == 1 {
-					return ProviderResponse{Message: AssistantMessage{ToolCalls: []ToolCall{{ID: "c", Name: "wiki_confirm_inbox_file", Arguments: `{"path":"inbox/file.md"}`}}}}, nil
+					return ProviderResponse{Message: AssistantMessage{ToolCalls: []ToolCall{{ID: "c", Name: "wiki_confirm_outbox_file", Arguments: `{"file_id":"file"}`}}}}, nil
 				}
 				return ProviderResponse{Message: AssistantMessage{Content: "done"}}, nil
 			})
 			runner := &ManagedRunner{Provider: provider, Wiki: &wiki.Service{Domain: domain}, SupervisorModel: "supervisor-model", SubagentModel: "subagent-model"}
-			err := runner.RunFile(context.Background(), managedActor(), managedInboxFile())
+			err := runner.RunFile(context.Background(), managedOutboxActor(), managedOutboxFile())
 			if (err != nil) != fail {
 				t.Fatal(err)
 			}
@@ -145,7 +155,7 @@ func TestManagedValidRuntimeAndDomainFailure(t *testing.T) {
 }
 
 func TestManagedRuntimeUsesRoleModelsWithUsageScopes(t *testing.T) {
-	for _, role := range []string{"inbox", "outbox"} {
+	for _, role := range []string{"outbox"} {
 		t.Run(role, func(t *testing.T) {
 			calls := []string{}
 			supervisorCalls := 0
@@ -161,12 +171,8 @@ func TestManagedRuntimeUsesRoleModelsWithUsageScopes(t *testing.T) {
 				}
 				return ProviderResponse{Message: AssistantMessage{Content: "indexed"}}, nil
 			})
-			actor := managedActor()
-			actor.Phase = role
-			file := managedInboxFile()
-			if role == "outbox" {
-				file = wiki.AssignedFile{ID: "file", Path: "inbox/file.md"}
-			}
+			actor := managedOutboxActor()
+			file := managedOutboxFile()
 			runner := &ManagedRunner{Provider: provider, Wiki: &wiki.Service{Domain: &managedDomain{}}, SupervisorModel: "supervisor-model", SubagentModel: "subagent-model"}
 			if err := runner.RunFile(context.Background(), actor, file); err != nil {
 				t.Fatal(err)
@@ -191,7 +197,7 @@ func TestManagedRuntimeRejectsMissingRoleModelsBeforeProvider(t *testing.T) {
 		"no wiki service": {Provider: provider, SupervisorModel: "supervisor-model", SubagentModel: "subagent-model"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := runner.RunFile(context.Background(), managedActor(), wiki.AssignedFile{ID: "file"}); err == nil {
+			if err := runner.RunFile(context.Background(), managedOutboxActor(), wiki.AssignedFile{ID: "file"}); err == nil {
 				t.Fatal("incomplete managed runtime accepted")
 			}
 		})
@@ -248,50 +254,19 @@ func TestWikiToolMatrixSchemasAndReservedCollision(t *testing.T) {
 	}
 }
 
-func TestManagedChildRequiresAssignedCategoryForRawOperations(t *testing.T) {
-	cases := []struct {
-		name    string
-		file    wiki.AssignedFile
-		args    string
-		allowed bool
-	}{
-		{name: "create assigned", file: wiki.AssignedFile{ID: "file", ClassificationStatus: "assigned", CategoryID: "cat", SummaryDescription: "summary"}, args: `{"file_id":"file","name":"Topic","description":"Category","entry_description":"summary"}`},
-		{name: "upsert new category", file: wiki.AssignedFile{ID: "file", ClassificationStatus: "new_category", SummaryDescription: "summary"}, args: `{"file_id":"file","category_id":"cat","description":"summary"}`},
-		{name: "upsert pending", file: wiki.AssignedFile{ID: "file"}, args: `{"file_id":"file","category_id":"cat","description":"summary"}`},
-		{name: "upsert mismatched", file: wiki.AssignedFile{ID: "file", ClassificationStatus: "assigned", CategoryID: "cat"}, args: `{"file_id":"file","category_id":"other","description":"summary"}`},
-		{name: "upsert assigned", file: wiki.AssignedFile{ID: "file", ClassificationStatus: "assigned", CategoryID: "cat"}, args: `{"file_id":"file","category_id":"cat","description":"summary"}`, allowed: true},
+func TestManagedInboxCannotUseLegacyChildWriter(t *testing.T) {
+	calls := 0
+	runner := &ManagedRunner{
+		Provider: managedProviderFunc(func(context.Context, string, []Message, []Tool) (ProviderResponse, error) {
+			calls++
+			return ProviderResponse{}, errors.New("inbox must use its fixed proposal team")
+		}),
+		Wiki:            &wiki.Service{Domain: &managedDomain{}},
+		SupervisorModel: "supervisor",
+		SubagentModel:   "subagent",
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			calls := []string{}
-			domain := ordinaryWikiDomain(func(_ context.Context, _ wiki.Actor, action string, _, output any) error {
-				calls = append(calls, action)
-				if output == nil {
-					return nil
-				}
-				encoded, _ := json.Marshal(map[string]any{"category_id": "cat", "entry_id": "entry", "type": "raw"})
-				return json.Unmarshal(encoded, output)
-			})
-			responses := 0
-			provider := managedProviderFunc(func(context.Context, string, []Message, []Tool) (ProviderResponse, error) {
-				responses++
-				if responses == 1 {
-					name := "wiki_upsert_raw_reference"
-					if tc.name == "create assigned" {
-						name = "wiki_create_category_with_raw"
-					}
-					return ProviderResponse{Message: AssistantMessage{ToolCalls: []ToolCall{{ID: "call", Name: name, Arguments: tc.args}}}}, nil
-				}
-				return ProviderResponse{Message: AssistantMessage{Content: "done"}}, nil
-			})
-			runner := &ManagedRunner{Provider: provider, Wiki: &wiki.Service{Domain: domain}, SupervisorModel: "supervisor", SubagentModel: "subagent"}
-			if _, err := runner.runChild(context.Background(), managedActor(), tc.file); err != nil {
-				t.Fatal(err)
-			}
-			if tc.allowed != (len(calls) == 1) {
-				t.Fatalf("domain calls = %v allowed=%v", calls, tc.allowed)
-			}
-		})
+	if _, err := runner.runChild(context.Background(), managedActor(), managedInboxFile()); err == nil || calls != 0 {
+		t.Fatal("legacy inbox child was allowed to write", err, calls)
 	}
 }
 

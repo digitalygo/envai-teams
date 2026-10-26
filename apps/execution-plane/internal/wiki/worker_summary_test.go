@@ -253,6 +253,55 @@ func TestPGWorkerReusesLegacyReadySummaryVerbatimWithoutInference(t *testing.T) 
 	}
 }
 
+func TestPGWorkerNewCategoryRunnerReceivesSummarySourceBinding(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		hasChecksum    bool
+		sourceRevision int64
+		wantStatus     string
+		wantCode       string
+		wantRun        bool
+	}{
+		{name: "matching snapshot revision", hasChecksum: true, sourceRevision: 1, wantStatus: "succeeded", wantRun: true},
+		{name: "stale checkpoint revision", hasChecksum: true, sourceRevision: 2, wantStatus: "failed", wantCode: "summary_source_changed"},
+		{name: "missing source checksum", sourceRevision: 1, wantStatus: "failed", wantCode: "summary_checkpoint_invalid"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			id, op, fixture, worker := assignedInboxWorker(t)
+			description := "\tAuthoritative description stays exact. \n\n "
+			checksum := ""
+			if test.hasChecksum {
+				checksum = pipelineChecksum(id)
+			}
+			mustExec(t, fixture.q.DB.(*pgxpool.Pool), `UPDATE wiki_operation_files SET classification_status='new_category' WHERE operation_id=$1 AND file_id=$2`, op.Actor.OperationID, id)
+			fixture.summary[id] = &SummaryCheckpoint{Status: "ready", SourceChecksum: checksum, SourceRevision: test.sourceRevision, Model: DefaultSummaryModel, PromptVersion: DefaultSummaryPromptVersion, OwnerNonce: usage.ID("wsn_"), InvocationID: "ainv_ready", Description: description}
+			fixture.saveSummary(op.Actor.OperationID, id)
+			var received AssignedFile
+			runs := 0
+			worker.Runner = runnerFunc(func(_ context.Context, _ Actor, file AssignedFile) error {
+				runs++
+				received = file
+				fixture.references[id] = true
+				return nil
+			})
+			if err := worker.Process(context.Background(), op); err != nil {
+				t.Fatal(err)
+			}
+			status, code := inboxFileStatus(t, fixture.q, op.Actor.OperationID, id)
+			if status != test.wantStatus || code != test.wantCode {
+				t.Fatalf("status=%s code=%s", status, code)
+			}
+			if test.wantRun {
+				if runs != 1 || received.SourceChecksum != checksum || received.Revision != test.sourceRevision || received.SummaryDescription != description {
+					t.Fatalf("runner received %+v after %d runs", received, runs)
+				}
+			} else if runs != 0 {
+				t.Fatalf("stale summary reached runner %d times", runs)
+			}
+		})
+	}
+}
+
 func TestPGWorkerKeepsStoredLegacyPolicyForInflightCompletionAndFailure(t *testing.T) {
 	for _, test := range []struct {
 		name       string

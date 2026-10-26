@@ -2,6 +2,8 @@ package wiki_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -42,14 +45,38 @@ type crossState struct {
 }
 
 type crossMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-	Calls   []struct {
+	Role       string `json:"role"`
+	Content    string `json:"content"`
+	ToolCallID string `json:"tool_call_id"`
+	Calls      []struct {
 		ID       string `json:"id"`
 		Function struct {
-			Name string `json:"name"`
+			Name      string `json:"name"`
+			Arguments string `json:"arguments"`
 		} `json:"function"`
 	} `json:"tool_calls"`
+}
+
+type crossProviderTool struct {
+	Type     string `json:"type"`
+	Function struct {
+		Name string `json:"name"`
+	} `json:"function"`
+}
+
+type crossProviderRequest struct {
+	Model    string              `json:"model"`
+	Messages []crossMessage      `json:"messages"`
+	Tools    []crossProviderTool `json:"tools"`
+}
+
+const crossSyntheticSummaryDescription = "Synthetic catalog description of the complete source."
+
+type crossInboxMetadata struct {
+	FileID             string          `json:"file_id"`
+	SourceRevision     int64           `json:"source_revision"`
+	SourceChecksum     string          `json:"source_checksum"`
+	SummaryDescription json.RawMessage `json:"summary_description"`
 }
 
 func TestCrossRuntimeWikiLifecycle(t *testing.T) {
@@ -74,6 +101,13 @@ func TestCrossRuntimeWikiLifecycle(t *testing.T) {
 	defer pool.Close()
 	var calls atomic.Int64
 	var providerFailure atomic.Value
+	var fixtureCallsMu sync.Mutex
+	summaryCallsByFile := map[string]int{}
+	proposalModelsByFile := map[string]map[string]int{}
+	inboxLeaderCallsByFile := map[string]int{}
+	inboxLeaderDelegationsByFile := map[string]int{}
+	inboxLeaderCreationsByFile := map[string]int{}
+	inboxProposerModels := [3]string{"fixture-proposer-one", "fixture-proposer-two", "fixture-proposer-three"}
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
@@ -118,11 +152,122 @@ func TestCrossRuntimeWikiLifecycle(t *testing.T) {
 			fail("unexpected provider path: " + r.URL.Path)
 			return
 		}
-		var request struct {
-			Messages []crossMessage `json:"messages"`
-		}
-		if json.NewDecoder(r.Body).Decode(&request) != nil || len(request.Messages) < 2 {
+		var request crossProviderRequest
+		if json.NewDecoder(r.Body).Decode(&request) != nil || request.Model == "" || len(request.Messages) < 2 || request.Messages[0].Role != "system" {
 			fail("bad chat request")
+			return
+		}
+		systemPrompt := crossSystemPrompt(request.Messages)
+		respond := func(message map[string]any) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": fmt.Sprintf("chat-%d", calls.Load()), "model": request.Model, "choices": []any{map[string]any{"message": message, "finish_reason": "stop"}}, "usage": map[string]any{"prompt_tokens": 1, "completion_tokens": 1, "cost": 0.001}})
+		}
+		toolResponse := func(name string, args map[string]any) map[string]any {
+			encoded, _ := json.Marshal(args)
+			return map[string]any{"role": "assistant", "content": "Done", "tool_calls": []any{map[string]any{"id": fmt.Sprintf("call-%d", calls.Load()), "type": "function", "function": map[string]any{"name": name, "arguments": string(encoded)}}}}
+		}
+		if request.Model == wiki.DefaultSummaryModel {
+			if len(request.Messages) != 2 || request.Messages[1].Role != "user" || len(request.Tools) != 0 || !strings.Contains(systemPrompt, "Write a complete plain-text catalog description") {
+				fail("incorrect summary request")
+				return
+			}
+			source, ok := crossSourceForContent(state, request.Messages[1].Content)
+			if !ok {
+				fail("summary request did not contain a complete known source")
+				return
+			}
+			fixtureCallsMu.Lock()
+			summaryCallsByFile[source.ID]++
+			fixtureCallsMu.Unlock()
+			respond(map[string]any{"role": "assistant", "content": crossSyntheticSummaryDescription})
+			return
+		}
+		if slot := crossProposalSlot(request.Model, inboxProposerModels); slot >= 0 {
+			var metadata crossInboxMetadata
+			if len(request.Messages) != 3 || request.Messages[1].Role != "user" || request.Messages[2].Role != "user" || len(request.Tools) != 0 || !strings.Contains(systemPrompt, "Propose one broad, reusable category name and description") || json.Unmarshal([]byte(request.Messages[1].Content), &metadata) != nil || !crossBoundInboxSource(state, metadata, request.Messages[2].Content) {
+				fail("incorrect inbox proposal request")
+				return
+			}
+			fixtureCallsMu.Lock()
+			if proposalModelsByFile[metadata.FileID] == nil {
+				proposalModelsByFile[metadata.FileID] = map[string]int{}
+			}
+			proposalModelsByFile[metadata.FileID][request.Model]++
+			fixtureCallsMu.Unlock()
+			proposal, err := json.Marshal(struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+			}{Name: fmt.Sprintf("Reusable knowledge proposal %d", slot+1), Description: fmt.Sprintf("A broad reusable subject for related knowledge and source records, proposal %d.", slot+1)})
+			if err != nil {
+				fail("could not encode inbox proposal")
+				return
+			}
+			respond(map[string]any{"role": "assistant", "content": string(proposal)})
+			return
+		}
+		if strings.Contains(systemPrompt, "managed inbox category leader") {
+			var metadata crossInboxMetadata
+			if request.Model != "fixture-supervisor" || len(request.Messages) < 3 || request.Messages[1].Role != "user" || request.Messages[2].Role != "user" || json.Unmarshal([]byte(request.Messages[1].Content), &metadata) != nil || !crossBoundInboxSource(state, metadata, request.Messages[2].Content) {
+				fail("incorrect inbox leader request")
+				return
+			}
+			fixtureCallsMu.Lock()
+			inboxLeaderCallsByFile[metadata.FileID]++
+			leaderCall := inboxLeaderCallsByFile[metadata.FileID]
+			fixtureCallsMu.Unlock()
+			if leaderCall == 1 {
+				if len(request.Messages) != 3 || !crossToolsMatch(request.Tools, "delegate_task") {
+					fail("inbox leader did not begin with delegation")
+					return
+				}
+				fixtureCallsMu.Lock()
+				inboxLeaderDelegationsByFile[metadata.FileID]++
+				fixtureCallsMu.Unlock()
+				respond(toolResponse("delegate_task", map[string]any{"file_id": metadata.FileID, "background": false}))
+				return
+			}
+			if leaderCall != 2 || !crossToolsMatch(request.Tools, "new_category", "report_problem") || len(request.Messages) != 5 || request.Messages[3].Role != "assistant" || len(request.Messages[3].Calls) != 1 || request.Messages[3].Calls[0].Function.Name != "delegate_task" || request.Messages[4].Role != "tool" || request.Messages[4].ToolCallID != request.Messages[3].Calls[0].ID {
+				fail("inbox leader did not receive one completed delegation")
+				return
+			}
+			var delegated struct {
+				FileID     string `json:"file_id"`
+				Background *bool  `json:"background"`
+			}
+			if json.Unmarshal([]byte(request.Messages[3].Calls[0].Function.Arguments), &delegated) != nil || delegated.FileID != metadata.FileID || delegated.Background == nil || *delegated.Background {
+				fail("inbox leader delegation was not fixed and foreground")
+				return
+			}
+			var proposals struct {
+				Proposals []struct {
+					Slot        int    `json:"slot"`
+					Name        string `json:"name"`
+					Description string `json:"description"`
+				} `json:"proposals"`
+			}
+			if json.Unmarshal([]byte(request.Messages[4].Content), &proposals) != nil || len(proposals.Proposals) != 3 {
+				fail("inbox leader did not receive three proposals")
+				return
+			}
+			for index, proposal := range proposals.Proposals {
+				if proposal.Slot != index+1 || strings.TrimSpace(proposal.Name) == "" || strings.TrimSpace(proposal.Description) == "" {
+					fail("inbox proposal slots were incomplete or unordered")
+					return
+				}
+			}
+			fixtureCallsMu.Lock()
+			inboxLeaderCreationsByFile[metadata.FileID]++
+			fixtureCallsMu.Unlock()
+			respond(toolResponse("new_category", map[string]any{"name": proposals.Proposals[0].Name, "description": proposals.Proposals[0].Description}))
+			return
+		}
+		supervisor := strings.Contains(systemPrompt, "maintenance supervisor")
+		outbox := strings.Contains(systemPrompt, "wiki outbox team")
+		if !supervisor && !outbox {
+			fail("unexpected chat system role or model: " + request.Model)
+			return
+		}
+		if request.Messages[1].Role != "user" || (supervisor && (request.Model != "fixture-supervisor" || !crossToolsMatch(request.Tools, "delegate_task"))) || (outbox && (request.Model != "fixture-subagent" || len(request.Tools) == 0)) {
+			fail("incorrect legacy outbox model or tools")
 			return
 		}
 		var assignment wiki.AssignedFile
@@ -145,27 +290,11 @@ func TestCrossRuntimeWikiLifecycle(t *testing.T) {
 		}
 		name := ""
 		args := map[string]any{}
-		supervisor := strings.Contains(request.Messages[0].Content, "maintenance supervisor")
-		outbox := strings.Contains(request.Messages[0].Content, "wiki outbox team")
 		switch {
 		case supervisor && lastTool == "":
 			name = "delegate_task"
 			args = map[string]any{"file_id": assignment.ID, "background": false}
 		case supervisor:
-		case !outbox && lastTool == "":
-			name = "wiki_read_source"
-			args = map[string]any{"file_id": assignment.ID}
-		case !outbox && lastTool == "wiki_read_source":
-			if assignment.CategoryID == "" {
-				name = "wiki_create_category_with_raw"
-				args = map[string]any{"file_id": assignment.ID, "name": "Facts", "description": "Synthetic integration facts", "entry_description": "Source fact"}
-			} else {
-				name = "wiki_upsert_raw_reference"
-				args = map[string]any{"file_id": assignment.ID, "category_id": assignment.CategoryID, "description": "Source fact"}
-			}
-		case !outbox && (lastTool == "wiki_create_category_with_raw" || lastTool == "wiki_upsert_raw_reference"):
-			name = "wiki_confirm_inbox_file"
-			args = map[string]any{"path": assignment.Path}
 		case outbox && lastTool == "":
 			name = "wiki_search_artifacts"
 			args = map[string]any{"query": assignment.ID}
@@ -211,7 +340,7 @@ func TestCrossRuntimeWikiLifecycle(t *testing.T) {
 			encoded, _ := json.Marshal(args)
 			message["tool_calls"] = []any{map[string]any{"id": fmt.Sprintf("call-%d", calls.Load()), "type": "function", "function": map[string]any{"name": name, "arguments": string(encoded)}}}
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": fmt.Sprintf("chat-%d", calls.Load()), "model": "fixture", "choices": []any{map[string]any{"message": message, "finish_reason": "stop"}}, "usage": map[string]any{"prompt_tokens": 1, "completion_tokens": 1, "cost": 0.001}})
+		respond(message)
 	}))
 	defer provider.Close()
 	recorder := &usage.PGRecorder{DB: pool}
@@ -222,7 +351,21 @@ func TestCrossRuntimeWikiLifecycle(t *testing.T) {
 		return fakesystem.NewManagedClient(actor.WorkspaceID, os.Getenv("WIKI_SMOKE_FFS_URL"), os.Getenv("WIKI_FFS_SERVICE_TOKEN"), nil)
 	}
 	queue := &wiki.Queue{DB: pool, Lease: 90 * time.Second}
-	worker := &wiki.Worker{Queue: queue, Service: service, Runner: &orchestrator.ManagedRunner{Provider: chatProvider, Wiki: service, Queue: queue, SupervisorModel: "fixture-supervisor", SubagentModel: "fixture-subagent"}}
+	worker := &wiki.Worker{
+		Queue:                queue,
+		Service:              service,
+		Summarizer:           &orchestrator.SummaryRunner{Provider: chatProvider, MaxInputBytes: 4 << 20},
+		SummaryModel:         wiki.DefaultSummaryModel,
+		SummaryPromptVersion: wiki.DefaultSummaryPromptVersion,
+		Runner: &orchestrator.ManagedRunner{
+			Provider:            chatProvider,
+			Wiki:                service,
+			Queue:               queue,
+			SupervisorModel:     "fixture-supervisor",
+			SubagentModel:       "fixture-subagent",
+			InboxProposerModels: inboxProposerModels,
+		},
+	}
 	run := func(expected string) {
 		t.Helper()
 		operation, claimErr := queue.Claim(ctx)
@@ -240,6 +383,82 @@ func TestCrossRuntimeWikiLifecycle(t *testing.T) {
 		}
 	}
 	run(state.Operation)
+	rows, err := pool.Query(ctx, `
+		SELECT f.file_id,COALESCE(f.source_summary->>'status',''),COALESCE(f.source_summary->>'description',''),COALESCE(e.id,''),COALESCE(e.description,'')
+		FROM wiki_operation_files f
+		LEFT JOIN wiki_category_entries e ON e.workspace_id=f.workspace_id AND e.target_id=f.file_id AND e.type='raw'
+		WHERE f.operation_id=$1 AND f.workspace_id=$2 AND f.phase='inbox' AND f.status='succeeded'
+		ORDER BY f.file_id,e.id`, state.Operation, state.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	processedRawEntries := 0
+	for rows.Next() {
+		var fileID, summaryStatus, summaryDescription, entryID, entryDescription string
+		if err = rows.Scan(&fileID, &summaryStatus, &summaryDescription, &entryID, &entryDescription); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		if summaryStatus != "ready" || summaryDescription != crossSyntheticSummaryDescription || entryID == "" || entryDescription != summaryDescription {
+			rows.Close()
+			t.Fatalf("RAW entry for source %s has summary status %q and description %q, entry %s description %q; want ready summary and exact description %q", fileID, summaryStatus, summaryDescription, entryID, entryDescription, crossSyntheticSummaryDescription)
+		}
+		processedRawEntries++
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		t.Fatal(err)
+	}
+	rows.Close()
+	if processedRawEntries == 0 {
+		t.Fatal("operation produced no processed RAW category entries")
+	}
+	fixtureCallsMu.Lock()
+	summaryCounts := make(map[string]int, len(summaryCallsByFile))
+	for fileID, count := range summaryCallsByFile {
+		summaryCounts[fileID] = count
+	}
+	proposalCounts := make(map[string]map[string]int, len(proposalModelsByFile))
+	for fileID, models := range proposalModelsByFile {
+		proposalCounts[fileID] = make(map[string]int, len(models))
+		for model, count := range models {
+			proposalCounts[fileID][model] = count
+		}
+	}
+	leaderCounts := make(map[string]int, len(inboxLeaderCallsByFile))
+	for fileID, count := range inboxLeaderCallsByFile {
+		leaderCounts[fileID] = count
+	}
+	delegationCounts := make(map[string]int, len(inboxLeaderDelegationsByFile))
+	for fileID, count := range inboxLeaderDelegationsByFile {
+		delegationCounts[fileID] = count
+	}
+	creationCounts := make(map[string]int, len(inboxLeaderCreationsByFile))
+	for fileID, count := range inboxLeaderCreationsByFile {
+		creationCounts[fileID] = count
+	}
+	fixtureCallsMu.Unlock()
+	if len(summaryCounts) != len(state.Sources) {
+		t.Fatalf("summary calls by source = %v, want one for each of %d sources", summaryCounts, len(state.Sources))
+	}
+	for _, source := range state.Sources {
+		if summaryCounts[source.ID] != 1 {
+			t.Fatalf("summary calls for source %s = %d, want 1", source.ID, summaryCounts[source.ID])
+		}
+	}
+	if len(proposalCounts) == 0 {
+		t.Fatal("inbox created no three-slot proposal set")
+	}
+	for fileID, models := range proposalCounts {
+		if len(models) != len(inboxProposerModels) || leaderCounts[fileID] != 2 || delegationCounts[fileID] != 1 || creationCounts[fileID] != 1 {
+			t.Fatalf("inbox source %s calls = models:%v leader:%d delegates:%d creates:%d", fileID, models, leaderCounts[fileID], delegationCounts[fileID], creationCounts[fileID])
+		}
+		for _, model := range inboxProposerModels {
+			if models[model] != 1 {
+				t.Fatalf("inbox source %s proposer model %s calls = %d, want 1", fileID, model, models[model])
+			}
+		}
+	}
 	if providerFailure.Load() != nil {
 		t.Fatal(providerFailure.Load())
 	}
@@ -328,6 +547,64 @@ func TestCrossRuntimeWikiLifecycle(t *testing.T) {
 		t.Fatalf("source lifecycle=%s err=%v", lifecycle, err)
 	}
 	t.Logf("Actual FFS/Laravel/Go flow: two native uploads, inbox/reclassification, artifact CAS/reference, staging, sync/outbox; %d fake-provider HTTP calls, %d durable events", calls.Load(), eventCount)
+}
+
+func crossSystemPrompt(messages []crossMessage) string {
+	for _, message := range messages {
+		if message.Role == "system" {
+			return message.Content
+		}
+	}
+
+	return ""
+}
+
+func crossProposalSlot(model string, models [3]string) int {
+	for slot, configuredModel := range models {
+		if model == configuredModel {
+			return slot
+		}
+	}
+
+	return -1
+}
+
+func crossSourceForContent(state crossState, content string) (crossSource, bool) {
+	for _, source := range state.Sources {
+		if source.Content == content {
+			return source, true
+		}
+	}
+
+	return crossSource{}, false
+}
+
+func crossBoundInboxSource(state crossState, metadata crossInboxMetadata, content string) bool {
+	if len(metadata.SummaryDescription) != 0 || metadata.SourceRevision <= 0 {
+		return false
+	}
+	for _, source := range state.Sources {
+		if source.ID != metadata.FileID || source.Content != content {
+			continue
+		}
+		checksum := sha256.Sum256([]byte(content))
+		return metadata.SourceChecksum == hex.EncodeToString(checksum[:])
+	}
+
+	return false
+}
+
+func crossToolsMatch(tools []crossProviderTool, names ...string) bool {
+	if len(tools) != len(names) {
+		return false
+	}
+	for index, name := range names {
+		if tools[index].Type != "function" || tools[index].Function.Name != name {
+			return false
+		}
+	}
+
+	return true
 }
 
 func crossPHP(t *testing.T, command string) string {

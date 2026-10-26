@@ -333,6 +333,14 @@ func (w *Worker) processInboxFile(ctx context.Context, operation *Operation, fil
 		return w.Queue.SetFileStatus(ctx, actor, file.ID, outcome.Status, "")
 	}
 	if file.ClassificationStatus == "new_category" {
+		if checkpoint.SourceChecksum == "" || checkpoint.SourceRevision <= 0 {
+			return w.failInboxFile(ctx, actor, file, "failed", "summary_checkpoint_invalid")
+		}
+		if checkpoint.SourceRevision != file.Revision {
+			return w.failInboxFile(ctx, actor, file, "failed", "summary_source_changed")
+		}
+		file.SourceChecksum = checkpoint.SourceChecksum
+		file.Revision = checkpoint.SourceRevision
 		file.SummaryDescription = description
 		return w.runInboxFile(ctx, actor, file)
 	}
@@ -418,7 +426,23 @@ func (w *Worker) runInboxFile(ctx context.Context, actor Actor, file AssignedFil
 	if err == nil && recovered {
 		return nil
 	}
+	if ctx.Err() != nil {
+		return errors.Join(runErr, err, ctx.Err())
+	}
+	if errors.Is(err, ErrLeaseLost) {
+		return errors.Join(runErr, err)
+	}
 	if runErr != nil {
+		if errors.Is(runErr, ErrLeaseLost) || errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) {
+			return runErr
+		}
+		var problem *ReportedProblem
+		if errors.As(runErr, &problem) {
+			if problem == nil {
+				return errInvalidReportedProblem
+			}
+			return w.Queue.SetFileReportedProblem(ctx, actor, file.ID, problem.Message)
+		}
 		code := ErrorCode(runErr)
 		if code == "wiki_orchestrator_unavailable" {
 			return runErr

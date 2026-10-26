@@ -43,6 +43,7 @@ type AssignedFile struct {
 	ID                   string `json:"file_id"`
 	Path                 string `json:"assigned_path"`
 	Revision             int64  `json:"source_revision"`
+	SourceChecksum       string `json:"source_checksum,omitempty"`
 	Ordinal              int64  `json:"ordinal"`
 	Batch                int    `json:"batch_index"`
 	Status               string `json:"status"`
@@ -272,6 +273,32 @@ func (q *Queue) SetFileStatus(ctx context.Context, actor Actor, fileID, status, 
 		return err
 	}
 	_ = tag
+	return tx.Commit(ctx)
+}
+
+func (q *Queue) SetFileReportedProblem(ctx context.Context, actor Actor, fileID, message string) error {
+	problem, err := NewReportedProblem(message)
+	if err != nil {
+		return err
+	}
+	if actor.Phase != "inbox" || actor.FileID != fileID {
+		return errReportedProblemNotApplicable
+	}
+	tx, err := q.DB.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err = lockClaim(ctx, tx, actor); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE wiki_operation_files f SET status='failed',error_code=$4,error_message=$5,updated_at=clock_timestamp() WHERE f.operation_id=$1 AND f.workspace_id=$2 AND f.phase='inbox' AND f.file_id=$3 AND f.status IN ('pending','running','deferred') AND f.classification_status='new_category' AND NOT EXISTS (SELECT 1 FROM wiki_category_entries e WHERE e.workspace_id=f.workspace_id AND e.target_id=f.file_id AND e.type='raw')`, actor.OperationID, actor.WorkspaceID, fileID, ReportedProblemCode, problem.Message)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errReportedProblemNotApplicable
+	}
 	return tx.Commit(ctx)
 }
 

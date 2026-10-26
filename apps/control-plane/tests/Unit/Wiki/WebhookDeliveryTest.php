@@ -141,3 +141,20 @@ it('fails closed on DNS lookup errors and consumes every A and AAAA answer', fun
     $resolver->records[] = ['ipv6' => '2002:a00:1::'];
     expect(fn () => $resolver->pinnedOptions('https://hooks.example/'))->toThrow(WikiException::class, 'unsafe webhook target');
 });
+
+it('keeps owner-only reported explanations out of delivered terminal webhook payloads', function (): void {
+    $source = WikiFixtures::source($this->workspace);
+    $message = 'The draft needs a clearer opening section before it can be catalogued.';
+    WikiFixtures::assign($this->operation, $source)->update(['status' => 'failed', 'error_code' => 'managed_inbox_reported_problem', 'error_message' => $message]);
+    $this->operation->update(['status' => 'failed', 'phase_results' => ['inbox' => ['status' => 'failed', 'files' => [['file_id' => $source->id, 'status' => 'failed', 'error_code' => 'managed_inbox_reported_problem']]]], 'finished_at' => now()]);
+    $terminal = app(WebhookEvents::class)->terminal($this->operation, ['status' => 'complete']);
+    $payload = $terminal->payload;
+    Http::fake(['*' => Http::response('', 204)]);
+
+    (new DeliverWikiWebhook($terminal->id))->handle(app(WebhookSigner::class), $this->target);
+
+    expect($terminal->fresh()->payload)->toBe($payload)
+        ->and($payload)->not->toContain($message)
+        ->and(json_decode($payload, true, 512, JSON_THROW_ON_ERROR))->not->toHaveKey('reported_problems');
+    Http::assertSent(fn ($request): bool => $request->body() === $payload);
+});

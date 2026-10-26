@@ -86,6 +86,26 @@ class TestWikiRuntimeConfiguration(unittest.TestCase):
             with self.subTest(setting=name):
                 self.assertIn(f'{name}: "${{{name}:-{default}}}"', gateway)
 
+    def test_inbox_proposer_models_are_explicit_and_independent_in_compose(self):
+        compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+        gateway = compose.split("\n    gateway:\n", 1)[1].split("\n    gateway-dev:\n", 1)[0]
+        expected = {
+            "WIKI_INBOX_PROPOSER_1_MODEL": "openai/gpt-6-luna",
+            "WIKI_INBOX_PROPOSER_2_MODEL": "openai/gpt-6-luna",
+            "WIKI_INBOX_PROPOSER_3_MODEL": "openai/gpt-6-luna",
+        }
+        for name, model in expected.items():
+            with self.subTest(setting=name):
+                self.assertEqual(
+                    re.findall(rf"^[ \t]+{name}: ([^\n]+)$", gateway, flags=re.MULTILINE),
+                    [model],
+                )
+
+        example = (ROOT / ".env.example").read_text(encoding="utf-8")
+        for name in expected:
+            with self.subTest(example_setting=name):
+                self.assertIsNone(re.search(rf"^{name}\s*=", example, flags=re.MULTILINE))
+
     def test_wiki_role_models_are_documented_without_active_example_assignments(self):
         example = (ROOT / ".env.example").read_text(encoding="utf-8")
         for name in ("WIKI_SUPERVISOR_MODEL", "WIKI_SUBAGENT_MODEL", "WIKI_DECISIONS_MODEL"):
