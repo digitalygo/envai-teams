@@ -3,6 +3,9 @@ status: completed
 created_at: 2026-10-14
 updated_at: 2026-10-26
 files_edited:
+  - apps/control-plane/app/Services/ChatCron/ChatCronTurnProtection.php
+  - apps/control-plane/app/Services/ChatCron/ChatCronGuardService.php
+  - apps/control-plane/app/Services/ChatCron/ChatCronScanner.php
   - apps/control-plane/database/migrations/2026_10_13_000001_create_chat_crons_tables.php
   - apps/control-plane/database/migrations/2026_10_25_000001_create_project_chat_crons_tables.php
   - apps/control-plane/app/Services/ChatCron/ChatCronOriginAccess.php
@@ -52,6 +55,7 @@ files_edited:
   - debug-ui/cron-events.test.mjs
   - docs/envai-aaas-cron.md
 rationale:
+  - Conservare le guardie e la history fino al terminale durevole del turno cron, separatamente dalla conferma di consegna.
   - Permettere agli agenti abilitati di programmare risvegli finiti, nella chat corrente o in nuove chat del medesimo workspace.
   - Consegnare nel turno corrente senza rinvio e preservare contesto, isolamento e ricevute idempotenti.
   - Affidare scheduler, schema e ledger a Laravel senza ampliare i grant SQL Go.
@@ -59,6 +63,7 @@ rationale:
   - Integrare alpha prima della successiva integrazione company/project, preservando journal durevole, contesto ricco e contratti ATP v3.
   - Integrare company/project e provenienza immutabile delle chiavi senza prestare credenziali, cambiare il pagante del turno o attivare scheduler e deployment.
 supporting_docs:
+  - substrate/traces/plans/2026-10-26-cron-active-turn-protection.md
   - substrate/traces/plans/2026-10-25-merge-company-projects-into-chat-cron.md
   - apps/control-plane/substrate/directives/auth/DRC-envai-company-project-tenancy.md
   - substrate/traces/plans/2026-10-25-merge-alpha-into-chat-cron.md
@@ -78,6 +83,7 @@ supporting_docs:
 review_manifest_sha256: 72d92112fd4d9e7228a25ac4301b0082792ea28af8e1bc14bafb9e4e35e8c298
 alpha_integration_review_manifest_sha256: 78316d225f0b236937df266934f7422fe30245b04396d9f04d561cf6116948d5
 company_project_integration_review_manifest_sha256: cdc4bbc00e88e028aef33e86718e609fcc29151cfc0ba88ca62d3a213eed42fe
+active_turn_protection_review_manifest_sha256: 605a34fcfce07c6683e7e0279ef60c0eb6ae9af0450259e4c1487b08b0a7ee5d
 ---
 
 # Cron di chat e invio dei messaggi programmati
@@ -187,3 +193,28 @@ Cron non è stata pushata né distribuita. Nessuna migration, reset, seed, chiav
 - Quality-gate-b PASS e security-review-specialist-a PASS in modalità read-only e response-only sul manifest finale indicato nel frontmatter: 1028 percorsi non-trace e 75 helper privati, hash e tree verificati senza drift. Una segnalazione quality su PHPDoc identici al baseline è stata verificata come fuori delta e rivalutata PASS senza cambiare sorgenti o derogare alle regole.
 
 Gli snapshot, i profili e i log restano privati in /home/lorenzo/.cache/envai-cron-tenancy-20261025. Le verifiche usano soltanto provider fake e risorse dedicate. Container, reti e volumi database temporanei dei tre progetti di test sono rimossi tramite Make; la demo rimane attiva. I warning PSR-4 di fixture pregresse restano non bloccanti; non viene dichiarato un nuovo run di golangci-lint non disponibile. La sola chiusura documentale ha test eseguibili e coverage N/A, con Markdown, link e whitespace verificati.
+
+## Aggiornamento 2026-10-26: protezione fino al terminale del turno
+
+### Riepilogo della correzione
+
+Su richiesta dell'utente, feature/user-company-projects è stata avanzata in fast-forward da 2bc9ae6 a 46bb692, identica al tip cron già verificato, senza conflitti. L'utente ha autorizzato l'aggiornamento dei sorgenti PHP montati dalla demo, ma non migration, riavvii o push.
+
+La revisione del delta inverso ha poi rilevato che una consegna confermata, o una failure admission_unconfirmed, poteva rilasciare la destinazione mentre il turno Go era ancora attivo. L'aspettativa richiede di conservare la history fino alla risoluzione del lavoro programmato. L'utente ha approvato la modifica osservabile; il fix locale è a77687ac331a64eb53457d63056768d8129b2f72. Il [piano della protezione del turno](../plans/2026-10-26-cron-active-turn-protection.md) conserva finding, approvazione, correzioni e verifiche.
+
+### Motivazione della correzione
+
+La conferma di consegna non è il terminale dell'esecuzione. Il nuovo servizio di protezione associa l'occorrenza al proprio progetto, alla chiave di esecuzione immutabile, al turno, workspace, chat target e team; usa il target_mode dello snapshot, non quello aggiornabile dello schedule. La chiave di origine, il creatore umano o un turno successivo non possono cambiare questa prova.
+
+Un journal running conserva la protezione anche con lease scaduta. Il terminale canonico completed, failed o cancelled permette il rilascio tramite scanner bounded, anche se l'accounting rimane aperto. Se il journal manca, uno scope d'uso open corrispondente conserva la protezione anche con close_requested_at valorizzato: una richiesta di chiusura non sostituisce la prova terminale mancante. La classificazione già prevista per entrambi i record assenti rimane bounded alla grace configurata, senza ripetere il provider.
+
+Le verifiche coprono source e destinazione anche in assenza della guardia fisica, blocco 409 prima del tombstone per chat e antenati, pruning della history e retention del ledger. Le righe ancora protette sono escluse prima del limite del batch e ricontrollate sotto i lock esistenti. Stati di consegna, prompt purge, retry, costi e attribuzione del turno non cambiano. Nessuna migration, nuova API, dipendenza, query Go o grant è stata aggiunta.
+
+### Verifica e confini finali
+
+- Test mirati eseguiti dal leader: 122 PASS, 691 assertion, con acknowledgement normale, risposta persa, lease scadute, patch del mode futuro, chiavi A/B, scope aperti senza journal e rilascio dopo il terminale durevole.
+- Suite PHP completa sullo snapshot finale privato: 3975 PASS, 20378 assertion e un solo skip Compose/Docker CLI preesistente; nessun test nuovo saltato o indebolito. Pint: 1100 file PASS. Coverage eseguibile della correzione: 282/289 righe, 97,58%.
+- Helper privati: 69 test PASS, cinque moduli misurati almeno all'88,9%. Le fixture iniziali non valide sono state corrette senza modificare i vincoli di unicità, il limite di un turno attivo per chat o le dimensioni delle colonne.
+- La prima revisione richiedeva di non trattare close_requested_at come prova terminale senza journal; la correzione ha rieseguito i test e ottenuto quality-gate-b PASS e security-review-specialist-a PASS sul manifest finale del frontmatter. I 14 file della correzione e i 14 helper privati sono verificati senza drift.
+
+Il fix è sulla branch feature/user-company-projects. Il worktree cron separato non è stato modificato dal fix. La demo riceve soltanto gli aggiornamenti sorgenti autorizzati; non sono state eseguite migration, reset, seed, riavvii, attivazioni scheduler o chiamate a pagamento. Nessun push. Container, rete e volume PostgreSQL del nuovo progetto di test sono rimossi; gli otto servizi demo restano healthy. Telemetria e binario locale estranei sono preservati. La chiusura Markdown ha test eseguibili e coverage N/A e controlli statici dedicati.
