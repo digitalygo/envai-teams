@@ -1,7 +1,15 @@
 ---
 status: completed
 created_at: 2026-10-25
+updated_at: 2026-10-26
 files_edited:
+  - apps/control-plane/app/Http/Resources/v1/Wiki/WikiOperationResource.php
+  - apps/control-plane/database/migrations/2026_10_25_000001_add_error_message_to_wiki_operation_files.php
+  - apps/control-plane/tests/Feature/Http/Actions/v1/Wiki/GetOperationWikiActionTest.php
+  - apps/control-plane/tests/Unit/Contracts/OpenApiContractTest.php
+  - apps/execution-plane/internal/orchestrator/managed_inbox_test.go
+  - apps/execution-plane/internal/wiki/reported_problem_test.go
+  - apps/execution-plane/internal/wiki/cross_runtime_integration_test.go
   - apps/control-plane/app/Actions/v1/ChatAttachment/ResolveChatAttachmentAction.php
   - apps/control-plane/app/Actions/v1/Wiki/UploadSourceWikiAction.php
   - apps/control-plane/app/Http/Requests/v1/ChatAttachment/ResolveChatAttachmentRequest.php
@@ -30,6 +38,7 @@ rationale:
   - Merge alpha into the requested feature branch while preserving project tenancy and local work.
   - Integrate native-file and wiki changes without restoring legacy user ownership or hidden conversion.
 supporting_docs:
+  - substrate/traces/plans/2026-10-26-alpha-wiki-merge-into-company-projects.md
   - substrate/traces/plans/2026-10-24-merge-alpha-into-user-company-projects.md
   - apps/control-plane/substrate/directives/auth/DRC-envai-company-project-tenancy.md
   - apps/control-plane/substrate/directives/infrastructure/DRC-envai-aaas-control-execution-plane.md
@@ -86,3 +95,35 @@ The primary delta is measured against the initial feature HEAD, not a union that
 Final quality-gate-b and security-review-specialist-b verdicts: PASS, strict read-only and response-only. Reviewed index tree: 360394a93ddfd3fb84462d3bb67ec23c9c712390. Review manifest raw SHA-256: 8bd1f9ab58f215ab5e839284febecff8d3a0ac17742bfb0c4d15166d765ff681. The final merge commit has that exact tree and the intended two parents.
 
 Private test containers, networks and the disposable database volume were removed. The task-created worktree and integration branch were removed only after proving their five unstaged overlays were redundant exact copies of retained main files. Test definitions, snapshots and evidence remain in the private task cache. The user demo remains running.
+
+## Update 2026-10-26: resilient wiki integration
+
+### Integration outcome
+
+On explicit user approval, merged the newly fetched alpha into the same feature branch. Merge commit: `7968f110a03cfa87c1c803339ebb0d04ab766e39`. First parent: published feature `88caaa3ed9ebfb2097f0398837d998ae38d9cc4c`. Second parent: alpha `36489c47a4c3e4c874f9f3a793432d3ad06b3d3d`. The merge has the exact reviewed tree `55122d868858b1de6f142efd6804c5594a3d5374` and imports 40 paths. The [completed integration plan](../plans/2026-10-26-alpha-wiki-merge-into-company-projects.md) preserves the checkpoint and correction history.
+
+### Scope and reasoning
+
+The sole textual conflict was the OpenAPI contract test. Both parents' assertions remain, including tenancy and manual cron management. Semantic integration replaces removed user-owner columns in wiki reported-problem retrieval with project/principal context and workspace-scoped queries. Tests cover another project key, an assigned human other than the creator, unassigned members, other workspaces/projects, and direct rendering without a valid context. Two new Go fixtures use the current provenance and nullable creator schema.
+
+The required real transport smoke exposed an upstream test oracle that expected the same tools at both leader steps. A three-line test-only correction now requires exactly `delegate_task` initially and exactly `new_category`, `report_problem` after the successful proposal round. No production runner was changed to accommodate the fixture. The imported nullable `error_message` migration remains byte-identical to alpha, and the cron turn-lifetime guard fix remains intact.
+
+### Verification and limits
+
+The leader ran the checks independently on private immutable snapshots:
+
+- PHP mapped delta: 65 passed, 945 assertions. Complete affected Wiki and OpenAPI upstream suite: 351 passed, 2745 assertions, including those mapped cases. PHP delta coverage: 50/50 executable lines, 100%, including the resource and migration. All 1102 PHP files are byte-identical between the coverage snapshot and final source. Pint: 1101 files passed.
+- Final full Go race suite: 37 packages, 2833 passed test/subtest events and 187 environment-gated skips; vet and build passed. Separate real PostgreSQL wiki/orchestrator run: 117 passed events, one existing optional runtime-role skip. Go delta: 517/582 instrumented changed lines, 88.83%; intersecting-block statements: 359/395, 90.89%. The line measure is a coverprofile proxy, not compiler-level instruction coverage.
+- Canonical root Make wiki smoke: actual Laravel, FFS HTTP and Go worker, two native uploads, inbox/reclassification, independent proposals, artifact CAS and references, withdrawal, sync/outbox. Parent plus 12 subcases passed; 19 scripted provider HTTP calls matched durable usage and five events. Both generated databases were verified absent after cleanup.
+- CI-helper Python tests: 271 passed. Git-aware debug UI, scenario consumer and console Make checks passed. Contract copies are byte-identical; whitespace checks passed.
+- Private Compose shim: 23 mock tests passed, with 22/25 nonblank lines traced, 88%. It streams only the four canonical smoke artifacts as the application UID, avoiding Docker cp's read-only nested-mount failure without removing those mounts. The private profile preserves UID, root read-only, capability and internal-network constraints; its temporary executable tmpfs exists only for the compiled test binaries.
+
+The broader full PHP coverage attempt exceeded 1200 seconds and is inconclusive, not a passing result. No live-provider efficacy, real-corpus benchmark, console E2E rerun or optional PgBouncer runtime-role suite is claimed. An earlier progress message's Go coverage percentage was incorrect; the independently calculated figures above and the final coverage JSON are authoritative.
+
+Final quality-gate-b and security-review-specialist-a verdicts: PASS. Frozen package: `/home/lorenzo/.cache/envai-alpha-wiki-merge-20261026/evidence/merge-review-package-v9.json`; SHA-256: `4c440e919c457d85e32d8e9c5df8ff4bfbf6b21b94b7b9441081d5ba4dea43f9`. The original quality FAIL required the transport smoke, which was subsequently run and passed; it was not waived.
+
+### Runtime and publication state
+
+No migration, seed, rebuild or restart was performed on the demo, whose original eight services remain healthy with their existing uptime. The source fast-forward changes the bind-mounted PHP code only; this is not a coordinated deployment. Apply the imported Laravel migration before deploying updated wiki consumers.
+
+All task-owned containers, networks and the private PostgreSQL volume were removed. The temporary worktree, integration branch and copied module cache were removed; the original host module cache, cron/native-files worktrees, telemetry and load-test binary were preserved. Rootless UID mapping was needed only to remove container-owned scratch files created by a delegated fixture bootstrap. Retained snapshots and evidence are passive private audit artifacts. Publication and GitHub CI verification follow this local merge record under the user's existing push authorization; this record does not claim a remote CI result.
