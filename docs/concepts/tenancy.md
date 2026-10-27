@@ -15,6 +15,7 @@ flowchart TD
   Project --> Keys[API keys - key_ulid]
   Project --> Agents[Agent definitions - agt_ulid]
   Project --> Teams[Teams - team_ulid]
+  Project --> Skills[Project skills - psk_ulid]
   Project --> Tools[Client tools - twl_ulid]
   Project --> Media[Image uploads and generations - upl_ulid / igr_ulid]
   Project --> Workspaces[Workspaces - wsp_ulid]
@@ -25,7 +26,7 @@ flowchart TD
 
 - **Company (`cmp_<ulid>`)**: top-level organizational boundary with a required `name`. Requires no tax identifier, domain, slug, or global name uniqueness.
 - **Project (`prj_<ulid>`)**: belongs to one company (`company_id`), requires a `name`, and accepts a nullable `description`.
-- **Project-owned resources**: API keys (`api_keys`), agent definitions (`agent_definitions`), teams (`teams`), workspaces (`workspaces`), client tools (`project_tools`), image uploads (`image_uploads`), and image generation requests (`image_generation_requests`) carry a non-null `project_id`.
+- **Project-owned resources**: API keys (`api_keys`), agent definitions (`agent_definitions`), teams (`teams`), shared project skills (`project_skills`), workspaces (`workspaces`), client tools (`project_tools`), image uploads (`image_uploads`), and image generation requests (`image_generation_requests`) carry a non-null `project_id`. See [Shared project skills](../guides/project-skills.md) for how `project_skills` are mounted read-only at `/skills/<name>` across all workspaces and teams in the project.
 - **Workspace and chat descendants**: chats (`chats`), team members (`team_agents`), completions, turn journals, usage scopes, invocations, chat contexts, chat events, chat attachments, and wiki sources/operations carry `project_id` enforced by composite foreign keys so a chat, its workspace, and its team always agree on the same project.
 - **No cross-project or cross-company transfers**: project ownership and a project's `company_id` are immutable. No request body, header, or route parameter can move a resource to another project or move a project to another company.
 - **Creator is audit provenance only**: `created_by_user_id` and `actor_user_id` are nullable audit columns (`ON DELETE SET NULL`) with no authorization meaning. Removing a user from a project or company, or deleting the user record, never deletes, revokes, or invalidates the keys or resources that person created.
@@ -125,7 +126,7 @@ Deleting a company (`DELETE /api/v1/companies/{company}`), project (`DELETE /api
 
 - Inside a database transaction that acquires ordered row locks and the exclusive workspace content advisory lock (`pg_advisory_xact_lock(hashtext('envai.workspace.content'), hashtext(workspace_id))`), the control plane soft-deletes (`deleted_at`) the target and its active descendants.
 - All API keys of a deleted project or company have `revoked_at` set and their `name` replaced with `deleted-<id>`. Project and company memberships and pending invitations in the deleted scope are removed.
-- User-authored strings on tombstoned rows are scrubbed in place: `chats.title` is set to `null`, `workspaces.name` to `deleted-<id>` and `metadata` to `[]`, `agent_definitions` (`system_prompt`, `description`, `model`, `tools_enabled`, `external_tools_enabled`, `permissions`, `config`), `teams` (`name`, `description`), `project_tools` (`name`, `description`, `parameters`), `projects` (`name`, `description`), and `companies` (`name`) are scrubbed to content-free tombstones.
+- User-authored strings on tombstoned rows are scrubbed in place: `chats.title` is set to `null`, `workspaces.name` to `deleted-<id>` and `metadata` to `[]`, `agent_definitions` (`system_prompt`, `description`, `model`, `tools_enabled`, `external_tools_enabled`, `permissions`, `config`), `teams` (`name`, `description`), `project_tools` (`name`, `description`, `parameters`), `projects` (`name`, `description`), and `companies` (`name`) are scrubbed to content-free tombstones, and `project_skills` rows for the deleted project or company are hard-deleted immediately (`DELETE /api/v1/workspaces/{workspace}` leaves `project_skills` intact).
 - Accounting records (`completions`, `ai_usage_scopes`, `ai_invocations`, `usage_cost_observations`, and `media_billing_aggregates`) use `RESTRICT` foreign keys toward tombstoned parents and are never deleted when a user, chat, workspace, project, or company is removed.
 
 ### 2. Observable cleanup intents (`content_cleanup_intents`)

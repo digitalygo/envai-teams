@@ -13,6 +13,7 @@ use App\Models\CompanyMembership;
 use App\Models\ContentCleanupIntent;
 use App\Models\Project;
 use App\Models\ProjectMembership;
+use App\Models\ProjectSkill;
 use App\Models\ProjectTool;
 use App\Models\Team;
 use App\Models\User;
@@ -270,6 +271,8 @@ final class ContentCutService
 
     private function stampProjectResources(string $projectId): void
     {
+        ProjectSkill::query()->where('project_id', $projectId)->delete();
+
         $agents = AgentDefinition::query()
             ->where('project_id', $projectId)
             ->orderBy('id')

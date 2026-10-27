@@ -68,6 +68,11 @@ use App\Actions\v1\Project\UsageProjectAction;
 use App\Actions\v1\ProjectMember\DeleteProjectMemberAction;
 use App\Actions\v1\ProjectMember\IndexProjectMemberAction;
 use App\Actions\v1\ProjectMember\UpdateProjectMemberAction;
+use App\Actions\v1\ProjectSkill\DeleteProjectSkillAction;
+use App\Actions\v1\ProjectSkill\GetProjectSkillAction;
+use App\Actions\v1\ProjectSkill\IndexProjectSkillAction;
+use App\Actions\v1\ProjectSkill\StoreProjectSkillAction;
+use App\Actions\v1\ProjectSkill\UpdateProjectSkillAction;
 use App\Actions\v1\ProjectTool\DeleteProjectToolAction;
 use App\Actions\v1\ProjectTool\GetProjectToolAction;
 use App\Actions\v1\ProjectTool\IndexProjectToolAction;
@@ -316,6 +321,18 @@ Route::group(['prefix' => 'v1'], function () {
         Route::get('/{tool}', GetProjectToolAction::class);
         Route::put('/{tool}', UpdateProjectToolAction::class);
         Route::delete('/{tool}', DeleteProjectToolAction::class);
+    });
+
+    Route::group(['prefix' => 'projects', 'middleware' => ['human.session', 'auth.principal', 'human.session.integrity', 'human.csrf', 'project.context', 'project.live', 'verified.human']], function (): void {
+        Route::group(['prefix' => '{project}'], function (): void {
+            Route::get('/skills', IndexProjectSkillAction::class);
+            Route::post('/skills', StoreProjectSkillAction::class);
+            Route::group(['prefix' => 'skills'], function (): void {
+                Route::get('/{skill_id}', GetProjectSkillAction::class);
+                Route::put('/{skill_id}', UpdateProjectSkillAction::class);
+                Route::delete('/{skill_id}', DeleteProjectSkillAction::class);
+            });
+        });
     });
 });
 

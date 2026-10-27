@@ -2,7 +2,7 @@
 
 Envai Teams is an HTTP and Server-Sent Events (SSE) API for configuring and running coordinated teams of large language model agents over Agent Team Protocol v3 (ATP v3). A single service origin exposes two runtime planes:
 
-- The control plane (`apps/control-plane/`, Laravel 13 on PHP 8.5) manages API keys, JWKS publication (`/.well-known/jwks.json`), the model catalog (`GET /api/v1/models`), and CRUD resources for agent definitions, teams, workspaces, chats, client tools, workspace files, wiki sources, and images.
+- The control plane (`apps/control-plane/`, Laravel 13 on PHP 8.5) manages API keys, JWKS publication (`/.well-known/jwks.json`), the model catalog (`GET /api/v1/models`), and CRUD resources for agent definitions, teams, shared project skills, workspaces, chats, client tools, workspace files, wiki sources, and images.
 - The execution plane (`apps/execution-plane/`, Go 1.26 gateway) validates Bearer JWTs, loads the team bound to a chat, coordinates the orchestrator and subagent loops, and streams ATP v3 events (`GET /api/v1/atp/v3/chats/{chat_id}/events`). Streaming bytes never pass through PHP.
 
 ## Choose how you want to start
@@ -31,6 +31,7 @@ Pick the path that matches your role. Both entry guides prepare `BASE_URL` and `
 - [Chat attachments](guides/chat-attachments.md) covers private uploads, asynchronous conversion, retry, text-only input and retention.
 
 - [Client tools](guides/client-tools.md) covers registering project-scoped tools (`POST /api/v1/tools`), enabling them on agents, verifying EdDSA request signatures against `/.well-known/jwks.json`, and submitting outputs to `/api/v1/atp/v3/chats/{chat_id}/tool-output`.
+- [Shared project skills](guides/project-skills.md) covers managing project-scoped Markdown skills (`/api/v1/projects/{project_id}/skills*` and `/console/skills/`) that are mounted read-only for agents at `/skills/<name>` across all workspaces and teams in the project.
 - [Scenario testing](guides/scenario-testing.md) runs your external application against a local scripted provider with real ATP v3 streaming, signed client tools, child agents and replay checks, without live model keys.
 - [Workspace knowledge](guides/workspace-knowledge.md) covers managing `/wiki`, `/skills`, and `/MEMORY.md` through the workspace files API and wiki ingestion endpoints.
 - [Image generation](guides/image-generation.md) covers asynchronous image generation and editing: the API returns an accepted job that you poll or receive through a webhook.

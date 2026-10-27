@@ -14,6 +14,10 @@ it('provisions an idempotent runtime role with only required privileges', functi
     $privileges = DB::selectOne(<<<'SQL'
         SELECT
             has_table_privilege('scenario_gateway', 'teams', 'SELECT') AS can_read_teams,
+            has_table_privilege('scenario_gateway', 'project_skills', 'SELECT') AS can_read_project_skills,
+            has_table_privilege('scenario_gateway', 'project_skills', 'INSERT') AS can_insert_project_skills,
+            has_table_privilege('scenario_gateway', 'project_skills', 'UPDATE') AS can_update_project_skills,
+            has_table_privilege('scenario_gateway', 'project_skills', 'DELETE') AS can_delete_project_skills,
             has_table_privilege('scenario_gateway', 'completions', 'INSERT') AS can_insert_completions,
             has_table_privilege('scenario_gateway', 'chat_contexts', 'UPDATE') AS can_update_context,
             has_table_privilege('scenario_gateway', 'chat_events', 'INSERT') AS can_insert_events,
@@ -46,6 +50,10 @@ it('provisions an idempotent runtime role with only required privileges', functi
     $role = DB::selectOne("SELECT rolsuper, rolcreatedb, rolcreaterole, rolcanlogin FROM pg_roles WHERE rolname = 'scenario_gateway'");
 
     expect($privileges->can_read_teams)->toBeTrue()
+        ->and($privileges->can_read_project_skills)->toBeTrue()
+        ->and($privileges->can_insert_project_skills)->toBeFalse()
+        ->and($privileges->can_update_project_skills)->toBeFalse()
+        ->and($privileges->can_delete_project_skills)->toBeFalse()
         ->and($privileges->can_insert_completions)->toBeTrue()
         ->and($privileges->can_update_context)->toBeTrue()
         ->and($privileges->can_insert_events)->toBeTrue()

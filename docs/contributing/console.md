@@ -16,15 +16,15 @@ Implemented foundation:
 
 Implemented project management:
 
-- Session-authenticated management of agents, prompts and JSON configuration, per-agent tool assignments, team composition, workspaces, text files, skills, and `MEMORY.md`.
+- Session-authenticated management of agents, prompts and JSON configuration, per-agent tool assignments, team composition, shared project skills (`/console/skills/`, navigation label `Skill di progetto`), workspaces, text files, workspace skills, and `MEMORY.md`.
 - A project-scoped read-only overview.
 - Project API key listing, creation with a token shown once, and confirmed revocation by human sessions that already have project access, including assigned company users.
 - Project creation by company admins or global super admins through the existing Laravel endpoint. The form requires a name and accepts an optional description; creation selects the new project without creating default resources.
 
 Boundaries of the extension:
 
-- It reuses existing Laravel routes and the unchanged permission matrix, adding no roles or API rights. The authorized observability extension adds a metadata-only analytics representation to the existing project logs contract, described below.
-- Skills, wiki, and memory are workspace-scoped. The browser never calls the fake filesystem directly; every file operation goes through Laravel HTTP endpoints with project authorization.
+- It uses existing Laravel routes plus the five `/api/v1/projects/{project_id}/skills*` CRUD routes under the unchanged permission matrix and principal rights, adding no roles or new API rights. The authorized observability extension adds a metadata-only analytics representation to the existing project logs contract, described below.
+- Workspace skills, wiki, and memory are workspace-scoped. The browser never calls the fake filesystem directly; every workspace file operation goes through Laravel HTTP endpoints with project authorization. Shared project skills (`project_skills`) are a separate project-scoped configuration resource managed through `/api/v1/projects/{project_id}/skills*` and exposed to runtime agents as a read-only overlay at `/skills/<name>` without writing to the fake filesystem.
 - Protected managed wiki namespaces and in-use tombstones keep their current behavior.
 - No paid turns start automatically. Human sessions and project keys stay separate principals, and the UI never picks up a key on its own.
 - No company transfer, no new `maxTokens`, and no new storage versions.
@@ -42,7 +42,7 @@ The historical tenancy delivery statement of "no new frontend" stays true for th
 
 ## What exists
 
-The project overview shows observed costs for today in UTC, invocation and recorded-turn counts, resource counts, and recent metadata events. Account details remain on the Account page. Company and project selectors preserve scope in URL query parameters. Authorized admins can open Nuovo progetto beside the inline company/project selectors in the header or from the no-projects empty state; the creation page needs a company but no existing project. Failed submissions preserve the draft, and navigation is guarded while dirty or pending. Other accounts do not receive a creation action; Laravel remains authoritative for every request. An explicit unavailable scope shows an error instead of silently selecting another project. Agent and team editors support create, edit, and confirmed deletion. Workspace screens support create/edit and file browsing, text editing, confirmed deletion, skills under `/skills/<name>/SKILL.md`, and `/MEMORY.md`. The tool editor assigns agent tool names; it does not register project client tools. File operations use Laravel, never the raw fake-filesystem API.
+The project overview shows observed costs for today in UTC, invocation and recorded-turn counts, resource counts, and recent metadata events. Account details remain on the Account page. Company and project selectors preserve scope in URL query parameters. Authorized admins can open Nuovo progetto beside the inline company/project selectors in the header or from the no-projects empty state; the creation page needs a company but no existing project. Failed submissions preserve the draft, and navigation is guarded while dirty or pending. Other accounts do not receive a creation action; Laravel remains authoritative for every request. An explicit unavailable scope shows an error instead of silently selecting another project. Agent and team editors support create, edit, and confirmed deletion. Shared project skills (`/console/skills/`, sidebar label `Skill di progetto`) support project-scoped listing, search, creation, plain-text Markdown editing, and confirmed deletion (see below). Workspace screens support create/edit and file browsing, text editing, confirmed deletion, workspace skills under `/skills/<name>/SKILL.md`, and `/MEMORY.md`. The tool editor assigns agent tool names; it does not register project client tools. File operations use Laravel, never the raw fake-filesystem API.
 
 ## Architecture
 
@@ -50,7 +50,7 @@ The project overview shows observed costs for today in UTC, invocation and recor
 | --- | --- |
 | Framework | Next.js App Router with `output: 'export'` (static files only) |
 | Base path | `/console`, with `trailingSlash: true` |
-| Pages | `/console/` (redirect), `/console/login/`, `/console/dashboard/`, `/console/activity/`, `/console/activity/explore/`, `/console/events/`, `/console/account/`, `/console/agents/`, `/console/team/`, `/console/team/test/`, `/console/workspace/`, `/console/projects/new/`, `/console/api-keys/` |
+| Pages | `/console/` (redirect), `/console/login/`, `/console/dashboard/`, `/console/activity/`, `/console/activity/explore/`, `/console/events/`, `/console/account/`, `/console/agents/`, `/console/team/`, `/console/team/test/`, `/console/skills/`, `/console/workspace/`, `/console/projects/new/`, `/console/api-keys/` |
 | Authentication | Existing Laravel cookie session and CSRF API, called from the browser |
 | Not used | NextAuth, server-side rendering, user data fetched at build time |
 | Language | A single Italian message catalog (`apps/console/messages/it/`) |
@@ -65,6 +65,15 @@ The browser calls same-origin relative URLs through `apps/console/src/lib/api/cl
 4. Logout fetches a fresh CSRF token and calls `DELETE /api/v1/auth/session`. An already expired session counts as closed.
 
 No bearer API key is used to manage keys or authenticate the console. Human sessions and project keys stay separate principals. The Chiavi API section uses the existing project-scoped Laravel session endpoints and fixed `completions:write` scope. Expiry choices are 30 days, 90 days, one year, or never. The creation token is kept only in local ephemeral UI state and is not put in query or mutation cache, storage, URLs, or logs; dismissing it or leaving its scope removes it. Copying over HTTP may require manual selection because the clipboard API needs a secure context. Revocation requires a working Laravel Redis denylist connection, independently of `CACHE_STORE`.
+
+## Shared project skills (`/console/skills/`)
+
+The `Skill di progetto` navigation item opens `/console/skills/?company=…&project=…` and calls the session-authenticated `/api/v1/projects/{project_id}/skills*` endpoints (see [Shared project skills guide](../guides/project-skills.md) and the [Shared fixed project skills directive](../../apps/control-plane/substrate/directives/orchestration/DRC-envai-project-shared-skills.md)):
+
+- The list view scopes TanStack Query keys to `(companyId, projectId)`, filters skills client-side across `name`, `description`, and `content`, and opens `?skill=new` for creation or `?skill=<id>` for editing.
+- Client-side form validation (`apps/console/src/lib/skills/form-state.ts`) checks the ASCII `name` (`^[a-z][a-z0-9_-]{0,63}$` and not in the eight reserved built-in skill names), optional `description` length (`<= 65535` Unicode characters), and non-blank UTF-8 Markdown `content` (`<= 65535` Unicode characters and no NUL bytes) in a plain `<Textarea>` without rendering raw HTML or autosaving; the Laravel control plane remains authoritative for full request validation, including rejecting NUL bytes in `description`, project-scoped name uniqueness, and prohibited payload fields.
+- UI notices and badges (`Sola lettura per gli agenti`) state that project skills are read-only for runtime agents at `/skills/<name>` (`built-in > project > workspace` precedence, applied on the next turn), while the editor itself remains enabled for authorized human sessions.
+- Unsaved drafts and pending save or delete mutations use the shared navigation and scope guards, and deletion requires a confirmation dialog. Workspace file management under `/console/workspace/` remains separate.
 
 ## Internal team test chat
 

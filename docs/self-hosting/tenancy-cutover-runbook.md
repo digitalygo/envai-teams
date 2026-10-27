@@ -53,6 +53,7 @@ Local demo data now lives in `Database\Seeders\DemoFixtureSeeder`, and baseline 
 5. `2026_10_20_000005_add_image_generation_idempotency_key.php`: adds `idempotency_key_hash` and `unique (project_id, idempotency_key_hash)` (`image_generation_idempotency_unique`) on `image_generation_requests`.
 6. `2026_10_20_000006_add_reporting_and_cleanup_query_indexes.php`: adds composite reporting and cleanup indexes on `ai_invocations`, `completions`, `chat_events`, `chat_attachments`, and `content_cleanup_intents`.
 7. `2026_10_20_000007_tighten_project_tenancy.php`: executes `assertTightenable()` inside a transaction before altering any column. It verifies that no row has `project_id IS NULL` across `PROJECT_TABLES` (`api_keys`, `workspaces`, `agent_definitions`, `teams`, `team_agents`, `chats`, `project_tools`, `completions`, `execution_turn_journal`, `ai_usage_scopes`, `ai_invocations`, `wiki_operations`, `wiki_sources`, `chat_message_inputs`, `chat_contexts`, `chat_events`, `chat_attachments`, `image_generation_requests`, `image_uploads`), verifies that no row has `api_key_id IS NULL` across `KEY_TABLES` (`completions`, `execution_turn_journal`, `ai_usage_scopes`, `ai_invocations`, `wiki_operations`, `wiki_sources`, `chat_message_inputs`, `chat_events`, `chat_attachments`, `image_generation_requests`, `image_uploads`), and runs cross-table agreement queries confirming every child row's `project_id` and `workspace_id` match its referenced parent rows (`workspaces`, `chats`, `teams`, `agent_definitions`, `api_keys`, `image_generation_requests`). If any violation exists, `2026_10_20_000007_tighten_project_tenancy.php` throws a `RuntimeException` (`Final project tenancy tightening preflight failed and no schema was changed: ...`) and rolls back without modifying the database. When preflight passes, it adds composite unique keys `chats(id, workspace_id, project_id)` and `image_generation_requests(id, project_id)`, upgrades chat and upload foreign keys to full composite agreement, and sets `project_id` and `api_key_id` to `NOT NULL`.
+8. `2026_10_27_000001_create_project_skills_table.php`: creates `project_skills` (`id` `psk_<ulid>`, non-null `project_id` with `restrictOnDelete()` toward `projects`, nullable audit `created_by_user_id` with `nullOnDelete()` toward `users`, `name`, nullable `description`, `content`, `timestampsTz`, and `unique (project_id, name)`). Performs no backfill, no seeding, and no default skill creation.
 
 ### Legacy database reset boundary
 
@@ -84,11 +85,11 @@ On a fresh database (or a legacy database whose target-specific reset was explic
 make COMPOSE="podman compose" DC="podman compose exec" artisan ARGS="migrate --force --no-interaction"
 ```
 
-Confirm via `make COMPOSE="podman compose" DC="podman compose exec" artisan ARGS="migrate:status"` (or `php artisan migrate:status` inside the control-plane container) that all migrations through `2026_10_20_000007_tighten_project_tenancy` show `Ran`.
+Confirm via `make COMPOSE="podman compose" DC="podman compose exec" artisan ARGS="migrate:status"` (or `php artisan migrate:status` inside the control-plane container) that all migrations through `2026_10_20_000007_tighten_project_tenancy` and `2026_10_27_000001_create_project_skills_table` show `Ran`.
 
 ### Step 3: Apply least-privilege PostgreSQL grants for Go and PgBouncer
 
-The Go execution gateway connects through PgBouncer (`:6432`, `pool_mode = transaction`) using a dedicated `NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT` role. After `2026_10_20_000007_tighten_project_tenancy` completes, apply the updated privilege set on the control-plane database (matching `scripts/scenario-testing/provision-role.php` and `apps/execution-plane/internal/vfsguard/runtime_role_pg_test.go`):
+The Go execution gateway connects through PgBouncer (`:6432`, `pool_mode = transaction`) using a dedicated `NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT` role. After `2026_10_20_000007_tighten_project_tenancy` and `2026_10_27_000001_create_project_skills_table` complete and before starting `gateway` replicas, apply the updated privilege set on the control-plane database (including `SELECT` only on `project_skills`, matching `scripts/scenario-testing/provision-role.php`, `apps/execution-plane/internal/vfsguard/runtime_role_pg_test.go`, and `apps/execution-plane/internal/orchestrator/project_skills_postgres_test.go`):
 
 ```sql
 GRANT USAGE ON SCHEMA public TO :"runtime_role";
@@ -96,7 +97,7 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC, :"runtime_role";
 
 GRANT SELECT ON
   chats, workspaces, teams, agent_definitions, team_agents,
-  models_defaults, models, project_tools, api_keys,
+  models_defaults, models, project_tools, project_skills, api_keys,
   projects, companies
 TO :"runtime_role";
 
@@ -121,7 +122,7 @@ GRANT SELECT, UPDATE ON wiki_workspace_state TO :"runtime_role";
 GRANT SELECT, INSERT ON usage_cost_observations, wiki_classifications TO :"runtime_role";
 ```
 
-Verify that the Go runtime role holds **no** privileges on `users`, `password_reset_tokens`, `sessions`, `company_invitations`, `company_memberships`, `project_memberships`, `audit_events`, `content_cleanup_intents`, or `media_billing_aggregates`, and holds no `DELETE`, `TRUNCATE`, or DDL privileges on any table.
+Verify that the Go runtime role holds **no** privileges on `users`, `password_reset_tokens`, `sessions`, `company_invitations`, `company_memberships`, `project_memberships`, `audit_events`, `content_cleanup_intents`, or `media_billing_aggregates`, holds `SELECT` only on `project_skills` (with `INSERT`, `UPDATE`, and `DELETE` rejected with PostgreSQL SQLSTATE `42501` `insufficient_privilege` when connected through `pgbouncer:6432` in `transaction` pool mode), and holds no `DELETE`, `TRUNCATE`, or DDL privileges on any table.
 
 ### Step 4: Verify internal service tokens and signing keys
 

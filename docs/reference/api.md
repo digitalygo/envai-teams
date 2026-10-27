@@ -2,7 +2,7 @@
 
 Envai Teams exposes a combined HTTP and Server-Sent Events (SSE) surface across two runtime planes:
 
-- The **control plane** (Laravel 13) serves human session authentication, company and project tenancy, API key management, the model catalog, and project-scoped CRUD operations for agent definitions, teams, client tools, workspaces, workspace files, managed Wiki V1 resources, chats, completion metadata, usage and logs, image generations, and public JWKS documents.
+- The **control plane** (Laravel 13) serves human session authentication, company and project tenancy, API key management, the model catalog, and project-scoped CRUD operations for agent definitions, teams, shared project skills, client tools, workspaces, workspace files, managed Wiki V1 resources, chats, completion metadata, usage and logs, image generations, and public JWKS documents.
 - The **execution plane** (Go gateway) serves the Agent Team Protocol (ATP) chat execution and streaming endpoints. Streaming bytes never pass through the PHP control plane.
 
 The authoritative machine-readable specification for both planes is [`packages/contracts/openapi.yaml`](../../packages/contracts/openapi.yaml) (`docs/openapi.yaml` is maintained as a byte-identical compatibility mirror).
@@ -150,6 +150,18 @@ See [Client tools](../guides/client-tools.md) for registration, agent authorizat
 | `GET` | `/api/v1/tools/{name}` | `getProjectTool` | Control | Bearer or verified session | Get a single client tool in the project by `name`. |
 | `PUT` | `/api/v1/tools/{name}` | `updateProjectTool` | Control | Bearer or verified session | Update `description`, `parameters`, or `timeout_seconds` of a client tool. |
 | `DELETE` | `/api/v1/tools/{name}` | `deleteProjectTool` | Control | Bearer or verified session | Delete a client tool (`204 No Content`). |
+
+### Project skills
+
+See [Shared project skills](../guides/project-skills.md) for validation rules and runtime read-only behavior at `/skills/<name>`. Routes are project-scoped via `{project_id}` and accept either a project API key (`Bearer`) or a verified human session authorized on `{project_id}` (with CSRF on `POST`, `PUT`, and `DELETE`).
+
+| Method | Path from `$BASE_URL` | `operationId` | Plane | Auth | Summary |
+| --- | --- | --- | --- | --- | --- |
+| `GET` | `/api/v1/projects/{project_id}/skills` | `listProjectSkills` | Control | Bearer or verified session | List shared skills in the project ordered by `name` and `id`. |
+| `POST` | `/api/v1/projects/{project_id}/skills` | `createProjectSkill` | Control | Bearer or verified session | Create a shared project skill (`psk_<ulid>`, `201 Created`). |
+| `GET` | `/api/v1/projects/{project_id}/skills/{skill_id}` | `getProjectSkill` | Control | Bearer or verified session | Get a shared project skill in `{project_id}` (`404` across projects). |
+| `PUT` | `/api/v1/projects/{project_id}/skills/{skill_id}` | `updateProjectSkill` | Control | Bearer or verified session | Partially update a shared project skill's `name`, `description`, or `content`. |
+| `DELETE` | `/api/v1/projects/{project_id}/skills/{skill_id}` | `deleteProjectSkill` | Control | Bearer or verified session | Hard-delete a shared project skill (`204 No Content`). |
 
 ### Workspaces and workspace files
 

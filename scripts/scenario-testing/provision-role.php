@@ -35,7 +35,7 @@ function provisionScenarioRuntimeRole(PDO $connection, string $password): void
         $connection->exec('GRANT CONNECT ON DATABASE "'.$database.'" TO scenario_gateway');
         $connection->exec('GRANT USAGE ON SCHEMA public TO scenario_gateway');
         $connection->exec('REVOKE CREATE ON SCHEMA public FROM PUBLIC, scenario_gateway');
-        $connection->exec('GRANT SELECT ON chats, workspaces, teams, agent_definitions, team_agents, models_defaults, models, project_tools, api_keys, projects, companies TO scenario_gateway');
+        $connection->exec('GRANT SELECT ON chats, workspaces, teams, agent_definitions, team_agents, models_defaults, models, project_tools, project_skills, api_keys, projects, companies TO scenario_gateway');
         $connection->exec('GRANT SELECT (id, algorithm, public_key, execution_private_key_envelope, is_active, activated_at, created_at, updated_at) ON signing_keys TO scenario_gateway');
         $connection->exec('GRANT UPDATE (title, updated_at) ON chats TO scenario_gateway');
         $connection->exec('GRANT INSERT ON chat_events TO scenario_gateway');

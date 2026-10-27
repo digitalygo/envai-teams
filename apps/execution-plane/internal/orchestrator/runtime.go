@@ -517,6 +517,9 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 	if err := st.reauthorizeAdmission(); err != nil {
 		return rt.finish(st, &codedError{code: "authorization_revoked", err: err})
 	}
+	if err := rt.loadProjectSkills(st); err != nil {
+		return rt.finish(st, &codedError{code: "project_skills_resolution_failed", err: err})
+	}
 	if err := rt.loadTurnClientTools(st); err != nil {
 		return rt.finish(st, &codedError{code: "client_tools_resolution_failed", err: err})
 	}

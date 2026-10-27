@@ -80,11 +80,11 @@ Every PostgreSQL role must be created with `LOGIN NOSUPERUSER NOCREATEDB NOCREAT
 
 ### Current Go runtime role grant matrix
 
-After running the control-plane Laravel migrations (through `2026_10_20_000007_tighten_project_tenancy`), grant the Go runtime role the exact table and column privileges required by the current SQL queries in `apps/execution-plane/internal/` (see also [Tenancy cutover and migration runbook](tenancy-cutover-runbook.md) and [Execution usage and turn recovery](../execution-usage-recovery.md)):
+After running the control-plane Laravel migrations (through `2026_10_20_000007_tighten_project_tenancy` and `2026_10_27_000001_create_project_skills_table`), grant the Go runtime role the exact table and column privileges required by the current SQL queries in `apps/execution-plane/internal/` (see also [Tenancy cutover and migration runbook](tenancy-cutover-runbook.md) and [Execution usage and turn recovery](../execution-usage-recovery.md)):
 
 | Tables | Granted privileges for the Go runtime role | Why the privilege is required |
 | --- | --- | --- |
-| `workspaces`, `teams`, `agent_definitions`, `team_agents`, `models_defaults`, `models`, `project_tools`, `api_keys`, `projects`, `companies` | `SELECT` | Authenticated project, company, workspace, team, model, client-tool, and key authorization reads (Go never receives access to `users`, `sessions`, `password_reset_tokens`, or `company_invitations`) |
+| `workspaces`, `teams`, `agent_definitions`, `team_agents`, `models_defaults`, `models`, `project_tools`, `project_skills`, `api_keys`, `projects`, `companies` | `SELECT` | Authenticated project, company, workspace, team, model, client-tool, shared project-skill (`Store.ProjectSkills`), and key authorization reads (Go never receives write access to `project_skills` or access to `users`, `sessions`, `password_reset_tokens`, or `company_invitations`) |
 | `signing_keys` | Column-level `SELECT (id, algorithm, public_key, execution_private_key_envelope, is_active, activated_at, created_at, updated_at)` | Active signing key envelope reads for client-tool request signing |
 | `chats` | `SELECT`, plus column-level `UPDATE (title, updated_at)` | Chat lookup and first-turn title persistence (`chat.title.updated`). PostgreSQL requires `UPDATE` on at least one column for `SELECT ... FOR UPDATE` (see the [PostgreSQL `SELECT` documentation](https://www.postgresql.org/docs/current/sql-select.html)), so the column-level grant is sufficient and whole-table `UPDATE` stays ungranted |
 | `chat_events` | `INSERT`, plus column-level `SELECT (chat_id, seq)` | `INSERT ... ON CONFLICT (chat_id, seq) DO NOTHING` requires `SELECT` on the conflict target columns, not the full table |
@@ -101,7 +101,7 @@ REVOKE CREATE ON SCHEMA public FROM :"runtime_role";
 
 GRANT SELECT ON
   chats, workspaces, teams, agent_definitions, team_agents,
-  models_defaults, models, project_tools, api_keys,
+  models_defaults, models, project_tools, project_skills, api_keys,
   projects, companies
 TO :"runtime_role";
 

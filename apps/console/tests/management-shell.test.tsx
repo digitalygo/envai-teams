@@ -484,6 +484,7 @@ describe('ManagementShell chrome', () => {
       [shellMessages.nav.panoramica, '/dashboard'],
       [shellMessages.nav.team, '/team'],
       [shellMessages.nav.agenti, '/agents'],
+      [shellMessages.nav.skills, '/skills'],
       [shellMessages.nav.workspace, '/workspace'],
       [shellMessages.nav.account, '/account'],
     ] as const;
@@ -882,7 +883,7 @@ describe('ManagementShell navigation accessibility', () => {
 
     const navigation = await screen.findByRole('navigation', { name: shellMessages.nav.label });
     const links = within(navigation).getAllByRole('link');
-    expect(links).toHaveLength(8);
+    expect(links).toHaveLength(9);
     expect(
       within(navigation).getByRole('link', { name: shellMessages.nav.panoramica }),
     ).toHaveAttribute('aria-current', 'page');

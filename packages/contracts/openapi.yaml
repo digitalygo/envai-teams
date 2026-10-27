@@ -4200,6 +4200,166 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /projects/{project_id}/skills:
+    get:
+      operationId: listProjectSkills
+      summary: List project skills
+      description: Lists the project's shared skills in name and id order. Runtime agents can read these skills but cannot modify them.
+      tags:
+      - Project skills
+      x-youtrack-issue: ENVAS-82
+      security:
+      - session: []
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/ProjectIdParam'
+      responses:
+        '200':
+          description: Skills belonging to the project
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectSkillCollection'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+    post:
+      operationId: createProjectSkill
+      summary: Create a project skill
+      description: Creates a shared project skill. The project and creator audit fields are derived from the authorized principal and cannot be supplied in the body.
+      tags:
+      - Project skills
+      x-youtrack-issue: ENVAS-83
+      security:
+      - session: []
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/ProjectIdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectSkillCreateRequest'
+      responses:
+        '201':
+          description: Project skill created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectSkillResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '419':
+          description: CSRF token mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /projects/{project_id}/skills/{skill_id}:
+    get:
+      operationId: getProjectSkill
+      summary: Get a project skill
+      description: A skill id is resolved inside the project in the path; a skill from another project answers 404.
+      tags:
+      - Project skills
+      x-youtrack-issue: ENVAS-81
+      security:
+      - session: []
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/ProjectIdParam'
+      - $ref: '#/components/parameters/ProjectSkillId'
+      responses:
+        '200':
+          description: Project skill found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectSkillResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+    put:
+      operationId: updateProjectSkill
+      summary: Update a project skill
+      description: Partially updates name, description or Markdown content. Project and creator audit fields are immutable and prohibited.
+      tags:
+      - Project skills
+      x-youtrack-issue: ENVAS-84
+      security:
+      - session: []
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/ProjectIdParam'
+      - $ref: '#/components/parameters/ProjectSkillId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectSkillUpdateRequest'
+      responses:
+        '200':
+          description: Project skill updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectSkillResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '419':
+          description: CSRF token mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    delete:
+      operationId: deleteProjectSkill
+      summary: Delete a project skill
+      description: Hard deletes the skill and its Markdown content; no content tombstone or soft-deleted row is retained.
+      tags:
+      - Project skills
+      x-youtrack-issue: ENVAS-85
+      security:
+      - session: []
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/ProjectIdParam'
+      - $ref: '#/components/parameters/ProjectSkillId'
+      responses:
+        '204':
+          description: Project skill deleted
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '419':
+          description: CSRF token mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /projects/{project_id}/members:
     get:
       operationId: listProjectMembers
@@ -5021,6 +5181,15 @@ components:
         type: string
         pattern: ^[pP][rR][jJ]_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$
         example: prj_01j5abcdefghjkmnpqrstvwxyz
+    ProjectSkillId:
+      name: skill_id
+      in: path
+      required: true
+      description: Project skill id `psk_<ulid>`, 30 characters
+      schema:
+        type: string
+        pattern: ^[pP][sS][kK]_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$
+        example: psk_01j5abcdefghjkmnpqrstvwxyz
     MemberUserId:
       name: user_id
       in: path
@@ -8301,6 +8470,183 @@ components:
           minimum: 1
           maximum: 600
           description: Resolution deadline in seconds, max 600
+    ProjectSkill:
+      type: object
+      description: Shared project configuration that runtime agents can read but cannot mutate. The project is immutable; creator attribution is nullable audit provenance only.
+      additionalProperties: false
+      required:
+      - id
+      - project_id
+      - created_by_user_id
+      - name
+      - description
+      - content
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          description: Project skill id `psk_<ulid>`, 30 characters
+          example: psk_01j5abcdefghjkmnpqrstvwxyz
+        project_id:
+          type: string
+          description: Owning project id `prj_<ulid>`, immutable
+          example: prj_01j5abcdefghjkmnpqrstvwxyz
+        created_by_user_id:
+          type:
+          - string
+          - 'null'
+          description: Nullable creator id `usr_<ulid>`, audit provenance only
+          example: usr_01j5abcdefghjkmnpqrstvwxyz
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: ^[a-z][a-z0-9_-]{0,63}$
+          description: Unique per project; built-in skill names are reserved.
+          example: incident_response
+        description:
+          type:
+          - string
+          - 'null'
+          maxLength: 65535
+          description: Nullable free-text description without NUL bytes
+        content:
+          type: string
+          minLength: 1
+          maxLength: 65535
+          description: UTF-8 Markdown without NUL bytes or Unicode-whitespace-only content. Leading and trailing whitespace are preserved exactly.
+          example: "# Incident response\n\nEscalate after triage.\n"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ProjectSkillResource:
+      type: object
+      description: Laravel JsonResource wrapper for one project skill
+      required:
+      - data
+      properties:
+        data:
+          $ref: '#/components/schemas/ProjectSkill'
+    ProjectSkillCollection:
+      type: object
+      description: Laravel JsonResource wrapper for a project skill array ordered by name and id
+      required:
+      - data
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectSkill'
+    ProjectSkillCreateRequest:
+      type: object
+      description: Project skill payload. `name` and Markdown `content` are required. Ownership and audit fields cannot be supplied.
+      additionalProperties: true
+      not:
+        anyOf:
+        - required:
+          - id
+        - required:
+          - project_id
+        - required:
+          - created_by_user_id
+        - required:
+          - company_id
+        - required:
+          - user_id
+        - required:
+          - workspace_id
+        - required:
+          - created_at
+        - required:
+          - updated_at
+      required:
+      - name
+      - content
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: ^[a-z][a-z0-9_-]{0,63}$
+          not:
+            enum:
+            - filesystem
+            - read_wiki
+            - read_skills
+            - memory
+            - execute
+            - server_tools
+            - write_wiki
+            - create_skills
+          example: incident_response
+        description:
+          type:
+          - string
+          - 'null'
+          maxLength: 65535
+          description: Optional text without NUL bytes
+        content:
+          type: string
+          minLength: 1
+          maxLength: 65535
+          description: UTF-8 Markdown without NUL bytes or Unicode-whitespace-only content. Leading and trailing whitespace are preserved exactly.
+      example:
+        name: incident_response
+        description: Safe incident handling
+        content: "# Incident response\n\nEscalate after triage.\n"
+    ProjectSkillUpdateRequest:
+      type: object
+      description: Partial project skill update. Only `name`, `description` and `content` are accepted; ownership and audit fields are prohibited. Leading and trailing Markdown whitespace is preserved.
+      additionalProperties: true
+      not:
+        anyOf:
+        - required:
+          - id
+        - required:
+          - project_id
+        - required:
+          - created_by_user_id
+        - required:
+          - company_id
+        - required:
+          - user_id
+        - required:
+          - workspace_id
+        - required:
+          - created_at
+        - required:
+          - updated_at
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: ^[a-z][a-z0-9_-]{0,63}$
+          not:
+            enum:
+            - filesystem
+            - read_wiki
+            - read_skills
+            - memory
+            - execute
+            - server_tools
+            - write_wiki
+            - create_skills
+        description:
+          type:
+          - string
+          - 'null'
+          maxLength: 65535
+          description: Optional text without NUL bytes
+        content:
+          type: string
+          minLength: 1
+          maxLength: 65535
+          description: UTF-8 Markdown without NUL bytes or Unicode-whitespace-only content. Leading and trailing whitespace are preserved exactly.
     Chat:
       type: object
       description: 'A chat inside a workspace with id `cht_<ulid>`. The `team_id` selects the team for the chat and

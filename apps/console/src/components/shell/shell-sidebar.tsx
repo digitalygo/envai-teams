@@ -6,6 +6,7 @@ import { usePathname } from 'next/navigation';
 import {
   ChartNoAxesCombined,
   Bot,
+  FileText,
   FolderOpen,
   KeyRound,
   LayoutDashboard,
@@ -27,6 +28,7 @@ const navigationIcons = {
   eventi: ListFilter,
   team: Network,
   agenti: Bot,
+  skills: FileText,
   workspace: FolderOpen,
   apikeys: KeyRound,
   account: UserRound,
@@ -74,7 +76,7 @@ export function ShellNav() {
             onClick={guardNavigationClick}
             aria-current={active ? 'page' : undefined}
             className={cn(
-              'flex min-h-11 items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-normal transition-colors duration-150 sm:text-sm lg:justify-start lg:gap-3 lg:px-3',
+              'flex min-h-11 min-w-0 items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-normal transition-colors duration-150 sm:text-sm lg:justify-start lg:gap-3 lg:px-3',
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
               item.id === 'account' && 'lg:mt-5',
               active
@@ -87,7 +89,9 @@ export function ShellNav() {
               className="size-4 shrink-0 lg:size-[1.125rem]"
               strokeWidth={1.5}
             />
-            {label}
+            <span className="min-w-0 truncate" title={label}>
+              {label}
+            </span>
           </Link>
         );
       })}

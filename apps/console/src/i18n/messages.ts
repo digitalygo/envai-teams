@@ -8,6 +8,7 @@ import filesystem from '../../messages/it/filesystem.json';
 import login from '../../messages/it/login.json';
 import overview from '../../messages/it/overview.json';
 import shell from '../../messages/it/shell.json';
+import skills from '../../messages/it/skills.json';
 import teams from '../../messages/it/teams.json';
 import testChat from '../../messages/it/test-chat.json';
 import tenancy from '../../messages/it/tenancy.json';
@@ -25,6 +26,7 @@ export const messages = {
   tenancy,
   overview,
   agents,
+  skills,
   teams,
   testChat,
   workspaces,

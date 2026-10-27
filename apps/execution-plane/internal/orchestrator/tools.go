@@ -478,6 +478,10 @@ func (rt *Runtime) executeSubagentTool(ctx context.Context, fs fakesystem.Filesy
 				return StructuredToolError(mapFsError(err), err.Error()), kind, true, nil
 			}
 			for _, e := range entries {
+				if source, ok := fs.(interface{ IsProjectSkill(string) bool }); ok && source.IsProjectSkill(e.Name) {
+					lines = append(lines, e.Name+" (readonly, project)")
+					continue
+				}
 				lines = append(lines, e.Name)
 			}
 		}

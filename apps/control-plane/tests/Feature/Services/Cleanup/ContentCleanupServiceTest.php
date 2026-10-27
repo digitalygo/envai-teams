@@ -9,6 +9,8 @@ use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
 use App\Models\MediaStorageObject;
 use App\Models\Project;
+use App\Models\ProjectSkill;
+use App\Models\Workspace;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\Cleanup\CleanupException;
 use App\Services\Cleanup\ContentCleanupService;
@@ -26,6 +28,66 @@ use Tests\Support\InteractsWithContentCleanup;
 use Tests\Support\InteractsWithTenancy;
 
 uses(InteractsWithTenancy::class, InteractsWithContentCleanup::class);
+
+describe('Project skill content cuts', function (): void {
+    it('hard deletes skills when a project is cut', function (): void {
+        $company = $this->createCompany();
+        $admin = $this->companyAdmin($company);
+        $project = $this->createProject($company);
+        $skill = ProjectSkill::factory()->create([
+            'project_id' => $project->getKey(),
+            'content' => 'project cut content',
+        ]);
+
+        $this->actingAs($admin)
+            ->deleteJson('/api/v1/projects/'.$project->getKey())
+            ->assertOk();
+
+        expect(ProjectSkill::query()->whereKey($skill->getKey())->exists())->toBeFalse()
+            ->and(DB::table('project_skills')->where('content', 'project cut content')->exists())->toBeFalse();
+    });
+
+    it('hard deletes skills for every project when a company is cut', function (): void {
+        $company = $this->createCompany();
+        $admin = $this->companyAdmin($company);
+        $first = $this->createProject($company, 'First');
+        $second = $this->createProject($company, 'Second');
+        $firstSkill = ProjectSkill::factory()->create([
+            'project_id' => $first->getKey(),
+            'content' => 'first company cut content',
+        ]);
+        $secondSkill = ProjectSkill::factory()->create([
+            'project_id' => $second->getKey(),
+            'content' => 'second company cut content',
+        ]);
+
+        $this->actingAs($admin)
+            ->deleteJson('/api/v1/companies/'.$company->getKey())
+            ->assertOk();
+
+        expect(ProjectSkill::query()->whereKey($firstSkill->getKey())->exists())->toBeFalse()
+            ->and(ProjectSkill::query()->whereKey($secondSkill->getKey())->exists())->toBeFalse()
+            ->and(DB::table('project_skills')->whereIn('content', ['first company cut content', 'second company cut content'])->exists())->toBeFalse();
+    });
+
+    it('retains shared project skills when only one workspace is cut', function (): void {
+        $company = $this->createCompany();
+        $admin = $this->companyAdmin($company);
+        $project = $this->createProject($company);
+        $workspace = Workspace::factory()->create(['project_id' => $project->getKey()]);
+        $skill = ProjectSkill::factory()->create([
+            'project_id' => $project->getKey(),
+            'content' => '# Shared project guidance',
+        ]);
+
+        $this->actingAs($admin)
+            ->deleteJson('/api/v1/workspaces/'.$workspace->getKey())
+            ->assertOk();
+
+        expect(ProjectSkill::query()->find($skill->getKey())->content)->toBe('# Shared project guidance')
+            ->and(DB::table('project_skills')->where('project_id', $project->getKey())->count())->toBe(1);
+    });
+});
 
 describe('Content cleanup durability', function (): void {
     it('keeps workspace and rollup intents pending until storage removal is confirmed', function (): void {
