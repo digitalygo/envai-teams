@@ -60,18 +60,18 @@ type SessionCodeExecutor interface {
 // toolKindRegistry maps the subagent tool names to their ATP kind. Unknown
 // tools default to ToolKindServer.
 var toolKindRegistry = map[string]string{
-	"read":        ToolKindKnowledge,
-	"list":        ToolKindKnowledge,
-	"stat":        ToolKindKnowledge,
-	"write":       ToolKindKnowledge,
-	"execute":     ToolKindCode,
-	"wiki_read":   ToolKindKnowledge,
-	"wiki_ls":     ToolKindKnowledge,
-	"wiki_write":  ToolKindKnowledge,
-	"skill_read":  ToolKindKnowledge,
-	"skill_list":  ToolKindKnowledge,
-	"skill_write": ToolKindKnowledge,
-	"cron":        ToolKindServer,
+	"read":            ToolKindKnowledge,
+	"list":            ToolKindKnowledge,
+	"stat":            ToolKindKnowledge,
+	"write":           ToolKindKnowledge,
+	"execute":         ToolKindCode,
+	"wiki_read":       ToolKindKnowledge,
+	"wiki_ls":         ToolKindKnowledge,
+	"wiki_write":      ToolKindKnowledge,
+	skillReadToolName: ToolKindKnowledge,
+	skillListToolName: ToolKindKnowledge,
+	"skill_write":     ToolKindKnowledge,
+	"cron":            ToolKindServer,
 }
 
 // kindForTool returns the ATP tool kind of a tool name, ToolKindServer for
@@ -235,31 +235,7 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 			},
 		})
 	}
-	if derived.Allowed("read") {
-		tools = append(tools, Tool{
-			Kind:        ToolKindKnowledge,
-			Name:        "skill_read",
-			Description: "Reads a skill (/skills/{name}).",
-			Parameters: map[string]any{
-				"type":     "object",
-				"required": []string{"name"},
-				"properties": map[string]any{
-					"name": map[string]any{"type": "string", "description": "Name of the skill to read"},
-				},
-			},
-		})
-	}
-	if derived.Allowed("list") {
-		tools = append(tools, Tool{
-			Kind:        ToolKindKnowledge,
-			Name:        "skill_list",
-			Description: "Lists the available skills (/skills).",
-			Parameters: map[string]any{
-				"type":       "object",
-				"properties": map[string]any{},
-			},
-		})
-	}
+	tools = append(tools, readOnlySkillTools(derived.Allowed("read"), derived.Allowed("list"))...)
 	if derived.Allowed("write") && def.CanWriteSkills {
 		tools = append(tools, Tool{
 			Kind:        ToolKindKnowledge,
@@ -443,7 +419,7 @@ func (rt *Runtime) executeSubagentTool(ctx context.Context, fs fakesystem.Filesy
 			return writeFileError(pagePath, err), kind, true, nil
 		}
 		return "", kind, false, nil
-	case "skill_read":
+	case skillReadToolName:
 		name, ok := stringArg(args, "name")
 		if !ok || name == "" {
 			return StructuredToolError("invalid_args", "name is required"), kind, true, nil
@@ -463,7 +439,7 @@ func (rt *Runtime) executeSubagentTool(ctx context.Context, fs fakesystem.Filesy
 			return StructuredToolError(mapFsError(err), err.Error()), kind, true, nil
 		}
 		return string(data), kind, false, nil
-	case "skill_list":
+	case skillListToolName:
 		// Hardcoded skills first: they are readonly, defined in code and
 		// always present, so the listing is never empty. Workspace skills
 		// follow when the fake filesystem is configured; a missing skills

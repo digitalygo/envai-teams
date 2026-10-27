@@ -1,7 +1,7 @@
 ---
 document_type: mycelium-plan
 plan_id: 2026-10-27-project-shared-skills
-status: completed
+status: in-progress
 created_at: 2026-10-27
 planner: orchestrator
 baseline_version: 1
@@ -14,15 +14,15 @@ last_updated_at: 2026-10-27
 
 ## Current execution snapshot
 
-- **Status:** Completed: codice e attivazione demo verificati, incluse UI reale, CRUD, grant e preservazione dei dati.
+- **Status:** In progress: codice pubblicato e demo verificata; follow-up CI V-003 autorizzato dall'utente.
 - **Baseline identity:** `2026-10-27-project-shared-skills`, versione 1.
 - **Execution baseline:** `8d59919039557d5ebd388e43bc9326fac8c6dc90`, branch `feature/user-company-projects` confermata dall'utente, sincronizzata con origin; default remoto verificato `alpha`.
-- **Active phase:** Tutte le quattro fasi di implementazione e il follow-up approvato V-002 di attivazione demo completati.
-- **Last verified checkpoint:** Alle 20:32 il leader verifica direttamente entrambe le origini: pagina skill e 13 asset identici all'immagine congelata, guest 401 e JWKS 200; nessuna migration pending, otto servizi healthy e due immagini nuove. Postflight reale completo PASS, 76 hash applicativi e 55 operator invariati.
-- **Last successful checks:** Codice invariato: 80 Pest/1239 asserzioni, Pint 1122, Go race 2857/37 package, vet/build, console 1186 unit e 88 browser, PgBouncer 24 test PASS. Operatore: 276 test, 2829/2931 linee Python (96,52%), tutte le sei migration Ran su 63, grant 52/12, pooled 42501 negativi, CRUD reale e due soli audit nuovi. Copertura applicativa PHP 97,10%, Go 92,08% proxy di riga, console 96,83%.
-- **Open blockers:** Nessuno. Advisory non bloccanti e limiti registrati nei checkpoint; nessun provider paid o turno SSE autenticato eseguito.
-- **Required approvals and gates:** Funzionalità, branch e successiva attivazione demo con migration/grant/runtime autorizzate. Test, quality e security applicativi PASS; quality operativo R4 e security operativo R3 PASS. Nessun reset, seed, nuova credenziale, commit o push.
-- **Next action:** Demo lasciata accesa su richiesta. Aprire `/console/skills/` e ricaricare la pagina per ricevere gli asset nuovi. Non rieseguire promote/resume/postflight CRUD già completati; backup privati e vecchie immagini conservati per recupero controllato.
+- **Active phase:** V-004 implementata, revisionata e attiva sulla demo; V-003 ripresa per commit correttivo e attesa della CI remota. Baseline `107968ee4a288354dff0fa999f8d928a59b4c8a4`, quality cursor al contenuto `bf868459ab84ae1f352bdd90ccc37da0f3dda6685616a94f0149f8378c8c3134`.
+- **Last verified checkpoint:** Alle 23:39 il leader conferma direttamente 8 servizi healthy, immagine gateway corretta e 7 ID protetti invariati; HTTP su VPN/loopback PASS, 9 hash applicativi del delta invariati. Dataset corrente 53 tabelle/2848 righe e FFS 8/5 preservati, inclusa la skill dell'utente.
+- **Last successful checks:** Delta parent: Go race 2896 test/sottotest PASS su 37 package (188 skip ambientali preesistenti), vet/build, golangci-lint esatto v2.13.2 su tutti i package 0 issue; PHP completo 4024 PASS e uno skip condizionale preesistente, 20819 asserzioni, Pint 1122 PASS. Copertura delta Go 111/111 linee strumentate, 100%; test-only PHP e Go CI con copertura applicativa N/A e suite complete eseguite. Quality e security parent PASS.
+- **Open blockers:** Nessuno locale. La prima CI di 107968e rimane un esito storico rosso finché il nuovo push e tutti i nuovi run terminano con successo.
+- **Required approvals and gates:** Funzionalità, branch, attivazione demo e successivo fix root/commit correttivo/push autorizzati. Gate parent applicativi PASS; no reset, seed, nuova credenziale o chiamata paid. Nessun amend o force-push.
+- **Next action:** Committare e pubblicare il delta correttivo sulla branch/PR 53, attendere tutti i run, poi aggiornare la chiusura delle trace. Non rilanciare operazioni sulla demo, già aggiornata e lasciata accesa.
 
 ## Planner baseline
 
@@ -255,6 +255,50 @@ Baseline immutabile; checkpoint e variazioni append-only del solo orchestratore.
 - **Decision and impact:** Follow-up completato. Demo lasciata accesa, due backup 0600 pre-DDL e vecchie immagini preservati. Credenziali non ruotate né riscritte, metadata del file privato invariati; nessuna attestazione di confronto byte-level dei segreti nell'ultimo postflight. Nessun reset, seed, paid call, commit o push.
 - **Next action:** Consegna all'utente della pagina Skill di progetto e registrazione dell'update nell'operazione esistente.
 
+### CI follow-up checkpoints
+
+#### Checkpoint 2026-10-27T22:12:36+01:00: baseline della correzione CI
+
+- **Event:** L'utente autorizza la correzione dopo commit/push `107968e` e prima CI remota.
+- **Planner prediction:** Le verifiche upstream e i gate devono passare senza indebolire test o invarianti.
+- **Subagent claims:** Quattro locator e analyzer individuano i due file di test, la dipendenza FK e il lint v2.13.2; nessuna modifica effettuata.
+- **Orchestrator finding:** Complessità bassa e meccanica, nessuna race o scelta architetturale: eliminare il metodo inutilizzato del probe e abbreviare i quattro selector promossi; aggiungere la migration della skill alla lista di rollback del test, così down avviene prima e up dopo i suoi parent. Conservare tutte le asserzioni e aggiungere regressioni di presenza ove utili.
+- **Independently verified facts:** ChezMoi exit 0, fetch remoto e divergenza 0/0 sulla stessa branch già approvata. Sorgenti, workflow e migration letti. Execution CI 40583345871: Go race e debug contract PASS, lint FAIL; control CI 40583345923: Pint PASS, un test migration FAIL su 20772 asserzioni. Console e release automation PASS. Solo due artefatti estranei non tracciati, preservati nello status ignorato.
+- **Decision and impact:** Correzione solo test e trace, nessun cambio a schema, API, permessi o runtime. Non serve una security review automatica di nuovi componenti core, perché non vengono modificati. Nessuna migration o prova sulla demo.
+- **Next action:** Writer singolo e verifiche indipendenti; nessun amend o force-push.
+
+### Parent skill access follow-up checkpoints
+
+#### Checkpoint 2026-10-27T22:24:54+01:00: diagnosi confermata e correzione autorizzata
+
+- **Event:** L'utente segnala che l'orchestratore dichiara di non avere skill_list e autorizza esplicitamente di correggerlo prima della CI.
+- **Planner prediction:** Tutti gli agenti del progetto, incluso il parent, devono poter usare le skill con i normali permessi di lettura.
+- **Subagent claims:** Quattro locator, analyzer e pattern finder confermano la separazione fra catalogo root chiuso e tool knowledge creati soltanto per i figli.
+- **Orchestrator finding:** La precedente conferma universale era troppo ampia. Il test di condivisione verificava che il parent ricevesse il risultato del figlio, non che potesse chiamare direttamente skill_list/read. Non è un problema del salvataggio UI e non si corregge aggiungendo tool client o cambiando l'agente.
+- **Independently verified facts:** Query root Make read-only su demo: agente indicato è orchestrator del Demo Team, read/list/stat true, skill_list/skill_read e cron già in tools_enabled. In loop.go root tools è delegate_task/set_chat_title, poi cron e client; delegate.go risponde unknown_tool agli altri. child.go usa buildSubagentTools e prompts.go aggiunge read_skills soltanto ai figli. Branch, remoto e ChezMoi verificati; correzioni CI e dati utente preservati.
+- **Decision and impact:** Complessità medium+ per autorizzazione e dispatch core, ma root cause e meccanismo correttivo sono deterministici: writer singolo, nessuna race. Riutilizzare le due schema/tool primitive esistenti con whitelist esatta e gate read/list prima dell'esecuzione. Nessuna concessione di write, generic filesystem, code o altri tool. Prompt parent limitato ai tool effettivamente esposti. Security focalizzata obbligatoria.
+- **Next action:** Implementazione delegata, test parent senza figlio, errori/negativi/eventi e copertura delta almeno 80%; aggiornamento del gateway senza perdere modifiche dell'utente né interrompere turni attivi.
+
+#### Checkpoint 2026-10-27: parent read-only verificato e gate passati
+
+- **Event:** Fix root e correzioni CI verificate sullo snapshot immutabile source-v17.
+- **Planner prediction:** V-004 richiede prova del catalogo e dell'esecuzione del parent senza delega, con i soli permessi read/list.
+- **Subagent claims:** Backend aggiunge parent_skills.go e 11 test con subcase; riusa schema e executor dei figli, senza modificare API, schema o definizione agente. Docwriter chiarisce i due tool del parent e i generici riservati ai figli.
+- **Orchestrator finding:** Handler instrada solo skill_read/list dopo whitelist, permessi e lifecycle; il gate per-call di admission resta prima del dispatch. Shared builder evita duplicati e preserva l'ordine child. Guidance limitata ai tool disponibili e senza corpo skill; eventi e accounting root coerenti, persistenza metadata-only invariata.
+- **Independently verified facts:** Lettura completa dei nuovi file e diff. Root Make Go full race: 2896 pass su 37 package, 188 skip condizionali preesistenti; vet/build PASS, golangci-lint 2.13.2 globale 0 issue. Go delta 111/111 linee strumentate proxy, 100%. PHP test di rollback 1/16 PASS, poi intera inventory Feature/Unit 4024 PASS, uno skip condizionale esistente, 20819 asserzioni, Pint 1122 PASS. Primo tentativo PHP completo con Xdebug oltre il limite di 20 minuti: interrotto soltanto il processo nel testing privato, stessa inventory rieseguita senza coverage, nessun test saltato per ottenere verde. Nessun codice PHP applicativo cambiato.
+- **Decision and impact:** Pacchetto `/home/lorenzo/.cache/envai-parent-skills-20261027/evidence/parent-skills-review-package.json`, SHA-256 `bf868459ab84ae1f352bdd90ccc37da0f3dda6685616a94f0149f8378c8c3134`: quality-gate-a PASS e security-review-specialist-a PASS, read-only/response-only. Advisory non bloccante: tre casi di parsing usano un FS non contante; i gate di autorizzazione usano invece il contatore e zero accessi è dimostrato. Tutti i test precedenti mantenuti; rimosso solo un helper mai chiamato, non un test.
+- **Next action:** Solo gateway demo, dopo preflight corrente; nessuna migration o cambio utente.
+
+#### Checkpoint 2026-10-27T23:39:25+01:00: fix parent attivo sulla demo
+
+- **Event:** Gateway nuovo attivato da source-v17 e verificato indipendentemente dal leader.
+- **Planner prediction:** V-004 prevede il refresh del solo gateway senza perdere i cambiamenti dell'utente intervenuti dalla prima promozione.
+- **Subagent claims:** Operatore sostituisce solo gateway via root Make, dopo idle e nuovo baseline corrente; tutti i dati e gli altri sette container restano identici.
+- **Orchestrator finding:** La skill utente esistente e gli aggiornamenti di tools_enabled non vengono toccati. La definizione corrente ha list/read true, mentre i nomi manuali possono essere inesatti: l'accesso nativo ora dipende dai permessi e non da quella lista. Non serve ricreare agente o chat, e non è stato inviato alcun turno a un provider reale per collaudare.
+- **Independently verified facts:** Nuovo gateway `35549eb8b447fe0afe9d2cab5bfee81d07c7996973dba7b43efa2a103069091a`, immagine `sha256:396ef21999ea146a858b28c63962b686deb28fcf2a3649af2850770bf3be6bac`, revision `ffcca68cf43b7c0e24014ec0851faef5bc78c2585035bcd577802da16b979c68`. Il leader conferma 8 health e 7 ID invariati, immagine/revision esatte, HTTP reali su entrambe le origini (healthz/skills/JWKS 200, ATP capabilities guest 401), 9 hash del delta invariati. Confronto immediatamente prima/dopo: business 53/2848 e FFS 8/5 esattamente uguali, zero audit nuovi, un project_skill utente preservato. Ledger 63, grant 52/12, spool e attività zero; env uguale in memoria e segreti non stampati. Nessun altro restart, DDL, key o seed. Testing PHP e suo volume eliminati; demo lasciata accesa.
+- **Decision and impact:** V-004 completata lato codice/demo. Vecchia immagine gateway 2fc4 conservata per recovery solo immagine, non la più vecchia phase1. Prove private in `/home/lorenzo/.cache/envai-parent-skills-20261027/evidence/`, inclusi promotion-postcheck e metadata compare. Riprendere V-003 per pubblicazione e CI.
+- **Next action:** Commit correttivo e push autorizzati, poi attendere tutti i run remoti; nessuna dichiarazione anticipata di CI verde.
+
 ## Plan-variation ledger
 
 ### Variation V-001: indisponibilità della coppia documentale
@@ -292,6 +336,24 @@ Baseline immutabile; checkpoint e variazioni append-only del solo orchestratore.
 - **Scope and downstream impact:** UI disponibile sulle origini VPN/loopback esistenti; nessun dato vecchio eliminato o riassegnato e nessuna modifica dell'applicazione dopo i gate precedenti.
 - **Approval:** Attivazione completa autorizzata dall'utente dopo la domanda esplicita su migration, grant e runtime, senza reset.
 - **Resolution:** Chiusa nel checkpoint finale delle 20:32.
+
+### Variation V-003: correzione della prima CI remota
+
+- **Baseline reference:** Fase 3, verifiche upstream e lint; fase 4, chiusura e successiva pubblicazione autorizzata.
+- **Discovered evidence:** La suite locale mappata non includeva il test storico di rollback parent, e vet non sostituisce golangci-lint. La prima CI remota identifica entrambi gli errori; i test Go e la console passano.
+- **Decision:** Aggiungere il percorso migration upstream alle verifiche e il lint esatto della CI, correggendo soltanto i due test. Non cambiare i requisiti o i vincoli FK corretti del prodotto.
+- **Scope and downstream impact:** Due file di test e le trace esistenti; nessun deployment o schema nuovo. Nuovo commit correttivo sulla stessa branch/PR 53.
+- **Approval:** L'utente risponde sì alla proposta esplicita di correggere, committare e ripetere CI.
+- **Resolution:** In corso, chiudere solo con gate locale e tutti i run remoti passati.
+
+### Variation V-004: accesso nativo read-only del parent alle skill
+
+- **Baseline reference:** Ipotesi originaria: snapshot condiviso e tool normali per tutti gli agenti; fase 3, parent e subagenti.
+- **Discovered evidence:** Il parent condivide st.fs ma non il catalogo o dispatcher dei due tool. La prova precedente di risultati delegati non dimostra accesso diretto; conferma data all'utente corretta esplicitamente.
+- **Decision:** Esporre e instradare soltanto skill_list e skill_read nel root in base a list/read, riusando primitive skill esistenti. Aggiungere guidance coerente, eventi knowledge e accounting metadata senza leggere skill in automatico nel prompt.
+- **Scope and downstream impact:** Runtime Go e regressioni del parent, security/quality core, solo gateway demo da aggiornare dopo PASS. Configurazione dell'agente e altri servizi invariati; nessuna nuova API, tabella, credenziale o permission.
+- **Approval:** L'utente risponde sì, assolutamente sì alla proposta esplicita di correggere prima di riprendere CI; autorizzazione al refresh demo nell'ambito della stessa feature già attivata.
+- **Resolution:** In corso; V-003 resta aperta fino alla successiva CI verde.
 
 ## Closure evidence
 

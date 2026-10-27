@@ -29,6 +29,7 @@ function coreCutoverMigrationFiles(): array
         '2026_10_20_000003_add_project_scope_to_media_and_cleanup.php',
         '2026_10_20_000004_convert_user_tools_to_project_tools.php',
         '2026_10_20_000007_tighten_project_tenancy.php',
+        '2026_10_27_000001_create_project_skills_table.php',
     ];
 }
 
@@ -66,6 +67,7 @@ describe('company and project migration rollback', function (): void {
             expect(Schema::hasTable('companies'))->toBeFalse()
                 ->and(Schema::hasTable('company_memberships'))->toBeFalse()
                 ->and(Schema::hasTable('projects'))->toBeFalse()
+                ->and(Schema::hasTable('project_skills'))->toBeFalse()
                 ->and(Schema::hasTable('project_memberships'))->toBeFalse()
                 ->and(Schema::hasTable('company_invitations'))->toBeFalse()
                 ->and(Schema::hasColumn('users', 'is_super_admin'))->toBeFalse();
@@ -81,6 +83,7 @@ describe('company and project migration rollback', function (): void {
             expect(Schema::hasTable('companies'))->toBeTrue()
                 ->and(Schema::hasTable('company_memberships'))->toBeTrue()
                 ->and(Schema::hasTable('projects'))->toBeTrue()
+                ->and(Schema::hasTable('project_skills'))->toBeTrue()
                 ->and(Schema::hasTable('project_memberships'))->toBeTrue()
                 ->and(Schema::hasTable('company_invitations'))->toBeTrue()
                 ->and(Schema::hasColumn('users', 'is_super_admin'))->toBeTrue()

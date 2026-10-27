@@ -111,6 +111,9 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 		case cronToolName:
 			results[i] = rt.executeCronTool(st.ctx, st, orchestratorRef(st.team, st.parentInstanceID), st.team.Orchestrator, st.perms, tc)
 			st.lifecycle.addRootToolCall()
+		case skillReadToolName, skillListToolName:
+			results[i] = rt.executeParentReadOnlySkillTool(st, tc)
+			st.lifecycle.addRootToolCall()
 		default:
 			// Client tools authorized for the orchestrator are delegated to
 			// the per-turn broker, never to the built-in executor; the

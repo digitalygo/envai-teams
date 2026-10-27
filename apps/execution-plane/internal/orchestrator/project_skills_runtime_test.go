@@ -165,23 +165,10 @@ func (p *projectSkillsProbeProvider) parentObservation(chatID string) string {
 	return p.parentObservations[chatID]
 }
 
-func (p *projectSkillsProbeProvider) callCount() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	count := 0
-	for _, calls := range p.parentCalls {
-		count += calls
-	}
-	for _, calls := range p.childCalls {
-		count += calls
-	}
-	return count
-}
-
 func newProjectSkillsRuntime(resolver *projectSkillsTestResolver, provider Provider) *Runtime {
 	team := testTeam(PermissionSet{"read": true, "list": true}, member("researcher", PermissionSet{"read": true, "list": true}))
-	resolver.fakeResolver.team = team
-	resolver.fakeResolver.defaults = map[string]string{RoleOrchestrator: "orch-model", RoleSubagent: "sub-model"}
+	resolver.team = team
+	resolver.defaults = map[string]string{RoleOrchestrator: "orch-model", RoleSubagent: "sub-model"}
 	return NewRuntime(resolver, provider, subagent.Config{SubagentDepth: 1})
 }
 
@@ -396,8 +383,8 @@ func TestRuntimeProjectAndWorkspaceSkillWritesRemainDistinct(t *testing.T) {
 	resolver.setSkills(testProjectID, fakesystem.ProjectSkill{Name: "guide", Content: []byte("fixed project content")})
 	team := testTeam(PermissionSet{"read": true, "list": true, "write": true}, member("researcher", PermissionSet{"read": true, "list": true, "write": true}))
 	team.Members[0].Agent.CanWriteSkills = true
-	resolver.fakeResolver.team = team
-	resolver.fakeResolver.defaults = map[string]string{RoleOrchestrator: "orch-model", RoleSubagent: "sub-model"}
+	resolver.team = team
+	resolver.defaults = map[string]string{RoleOrchestrator: "orch-model", RoleSubagent: "sub-model"}
 	provider := newFakeProvider(
 		[]providerHandler{
 			respondUsage("", 1, 1, delegateCall("delegate", "Edit skills", "Try project and workspace writes", "researcher", "", false)),

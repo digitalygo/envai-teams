@@ -114,6 +114,7 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		if nativeToolEnabled(st.team.Orchestrator) && st.perms[cronToolName] {
 			tools = append(tools, CronTool())
 		}
+		tools = append(tools, readOnlySkillTools(st.perms["read"], st.perms["list"])...)
 		// Client tools authorized for the orchestrator follow the delegate
 		// tool, in external_tools_enabled order (DRC client tools §runtime
 		// resolution step 3).
@@ -215,11 +216,12 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 }
 
 func (rt *Runtime) buildParentMessages(st *turnState) []Message {
+	systemPrompt := OrchestratorPrompt(st.team.Orchestrator, invocableDescriptions(st.team))
+	if guidance := parentSkillGuidance(st.perms); guidance != "" {
+		systemPrompt += "\n\n" + guidance
+	}
 	out := make([]Message, 0, len(st.history)+1)
-	out = append(out, Message{
-		Role:    "system",
-		Content: OrchestratorPrompt(st.team.Orchestrator, invocableDescriptions(st.team)),
-	})
+	out = append(out, Message{Role: "system", Content: systemPrompt})
 	strict := false
 	for _, message := range st.history {
 		strict = strict || message.Attachment || len(message.Files) > 0
