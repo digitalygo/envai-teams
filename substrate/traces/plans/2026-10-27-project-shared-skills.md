@@ -1,7 +1,7 @@
 ---
 document_type: mycelium-plan
 plan_id: 2026-10-27-project-shared-skills
-status: in-progress
+status: completed
 created_at: 2026-10-27
 planner: orchestrator
 baseline_version: 1
@@ -14,15 +14,15 @@ last_updated_at: 2026-10-27
 
 ## Current execution snapshot
 
-- **Status:** In progress: codice pubblicato e demo verificata; follow-up CI V-003 autorizzato dall'utente.
+- **Status:** Completed: parent skill_list/read operativo sulla demo, correzioni pubblicate e tutti i workflow CI del commit correttivo verdi.
 - **Baseline identity:** `2026-10-27-project-shared-skills`, versione 1.
 - **Execution baseline:** `8d59919039557d5ebd388e43bc9326fac8c6dc90`, branch `feature/user-company-projects` confermata dall'utente, sincronizzata con origin; default remoto verificato `alpha`.
-- **Active phase:** V-004 implementata, revisionata e attiva sulla demo; V-003 ripresa per commit correttivo e attesa della CI remota. Baseline `107968ee4a288354dff0fa999f8d928a59b4c8a4`, quality cursor al contenuto `bf868459ab84ae1f352bdd90ccc37da0f3dda6685616a94f0149f8378c8c3134`.
+- **Active phase:** Tutte le fasi e V-001..V-004 chiuse. Commit funzionale `097fe450a48e0a95580a5eb9b06cf75538c2d4e5` pubblicato nella PR 53; quality cursor al contenuto `bf868459ab84ae1f352bdd90ccc37da0f3dda6685616a94f0149f8378c8c3134`, testato e immutato.
 - **Last verified checkpoint:** Alle 23:39 il leader conferma direttamente 8 servizi healthy, immagine gateway corretta e 7 ID protetti invariati; HTTP su VPN/loopback PASS, 9 hash applicativi del delta invariati. Dataset corrente 53 tabelle/2848 righe e FFS 8/5 preservati, inclusa la skill dell'utente.
 - **Last successful checks:** Delta parent: Go race 2896 test/sottotest PASS su 37 package (188 skip ambientali preesistenti), vet/build, golangci-lint esatto v2.13.2 su tutti i package 0 issue; PHP completo 4024 PASS e uno skip condizionale preesistente, 20819 asserzioni, Pint 1122 PASS. Copertura delta Go 111/111 linee strumentate, 100%; test-only PHP e Go CI con copertura applicativa N/A e suite complete eseguite. Quality e security parent PASS.
-- **Open blockers:** Nessuno locale. La prima CI di 107968e rimane un esito storico rosso finché il nuovo push e tutti i nuovi run terminano con successo.
+- **Open blockers:** Nessuno. Segnale non bloccante fuori delta: primo tentativo Console CI del fix fallisce su una race di conteggio GET in un test workspace invariato; un unico rerun dell'intero job, senza cambiare test o codice, passa. Conservato nella cronologia e nel checkpoint.
 - **Required approvals and gates:** Funzionalità, branch, attivazione demo e successivo fix root/commit correttivo/push autorizzati. Gate parent applicativi PASS; no reset, seed, nuova credenziale o chiamata paid. Nessun amend o force-push.
-- **Next action:** Committare e pubblicare il delta correttivo sulla branch/PR 53, attendere tutti i run, poi aggiornare la chiusura delle trace. Non rilanciare operazioni sulla demo, già aggiornata e lasciata accesa.
+- **Next action:** Nessun altro cambio al runtime o alla demo; l'utente può usare i due tool dallo stesso agente nel prossimo turno. Conservare evidenze e immagini di recovery; l'eventuale pubblicazione amministrativa dei soli record Markdown mantiene l'obbligo di attendere i check remoti.
 
 ## Planner baseline
 
@@ -299,6 +299,16 @@ Baseline immutabile; checkpoint e variazioni append-only del solo orchestratore.
 - **Decision and impact:** V-004 completata lato codice/demo. Vecchia immagine gateway 2fc4 conservata per recovery solo immagine, non la più vecchia phase1. Prove private in `/home/lorenzo/.cache/envai-parent-skills-20261027/evidence/`, inclusi promotion-postcheck e metadata compare. Riprendere V-003 per pubblicazione e CI.
 - **Next action:** Commit correttivo e push autorizzati, poi attendere tutti i run remoti; nessuna dichiarazione anticipata di CI verde.
 
+#### Checkpoint 2026-10-27T23:55:44+01:00: pubblicazione correttiva e CI verde
+
+- **Event:** Commit `097fe450a48e0a95580a5eb9b06cf75538c2d4e5` e push autorizzati sulla stessa branch; quattro workflow CI e otto check della PR 53 PASS.
+- **Planner prediction:** V-003 non si chiude sul solo risultato locale, ma richiede la successiva CI remota senza test indeboliti.
+- **Subagent claims:** Nessuno nuovo; pubblicazione e attesa CI eseguite dal leader.
+- **Orchestrator finding:** I due errori iniziali sono corretti: golangci-lint e PHPUnit passano. Console invariata rispetto al commit precedente: il primo browser run cattura un GET legittimo della skill workspace ancora in volo dopo il conteggio iniziale; non è una regressione del parent Go. Un solo rerun completo del job verifica la nondeterministicità senza cambiare aspettative o introdurre skip.
+- **Independently verified facts:** Execution CI 40596648008 PASS, Control 40596648035 PASS, Release/edge 40596648036 PASS, Console 40596648014 PASS al secondo tentativo (job 122517340497). Otto check finali PASS: Go race, lint, debug UI contract, PHPUnit, Pint, console quality, edge integration e release Python. Il primo fallimento Console resta visibile nel tentativo precedente: filesystem.spec.ts:239, expected tre richieste ma ricevuta una quarta lettura del dettaglio; file non modificato dal delta. Git remoto e locale allineati sul fix, indice e tracked worktree puliti, artefatti utente esclusi.
+- **Decision and impact:** Chiudere V-003 e V-004. Non correggere codice frontend fuori delta per mascherare una race preesistente; segnalarla come advisory. Pubblicare la sola chiusura Markdown in un commit distinto, senza nuove review automatiche di codice o sicurezza.
+- **Next action:** Consegna finale e registrazione compatta del fix nell'operazione già esistente; demo resta accesa.
+
 ## Plan-variation ledger
 
 ### Variation V-001: indisponibilità della coppia documentale
@@ -355,11 +365,20 @@ Baseline immutabile; checkpoint e variazioni append-only del solo orchestratore.
 - **Approval:** L'utente risponde sì, assolutamente sì alla proposta esplicita di correggere prima di riprendere CI; autorizzazione al refresh demo nell'ambito della stessa feature già attivata.
 - **Resolution:** In corso; V-003 resta aperta fino alla successiva CI verde.
 
+### Resolution of variations V-003 and V-004: parent e CI chiusi
+
+- **Baseline reference:** V-003 prima CI remota e V-004 accesso diretto del parent.
+- **Discovered evidence:** Fix runtime testato senza figli, gate quality/security PASS, solo gateway demo sostituito con dati e sette servizi intatti; commit correttivo pubblicato e tutti i quattro workflow remoti verdi.
+- **Decision:** Entrambi i follow-up completati. La precedente conferma troppo ampia sull'accesso del parent è corretta dal codice e da una regressione specifica, non soltanto dalla documentazione.
+- **Scope and downstream impact:** Due tool nativi read-only esposti secondo read/list, nessuna nuova API, tabella, credenziale o capacità di scrittura; agenti e skill utente preservati.
+- **Approval:** Correzione e pubblicazione autorizzate dall'utente; priorità al bug parent confermata esplicitamente prima di riprendere CI.
+- **Resolution:** Chiuse nel checkpoint CI verde. Advisory Console noto, invariato, non bloccante e non nascosto.
+
 ## Closure evidence
 
 ### Final outcome
 
-Completato su `feature/user-company-projects`: API CRUD di progetto, runtime read-only per tutti gli agenti e console, con skill workspace preservate, snapshot per-turn, isolamento e cleanup verificati. Dopo la successiva autorizzazione dell'utente, demo attivata senza reset con sei migration schema-only, solo grant SELECT aggiuntivo e nuove immagini console/gateway; `/console/skills/` e CRUD reali verificati. Tutti i dati preesistenti preservati, due soli audit nuovi consentiti e skill temporanea rimossa. Nessun commit, push, seed o chiamata paid. Demo lasciata accesa; one-off rimossi, backup ed evidenze private conservati.
+Completato e pubblicato su `feature/user-company-projects`, PR 53: feature `107968e` seguita dal fix `097fe45`. API e console gestiscono le skill condivise; orchestratore e subagenti le leggono dal medesimo snapshot per-turn. Il parent riceve direttamente skill_list/read secondo i permessi, senza delega e senza accesso write o code aggiunto. Demo aggiornata e healthy, dati e skill dell'utente preservati, zero nuove migration/grant/login per il fix parent. Tutti i workflow del fix PASS; Console passa dopo un solo rerun completo di un test preesistente invariato e nondeterministico. Nessun amend, force-push, seed o chiamata paid. One-off e database testing rimossi; demo e backup lasciati disponibili.
 
 ### Quality and security evidence
 
@@ -367,6 +386,8 @@ Quality finale PASS sul pacchetto R2 SHA-256 `4725858579b437666a84aa3fe0fd2a71e6
 
 Quality e security operativi: preparazione R2 `1badf884445f2dd4186e37c17025a79f6651121000432217d64f91f301b647da` PASS, correzione/resume R3 `13a42e83b2c39bd1a59518ef0e74c1a55bd4e5fadb50c27d8db51cb69cc785bd` PASS; quality asset/postflight R4 `c5d64a8a3a9768f171830eaff9936a6e328f1fe942849882e62d663a240612dd` PASS, security core R3 invariata. Prove live e backup sotto `/home/lorenzo/.cache/envai-project-skills-demo-20261027/metadata/`. L'assenza di prove live nel primo pacchetto applicativo è un limite storico: è ora integrata da HTTP e CRUD reali non a pagamento, ma non da un turno SSE autenticato o provider live.
 
+Fix parent: quality-gate-a e security-review-specialist-a PASS sul pacchetto `parent-skills-review-package.json`, SHA-256 `bf868459ab84ae1f352bdd90ccc37da0f3dda6685616a94f0149f8378c8c3134`. Prove indipendenti e snapshot source-v17 conservati sotto `/home/lorenzo/.cache/envai-parent-skills-20261027/evidence/`. Copertura delta Go 111/111, 100% come proxy di riga; la sola chiusura Markdown ha test e copertura eseguibili N/A, con lint/link/diff statici.
+
 ### Operation record
 
-[Operazione delle skill condivise di progetto](../operations/2026-10-27-project-shared-skills.md), con update di attivazione demo successivo alla prima consegna del codice, collegata a questo piano senza duplicarne il ledger.
+[Operazione delle skill condivise di progetto](../operations/2026-10-27-project-shared-skills.md), con update di attivazione demo e successiva correzione del parent/CI, collegata a questo piano senza duplicarne il ledger.

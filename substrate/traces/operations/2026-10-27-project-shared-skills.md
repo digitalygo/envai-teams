@@ -56,9 +56,14 @@ files_edited:
   - apps/control-plane/tests/Feature/Http/Actions/v1/ProjectSkill/StoreProjectSkillActionTest.php
   - apps/control-plane/tests/Feature/Http/Actions/v1/ProjectSkill/UpdateProjectSkillActionTest.php
   - apps/control-plane/tests/Feature/Services/Cleanup/ContentCleanupServiceTest.php
+  - apps/control-plane/tests/Unit/Migrations/CompanyProjectTenancyMigrationRollbackTest.php
   - apps/control-plane/tests/Unit/ScenarioTestingRoleTest.php
   - apps/execution-plane/internal/fakesystem/project_skills.go
   - apps/execution-plane/internal/fakesystem/project_skills_test.go
+  - apps/execution-plane/internal/orchestrator/delegate.go
+  - apps/execution-plane/internal/orchestrator/loop.go
+  - apps/execution-plane/internal/orchestrator/parent_skills.go
+  - apps/execution-plane/internal/orchestrator/parent_skills_test.go
   - apps/execution-plane/internal/orchestrator/project_skills.go
   - apps/execution-plane/internal/orchestrator/project_skills_postgres_test.go
   - apps/execution-plane/internal/orchestrator/project_skills_runtime_test.go
@@ -172,3 +177,47 @@ Il profilo operativo corrente è il nuovo `compose` privato, non il vecchio over
 - Prove sotto `metadata/final-postflight.log`, `leader-live-http.json`, `crud-operation.json`, `crud-audit-allowlist.json` e `promotion-compare-final-*.json`. Tutti i 55 hash operator e 76 applicativi riconfermati dopo il collaudo.
 
 Nessuna CI remota, prova di turno SSE autenticato, provider live o smoke dei file workspace dichiarata. Nessun commit, push o altro repository modificato. Il [piano](../plans/2026-10-27-project-shared-skills.md) conserva il ledger delle interruzioni e delle correzioni senza riscrivere la prima consegna.
+
+## Update 2026-10-27: accesso diretto del parent e correzione CI
+
+### Riepilogo della correzione
+
+Dopo la pubblicazione della feature `107968e`, l'utente segnala che l'agente demo `agt_01M0SEED000000000000000001` non riceve skill_list. La diagnosi reale conferma che è l'orchestratore: il suo filesystem condivideva già lo snapshot, ma il catalogo e dispatcher root non includevano i tool skill. La conferma precedente era quindi troppo ampia; il test allora esistente copriva il risultato del figlio, non una chiamata diretta del parent.
+
+Il fix autorizzato `097fe450a48e0a95580a5eb9b06cf75538c2d4e5` espone direttamente i due tool nativi read-only all'orchestratore e aggiunge la regressione mancante. La correzione comprende anche il fixture di rollback PHP e il lint dei test Go segnalati dalla prima CI. Nessuna modifica alla definizione dell'agente per aggirare il bug.
+
+### Ragionamento tecnico del fix parent
+
+- `skill_list` richiede `list`; `skill_read` richiede `read`, indipendentemente dai nomi in tools_enabled. Whitelist di due nomi, gate admission per-call e controllo permessi/lifecycle prima di ogni accesso al filesystem o al testo built-in.
+- Schema e risoluzione delle skill sono riusati dai figli, con lo stesso st.fs immutabile per-turn e precedenza built-in, progetto, workspace. Nessun nuovo read/list/stat generico, wiki, write, skill_write, execute o server tool per il parent.
+- Guidance limitata ai tool effettivamente disponibili, senza iniettare i corpi Markdown nel system prompt e senza sovrascrivere il custom prompt dell'agente.
+- Eventi knowledge attribuiti al parent e accounting una volta per tentativo, senza cambiare le whitelist content-free di trace, journal e completions.
+- Test di rollback aggiornato con project_skills prima del down dei parent e dopo l'up: vincoli FK e migration applicative restano invariati. Tutte le asserzioni originarie mantenute, due aggiunte. Rimosso soltanto un helper Go inutilizzato, non una funzione test; quattro selector promossi semplificati.
+
+### Impatto e attivazione
+
+Solo il gateway demo è stato sostituito, a consumer idle, dopo entrambi i gate PASS. Nuovo container `35549eb8b447fe0afe9d2cab5bfee81d07c7996973dba7b43efa2a103069091a`, immagine `sha256:396ef21999ea146a858b28c63962b686deb28fcf2a3649af2850770bf3be6bac`, source revision `ffcca68cf43b7c0e24014ec0851faef5bc78c2585035bcd577802da16b979c68` da source-v17.
+
+Gli altri sette ID, env, credenziali, volume, reti e porte restano invariati. Confronto sul nuovo baseline corrente, non quello della prima promozione: 53 tabelle business/2848 righe e FFS 8/5 esattamente uguali prima/dopo. Skill dell'utente e modifiche recenti dell'agente preservate, zero nuovi audit; migration ledger 63 e grant 52/12 invariati. Nessun DDL, seed, key, login o provider paid per questo fix. Demo lasciata accesa e testing privato rimosso. Il parent può usare i tool dal prossimo messaggio, senza ricreare agente o chat.
+
+Per leggere lo stato basta il profilo corrente. Per eventuali rebuild o ricreazioni future del gateway occorre anche l'override `/home/lorenzo/.cache/envai-parent-skills-20261027/gateway.override.yaml`, con snapshot e revision verificati; usare soltanto il vecchio profilo skills senza questo override ripristinerebbe l'immagine precedente.
+
+### Verifiche e pubblicazione
+
+| Controllo | Esito |
+| --- | --- |
+| Go completo race, vet e build | 2896 test/sottotest PASS su 37 package; 188 skip ambientali preesistenti; vet/build PASS |
+| golangci-lint esatto CI v2.13.2 | 0 issue su tutti i package |
+| Parent senza delega | 11 test con subcase: catalogo reale, lettura built-in/progetto/workspace, permessi/negativi, snapshot/isolamento, eventi/usage e assenza di contenuto nelle completion |
+| PHP completo | 4024 PASS, uno skip condizionale preesistente, 20819 asserzioni; regression rollback separata 1/16 PASS |
+| Pint | 1122 file PASS |
+| Copertura delta Go applicativo | 111/111 linee strumentate proxy, 100%; test-only PHP/Go CI con copertura applicativa N/A e suite eseguite |
+| Root Make e HTTP demo | Otto health PASS, sette ID preservati, immagine/revision esatte; entrambe le origini healthz/skills/JWKS 200, ATP capabilities guest 401 |
+
+Il primo tentativo PHP completo con Xdebug superava il limite locale di 20 minuti: soltanto il processo del testing privato è stato fermato, poi la stessa intera inventory è passata senza coverage. Nessun test è stato eliminato, indebolito o aggiunto agli skip.
+
+Quality-gate-a e security-review-specialist-a **PASS** sul pacchetto `parent-skills-review-package.json`, SHA-256 `bf868459ab84ae1f352bdd90ccc37da0f3dda6685616a94f0149f8378c8c3134`. Nove file del delta riconfermati dal leader dopo il deploy. Evidenze in `/home/lorenzo/.cache/envai-parent-skills-20261027/evidence/`; nessuna attestazione di turno reale a pagamento.
+
+Commit e push su `feature/user-company-projects`, [PR 53](https://github.com/digitalygo/envai-teams/pull/53), senza amend o force-push. Tutti i workflow del fix terminano PASS: [Execution CI](https://github.com/digitalygo/envai-teams/actions/runs/40596648008), [Control CI](https://github.com/digitalygo/envai-teams/actions/runs/40596648035), [Release/edge CI](https://github.com/digitalygo/envai-teams/actions/runs/40596648036) e [Console CI](https://github.com/digitalygo/envai-teams/actions/runs/40596648014).
+
+Segnale fuori delta registrato, non nascosto: Console falliva al primo tentativo su filesystem.spec.ts:239, conteggio di tre richieste prima del completamento di un quarto GET legittimo. Un unico rerun dell'intero job, con test e codice invariati, passa anche tutti gli 88 browser test. Nessuna modifica frontend collaterale; il primo tentativo resta nella cronologia. La sola chiusura Markdown ha test e copertura eseguibili N/A, con controlli statici di lint, link e diff.
