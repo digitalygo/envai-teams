@@ -339,6 +339,19 @@ describe('ApiKeyGuard', function (): void {
         expect(apiKeyGuard()->verify($token))->toBeNull();
     });
 
+    it('rejects a one-hour key after the server row expires', function (): void {
+        $project = guardProject();
+        [, $token] = app(ApiKeyService::class)->createForProject($project, null, 'chat credential', null, '1h');
+        $apiKey = ApiKey::query()->where('name', 'chat credential')->firstOrFail();
+
+        expect(apiKeyGuard()->verify($token)?->projectId())->toBe($project->getKey());
+
+        $this->travel(3601)->seconds();
+
+        expect($apiKey->fresh()->expires_at?->isPast())->toBeTrue();
+        expect(apiKeyGuard()->verify($token))->toBeNull();
+    });
+
     it('keeps the key valid after the creator is deleted', function (): void {
         $creator = User::factory()->create();
         $project = guardProject();

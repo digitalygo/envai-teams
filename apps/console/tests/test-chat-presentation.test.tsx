@@ -6,7 +6,7 @@ import {
   ChatConversation,
   type ChatConversationProps,
 } from '@/components/test-chat/chat-conversation';
-import { ChatCredential } from '@/components/test-chat/chat-credential';
+import { ChatOpenPanel } from '@/components/test-chat/chat-open';
 import { ChatResponse, safeChatLink } from '@/components/test-chat/chat-response';
 import { ChatTurn } from '@/components/test-chat/chat-turn';
 import { messages } from '@/i18n/messages';
@@ -70,83 +70,54 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('ChatCredential in-memory credential entry', () => {
-  it('erases an unsubmitted key on pagehide and removes the lifecycle listener on unmount', () => {
-    const onDirtyChange = vi.fn();
-    const { unmount } = renderWithProviders(
-      <ChatCredential
-        disabled={false}
-        connecting={false}
-        onConnect={vi.fn()}
-        onDirtyChange={onDirtyChange}
-      />,
+describe('ChatOpenPanel automatic credential offer', () => {
+  it('renders no credential field and opens the chat only on explicit activation', async () => {
+    const onOpen = vi.fn().mockResolvedValue(true);
+    const { container } = renderWithProviders(
+      <ChatOpenPanel disabled={false} connecting={false} onOpen={onOpen} />,
     );
-    fireEvent.change(screen.getByLabelText(copy.credential.label), {
-      target: { value: 'test-only-unsent-key' },
-    });
-    fireEvent(window, new Event('pagehide'));
-    expect(screen.getByLabelText(copy.credential.label)).toHaveValue('');
-    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
-    unmount();
-    onDirtyChange.mockClear();
-    fireEvent(window, new Event('pagehide'));
-    expect(onDirtyChange).not.toHaveBeenCalled();
+    expect(container.querySelector('input')).toBeNull();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(screen.getByText(copy.credential.title)).toBeInTheDocument();
+    expect(screen.getByText(copy.credential.description)).toBeInTheDocument();
+    expect(onOpen).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: copy.credential.connect }));
+    expect(onOpen).toHaveBeenCalledTimes(1);
   });
 
-  it('clears the secret before connecting, trims it, and never writes browser storage', async () => {
-    const connection = deferred<boolean>();
-    const onDirtyChange = vi.fn();
+  it('never writes an issued credential to browser storage', async () => {
     const write = vi.spyOn(Storage.prototype, 'setItem');
     const read = vi.spyOn(Storage.prototype, 'getItem');
-    const onConnect = vi.fn((key: string) => {
-      expect(screen.getByLabelText(copy.credential.label)).toHaveValue('');
-      expect(key).toBe('test-only-credential');
-      return connection.promise;
-    });
-    const { container } = renderWithProviders(
-      <ChatCredential
-        disabled={false}
-        connecting={false}
-        onConnect={onConnect}
-        onDirtyChange={onDirtyChange}
-      />,
-    );
-    const input = screen.getByLabelText(copy.credential.label);
-    expect(input).toHaveAttribute('type', 'password');
-    expect(input).toHaveAttribute('autocomplete', 'off');
-    fireEvent.change(input, { target: { value: '  test-only-credential  ' } });
-    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
-    fireEvent.submit(container.querySelector('form')!);
-    expect(onConnect).toHaveBeenCalledTimes(1);
-    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
-    fireEvent.change(input, { target: { value: 'second-test-credential' } });
-    fireEvent.submit(container.querySelector('form')!);
-    expect(onConnect).toHaveBeenCalledTimes(1);
+    const onOpen = vi.fn().mockResolvedValue(true);
+    renderWithProviders(<ChatOpenPanel disabled={false} connecting={false} onOpen={onOpen} />);
+    await userEvent.click(screen.getByRole('button', { name: copy.credential.connect }));
+    expect(onOpen).toHaveBeenCalledTimes(1);
     expect(write).not.toHaveBeenCalled();
     expect(read).not.toHaveBeenCalled();
     expect(document.cookie).not.toContain('credential');
-    await act(async () => connection.resolve(false));
-    onConnect.mockImplementation(() => Promise.resolve(true));
-    fireEvent.submit(container.querySelector('form')!);
-    await act(async () => {});
-    expect(onConnect).toHaveBeenLastCalledWith('second-test-credential');
-    expect(input).toHaveValue('');
-    expect(write).not.toHaveBeenCalled();
   });
 
-  it('ignores empty and disabled submits and exposes the connecting state', () => {
-    const onConnect = vi.fn().mockResolvedValue(true);
-    const props = { disabled: false, connecting: false, onConnect, onDirtyChange: vi.fn() };
-    const { container, rerender } = renderWithProviders(<ChatCredential {...props} />);
-    const input = screen.getByLabelText(copy.credential.label);
-    fireEvent.change(input, { target: { value: '   ' } });
-    fireEvent.submit(container.querySelector('form')!);
-    expect(onConnect).not.toHaveBeenCalled();
-    rerender(<ChatCredential {...props} disabled connecting />);
-    expect(input).toBeDisabled();
+  it('deduplicates rapid activations until the open settles', async () => {
+    const opened = deferred<boolean>();
+    const onOpen = vi.fn().mockReturnValueOnce(opened.promise).mockResolvedValue(true);
+    renderWithProviders(<ChatOpenPanel disabled={false} connecting={false} onOpen={onOpen} />);
+    const button = screen.getByRole('button', { name: copy.credential.connect });
+    await userEvent.dblClick(button);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    await act(async () => opened.resolve(true));
+    await userEvent.click(button);
+    expect(onOpen).toHaveBeenCalledTimes(2);
+  });
+
+  it('disables the action and announces the connecting label while opening', () => {
+    const onOpen = vi.fn().mockResolvedValue(true);
+    const { rerender } = renderWithProviders(
+      <ChatOpenPanel disabled={false} connecting={false} onOpen={onOpen} />,
+    );
+    rerender(<ChatOpenPanel disabled connecting onOpen={onOpen} />);
     expect(screen.getByRole('button', { name: copy.connecting })).toBeDisabled();
-    fireEvent.submit(container.querySelector('form')!);
-    expect(onConnect).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: copy.connecting }));
+    expect(onOpen).not.toHaveBeenCalled();
   });
 });
 

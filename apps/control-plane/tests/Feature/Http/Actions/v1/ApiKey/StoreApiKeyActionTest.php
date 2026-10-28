@@ -150,6 +150,7 @@ describe('Store ApiKey endpoint', function (): void {
         $jwt = substr((string) $response->json('data.token'), 35);
         $payload = decodeJwtPayload($jwt);
         $expected = $before->timestamp + match ($preset) {
+            '1h' => 3600,
             '30d' => 30 * 86400,
             '90d' => 90 * 86400,
             '1y' => 365 * 86400,
@@ -159,10 +160,44 @@ describe('Store ApiKey endpoint', function (): void {
         expect($payload['exp'])->toBeLessThanOrEqual($expected + 5);
         expect($response->json('data.expires_at'))->not->toBeNull();
     })->with([
+        '1 hour' => ['1h'],
         '30 days' => ['30d'],
         '90 days' => ['90d'],
         '1 year' => ['1y'],
     ]);
+
+    it('issues a one-hour chat key with scopes, exp, row expiry and a hashed token shown once', function (): void {
+        $user = User::factory()->create();
+        $project = $this->projectFor($user);
+        $this->actingAs($user)->withHeader('X-Envai-Project-Id', $project->getKey());
+        $before = now();
+
+        $response = $this->postWithHumanCsrf('/api/v1/api-keys', [
+            'name' => 'Test chat',
+            'expires_at' => '1h',
+        ]);
+
+        $response
+            ->assertCreated()
+            ->assertJsonPath('data.name', 'Test chat')
+            ->assertJsonPath('data.scopes', ['completions:write'])
+            ->assertJsonPath('data.revoked_at', null);
+
+        $token = (string) $response->json('data.token');
+        $jwt = substr($token, 35);
+        $payload = decodeJwtPayload($jwt);
+        $apiKey = ApiKey::query()->where('project_id', $project->getKey())->firstOrFail();
+
+        expect($apiKey->expires_at)->not->toBeNull()
+            ->and($payload['exp'])->toBe($apiKey->expires_at?->timestamp)
+            ->and(strtotime((string) $response->json('data.expires_at')))->toBe($payload['exp'])
+            ->and($payload['exp'])->toBeGreaterThanOrEqual($before->timestamp + 3600 - 5)
+            ->and($payload['exp'])->toBeLessThanOrEqual($before->timestamp + 3600 + 5)
+            ->and($payload['scopes'])->toBe(['completions:write'])
+            ->and($apiKey->token_hash)->toBe(hash('sha256', $jwt))
+            ->and(substr_count((string) $response->getContent(), $token))->toBe(1)
+            ->and((string) $response->getContent())->not->toContain('token_hash');
+    });
 
     it('omits the exp claim for never and leaves expires_at null', function (): void {
         $user = User::factory()->create();

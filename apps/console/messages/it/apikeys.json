@@ -8,12 +8,14 @@
   },
   "create": {
     "title": "Crea una nuova chiave",
+    "confirm": "Crea e mostra il token",
     "name": "Nome della chiave",
     "nameHint": "Obbligatorio, fino a 255 caratteri.",
     "namePlaceholder": "per esempio ci-deploy",
     "expiration": "Scadenza",
     "expirationHint": "Dopo la scadenza la chiave smette di funzionare.",
     "expirationOptions": {
+      "1h": "1 ora",
       "30d": "30 giorni",
       "90d": "90 giorni",
       "1y": "1 anno",

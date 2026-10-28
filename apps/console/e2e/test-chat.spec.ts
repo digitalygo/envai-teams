@@ -268,6 +268,10 @@ function requestsEnding(mock: ChatMock, suffix: string) {
   return mock.requests.filter((request) => new URL(request.url).pathname.endsWith(suffix));
 }
 
+function deletions(mock: ChatMock) {
+  return mock.requests.filter((request) => request.method === 'DELETE');
+}
+
 async function openChat(page: Page) {
   await page.goto(
     `/console/team/test/?company=${demoCompany.id}&project=${demoProject.id}&team_id=${demoTeam.id}`,
@@ -279,7 +283,6 @@ async function openChat(page: Page) {
 }
 
 async function connect(page: Page) {
-  await page.getByLabel('Chiave API del progetto', { exact: true }).fill(syntheticE2eToken);
   await page.getByRole('button', { name: 'Apri chat di test', exact: true }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Connesso · pronto' })).toBeVisible();
 }
@@ -308,7 +311,7 @@ async function beginTurn(page: Page, input = 'Prepara una ricerca sintetica') {
 }
 
 test.describe('internal team test chat', () => {
-  test('requires explicit workspace and a memory-only credential without automatically sending a turn', async ({
+  test('requires an explicit workspace and mints one temporary 1h credential per open without automatically sending a turn', async ({
     page,
   }, testInfo) => {
     const mock = await mockChatApi(page);
@@ -317,21 +320,21 @@ test.describe('internal team test chat', () => {
     );
     const workspace = page.getByRole('combobox', { name: 'Workspace', exact: true });
     await expect(workspace).toHaveValue('');
-    await expect(page.getByLabel('Chiave API del progetto', { exact: true })).toHaveCount(0);
+    await expect(page.locator('input[type="password"]')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Apri chat di test', exact: true })).toHaveCount(
+      0,
+    );
     expect(requestsEnding(mock, '/capabilities')).toHaveLength(0);
+    expect(requestsEnding(mock, '/api-keys')).toHaveLength(0);
     await workspace.selectOption(demoWorkspace.id);
-    const credential = page.getByLabel('Chiave API del progetto', { exact: true });
-    await expect(credential).toHaveAttribute('type', 'password');
-    await expect(credential).toHaveAttribute('autocomplete', 'off');
-    await credential.fill(syntheticE2eToken);
-    await credential.focus();
-    await page.keyboard.press('Tab');
-    await expect(
-      page.getByRole('button', { name: 'Apri chat di test', exact: true }),
-    ).toBeFocused();
+    await expect(page.locator('input[type="password"]')).toHaveCount(0);
+    expect(requestsEnding(mock, '/api-keys')).toHaveLength(0);
+    const open = page.getByRole('button', { name: 'Apri chat di test', exact: true });
+    await open.focus();
+    await expect(open).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(page.getByRole('region', { name: 'Conversazione con il team' })).toBeVisible();
-    await expect(credential).toHaveCount(0);
+    await expect(page.locator('input[type="password"]')).toHaveCount(0);
     expect(requestsEnding(mock, '/messages')).toHaveLength(0);
     expect(requestsEnding(mock, '/chats')).toHaveLength(1);
     expect(requestsEnding(mock, '/chats')[0]?.body).toEqual({ team_id: demoTeam.id });
@@ -339,6 +342,17 @@ test.describe('internal team test chat', () => {
     expect(requestsEnding(mock, '/capabilities')[0]?.headers.authorization).toBe(
       `Bearer ${syntheticE2eToken}`,
     );
+    const creation = mock.requests.filter(
+      (request) => request.method === 'POST' && new URL(request.url).pathname.endsWith('/api-keys'),
+    );
+    expect(creation).toHaveLength(1);
+    expect(creation[0]?.body).toEqual({
+      name: expect.stringContaining('Chat di test'),
+      expires_at: '1h',
+    });
+    expect(creation[0]?.headers['x-csrf-token']).toBe('csrf-e2e-1');
+    expect(creation[0]?.headers['x-envai-project-id']).toBe(demoProject.id);
+    expect(creation[0]?.headers.authorization).toBeUndefined();
     const stream = await page.evaluate(() => {
       const { headers, credentials, redirect, referrerPolicy } = window.__envaiSyntheticStreams[0]!;
       return { headers, credentials, redirect, referrerPolicy };
@@ -561,7 +575,10 @@ test.describe('internal team test chat', () => {
     );
     page.once('dialog', (dialog) => dialog.accept());
     await workspace.selectOption(secondWorkspace.id);
-    await expect(page.getByLabel('Chiave API del progetto', { exact: true })).toHaveValue('');
+    await expect(
+      page.getByRole('button', { name: 'Apri chat di test', exact: true }),
+    ).toBeVisible();
+    await expect(page.locator('input[type="password"]')).toHaveCount(0);
     await expect(page.getByRole('region', { name: 'Conversazione con il team' })).toHaveCount(0);
     expect(await page.evaluate(() => window.__envaiSyntheticStreams[0]?.closed)).toBe(true);
     expect(requestsEnding(mock, '/capabilities')).toHaveLength(1);
@@ -597,11 +614,11 @@ test.describe('internal team test chat', () => {
     const mock = await mockChatApi(page);
     mock.capabilityStatus = 403;
     await openChat(page);
-    await page.getByLabel('Chiave API del progetto', { exact: true }).fill(syntheticE2eToken);
     await page.getByRole('button', { name: 'Apri chat di test', exact: true }).click();
     await expect(appAlert(page)).toContainText('non autorizzano questo progetto');
-    await expect(page.getByLabel('Chiave API del progetto', { exact: true })).toHaveValue('');
+    await expect(page.locator('input[type="password"]')).toHaveCount(0);
     expect(requestsEnding(mock, '/chats')).toHaveLength(0);
+    await expect.poll(() => deletions(mock).length).toBe(1);
     mock.capabilityStatus = 200;
     await connect(page);
     mock.messageStatus = 503;
@@ -613,6 +630,101 @@ test.describe('internal team test chat', () => {
     expect(requestsEnding(mock, '/messages')).toHaveLength(1);
     await expect(composer).toHaveValue('Messaggio con esito incerto');
     await expect(page.getByRole('button', { name: 'Interrompi', exact: true })).toBeVisible();
+    expect(mock.unexpected).toEqual([]);
+  });
+
+  test('mints exactly one temporary 1h credential for a rapid double activation', async ({
+    page,
+  }) => {
+    const mock = await mockChatApi(page);
+    await openChat(page);
+    const open = page.getByRole('button', { name: 'Apri chat di test', exact: true });
+    await open.dblclick();
+    await expect(page.getByRole('status').filter({ hasText: 'Connesso · pronto' })).toBeVisible();
+    expect(requestsEnding(mock, '/api-keys')).toHaveLength(1);
+    expect(requestsEnding(mock, '/chats')).toHaveLength(1);
+    expect(requestsEnding(mock, '/messages')).toHaveLength(0);
+    expect(mock.unexpected).toEqual([]);
+  });
+
+  test('revokes only its own temporary key when closing an idle chat', async ({ page }) => {
+    const mock = await mockChatApi(page);
+    await openChat(page);
+    await connect(page);
+    await page.getByRole('button', { name: 'Chiudi chat', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Chiudere questa chat di test?' });
+    await dialog.getByRole('button', { name: 'Chiudi la chat di test', exact: true }).click();
+    await expect.poll(() => deletions(mock).length).toBe(1);
+    expect(deletions(mock)[0]?.url).toContain('key_01j5demoapikey00000000new');
+    expect(deletions(mock)[0]?.headers['x-envai-project-id']).toBe(demoProject.id);
+    expect(requestsEnding(mock, '/cancel')).toHaveLength(0);
+    expect(
+      mock.requests.filter(
+        (request) =>
+          request.method === 'GET' && new URL(request.url).pathname.endsWith('/api-keys'),
+      ),
+    ).toHaveLength(0);
+    await expect(
+      page.getByRole('button', { name: 'Apri chat di test', exact: true }),
+    ).toBeVisible();
+    expect(mock.unexpected).toEqual([]);
+  });
+
+  test('keeps server work running and clears the local credential when closing during an active turn', async ({
+    page,
+  }) => {
+    const mock = await mockChatApi(page);
+    await openChat(page);
+    await connect(page);
+    await page.getByLabel('Messaggio al team', { exact: true }).fill('Lavoro in corso');
+    await page.getByRole('button', { name: 'Invia messaggio', exact: true }).click();
+    await beginTurn(page, 'Lavoro in corso');
+    await page.getByRole('button', { name: 'Chiudi chat', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Chiudere questa chat di test?' });
+    await dialog.getByRole('button', { name: 'Chiudi la chat di test', exact: true }).click();
+    await expect(
+      page.getByRole('button', { name: 'Apri chat di test', exact: true }),
+    ).toBeVisible();
+    await expect(page.locator('input[type="password"]')).toHaveCount(0);
+    expect(deletions(mock)).toHaveLength(0);
+    expect(requestsEnding(mock, '/cancel')).toHaveLength(0);
+    expect(requestsEnding(mock, '/messages')).toHaveLength(1);
+    const persisted = await page.evaluate(() =>
+      JSON.stringify({
+        local: { ...localStorage },
+        session: { ...sessionStorage },
+        html: document.documentElement.outerHTML,
+      }),
+    );
+    expect(persisted).not.toContain(syntheticE2eToken);
+    expect(mock.unexpected).toEqual([]);
+  });
+
+  test('reports an expired automatic key and reopens with a new one instead of asking for a paste', async ({
+    page,
+  }) => {
+    const mock = await mockChatApi(page);
+    await openChat(page);
+    await connect(page);
+    mock.messageStatus = 401;
+    const composer = page.getByLabel('Messaggio al team', { exact: true });
+    await composer.fill('Messaggio protetto');
+    await composer.press('Enter');
+    await expect(appAlert(page)).toContainText('automaticamente');
+    await expect(page.locator('input[type="password"]')).toHaveCount(0);
+    expect(requestsEnding(mock, '/messages')).toHaveLength(1);
+    await composer.press('Enter');
+    expect(requestsEnding(mock, '/messages')).toHaveLength(1);
+    expect(requestsEnding(mock, '/api-keys')).toHaveLength(1);
+    await expect.poll(() => deletions(mock).length).toBe(1);
+    await page.getByRole('button', { name: 'Chiudi chat', exact: true }).click();
+    await page
+      .getByRole('dialog', { name: 'Chiudere questa chat di test?' })
+      .getByRole('button', { name: 'Chiudi la chat di test', exact: true })
+      .click();
+    await connect(page);
+    expect(requestsEnding(mock, '/api-keys')).toHaveLength(2);
+    expect(deletions(mock)).toHaveLength(1);
     expect(mock.unexpected).toEqual([]);
   });
 

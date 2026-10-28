@@ -32,6 +32,16 @@ describe('ApiKey status', function (): void {
         expect($apiKey->status)->toBe('expired');
     });
 
+    it('derives a one-hour key status from the server row expiry', function (): void {
+        $apiKey = ApiKey::factory()->create(['expires_at' => now()->addHour()]);
+
+        expect($apiKey->status)->toBe('active');
+
+        $this->travel(3601)->seconds();
+
+        expect($apiKey->fresh()->status)->toBe('expired');
+    });
+
     it('reports a revoked key as revoked', function (): void {
         $apiKey = ApiKey::factory()->revoked()->create(['expires_at' => now()->addMonth()]);
 

@@ -71,6 +71,7 @@ final class ApiKeyService
     private function resolveExpiration(?string $expiresIn): ?Carbon
     {
         return match ($expiresIn) {
+            '1h' => now()->addHour(),
             '30d' => now()->addDays(30),
             '90d' => now()->addDays(90),
             '1y' => now()->addYear(),

@@ -97,6 +97,7 @@ describe('ApiKeyService', function (): void {
         $payload = json_decode((string) base64_decode(strtr(explode('.', $jwt)[1], '-_', '+/'), true), true);
         expect($payload['exp'])->toBe($apiKey->expires_at->timestamp);
     })->with([
+        '1h' => ['1h', 3600],
         '30d' => ['30d', 30 * 86400],
         '90d' => ['90d', 90 * 86400],
         '1y' => ['1y', 365 * 86400],

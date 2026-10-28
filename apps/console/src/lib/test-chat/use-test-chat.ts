@@ -2,6 +2,11 @@
 
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { ApiError } from '@/lib/api/errors';
+import {
+  apiKeyCredentialProvider,
+  type TestChatCredentialMetadata,
+  type TestChatCredentialProvider,
+} from './credentials';
 import { ChatTransportError, type ChatTransportErrorKind } from './errors';
 import type { ChatEvent } from './events';
 import { createChatState, markChatStopping, reduceChatEvent } from './reducer';
@@ -60,6 +65,12 @@ export type UseTestChatOptions = {
   workspaceId: string | null;
   sessionIdentity: string | null;
   transport?: TestChatTransport;
+  credentials?: TestChatCredentialProvider;
+};
+
+type OwnedTestChatCredential = {
+  keyId: string;
+  projectId: string;
 };
 
 function emptySnapshot(): TestChatSnapshot {
@@ -94,6 +105,8 @@ class TestChatController {
   private snapshot = emptySnapshot();
   private listeners = new Set<() => void>();
   private credential: string | null = null;
+  private ownedCredential: OwnedTestChatCredential | null = null;
+  private issuanceInFlight = false;
   private generation = 0;
   private streamGeneration = 0;
   private scopeRequest = new AbortController();
@@ -113,8 +126,9 @@ class TestChatController {
   private disposed = false;
 
   constructor(
-    private readonly scope: Omit<UseTestChatOptions, 'transport'>,
+    private readonly scope: Omit<UseTestChatOptions, 'transport' | 'credentials'>,
     private readonly transport: TestChatTransport,
+    private readonly credentials: TestChatCredentialProvider,
   ) {}
 
   subscribe = (listener: () => void): (() => void) => {
@@ -208,7 +222,9 @@ class TestChatController {
   }
 
   close = (): void => {
+    const revoke = !this.hasActiveServerWork();
     this.reset();
+    this.releaseOwnedCredential({ revoke });
     this.update(emptySnapshot());
   };
 
@@ -218,14 +234,49 @@ class TestChatController {
 
   dispose = (): void => {
     this.disposed = true;
+    const revoke = !this.hasActiveServerWork();
     this.reset();
+    this.releaseOwnedCredential({ revoke });
     this.snapshot = emptySnapshot();
     this.listeners.clear();
   };
 
+  private hasActiveServerWork(): boolean {
+    return (
+      this.submitting ||
+      this.cancelling ||
+      this.stopRequested ||
+      this.acceptedTurnId !== null ||
+      this.snapshot.outcomeUnknown ||
+      Boolean(
+        this.snapshot.transcript?.turns.some(
+          (turn) => turn.status === 'running' || turn.status === 'stopping',
+        ),
+      )
+    );
+  }
+
+  private revokeIssuedCredential(owned: OwnedTestChatCredential): void {
+    if (owned.keyId === '') return;
+    const attempt = () =>
+      this.credentials.revoke({ projectId: owned.projectId, keyId: owned.keyId });
+    void Promise.resolve()
+      .then(attempt)
+      .catch(() => undefined);
+  }
+
+  private releaseOwnedCredential(options: { revoke: boolean }): void {
+    const owned = this.ownedCredential;
+    if (owned === null) return;
+    this.ownedCredential = null;
+    if (options.revoke) this.revokeIssuedCredential(owned);
+  }
+
   private revokeCredential(error: TestChatError): void {
     if (error.kind !== 'unauthenticated' && error.kind !== 'forbidden') return;
+    const revoke = !this.hasActiveServerWork();
     this.credential = null;
+    this.releaseOwnedCredential({ revoke });
     this.generation += 1;
     this.scopeRequest.abort();
     this.scopeRequest = new AbortController();
@@ -243,24 +294,80 @@ class TestChatController {
     this.settleConnection = null;
   }
 
-  start = (apiKey: string): Promise<boolean> => {
-    if (
-      this.disposed ||
-      this.snapshot.phase === 'connecting' ||
-      this.snapshot.chat !== null ||
-      !this.scope.projectId ||
-      !this.scope.teamId ||
-      !this.scope.workspaceId ||
-      !this.scope.sessionIdentity ||
-      !apiKey.trim()
-    ) {
-      return Promise.resolve(false);
-    }
+  start = (apiKey?: string): Promise<boolean> => {
+    if (apiKey !== undefined) return this.startWithCredential(apiKey);
+    return this.startWithIssuedCredential();
+  };
+
+  private canStart(): boolean {
+    return (
+      !this.disposed &&
+      !this.issuanceInFlight &&
+      this.snapshot.phase !== 'connecting' &&
+      this.snapshot.chat === null &&
+      Boolean(this.scope.projectId) &&
+      Boolean(this.scope.teamId) &&
+      Boolean(this.scope.workspaceId) &&
+      Boolean(this.scope.sessionIdentity)
+    );
+  }
+
+  private startWithCredential(apiKey: string): Promise<boolean> {
+    if (!this.canStart() || apiKey.trim() === '') return Promise.resolve(false);
+    this.releaseOwnedCredential({ revoke: true });
     this.reset();
     this.credential = apiKey.trim();
     this.update({ ...emptySnapshot(), phase: 'connecting' });
     return this.initialize(this.generation);
-  };
+  }
+
+  private startWithIssuedCredential(): Promise<boolean> {
+    if (!this.canStart()) return Promise.resolve(false);
+    this.releaseOwnedCredential({ revoke: true });
+    this.reset();
+    const generation = this.generation;
+    const projectId = this.scope.projectId!;
+    this.issuanceInFlight = true;
+    this.update({ ...emptySnapshot(), phase: 'connecting' });
+    return this.issueAndInitialize(generation, projectId);
+  }
+
+  private async issueAndInitialize(generation: number, projectId: string): Promise<boolean> {
+    const received: { token: string | null } = { token: null };
+    let metadata: TestChatCredentialMetadata;
+    try {
+      metadata = await this.credentials.issue({
+        projectId,
+        onToken: (token) => {
+          received.token = token;
+        },
+      });
+    } catch (error) {
+      this.issuanceInFlight = false;
+      if (!this.current(generation)) return false;
+      this.update({ phase: 'error', error: safeError(error) });
+      return false;
+    }
+    this.issuanceInFlight = false;
+    const stale = !this.current(generation);
+    const token = received.token;
+    if (
+      token === null ||
+      token.trim() === '' ||
+      metadata.keyId === '' ||
+      metadata.projectId !== projectId ||
+      stale
+    ) {
+      this.revokeIssuedCredential({ keyId: metadata.keyId, projectId });
+      if (!stale) {
+        this.update({ phase: 'error', error: { kind: 'server', outcomeUnknown: false } });
+      }
+      return false;
+    }
+    this.credential = token;
+    this.ownedCredential = { keyId: metadata.keyId, projectId };
+    return this.initialize(generation);
+  }
 
   private async initialize(generation: number): Promise<boolean> {
     let creating = false;
@@ -284,6 +391,7 @@ class TestChatController {
     } catch (error) {
       if (!this.current(generation)) return false;
       this.credential = null;
+      this.releaseOwnedCredential({ revoke: true });
       this.update({ phase: 'error', error: safeError(error, creating) });
       return false;
     }
@@ -535,10 +643,16 @@ export function useTestChat({
   workspaceId,
   sessionIdentity,
   transport = defaultTestChatTransport,
+  credentials = apiKeyCredentialProvider,
 }: UseTestChatOptions) {
   const controller = useMemo(
-    () => new TestChatController({ projectId, teamId, workspaceId, sessionIdentity }, transport),
-    [projectId, teamId, workspaceId, sessionIdentity, transport],
+    () =>
+      new TestChatController(
+        { projectId, teamId, workspaceId, sessionIdentity },
+        transport,
+        credentials,
+      ),
+    [projectId, teamId, workspaceId, sessionIdentity, transport, credentials],
   );
   useEffect(() => {
     controller.activate();

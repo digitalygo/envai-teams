@@ -6,8 +6,8 @@ import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/dialog';
 import { useDraftGuard } from '@/lib/tenancy/project-context';
 import { useTestChat } from '@/lib/test-chat/use-test-chat';
-import { ChatCredential } from './chat-credential';
 import { ChatConversation } from './chat-conversation';
+import { ChatOpenPanel } from './chat-open';
 
 export function TestChatSession({
   projectId,
@@ -26,18 +26,14 @@ export function TestChatSession({
   const chat = useTestChat({ projectId, teamId, workspaceId, sessionIdentity });
   const closeChat = chat.close;
   const [draft, setDraft] = useState('');
-  const [credentialDirty, setCredentialDirty] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
-  const [credentialVersion, setCredentialVersion] = useState(0);
   useDraftGuard({
-    dirty: credentialDirty || chat.hasCredential || draft !== '',
+    dirty: chat.hasCredential || draft !== '',
     message: t('leaveWarning'),
   });
   const close = useCallback(() => {
     closeChat();
     setDraft('');
-    setCredentialDirty(false);
-    setCredentialVersion((current) => current + 1);
     setConfirmClose(false);
   }, [closeChat]);
   useEffect(() => {
@@ -51,7 +47,7 @@ export function TestChatSession({
         <p role="status" className="text-sm text-ink-muted">
           {t(`phase.${chat.phase}`)}
         </p>
-        {(chat.hasCredential || chat.chat !== null || credentialDirty) && (
+        {(chat.hasCredential || chat.chat !== null || chat.phase === 'connecting') && (
           <Button size="sm" variant="ghost" onClick={() => setConfirmClose(true)}>
             {t('close')}
           </Button>
@@ -80,19 +76,11 @@ export function TestChatSession({
         </Button>
       )}
       {!chat.hasCredential && chat.chat === null && (
-        <div className="rounded-2xl border border-border bg-surface p-5 sm:p-7">
-          <h2 className="mb-2 text-base font-semibold">{t('credential.title')}</h2>
-          <p className="mb-5 max-w-2xl text-sm leading-relaxed text-ink-muted">
-            {t('credential.description')}
-          </p>
-          <ChatCredential
-            key={credentialVersion}
-            disabled={chat.phase === 'connecting'}
-            connecting={chat.phase === 'connecting'}
-            onConnect={chat.start}
-            onDirtyChange={setCredentialDirty}
-          />
-        </div>
+        <ChatOpenPanel
+          disabled={chat.phase === 'connecting'}
+          connecting={chat.phase === 'connecting'}
+          onOpen={() => chat.start()}
+        />
       )}
       {chat.chat !== null && (
         <>

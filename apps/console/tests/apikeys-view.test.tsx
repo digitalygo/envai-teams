@@ -1,3 +1,4 @@
+import type { QueryClient } from '@tanstack/react-query';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useLayoutEffect } from 'react';
@@ -184,8 +185,72 @@ function createDeferredWithToken(pending: Promise<ApiKeyMetadata>, token = synth
   );
 }
 
+type DialogBounds = { left: number; top: number; right: number; bottom: number };
+
+function mockDialogBounds(dialog: HTMLElement, bounds: DialogBounds) {
+  vi.spyOn(dialog, 'getBoundingClientRect').mockReturnValue({
+    ...bounds,
+    x: bounds.left,
+    y: bounds.top,
+    width: bounds.right - bounds.left,
+    height: bounds.bottom - bounds.top,
+    toJSON: () => ({}),
+  } as DOMRect);
+}
+
 function revokeLabelFor(name: string): string {
   return apikeysMessages.list.revokeKey.replace('{name}', name);
+}
+
+function createDialog() {
+  return screen.getByRole('dialog', { name: apikeysMessages.create.title });
+}
+
+function createSubmitButton() {
+  return within(createDialog()).getByRole('button', { name: apikeysMessages.create.confirm });
+}
+
+function revokeDialog() {
+  return screen.getByRole('dialog', { name: apikeysMessages.list.revokeTitle });
+}
+
+async function openCreateDialog(user: ReturnType<typeof userEvent.setup>) {
+  await screen.findByRole('button', { name: apikeysMessages.create.submit });
+  await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+}
+
+function installLogSpies() {
+  return ['log', 'info', 'warn', 'error', 'debug'].map((method) =>
+    vi.spyOn(console, method as 'log').mockImplementation(() => {}),
+  );
+}
+
+function expectTokenAbsentEverywhere(
+  queryClient: QueryClient,
+  logSpies: ReturnType<typeof installLogSpies>,
+) {
+  const queryDump = JSON.stringify(
+    queryClient
+      .getQueryCache()
+      .getAll()
+      .map((query) => query.state.data),
+  );
+  const mutationDump = JSON.stringify(
+    queryClient
+      .getMutationCache()
+      .getAll()
+      .map((mutation) => mutation.state),
+  );
+  expect(queryDump).not.toContain(syntheticToken);
+  expect(mutationDump).not.toContain(syntheticToken);
+  expect(sessionStorage.length).toBe(0);
+  expect(localStorage.length).toBe(0);
+  expect(window.location.search).not.toContain(syntheticToken);
+  for (const spy of logSpies) {
+    for (const call of spy.mock.calls) {
+      expect(JSON.stringify(call)).not.toContain(syntheticToken);
+    }
+  }
 }
 
 beforeEach(() => {
@@ -310,6 +375,190 @@ describe('ApiKeysView list', () => {
   });
 });
 
+describe('ApiKeysView create dialog', () => {
+  it('opens the settings step with the create button without posting anything', async () => {
+    const user = userEvent.setup();
+    mockedlistApiKeys.mockResolvedValue([]);
+    renderApiKeysView();
+
+    await openCreateDialog(user);
+    const dialog = createDialog();
+    expect(dialog).toHaveTextContent(apikeysMessages.create.scopeHint);
+    expect(screen.getByLabelText(apikeysMessages.create.name)).toHaveValue('');
+    expect(screen.getByLabelText(apikeysMessages.create.name)).toHaveFocus();
+    expect(mockedCreate).not.toHaveBeenCalled();
+
+    await user.click(within(dialog).getByRole('button', { name: apikeysMessages.cancel }));
+    expect(screen.queryByRole('dialog', { name: apikeysMessages.create.title })).toBeNull();
+    expect(mockedCreate).not.toHaveBeenCalled();
+  });
+
+  it('offers the one-hour preset and keeps the thirty-day default', async () => {
+    const user = userEvent.setup();
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockImplementation(createSuccess());
+    renderApiKeysView();
+
+    await openCreateDialog(user);
+    const expiration = screen.getByLabelText(apikeysMessages.create.expiration);
+    expect(expiration).toHaveValue('30d');
+    expect(
+      within(expiration).getByRole('option', {
+        name: apikeysMessages.create.expirationOptions['1h'],
+      }),
+    ).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'chat-orario');
+    await user.selectOptions(expiration, '1h');
+    await user.click(createSubmitButton());
+
+    await screen.findByDisplayValue(syntheticToken);
+    expect(mockedCreate).toHaveBeenCalledWith({
+      projectId: testProject.id,
+      body: { name: 'chat-orario', expires_at: '1h' },
+      onToken: expect.any(Function),
+    });
+  });
+
+  it('focuses the name field when validation blocks the create', async () => {
+    const user = userEvent.setup();
+    mockedlistApiKeys.mockResolvedValue([]);
+    renderApiKeysView();
+
+    await openCreateDialog(user);
+    await user.click(createSubmitButton());
+
+    expect(screen.getByText(apikeysMessages.create.errors.nameRequired)).toBeInTheDocument();
+    expect(screen.getByText(apikeysMessages.create.errors.summary)).toBeInTheDocument();
+    expect(screen.getByLabelText(apikeysMessages.create.name)).toHaveFocus();
+    expect(mockedCreate).not.toHaveBeenCalled();
+  });
+
+  it('refuses a duplicate create submission before react state settles', async () => {
+    const user = userEvent.setup();
+    const pending = deferred<ApiKeyMetadata>();
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockImplementationOnce(() => pending.promise);
+    renderApiKeysView();
+
+    await openCreateDialog(user);
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'duplicata');
+
+    const submit = createSubmitButton();
+    fireEvent.click(submit);
+    fireEvent.click(submit);
+    fireEvent.submit(submit.closest('form') as HTMLFormElement);
+
+    await waitFor(() => {
+      expect(mockedCreate).toHaveBeenCalledTimes(1);
+    });
+    expect(mockedCreate).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      pending.resolve(createdKey);
+    });
+    await act(async () => {});
+    expect(mockedCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks escape, backdrop and cancel while the create is pending', async () => {
+    const user = userEvent.setup();
+    const logSpies = installLogSpies();
+    const pending = deferred<ApiKeyMetadata>();
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockImplementation(createDeferredWithToken(pending.promise));
+    const view = renderApiKeysView();
+
+    await openCreateDialog(user);
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'in-corso');
+    await user.click(createSubmitButton());
+
+    const dialog = createDialog();
+    mockDialogBounds(dialog, { left: 120, top: 80, right: 568, bottom: 420 });
+    fireEvent(dialog, new Event('cancel', { cancelable: true }));
+    fireEvent.click(dialog, { clientX: 24, clientY: 360 });
+    fireEvent.click(within(dialog).getByRole('button', { name: apikeysMessages.cancel }));
+    expect(createDialog()).toBeInTheDocument();
+    expect(mockedCreate).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      pending.resolve(createdKey);
+    });
+    await act(async () => {});
+
+    expect(screen.getByRole('dialog', { name: apikeysMessages.reveal.title })).toBeInTheDocument();
+    expectTokenAbsentEverywhere(view.queryClient, logSpies);
+    logSpies.forEach((spy) => spy.mockRestore());
+  });
+
+  it('cancels the create dialog with escape, keeps the draft and returns focus', async () => {
+    const user = userEvent.setup();
+    mockedlistApiKeys.mockResolvedValue([]);
+    renderApiKeysView();
+
+    await openCreateDialog(user);
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'bozza');
+    fireEvent(createDialog(), new Event('cancel', { cancelable: true }));
+
+    expect(screen.queryByRole('dialog', { name: apikeysMessages.create.title })).toBeNull();
+    expect(screen.getByRole('button', { name: apikeysMessages.create.submit })).toHaveFocus();
+
+    await openCreateDialog(user);
+    expect(screen.getByLabelText(apikeysMessages.create.name)).toHaveValue('bozza');
+  });
+
+  it('wipes the revealed token and closes the dialog on pagehide', async () => {
+    const user = userEvent.setup();
+    const logSpies = installLogSpies();
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockImplementation(createSuccess());
+    const { queryClient } = renderApiKeysView();
+
+    await openCreateDialog(user);
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.click(createSubmitButton());
+    await screen.findByDisplayValue(syntheticToken);
+
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+
+    expect(screen.queryByDisplayValue(syntheticToken)).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expectTokenAbsentEverywhere(queryClient, logSpies);
+    logSpies.forEach((spy) => spy.mockRestore());
+  });
+
+  it('never discloses a create that settles after a pagehide', async () => {
+    const user = userEvent.setup();
+    const logSpies = installLogSpies();
+    const pending = deferred<ApiKeyMetadata>();
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockImplementation(createDeferredWithToken(pending.promise));
+    const view = renderApiKeysView();
+
+    await openCreateDialog(user);
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.click(createSubmitButton());
+
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    expect(screen.queryByRole('dialog', { name: apikeysMessages.create.title })).toBeNull();
+
+    await act(async () => {
+      pending.resolve(createdKey);
+    });
+    await act(async () => {});
+
+    expect(document.body.textContent).not.toContain(syntheticToken);
+    const [mutation] = view.queryClient.getMutationCache().getAll();
+    expect(mutation?.state.status).toBe('success');
+    expectTokenAbsentEverywhere(view.queryClient, logSpies);
+    logSpies.forEach((spy) => spy.mockRestore());
+  });
+});
+
 describe('ApiKeysView create form', () => {
   it('reports missing client validation without posting', async () => {
     const user = userEvent.setup();
@@ -317,7 +566,8 @@ describe('ApiKeysView create form', () => {
     renderApiKeysView();
 
     await screen.findByText(apikeysMessages.list.emptyTitle);
-    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+    await openCreateDialog(user);
+    await user.click(createSubmitButton());
 
     expect(screen.getByText(apikeysMessages.create.errors.nameRequired)).toBeInTheDocument();
     expect(screen.getByText(apikeysMessages.create.errors.summary)).toBeInTheDocument();
@@ -330,8 +580,9 @@ describe('ApiKeysView create form', () => {
     renderApiKeysView();
 
     await screen.findByText(apikeysMessages.list.emptyTitle);
+    await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), '🚀'.repeat(256));
-    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+    await user.click(createSubmitButton());
 
     expect(screen.getByText(apikeysMessages.create.errors.nameTooLong)).toBeInTheDocument();
     expect(mockedCreate).not.toHaveBeenCalled();
@@ -345,10 +596,13 @@ describe('ApiKeysView create form', () => {
     renderApiKeysView();
 
     await screen.findByText(apikeysMessages.list.emptyTitle);
+    await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
-    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+    await user.click(createSubmitButton());
 
-    const pendingButton = screen.getByRole('button', { name: apikeysMessages.create.pending });
+    const pendingButton = within(createDialog()).getByRole('button', {
+      name: apikeysMessages.create.pending,
+    });
     expect(pendingButton).toBeDisabled();
     fireEvent.submit(pendingButton.closest('form') as HTMLFormElement);
 
@@ -373,8 +627,9 @@ describe('ApiKeysView create form', () => {
     renderApiKeysView();
 
     await screen.findByText(apikeysMessages.list.emptyTitle);
+    await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'duplicata');
-    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+    await user.click(createSubmitButton());
 
     expect(await screen.findByText('Nome già presente.')).toBeInTheDocument();
     expect(screen.getByLabelText(apikeysMessages.create.name)).toHaveValue('duplicata');
@@ -387,8 +642,9 @@ describe('ApiKeysView create form', () => {
     renderApiKeysView();
 
     await screen.findByText(apikeysMessages.list.emptyTitle);
+    await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
-    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+    await user.click(createSubmitButton());
 
     expect(await screen.findByText('Connessione assente')).toBeInTheDocument();
     expect(screen.queryByText(apikeysMessages.reveal.title)).not.toBeInTheDocument();
@@ -402,16 +658,14 @@ describe('ApiKeysView create form', () => {
 describe('ApiKeysView token reveal', () => {
   it('shows the token exactly once and never puts it in caches, storage, URL or logs', async () => {
     const user = userEvent.setup();
-    const logSpies = ['log', 'info', 'warn', 'error', 'debug'].map((method) =>
-      vi.spyOn(console, method as 'log').mockImplementation(() => {}),
-    );
+    const logSpies = installLogSpies();
     mockedlistApiKeys.mockResolvedValue([]);
     mockedCreate.mockImplementation(createSuccess());
     const { queryClient } = renderApiKeysView();
 
-    await screen.findByRole('button', { name: apikeysMessages.create.submit });
+    await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
-    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+    await user.click(createSubmitButton());
 
     const tokenInput = await screen.findByLabelText(apikeysMessages.reveal.tokenLabel);
     expect(tokenInput).toHaveValue(syntheticToken);
@@ -419,28 +673,7 @@ describe('ApiKeysView token reveal', () => {
 
     await waitFor(() => expect(mockedlistApiKeys).toHaveBeenCalledTimes(2));
 
-    const queryDump = JSON.stringify(
-      queryClient
-        .getQueryCache()
-        .getAll()
-        .map((query) => query.state.data),
-    );
-    const mutationDump = JSON.stringify(
-      queryClient
-        .getMutationCache()
-        .getAll()
-        .map((mutation) => mutation.state),
-    );
-    expect(queryDump).not.toContain(syntheticToken);
-    expect(mutationDump).not.toContain(syntheticToken);
-    expect(sessionStorage.length).toBe(0);
-    expect(localStorage.length).toBe(0);
-    expect(window.location.search).not.toContain(syntheticToken);
-    for (const spy of logSpies) {
-      for (const call of spy.mock.calls) {
-        expect(JSON.stringify(call)).not.toContain(syntheticToken);
-      }
-    }
+    expectTokenAbsentEverywhere(queryClient, logSpies);
     logSpies.forEach((spy) => spy.mockRestore());
   });
 
@@ -450,10 +683,10 @@ describe('ApiKeysView token reveal', () => {
     mockedCreate.mockImplementation(createSuccess());
     renderApiKeysView();
 
-    await screen.findByRole('button', { name: apikeysMessages.create.submit });
+    await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'annuale');
     await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '1y');
-    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+    await user.click(createSubmitButton());
 
     await screen.findByLabelText(apikeysMessages.reveal.tokenLabel);
     expect(mockedCreate).toHaveBeenCalledWith({
@@ -469,12 +702,12 @@ describe('ApiKeysView token reveal', () => {
     mockedCreate.mockImplementation(createSuccess());
     renderApiKeysView();
 
-    await screen.findByRole('button', { name: apikeysMessages.create.submit });
+    await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'impostata');
     fireEvent.change(screen.getByLabelText(apikeysMessages.create.expiration), {
       target: { value: '7d' },
     });
-    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+    await user.click(createSubmitButton());
 
     await screen.findByLabelText(apikeysMessages.reveal.tokenLabel);
     expect(mockedCreate).toHaveBeenCalledWith({
@@ -490,13 +723,14 @@ describe('ApiKeysView token reveal', () => {
     mockedCreate.mockImplementation(createSuccess());
     const { queryClient } = renderApiKeysView();
 
-    await screen.findByRole('button', { name: apikeysMessages.create.submit });
+    await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
-    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+    await user.click(createSubmitButton());
     await screen.findByDisplayValue(syntheticToken);
 
     await user.click(screen.getByRole('button', { name: apikeysMessages.reveal.dismiss }));
     expect(screen.queryByDisplayValue(syntheticToken)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: apikeysMessages.create.submit })).toHaveFocus();
 
     mockedlistApiKeys.mockResolvedValue([createdKey]);
     await act(async () => {
@@ -518,9 +752,9 @@ describe('ApiKeysView token reveal', () => {
     mockedCreate.mockImplementation(createSuccess());
     renderApiKeysView();
 
-    await screen.findByRole('button', { name: apikeysMessages.create.submit });
+    await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
-    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+    await user.click(createSubmitButton());
     await screen.findByDisplayValue(syntheticToken);
 
     await user.click(screen.getByRole('button', { name: apikeysMessages.reveal.copy }));
@@ -541,9 +775,9 @@ describe('ApiKeysView token reveal', () => {
     mockedCreate.mockImplementation(createSuccess());
     renderApiKeysView();
 
-    await screen.findByRole('button', { name: apikeysMessages.create.submit });
+    await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
-    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+    await user.click(createSubmitButton());
     await screen.findByDisplayValue(syntheticToken);
 
     await user.click(screen.getByRole('button', { name: apikeysMessages.reveal.copy }));
@@ -570,9 +804,9 @@ describe('ApiKeysView token reveal', () => {
     mockedCreate.mockImplementation(createSuccess());
     renderApiKeysView();
 
-    await screen.findByRole('button', { name: apikeysMessages.create.submit });
+    await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
-    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+    await user.click(createSubmitButton());
     await screen.findByDisplayValue(syntheticToken);
 
     await user.click(screen.getByRole('button', { name: apikeysMessages.reveal.copy }));
@@ -600,7 +834,7 @@ describe('ApiKeysView revoke', () => {
     });
     await user.click(revokeButton);
 
-    const dialog = screen.getByRole('dialog');
+    const dialog = revokeDialog();
     expect(dialog).toHaveTextContent(
       apikeysMessages.list.revokeBody.replace('{name}', activeKey.name),
     );
@@ -629,15 +863,14 @@ describe('ApiKeysView revoke', () => {
       name: revokeLabelFor(activeKey.name),
     });
     await user.click(revokeButton);
-    const dialog = screen.getByRole('dialog');
     await user.click(
-      within(dialog).getByRole('button', { name: apikeysMessages.list.revokeConfirm }),
+      within(revokeDialog()).getByRole('button', { name: apikeysMessages.list.revokeConfirm }),
     );
 
     expect(await screen.findByText('Servizio non disponibile')).toBeInTheDocument();
     expect(screen.getByText(apikeysMessages.list.state.active)).toBeInTheDocument();
     expect(screen.queryByText(apikeysMessages.list.state.revoked)).not.toBeInTheDocument();
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: apikeysMessages.list.revokeTitle })).toBeNull();
   });
 
   it('cancels the revocation without touching the backend', async () => {
@@ -649,12 +882,10 @@ describe('ApiKeysView revoke', () => {
       name: revokeLabelFor(activeKey.name),
     });
     await user.click(revokeButton);
-    await user.click(
-      within(screen.getByRole('dialog')).getByRole('button', { name: apikeysMessages.cancel }),
-    );
+    await user.click(within(revokeDialog()).getByRole('button', { name: apikeysMessages.cancel }));
 
     expect(mockedRevoke).not.toHaveBeenCalled();
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: apikeysMessages.list.revokeTitle })).toBeNull();
   });
 
   it('blocks navigation while a revoke is pending and ignores repeated confirmations', async () => {
@@ -669,7 +900,7 @@ describe('ApiKeysView revoke', () => {
       name: revokeLabelFor(activeKey.name),
     });
     await user.click(revokeButton);
-    const dialog = screen.getByRole('dialog');
+    const dialog = revokeDialog();
     await user.click(
       within(dialog).getByRole('button', { name: apikeysMessages.list.revokeConfirm }),
     );
@@ -680,9 +911,9 @@ describe('ApiKeysView revoke', () => {
     expect(confirm).not.toHaveBeenCalled();
 
     await user.click(within(dialog).getByRole('button', { name: apikeysMessages.cancel }));
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(revokeDialog()).toBeInTheDocument();
     await user.click(
-      within(screen.getByRole('dialog')).getByRole('button', {
+      within(revokeDialog()).getByRole('button', {
         name: apikeysMessages.list.revokeConfirm,
       }),
     );
@@ -693,7 +924,7 @@ describe('ApiKeysView revoke', () => {
     });
     await act(async () => {});
 
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: apikeysMessages.list.revokeTitle })).toBeNull();
     confirm.mockRestore();
   });
 
@@ -705,10 +936,11 @@ describe('ApiKeysView revoke', () => {
     renderApiKeysView();
 
     await screen.findByRole('button', { name: revokeLabelFor(activeKey.name) });
+    await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
     await user.click(screen.getByRole('button', { name: revokeLabelFor(activeKey.name) }));
     await user.click(
-      within(screen.getByRole('dialog')).getByRole('button', {
+      within(revokeDialog()).getByRole('button', {
         name: apikeysMessages.list.revokeConfirm,
       }),
     );
@@ -733,16 +965,43 @@ describe('ApiKeysView revoke', () => {
     const revokeButton = await screen.findByRole('button', {
       name: revokeLabelFor(activeKey.name),
     });
+    await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
-    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+    await user.click(createSubmitButton());
 
     expect(revokeButton).toBeDisabled();
     await user.click(revokeButton);
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: apikeysMessages.list.revokeTitle })).toBeNull();
     expect(mockedRevoke).not.toHaveBeenCalled();
 
     await act(async () => {
       pending.resolve(createdKey);
+    });
+    await act(async () => {});
+  });
+
+  it('blocks opening the create dialog while a revoke is pending', async () => {
+    const user = userEvent.setup();
+    const pending = deferred<void>();
+    mockedlistApiKeys.mockResolvedValue([activeKey]);
+    mockedRevoke.mockImplementationOnce(() => pending.promise);
+    renderApiKeysView();
+
+    const revokeButton = await screen.findByRole('button', {
+      name: revokeLabelFor(activeKey.name),
+    });
+    await user.click(revokeButton);
+    await user.click(
+      within(revokeDialog()).getByRole('button', {
+        name: apikeysMessages.list.revokeConfirm,
+      }),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+    expect(screen.queryByRole('dialog', { name: apikeysMessages.create.title })).toBeNull();
+
+    await act(async () => {
+      pending.resolve(undefined);
     });
     await act(async () => {});
   });
@@ -758,7 +1017,7 @@ describe('ApiKeysView revoke', () => {
     await screen.findByText('ci-deploy');
     await user.click(screen.getByRole('button', { name: revokeLabelFor(activeKey.name) }));
     await user.click(
-      within(screen.getByRole('dialog')).getByRole('button', {
+      within(revokeDialog()).getByRole('button', {
         name: apikeysMessages.list.revokeConfirm,
       }),
     );
@@ -792,7 +1051,7 @@ describe('ApiKeysView revoke', () => {
     await screen.findByText('ci-deploy');
     await user.click(screen.getByRole('button', { name: revokeLabelFor(activeKey.name) }));
     await user.click(
-      within(screen.getByRole('dialog')).getByRole('button', {
+      within(revokeDialog()).getByRole('button', {
         name: apikeysMessages.list.revokeConfirm,
       }),
     );
@@ -848,7 +1107,7 @@ describe('ApiKeysView revoke', () => {
     await screen.findByText('ci-deploy');
     await user.click(screen.getByRole('button', { name: revokeLabelFor(activeKey.name) }));
     await user.click(
-      within(screen.getByRole('dialog')).getByRole('button', {
+      within(revokeDialog()).getByRole('button', {
         name: apikeysMessages.list.revokeConfirm,
       }),
     );
@@ -884,21 +1143,22 @@ describe('ApiKeysView revoke', () => {
     expect(mutation?.state.status).toBe('success');
     expect(sawRevokedWrite).toBe(false);
     expect(view.queryClient.getQueryData(apiKeysQueryKey(scope))).toEqual(cachedList);
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: apikeysMessages.list.revokeTitle })).toBeNull();
   });
 });
 
 describe('ApiKeysView identity transitions', () => {
   it('never restores the token when the view is gone before the response', async () => {
     const user = userEvent.setup();
+    const logSpies = installLogSpies();
     const pending = deferred<ApiKeyMetadata>();
     mockedlistApiKeys.mockResolvedValue([]);
     mockedCreate.mockImplementation(createDeferredWithToken(pending.promise));
     const view = renderApiKeysView();
 
-    await screen.findByRole('button', { name: apikeysMessages.create.submit });
+    await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
-    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+    await user.click(createSubmitButton());
     view.unmount();
 
     await act(async () => {
@@ -907,6 +1167,8 @@ describe('ApiKeysView identity transitions', () => {
     await act(async () => {});
 
     expect(document.body.textContent).not.toContain(syntheticToken);
+    expectTokenAbsentEverywhere(view.queryClient, logSpies);
+    logSpies.forEach((spy) => spy.mockRestore());
   });
 
   it('does not invalidate the list when a create settles after the view unmounts', async () => {
@@ -916,9 +1178,9 @@ describe('ApiKeysView identity transitions', () => {
     mockedCreate.mockImplementation(createDeferredWithToken(pending.promise));
     const view = renderApiKeysView();
 
-    await screen.findByRole('button', { name: apikeysMessages.create.submit });
+    await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
-    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+    await user.click(createSubmitButton());
     view.unmount();
 
     await act(async () => {
@@ -934,6 +1196,7 @@ describe('ApiKeysView identity transitions', () => {
 
   it('ignores a deferred create after the selected project changes', async () => {
     const user = userEvent.setup();
+    const logSpies = installLogSpies();
     setTenancyMock({
       companies: [[testCompany], [secondaryCompany]],
       projectsByCompany: {
@@ -946,9 +1209,9 @@ describe('ApiKeysView identity transitions', () => {
     mockedCreate.mockImplementation(createDeferredWithToken(pending.promise));
     const view = renderApiKeysView();
 
-    await screen.findByRole('button', { name: apikeysMessages.create.submit });
+    await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
-    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+    await user.click(createSubmitButton());
 
     navigation.searchParams = new URLSearchParams(
       `company=${secondaryCompany.id}&project=${secondaryProject.id}`,
@@ -968,6 +1231,8 @@ describe('ApiKeysView identity transitions', () => {
     expect(document.body.textContent).not.toContain(syntheticToken);
     const [mutation] = view.queryClient.getMutationCache().getAll();
     expect(mutation?.state.status).toBe('success');
+    expectTokenAbsentEverywhere(view.queryClient, logSpies);
+    logSpies.forEach((spy) => spy.mockRestore());
   });
 
   it('ignores a create that resolves between a user change and its passive effects', async () => {
@@ -1014,10 +1279,13 @@ describe('ApiKeysView identity transitions', () => {
       );
 
       await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+      });
+      await act(async () => {
         fireEvent.change(screen.getByLabelText(apikeysMessages.create.name), {
           target: { value: 'nuova-chiave' },
         });
-        fireEvent.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+        fireEvent.click(createSubmitButton());
       });
       expect(mockedCreate).toHaveBeenCalledTimes(1);
 
@@ -1041,6 +1309,7 @@ describe('ApiKeysView identity transitions', () => {
 
   it('ignores a deferred create after the session user changes', async () => {
     const user = userEvent.setup();
+    const logSpies = installLogSpies();
     const switchedUser = {
       ...testUser,
       id: 'usr_01j7abcdefghjkmnpqrstvwxyz',
@@ -1058,9 +1327,9 @@ describe('ApiKeysView identity transitions', () => {
       </ProjectProvider>,
     );
 
-    await screen.findByRole('button', { name: apikeysMessages.create.submit });
+    await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
-    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+    await user.click(createSubmitButton());
 
     currentUser = switchedUser;
     await act(async () => {
@@ -1076,6 +1345,8 @@ describe('ApiKeysView identity transitions', () => {
     await act(async () => {});
 
     expect(document.body.textContent).not.toContain(syntheticToken);
+    expectTokenAbsentEverywhere(view.queryClient, logSpies);
+    logSpies.forEach((spy) => spy.mockRestore());
   });
 
   it('clears the management cache when a create turns unauthenticated', async () => {
@@ -1094,8 +1365,9 @@ describe('ApiKeysView identity transitions', () => {
     );
 
     await screen.findByText('ci-deploy');
+    await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
-    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+    await user.click(createSubmitButton());
 
     await waitFor(() => expect(queryClient.getQueryData(apiKeysQueryKey(scope))).toBeUndefined());
   });
@@ -1108,7 +1380,7 @@ describe('ApiKeysView navigation guard', () => {
     mockedlistApiKeys.mockResolvedValue([]);
     renderApiKeysView();
 
-    await screen.findByRole('button', { name: apikeysMessages.create.submit });
+    await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'bozza');
 
     expect(confirmNavigationLeave()).toBe(false);
@@ -1127,9 +1399,9 @@ describe('ApiKeysView navigation guard', () => {
     mockedCreate.mockImplementationOnce(() => pending.promise);
     renderApiKeysView();
 
-    await screen.findByRole('button', { name: apikeysMessages.create.submit });
+    await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
-    await user.click(screen.getByRole('button', { name: apikeysMessages.create.submit }));
+    await user.click(createSubmitButton());
 
     expect(confirmNavigationLeave()).toBe(false);
     expect(confirm).not.toHaveBeenCalled();

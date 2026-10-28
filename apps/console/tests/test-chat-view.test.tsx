@@ -179,12 +179,12 @@ describe('TestChatView route and scoped loading', () => {
     },
   );
 
-  it('loads the requested team and requires an explicit workspace before collecting a credential', async () => {
+  it('loads the requested team and requires an explicit workspace before offering the automatic credential', async () => {
     const { queryClient } = renderWithProviders(<TestChatView sessionIdentity={testUser.id} />);
     await screen.findByRole('combobox', { name: copy.workspace });
     expect(screen.getByRole('heading', { name: testTeam.name })).toBeInTheDocument();
     expect(screen.getByRole('combobox')).toHaveValue('');
-    expect(screen.queryByLabelText(copy.credential.label)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: copy.credential.connect })).not.toBeInTheDocument();
     expect(mocks.useChat).not.toHaveBeenCalled();
     expect(getTeam).toHaveBeenCalledWith({
       projectId: testProject.id,
@@ -205,7 +205,8 @@ describe('TestChatView route and scoped loading', () => {
       expect.stringContaining(`team=${testTeam.id}`),
     );
     await userEvent.selectOptions(screen.getByRole('combobox'), workspace.id);
-    expect(screen.getByLabelText(copy.credential.label)).toHaveValue('');
+    expect(screen.getByRole('button', { name: copy.credential.connect })).toBeEnabled();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
     expect(mocks.useChat).toHaveBeenLastCalledWith({
       projectId: testProject.id,
       teamId: testTeam.id,
@@ -214,9 +215,13 @@ describe('TestChatView route and scoped loading', () => {
     });
     expect(chat.start).not.toHaveBeenCalled();
     expect(chat.send).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: copy.credential.connect }));
+    expect(chat.start).toHaveBeenCalledWith();
+    expect(chat.start).toHaveBeenCalledTimes(1);
+    expect(chat.send).not.toHaveBeenCalled();
   });
 
-  it('keeps both team and workspace loading states free of credential entry', async () => {
+  it('keeps both team and workspace loading states free of the open action', async () => {
     const teamResult = deferred<typeof testTeam>();
     const workspaceResult = deferred<Workspace[]>();
     vi.mocked(getTeam).mockReturnValue(teamResult.promise);
@@ -227,7 +232,7 @@ describe('TestChatView route and scoped loading', () => {
     await act(async () => teamResult.resolve(testTeam));
     await waitFor(() => expect(listWorkspaces).toHaveBeenCalled());
     expect(screen.getByRole('status')).toHaveTextContent(copy.loading);
-    expect(screen.queryByLabelText(copy.credential.label)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: copy.credential.connect })).not.toBeInTheDocument();
     await act(async () => workspaceResult.resolve([workspace]));
     await screen.findByRole('combobox');
   });
@@ -276,34 +281,36 @@ describe('TestChatView route and scoped loading', () => {
 
   it('guards workspace changes and back navigation, preserving declined state', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
-    renderWithProviders(<TestChatView sessionIdentity={testUser.id} />);
+    const { rerender } = renderWithProviders(<TestChatView sessionIdentity={testUser.id} />);
     await screen.findByRole('combobox');
     await userEvent.selectOptions(screen.getByRole('combobox'), workspace.id);
-    fireEvent.change(screen.getByLabelText(copy.credential.label), {
-      target: { value: 'test-only-unsent-key' },
-    });
+    connectChat();
+    rerender(<TestChatView sessionIdentity={testUser.id} />);
+    await userEvent.type(screen.getByRole('textbox'), 'Bozza privata');
     await userEvent.selectOptions(screen.getByRole('combobox'), secondWorkspace.id);
     expect(confirm).toHaveBeenCalledWith(copy.leaveWarning);
     expect(screen.getByRole('combobox')).toHaveValue(workspace.id);
-    expect(screen.getByLabelText(copy.credential.label)).toHaveValue('test-only-unsent-key');
+    expect(screen.getByRole('textbox')).toHaveValue('Bozza privata');
     expect(navigationPrevented(screen.getByRole('link', { name: copy.back }))).toBe(true);
     confirm.mockReturnValue(true);
+    chat = emptyChat();
     await userEvent.selectOptions(screen.getByRole('combobox'), secondWorkspace.id);
     expect(screen.getByRole('combobox')).toHaveValue(secondWorkspace.id);
-    expect(screen.getByLabelText(copy.credential.label)).toHaveValue('');
+    expect(screen.getByRole('button', { name: copy.credential.connect })).toBeVisible();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
     expect(mocks.useChat).toHaveBeenLastCalledWith(
       expect.objectContaining({ workspaceId: secondWorkspace.id }),
     );
     expect(navigationPrevented(screen.getByRole('link', { name: copy.back }))).toBe(false);
   });
 
-  it('resets workspace and unsent credential when project scope changes', async () => {
+  it('resets workspace and the opened session when project scope changes', async () => {
     const { rerender } = renderWithProviders(<TestChatView sessionIdentity={testUser.id} />);
     await screen.findByRole('combobox');
     await userEvent.selectOptions(screen.getByRole('combobox'), workspace.id);
-    fireEvent.change(screen.getByLabelText(copy.credential.label), {
-      target: { value: 'test-only-first-project-key' },
-    });
+    connectChat();
+    rerender(<TestChatView sessionIdentity={testUser.id} />);
+    await userEvent.type(screen.getByRole('textbox'), 'Bozza del primo progetto');
     context.scope = { companyId: secondaryProject.company_id, projectId: secondaryProject.id };
     vi.mocked(getTeam).mockResolvedValue({
       ...testTeam,
@@ -314,7 +321,7 @@ describe('TestChatView route and scoped loading', () => {
     await screen.findByRole('heading', { name: 'Team progetto Beta' });
     await screen.findByRole('combobox');
     expect(screen.getByRole('combobox')).toHaveValue('');
-    expect(screen.queryByLabelText(copy.credential.label)).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
     expect(getTeam).toHaveBeenLastCalledWith(
       expect.objectContaining({ projectId: secondaryProject.id }),
     );
@@ -322,7 +329,7 @@ describe('TestChatView route and scoped loading', () => {
       expect.objectContaining({ projectId: secondaryProject.id }),
     );
     await userEvent.selectOptions(screen.getByRole('combobox'), workspace.id);
-    expect(screen.getByLabelText(copy.credential.label)).toHaveValue('');
+    expect(screen.getByRole('textbox')).toHaveValue('');
     expect(mocks.useChat).toHaveBeenLastCalledWith(
       expect.objectContaining({ projectId: secondaryProject.id }),
     );
@@ -343,7 +350,9 @@ describe('TestChatView route and scoped loading', () => {
       );
       await screen.findByRole('combobox');
       expect(screen.getByRole('combobox')).toHaveValue('');
-      expect(screen.queryByLabelText(copy.credential.label)).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: copy.credential.connect }),
+      ).not.toBeInTheDocument();
     },
   );
 
@@ -358,12 +367,16 @@ describe('TestChatView route and scoped loading', () => {
 });
 
 describe('TestChatSession connection and leave protection', () => {
-  it('confirms closing a partially entered credential and clears only after approval', async () => {
-    renderWithProviders(<Session />);
-    expect(screen.queryByRole('button', { name: copy.close })).not.toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText(copy.credential.label), {
-      target: { value: 'test-only-key' },
+  it('confirms closing a dirty session and clears the draft only after approval', async () => {
+    const close = chat.close;
+    vi.mocked(close).mockImplementation(() => {
+      chat = { ...emptyChat(), close };
     });
+    const { rerender } = renderWithProviders(<Session />);
+    expect(screen.queryByRole('button', { name: copy.close })).not.toBeInTheDocument();
+    connectChat();
+    rerender(<Session />);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'test-only-draft' } });
     const beforeUnload = new Event('beforeunload', { cancelable: true });
     window.dispatchEvent(beforeUnload);
     expect(beforeUnload.defaultPrevented).toBe(true);
@@ -371,12 +384,13 @@ describe('TestChatSession connection and leave protection', () => {
     const dialog = screen.getByRole('dialog', { name: copy.closeTitle });
     expect(dialog).toHaveTextContent(copy.closeBody);
     await userEvent.click(within(dialog).getByRole('button', { name: copy.keepOpen }));
-    expect(chat.close).not.toHaveBeenCalled();
-    expect(screen.getByLabelText(copy.credential.label)).toHaveValue('test-only-key');
+    expect(close).not.toHaveBeenCalled();
+    expect(screen.getByRole('textbox')).toHaveValue('test-only-draft');
     await userEvent.click(screen.getByRole('button', { name: copy.close }));
     await userEvent.click(screen.getByRole('button', { name: copy.closeConfirm }));
-    expect(chat.close).toHaveBeenCalledTimes(1);
-    expect(screen.getByLabelText(copy.credential.label)).toHaveValue('');
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: copy.credential.connect })).toBeVisible();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(confirmNavigationLeave()).toBe(true);
     const cleanBeforeUnload = new Event('beforeunload', { cancelable: true });
@@ -384,18 +398,16 @@ describe('TestChatSession connection and leave protection', () => {
     expect(cleanBeforeUnload.defaultPrevented).toBe(false);
   });
 
-  it('connects using the entered credential without creating any automatic message', async () => {
+  it('opens the chat with an automatic temporary credential without creating any message', async () => {
     const { rerender } = renderWithProviders(<Session />);
-    fireEvent.change(screen.getByLabelText(copy.credential.label), {
-      target: { value: 'test-only-key' },
-    });
     await userEvent.click(screen.getByRole('button', { name: copy.credential.connect }));
-    expect(chat.start).toHaveBeenCalledWith('test-only-key');
-    expect(screen.getByLabelText(copy.credential.label)).toHaveValue('');
+    expect(chat.start).toHaveBeenCalledWith();
+    expect(chat.start).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
     expect(chat.send).not.toHaveBeenCalled();
     chat = { ...chat, phase: 'connecting' };
     rerender(<Session />);
-    expect(screen.getByLabelText(copy.credential.label)).toBeDisabled();
+    expect(screen.getByRole('button', { name: copy.connecting })).toBeDisabled();
     expect(screen.getByRole('status')).toHaveTextContent(copy.phase.connecting);
   });
 
@@ -409,7 +421,7 @@ describe('TestChatSession connection and leave protection', () => {
     });
     const { rerender } = renderWithProviders(<Session />);
     expect(screen.getByText(copy.liveWarning)).toBeInTheDocument();
-    expect(screen.queryByLabelText(copy.credential.label)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: copy.credential.connect })).not.toBeInTheDocument();
     expect(confirmNavigationLeave()).toBe(false);
     expect(confirm).toHaveBeenCalledWith(copy.leaveWarning);
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Do not lose this draft' } });
@@ -420,7 +432,7 @@ describe('TestChatSession connection and leave protection', () => {
     await userEvent.click(screen.getByRole('button', { name: copy.closeConfirm }));
     expect(close).toHaveBeenCalledTimes(1);
     expect(stop).not.toHaveBeenCalled();
-    expect(screen.getByLabelText(copy.credential.label)).toHaveValue('');
+    expect(screen.getByRole('button', { name: copy.credential.connect })).toBeVisible();
     expect(confirmNavigationLeave()).toBe(true);
     connectChat();
     rerender(<Session />);

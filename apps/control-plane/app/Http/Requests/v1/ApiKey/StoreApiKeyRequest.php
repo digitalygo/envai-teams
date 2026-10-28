@@ -24,7 +24,7 @@ final class StoreApiKeyRequest extends FormRequest
             'name' => ['required', 'string', 'max:255'],
             'scopes' => ['sometimes', 'array', 'min:1'],
             'scopes.*' => ['string', 'in:completions:write'],
-            'expires_at' => ['sometimes', 'string', 'in:30d,90d,1y,never'],
+            'expires_at' => ['sometimes', 'string', 'in:1h,30d,90d,1y,never'],
             'project_id' => ['prohibited'],
             'created_by_user_id' => ['prohibited'],
             'user_id' => ['prohibited'],

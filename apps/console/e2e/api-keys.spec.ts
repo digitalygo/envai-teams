@@ -42,6 +42,19 @@ async function openApiKeys(page: Page): Promise<void> {
   await expect(page.getByLabel('Progetto')).toHaveValue(demoProject.id);
 }
 
+function createDialog(page: Page) {
+  return page.getByRole('dialog', { name: 'Crea una nuova chiave' });
+}
+
+async function openCreateDialog(page: Page): Promise<void> {
+  await page.getByRole('button', { name: 'Crea chiave', exact: true }).click();
+  await expect(createDialog(page)).toBeVisible();
+}
+
+async function submitCreate(page: Page): Promise<void> {
+  await createDialog(page).getByRole('button', { name: 'Crea e mostra il token' }).click();
+}
+
 test.describe('api keys management', () => {
   test('lists keys, creates one with a one-time reveal, survives reload and revokes', async ({
     page,
@@ -53,12 +66,14 @@ test.describe('api keys management', () => {
     await expect(page.getByText('chiave-demo')).toBeVisible();
     await expect(page.getByText('completions:write').first()).toBeVisible();
 
+    await openCreateDialog(page);
     await page.getByLabel('Nome della chiave').fill('chiave-nuova');
     await page.getByLabel('Scadenza').selectOption('1y');
-    await page.getByRole('button', { name: 'Crea chiave' }).click();
+    await submitCreate(page);
 
     const reveal = page.getByLabel('Token della chiave');
     await expect(reveal).toHaveValue(syntheticE2eToken);
+    await expect(reveal).toHaveCount(1);
     const post = postsTo(requests, '/api-keys')[0];
     expect(post?.headers['x-csrf-token']).toBeTruthy();
     expect(post?.headers['x-envai-project-id']).toBe(demoProject.id);
@@ -101,9 +116,15 @@ test.describe('api keys management', () => {
     await openApiKeys(page);
     await expect(page.getByText('Nessuna chiave API nel progetto')).toBeVisible();
 
+    await openCreateDialog(page);
     await page.getByLabel('Nome della chiave').fill('chiave-nuova');
-    await page.getByRole('button', { name: 'Crea chiave' }).click();
+    await submitCreate(page);
     await expect(page.getByLabel('Token della chiave')).toHaveValue(syntheticE2eToken);
+    await expect(page.getByLabel('Token della chiave')).toHaveCount(1);
+
+    await page.keyboard.press('Escape');
+    await expect(page.getByLabel('Token della chiave')).toHaveCount(0);
+    expect(await page.content()).not.toContain(syntheticE2eToken);
 
     await page.getByRole('link', { name: 'Panoramica' }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'Panoramica' })).toBeVisible();
@@ -131,9 +152,13 @@ test.describe('api keys management', () => {
     await openApiKeys(page);
     await expect(page.getByText('chiave-demo')).toBeVisible();
 
+    await openCreateDialog(page);
     await page.getByLabel('Nome della chiave').fill('chiave-effimera');
-    await page.getByRole('button', { name: 'Crea chiave' }).click();
+    await submitCreate(page);
     await expect(page.getByLabel('Token della chiave')).toHaveValue(syntheticE2eToken);
+
+    await page.keyboard.press('Escape');
+    await expect(page.getByLabel('Token della chiave')).toHaveCount(0);
 
     await page.getByLabel('Progetto').selectOption(secondaryProject.id);
     await expect(page.getByLabel('Progetto')).toHaveValue(secondaryProject.id);
@@ -173,8 +198,9 @@ test.describe('api keys management', () => {
     });
 
     await openApiKeys(page);
+    await openCreateDialog(page);
     await page.getByLabel('Nome della chiave').fill('duplicata');
-    await page.getByRole('button', { name: 'Crea chiave' }).click();
+    await submitCreate(page);
 
     await expect(page.getByText('Nome già presente.')).toBeVisible();
     await expect(page.getByLabel('Nome della chiave')).toHaveValue('duplicata');
@@ -220,13 +246,137 @@ test.describe('api keys management', () => {
     });
 
     await openApiKeys(page);
+    await openCreateDialog(page);
     await page.getByLabel('Nome della chiave').fill('senza-scadenza');
     await page.getByLabel('Scadenza').selectOption('never');
-    await page.getByRole('button', { name: 'Crea chiave' }).click();
+    await submitCreate(page);
 
     await expect(page.getByLabel('Token della chiave')).toHaveValue(syntheticE2eToken);
     await expect(page.getByText('senza-scadenza')).toBeVisible();
     await expect(page.getByText('Mai')).toBeVisible();
+  });
+
+  test('offers the one-hour preset and sends it in the create body', async ({ page }) => {
+    const requests: LoggedRequest[] = [];
+    await mockAuthApi(page, {
+      requests,
+      user: demoUser,
+      management: {
+        apiKeys: [],
+        createApiKey: ({ body }) => ({
+          status: 201,
+          body: { data: createdApiKeyPayload(demoProject.id, body) },
+        }),
+      },
+    });
+
+    await openApiKeys(page);
+    await openCreateDialog(page);
+    await expect(page.getByLabel('Scadenza')).toHaveValue('30d');
+    await page.getByLabel('Nome della chiave').fill('chiave-oraria');
+    await page.getByLabel('Scadenza').selectOption('1h');
+    await submitCreate(page);
+
+    await expect(page.getByLabel('Token della chiave')).toHaveValue(syntheticE2eToken);
+    const post = postsTo(requests, '/api-keys')[0];
+    expect(post?.body).toEqual({ name: 'chiave-oraria', expires_at: '1h' });
+  });
+});
+
+test.describe('api key copy on insecure connections', () => {
+  test.use({ permissions: ['clipboard-read', 'clipboard-write'] });
+
+  test('copies the one-time token through the legacy selection', async ({ page, context }) => {
+    await context.addInitScript(() => {
+      const originalClipboard = navigator.clipboard;
+      Object.defineProperty(window, 'originalClipboardBinding', {
+        value: originalClipboard,
+        configurable: true,
+      });
+      Object.defineProperty(window, 'isSecureContext', { value: false, configurable: true });
+      Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+    });
+    await mockAuthApi(page, {
+      requests: [],
+      user: demoUser,
+      management: {
+        apiKeys: [],
+        createApiKey: ({ body }) => ({
+          status: 201,
+          body: { data: createdApiKeyPayload(demoProject.id, body) },
+        }),
+      },
+    });
+
+    await openApiKeys(page);
+    await openCreateDialog(page);
+    await page.getByLabel('Nome della chiave').fill('chiave-http');
+    await submitCreate(page);
+    await expect(page.getByLabel('Token della chiave')).toHaveValue(syntheticE2eToken);
+
+    const clipboardBefore = await page.evaluate(() =>
+      (
+        window as unknown as { originalClipboardBinding: Clipboard }
+      ).originalClipboardBinding.readText(),
+    );
+    expect(clipboardBefore).not.toBe(syntheticE2eToken);
+
+    await page.getByRole('button', { name: 'Copia il token' }).click();
+    await expect(page.getByText('Token copiato negli appunti.')).toBeVisible();
+
+    const clipboardAfter = await page.evaluate(() =>
+      (
+        window as unknown as { originalClipboardBinding: Clipboard }
+      ).originalClipboardBinding.readText(),
+    );
+    expect(clipboardAfter).toBe(syntheticE2eToken);
+  });
+
+  test('never reports a copied token when both copy paths fail', async ({ page, context }) => {
+    await context.addInitScript(() => {
+      Object.defineProperty(window, 'isSecureContext', { value: false, configurable: true });
+      Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+      document.execCommand = () => false;
+    });
+    await mockAuthApi(page, {
+      requests: [],
+      user: demoUser,
+      management: {
+        apiKeys: [],
+        createApiKey: ({ body }) => ({
+          status: 201,
+          body: { data: createdApiKeyPayload(demoProject.id, body) },
+        }),
+      },
+    });
+
+    await openApiKeys(page);
+    await openCreateDialog(page);
+    await page.getByLabel('Nome della chiave').fill('chiave-manuale');
+    await submitCreate(page);
+    await expect(page.getByLabel('Token della chiave')).toHaveValue(syntheticE2eToken);
+
+    await page.getByRole('button', { name: 'Copia il token' }).click();
+
+    await expect(page.getByText('Token copiato negli appunti.')).toHaveCount(0);
+    await expect(
+      page.getByText(
+        'La copia automatica non è disponibile su questa connessione. Seleziona il token qui sotto e copialo a mano.',
+      ),
+    ).toBeVisible();
+    const selection = await page.getByLabel('Token della chiave').evaluate((element) => {
+      const input = element as HTMLInputElement;
+      return {
+        start: input.selectionStart,
+        end: input.selectionEnd,
+        length: input.value.length,
+      };
+    });
+    expect(selection).toEqual({
+      start: 0,
+      end: syntheticE2eToken.length,
+      length: syntheticE2eToken.length,
+    });
   });
 });
 
@@ -252,9 +402,13 @@ test.describe('api keys on mobile', () => {
     const box = await revoke.boundingBox();
     expect(box?.height ?? 0).toBeGreaterThanOrEqual(36);
 
+    await openCreateDialog(page);
+    const dialogBox = await createDialog(page).boundingBox();
+    expect(dialogBox?.x ?? Infinity).toBeGreaterThanOrEqual(8);
+    expect((dialogBox?.x ?? 0) + (dialogBox?.width ?? 0)).toBeLessThanOrEqual(312);
     await page.getByLabel('Nome della chiave').fill('mobile');
     await page.getByLabel('Scadenza').selectOption('30d');
-    await page.getByRole('button', { name: 'Crea chiave' }).click();
+    await submitCreate(page);
     await expect(page.getByLabel('Token della chiave')).toHaveValue(syntheticE2eToken);
     const tokenFontSize = await page
       .getByLabel('Token della chiave')

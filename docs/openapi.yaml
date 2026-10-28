@@ -9856,12 +9856,13 @@ components:
             - completions:write
         expires_at:
           type: string
-          description: 'Expiration window, default `30d`. `never` creates a key without expiry that stays valid
-            until revocation.
+          description: 'Expiration window, default `30d`: `1h` (one hour), `30d` (30 days), `90d` (90 days),
+            `1y` (one year), `never` (no expiry, valid until revocation).
 
             '
           default: 30d
           enum:
+          - 1h
           - 30d
           - 90d
           - 1y

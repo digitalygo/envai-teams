@@ -124,7 +124,7 @@ Authorization: Bearer envai_sk_...
 
 Il dashboard può usare una sessione Laravel, ma gli SDK ufficiali devono privilegiare il bearer token. Il costruttore del client deve accettare la chiave esplicitamente o tramite una configurazione esterna al repository. Non deve leggerla da log, serializzarla nelle eccezioni o includerla nella rappresentazione testuale del client.
 
-La revoca avviene con `DELETE /api/v1/api-keys/{key_id}`. Nella creazione, omettere `expires_at` applica il default corrente `30d`; soltanto il valore esplicito `"never"` produce `expires_at: null` e una chiave valida fino alla revoca. Gli SDK devono distinguere omissione e durata illimitata.
+La revoca avviene con `DELETE /api/v1/api-keys/{key_id}`. Nella creazione, omettere `expires_at` applica il default corrente `30d`; il preset breve `"1h"` produce una scadenza di 3600 secondi; soltanto il valore esplicito `"never"` produce `expires_at: null` e una chiave valida fino alla revoca. Gli SDK devono distinguere omissione e durata illimitata.
 
 `GET /.well-known/jwks.json` è pubblico e fornisce le chiavi Ed25519 necessarie anche per verificare i client tool. Il path JWKS non è sotto `/api/v1`. Lo SDK deve risolverlo rispetto all'origine del `base_url`, non concatenarlo al prefisso API, e deve permettere un `jwks_url` esplicito per deployment con origini separate.
 
