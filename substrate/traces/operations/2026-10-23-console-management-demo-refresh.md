@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-10-23
-updated_at: 2026-10-23
+updated_at: 2026-10-28
 files_edited:
   - substrate/traces/plans/2026-10-22-console-management.md
   - substrate/traces/operations/2026-10-23-console-management-demo-refresh.md
@@ -55,12 +55,31 @@ files_edited:
   - apps/console/tests/api-request.test.ts
   - apps/console/e2e/api-keys.spec.ts
   - substrate/traces/plans/2026-10-23-console-api-keys.md
+  - substrate/traces/plans/2026-10-28-api-key-dialogs-test-chat.md
+  - apps/console/src/components/ui/dialog.tsx
+  - apps/console/tests/ui-dialog.test.tsx
+  - apps/console/tests/apikeys-copy.test.tsx
+  - apps/console/e2e/dialogs.spec.ts
+  - apps/control-plane/app/Services/Auth/ApiKeyService.php
+  - apps/control-plane/app/Http/Requests/v1/ApiKey/StoreApiKeyRequest.php
+  - apps/control-plane/tests/Feature/Http/Actions/v1/ApiKey/StoreApiKeyActionTest.php
+  - apps/control-plane/tests/Unit/Services/Auth/ApiKeyServiceTest.php
+  - apps/control-plane/tests/Unit/Auth/ApiKeyGuardTest.php
+  - apps/control-plane/tests/Unit/Models/ApiKeyStatusTest.php
+  - apps/control-plane/substrate/directives/auth/DRC-envai-aaas-auth-and-workspace-isolation.md
+  - docs/reference/authentication.md
+  - docs/reference/api.md
+  - docs/envai-api-sdk-foundation.md
+  - packages/contracts/openapi.yaml
+  - docs/openapi.yaml
 rationale:
   - Promuovere la console gestionale approvata nella demo locale preservando database, account, chiavi e contenuti esistenti.
   - Aggiungere il fake filesystem con database e ruolo dedicati, senza pubblicare il servizio raw.
   - Completare la creazione progetti richiesta dall'utente riusando l'endpoint e i permessi amministrativi esistenti.
   - Aggiungere la gestione delle chiavi di progetto richiesta dall'utente, proteggendo il token una tantum e soddisfacendo nella demo la dipendenza Redis della revoca.
 supporting_docs:
+  - ../plans/2026-10-28-api-key-dialogs-test-chat.md
+  - 2026-10-24-console-team-test-chat.md
   - ../plans/2026-10-23-console-api-keys.md
   - ../plans/2026-10-22-console-management.md
   - ../../../apps/control-plane/substrate/directives/auth/DRC-envai-company-project-tenancy.md
@@ -195,3 +214,27 @@ Il branch resta `feature/user-company-projects` con approvazione dell'utente, se
 - Promozione tramite Makefile root e target privati, con flag CLI esplicito, confronti di ownership e snapshot, sincronizzazione denylist con comando esistente, verifiche di health, binding, cookie, CSRF e log. Il leader ha rieseguito i controlli runtime e il confronto dei manifest dopo la promozione e dopo QA.
 - Browser reale: creazione 201, un solo campo token, storage e URL privi del segreto, copia manuale disponibile sulla VPN, font token 16 px e documento largo 320 px su viewport mobile. Dismiss e reload non ripristinano il token; elenco 200 senza token. La credenziale QA autorizzava una lettura workspaces con 200 prima della revoca; dopo la conferma la DELETE ha restituito 204, il metadato revoked è persistito e la stessa lettura è stata rifiutata con 401. Nessuna richiesta a pagamento o token in output, screenshot o file.
 - Log, coverage HTML e mapping, snapshot e manifest conservati in `/home/lorenzo/.cache/envai-console-api-keys-20261023/verification/`; scansione di 161 artefatti senza token reali. Rimossi workspace, dipendenze e rete effimeri dei test; i sei servizi della demo utente restano accesi.
+
+## Update 2026-10-28: popup centrati e creazione chiavi in due step
+
+### Nuovo flusso delle chiavi
+
+L'utente richiede il popup impostazioni, poi la visualizzazione/copia del token, e segnala popup in alto a sinistra e copia non funzionante. La sezione [Chiavi API della demo](http://100.115.67.57:8111/console/api-keys/) ora mostra elenco e pulsante Crea chiave. Un solo dialog controllato passa da nome/scadenza a reveal una tantum dopo POST 201; non esiste più il form inline. Il token resta locale ed effimero e non entra nella mutation cache, che riceve solo metadata. Sono preservati guard di identità/scope, risposte tardive, pending e mutua esclusione create/revoke.
+
+Questa estensione supera la sola selezione manuale descritta sopra per HTTP: Copia prova Clipboard API, poi il comando legacy su selezione reale del campo. Segnala successo soltanto se la chiamata riesce; altrimenti conserva la selezione e spiega la copia manuale. Nessun cambio di TLS o permessi del browser per usare il prodotto.
+
+### Decisioni sui popup e sulla scadenza
+
+La causa condivisa era il margin auto UA azzerato da Tailwind preflight. Il dialog nativo ripristina margin auto, larghezza/altezza limitate e scroll interno, gestisce Tab/ShiftTab, Escape, ritorno focus e pending. Il click del bordo o scrollbar interno non è un backdrop. Il side sheet Eventi e i menu ancorati restano intenzionalmente distinti.
+
+Aggiunto il preset `1h` nella validazione, nel servizio, negli schemi UI e nei contratti speculari. Server row expires_at e JWT exp corrispondono a 3600 secondi; default manuale 30d e 90d/1y/never invariati. Nessuna nuova API, claim, migrazione o grant. Il motivo del preset breve è la chiave automatica della chat, descritta nell'[update della chat](2026-10-24-console-team-test-chat.md) e nel [piano completato](../plans/2026-10-28-api-key-dialogs-test-chat.md).
+
+### Promozione console e prove
+
+- Leader root Make: sei target console PASS, 1270 unit test/65 file, 105 Playwright, export 16 route; 111 Pest/1125 asserzioni su PG18 privato, Pint 1122 PASS, Go auth race PASS. Copertura UI delta 191/194 (98,45%) da dati per-linea Istanbul confrontati con summary; PHP delta 2/2 (100%), ApiKeyService 29/29 e StoreApiKeyRequest 10/10.
+- Browser Use su fixture HTTP privata, non il backend reale: impostazioni/reveal centrati, mobile 320px con input 16px e scroll, copia legacy con evento reale e selezione completa, Escape rimuove il token e ripristina il trigger. Gli E2E verificano anche il round-trip del clipboard Chromium, pending e consumer comuni.
+- Quality-gate-a e security-review-specialist-a PASS sul pacchetto `86573d262d37005091fee4c1fc1d73126f41bd29dbd6d3f2e8197adecdfe1011`, read-only/response-only. Il ledger conserva i fallimenti e le correzioni; nessun test indebolito per ottenere verde. Le asserzioni della UI manuale eliminata sono sostituite dal flusso automatico richiesto e dai suoi casi di sicurezza.
+- Solo console ricreata: container `0ad97d5300e9d4b4a89f8d041aadea98c6c29eff648a883f618d4215651a8d8d`, immagine `sha256:1b8223f708209a70c73a3d2ca85faa7fd093cd63e3b40a85ef9c6acd3407dda2`. Otto servizi healthy, sette ID preservati incluso gateway parent-skills `35549eb8...`; nessun restart PHP o gateway. Export congelato 125 file, tree `8969c149fe79efd1d6d223fc9d5e65b2e838050be24eaaa9cd9c369ffc23ed0a`.
+- Confronti completi, non soli conteggi: 53 tabelle/3012 righe business e FFS 8/5 uguali prima/dopo, audit 111 invariati, api_keys sette invariati, ledger/grant 63/52/12. Il leader verifica HTTP reale su VPN e loopback: HTML esatti e 13 asset della pagina chiavi, 15 della chat, identici all'export. Nessun login, key mint, DML, reset, seed o paid call per QA reale.
+
+Evidenze e raw coverage conservati sotto `/home/lorenzo/.cache/envai-api-key-dialogs-20261028/evidence/`. Preview, testing DB/volume/reti, copie dipendenze e alias browser temporanei rimossi; demo lasciata accesa. Il profilo corrente `console-compose` della stessa directory combina base, override gateway parent-skills e console nuova: non usare il vecchio profilo base da solo per ricreare consumer, perché conterrebbe l'immagine gateway precedente. Vecchie immagini e backup preservati. Codice locale non committato o pubblicato in questo task; nessuna CI remota o test di provider reale dichiarato. Sole modifiche Markdown di chiusura: test e coverage eseguibili N/A, controlli statici di lint/link/diff.
