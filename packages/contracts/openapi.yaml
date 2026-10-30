@@ -103,9 +103,25 @@ paths:
     post:
       operationId: delegateToTeam
       summary: Delegate to another team chat
-      description: Origin and target chats must belong to the authenticated owner and the same workspace. Target team
+      description: Workflow consumers must require the delegated_job_lifecycle capability before relying on complete-job
+        terminal semantics. Origin and target chats must belong to the authenticated owner and the same workspace. Target team
         is resolved from its existing chat binding. Execution and completion delivery are native Envai operations;
-        the origin turn can finish independently. An active target chat returns 409. Deduplication is process-local.
+        the origin turn can finish independently. task_id identifies the complete delegated job; receipt turn_id
+        identifies only its initial target coordinator turn. If that turn delegates detached children, its terminal
+        does not complete the job. Envai waits for the coordinator terminal and all pending children in each cohort,
+        then batches their results into one target synthesis turn. A synthesis that delegates more children starts
+        another cohort. Only a coordinator turn with no pending children or results finalizes the origin task and
+        its integral output. Use origin task.completed or origin GET task terminal status as the phase outcome.
+        Task output is the full final job output, and optional result_turn_id identifies its final coordinator turn.
+        A new delegation whose origin_turn_id belongs to a delegated job can attach only to its currently active
+        coordinator turn; a past coordinator turn is rejected with 422. Exact duplicates still replay their receipt.
+        Keep target-chat SSE open through job terminal
+        for tools and submit their results to that target chat; tool events are not forwarded to origin.
+        Optional notify_origin defaults to true. With the delegation_notify_origin capability, false suppresses only
+        automatic origin delivery and model wake; origin task events, GET, final output and result_turn_id remain
+        available, and target child cohorts and synthesis are unchanged. Omitted and explicit true are equivalent
+        for idempotency; changing the effective boolean for the same event_id returns 409.
+        An active target chat returns 409. Deduplication is process-local.
       tags:
       - Chat execution
       parameters:
@@ -846,7 +862,10 @@ paths:
       summary: Advertised protocol metadata
       description: 'Returns protocol metadata and positively advertised names. The current alpha response is not
         exhaustive and a feature name may advertise an endpoint/event surface without proving the full intended
-        semantics.
+        semantics. The delegated_job_lifecycle feature explicitly guarantees the documented cross-team job boundary,
+        cohort synthesis and final task output semantics. Workflows relying on these semantics must require that feature
+        in addition to cross_team_delegation. The delegation_notify_origin feature allows optional notification
+        suppression without changing final-job results. These additive features do not change contract version 3.
 
         '
       tags:
@@ -3635,6 +3654,12 @@ components:
         prompt:
           type: string
           minLength: 1
+        notify_origin:
+          type: boolean
+          default: true
+          description: Requires delegation_notify_origin capability. False suppresses only automatic origin result delivery
+            and model wake. Origin task terminal events, GET status, output and result_turn_id remain available;
+            target child cohorts and synthesis are unchanged. Omitted and explicit true are equivalent for idempotency.
     TeamDelegationReceipt:
       type: object
       additionalProperties: false
@@ -3644,12 +3669,14 @@ components:
       - turn_id
       properties:
         task_id:
+          description: Identifier of the complete delegated job, including child cohorts and synthesis turns.
           type: string
           minLength: 1
         target_chat_id:
           type: string
           minLength: 1
         turn_id:
+          description: Initial target coordinator turn only; its terminal need not be the job outcome.
           type: string
           minLength: 1
     DetachedTaskSnapshot:
@@ -3671,6 +3698,9 @@ components:
         target_chat_id:
           type: string
           minLength: 1
+        result_turn_id:
+          type: string
+          description: Final coordinator turn for a cross-team job, when available; distinct from receipt turn_id.
         output:
           type: string
           minLength: 1
@@ -5009,7 +5039,8 @@ components:
             - code
         features:
           type: array
-          description: Optional protocol features implemented by the server
+          description: Optional protocol features implemented by the server. Require delegated_job_lifecycle before
+            enabling workflows that use complete delegated-job outcomes; cross_team_delegation alone is insufficient.
           items:
             type: string
         contract_version:

@@ -26,6 +26,8 @@ const subscriberBuffer = 256
 // ?after=<seq> returns the full chat tail regardless of how many turns have
 // passed. All methods are safe for concurrent use.
 type Chat struct {
+	jobs            map[string]*delegatedJob
+	turnJobs        map[string]*delegatedJob
 	deliveryMu      sync.Mutex
 	deliveries      map[string]*deliveryRecord
 	deliveryQueue   []string
@@ -186,6 +188,10 @@ func (c *Chat) startTurnWithOptions(ctx context.Context, message string, prepare
 	}
 
 	c.mu.Lock()
+	if options.job != nil && options.job.terminal {
+		c.mu.Unlock()
+		return context.Canceled
+	}
 	if c.turnInProgress {
 		if prepared != nil && c.currentTurnID == prepared.TurnID {
 			c.mu.Unlock()
@@ -252,6 +258,15 @@ func (c *Chat) startTurnWithOptions(ctx context.Context, message string, prepare
 		c.knownTurns = make(map[string]bool)
 	}
 	c.knownTurns[turnID] = true
+	if options.job != nil {
+		if c.turnJobs == nil {
+			c.turnJobs = make(map[string]*delegatedJob)
+		}
+		c.turnJobs[turnID] = options.job
+		options.job.running = true
+		options.job.queued = false
+		options.job.turnID = turnID
+	}
 	c.turnStart = time.Now()
 	turnInstanceID := orchestrator.NewInstanceID()
 	// A fresh broker per turn: pending client tool calls of the previous

@@ -8,6 +8,7 @@ import (
 )
 
 type Delegation struct {
+	NotifyOrigin *bool  `json:"notify_origin,omitempty"`
 	EventID      string `json:"event_id"`
 	OriginTurnID string `json:"origin_turn_id"`
 	TargetChatID string `json:"target_chat_id"`
@@ -29,6 +30,8 @@ func (m *Manager) Delegate(ctx context.Context, userID, workspaceID, originChatI
 	if d.EventID == "" || d.OriginTurnID == "" || d.TargetChatID == originChatID || strings.TrimSpace(d.Prompt) == "" {
 		return DelegationReceipt{}, ErrInvalidDelegation
 	}
+	notify := d.NotifyOrigin == nil || *d.NotifyOrigin
+	d.NotifyOrigin = &notify
 	origin, err := m.GetOrCreate(ctx, userID, workspaceID, originChatID)
 	if err != nil {
 		return DelegationReceipt{}, err
@@ -42,7 +45,7 @@ func (m *Manager) Delegate(ctx context.Context, userID, workspaceID, originChatI
 	origin.mu.Lock()
 	if previous, ok := origin.delegations[d.EventID]; ok {
 		origin.mu.Unlock()
-		if previous.input != d {
+		if !sameDelegation(previous.input, d) {
 			return DelegationReceipt{}, ErrDeliveryConflict
 		}
 		return previous.receipt, nil
@@ -55,38 +58,60 @@ func (m *Manager) Delegate(ctx context.Context, userID, workspaceID, originChatI
 		origin.mu.Unlock()
 		return DelegationReceipt{}, ErrDeliveryFull
 	}
+	parentJob := origin.turnJobs[d.OriginTurnID]
+	if parentJob != nil && (parentJob.terminal || !parentJob.running || parentJob.turnID != d.OriginTurnID || !origin.turnInProgress || origin.currentTurnID != d.OriginTurnID) {
+		origin.mu.Unlock()
+		return DelegationReceipt{}, ErrInvalidDelegation
+	}
 	taskID := orchestrator.NewCompletionID()
+	job := &delegatedJob{id: taskID, origin: origin, initialTurnID: taskID, prompt: d.Prompt, running: true, pending: make(map[string]bool)}
 	receipt := DelegationReceipt{TaskID: taskID, TargetChatID: d.TargetChatID, TurnID: taskID}
 	if origin.tasks == nil {
 		origin.tasks = make(map[string]*taskRecord)
 	}
-	origin.tasks[taskID] = &taskRecord{TaskSnapshot: TaskSnapshot{TaskID: taskID, OriginTurnID: d.OriginTurnID, TargetChatID: d.TargetChatID, Status: "running"}, cancel: func() {
-		target.mu.Lock()
-		defer target.mu.Unlock()
-		if target.currentTurnID == taskID && target.turnCancel != nil {
-			target.turnCancel()
-		}
-	}}
+	origin.tasks[taskID] = &taskRecord{TaskSnapshot: TaskSnapshot{TaskID: taskID, OriginTurnID: d.OriginTurnID, TargetChatID: d.TargetChatID, Status: "running"}, job: parentJob, description: d.Prompt, suppressNotification: !notify, cancel: func() { target.cancelDelegatedJob(taskID, false) }}
+	if parentJob != nil {
+		parentJob.pending[taskID] = true
+	}
 	origin.mu.Unlock()
-	err = target.startTurnWithOptions(ctx, d.Prompt, nil, turnOptions{turnID: taskID, role: "system", finish: func(_ string, output, eventType string) {
-		status := "failed"
-		switch eventType {
-		case orchestrator.EventTurnCompleted:
-			status = "completed"
-		case orchestrator.EventTurnCancelled:
-			status = "cancelled"
-		}
-		origin.finishTask(taskID, status, output, "")
-	}})
+	target.mu.Lock()
+	if target.jobs == nil {
+		target.jobs = make(map[string]*delegatedJob)
+	}
+	if len(target.jobs) >= 10000 {
+		err = ErrDeliveryFull
+	} else {
+		target.jobs[taskID] = job
+	}
+	target.mu.Unlock()
+	if err == nil {
+		err = target.startTurnWithOptions(ctx, d.Prompt, nil, turnOptions{turnID: taskID, role: "system", job: job, finish: func(turnID, output, eventType string) { target.finishJobTurn(job, turnID, output, eventType) }})
+	}
 	origin.mu.Lock()
-	defer origin.mu.Unlock()
 	if err != nil {
 		delete(origin.tasks, taskID)
+		if parentJob != nil {
+			delete(parentJob.pending, taskID)
+		}
+		origin.mu.Unlock()
+		target.mu.Lock()
+		delete(target.jobs, taskID)
+		target.mu.Unlock()
+		if parentJob != nil {
+			origin.advanceJob(parentJob)
+		}
 		return DelegationReceipt{}, err
 	}
 	if origin.delegations == nil {
 		origin.delegations = make(map[string]delegationRecord)
 	}
 	origin.delegations[d.EventID] = delegationRecord{input: d, receipt: receipt}
+	origin.mu.Unlock()
 	return receipt, nil
+}
+
+func sameDelegation(a, b Delegation) bool {
+	aNotify := a.NotifyOrigin == nil || *a.NotifyOrigin
+	bNotify := b.NotifyOrigin == nil || *b.NotifyOrigin
+	return a.EventID == b.EventID && a.OriginTurnID == b.OriginTurnID && a.TargetChatID == b.TargetChatID && a.Prompt == b.Prompt && aNotify == bNotify
 }

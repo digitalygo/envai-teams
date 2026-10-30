@@ -9,6 +9,7 @@ import (
 )
 
 type TaskSnapshot struct {
+	ResultTurnID  string `json:"result_turn_id,omitempty"`
 	TaskID        string `json:"task_id"`
 	OriginTurnID  string `json:"origin_turn_id"`
 	ParentTaskID  string `json:"parent_task_id,omitempty"`
@@ -20,6 +21,11 @@ type TaskSnapshot struct {
 }
 
 type taskRecord struct {
+	suppressNotification bool
+	description          string
+	agentName            string
+	job                  *delegatedJob
+	settled              bool
 	TaskSnapshot
 	broker *clienttools.Broker
 	cancel context.CancelFunc
@@ -32,6 +38,12 @@ func (c *Chat) startDetached(ctx context.Context, task orchestrator.DetachedTask
 	taskCtx, cancel := context.WithCancel(context.Background())
 	broker := clienttools.NewBroker(c.signer, task.TaskID)
 	c.mu.Lock()
+	job := c.turnJobs[task.OriginTurnID]
+	if job != nil && (job.terminal || !job.running || job.turnID != task.OriginTurnID) {
+		c.mu.Unlock()
+		cancel()
+		return orchestrator.DetachedExecution{}, context.Canceled
+	}
 	if len(c.tasks) >= 10000 {
 		c.mu.Unlock()
 		cancel()
@@ -45,7 +57,10 @@ func (c *Chat) startDetached(ctx context.Context, task orchestrator.DetachedTask
 	if c.tasks == nil {
 		c.tasks = make(map[string]*taskRecord)
 	}
-	c.tasks[task.TaskID] = &taskRecord{TaskSnapshot: TaskSnapshot{TaskID: task.TaskID, OriginTurnID: task.OriginTurnID, ParentTaskID: task.ParentTaskID, Status: "running"}, broker: broker, cancel: cancel}
+	c.tasks[task.TaskID] = &taskRecord{TaskSnapshot: TaskSnapshot{TaskID: task.TaskID, OriginTurnID: task.OriginTurnID, ParentTaskID: task.ParentTaskID, Status: "running"}, broker: broker, cancel: cancel, job: job, description: task.Description, agentName: task.AgentName}
+	if job != nil {
+		job.pending[task.TaskID] = true
+	}
 	c.appendEventLocked(orchestrator.NewEvent("task.started", nil, map[string]any{"task_id": task.TaskID, "origin_turn_id": task.OriginTurnID}), "")
 	c.mu.Unlock()
 	sink := orchestrator.EventSinkFunc(func(_ context.Context, e orchestrator.Event) error {
@@ -71,21 +86,36 @@ func (c *Chat) startDetached(ctx context.Context, task orchestrator.DetachedTask
 }
 
 func (c *Chat) finishTask(taskID, status, output, message string) {
+	c.finishTaskResult(taskID, status, output, message, "")
+}
+
+func (c *Chat) finishTaskResult(taskID, status, output, message, resultTurnID string) {
 	c.mu.Lock()
 	task := c.tasks[taskID]
-	if task == nil {
+	if task == nil || task.settled {
 		c.mu.Unlock()
 		return
 	}
 	if task.Status == "cancelled" {
 		status = "cancelled"
 	}
-	task.Status, task.Output, task.Error = status, output, message
+	task.settled = true
+	task.Status, task.Output, task.Error, task.ResultTurnID = status, output, message, resultTurnID
 	origin := task.OriginTurnID
-	c.appendEventLocked(orchestrator.NewEvent("task."+status, nil, map[string]any{"task_id": taskID, "origin_turn_id": origin, "status": status, "output": output, "error": message}), "")
+	c.appendEventLocked(orchestrator.NewEvent("task."+status, nil, map[string]any{"task_id": taskID, "origin_turn_id": origin, "status": status, "output": output, "error": message, "result_turn_id": resultTurnID}), "")
 	c.lastActivity = time.Now()
+	job := task.job
+	suppressNotification := task.suppressNotification
+	if job != nil {
+		delete(job.pending, taskID)
+		job.results = append(job.results, jobChildResult{Delivery: Delivery{EventID: "result_" + taskID, OriginTurnID: origin, TaskID: taskID, Status: status, Output: output}, Error: message, Description: task.description, AgentName: task.agentName})
+	}
 	c.mu.Unlock()
-	if status != "cancelled" {
+	if job != nil {
+		c.advanceJob(job)
+		return
+	}
+	if status != "cancelled" && !suppressNotification {
 		if output == "" && message != "" {
 			output = message
 		}
@@ -163,6 +193,7 @@ func (c *Chat) CancelTask(taskID string, subtree bool) bool {
 			if !exists {
 				continue
 			}
+			target.cancelDelegatedJob(descendant.TaskID, true)
 			target.mu.Lock()
 			ids := []string{}
 			for id, nested := range target.tasks {

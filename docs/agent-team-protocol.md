@@ -620,7 +620,7 @@ Three rules keep the protocol evolvable.
 `GET /api/v1/atp/v3/capabilities` tells a client which families and features a server
 emits, so it adapts without guessing. The base response lists 18 turn, agent and chat
 event types and the features `replay`, `fork`, `restore`, `ping`,
-`background_delegation`, `client_tools` and `chat_title`. Contract 3 adds the seven native task and delivery events and four features documented below. When the corresponding
+`background_delegation`, `client_tools` and `chat_title`. Contract 3 adds the seven native task and delivery events and six features documented below. When the corresponding
 pipelines are enabled it also lists `chat_attachments`,
 `chat_attachment_originals` and `wiki_original_sources`; declaration-only types
 in `events.json` are valid but not advertised.
@@ -697,7 +697,11 @@ Late provider-cost reconciliation can advance the completion's current `usage_co
 ## Native detached tasks and result delivery
 
 Contract 3 capabilities include `detached_background`, `native_deliveries`,
-`cross_team_delegation` and `phase_classification`. The machine-readable integration
+`cross_team_delegation`, `delegated_job_lifecycle`, `delegation_notify_origin` and
+`phase_classification`.
+Workflow consumers must require `delegated_job_lifecycle` before relying on final
+delegated-job outcomes. `cross_team_delegation` alone does not establish that job
+boundary. The feature is additive within contract 3. The machine-readable integration
 summary is [smidja-native.json](../packages/contracts/smidja-native.json); request
 and response schemas remain in [OpenAPI](../packages/contracts/openapi.yaml).
 
@@ -716,7 +720,7 @@ the parent. Cancellation is best effort for external effects.
 Detached activity has a null envelope `turn_id`. `task.started` identifies
 `task_id` and `origin_turn_id`; `task.event` wraps child events in `event_type` and
 `event_payload`. For a wrapped `agent.tool.request`, verify its signature and submit
-its output to the existing origin-chat `tool-output` endpoint. Its broker remains
+its output to that execution chat’s `tool-output` endpoint. Its broker remains
 available after the parent terminal. A final `task.completed`, `task.failed` or
 `task.cancelled` contains the task status and integral output. No child event is
 appended to the old terminal turn, and task usage is accounted separately.
@@ -724,8 +728,43 @@ appended to the old terminal turn, and task usage is accounted separately.
 `POST /chats/{chat_id}/delegations` invokes the team bound to an existing target
 chat in the same owner and workspace scope. It takes `workspace_id`, `event_id`,
 `origin_turn_id`, `target_chat_id` and `prompt`, and returns the task and target turn
-IDs. An active target returns 409; it is not an accepted delegation. The native
-completion path delivers the result back to the origin chat.
+IDs. The returned `task_id` identifies the entire delegated job, while `turn_id`
+identifies only the initial target coordinator turn. An active target returns 409;
+it is not an accepted delegation.
+
+If the initial coordinator acknowledges work and finishes while detached children
+continue, the origin task stays `running`. After that coordinator is terminal and
+all pending children in its cohort have finished, Envai batches their results into
+one target synthesis turn. If synthesis delegates more children, the job remains
+running through another cohort and synthesis. Only a coordinator turn with no
+pending children or child results finalizes `task.completed` and its complete
+output on the origin. The native completion path then delivers that result to the
+origin chat. Optional `result_turn_id` on the task snapshot and terminal task event
+identifies the final coordinator turn, independently of the initial receipt turn.
+The terminal task `output` is the complete final job output associated with that
+final coordinator, not the initial acknowledgment.
+
+When `origin_turn_id` belongs to a delegated job, a new delegation can attach only
+to its currently active coordinator turn. A new request against a past coordinator
+turn is rejected with 422 `validation_error`; it cannot reopen or extend the job.
+An exact duplicate event ID still replays its original receipt.
+
+The initial target `turn.completed` is not the workflow phase outcome. A workflow
+consumer waits for the origin `task.completed` or a terminal origin task status
+from `GET /chats/{chat_id}/tasks/{task_id}` before classifying the final output.
+Keep the target-chat SSE subscription open through the job terminal for client
+tools, including detached children and later synthesis turns. Target tool activity
+stays on that target stream and is not forwarded as origin `task.event` wrappers;
+post its tool outputs to the target chat.
+
+With the `delegation_notify_origin` capability, delegation requests may set
+`notify_origin: false` to suppress automatic result delivery and the resulting
+origin model wake. The default is true. This option leaves origin task terminal
+events, GET status, complete `output` and `result_turn_id` available; target child
+cohorts and synthesis proceed normally. Workflow managers can consume the final
+task result and decide when to send their own native delivery to the CEO. Omitted
+`notify_origin` and explicit true are equivalent for idempotency. Changing the
+effective boolean for an existing event ID returns 409.
 
 `POST /chats/{chat_id}/deliveries` accepts external workflow results with
 `workspace_id`, `event_id`, `origin_turn_id`, `task_id`, `status` and `output`.

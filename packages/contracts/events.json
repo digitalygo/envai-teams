@@ -2124,6 +2124,10 @@
         },
         "error": {
           "type": "string"
+        },
+        "result_turn_id": {
+          "type": "string",
+          "description": "Final coordinator turn for a cross-team job, when available. May be empty for a task without a final coordinator turn."
         }
       },
       "additionalProperties": true
@@ -2158,6 +2162,10 @@
         },
         "error": {
           "type": "string"
+        },
+        "result_turn_id": {
+          "type": "string",
+          "description": "Final coordinator turn for a cross-team job, when available. May be empty for a task without a final coordinator turn."
         }
       },
       "additionalProperties": true
@@ -2192,6 +2200,10 @@
         },
         "error": {
           "type": "string"
+        },
+        "result_turn_id": {
+          "type": "string",
+          "description": "Final coordinator turn for a cross-team job, when available. May be empty for a task without a final coordinator turn."
         }
       },
       "additionalProperties": true

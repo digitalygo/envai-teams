@@ -880,7 +880,11 @@ Late provider-cost reconciliation can advance the completion's current `usage_co
 ## Native background and workflow integration in contract 3
 
 SDKs should discover `detached_background`, `native_deliveries`,
-`cross_team_delegation` and `phase_classification` before using the new surface.
+`cross_team_delegation`, `delegated_job_lifecycle`, `delegation_notify_origin` and
+`phase_classification` before
+using the new surface. Require `delegated_job_lifecycle` before enabling workflows
+that rely on complete-job outcomes; `cross_team_delegation` alone is insufficient.
+This feature remains within contract version 3.
 The exact route and type summary is
 [`packages/contracts/smidja-native.json`](../packages/contracts/smidja-native.json).
 Additive wrappers should expose `deliverResult`, `delegateToTeam`, `getTask`,
@@ -908,3 +912,28 @@ optional `error` for delivery-turn admission failure. Task snapshots can include
 `delivery_error` independently of task output. Cancelling a terminal task can remove
 its still-queued notification; clients must not assume completed output guarantees
 that the parent was notified.
+
+For cross-team delegation, model the returned `task_id` as a job spanning the
+initial coordinator turn, detached child cohorts and synthesis turns. Receipt
+`turn_id` identifies only the initial coordinator. An initial acknowledgment
+`turn.completed` is not a phase result while children continue. Envai batches each
+completed cohort into one synthesis turn; further delegation keeps the job open
+until a coordinator completes with no pending children or results. Wait for origin
+`task.completed` or origin GET task terminal status, and preserve optional
+`result_turn_id` as the final coordinator turn. Keep target-chat SSE subscribed
+through the job terminal for all tools and send results to that target chat.
+Target tool events are not forwarded to the origin stream.
+
+Use terminal `task.output` as the full final job output and optional
+`task.result_turn_id` as its final coordinator turn. Neither should be inferred
+from the receipt’s initial `turn_id` or its acknowledgment text. A new delegation
+can attach to a delegated job only while its referenced coordinator turn is the
+current active turn. A new request referencing a past coordinator returns 422
+`validation_error`; exact duplicates still replay their previously accepted receipt.
+
+Expose optional boolean `notify_origin` on delegation requests only when the
+server advertises `delegation_notify_origin`. It defaults to true. False suppresses
+only automatic origin result delivery and model wake, preserving task terminal
+events, GET status, complete `task.output` and `result_turn_id`. Target child
+cohorts and synthesis are unaffected. Treat omitted and explicit true as the same
+idempotency payload; changing the effective boolean on a retry returns 409.

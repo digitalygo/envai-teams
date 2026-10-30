@@ -6,11 +6,14 @@ import (
 	"errors"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chat"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -43,6 +46,7 @@ func TestNativeDeliveryRejectsMalformedAndForeignRequests(t *testing.T) {
 		{"workspace mismatch", "deliveries", `{"workspace_id":"wsp_foreign"}`, "usr_1", 422},
 		{"invalid delivery", "deliveries", `{"workspace_id":"wsp_1"}`, "usr_1", 422},
 		{"delegation malformed", "delegations", `{`, "usr_1", 400},
+		{"delegation notification type", "delegations", `{"notify_origin":"false"}`, "usr_1", 400},
 		{"delegation workspace", "delegations", `{}`, "usr_1", 422},
 		{"foreign destination", "delegations", `{"workspace_id":"wsp_1","target_chat_id":"cht_foreign"}`, "usr_1", 404},
 		{"cancel malformed", "tasks/unknown/cancel", `{`, "usr_1", 400},
@@ -147,6 +151,12 @@ func TestNativeDelegationStatusCancelAndDeduplication(t *testing.T) {
 	if duplicate.Code != 202 || duplicate.Body.String() != rec.Body.String() {
 		t.Fatalf("duplicate = %d %s", duplicate.Code, duplicate.Body.String())
 	}
+	payload["notify_origin"] = true
+	body, _ = json.Marshal(payload)
+	explicitDefault := nativeRequest(a, "POST", path, string(body), "usr_1")
+	if explicitDefault.Code != 202 || explicitDefault.Body.String() != rec.Body.String() {
+		t.Fatalf("explicit default duplicate = %d %s", explicitDefault.Code, explicitDefault.Body.String())
+	}
 	taskPath := "/api/v1/atp/v3/chats/cht_1/tasks/" + receipt.TaskID
 	status := nativeRequest(a, "GET", taskPath, "", "usr_1")
 	if status.Code != 200 || !strings.Contains(status.Body.String(), `"status":"running"`) {
@@ -178,10 +188,95 @@ func TestNativeDelegationStatusCancelAndDeduplication(t *testing.T) {
 	}
 }
 
+type gatewayNotificationProvider struct {
+	count atomic.Int32
+	calls chan struct{}
+}
+
+func (p *gatewayNotificationProvider) Chat(_ context.Context, model string, _ []orchestrator.Message, _ []orchestrator.Tool) (orchestrator.ProviderResponse, error) {
+	call := p.count.Add(1)
+	p.calls <- struct{}{}
+	output := "origin acknowledged"
+	if call == 2 {
+		output = "complete task output\n\"preserved\""
+	}
+	return orchestrator.ProviderResponse{Message: orchestrator.AssistantMessage{Role: "assistant", Content: output}, Model: model}, nil
+}
+
+func TestNativeDelegationWithoutNotificationKeepsResultWithoutWakingOrigin(t *testing.T) {
+	resolver := &gwFakeResolver{team: gwTeam(), model: "model_test"}
+	provider := &gatewayNotificationProvider{calls: make(chan struct{}, 8)}
+	runtime := orchestrator.NewRuntime(resolver, provider, subagent.Config{SubagentDepth: 1})
+	manager := chat.NewManager(runtime, resolver, chat.Config{})
+	a := &api{mgr: manager, authDB: nativeTargets{}}
+	origin, err := manager.GetOrCreate(context.Background(), "usr_1", "wsp_1", "cht_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := origin.StartTurn(context.Background(), "start workflow"); err != nil {
+		t.Fatal(err)
+	}
+	waitForGatewayEvent(t, manager, orchestrator.EventTurnCompleted)
+	originTurnID := origin.TurnID()
+	payload := map[string]any{"workspace_id": "wsp_1", "event_id": "silent_delegation", "origin_turn_id": originTurnID, "target_chat_id": "cht_2", "prompt": "Run phase", "notify_origin": false}
+	body, _ := json.Marshal(payload)
+	path := "/api/v1/atp/v3/chats/cht_1/delegations"
+	accepted := nativeRequest(a, "POST", path, string(body), "usr_1")
+	if accepted.Code != 202 {
+		t.Fatalf("delegation = %d %s", accepted.Code, accepted.Body.String())
+	}
+	var receipt chat.DelegationReceipt
+	if err := json.Unmarshal(accepted.Body.Bytes(), &receipt); err != nil {
+		t.Fatal(err)
+	}
+	event := waitForGatewayEvent(t, manager, "task.completed")
+	if event.Payload["task_id"] != receipt.TaskID || event.Payload["output"] != "complete task output\n\"preserved\"" || event.Payload["result_turn_id"] != receipt.TurnID {
+		t.Fatalf("completion = %+v", event.Payload)
+	}
+	status := nativeRequest(a, "GET", "/api/v1/atp/v3/chats/cht_1/tasks/"+receipt.TaskID, "", "usr_1")
+	var task chat.TaskSnapshot
+	if err := json.Unmarshal(status.Body.Bytes(), &task); err != nil {
+		t.Fatal(err)
+	}
+	if status.Code != 200 || task.Status != "completed" || task.Output != "complete task output\n\"preserved\"" || task.ResultTurnID != receipt.TurnID {
+		t.Fatalf("task result = %d %+v", status.Code, task)
+	}
+	duplicate := nativeRequest(a, "POST", path, string(body), "usr_1")
+	if duplicate.Code != 202 || duplicate.Body.String() != accepted.Body.String() {
+		t.Fatalf("duplicate = %d %s", duplicate.Code, duplicate.Body.String())
+	}
+	payload["notify_origin"] = true
+	body, _ = json.Marshal(payload)
+	conflict := nativeRequest(a, "POST", path, string(body), "usr_1")
+	if conflict.Code != 409 {
+		t.Fatalf("changed notification = %d %s", conflict.Code, conflict.Body.String())
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case <-provider.calls:
+		case <-time.After(time.Second):
+			t.Fatal("expected initial origin and target calls")
+		}
+	}
+	select {
+	case <-provider.calls:
+		t.Fatal("notify_origin=false made another model call")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if origin.TurnID() != originTurnID || origin.TurnInProgress() {
+		t.Fatal("origin was woken after silent delegation")
+	}
+	for _, e := range origin.Replay(0) {
+		if strings.HasPrefix(e.Type, "chat.delivery.") {
+			t.Fatalf("silent delegation created delivery: %+v", e)
+		}
+	}
+}
+
 func TestNativeCapabilitiesOnlyAdvertisedForV3(t *testing.T) {
 	for _, version := range []int{2, 3} {
 		caps := CapabilitiesFor(version)
-		for _, feature := range []string{"detached_background", "native_deliveries", "cross_team_delegation", "phase_classification"} {
+		for _, feature := range []string{"detached_background", "native_deliveries", "cross_team_delegation", "phase_classification", "delegated_job_lifecycle", "delegation_notify_origin"} {
 			found := false
 			for _, actual := range caps.Features {
 				found = found || actual == feature
