@@ -121,7 +121,7 @@ chat created (control plane) ──message──▶ turn in progress ──turn.
   and every delegation starts a fresh child instance.
 - Each `agent.started` is closed by exactly one `agent.done` for the same
   instance. A successful agent emits `agent.text.done` before its `agent.done`;
-  children close before the root, and the root closes before the turn terminal
+  foreground children close before the root, and the root closes before the turn terminal
   event, which is always the last event of the turn. Failures on the caller or
   provider path still close the turn with a coded `turn.failed`, and
   cancellation closes it with `turn.cancelled`.
@@ -521,7 +521,7 @@ linked by `parent_id`.
 
 The child streams with the same `agent.*` events as the orchestrator. Foreground
 mode means the parent emits no further events of its own until the child
-completes; background mode means parent and child interleave.
+completes. Native background tasks use the chat-level task envelope described below; their lifecycle can outlive the parent turn. Their task admission is announced by `task.started`.
 
 ## 12. Approval and escalation
 
@@ -618,9 +618,9 @@ Three rules keep the protocol evolvable.
    deprecation window.
 
 `GET /api/v1/atp/v3/capabilities` tells a client which families and features a server
-emits, so it adapts without guessing. The current response lists exactly the 18
-emitted event types and the features `replay`, `fork`, `restore`, `ping`,
-`background_delegation`, `client_tools` and `chat_title`. When the corresponding
+emits, so it adapts without guessing. The base response lists 18 turn, agent and chat
+event types and the features `replay`, `fork`, `restore`, `ping`,
+`background_delegation`, `client_tools` and `chat_title`. Contract 3 adds the seven native task and delivery events and four features documented below. When the corresponding
 pipelines are enabled it also lists `chat_attachments`,
 `chat_attachment_originals` and `wiki_original_sources`; declaration-only types
 in `events.json` are valid but not advertised.
@@ -693,3 +693,64 @@ agent.started { role: "orchestrator" }
 The existing owner/workspace/chat-scoped completion GET may include `terminal_snapshot`: an immutable object with `event_id`, `occurred_at`, `event_type` (`turn.completed`, `turn.cancelled` or `turn.failed`) and `data`. Legacy records may omit it or return null. The data is terminal metadata only: `turn_id`, usage/cost, optional chat lifetime totals (`chat_usage`, `chat_cost`) and the applicable finish reason, cancellation reason or sanitized failure code/message. The chat totals use ATP usage fields with nullable USD costs and are frozen before the journal write, like the rest of the terminal data. Older crash-recovered snapshots may omit chat totals or have a smaller metadata set. The snapshot is not an ATP replay envelope and does not contain or recover assistant response text, input text or streamed deltas.
 
 Late provider-cost reconciliation can advance the completion's current `usage_cost.revision` and `cost_usd` without altering snapshot identity, occurrence time or data. Read current costs from the completion, not from the immutable historical snapshot. For a tracked scope, legacy `cost_usd` is populated only for a complete USD-only total, or zero for a closed scope with no invocations; pending and non-USD/mixed-currency totals remain null. Historical records without a tracked scope preserve their existing legacy value. No currency conversion or customer charge is implied.
+
+## Native detached tasks and result delivery
+
+Contract 3 capabilities include `detached_background`, `native_deliveries`,
+`cross_team_delegation` and `phase_classification`. The machine-readable integration
+summary is [smidja-native.json](../packages/contracts/smidja-native.json); request
+and response schemas remain in [OpenAPI](../packages/contracts/openapi.yaml).
+
+`delegate_task` with `background: true` creates a task with its own cancellation,
+client-tool broker and accounting scope. The parent turn can finish while that task
+continues. Foreground delegation still waits. Whether the caller waits is separate
+from scheduler concurrency. The optional `scheduling` value is `parallel` (default)
+or `sequential`. Sequential detached tasks serialize within the same user/chat;
+parallel tasks can coexist. The shared limits are eight running and forty admitted
+tasks. This is not a FIFO workflow phase scheduler. Cancel of a turn affects its foreground work; use
+`POST /chats/{chat_id}/tasks/{task_id}/cancel` with `{"subtree": true}` to cancel a
+detached task and its descendants. Cancellation also marks an already terminal task
+cancelled, removes any queued notification and prevents late results from waking
+the parent. Cancellation is best effort for external effects.
+
+Detached activity has a null envelope `turn_id`. `task.started` identifies
+`task_id` and `origin_turn_id`; `task.event` wraps child events in `event_type` and
+`event_payload`. For a wrapped `agent.tool.request`, verify its signature and submit
+its output to the existing origin-chat `tool-output` endpoint. Its broker remains
+available after the parent terminal. A final `task.completed`, `task.failed` or
+`task.cancelled` contains the task status and integral output. No child event is
+appended to the old terminal turn, and task usage is accounted separately.
+
+`POST /chats/{chat_id}/delegations` invokes the team bound to an existing target
+chat in the same owner and workspace scope. It takes `workspace_id`, `event_id`,
+`origin_turn_id`, `target_chat_id` and `prompt`, and returns the task and target turn
+IDs. An active target returns 409; it is not an accepted delegation. The native
+completion path delivers the result back to the origin chat.
+
+`POST /chats/{chat_id}/deliveries` accepts external workflow results with
+`workspace_id`, `event_id`, `origin_turn_id`, `task_id`, `status` and `output`.
+Status is `completed`, `blocked`, `failed` or `cancelled`. The known origin turn
+correlates the result; it need not still be active. The server returns 202 and a
+receipt with status `queued`, `delivered`, `cancelled` or `failed`. A cancelled
+receipt means task cancellation removed a pending notification. A failed receipt
+includes an optional generic `error` when the delivery turn could not be admitted.
+Task status exposes `delivery_error` if the native notification failed, while
+preserving the original task output. Exact retries return `duplicate: true`;
+reusing an event ID with changed content returns 409. An idle chat starts a new
+system-input turn. A busy chat queues the result until its terminal boundary, then
+starts a new turn with the result. `chat.delivery.queued` acknowledges enqueueing;
+`chat.delivery.delivered` supplies the new `delivery_turn_id`. The old origin turn
+is never reopened.
+
+Delivery receipts, deduplication, known-origin correlations and task status are
+retained only while the chat remains resident in the gateway. `GET
+/chats/{chat_id}/tasks/{task_id}` may return 404 `task_unknown` after restart or
+eviction. This means the outcome is unknown, not that the work never ran. Clients
+must retain outputs and receipts and must not blindly repeat paid or effectful
+work. No durable exactly-once execution or replay window is promised.
+
+The authenticated [phase classification endpoint](guides/phase-classification.md)
+reuses the Decisions adapter and accounts usage separately. It has durable admission
+by `request_id`, but does not retain response text; an admitted duplicate returns
+409 rather than making another provider call. All paths above are relative to
+`/api/v1/atp/v3`, require the contract-version header and the existing bearer key.

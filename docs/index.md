@@ -29,6 +29,7 @@ Pick the path that matches your role. Both entry guides prepare `BASE_URL` and `
 
 - [Chat attachments](guides/chat-attachments.md) covers private uploads, asynchronous conversion, retry, text-only input and retention.
 
+- [Phase classification](guides/phase-classification.md) covers authenticated binary workflow decisions, accounting and safe retry boundaries.
 - [Client tools](guides/client-tools.md) covers registering user-scoped tools (`POST /api/v1/tools`), enabling them on agents, verifying EdDSA request signatures against `/.well-known/jwks.json`, and submitting outputs to `/api/v1/atp/v3/chats/{chat_id}/tool-output`.
 - [Scenario testing](guides/scenario-testing.md) runs your external application against a local scripted provider with real ATP v3 streaming, signed client tools, child agents and replay checks, without live model keys.
 - [Workspace knowledge](guides/workspace-knowledge.md) covers managing `/wiki`, `/skills`, and `/MEMORY.md` through the workspace files API and wiki ingestion endpoints.

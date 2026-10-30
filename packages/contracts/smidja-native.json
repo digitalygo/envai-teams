@@ -1,0 +1,117 @@
+{
+  "contract_version": 3,
+  "header": {
+    "X-Envai-Contract-Version": "3"
+  },
+  "authentication": "Existing Envai bearer API key. Current alpha resources are user scoped; PR53 tenancy is not a dependency.",
+  "base_path": "/api/v1/atp/v3",
+  "features": [
+    "detached_background",
+    "native_deliveries",
+    "cross_team_delegation",
+    "phase_classification"
+  ],
+  "routes": {
+    "POST /chats/{chat_id}/deliveries": {
+      "request": [
+        "workspace_id",
+        "event_id",
+        "origin_turn_id",
+        "task_id",
+        "status",
+        "output"
+      ],
+      "status_enum": [
+        "completed",
+        "blocked",
+        "failed",
+        "cancelled"
+      ],
+      "response": {
+        "event_id": "string",
+        "status": "queued|delivered|cancelled|failed",
+        "turn_id": "optional string",
+        "duplicate": "boolean",
+        "error": "optional generic delivery-turn admission failure"
+      },
+      "success": 202,
+      "semantics": "Origin turn must be known to the resident chat. Idle delivery starts a new system-input turn; busy delivery queues until terminal boundary. Same event_id and payload deduplicates; changed content returns 409. SSE chat.delivery.delivered supplies delivery_turn_id. Receipt status becomes cancelled when task cancellation removes a pending notification, or failed when delivery-turn admission fails."
+    },
+    "POST /chats/{chat_id}/delegations": {
+      "request": [
+        "workspace_id",
+        "event_id",
+        "origin_turn_id",
+        "target_chat_id",
+        "prompt"
+      ],
+      "response": {
+        "task_id": "string",
+        "target_chat_id": "string",
+        "turn_id": "string"
+      },
+      "success": 202,
+      "semantics": "Same-owner, same-workspace existing target chat determines team. Busy target returns 409. Origin is free while target executes. Completion is delivered natively to origin."
+    },
+    "GET /chats/{chat_id}/tasks/{task_id}": {
+      "response": [
+        "task_id",
+        "origin_turn_id",
+        "status",
+        "parent_task_id?",
+        "target_chat_id?",
+        "output?",
+        "error?",
+        "delivery_error?"
+      ],
+      "success": 200,
+      "semantics": "Unknown resident task returns 404 task_unknown; after restart or eviction this means unknown outcome, never proof of nonexecution. delivery_error exposes a failed native notification without changing the original output."
+    },
+    "POST /chats/{chat_id}/tasks/{task_id}/cancel": {
+      "request": {
+        "subtree": "boolean, defaults false"
+      },
+      "response": {
+        "task_id": "string",
+        "status": "cancelled",
+        "subtree": "boolean"
+      },
+      "success": 202,
+      "semantics": "Best effort task cancellation. Parent turn cancellation does not cancel detached tasks. Already-produced external effects remain. Cancellation also marks a terminal task cancelled, removes queued notification and prevents late results from waking its parent."
+    },
+    "POST /chats/{chat_id}/classify-phase": {
+      "request": [
+        "request_id",
+        "task_context",
+        "phase_id",
+        "attempt",
+        "final_output"
+      ],
+      "response": {
+        "decision": "BLOCKED|NOT BLOCKED",
+        "model": "string",
+        "request_id": "string",
+        "invocation_id": "string"
+      },
+      "success": 200,
+      "semantics": "Existing Decisions adapter, configured model without fallback, no tools. Independent durable accounting. request_id cannot be reused after admission, including restart; 409 avoids a repeated paid call. Client saves successful response. 502/503 uncertain result must pause, not blindly retry."
+    }
+  },
+  "events": [
+    "task.started",
+    "task.event",
+    "task.completed",
+    "task.failed",
+    "task.cancelled",
+    "chat.delivery.queued",
+    "chat.delivery.delivered"
+  ],
+  "tool_results": "Existing POST /chats/{chat_id}/tool-output accepts detached call_id via its task-owned broker. task.event wraps agent.tool.request as event_type and event_payload with task_id and origin_turn_id. New chat-level events have null turn_id; late task activity does not mutate old terminal turn.",
+  "retention": "Delivery receipts, deduplication, task snapshots, and known origin correlations last only while the live chat remains resident. Restart or eviction can lose these. Classification admission is durable but response text is not retained there. No automatic paid replay.",
+  "compatibility": "Foreground behavior preserved. Background is detached when the chat manager supplies native lifecycle hooks. Scheduling concurrency remains separate from whether parent waits. Legacy v2 capabilities do not advertise the new features.",
+  "delegate_task": {
+    "background": "boolean; true selects detached execution",
+    "scheduling": "parallel|sequential; default parallel; controls same-team detached tasks",
+    "sequential_semantics": "Sequential tasks serialize within a user/chat; parallel tasks may coexist. Admission limits8 running and40 admitted. No FIFO workflow ordering guarantee."
+  }
+}

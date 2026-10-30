@@ -138,16 +138,21 @@ func wikiConfigFromEnv() (wikiConfig, error) {
 }
 
 func wireWiki(ctx context.Context, rt *orchestrator.Runtime, provider MeteredProvider, pool *pgxpool.Pool) (func(), error) {
+	_, stop, err := wireWikiWithUsage(ctx, rt, provider, pool)
+	return stop, err
+}
+
+func wireWikiWithUsage(ctx context.Context, rt *orchestrator.Runtime, provider MeteredProvider, pool *pgxpool.Pool) (*usage.DurableRecorder, func(), error) {
 	config, err := wikiConfigFromEnv()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	recorder, stopRecovery, err := wireUsage(ctx, rt, provider, pool, config.ProviderAccount)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !config.Enabled {
-		return stopRecovery, nil
+		return recorder, stopRecovery, nil
 	}
 	classifier := &wiki.Classifier{Provider: decisions.NewClient(os.Getenv("OPENROUTER_API_KEY"), config.DecisionsURL, config.ProviderAccount, config.DecisionsModel, recorder), MaxInputBytes: config.MaxInputBytes}
 	service := &wiki.Service{Domain: wiki.NewDomainClient(config.ControlURL, config.ServiceToken), Classifier: classifier, QueryThreshold: config.QueryThreshold}
@@ -165,7 +170,7 @@ func wireWiki(ctx context.Context, rt *orchestrator.Runtime, provider MeteredPro
 	workerCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); worker.Run(workerCtx) }()
-	return func() {
+	return recorder, func() {
 		defer stopRecovery()
 		cancel()
 		select {

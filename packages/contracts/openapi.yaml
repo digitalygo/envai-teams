@@ -31,6 +31,354 @@ servers:
 security:
 - bearerAuth: []
 paths:
+  /atp/v3/chats/{chat_id}/deliveries:
+    post:
+      operationId: deliverWorkflowResult
+      summary: Deliver an external workflow result
+      description: Authenticated native system input. Idle chats wake in a new turn. Busy chats queue until the active
+        turn terminates. Identical event_id retries return the same receipt with duplicate=true; changed content returns
+        409. Origin turn must be known to this live chat. Receipts and deduplication are process-local and may be
+        lost on restart or eviction. Never blindly retry an uncertain paid operation after state loss.
+      tags:
+      - Chat execution
+      parameters:
+      - $ref: '#/components/parameters/ChatId'
+      - $ref: '#/components/parameters/ContractVersion'
+      responses:
+        '202':
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NativeDeliveryReceipt'
+        '400':
+          description: Malformed JSON or unsupported contract version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Chat or task is missing or outside the authenticated scope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Invalid input or origin correlation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Conflicting idempotency key or active target turn
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Gateway draining or service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Delivery inbox is full
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NativeDeliveryRequest'
+  /atp/v3/chats/{chat_id}/delegations:
+    post:
+      operationId: delegateToTeam
+      summary: Delegate to another team chat
+      description: Origin and target chats must belong to the authenticated owner and the same workspace. Target team
+        is resolved from its existing chat binding. Execution and completion delivery are native Envai operations;
+        the origin turn can finish independently. An active target chat returns 409. Deduplication is process-local.
+      tags:
+      - Chat execution
+      parameters:
+      - $ref: '#/components/parameters/ChatId'
+      - $ref: '#/components/parameters/ContractVersion'
+      responses:
+        '202':
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TeamDelegationReceipt'
+        '400':
+          description: Malformed JSON or unsupported contract version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Chat or task is missing or outside the authenticated scope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Invalid input or origin correlation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Conflicting idempotency key or active target turn
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Gateway draining or service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TeamDelegationRequest'
+  /atp/v3/chats/{chat_id}/tasks/{task_id}:
+    get:
+      operationId: getDetachedTask
+      summary: Read a detached task
+      description: Returns the resident task status and complete terminal output. A 404 task_unknown after restart
+        or eviction means unknown outcome, not proof that the task never ran.
+      tags:
+      - Chat execution
+      parameters:
+      - $ref: '#/components/parameters/ChatId'
+      - $ref: '#/components/parameters/ContractVersion'
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetachedTaskSnapshot'
+        '400':
+          description: Malformed JSON or unsupported contract version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Chat or task is missing or outside the authenticated scope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Invalid input or origin correlation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Conflicting idempotency key or active target turn
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Gateway draining or service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /atp/v3/chats/{chat_id}/tasks/{task_id}/cancel:
+    post:
+      operationId: cancelDetachedTask
+      summary: Cancel a detached task
+      description: Best effort cancellation. Cancel of a parent turn does not cancel detached tasks. subtree=true
+        also cancels descendants owned by this origin. Cancelling a terminal task also removes its queued notification and prevents late-result delivery. Previously produced external effects cannot be undone.
+      tags:
+      - Chat execution
+      parameters:
+      - $ref: '#/components/parameters/ChatId'
+      - $ref: '#/components/parameters/ContractVersion'
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+      responses:
+        '202':
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - task_id
+                - status
+                - subtree
+                properties:
+                  task_id:
+                    type: string
+                    minLength: 1
+                  status:
+                    const: cancelled
+                  subtree:
+                    type: boolean
+        '400':
+          description: Malformed JSON or unsupported contract version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Chat or task is missing or outside the authenticated scope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Invalid input or origin correlation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Conflicting idempotency key or active target turn
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Gateway draining or service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: []
+              properties:
+                subtree:
+                  type: boolean
+                  default: false
+  /atp/v3/chats/{chat_id}/classify-phase:
+    post:
+      operationId: classifyPhase
+      summary: Classify whether a workflow phase is blocked
+      description: Uses the configured Decisions adapter without tools or model fallback. Stores accounting separately
+        from chat turns. Request body limit is 1 MiB. Reusing request_id returns 409 even after restart; the service
+        does not repeat the paid call or retain the original response. Save the response locally. Invalid provider
+        output never advances the workflow.
+      tags:
+      - Chat execution
+      parameters:
+      - $ref: '#/components/parameters/ChatId'
+      - $ref: '#/components/parameters/ContractVersion'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhaseClassificationResult'
+        '400':
+          description: Malformed JSON or unsupported contract version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Chat or task is missing or outside the authenticated scope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Invalid input or origin correlation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Conflicting idempotency key or active target turn
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Gateway draining or service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          description: Complete input exceeds the request limit
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: Provider failed, returned invalid output, or the outcome is unknown
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PhaseClassificationRequest'
   /atp/v3/chats/{chat_id}/messages:
     post:
       operationId: sendChatMessage
@@ -3204,6 +3552,190 @@ components:
         - '2'
       description: Omission selects legacy2, restricted to truthful historical reads.
   schemas:
+    NativeDeliveryRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - workspace_id
+      - event_id
+      - origin_turn_id
+      - task_id
+      - status
+      - output
+      properties:
+        workspace_id:
+          type: string
+          minLength: 1
+        event_id:
+          type: string
+          minLength: 1
+        origin_turn_id:
+          type: string
+          minLength: 1
+        task_id:
+          type: string
+          minLength: 1
+        output:
+          type: string
+        status:
+          type: string
+          enum:
+          - completed
+          - blocked
+          - failed
+          - cancelled
+    NativeDeliveryReceipt:
+      type: object
+      additionalProperties: false
+      required:
+      - event_id
+      - status
+      - duplicate
+      properties:
+        event_id:
+          type: string
+          minLength: 1
+        status:
+          type: string
+          enum:
+          - queued
+          - delivered
+          - cancelled
+          - failed
+        turn_id:
+          type: string
+          minLength: 1
+        error:
+          type: string
+          description: Generic delivery-turn admission failure, if any.
+        duplicate:
+          type: boolean
+    TeamDelegationRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - workspace_id
+      - event_id
+      - origin_turn_id
+      - target_chat_id
+      - prompt
+      properties:
+        workspace_id:
+          type: string
+          minLength: 1
+        event_id:
+          type: string
+          minLength: 1
+        origin_turn_id:
+          type: string
+          minLength: 1
+        target_chat_id:
+          type: string
+          minLength: 1
+        prompt:
+          type: string
+          minLength: 1
+    TeamDelegationReceipt:
+      type: object
+      additionalProperties: false
+      required:
+      - task_id
+      - target_chat_id
+      - turn_id
+      properties:
+        task_id:
+          type: string
+          minLength: 1
+        target_chat_id:
+          type: string
+          minLength: 1
+        turn_id:
+          type: string
+          minLength: 1
+    DetachedTaskSnapshot:
+      type: object
+      required:
+      - task_id
+      - origin_turn_id
+      - status
+      properties:
+        task_id:
+          type: string
+          minLength: 1
+        origin_turn_id:
+          type: string
+          minLength: 1
+        parent_task_id:
+          type: string
+          minLength: 1
+        target_chat_id:
+          type: string
+          minLength: 1
+        output:
+          type: string
+          minLength: 1
+        error:
+          type: string
+          minLength: 1
+        delivery_error:
+          type: string
+          description: Native notification failure; the original task output is unchanged.
+        status:
+          type: string
+          enum:
+          - running
+          - completed
+          - failed
+          - cancelled
+    PhaseClassificationRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - request_id
+      - task_context
+      - phase_id
+      - attempt
+      - final_output
+      properties:
+        request_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        phase_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        final_output:
+          type: string
+          minLength: 1
+        task_context:
+          description: Complete task context, any non-null JSON value.
+        attempt:
+          type: integer
+          minimum: 1
+    PhaseClassificationResult:
+      type: object
+      additionalProperties: false
+      required:
+      - decision
+      - model
+      - request_id
+      - invocation_id
+      properties:
+        model:
+          type: string
+          minLength: 1
+        request_id:
+          type: string
+          minLength: 1
+        invocation_id:
+          type: string
+          minLength: 1
+        decision:
+          type: string
+          enum:
+          - BLOCKED
+          - NOT BLOCKED
     CompletionTerminalSnapshotUsage:
       type: object
       additionalProperties: false

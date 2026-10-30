@@ -16,6 +16,7 @@ import (
 
 // api carries the chat manager and the auth database into the HTTP handlers.
 type api struct {
+	classifier    *phaseClassifier
 	mgr           *chat.Manager
 	authDB        chatTargetResolver
 	attachments   attachments.Resolver

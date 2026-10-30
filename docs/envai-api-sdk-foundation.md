@@ -876,3 +876,35 @@ Contratti e fixture condivisi: `packages/contracts/wiki.json`, `packages/contrac
 The existing owner/workspace/chat-scoped completion GET may include `terminal_snapshot`: an immutable object with `event_id`, `occurred_at`, `event_type` (`turn.completed`, `turn.cancelled` or `turn.failed`) and `data`. Legacy records may omit it or return null. The data is terminal metadata only: `turn_id`, usage/cost, optional chat lifetime totals (`chat_usage`, `chat_cost`) and the applicable finish reason, cancellation reason or sanitized failure code/message. The chat totals use ATP usage fields with nullable USD costs and are frozen before the journal write, like the rest of the terminal data. Older crash-recovered snapshots may omit chat totals or have a smaller metadata set. The snapshot is not an ATP replay envelope and does not contain or recover assistant response text, input text or streamed deltas.
 
 Late provider-cost reconciliation can advance the completion's current `usage_cost.revision` and `cost_usd` without altering snapshot identity, occurrence time or data. Read current costs from the completion, not from the immutable historical snapshot. For a tracked scope, legacy `cost_usd` is populated only for a complete USD-only total, or zero for a closed scope with no invocations; pending and non-USD/mixed-currency totals remain null. Historical records without a tracked scope preserve their existing legacy value. No currency conversion or customer charge is implied.
+
+## Native background and workflow integration in contract 3
+
+SDKs should discover `detached_background`, `native_deliveries`,
+`cross_team_delegation` and `phase_classification` before using the new surface.
+The exact route and type summary is
+[`packages/contracts/smidja-native.json`](../packages/contracts/smidja-native.json).
+Additive wrappers should expose `deliverResult`, `delegateToTeam`, `getTask`,
+`cancelTask` and `classifyPhase` while preserving contract-version negotiation and
+existing owner-scoped bearer authentication. These method names are SDK guidance,
+not a claim that external SDK packages have already shipped them.
+
+Parse `task.*` events independently of turn state. A null envelope `turn_id` is
+valid for task and delivery events. Preserve `origin_turn_id` as correlation and
+`delivery_turn_id` as a distinct new turn. Route a `task.event` whose `event_type`
+is `agent.tool.request` through the normal signed client-tool handling using
+`event_payload`, even after the parent turn completes. Preserve the full task
+output rather than deriving it from text deltas on the terminated parent turn.
+
+A caller must supply stable IDs and retain receipts. Delivery and delegation
+idempotency lasts only for the resident chat lifetime; after restart or eviction,
+unknown status must be surfaced without replaying paid work. Classification
+admission uses durable `request_id` deduplication and returns 409 for an admitted
+request even when the response was lost. Do not automatically retry it with a new
+ID. Keep technical uncertainty distinct from the two successful classification
+values `BLOCKED` and `NOT BLOCKED`.
+
+Delivery receipts distinguish `queued`, `delivered`, `cancelled` and `failed`, with
+optional `error` for delivery-turn admission failure. Task snapshots can include
+`delivery_error` independently of task output. Cancelling a terminal task can remove
+its still-queued notification; clients must not assume completed output guarantees
+that the parent was notified.

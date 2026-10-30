@@ -397,6 +397,7 @@ func (m *Manager) InterruptActiveTurns() {
 		go func(c *Chat) {
 			defer wg.Done()
 			c.interruptActiveTurn()
+			c.interruptDetachedTasks()
 		}(c)
 	}
 	wg.Wait()
@@ -418,7 +419,7 @@ func (m *Manager) evictIdle(c *Chat) {
 		return
 	}
 	c.mu.Lock()
-	if c.turnInProgress || time.Since(c.lastActivity) < m.cfg.IdleEvictAfter {
+	if c.turnInProgress || c.hasPendingWorkLocked() || time.Since(c.lastActivity) < m.cfg.IdleEvictAfter {
 		// Busy or active since the timer armed: postpone and re-arm.
 		if c.idleTimer != nil {
 			c.idleTimer.Reset(m.cfg.IdleEvictAfter)

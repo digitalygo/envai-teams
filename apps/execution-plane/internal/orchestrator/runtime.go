@@ -76,6 +76,7 @@ var (
 // workspace-scoped fake filesystem adapter of the chat; when nil the runtime
 // falls back to the adapter installed with SetFilesystem.
 type CompletionRequest struct {
+	DetachedTasks   *DetachedHooks
 	ProtocolVersion int
 	InputID         string
 	ContextSnapshot []byte
@@ -164,13 +165,14 @@ type Runtime struct {
 	primaryTools    []string
 	compaction      CompactionConfig
 
-	mu        sync.Mutex
-	fs        fakesystem.Filesystem
-	codeExec  CodeExecutor
-	active    map[string]*activeTurn
-	children  map[string]*childTask
-	writer    completions.Writer
-	clientReg clienttools.Registry
+	mu            sync.Mutex
+	fs            fakesystem.Filesystem
+	codeExec      CodeExecutor
+	active        map[string]*activeTurn
+	children      map[string]*childTask
+	detachedSlots map[string]chan struct{}
+	writer        completions.Writer
+	clientReg     clienttools.Registry
 
 	chatTitleStore ChatTitleStore
 	titleTimeout   time.Duration

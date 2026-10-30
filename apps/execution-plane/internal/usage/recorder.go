@@ -103,7 +103,7 @@ func Prepare(ctx context.Context, recorder Recorder, provider, account, model, l
 	if recorder == nil || !ok || scope.UserID == "" || scope.WorkspaceID == "" || scope.OriginID == "" || scope.Purpose == "" {
 		return Intent{}, ErrUntracked
 	}
-	if scope.OriginType != "turn" && scope.OriginType != "wiki_operation" && scope.OriginType != "upload" {
+	if scope.OriginType != "turn" && scope.OriginType != "wiki_operation" && scope.OriginType != "upload" && scope.OriginType != "classification" {
 		return Intent{}, ErrUntracked
 	}
 	intent := Intent{OwnerToken: ID("owner_"), ID: ID("ainv_"), AttemptID: ID("att_"), LogicalRequestID: logicalID, Scope: scope, Provider: provider, Account: account, Model: model, StartedAt: time.Now().UTC()}

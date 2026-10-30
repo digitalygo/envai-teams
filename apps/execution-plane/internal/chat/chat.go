@@ -26,6 +26,13 @@ const subscriberBuffer = 256
 // ?after=<seq> returns the full chat tail regardless of how many turns have
 // passed. All methods are safe for concurrent use.
 type Chat struct {
+	deliveryMu      sync.Mutex
+	deliveries      map[string]*deliveryRecord
+	deliveryQueue   []string
+	deliveryRunning bool
+	tasks           map[string]*taskRecord
+	delegations     map[string]delegationRecord
+	knownTurns      map[string]bool
 	chatCostUnknown bool
 	manager         *Manager
 	cfg             Config
@@ -170,6 +177,10 @@ func (c *Chat) StartPreparedTurn(ctx context.Context, input attachments.Prepared
 var ErrAttachmentContext = errors.New("complete attachment context does not fit")
 
 func (c *Chat) startTurn(ctx context.Context, message string, prepared *attachments.Prepared) error {
+	return c.startTurnWithOptions(ctx, message, prepared, turnOptions{})
+}
+
+func (c *Chat) startTurnWithOptions(ctx context.Context, message string, prepared *attachments.Prepared, options turnOptions) error {
 	if strings.TrimSpace(message) == "" {
 		return ErrInvalidMessage
 	}
@@ -191,7 +202,10 @@ func (c *Chat) startTurn(ctx context.Context, message string, prepared *attachme
 		c.mu.Unlock()
 		return err
 	}
-	turnID := orchestrator.NewCompletionID()
+	turnID := options.turnID
+	if turnID == "" {
+		turnID = orchestrator.NewCompletionID()
+	}
 	inputID := ""
 	if prepared != nil {
 		turnID = prepared.TurnID
@@ -201,7 +215,11 @@ func (c *Chat) startTurn(ctx context.Context, message string, prepared *attachme
 	if prepared != nil {
 		files = attachments.NativeFiles(c.userID, c.workspaceID, c.chatID, prepared.InputID, prepared.Manifest)
 	}
-	history := append(append([]orchestrator.Message(nil), c.history...), orchestrator.Message{Role: "user", Content: message, Attachment: prepared != nil && len(prepared.Manifest) > 0, Files: files})
+	role := options.role
+	if role == "" {
+		role = "user"
+	}
+	history := append(append([]orchestrator.Message(nil), c.history...), orchestrator.Message{Role: role, Content: message, Attachment: prepared != nil && len(prepared.Manifest) > 0, Files: files})
 	strict := false
 	for _, entry := range history {
 		strict = strict || entry.Attachment
@@ -230,6 +248,10 @@ func (c *Chat) startTurn(ctx context.Context, message string, prepared *attachme
 	c.terminalDone = false
 	c.turnStarted = false
 	c.currentTurnID = turnID
+	if c.knownTurns == nil {
+		c.knownTurns = make(map[string]bool)
+	}
+	c.knownTurns[turnID] = true
 	c.turnStart = time.Now()
 	turnInstanceID := orchestrator.NewInstanceID()
 	// A fresh broker per turn: pending client tool calls of the previous
@@ -255,6 +277,7 @@ func (c *Chat) startTurn(ctx context.Context, message string, prepared *attachme
 		PromptTokensHint: c.lastTurnPromptTokens,
 		HintHistoryLen:   c.lastTurnHistoryLen,
 		ClientTools:      c.broker,
+		DetachedTasks:    &orchestrator.DetachedHooks{Start: c.startDetached},
 		InputID:          inputID,
 	}
 	if prepared != nil {
@@ -269,11 +292,14 @@ func (c *Chat) startTurn(ctx context.Context, message string, prepared *attachme
 
 	go func() {
 		var finalText string
+		var terminalType string
 		sink := orchestrator.EventSinkFunc(func(_ context.Context, e orchestrator.Event) error {
 			switch e.Type {
 			case orchestrator.EventTurnCompleted:
+				terminalType = e.Type
 				c.appendTerminalTurn(e, finalText, true, turnID)
 			case orchestrator.EventTurnCancelled, orchestrator.EventTurnFailed:
+				terminalType = e.Type
 				// A cancelled or failed turn never commits text to the
 				// history; only a completed turn does.
 				c.appendTerminalEvent(e, turnID)
@@ -296,11 +322,17 @@ func (c *Chat) startTurn(ctx context.Context, message string, prepared *attachme
 		_, _ = c.manager.rt.ExecuteTurn(turnCtx, req, sink)
 
 		if c.manager.rt.HasJournal() {
-			c.recoverTerminal(req, finalText)
+			if recovered := c.recoverTerminal(req, finalText); recovered != "" {
+				terminalType = recovered
+			}
 		} else {
 			c.closeTurnWithoutRuntimeTerminal(turnID, "internal_error", "turn ended without a terminal event")
 		}
 		turnCancel()
+		if options.finish != nil {
+			options.finish(turnID, finalText, terminalType)
+		}
+		c.scheduleDeliveries()
 	}()
 
 	return nil
@@ -538,12 +570,23 @@ func (c *Chat) CancelTurn() error {
 // broker call would deadlock with that emission.
 func (c *Chat) ResolveClientTool(callID, output string, isError bool) error {
 	c.mu.Lock()
-	b := c.broker
-	c.mu.Unlock()
-	if b == nil {
-		return fmt.Errorf("%w: no active turn", ErrClientToolNotFound)
+	brokers := []*clienttools.Broker{c.broker}
+	for _, task := range c.tasks {
+		if task.broker != nil {
+			brokers = append(brokers, task.broker)
+		}
 	}
-	err := b.Resolve(callID, output, isError)
+	c.mu.Unlock()
+	err := error(clienttools.ErrNotFound)
+	for _, b := range brokers {
+		if b == nil {
+			continue
+		}
+		err = b.Resolve(callID, output, isError)
+		if !errors.Is(err, clienttools.ErrNotFound) {
+			break
+		}
+	}
 	switch {
 	case errors.Is(err, clienttools.ErrNotFound):
 		return fmt.Errorf("%w: call_id %s", ErrClientToolNotFound, callID)

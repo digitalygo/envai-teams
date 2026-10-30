@@ -16,6 +16,7 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/trace"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -75,14 +76,15 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 	// (orchestrator + subagents), written best-effort by the runtime.
 	rt.SetWriter(completions.NewPGWriter(pool))
 	var wikiShutdown func()
+	var usageRecorder *usage.DurableRecorder
 	if mode == scenarioRouter {
 		account := os.Getenv("OPENROUTER_ACCOUNT_ID")
 		if account == "" {
 			account = "default"
 		}
-		_, wikiShutdown, err = wireUsage(ctx, rt, provider, pool, account)
+		usageRecorder, wikiShutdown, err = wireUsage(ctx, rt, provider, pool, account)
 	} else {
-		wikiShutdown, err = wireWiki(ctx, rt, provider, pool)
+		usageRecorder, wikiShutdown, err = wireWikiWithUsage(ctx, rt, provider, pool)
 	}
 	if err != nil {
 		return nil, nil, err
@@ -104,7 +106,7 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 	mgrCfg.RequestSigner = ctw.signer
 	mgr := chat.NewManager(rt, store, mgrCfg)
 
-	api := &api{mgr: mgr, authDB: db}
+	api := &api{mgr: mgr, authDB: db, classifier: newPhaseClassifier(pool, usageRecorder)}
 	if mode == productionRouter {
 		base := os.Getenv("CHAT_ATTACHMENTS_CONTROL_URL")
 		token := os.Getenv("CHAT_ATTACHMENTS_SERVICE_TOKEN")
@@ -155,6 +157,11 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 	r.Post("/api/v1/atp/v3/chats/{chat_id}/approval", authMW.Wrap(bodyLimit(http.HandlerFunc(api.approvalChat))).ServeHTTP)
 	r.Post("/api/v1/atp/v3/chats/{chat_id}/fork", authMW.Wrap(bodyLimit(http.HandlerFunc(api.forkChat))).ServeHTTP)
 	r.Post("/api/v1/atp/v3/chats/{chat_id}/restore", authMW.Wrap(bodyLimit(http.HandlerFunc(api.restoreChat))).ServeHTTP)
+	r.Get("/api/v1/atp/v3/chats/{chat_id}/tasks/{task_id}", authMW.Wrap(http.HandlerFunc(api.taskChat)).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/tasks/{task_id}/cancel", authMW.Wrap(bodyLimit(http.HandlerFunc(api.cancelTaskChat))).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/deliveries", authMW.Wrap(bodyLimit(http.HandlerFunc(api.deliverChat))).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/delegations", authMW.Wrap(bodyLimit(http.HandlerFunc(api.delegateChat))).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/classify-phase", authMW.Wrap(bodyLimit(http.HandlerFunc(api.classifyPhase))).ServeHTTP)
 	r.Get("/api/v1/atp/v3/capabilities", authMW.Wrap(http.HandlerFunc(api.capabilities)).ServeHTTP)
 
 	return r, mgr, nil
