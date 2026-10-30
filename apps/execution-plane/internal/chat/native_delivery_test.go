@@ -600,3 +600,31 @@ func TestNativeTaskAdmissionBound(t *testing.T) {
 		t.Fatalf("capacity=%v", err)
 	}
 }
+
+func TestNativeDeliveryTurnAdmissionFailureIsVisibleWithoutReplay(t *testing.T) {
+	p := newOKProvider()
+	m, _ := newTestManager(t, p, Config{})
+	c := getTestChat(t, m)
+	origin := nativeOrigin(t, c)
+	m.rt.SetCompaction(orchestrator.CompactionConfig{})
+	c.mu.Lock()
+	c.history = append(c.history, orchestrator.Message{Role: "user", Content: "attachment context", Attachment: true})
+	c.mu.Unlock()
+	execution, err := c.startDetached(context.Background(), orchestrator.DetachedTask{TaskID: "admission_failure", OriginTurnID: origin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	execution.Finish(orchestrator.DetachedResult{Completion: orchestrator.Completion{Status: orchestrator.StatusSucceeded}, Output: "preserved result"})
+	waitNative(t, func() bool { snapshot, _ := c.Task("admission_failure"); return snapshot.DeliveryError != "" })
+	snapshot, _ := c.Task("admission_failure")
+	if snapshot.Output != "preserved result" || snapshot.Status != "completed" {
+		t.Fatalf("snapshot=%+v", snapshot)
+	}
+	receipt, err := c.Deliver(context.Background(), Delivery{EventID: "result_admission_failure", OriginTurnID: origin, TaskID: "admission_failure", Status: "completed", Output: "preserved result"})
+	if err != nil || receipt.Status != "failed" || receipt.Error == "" || !receipt.Duplicate {
+		t.Fatalf("receipt=%+v err=%v", receipt, err)
+	}
+	if p.CallCount() != 1 {
+		t.Fatal("failed admission replayed provider call")
+	}
+}

@@ -67,7 +67,7 @@ func TestNativeDeliveryQueuesOnceAndRejectsConflictingRetry(t *testing.T) {
 	a, mgr, _ := newToolAPI(t, time.Hour)
 	openToolTurn(t, a, mgr)
 	c, _ := mgr.Get("cht_1")
-	defer c.CancelTurn()
+	defer func() { _ = c.CancelTurn() }()
 	payload := map[string]any{"workspace_id": "wsp_1", "event_id": "evt_workflow", "origin_turn_id": c.TurnID(), "task_id": "task_workflow", "status": "blocked", "output": "full result\n\"quoted\""}
 	encoded, _ := json.Marshal(payload)
 	path := "/api/v1/atp/v3/chats/cht_1/deliveries"
@@ -127,7 +127,7 @@ func TestNativeDelegationStatusCancelAndDeduplication(t *testing.T) {
 	a.authDB = nativeTargets{}
 	openToolTurn(t, a, mgr)
 	origin, _ := mgr.Get("cht_1")
-	defer origin.CancelTurn()
+	defer func() { _ = origin.CancelTurn() }()
 	payload := map[string]any{"workspace_id": "wsp_1", "event_id": "delegation_1", "origin_turn_id": origin.TurnID(), "target_chat_id": "cht_2", "prompt": "Run the specialist task"}
 	body, _ := json.Marshal(payload)
 	path := "/api/v1/atp/v3/chats/cht_1/delegations"

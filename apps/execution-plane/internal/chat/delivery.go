@@ -136,6 +136,9 @@ func (c *Chat) drainDeliveries() {
 	if err != nil && !errors.Is(err, ErrTurnInProgress) {
 		record.receipt.Status = "failed"
 		record.receipt.Error = "delivery admission failed; outcome may be unknown"
+		if task := c.tasks[d.TaskID]; task != nil {
+			task.DeliveryError = record.receipt.Error
+		}
 		c.deliveryQueue = c.deliveryQueue[1:]
 	}
 	c.mu.Unlock()

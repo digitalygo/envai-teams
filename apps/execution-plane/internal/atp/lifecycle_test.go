@@ -35,13 +35,6 @@ func terminalCount(evs []orchestrator.Event) int {
 	return count
 }
 
-func lastEvent(evs []orchestrator.Event) orchestrator.Event {
-	if len(evs) == 0 {
-		return orchestrator.Event{}
-	}
-	return evs[len(evs)-1]
-}
-
 func TestEarlyResolutionFailureStillStartsAndTerminates(t *testing.T) {
 	t.Parallel()
 
