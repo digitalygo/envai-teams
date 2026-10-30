@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chat"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -130,6 +131,8 @@ func decodeNativeRequest(w http.ResponseWriter, r *http.Request, target any) boo
 
 func writeNativeError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, orchestrator.ErrStrictModelUnavailable):
+		writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "strict_model_unavailable", "configured model is unavailable for strict execution")
 	case errors.Is(err, chat.ErrInvalidDelivery), errors.Is(err, chat.ErrInvalidDelegation), errors.Is(err, chat.ErrInvalidMessage):
 		writeError(w, http.StatusUnprocessableEntity, "validation_error", "invalid delivery or delegation")
 	case errors.Is(err, chat.ErrDeliveryConflict):

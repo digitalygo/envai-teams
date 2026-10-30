@@ -11,7 +11,8 @@
     "cross_team_delegation",
     "phase_classification",
     "delegated_job_lifecycle",
-    "delegation_notify_origin"
+    "delegation_notify_origin",
+    "strict_model"
   ],
   "routes": {
     "POST /chats/{chat_id}/deliveries": {
@@ -46,7 +47,8 @@
         "origin_turn_id",
         "target_chat_id",
         "prompt",
-        "notify_origin?"
+        "notify_origin?",
+        "strict_model?"
       ],
       "response": {
         "task_id": "string identifying the entire delegated job",
@@ -65,6 +67,12 @@
         "capability": "delegation_notify_origin",
         "semantics": "False suppresses only automatic result delivery and model wake at the origin. Origin task terminal events, GET status, full output and result_turn_id remain available. Child cohorts and target synthesis are unchanged.",
         "idempotency": "Omitted and explicit true are equivalent. Changing the effective boolean for an existing event_id conflicts."
+      },
+      "strict_model": {
+        "type": "boolean",
+        "default": false,
+        "capability": "strict_model",
+        "semantics": "True checks the target configured root orchestrator model before admission and preserves that policy for later coordinator synthesis turns. Children retain their model resolution policy. Unavailable configured root returns 422 strict_model_unavailable before inference/tools. Changing the flag for an existing event_id conflicts."
       }
     },
     "GET /chats/{chat_id}/tasks/{task_id}": {
@@ -110,6 +118,26 @@
       },
       "success": 200,
       "semantics": "Existing Decisions adapter, configured model without fallback, no tools. Independent durable accounting. request_id cannot be reused after admission, including restart; 409 avoids a repeated paid call. Client saves successful response. 502/503 uncertain result must pause, not blindly retry."
+    },
+    "POST /chats/{chat_id}/messages": {
+      "request": [
+        "message",
+        "attachment_ids?",
+        "strict_model?"
+      ],
+      "success": 202,
+      "strict_model": {
+        "type": "boolean",
+        "default": false,
+        "capability": "strict_model",
+        "semantics": "True requires the configured root orchestrator model to be explicitly available and rejects resolver fallback before inference or tools. Root-only; child model resolution keeps its existing policy. Native origin wake turns inherit the origin policy.",
+        "error": {
+          "status": 422,
+          "type": "validation_error",
+          "code": "strict_model_unavailable"
+        },
+        "idempotency": "strict_model is included in durable message input fingerprint. Omitted and false retain the legacy fingerprint; changing the effective policy for an existing key returns 409 idempotency_conflict, including accepted replays."
+      }
     }
   },
   "events": [
@@ -128,5 +156,10 @@
     "background": "boolean; true selects detached execution",
     "scheduling": "parallel|sequential; default parallel; controls same-team detached tasks",
     "sequential_semantics": "Sequential tasks serialize within a user/chat; parallel tasks may coexist. Admission limits 8 running and 40 admitted. No FIFO workflow ordering guarantee."
+  },
+  "model_observability": {
+    "agent.started.model": "Resolved root model selected for provider request.",
+    "agent.done.requested_model": "Selected requested root model ID.",
+    "agent.done.model": "Optional last nonempty provider-reported root model ID. May use canonical aliases or suffixes; omitted when provider did not report a model."
   }
 }

@@ -36,6 +36,31 @@ func TestPrepareValidatesAuthorityAndManifest(t *testing.T) {
 	}
 }
 
+func TestPrepareBindsStrictModelPolicyToAcceptedResponse(t *testing.T) {
+	for _, echoed := range []bool{false, true} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var request Request
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Fatal(err)
+			}
+			if !request.StrictModel {
+				t.Error("strict policy was omitted from preparation request")
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": Prepared{StrictModel: echoed, InputID: "input", TurnID: "turn", Message: "Read", Input: "Read", Accepted: true}})
+		}))
+		client := NewClient(server.URL, "fixture-token")
+		prepared, err := client.Prepare(context.Background(), Request{StrictModel: true, Message: "Read", Key: "stable"})
+		server.Close()
+		if echoed {
+			if err != nil || !prepared.StrictModel || !prepared.Accepted {
+				t.Fatalf("matching accepted policy = %+v %v", prepared, err)
+			}
+		} else if err == nil || err.Error() != "attachment_model_policy_mismatch" {
+			t.Fatalf("accepted policy downgrade = %+v %v", prepared, err)
+		}
+	}
+}
+
 func TestPrepareFailsClosedWithoutLeakingProviderBodies(t *testing.T) {
 	cases := []struct {
 		name   string

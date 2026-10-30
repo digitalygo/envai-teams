@@ -347,12 +347,17 @@ func (f *turnLifecycle) finalizeOnce(out turnOutcome, rootSummary string) (Compl
 		if rootCostUnknown {
 			rootPayload["cost_usd"] = nil
 		}
-		f.emitLocked(EventAgentDone, &rootRef, map[string]any{
-			"status":      agentStatusForOutcome(out),
-			"summary":     summary,
-			"usage":       rootPayload,
-			"duration_ms": durationMs(parent.StartedAt, parent.FinishedAt),
-		})
+		donePayload := map[string]any{
+			"requested_model": parent.Model,
+			"status":          agentStatusForOutcome(out),
+			"summary":         summary,
+			"usage":           rootPayload,
+			"duration_ms":     durationMs(parent.StartedAt, parent.FinishedAt),
+		}
+		if parent.ReportedModel != "" {
+			donePayload["model"] = parent.ReportedModel
+		}
+		f.emitLocked(EventAgentDone, &rootRef, donePayload)
 	}
 	f.emitTerminalLocked(&parent, out)
 	for _, child := range cancelledChildren {

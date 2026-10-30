@@ -35,6 +35,7 @@ type Chat struct {
 	tasks           map[string]*taskRecord
 	delegations     map[string]delegationRecord
 	knownTurns      map[string]bool
+	strictTurns     map[string]bool
 	chatCostUnknown bool
 	manager         *Manager
 	cfg             Config
@@ -194,6 +195,10 @@ func (c *Chat) startTurnWithOptions(ctx context.Context, message string, prepare
 	}
 	if c.turnInProgress {
 		if prepared != nil && c.currentTurnID == prepared.TurnID {
+			if c.strictTurns[c.currentTurnID] != options.strictModel {
+				c.mu.Unlock()
+				return ErrModelPolicyConflict
+			}
 			c.mu.Unlock()
 			return nil
 		}
@@ -207,6 +212,15 @@ func (c *Chat) startTurnWithOptions(ctx context.Context, message string, prepare
 	if err := ctx.Err(); err != nil {
 		c.mu.Unlock()
 		return err
+	}
+	model := c.model
+	if options.strictModel {
+		var err error
+		model, err = c.manager.rt.ValidateStrictOrchestratorModel(ctx, c.userID, c.workspaceID, c.chatID, "")
+		if err != nil {
+			c.mu.Unlock()
+			return err
+		}
 	}
 	turnID := options.turnID
 	if turnID == "" {
@@ -231,7 +245,7 @@ func (c *Chat) startTurnWithOptions(ctx context.Context, message string, prepare
 		strict = strict || entry.Attachment
 	}
 	if strict {
-		if err := c.manager.rt.ValidateAttachmentContext(ctx, c.userID, c.workspaceID, c.chatID, c.model, history); err != nil {
+		if err := c.manager.rt.ValidateAttachmentContext(ctx, c.userID, c.workspaceID, c.chatID, model, history); err != nil {
 			c.mu.Unlock()
 			return fmt.Errorf("%w: %v", ErrAttachmentContext, err)
 		}
@@ -258,6 +272,10 @@ func (c *Chat) startTurnWithOptions(ctx context.Context, message string, prepare
 		c.knownTurns = make(map[string]bool)
 	}
 	c.knownTurns[turnID] = true
+	if c.strictTurns == nil {
+		c.strictTurns = make(map[string]bool)
+	}
+	c.strictTurns[turnID] = options.strictModel
 	if options.job != nil {
 		if c.turnJobs == nil {
 			c.turnJobs = make(map[string]*delegatedJob)
@@ -286,7 +304,8 @@ func (c *Chat) startTurnWithOptions(ctx context.Context, message string, prepare
 		TeamID:           c.teamID,
 		CompletionID:     turnID,
 		InstanceID:       turnInstanceID,
-		RequestedModel:   c.model,
+		RequestedModel:   model,
+		StrictModel:      options.strictModel,
 		Filesystem:       c.fs,
 		Messages:         append([]orchestrator.Message(nil), c.history...),
 		PromptTokensHint: c.lastTurnPromptTokens,

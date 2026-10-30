@@ -937,3 +937,14 @@ only automatic origin result delivery and model wake, preserving task terminal
 events, GET status, complete `task.output` and `result_turn_id`. Target child
 cohorts and synthesis are unaffected. Treat omitted and explicit true as the same
 idempotency payload; changing the effective boolean on a retry returns 409.
+
+Require the `strict_model` capability before requesting `strict_model: true` on
+messages or delegations. False remains the legacy fallback default. True fails
+with 422 `strict_model_unavailable` before inference or tools when the configured
+root coordinator model is unavailable or cannot be verified; child model policy
+is unchanged. Preserve the flag on retries: changed policy conflicts with durable
+message idempotency and delegation event-ID deduplication, with omitted and false
+equivalent. Surface `agent.started.model` and root `agent.done.requested_model` as
+requested selection, and optional root `agent.done.model` as provider-reported
+actual model. Provider aliases and suffixes are valid; never invent the actual ID
+when the provider omits it.

@@ -899,6 +899,14 @@
           "type": "integer",
           "minimum": 0,
           "description": "Wall clock duration of the agent's work in milliseconds."
+        },
+        "requested_model": {
+          "type": "string",
+          "description": "Root agent model ID selected for provider requests. With strict_model this is the configured ID without resolver fallback."
+        },
+        "model": {
+          "type": "string",
+          "description": "Last nonempty model ID reported by the provider for the root agent. Canonical aliases or suffixes may differ from requested_model; omitted if no provider model was reported."
         }
       }
     },

@@ -101,6 +101,7 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Message     string   `json:"message"`
 		Attachments []string `json:"attachment_ids"`
+		StrictModel bool     `json:"strict_model"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
@@ -128,7 +129,7 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			writeErrorCode(w, 422, "validation_error", "idempotency_key_required", "Idempotency-Key is required")
 			return
 		}
-		value, err := resolver.Prepare(r.Context(), attachments.Request{UserID: c.UserID(), WorkspaceID: c.WorkspaceID(), ChatID: c.ChatID(), Message: req.Message, IDs: req.Attachments, Key: r.Header.Get("Idempotency-Key")})
+		value, err := resolver.Prepare(r.Context(), attachments.Request{StrictModel: req.StrictModel, UserID: c.UserID(), WorkspaceID: c.WorkspaceID(), ChatID: c.ChatID(), Message: req.Message, IDs: req.Attachments, Key: r.Header.Get("Idempotency-Key")})
 		if err != nil {
 			var failure *attachments.Error
 			if errors.As(err, &failure) {
@@ -138,16 +139,24 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
+		if value.StrictModel != req.StrictModel {
+			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "strict_model differs from the prepared input policy")
+			return
+		}
 		prepared = &value
 	}
 	var startErr error
 	if prepared != nil && !prepared.Accepted {
-		startErr = c.StartPreparedTurn(r.Context(), *prepared)
+		startErr = c.StartPreparedTurnWithModelPolicy(r.Context(), *prepared, req.StrictModel)
 	} else if prepared == nil {
-		startErr = c.StartTurn(r.Context(), req.Message)
+		startErr = c.StartTurnWithModelPolicy(r.Context(), req.Message, req.StrictModel)
 	}
 	if err := startErr; err != nil {
 		switch {
+		case errors.Is(err, chat.ErrModelPolicyConflict):
+			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "strict_model differs from the admitted turn policy")
+		case errors.Is(err, orchestrator.ErrStrictModelUnavailable):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "strict_model_unavailable", "configured model is unavailable for strict execution")
 		case errors.Is(err, chat.ErrInvalidMessage):
 			writeError(w, http.StatusUnprocessableEntity, "validation_error", "message is required")
 		case errors.Is(err, chat.ErrTurnInProgress):

@@ -16,6 +16,7 @@ type jobChildResult struct {
 }
 
 type delegatedJob struct {
+	strictModel    bool
 	id             string
 	origin         *Chat
 	initialTurnID  string

@@ -8,6 +8,7 @@ import (
 )
 
 type Delegation struct {
+	StrictModel  bool   `json:"strict_model,omitempty"`
 	NotifyOrigin *bool  `json:"notify_origin,omitempty"`
 	EventID      string `json:"event_id"`
 	OriginTurnID string `json:"origin_turn_id"`
@@ -64,7 +65,7 @@ func (m *Manager) Delegate(ctx context.Context, userID, workspaceID, originChatI
 		return DelegationReceipt{}, ErrInvalidDelegation
 	}
 	taskID := orchestrator.NewCompletionID()
-	job := &delegatedJob{id: taskID, origin: origin, initialTurnID: taskID, prompt: d.Prompt, running: true, pending: make(map[string]bool)}
+	job := &delegatedJob{strictModel: d.StrictModel, id: taskID, origin: origin, initialTurnID: taskID, prompt: d.Prompt, running: true, pending: make(map[string]bool)}
 	receipt := DelegationReceipt{TaskID: taskID, TargetChatID: d.TargetChatID, TurnID: taskID}
 	if origin.tasks == nil {
 		origin.tasks = make(map[string]*taskRecord)
@@ -85,7 +86,7 @@ func (m *Manager) Delegate(ctx context.Context, userID, workspaceID, originChatI
 	}
 	target.mu.Unlock()
 	if err == nil {
-		err = target.startTurnWithOptions(ctx, d.Prompt, nil, turnOptions{turnID: taskID, role: "system", job: job, finish: func(turnID, output, eventType string) { target.finishJobTurn(job, turnID, output, eventType) }})
+		err = target.startTurnWithOptions(ctx, d.Prompt, nil, turnOptions{strictModel: d.StrictModel, turnID: taskID, role: "system", job: job, finish: func(turnID, output, eventType string) { target.finishJobTurn(job, turnID, output, eventType) }})
 	}
 	origin.mu.Lock()
 	if err != nil {
@@ -113,5 +114,5 @@ func (m *Manager) Delegate(ctx context.Context, userID, workspaceID, originChatI
 func sameDelegation(a, b Delegation) bool {
 	aNotify := a.NotifyOrigin == nil || *a.NotifyOrigin
 	bNotify := b.NotifyOrigin == nil || *b.NotifyOrigin
-	return a.EventID == b.EventID && a.OriginTurnID == b.OriginTurnID && a.TargetChatID == b.TargetChatID && a.Prompt == b.Prompt && aNotify == bNotify
+	return a.EventID == b.EventID && a.OriginTurnID == b.OriginTurnID && a.TargetChatID == b.TargetChatID && a.Prompt == b.Prompt && aNotify == bNotify && a.StrictModel == b.StrictModel
 }

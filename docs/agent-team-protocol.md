@@ -793,3 +793,29 @@ reuses the Decisions adapter and accounts usage separately. It has durable admis
 by `request_id`, but does not retain response text; an admitted duplicate returns
 409 rather than making another provider call. All paths above are relative to
 `/api/v1/atp/v3`, require the contract-version header and the existing bearer key.
+
+## Strict root model selection
+
+The `strict_model` capability enables optional `strict_model: true` on message and
+cross-team delegation requests. The default false preserves the existing model
+fallback cascade. True requires an explicitly configured, verifiably available
+root orchestrator model and returns 422 `validation_error` with code
+`strict_model_unavailable` before admitting work, inference or tool execution if
+that requirement is not met. No model name is hardcoded. This policy covers the
+root coordinator; child agents retain their existing model-resolution behavior.
+Native origin wake turns inherit the origin turn policy, and delegated-job
+synthesis preserves the target job policy. This contract does not certify live
+availability of any particular provider model.
+
+`agent.started.model` reports the selected model ID sent to the provider. Root
+`agent.done.requested_model` preserves that selection. Optional root
+`agent.done.model` reports the last nonempty model ID returned by the provider;
+canonical aliases or suffixes may differ from the requested ID. If the provider
+reports no model, this actual-model field is omitted. Strict selection prevents
+resolver fallback; it does not reject provider canonicalization.
+
+Message `Idempotency-Key` fingerprints include the effective strict-model policy.
+Omitted and false preserve the previous non-strict fingerprint. Changing policy
+for an existing key returns 409 `idempotency_conflict`, including after acceptance;
+a replay cannot upgrade or downgrade an admitted turn. Delegation event-ID
+deduplication likewise treats a changed strict-model flag as conflicting input.

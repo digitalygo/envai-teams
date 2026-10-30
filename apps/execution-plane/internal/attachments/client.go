@@ -46,15 +46,17 @@ type NativeFile struct {
 }
 
 type Prepared struct {
-	InputID  string     `json:"input_id"`
-	TurnID   string     `json:"turn_id"`
-	Message  string     `json:"message"`
-	Input    string     `json:"prepared_input"`
-	Manifest []Manifest `json:"manifest"`
-	Accepted bool       `json:"accepted"`
+	StrictModel bool       `json:"strict_model"`
+	InputID     string     `json:"input_id"`
+	TurnID      string     `json:"turn_id"`
+	Message     string     `json:"message"`
+	Input       string     `json:"prepared_input"`
+	Manifest    []Manifest `json:"manifest"`
+	Accepted    bool       `json:"accepted"`
 }
 
 type Request struct {
+	StrictModel bool     `json:"strict_model,omitempty"`
 	UserID      string   `json:"user_id"`
 	WorkspaceID string   `json:"workspace_id"`
 	ChatID      string   `json:"chat_id"`
@@ -144,6 +146,9 @@ func (c *Client) Prepare(ctx context.Context, request Request) (Prepared, error)
 		return result, responseError(status, envelope.Error.Code, envelope.Error.Type)
 	}
 	result = envelope.Data
+	if result.StrictModel != request.StrictModel {
+		return Prepared{}, errors.New("attachment_model_policy_mismatch")
+	}
 	if result.InputID == "" || result.TurnID == "" || strings.TrimSpace(result.Input) == "" || result.Message != request.Message || len(result.Manifest) != len(request.IDs) {
 		return Prepared{}, errors.New("attachment_response_invalid")
 	}

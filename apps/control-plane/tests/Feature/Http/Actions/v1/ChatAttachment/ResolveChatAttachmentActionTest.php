@@ -167,3 +167,23 @@ it('fails closed when the private snapshot row or original object is missing', f
     config(['chat_attachments.max_original_bytes' => 2]);
     $this->withToken('attachment-service')->postJson($url, $content)->assertUnprocessable()->assertJsonPath('error.code', 'attachment_original_resource_limit');
 });
+
+it('binds strict model policy to prepared and accepted message idempotency', function (): void {
+    $url = '/api/v1/internal/chat-attachments/resolve';
+    $body = resolveAttachmentBody($this, [], 'model-policy');
+    $first = $this->withToken('attachment-service')->postJson($url, $body)->assertOk()->assertJsonPath('data.strict_model', false);
+    $inputId = $first->json('data.input_id');
+    expect(DB::table('chat_message_inputs')->where('id', $inputId)->value('payload_hash'))->toBe(hash('sha256', json_encode([$body['message'], []], JSON_THROW_ON_ERROR)));
+    $this->withToken('attachment-service')->postJson($url, [...$body, 'strict_model' => false])->assertOk()->assertJsonPath('data.turn_id', $first->json('data.turn_id'));
+    $this->withToken('attachment-service')->postJson($url, [...$body, 'strict_model' => true])->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+    acceptMessageInput($inputId);
+    $this->withToken('attachment-service')->postJson($url, [...$body, 'strict_model' => true])->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+
+    $strict = [...$body, 'idempotency_key' => 'strict-policy', 'strict_model' => true];
+    $strictFirst = $this->withToken('attachment-service')->postJson($url, $strict)->assertOk()->assertJsonPath('data.strict_model', true);
+    acceptMessageInput($strictFirst->json('data.input_id'));
+    $this->withToken('attachment-service')->postJson($url, $strict)->assertOk()->assertJsonPath('data.accepted', true)->assertJsonPath('data.turn_id', $strictFirst->json('data.turn_id'))->assertJsonPath('data.strict_model', true);
+    $this->withToken('attachment-service')->postJson($url, [...$strict, 'strict_model' => false])->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+    $this->withToken('attachment-service')->postJson($url, [...$strict, 'strict_model' => 'invalid'])->assertUnprocessable();
+    expect(DB::table('chat_message_inputs')->count())->toBe(2);
+});

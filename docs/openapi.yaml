@@ -121,6 +121,10 @@ paths:
         automatic origin delivery and model wake; origin task events, GET, final output and result_turn_id remain
         available, and target child cohorts and synthesis are unchanged. Omitted and explicit true are equivalent
         for idempotency; changing the effective boolean for the same event_id returns 409.
+        Optional strict_model defaults to false; true rejects an unavailable configured target root model before
+        admission with 422 strict_model_unavailable and persists the policy through coordinator synthesis turns.
+        Root agent.started.model reports the requested selection; agent.done.requested_model identifies that
+        selection and optional agent.done.model preserves the last provider-reported model, including aliases.
         An active target chat returns 409. Deduplication is process-local.
       tags:
       - Chat execution
@@ -3660,6 +3664,13 @@ components:
           description: Requires delegation_notify_origin capability. False suppresses only automatic origin result delivery
             and model wake. Origin task terminal events, GET status, output and result_turn_id remain available;
             target child cohorts and synthesis are unchanged. Omitted and explicit true are equivalent for idempotency.
+        strict_model:
+          type: boolean
+          default: false
+          description: Requires strict_model capability. True requires the explicitly configured root orchestrator
+            model to be available without resolver fallback before inference or tools. Unavailable or unverifiable
+            configuration returns 422 strict_model_unavailable. Child model selection is unchanged. The effective
+            flag participates in idempotency; omitted and false are equivalent, and changed policy returns 409.
     TeamDelegationReceipt:
       type: object
       additionalProperties: false
@@ -4752,6 +4763,13 @@ components:
           maxItems: 10
           items:
             type: string
+        strict_model:
+          type: boolean
+          default: false
+          description: Requires strict_model capability. True requires the explicitly configured root orchestrator
+            model to be available without resolver fallback before inference or tools. Unavailable or unverifiable
+            configuration returns 422 strict_model_unavailable. Child model selection is unchanged. The effective
+            flag participates in idempotency; omitted and false are equivalent, and changed policy returns 409.
     ChatMessageAccepted:
       type: object
       description: 'Acknowledgment for an accepted message. The message opened a turn identified by `turn_id` (the

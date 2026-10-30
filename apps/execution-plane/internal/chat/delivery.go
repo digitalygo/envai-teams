@@ -34,16 +34,18 @@ type DeliveryReceipt struct {
 }
 
 type deliveryRecord struct {
-	job      *delegatedJob
-	delivery Delivery
-	receipt  DeliveryReceipt
+	strictModel bool
+	job         *delegatedJob
+	delivery    Delivery
+	receipt     DeliveryReceipt
 }
 
 type turnOptions struct {
-	job    *delegatedJob
-	role   string
-	turnID string
-	finish func(string, string, string)
+	strictModel bool
+	job         *delegatedJob
+	role        string
+	turnID      string
+	finish      func(string, string, string)
 }
 
 func (c *Chat) Deliver(ctx context.Context, d Delivery) (DeliveryReceipt, error) {
@@ -100,7 +102,11 @@ func (c *Chat) deliverForJob(ctx context.Context, d Delivery, internal bool, job
 		c.deliveries = make(map[string]*deliveryRecord)
 	}
 	receipt := DeliveryReceipt{EventID: d.EventID, Status: "queued"}
-	c.deliveries[d.EventID] = &deliveryRecord{delivery: d, receipt: receipt, job: job}
+	strictModel := c.strictTurns[d.OriginTurnID]
+	if job != nil {
+		strictModel = job.strictModel
+	}
+	c.deliveries[d.EventID] = &deliveryRecord{delivery: d, receipt: receipt, job: job, strictModel: strictModel}
 	c.deliveryQueue = append(c.deliveryQueue, d.EventID)
 	c.appendEventLocked(orchestrator.NewEvent("chat.delivery.queued", nil, map[string]any{"event_id": d.EventID, "task_id": d.TaskID, "origin_turn_id": d.OriginTurnID, "status": d.Status}), "")
 	c.mu.Unlock()
@@ -134,7 +140,7 @@ func (c *Chat) drainDeliveries() {
 	turnID := orchestrator.NewCompletionID()
 	c.mu.Unlock()
 	payload, _ := json.Marshal(d)
-	options := turnOptions{role: "system", turnID: turnID, job: record.job}
+	options := turnOptions{role: "system", turnID: turnID, job: record.job, strictModel: record.strictModel}
 	if record.job != nil {
 		options.finish = func(id, output, eventType string) { c.finishJobTurn(record.job, id, output, eventType) }
 	}
@@ -154,6 +160,9 @@ func (c *Chat) drainDeliveries() {
 	if err != nil && !errors.Is(err, ErrTurnInProgress) {
 		record.receipt.Status = "failed"
 		record.receipt.Error = "delivery admission failed; outcome may be unknown"
+		if errors.Is(err, orchestrator.ErrStrictModelUnavailable) {
+			record.receipt.Error = err.Error()
+		}
 		if task := c.tasks[d.TaskID]; task != nil {
 			task.DeliveryError = record.receipt.Error
 		}
@@ -161,7 +170,7 @@ func (c *Chat) drainDeliveries() {
 	}
 	c.mu.Unlock()
 	if err != nil && !errors.Is(err, ErrTurnInProgress) && record.job != nil {
-		c.completeJob(record.job, "failed", "", "delivery admission failed; outcome may be unknown", "")
+		c.completeJob(record.job, "failed", "", record.receipt.Error, "")
 	}
 	c.scheduleDeliveries()
 }
