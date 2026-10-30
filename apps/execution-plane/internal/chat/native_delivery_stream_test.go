@@ -152,7 +152,7 @@ func TestNativeDeliveryContinuousSSEHandlesRootToolWithoutHTTPDeliveryTurnID(t *
 	if counts["chat.delivery.queued"] != 1 || counts["chat.delivery.delivered"] != 1 {
 		t.Fatalf("delivery counts=%v", counts)
 	}
-	if !(originalTerminalSeq < newStartedSeq && newStartedSeq < toolRequestSeq && toolRequestSeq < toolResultSeq && toolResultSeq < newTerminalSeq) {
+	if originalTerminalSeq >= newStartedSeq || newStartedSeq >= toolRequestSeq || toolRequestSeq >= toolResultSeq || toolResultSeq >= newTerminalSeq {
 		t.Fatalf("turn/tool event order=%d,%d,%d,%d,%d", originalTerminalSeq, newStartedSeq, toolRequestSeq, toolResultSeq, newTerminalSeq)
 	}
 	select {
