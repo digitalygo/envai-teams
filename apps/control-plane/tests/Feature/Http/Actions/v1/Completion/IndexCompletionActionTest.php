@@ -45,6 +45,52 @@ describe('Index Completion endpoint', function (): void {
             ->assertJsonPath('data.0.user_id', $user->getKey());
     });
 
+    it('selects numeric pages while preserving pagination defaults', function (string $version): void {
+        $user = User::factory()->create();
+        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        $chat = Chat::factory()->create([
+            'workspace_id' => $workspace->getKey(),
+            'user_id' => $user->getKey(),
+        ]);
+        $records = collect(range(1, 3))->map(fn (int $day) => Completion::factory()->create([
+            'workspace_id' => $workspace->getKey(),
+            'chat_id' => $chat->getKey(),
+            'user_id' => $user->getKey(),
+            'started_at' => "2026-08-0{$day} 10:00:00",
+        ]));
+        $url = "/api/v1/workspaces/{$workspace->getKey()}/chats/{$chat->getKey()}/completions";
+        $this->actingAs($user)->withHeader('X-Envai-Contract-Version', $version);
+
+        $this->getJson($url)
+            ->assertOk()
+            ->assertJsonCount(3, 'data')
+            ->assertJsonPath('meta.current_page', 1)
+            ->assertJsonPath('meta.per_page', 15);
+
+        foreach (['', '&page=1', '&page=0', '&page=-1', '&page=invalid'] as $selector) {
+            $this->getJson($url.'?per_page=2'.$selector)
+                ->assertOk()
+                ->assertJsonPath('meta.current_page', 1)
+                ->assertJsonPath('data.0.id', $records[2]->getKey())
+                ->assertJsonPath('data.1.id', $records[1]->getKey());
+        }
+
+        $this->getJson($url.'?per_page=2&page=2')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $records[0]->getKey())
+            ->assertJsonPath('meta.current_page', 2)
+            ->assertJsonPath('meta.per_page', 2)
+            ->assertJsonPath('meta.last_page', 2)
+            ->assertJsonPath('meta.total', 3);
+
+        $this->getJson($url.'?per_page=2&page=3')
+            ->assertOk()
+            ->assertJsonCount(0, 'data')
+            ->assertJsonPath('meta.current_page', 3)
+            ->assertJsonPath('meta.total', 3);
+    })->with(['2', '3']);
+
     it('isolates completions across users and workspaces', function (): void {
         $user = User::factory()->create();
         $otherUser = User::factory()->create();

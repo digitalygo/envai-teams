@@ -44,6 +44,21 @@ function openApiResolve(array $document, string $ref): bool
 }
 
 describe('OpenAPI contract', function (): void {
+    it('documents completion numeric page selection in both copies', function (): void {
+        foreach (['docs', 'contracts'] as $copy) {
+            $document = openApiDocument($copy);
+            $parameters = collect($document['paths']['/workspaces/{workspace_id}/chats/{chat_id}/completions']['get']['parameters']);
+            $page = $parameters->firstWhere('name', 'page');
+            $perPage = $parameters->firstWhere('name', 'per_page');
+
+            expect($parameters->where('name', 'page'))->toHaveCount(1)
+                ->and($page['in'])->toBe('query')
+                ->and($page['required'])->toBeFalse()
+                ->and($page['schema'])->toBe(['type' => 'integer', 'minimum' => 1, 'default' => 1])
+                ->and($perPage['schema'])->toBe(['type' => 'integer', 'minimum' => 1, 'maximum' => 100, 'default' => 15]);
+        }
+    });
+
     it('parses both copies and resolves every local reference', function (): void {
         foreach (['docs', 'contracts'] as $copy) {
             $document = openApiDocument($copy);
