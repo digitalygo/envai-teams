@@ -64,12 +64,15 @@ func (c *Chat) StreamVersion(w http.ResponseWriter, r *http.Request, after int64
 	}
 	defer cancel()
 	protocol.Acknowledge(w, version)
+	nativeTasks := protocol.NativeTasksRequested(r, version)
+	protocol.AcknowledgeExtensions(w, nativeTasks)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
 	writeEvent := func(e orchestrator.Event) {
+		e = projectEvent(e, nativeTasks)
 		b, err := json.Marshal(e)
 		if err != nil {
 			return

@@ -38,6 +38,7 @@ func TestNativeDeliveryContinuousSSEHandlesRootToolWithoutHTTPDeliveryTurnID(t *
 	chat := getTestChat(t, manager)
 	recorder := newStreamRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/atp/v3/chats/"+testChatID+"/events?after=0", nil).WithContext(recorder.ctx)
+	request.Header.Set("X-Envai-Extensions", "native-tasks-v1")
 	streamDone := make(chan struct{})
 	go func() { chat.Stream(recorder, request, 0); close(streamDone) }()
 	defer func() {

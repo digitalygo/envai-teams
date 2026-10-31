@@ -275,7 +275,7 @@ func TestNativeDelegationWithoutNotificationKeepsResultWithoutWakingOrigin(t *te
 
 func TestNativeCapabilitiesOnlyAdvertisedForV3(t *testing.T) {
 	for _, version := range []int{2, 3} {
-		caps := CapabilitiesFor(version)
+		caps := CapabilitiesWithExtensions(version, true)
 		for _, feature := range []string{"detached_background", "native_deliveries", "cross_team_delegation", "phase_classification", "delegated_job_lifecycle", "delegation_notify_origin", "strict_model"} {
 			found := false
 			for _, actual := range caps.Features {

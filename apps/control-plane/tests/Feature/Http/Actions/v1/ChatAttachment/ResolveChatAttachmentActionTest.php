@@ -187,3 +187,26 @@ it('binds strict model policy to prepared and accepted message idempotency', fun
     $this->withToken('attachment-service')->postJson($url, [...$strict, 'strict_model' => 'invalid'])->assertUnprocessable();
     expect(DB::table('chat_message_inputs')->count())->toBe(2);
 });
+
+it('binds native task execution to prepared and accepted message idempotency', function (bool $strict): void {
+    $url = '/api/v1/internal/chat-attachments/resolve';
+    $body = [...resolveAttachmentBody($this, [], 'execution-policy'), 'strict_model' => $strict];
+    $first = $this->withToken('attachment-service')->postJson($url, $body)->assertOk()->assertJsonPath('data.native_tasks', false);
+    $inputId = $first->json('data.input_id');
+    $legacyPayload = [$body['message'], []];
+    if ($strict) {
+        $legacyPayload[] = ['strict_model' => true];
+    }
+    expect(DB::table('chat_message_inputs')->where('id', $inputId)->value('payload_hash'))->toBe(hash('sha256', json_encode($legacyPayload, JSON_THROW_ON_ERROR)));
+    $this->withToken('attachment-service')->postJson($url, [...$body, 'native_tasks' => false])->assertOk()->assertJsonPath('data.turn_id', $first->json('data.turn_id'));
+    $this->withToken('attachment-service')->postJson($url, [...$body, 'native_tasks' => true])->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+    acceptMessageInput($inputId);
+    $this->withToken('attachment-service')->postJson($url, [...$body, 'native_tasks' => true])->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+    $native = [...$body, 'idempotency_key' => 'native-policy', 'native_tasks' => true];
+    $nativeFirst = $this->withToken('attachment-service')->postJson($url, $native)->assertOk()->assertJsonPath('data.native_tasks', true)->assertJsonPath('data.strict_model', $strict);
+    acceptMessageInput($nativeFirst->json('data.input_id'));
+    $this->withToken('attachment-service')->postJson($url, $native)->assertOk()->assertJsonPath('data.accepted', true)->assertJsonPath('data.turn_id', $nativeFirst->json('data.turn_id'))->assertJsonPath('data.native_tasks', true);
+    $this->withToken('attachment-service')->postJson($url, [...$native, 'native_tasks' => false])->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+    $this->withToken('attachment-service')->postJson($url, [...$native, 'native_tasks' => 'invalid'])->assertUnprocessable();
+    expect(DB::table('chat_message_inputs')->count())->toBe(2);
+})->with([false, true]);

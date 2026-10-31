@@ -11,6 +11,7 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chat"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/protocol"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -90,9 +91,11 @@ func parseAfter(r *http.Request) (int64, bool) {
 // messagesChat accepts a user message: it implicitly opens a turn on the
 // chat and answers 202 with the orchestrator completion id of the new turn.
 func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
-	if _, ok := negotiate(w, r, true); !ok {
+	version, ok := negotiate(w, r, true)
+	if !ok {
 		return
 	}
+	nativeTasks := protocol.NativeTasksRequested(r, version)
 	c, ok := a.chatByRequest(w, r)
 	if !ok {
 		return
@@ -129,7 +132,7 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			writeErrorCode(w, 422, "validation_error", "idempotency_key_required", "Idempotency-Key is required")
 			return
 		}
-		value, err := resolver.Prepare(r.Context(), attachments.Request{StrictModel: req.StrictModel, UserID: c.UserID(), WorkspaceID: c.WorkspaceID(), ChatID: c.ChatID(), Message: req.Message, IDs: req.Attachments, Key: r.Header.Get("Idempotency-Key")})
+		value, err := resolver.Prepare(r.Context(), attachments.Request{NativeTasks: nativeTasks, StrictModel: req.StrictModel, UserID: c.UserID(), WorkspaceID: c.WorkspaceID(), ChatID: c.ChatID(), Message: req.Message, IDs: req.Attachments, Key: r.Header.Get("Idempotency-Key")})
 		if err != nil {
 			var failure *attachments.Error
 			if errors.As(err, &failure) {
@@ -137,6 +140,10 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			} else {
 				writeErrorCode(w, 503, "server_error", "attachment_preparation_failed", "attachment preparation failed")
 			}
+			return
+		}
+		if value.NativeTasks != nativeTasks {
+			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "native task mode differs from the prepared input policy")
 			return
 		}
 		if value.StrictModel != req.StrictModel {
@@ -147,12 +154,14 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 	}
 	var startErr error
 	if prepared != nil && !prepared.Accepted {
-		startErr = c.StartPreparedTurnWithModelPolicy(r.Context(), *prepared, req.StrictModel)
+		startErr = c.StartPreparedTurnWithExecutionPolicy(r.Context(), *prepared, req.StrictModel, nativeTasks)
 	} else if prepared == nil {
-		startErr = c.StartTurnWithModelPolicy(r.Context(), req.Message, req.StrictModel)
+		startErr = c.StartTurnWithExecutionPolicy(r.Context(), req.Message, req.StrictModel, nativeTasks)
 	}
 	if err := startErr; err != nil {
 		switch {
+		case errors.Is(err, chat.ErrExecutionPolicyConflict):
+			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "native task mode differs from the admitted turn policy")
 		case errors.Is(err, chat.ErrModelPolicyConflict):
 			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "strict_model differs from the admitted turn policy")
 		case errors.Is(err, orchestrator.ErrStrictModelUnavailable):
@@ -447,5 +456,6 @@ func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(CapabilitiesFor(version))
+	nativeTasks := protocol.NativeTasksRequested(r, version)
+	_ = json.NewEncoder(w).Encode(CapabilitiesWithExtensions(version, nativeTasks))
 }

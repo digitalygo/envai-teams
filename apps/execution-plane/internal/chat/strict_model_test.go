@@ -256,3 +256,48 @@ func TestStrictModelPreparedReplayRejectsChangedPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestExecutionPolicyPreparedReplayRejectsModeChange(t *testing.T) {
+	for _, native := range []bool{true, false} {
+		t.Run(map[bool]string{true: "native", false: "legacy"}[native], func(t *testing.T) {
+			p := newBlockingProvider()
+			m, _, recording := newStrictChatManager(t, p, true)
+			c := getTestChat(t, m)
+			defer close(p.release)
+			input := attachments.Prepared{Input: "prepared request", TurnID: "same_prepared_turn"}
+			if err := c.StartPreparedTurnWithExecutionPolicy(context.Background(), input, true, native); err != nil {
+				t.Fatal(err)
+			}
+			waitForCall(t, p, 1)
+			if err := c.StartPreparedTurnWithExecutionPolicy(context.Background(), input, true, native); err != nil {
+				t.Fatalf("same policy replay=%v", err)
+			}
+			if err := c.StartPreparedTurnWithExecutionPolicy(context.Background(), input, true, !native); !errors.Is(err, ErrExecutionPolicyConflict) {
+				t.Fatalf("changed execution replay=%v", err)
+			}
+			if len(recording.models()) != 1 {
+				t.Fatalf("replay called provider: %v", recording.models())
+			}
+		})
+	}
+}
+
+func TestExecutionPolicyStartTurnPreservesStrictModel(t *testing.T) {
+	for _, native := range []bool{false, true} {
+		p := newOKProvider()
+		m, _, recording := newStrictChatManager(t, p, true)
+		c := getTestChat(t, m)
+		if err := c.StartTurnWithExecutionPolicy(context.Background(), "strict request", true, native); err != nil {
+			t.Fatal(err)
+		}
+		turnID := c.TurnID()
+		waitNative(t, func() bool { return !c.TurnInProgress() })
+		c.mu.Lock()
+		storedNative, storedStrict := c.nativeTurns[turnID], c.strictTurns[turnID]
+		c.mu.Unlock()
+		models := recording.models()
+		if storedNative != native || !storedStrict || len(models) != 1 || models[0] != "configured-ceo" {
+			t.Fatalf("execution opt-in changed strict policy: native=%t strict=%t models=%v", storedNative, storedStrict, models)
+		}
+	}
+}

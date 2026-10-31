@@ -948,3 +948,15 @@ equivalent. Surface `agent.started.model` and root `agent.done.requested_model` 
 requested selection, and optional root `agent.done.model` as provider-reported
 actual model. Provider aliases and suffixes are valid; never invent the actual ID
 when the provider omits it.
+
+### Native task extension negotiation
+
+Native clients should send `X-Envai-Extensions: native-tasks-v1` together with contract version 3 on all execution-plane requests, including message writes, capability discovery and every SSE connection, reconnect and replay. Message writes use the extension to select detached background execution; without it, background children retain the legacy parent-bound lifecycle. Explicit delegation endpoints select native job semantics. Every ATP request that passes contract negotiation acknowledges supported extensions in `X-Envai-Extensions`; `Vary` includes that header. Parsing is case-sensitive: comma-separated tokens across repeated header values are trimmed, and only the exact token `native-tasks-v1` enables the extension. Unknown tokens are ignored. Contract 2 never enables it and remains historical-read-only. Missing opt-in adds no error to explicitly native delegation, delivery, task or classification routes. Check the acknowledgment before using native tasks.
+
+Without this opt-in, discovery retains the `turn`, `agent`, and `chat` families and omits native task features and event types. SSE projects `task.*` and `chat.delivery.*` to ignorable `chat.extension` events with empty data and null agent/turn, and removes `requested_model` and `model` from `agent.done`. With the extension, discovery and SSE expose the full native job surface and model diagnostics. Existing background consumers must opt in to receive detached results and client tool requests.
+
+Projection is per connection for both retained replay and live events. The canonical log is unchanged; original sequence numbers and IDs are retained, including placeholders, preserving cursor continuity. Resume using the last received positive sequence. Switching extension mode requires an earlier replay cursor to recover previously projected events. Advance the cursor for unknown events as required by ATP.
+
+`strict_model: true` admission is enforced independently of the extension header. To observe selected and provider-reported model diagnostics, opt in on SSE. Without opt-in the diagnostics remain available in the canonical retained log for a subsequent opted-in replay; they are not silently discarded. No additional capability response fields are introduced for old clients.
+
+Completion HTTP resources retain detached task accounting metadata but expose `terminal_snapshot` only for turn journal records. Use the native task endpoint and events for task outcomes.

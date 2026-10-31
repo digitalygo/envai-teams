@@ -41,11 +41,12 @@ type deliveryRecord struct {
 }
 
 type turnOptions struct {
-	strictModel bool
-	job         *delegatedJob
-	role        string
-	turnID      string
-	finish      func(string, string, string)
+	legacyBackground bool
+	strictModel      bool
+	job              *delegatedJob
+	role             string
+	turnID           string
+	finish           func(string, string, string)
 }
 
 func (c *Chat) Deliver(ctx context.Context, d Delivery) (DeliveryReceipt, error) {

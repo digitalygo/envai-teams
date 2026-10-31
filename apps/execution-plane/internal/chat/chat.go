@@ -36,6 +36,7 @@ type Chat struct {
 	delegations     map[string]delegationRecord
 	knownTurns      map[string]bool
 	strictTurns     map[string]bool
+	nativeTurns     map[string]bool
 	chatCostUnknown bool
 	manager         *Manager
 	cfg             Config
@@ -195,6 +196,10 @@ func (c *Chat) startTurnWithOptions(ctx context.Context, message string, prepare
 	}
 	if c.turnInProgress {
 		if prepared != nil && c.currentTurnID == prepared.TurnID {
+			if c.nativeTurns[c.currentTurnID] == options.legacyBackground {
+				c.mu.Unlock()
+				return ErrExecutionPolicyConflict
+			}
 			if c.strictTurns[c.currentTurnID] != options.strictModel {
 				c.mu.Unlock()
 				return ErrModelPolicyConflict
@@ -276,6 +281,10 @@ func (c *Chat) startTurnWithOptions(ctx context.Context, message string, prepare
 		c.strictTurns = make(map[string]bool)
 	}
 	c.strictTurns[turnID] = options.strictModel
+	if c.nativeTurns == nil {
+		c.nativeTurns = make(map[string]bool)
+	}
+	c.nativeTurns[turnID] = !options.legacyBackground
 	if options.job != nil {
 		if c.turnJobs == nil {
 			c.turnJobs = make(map[string]*delegatedJob)
@@ -311,8 +320,10 @@ func (c *Chat) startTurnWithOptions(ctx context.Context, message string, prepare
 		PromptTokensHint: c.lastTurnPromptTokens,
 		HintHistoryLen:   c.lastTurnHistoryLen,
 		ClientTools:      c.broker,
-		DetachedTasks:    &orchestrator.DetachedHooks{Start: c.startDetached},
 		InputID:          inputID,
+	}
+	if !options.legacyBackground {
+		req.DetachedTasks = &orchestrator.DetachedHooks{Start: c.startDetached}
 	}
 	if prepared != nil {
 		req.DisplayInput = prepared.Message

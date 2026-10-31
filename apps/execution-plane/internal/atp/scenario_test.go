@@ -417,7 +417,7 @@ func TestScenarioUnionMatchesCapabilities(t *testing.T) {
 	emitted[orchestrator.EventPing] = true
 
 	advertised := make(map[string]bool)
-	for _, typ := range gateway.CapabilitiesFor(3).EventTypes {
+	for _, typ := range gateway.CapabilitiesWithExtensions(3, true).EventTypes {
 		advertised[typ] = true
 	}
 	for typ := range emitted {

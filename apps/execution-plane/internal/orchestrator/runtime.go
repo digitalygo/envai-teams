@@ -159,6 +159,7 @@ type TeamResolver interface {
 type Runtime struct {
 	journalInterval time.Duration
 	journal         *completions.Journal
+	taskJournal     detachedJournal
 	usageReporter   usage.Reporter
 	wiki            *wiki.Service
 	resolver        TeamResolver

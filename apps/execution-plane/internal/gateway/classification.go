@@ -81,7 +81,7 @@ func (a *api) classifyPhase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	digest := sha256.Sum256([]byte(identity.UserID + "\x00" + chatID + "\x00" + req.RequestID))
-	scope := usage.Scope{UserID: identity.UserID, WorkspaceID: target.WorkspaceID, ChatID: chatID, OriginType: "classification", OriginID: "cls_" + hex.EncodeToString(digest[:]), Purpose: "phase_classification", Phase: req.PhaseID}
+	scope := usage.Scope{UserID: identity.UserID, WorkspaceID: target.WorkspaceID, ChatID: chatID, OriginType: "classification", OriginID: "cls_" + hex.EncodeToString(digest[:18]), Purpose: "phase_classification", Phase: req.PhaseID}
 	tag, err := a.classifier.db.Exec(r.Context(), `INSERT INTO ai_usage_scopes (id,user_id,workspace_id,origin_type,origin_id,chat_id,status,revision,created_at,updated_at) VALUES ($1,$2,$3,'classification',$4,$5,'open',1,clock_timestamp(),clock_timestamp()) ON CONFLICT (origin_type,origin_id) DO NOTHING`, usage.ID("usc_"), scope.UserID, scope.WorkspaceID, scope.OriginID, scope.ChatID)
 	if err != nil {
 		writeErrorCode(w, 503, "server_error", "classification_admission_failed", "classification was not submitted")

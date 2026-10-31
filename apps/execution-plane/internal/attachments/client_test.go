@@ -174,3 +174,34 @@ func TestNativeFilesFiltersLegacyManifests(t *testing.T) {
 		t.Fatalf("files = %+v", files)
 	}
 }
+
+func TestPrepareBindsNativeTasksPolicyToAcceptedResponse(t *testing.T) {
+	for _, requested := range []bool{false, true} {
+		for _, echoed := range []bool{false, true} {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+					return
+				}
+				native, present := body["native_tasks"]
+				if requested && (!present || native != true) {
+					t.Error("native policy missing")
+				}
+				if !requested && present {
+					t.Error("legacy policy must omit false for old control-plane compatibility")
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": Prepared{NativeTasks: echoed, InputID: "input", TurnID: "turn", Message: "Read", Input: "Read", Accepted: true}})
+			}))
+			prepared, err := NewClient(server.URL, "fixture-token").Prepare(context.Background(), Request{NativeTasks: requested, Message: "Read", Key: "stable"})
+			server.Close()
+			if requested == echoed {
+				if err != nil || prepared.NativeTasks != requested || !prepared.Accepted {
+					t.Fatalf("matching policy=%+v %v", prepared, err)
+				}
+			} else if err == nil || err.Error() != "attachment_execution_policy_mismatch" {
+				t.Fatalf("mismatched policy=%+v %v", prepared, err)
+			}
+		}
+	}
+}

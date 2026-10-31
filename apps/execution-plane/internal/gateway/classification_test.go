@@ -37,6 +37,9 @@ func (f *classificationFixture) Exec(_ context.Context, _ string, args ...any) (
 		return pgconn.CommandTag{}, f.admissionErr
 	}
 	key := args[3].(string)
+	if len(key) > 40 {
+		return pgconn.CommandTag{}, &pgconn.PgError{Code: "22001", Message: "origin_id exceeds varchar(40)"}
+	}
 	if f.claims[key] {
 		return pgconn.NewCommandTag("INSERT 0 0"), nil
 	}
@@ -273,5 +276,22 @@ func TestPhaseClassificationAdapterAccounting(t *testing.T) {
 	again := serveClassification(classificationAPI(f), classificationBody, "usr_1")
 	if again.Code != 409 || calls != 1 {
 		t.Fatalf("duplicate %d calls %d", again.Code, calls)
+	}
+}
+
+func TestPhaseClassificationIdentityIsolation(t *testing.T) {
+	fixture := &classificationFixture{claims: map[string]bool{}, choice: "NOT BLOCKED"}
+	for _, requestID := range []string{"request_1", "request_2", strings.Repeat("x", 128)} {
+		body := strings.Replace(classificationBody, "request_1", requestID, 1)
+		response := serveClassification(classificationAPI(fixture), body, "usr_1")
+		if response.Code != 200 || len(fixture.scope.OriginID) != 40 || !strings.HasPrefix(fixture.scope.OriginID, "cls_") {
+			t.Fatal(response.Code, response.Body.String(), fixture.scope)
+		}
+		if again := serveClassification(classificationAPI(fixture), body, "usr_1"); again.Code != 409 {
+			t.Fatal(again.Code)
+		}
+	}
+	if len(fixture.claims) != 3 || fixture.calls != 3 {
+		t.Fatal(fixture.claims, fixture.calls)
 	}
 }

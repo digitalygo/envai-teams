@@ -46,6 +46,7 @@ type NativeFile struct {
 }
 
 type Prepared struct {
+	NativeTasks bool       `json:"native_tasks"`
 	StrictModel bool       `json:"strict_model"`
 	InputID     string     `json:"input_id"`
 	TurnID      string     `json:"turn_id"`
@@ -56,6 +57,7 @@ type Prepared struct {
 }
 
 type Request struct {
+	NativeTasks bool     `json:"native_tasks,omitempty"`
 	StrictModel bool     `json:"strict_model,omitempty"`
 	UserID      string   `json:"user_id"`
 	WorkspaceID string   `json:"workspace_id"`
@@ -146,6 +148,9 @@ func (c *Client) Prepare(ctx context.Context, request Request) (Prepared, error)
 		return result, responseError(status, envelope.Error.Code, envelope.Error.Type)
 	}
 	result = envelope.Data
+	if result.NativeTasks != request.NativeTasks {
+		return Prepared{}, errors.New("attachment_execution_policy_mismatch")
+	}
 	if result.StrictModel != request.StrictModel {
 		return Prepared{}, errors.New("attachment_model_policy_mismatch")
 	}

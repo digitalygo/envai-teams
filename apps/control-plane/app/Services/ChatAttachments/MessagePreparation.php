@@ -24,14 +24,18 @@ final class MessagePreparation
             throw new WikiException('invalid_attachment_ids', 422);
         }
         $strictModel = (bool) ($data['strict_model'] ?? false);
+        $nativeTasks = (bool) ($data['native_tasks'] ?? false);
         $payload = [$data['message'], $ids];
         if ($strictModel) {
             $payload[] = ['strict_model' => true];
         }
+        if ($nativeTasks) {
+            $payload[] = ['native_tasks' => true];
+        }
         $hash = hash('sha256', json_encode($payload, JSON_THROW_ON_ERROR));
         $existing = DB::table('chat_message_inputs')->where('chat_id', $chat->id)->where('idempotency_key', $data['idempotency_key'])->first();
         if ($existing !== null) {
-            return $this->replay($existing, $hash, $strictModel);
+            return $this->replay($existing, $hash, $strictModel, $nativeTasks);
         }
         $manifest = [];
         $input = $data['message'];
@@ -140,17 +144,17 @@ final class MessagePreparation
         });
         app(AcceptedInputStore::class)->snapshot($inputId);
 
-        return $this->result(DB::table('chat_message_inputs')->where('id', $inputId)->firstOrFail(), $hash, $strictModel);
+        return $this->result(DB::table('chat_message_inputs')->where('id', $inputId)->firstOrFail(), $hash, $strictModel, $nativeTasks);
     }
 
-    private function replay(object $row, string $hash, bool $strictModel): array
+    private function replay(object $row, string $hash, bool $strictModel, bool $nativeTasks): array
     {
         if (! hash_equals($row->payload_hash, $hash)) {
             throw new WikiException('idempotency_conflict');
         }
         app(AcceptedInputStore::class)->snapshot($row->id);
 
-        return $this->result(DB::table('chat_message_inputs')->where('id', $row->id)->firstOrFail(), $hash, $strictModel);
+        return $this->result(DB::table('chat_message_inputs')->where('id', $row->id)->firstOrFail(), $hash, $strictModel, $nativeTasks);
     }
 
     private function projectText(string $text): string
@@ -163,7 +167,7 @@ final class MessagePreparation
         return $text;
     }
 
-    private function result(object $row, string $hash, bool $strictModel): array
+    private function result(object $row, string $hash, bool $strictModel, bool $nativeTasks): array
     {
         if (! hash_equals($row->payload_hash, $hash)) {
             throw new WikiException('idempotency_conflict');
@@ -172,6 +176,6 @@ final class MessagePreparation
             throw new WikiException('attachment_input_preparation_pending', 503);
         }
 
-        return ['strict_model' => $strictModel, 'input_id' => $row->id, 'turn_id' => $row->turn_id, 'message' => $row->message, 'prepared_input' => $row->prepared_input, 'manifest' => json_decode($row->manifest, true, 64, JSON_THROW_ON_ERROR), 'accepted' => $row->accepted_at !== null];
+        return ['native_tasks' => $nativeTasks, 'strict_model' => $strictModel, 'input_id' => $row->id, 'turn_id' => $row->turn_id, 'message' => $row->message, 'prepared_input' => $row->prepared_input, 'manifest' => json_decode($row->manifest, true, 64, JSON_THROW_ON_ERROR), 'accepted' => $row->accepted_at !== null];
     }
 }

@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
@@ -113,7 +114,11 @@ func (rt *Runtime) startDetachedDelegate(st *turnState, a delegateArgs) toolResu
 	if execution.Sink == nil {
 		state.sink = discardDetachedEvents{}
 	}
-	state.lifecycle = newTurnLifecycle(taskCtx, state.sink, child.completion)
+	authority, authorityErr := rt.prepareDetachedAuthority(state, child)
+	state.lifecycle = newTurnLifecycle(state.ctx, state.sink, child.completion)
+	if authority != nil {
+		rt.watchDetachedAuthority(state, authority, taskCancel)
+	}
 	go func() {
 		defer stop()
 		defer taskCancel()
@@ -124,7 +129,7 @@ func (rt *Runtime) startDetachedDelegate(st *turnState, a delegateArgs) toolResu
 			case sequentialSlots <- struct{}{}:
 				defer func() { <-sequentialSlots }()
 			case <-taskCtx.Done():
-				rt.executeDetached(child, state, execution)
+				rt.executeDetached(child, state, execution, authority, authorityErr)
 				return
 			}
 		}
@@ -133,7 +138,7 @@ func (rt *Runtime) startDetachedDelegate(st *turnState, a delegateArgs) toolResu
 			defer func() { <-slots }()
 		case <-taskCtx.Done():
 		}
-		rt.executeDetached(child, state, execution)
+		rt.executeDetached(child, state, execution, authority, authorityErr)
 	}()
 	return toolResult{content: BackgroundRunningToolResult(child.id)}
 }
@@ -142,8 +147,11 @@ type discardDetachedEvents struct{}
 
 func (discardDetachedEvents) Emit(context.Context, Event) error { return nil }
 
-func (rt *Runtime) executeDetached(child *childTask, st *turnState, execution DetachedExecution) {
-	taskErr := st.ctx.Err()
+func (rt *Runtime) executeDetached(child *childTask, st *turnState, execution DetachedExecution, authority *detachedAuthority, authorityErr error) {
+	taskErr := authorityErr
+	if taskErr == nil {
+		taskErr = st.ctx.Err()
+	}
 	if taskErr == nil {
 		_, taskErr = st.lifecycle.startChild(child, map[string]any{"name": child.agent.Name, "role": child.agent.Role, "model": child.completion.Model, "parent_id": child.agent.ParentID})
 	}
@@ -173,7 +181,16 @@ func (rt *Runtime) executeDetached(child *childTask, st *turnState, execution De
 	rt.mu.Lock()
 	writer := rt.writer
 	rt.mu.Unlock()
-	if writer != nil {
+	if authority != nil {
+		if st.ctx.Err() != nil {
+			taskErr = errors.Join(taskErr, authority.revoke(st.ctx))
+		}
+		if err := authority.finish(st.ctx, completion); err != nil {
+			completion.CostUnknown = true
+			completion.Status = StatusFailed
+			taskErr = errors.Join(taskErr, err)
+		}
+	} else if writer != nil {
 		recordCtx, cancel := context.WithTimeout(context.WithoutCancel(st.ctx), FinalizationGrace)
 		_ = writer.Write(recordCtx, RecordFromCompletion(completion, st.req.UserID))
 		cancel()
@@ -201,6 +218,18 @@ func (rt *Runtime) finishDetachedUsage(ctx context.Context, completion *Completi
 	}
 	completion.UsageCost = &summary
 	completion.CostUnknown = summary.Status != "complete"
+	if !completion.CostUnknown {
+		total := float64(0)
+		for _, amount := range summary.Totals {
+			cost, err := strconv.ParseFloat(amount.Amount, 64)
+			if err != nil || amount.Currency != "USD" {
+				completion.CostUnknown = true
+				return
+			}
+			total += cost
+		}
+		completion.CostUSD = total
+	}
 }
 
 func (rt *Runtime) CancelDetached(userID, workspaceID, chatID, taskID string) bool {

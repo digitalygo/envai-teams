@@ -51,3 +51,12 @@ it('keeps the immutable failed terminal snapshot while late GET cost evidence re
     DB::table('execution_turn_journal')->where('turn_id', $completion->id)->update(['team_id' => 'other-team']);
     $this->getJson($endpoint)->assertSuccessful()->assertJsonPath('data.terminal_snapshot', null);
 });
+
+it('keeps detached completion accounting without exposing task terminal snapshots in the turn contract', function (): void {
+    $completion = Completion::factory()->create(['cost_usd' => 0.5, 'status' => 'failed']);
+    $snapshot = ['status' => 'failed', 'error' => 'task failed'];
+    DB::table('execution_turn_journal')->insert(['execution_kind' => 'task', 'turn_id' => $completion->id, 'user_id' => $completion->user_id, 'workspace_id' => $completion->workspace_id, 'chat_id' => $completion->chat_id, 'team_id' => $completion->team_id, 'status' => 'failed', 'started_at' => $completion->started_at, 'finished_at' => $completion->finished_at, 'terminal_event_type' => 'task.failed', 'terminal_payload' => json_encode($snapshot, JSON_THROW_ON_ERROR), 'created_at' => now(), 'updated_at' => now()]);
+    $endpoint = '/api/v1/workspaces/'.$completion->workspace_id.'/chats/'.$completion->chat_id.'/completions/'.$completion->id;
+    $this->actingAs(User::query()->findOrFail($completion->user_id))->withHeaders(['X-Envai-Contract-Version' => '3']);
+    $this->getJson($endpoint)->assertSuccessful()->assertJsonPath('data.cost_usd', 0.5)->assertJsonPath('data.status', 'failed')->assertJsonPath('data.terminal_snapshot', null);
+});
