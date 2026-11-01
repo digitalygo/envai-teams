@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { billingCurrencySchema, billingReasonSchema } from './billing';
 import { ChatTransportError } from './errors';
 
 const identifier = (prefix: string) =>
@@ -34,7 +35,7 @@ const envelopeSchema = z.object({
   chat_id: identifier('cht'),
   turn_id: turnId.nullable(),
   agent: agentSchema.nullable(),
-  type: z.string().regex(/^[a-z][a-z0-9]*([.][a-z][a-z0-9]*)*$/),
+  type: z.string().regex(/^[a-z][a-z0-9_]*([.][a-z][a-z0-9_]*)*$/),
   data: object,
 });
 
@@ -51,6 +52,24 @@ const toolFields = {
   kind: z.enum(['server', 'client', 'knowledge', 'code']),
   args: object,
 };
+const billingMoneyField = z
+  .string()
+  .max(31)
+  .regex(/^(0|[1-9][0-9]*)(\.[0-9]+)?$/);
+const billingLimitFields = {
+  reason: billingReasonSchema,
+  scope: z.enum(['project', 'api_key']),
+  currency: billingCurrencySchema,
+  reset_at: z.iso.datetime({ offset: true }).max(64).nullable().optional(),
+  amount: billingMoneyField.optional(),
+  remaining: billingMoneyField.optional(),
+};
+const billingCreditFields = {
+  reason: billingReasonSchema,
+  scope: z.literal('company'),
+  currency: billingCurrencySchema,
+};
+
 const compactingFields = {
   turn_id: turnId.optional(),
   reason: z.string().optional(),
@@ -177,6 +196,8 @@ const eventDataSchemas = {
     reason: z.string(),
   }),
   'approval.expire': z.object({ approval_id: z.string() }),
+  'billing.limit_reached': z.object(billingLimitFields),
+  'billing.credit_exhausted': z.object(billingCreditFields),
 };
 
 type EventKind = keyof typeof eventDataSchemas;
@@ -205,13 +226,14 @@ export function parseChatEvent(value: unknown): ChatEvent {
   const kind = event.type as EventKind;
   const data = eventDataSchemas[kind].safeParse(event.data);
   const ping = kind === 'ping';
+  const billing = kind === 'billing.limit_reached' || kind === 'billing.credit_exhausted';
   const requiresAgent =
     kind.startsWith('agent.') || kind === 'approval.request' || kind === 'approval.expire';
   if (
     !data.success ||
     (ping
       ? event.seq !== 0 || event.turn_id !== null
-      : event.seq === 0 || event.turn_id === null) ||
+      : event.seq === 0 || (!billing && event.turn_id === null)) ||
     (requiresAgent ? event.agent === null : event.agent !== null) ||
     ('turn_id' in event.data && event.data.turn_id !== event.turn_id)
   ) {

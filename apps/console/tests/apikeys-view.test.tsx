@@ -5,13 +5,17 @@ import { useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import apikeysMessages from '../messages/it/apikeys.json';
+import billingMessages from '../messages/it/billing.json';
+import { fixtureKeySpendLimit } from './apikeys-fixtures';
 import { ApiKeysView } from '@/components/apikeys/api-keys-view';
 import { ApiError } from '@/lib/api/errors';
 import { useSession } from '@/lib/auth/hooks';
+import { getApiKeySpendLimit, updateApiKeySpendLimit } from '@/lib/billing/service';
 import { apiKeysQueryKey, createApiKey, listApiKeys, revokeApiKey } from '@/lib/apikeys/service';
 import type { ApiKeyMetadata } from '@/lib/apikeys/schemas';
 import { confirmNavigationLeave } from '@/lib/tenancy/navigation-guard';
 import { ProjectProvider } from '@/lib/tenancy/project-context';
+import { managementQueryKey } from '@/lib/tenancy/query-keys';
 import {
   createProvidersWrapper,
   createTestQueryClient,
@@ -57,6 +61,19 @@ vi.mock('@/lib/apikeys/service', async () => {
 const mockedlistApiKeys = vi.mocked(listApiKeys);
 const mockedCreate = vi.mocked(createApiKey);
 const mockedRevoke = vi.mocked(revokeApiKey);
+
+vi.mock('@/lib/billing/service', async () => {
+  const actual =
+    await vi.importActual<typeof import('@/lib/billing/service')>('@/lib/billing/service');
+  return {
+    ...actual,
+    getApiKeySpendLimit: vi.fn(),
+    updateApiKeySpendLimit: vi.fn(),
+  };
+});
+
+const mockedGetApiKeySpendLimit = vi.mocked(getApiKeySpendLimit);
+const mockedUpdateApiKeySpendLimit = vi.mocked(updateApiKeySpendLimit);
 
 vi.mock('@/lib/auth/hooks', async () => {
   const actual = await vi.importActual<typeof import('@/lib/auth/hooks')>('@/lib/auth/hooks');
@@ -1410,5 +1427,499 @@ describe('ApiKeysView navigation guard', () => {
       pending.resolve(createdKey);
     });
     confirm.mockRestore();
+  });
+});
+
+function limitActionLabelFor(name: string): string {
+  return apikeysMessages.list.limitActionKey.replace('{name}', name);
+}
+
+const limitAmountLabel = () => screen.getByLabelText(apikeysMessages.create.limit.amount);
+const limitResetModeLabel = () => screen.getByLabelText(apikeysMessages.create.limit.resetMode);
+
+describe('ApiKeysView initial key limit', () => {
+  it('shows the compact limit fieldset and sends an explicit zero cap', async () => {
+    const user = userEvent.setup();
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockImplementation(createSuccess());
+    renderApiKeysView();
+
+    await openCreateDialog(user);
+    expect(limitAmountLabel()).toBeInTheDocument();
+    expect(screen.getByLabelText(apikeysMessages.create.limit.resetMode)).toHaveValue('none');
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'chiave-zero');
+    await user.type(limitAmountLabel(), '0');
+    await user.click(createSubmitButton());
+
+    await screen.findByLabelText(apikeysMessages.reveal.tokenLabel);
+    expect(mockedCreate).toHaveBeenCalledWith({
+      projectId: testProject.id,
+      body: {
+        name: 'chiave-zero',
+        expires_at: '30d',
+        spend_limit: { amount: '0.000000000000', reset: null },
+      },
+      onToken: expect.any(Function),
+    });
+  });
+
+  it('omits spend_limit when the limit amount is left blank', async () => {
+    const user = userEvent.setup();
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockImplementation(createSuccess());
+    renderApiKeysView();
+
+    await openCreateDialog(user);
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'chiave-libera');
+    await user.selectOptions(limitResetModeLabel(), 'calendar');
+    await user.selectOptions(limitResetModeLabel(), 'none');
+    await user.click(createSubmitButton());
+
+    await screen.findByLabelText(apikeysMessages.reveal.tokenLabel);
+    expect(mockedCreate).toHaveBeenCalledWith({
+      projectId: testProject.id,
+      body: { name: 'chiave-libera', expires_at: '30d' },
+      onToken: expect.any(Function),
+    });
+  });
+
+  it('sends the calendar reset schedule in the create body', async () => {
+    const user = userEvent.setup();
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockImplementation(createSuccess());
+    renderApiKeysView();
+
+    await openCreateDialog(user);
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'chiave-ciclo');
+    await user.type(limitAmountLabel(), '25,50');
+    await user.selectOptions(limitResetModeLabel(), 'calendar');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.limit.unit), 'week');
+    fireEvent.change(screen.getByLabelText(apikeysMessages.create.limit.every), {
+      target: { value: '2' },
+    });
+    fireEvent.change(screen.getByLabelText(apikeysMessages.create.limit.anchor), {
+      target: { value: '2026-11-01T09:00' },
+    });
+    await user.selectOptions(
+      screen.getByLabelText(apikeysMessages.create.limit.timezone),
+      'Europe/Rome',
+    );
+    await user.click(createSubmitButton());
+
+    await screen.findByLabelText(apikeysMessages.reveal.tokenLabel);
+    expect(mockedCreate).toHaveBeenCalledWith({
+      projectId: testProject.id,
+      body: {
+        name: 'chiave-ciclo',
+        expires_at: '30d',
+        spend_limit: {
+          amount: '25.500000000000',
+          reset: {
+            unit: 'week',
+            every: 2,
+            anchor_at: '2026-11-01T09:00:00Z',
+            timezone: 'Europe/Rome',
+          },
+        },
+      },
+      onToken: expect.any(Function),
+    });
+  });
+
+  it('blocks the create on invalid limit values without posting', async () => {
+    const user = userEvent.setup();
+    mockedlistApiKeys.mockResolvedValue([]);
+    renderApiKeysView();
+
+    await openCreateDialog(user);
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'non-valida');
+    await user.type(limitAmountLabel(), '9,12345678901234');
+    await user.click(createSubmitButton());
+
+    expect(screen.getByText(apikeysMessages.create.limit.errors.limitAmountInvalid)).toBeVisible();
+    expect(screen.getByText(apikeysMessages.create.errors.summary)).toBeInTheDocument();
+    expect(limitAmountLabel()).toHaveFocus();
+    expect(mockedCreate).not.toHaveBeenCalled();
+
+    fireEvent.change(limitAmountLabel(), { target: { value: '5' } });
+    await user.selectOptions(limitResetModeLabel(), 'calendar');
+    fireEvent.change(screen.getByLabelText(apikeysMessages.create.limit.every), {
+      target: { value: '0' },
+    });
+    await user.click(createSubmitButton());
+
+    expect(screen.getByText(apikeysMessages.create.limit.errors.limitEveryInvalid)).toBeVisible();
+    expect(screen.getByText(apikeysMessages.create.limit.errors.limitAnchorRequired)).toBeVisible();
+    expect(mockedCreate).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText(apikeysMessages.create.limit.every), {
+      target: { value: '1' },
+    });
+    fireEvent.change(screen.getByLabelText(apikeysMessages.create.limit.anchor), {
+      target: { value: '2026-11-01T09:00' },
+    });
+    fireEvent.change(screen.getByLabelText(apikeysMessages.create.limit.timezone), {
+      target: { value: 'Mars/Phobos' },
+    });
+    await user.click(createSubmitButton());
+
+    expect(
+      screen.getByText(apikeysMessages.create.limit.errors.limitTimezoneInvalid),
+    ).toBeVisible();
+    expect(mockedCreate).not.toHaveBeenCalled();
+  });
+
+  it('keeps the draft and shows nested server errors beside the limit fields', async () => {
+    const user = userEvent.setup();
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockRejectedValue(
+      new ApiError('validation', 422, {
+        'spend_limit.amount': ['Tetto oltre il massimo consentito.'],
+        'spend_limit.reset.unit': ['Unità non valida.'],
+        'spend_limit.reset.every': ['Frequenza non valida.'],
+        'spend_limit.reset.anchor_at': ['Inizio non valido.'],
+        'spend_limit.reset.timezone': ['Fuso orario non valido.'],
+      }),
+    );
+    renderApiKeysView();
+
+    await openCreateDialog(user);
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'con-limiti');
+    await user.type(limitAmountLabel(), '10');
+    await user.selectOptions(limitResetModeLabel(), 'calendar');
+    fireEvent.change(screen.getByLabelText(apikeysMessages.create.limit.every), {
+      target: { value: '2' },
+    });
+    fireEvent.change(screen.getByLabelText(apikeysMessages.create.limit.anchor), {
+      target: { value: '2026-11-01T09:00' },
+    });
+    await user.click(createSubmitButton());
+
+    expect(await screen.findByText('Tetto oltre il massimo consentito.')).toBeVisible();
+    expect(screen.getByText('Unità non valida.')).toBeVisible();
+    expect(screen.getByText('Frequenza non valida.')).toBeVisible();
+    expect(screen.getByText('Inizio non valido.')).toBeVisible();
+    expect(screen.getByText('Fuso orario non valido.')).toBeVisible();
+    expect(limitAmountLabel()).toHaveValue('10');
+    expect(screen.getByLabelText(apikeysMessages.create.name)).toHaveValue('con-limiti');
+    expect(screen.queryByLabelText(apikeysMessages.reveal.tokenLabel)).toBeNull();
+  });
+
+  it('maps a bare spend_limit server error to the amount field', async () => {
+    const user = userEvent.setup();
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockRejectedValue(
+      new ApiError('validation', 422, { spend_limit: ['Limite non applicabile.'] }),
+    );
+    renderApiKeysView();
+
+    await openCreateDialog(user);
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'chiave-limite');
+    await user.type(limitAmountLabel(), '10');
+    await user.click(createSubmitButton());
+
+    expect(await screen.findByText('Limite non applicabile.')).toBeVisible();
+    expect(screen.getByLabelText(apikeysMessages.create.name)).toHaveValue('chiave-limite');
+  });
+
+  it('hides the fieldset for assigned company members and creates an ordinary key', async () => {
+    const user = userEvent.setup();
+    setTenancyMock({
+      companies: [[{ ...testCompany, role: 'user' }]],
+      projects: [[testProject]],
+    });
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockImplementation(createSuccess());
+    renderApiKeysView();
+
+    await openCreateDialog(user);
+    expect(screen.queryByLabelText(apikeysMessages.create.limit.amount)).toBeNull();
+    expect(screen.queryByRole('group', { name: apikeysMessages.create.limit.title })).toBeNull();
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'chiave-utente');
+    await user.click(createSubmitButton());
+
+    await screen.findByLabelText(apikeysMessages.reveal.tokenLabel);
+    expect(mockedCreate).toHaveBeenCalledWith({
+      projectId: testProject.id,
+      body: { name: 'chiave-utente', expires_at: '30d' },
+      onToken: expect.any(Function),
+    });
+  });
+
+  it('shows the fieldset to global super admins without a company admin role', async () => {
+    const user = userEvent.setup();
+    const superUser = { ...testUser, is_super_admin: true };
+    setTenancyMock({
+      companies: [[{ ...testCompany, role: 'user' }]],
+      projects: [[testProject]],
+    });
+    mockedlistApiKeys.mockResolvedValue([]);
+    renderApiKeysView(superUser);
+
+    await openCreateDialog(user);
+    expect(limitAmountLabel()).toBeVisible();
+  });
+
+  it('sends an ordinary body when the company role demotes before submit', async () => {
+    const user = userEvent.setup();
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockImplementation(createSuccess());
+    const view = renderApiKeysView();
+
+    await openCreateDialog(user);
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'chiave-caduta');
+    await user.type(limitAmountLabel(), '5');
+    act(() => {
+      view.queryClient.setQueryData(managementQueryKey(null, 'companies'), [
+        { ...testCompany, role: 'user' },
+      ]);
+    });
+    await waitFor(() =>
+      expect(screen.queryByLabelText(apikeysMessages.create.limit.amount)).toBeNull(),
+    );
+    await user.click(createSubmitButton());
+
+    await screen.findByLabelText(apikeysMessages.reveal.tokenLabel);
+    expect(mockedCreate).toHaveBeenCalledWith({
+      projectId: testProject.id,
+      body: { name: 'chiave-caduta', expires_at: '30d' },
+      onToken: expect.any(Function),
+    });
+  });
+
+  it('reveals the token created with a limit when the company role demotes mid-flight', async () => {
+    const user = userEvent.setup();
+    const logSpies = installLogSpies();
+    const pending = deferred<ApiKeyMetadata>();
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockImplementation(createDeferredWithToken(pending.promise));
+    const view = renderApiKeysView();
+
+    await openCreateDialog(user);
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'chiave-creata');
+    await user.type(limitAmountLabel(), '5');
+    await user.click(createSubmitButton());
+    act(() => {
+      view.queryClient.setQueryData(managementQueryKey(null, 'companies'), [
+        { ...testCompany, role: 'user' },
+      ]);
+    });
+
+    await act(async () => {
+      pending.resolve(createdKey);
+    });
+    await act(async () => {});
+
+    expect(await screen.findByDisplayValue(syntheticToken)).toBeInTheDocument();
+    expect(mockedCreate).toHaveBeenCalledWith({
+      projectId: testProject.id,
+      body: expect.objectContaining({
+        spend_limit: { amount: '5.000000000000', reset: null },
+      }),
+      onToken: expect.any(Function),
+    });
+    expectTokenAbsentEverywhere(view.queryClient, logSpies);
+    logSpies.forEach((spy) => spy.mockRestore());
+  });
+
+  it('ignores nested limit errors from a create that settles after the scope changes', async () => {
+    const user = userEvent.setup();
+    setTenancyMock({
+      companies: [[testCompany], [secondaryCompany]],
+      projectsByCompany: {
+        [testCompany.id]: [[testProject]],
+        [secondaryCompany.id]: [[secondaryProject]],
+      },
+    });
+    let rejectCreate!: (error: unknown) => void;
+    const createPromise = new Promise<ApiKeyMetadata>((_resolve, reject) => {
+      rejectCreate = reject;
+    });
+    mockedlistApiKeys.mockResolvedValue([]);
+    mockedCreate.mockImplementationOnce(() => createPromise);
+    const view = renderApiKeysView();
+
+    await openCreateDialog(user);
+    await user.type(screen.getByLabelText(apikeysMessages.create.name), 'chiave-stantia');
+    await user.type(limitAmountLabel(), '5');
+    await user.click(createSubmitButton());
+
+    navigation.searchParams = new URLSearchParams(
+      `company=${secondaryCompany.id}&project=${secondaryProject.id}`,
+    );
+    await act(async () => {
+      view.rerender(
+        <ProjectProvider user={testUser}>
+          <ApiKeysView />
+        </ProjectProvider>,
+      );
+    });
+    await act(async () => {
+      rejectCreate(
+        new ApiError('validation', 422, { 'spend_limit.amount': ['Tetto non valido.'] }),
+      );
+    });
+    await act(async () => {});
+
+    expect(screen.queryByText('Tetto non valido.')).toBeNull();
+    expect(screen.queryByRole('dialog', { name: apikeysMessages.create.title })).toBeNull();
+    expect(document.body.textContent).not.toContain(syntheticToken);
+  });
+
+  it('guards navigation with a dirty limit draft', async () => {
+    const user = userEvent.setup();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    mockedlistApiKeys.mockResolvedValue([]);
+    renderApiKeysView();
+
+    await openCreateDialog(user);
+    await user.type(limitAmountLabel(), '5');
+
+    expect(confirmNavigationLeave()).toBe(false);
+    expect(confirm).toHaveBeenCalledWith(apikeysMessages.create.leaveWarning);
+    confirm.mockRestore();
+  });
+});
+
+describe('ApiKeysView key limit dialog', () => {
+  it('reads the limit only for the explicitly selected key', async () => {
+    const user = userEvent.setup();
+    mockedlistApiKeys.mockResolvedValue([activeKey, createdKey]);
+    mockedGetApiKeySpendLimit.mockResolvedValue(fixtureKeySpendLimit());
+    renderApiKeysView();
+
+    await screen.findByText('ci-deploy');
+    expect(mockedGetApiKeySpendLimit).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: limitActionLabelFor('ci-deploy') }));
+    expect(
+      await screen.findByRole('dialog', { name: apikeysMessages.list.limitDialogTitle }),
+    ).toBeInTheDocument();
+    expect(mockedGetApiKeySpendLimit).toHaveBeenCalledTimes(1);
+    expect(mockedGetApiKeySpendLimit).toHaveBeenCalledWith({
+      projectId: testProject.id,
+      apiKeyId: activeKey.id,
+      allowedKeyIds: [activeKey.id],
+      signal: expect.anything(),
+    });
+
+    fireEvent(
+      screen.getByRole('dialog', { name: apikeysMessages.list.limitDialogTitle }),
+      new Event('cancel', { cancelable: true }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: apikeysMessages.list.limitDialogTitle }),
+      ).toBeNull(),
+    );
+
+    await user.click(screen.getByRole('button', { name: limitActionLabelFor('nuova-chiave') }));
+    await screen.findByRole('dialog', { name: apikeysMessages.list.limitDialogTitle });
+    expect(mockedGetApiKeySpendLimit).toHaveBeenCalledTimes(2);
+    expect(mockedGetApiKeySpendLimit).toHaveBeenLastCalledWith({
+      projectId: testProject.id,
+      apiKeyId: createdKey.id,
+      allowedKeyIds: [createdKey.id],
+      signal: expect.anything(),
+    });
+  });
+
+  it('shows the read-only editor when the server denies management', async () => {
+    const user = userEvent.setup();
+    mockedlistApiKeys.mockResolvedValue([activeKey]);
+    mockedGetApiKeySpendLimit.mockResolvedValue(fixtureKeySpendLimit({ can_manage: false }));
+    renderApiKeysView();
+
+    await screen.findByText('ci-deploy');
+    await user.click(screen.getByRole('button', { name: limitActionLabelFor('ci-deploy') }));
+
+    expect(await screen.findByText(billingMessages.limits.readOnlyNote)).toBeVisible();
+    expect(screen.queryByRole('button', { name: billingMessages.limits.editAction })).toBeNull();
+  });
+
+  it('updates the cap of the selected key through the billing editor', async () => {
+    const user = userEvent.setup();
+    mockedlistApiKeys.mockResolvedValue([activeKey]);
+    mockedGetApiKeySpendLimit.mockResolvedValue(fixtureKeySpendLimit());
+    mockedUpdateApiKeySpendLimit.mockResolvedValue(
+      fixtureKeySpendLimit({ amount: '75.000000000000' }),
+    );
+    renderApiKeysView();
+
+    await screen.findByText('ci-deploy');
+    await user.click(screen.getByRole('button', { name: limitActionLabelFor('ci-deploy') }));
+    const dialog = await screen.findByRole('dialog', {
+      name: apikeysMessages.list.limitDialogTitle,
+    });
+    await user.click(
+      within(dialog).getByRole('button', { name: billingMessages.limits.editAction }),
+    );
+    const amount = within(dialog).getByLabelText(billingMessages.limits.amountLabel);
+    await user.clear(amount);
+    await user.type(amount, '75');
+    await user.click(
+      within(dialog).getByRole('button', { name: billingMessages.limits.saveAction }),
+    );
+
+    expect(await screen.findByText(billingMessages.limits.saved)).toBeVisible();
+    expect(mockedUpdateApiKeySpendLimit).toHaveBeenCalledTimes(1);
+    expect(mockedUpdateApiKeySpendLimit).toHaveBeenCalledWith({
+      projectId: testProject.id,
+      apiKeyId: activeKey.id,
+      allowedKeyIds: [activeKey.id],
+      update: { amount: '75.000000000000', reset: null },
+    });
+  });
+
+  it('ignores a deferred limit save that settles after the scope changes', async () => {
+    const user = userEvent.setup();
+    setTenancyMock({
+      companies: [[testCompany], [secondaryCompany]],
+      projectsByCompany: {
+        [testCompany.id]: [[testProject]],
+        [secondaryCompany.id]: [[secondaryProject]],
+      },
+    });
+    const pending = deferred<ReturnType<typeof fixtureKeySpendLimit>>();
+    mockedlistApiKeys.mockResolvedValue([activeKey]);
+    mockedGetApiKeySpendLimit.mockResolvedValue(fixtureKeySpendLimit());
+    mockedUpdateApiKeySpendLimit.mockImplementationOnce(() => pending.promise);
+    const view = renderApiKeysView();
+
+    await screen.findByText('ci-deploy');
+    await user.click(screen.getByRole('button', { name: limitActionLabelFor('ci-deploy') }));
+    const dialog = await screen.findByRole('dialog', {
+      name: apikeysMessages.list.limitDialogTitle,
+    });
+    await user.click(
+      within(dialog).getByRole('button', { name: billingMessages.limits.editAction }),
+    );
+    const amount = within(dialog).getByLabelText(billingMessages.limits.amountLabel);
+    await user.clear(amount);
+    await user.type(amount, '75');
+    await user.click(
+      within(dialog).getByRole('button', { name: billingMessages.limits.saveAction }),
+    );
+    expect(mockedUpdateApiKeySpendLimit).toHaveBeenCalledTimes(1);
+
+    navigation.searchParams = new URLSearchParams(
+      `company=${secondaryCompany.id}&project=${secondaryProject.id}`,
+    );
+    await act(async () => {
+      view.rerender(
+        <ProjectProvider user={testUser}>
+          <ApiKeysView />
+        </ProjectProvider>,
+      );
+    });
+    await act(async () => {
+      pending.resolve(fixtureKeySpendLimit({ amount: '75.000000000000' }));
+    });
+    await act(async () => {});
+
+    expect(
+      screen.queryByRole('dialog', { name: apikeysMessages.list.limitDialogTitle }),
+    ).toBeNull();
+    expect(screen.queryByText(billingMessages.limits.saved)).toBeNull();
   });
 });

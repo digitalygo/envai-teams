@@ -27,6 +27,8 @@ export function ApiKeysView() {
   }
 
   const user = sessionView.user;
+  const canConfigureLimit =
+    user.email_verified && (user.is_super_admin || context.company?.role === 'admin');
 
   return (
     <div className="flex flex-col gap-8">
@@ -47,6 +49,7 @@ export function ApiKeysView() {
           scope={scope}
           scopeKey={context.scopeKey ?? ''}
           userId={user.id}
+          canConfigureLimit={canConfigureLimit}
           keys={keysQuery.data ?? []}
         />
       )}

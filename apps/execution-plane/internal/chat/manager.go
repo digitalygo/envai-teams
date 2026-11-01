@@ -89,6 +89,7 @@ type Config struct {
 	ParentLiveness      auth.ChatParentChecker
 	LifecycleContext    context.Context
 	ParentCheckInterval time.Duration
+	Billing             AdmissionChecker
 }
 
 // DefaultIdleEvictAfter is the idle eviction window: a chat whose last

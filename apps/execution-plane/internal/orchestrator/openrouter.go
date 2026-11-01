@@ -47,6 +47,7 @@ type OpenRouterClient struct {
 	apiKey          string
 	baseURL         string
 	files           FileResolver
+	billing         BillingLedger
 }
 
 func (c *OpenRouterClient) SetFileResolver(resolver FileResolver) {
@@ -73,6 +74,21 @@ func (c *OpenRouterClient) Chat(ctx context.Context, model string, messages []Me
 	if err != nil {
 		return ProviderResponse{}, err
 	}
+	intent, err := c.beginUsage(ctx, model)
+	if err != nil {
+		if c.billingEnabled() {
+			return out, mapBillingError(err)
+		}
+		return out, err
+	}
+	reservation, resErr := c.reserveFor(ctx, intent, "chat")
+	if resErr != nil {
+		c.recordDeniedCall(ctx, intent, resErr, &out)
+		return out, resErr
+	}
+	if err := applySpendBounds(&wire, reservation); err != nil {
+		return out, errors.Join(err, c.releaseNoCallReservation(ctx, intent, reservation, &out))
+	}
 	reqBody, err := json.Marshal(wire)
 	if err != nil {
 		return ProviderResponse{}, fmt.Errorf("provider: build chat request: %w", err)
@@ -84,11 +100,7 @@ func (c *OpenRouterClient) Chat(ctx context.Context, model string, messages []Me
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
 
-	intent, err := c.beginUsage(ctx, model)
-	if err != nil {
-		return out, err
-	}
-	defer c.finishUsage(ctx, intent, &out, &err)
+	defer c.finishUsage(ctx, intent, reservation, &out, &err)
 	httpResp, err := c.httpClient.Do(httpReq)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -123,6 +135,21 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 	if err != nil {
 		return out, err
 	}
+	intent, err := c.beginUsage(ctx, model)
+	if err != nil {
+		if c.billingEnabled() {
+			return out, mapBillingError(err)
+		}
+		return out, err
+	}
+	reservation, resErr := c.reserveFor(ctx, intent, "chat_stream")
+	if resErr != nil {
+		c.recordDeniedCall(ctx, intent, resErr, &out)
+		return out, resErr
+	}
+	if err := applySpendBounds(&wire, reservation); err != nil {
+		return out, errors.Join(err, c.releaseNoCallReservation(ctx, intent, reservation, &out))
+	}
 	reqBody, err := json.Marshal(wire)
 	if err != nil {
 		return out, fmt.Errorf("provider: build chat request: %w", err)
@@ -134,11 +161,7 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
 
-	intent, err := c.beginUsage(ctx, model)
-	if err != nil {
-		return out, err
-	}
-	defer c.finishUsage(ctx, intent, &out, &err)
+	defer c.finishUsage(ctx, intent, reservation, &out, &err)
 	httpResp, err := c.httpClient.Do(httpReq)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -460,6 +483,7 @@ type wireChatRequest struct {
 	StreamOptions map[string]any              `json:"stream_options,omitempty"`
 	Provider      *openrouter.ProviderRouting `json:"provider"`
 	Plugins       []wirePlugin                `json:"plugins,omitempty"`
+	MaxTokens     *int                        `json:"max_tokens,omitempty"`
 }
 
 type chatOptions struct {

@@ -1,0 +1,222 @@
+---
+type: logic
+priority: critical
+area: billing
+---
+
+# Company credit, top-ups, and spend limits
+
+## Purpose & context
+
+Envai Teams needs a prepaid money model. A company owns one euro wallet. Paid work consumes it at the effective provider cost, projects and API keys can carry spend caps, and the company can top it up through Stripe, manually or automatically. This directive is the normative authority for the wallet, the pricing convention, caps and their resets, reservations and settlement, Stripe top-ups and the automatic top-up, the money channel between the planes, the two ATP billing events, the typed HTTP error, role rights, privacy and media retention, and rollout.
+
+The business outcomes are defined in [Company credit and spend limits expectation](../../expectations/billing/EXP-company-credit-and-spend-limits.md). The execution plans are `substrate/traces/plans/2026-10-30-company-credit-billing.md` and, for statistical model-median LLM reservations, `substrate/traces/plans/2026-11-01-model-median-credit-reservations.md`, whose baselines are the authority for phasing and evidence. Where this directive touches an area owned by another directive, the touch is minimal and stated there:
+
+- [Company and project tenancy directive](../auth/DRC-envai-company-project-tenancy.md) for principals, the permission matrix, attribution, and media aggregates.
+- [Control and execution plane directive](../infrastructure/DRC-envai-aaas-control-execution-plane.md) for schema authority, Go grants, Redis, and rollout order.
+- [Chat execution model directive](../streaming/DRC-envai-aaas-chat-execution-model.md) and [Streaming interface directive](../streaming/DRC-envai-aaas-streaming-interface.md) for chats, turns, and ATP v3.
+- [Generation-scoped media retention directive](../images/DRC-generation-scoped-media-retention.md) for the retention boundary this directive must not weaken.
+
+Status: the wallet, payments, caps, internal money channel, ATP billing events, and console screens are implemented in source and are off by default until an operator activates them (see rollout and the [billing operator guide](../../../../../docs/guides/billing.md)); statistical model-median LLM reservations are implemented and verified in source, with evidence in `substrate/traces/plans/2026-11-01-model-median-credit-reservations.md`. This directive does not claim a deployment, a verified real Stripe account or payment, or completed quality verification.
+
+## Actors and roles
+
+- **Company admin**: reads the company wallet and its transactions, tops up, configures the automatic top-up, and sets project and key caps in own company.
+- **Global super admin**: same powers on every company.
+- **Company user**: assigned to projects. Reads the remaining limits that apply to the assigned project and its keys. Cannot read the wallet, cannot top up, cannot configure the automatic top-up, and cannot set or raise any cap.
+- **Project key**: a project credential with no financial management at all. It cannot read the wallet, top up, change caps, or see sibling project consumption. It still reads events and history and still requests Stop when credit is exhausted.
+- **Human session**: may fund the wallet and manage caps when authorized. A session never starts paid AI work. Funding is not spending.
+- **Laravel control plane**: sole owner of money. It holds wallet, caps, reservations, ledger, and Stripe state.
+- **Go gateway**: asks Laravel for admission and settlement. It holds no money grants.
+- **Stripe**: external payment and tax provider. Its objects are verified, never trusted from the browser.
+
+No new role is created. The tenancy permission matrix gains the financial operations above as an explicit extension, not as a new principal.
+
+## Implementation requirements
+
+### Wallet and money primitives
+
+- One wallet per company, denominated in EUR. Projects and keys have caps, never separate wallets, and setting a cap moves no funds.
+- Amounts are exact decimals with 12 fractional digits (`NUMERIC(30,12)` compatible). Never use `float`. Never round per token or per call to cents. Stripe amounts use minor units.
+- The wallet tracks posted balance, active reservations, and available (posted minus reservations). Entries are append-only movements with idempotency keys. A correction is a compensating movement, never an edit or delete.
+
+### Provider cost convention
+
+- The numeric value of a provider cost in USD is the numeric value of the EUR cost. No exchange rate, no foreign exchange source, no `exchangeRates` table, and no conversion step exist. For example, a provider cost of `0.003` USD is charged as `0.003` EUR.
+- There is no margin on consumption. Envai revenue is the top-up fee only.
+- EUR provider costs are unchanged. Costs in any other currency are not treated as 1:1 automatically: they stay unpriced for wallet purposes and, while billing is enabled, the paid step that would incur them fails closed or is held as unknown until a separate decision exists. The currency question is closed and is not reopened here.
+- The original provider cost observation (amount and currency, for example USD) is retained as observed and is never rewritten as EUR. The wallet movement records the EUR amount derived by the numeric rule and points to the original observation.
+- Each cost category has one canonical source. Wallet debits never sum `completions` and `ai_invocations` projections of the same work. The float rollup used for turn totals is never a debit source.
+
+### Top-up fee and tax
+
+- A manual or automatic top-up requests a nominal credit amount. The fee is 550 basis points of that nominal amount, applied to top-ups only, rounded half-up to the cent. The customer pays nominal plus fee, plus VAT.
+- Examples: nominal `100.00` credit costs `105.50` plus VAT (fee `5.50`). Nominal `10.00` credit costs `10.55` plus VAT (fee `0.55`).
+- The wallet receives only the nominal amount. Fee and VAT are never spendable credit.
+- VAT is computed by Stripe Tax from the configured tax setup. No fixed rate such as 22 percent is coded or assumed.
+- Every top-up freezes the fee policy version, the paid amount, the nominal credit, the fee, and the tax at creation. A later policy change never reprices a started payment.
+- Refunds and disputes are compensating movements. They never erase history. A reversal that cannot be reconciled leaves a conservative, visible financial state, not an invented formula.
+
+### Stripe top-ups
+
+- Manual top-up is a one-off Checkout payment in EUR, created by Laravel for an authorized company admin or super admin, with CSRF on the human endpoint. No subscription is used.
+- The browser never declares a payment successful, and the success redirect credits nothing.
+- A dedicated public webhook authenticates by Stripe signature over the raw body and a bounded timestamp window, in place of CSRF on that route only. It stores the event durably, answers quickly, and processes asynchronously.
+- Credit is posted once per payment object, not once per event identifier. Amount, currency, customer, test or live mode, and the link to the local top-up are verified. Only a payment that is actually paid credits the wallet. `no_payment_required`, processing, and pending payments do not.
+- Duplicate, concurrent, and out-of-order deliveries never duplicate credit.
+- Payloads, card data, and secrets are never logged or stored beyond what reconciliation needs. Transport is an approved split. The official Stripe SDK (`stripe/stripe-php` 22.1.0, API version `2026-09-30.endive`) is used for webhook raw body signature verification. Ordinary Stripe REST calls use the Laravel `Http` client with a pinned `Stripe-Version` header, so the existing global HTTP isolation and `Http::fake()` keep tests from making any live call. The SDK is not used for those calls because its global static `ApiRequestor` HTTP client cannot be faked through Laravel `Http` (it would bypass the test guard) and is unsafe to share across requests under FrankenPHP. No custom cryptography is added. Not every Stripe API request goes through the SDK.
+
+### Automatic top-up
+
+- Opt-in, off by default, and company-scoped. Enabling and disabling are explicit actions by an authorized human, with documented off-session consent (when it charges, how the amount is determined, how to cancel).
+- Amount is at least `10` EUR nominal. Threshold is at least `5` EUR nominal. A balance equal to the threshold has not crossed it. Only a posted balance strictly below the threshold triggers.
+- The trigger observes the posted balance, not available-after-reservations. A provisional hold never causes a charge.
+- A downward crossing of the posted balance opens one episode. At most one automatic top-up is pending per company. Webhooks, redirects, toggles, and credits never chain further charges. A top-up that leaves the balance below threshold does not charge again until a new downward crossing re-arms the episode, and the interface reports the remaining shortfall.
+- Enabling while the posted balance is already below threshold states the possible first charge in the consent.
+- Disabling blocks new authorizations and cancels queued work that has not been authorized. A payment already sent to Stripe may still succeed, and a successful payment is credited exactly once even after the option was disabled. The transition into submitting is serialized with the toggle.
+- The off-session payment method requires valid consent. Authentication required (SCA), unknown outcome, or failure never advance credit, never retry in a loop, and stay visible with an authenticated recovery path.
+- The automatic top-up minimums are not applied to manual top-ups.
+
+### Spend caps
+
+- Caps exist at two levels, project and API key. A cap is absent, or an explicit amount. Zero is an explicit cap of zero, not unlimited.
+- A cap resets on a calendar (hour, day, week, or month, positive frequency, anchor, IANA timezone) or never resets and is then a forever cumulative cap.
+- Periods are computed or recorded entities, not a column zeroed by a cron. Missed periods during downtime grant no extension and no double renewal. A reservation belongs to the period in which it was authorized, and a late settlement updates that period.
+- A cap counts only new financial consumption from its activation. No backfill of earlier observed costs.
+- Changing an amount never clears consumed spend. Changing the calendar keeps the current period and adopts the new schedule at the next future boundary. Lowering a cap below spent plus reserved blocks new reservations and never cancels cost already authorized.
+- A cap reset never touches the wallet, and wallet top-ups never reset a cap.
+- Every new spend must be covered at once by company available credit, the project cap remainder, and the paying key cap remainder, in one transaction with locks in a stable order. A new key never recreates company credit or project remainder.
+- Only company admins and super admins set, change, or raise caps. Assigned users read the limits that apply to them and never raise their own. Keys never manage caps.
+- The existing no cumulative per-chat budget rule is unchanged. Wallet and caps are scoped to company, project, and key, never to the sum of one chat history.
+
+### Reservation and settlement
+
+- Every paid step reserves before it pays and settles after it observes: orchestrator and subagent model calls, compaction, title generation, billed tools, Sprites, wiki, attachment conversion, and media. Not only the first message.
+- A reservation covers a verifiable maximum cost or an explicit bounded rate, with one explicit exception: OpenRouter LLM invocations (orchestrator, subagent, compaction, and title generation through the shared client) reserve a statistical model-median estimate instead of the full context-window theoretical maximum. Billed tools, Sprites, non-LLM wiki and attachment conversion work, and media keep verified maximum or explicit bounded-rate quotes and fail closed when unquotable while billing is enabled. A refusal creates no turn and no completion and never invokes the provider.
+- For OpenRouter LLM invocations, the reservation hold is the exact 12-decimal (`NUMERIC(30,12)`) standard median of all-time known actual request costs for `requested_model` (middle value for odd sample counts, exact arithmetic mean of the two middle values rounded half-up at the 12th decimal for even sample counts; never `float` arrays or `double precision` `percentile_cont`). Samples come only from completed or terminated LLM invocations deduplicated to one canonical observation per invocation using `SourceBindingValidator` precedence, accepting only `provider_reported` observations with a non-null, non-negative amount in `USD` or `EUR` under 1:1 numeric parity. If an invocation's canonical observation is unknown or in an unsupported currency, it is excluded without falling back to an older favorable observation on the same invocation. Quotes, holds, estimates, tool calls, media, and non-LLM work are never sampled. No `2x` multiplier, global markup, or consumption margin is applied.
+- When `requested_model` has no valid canonical samples, the LLM reservation hold falls back to exactly `1` EUR (`1.000000000000` EUR). Missing LLM medians never fail closed, and the `1` EUR fallback is a provisional hold only, never a customer price, minimum charge, or free credit. When a model's computed median is `0`, that zero is a valid sample result (not missing data and never replaced by the `1` EUR fallback): the reservation uses the existing technical minimum hold of `0.000000000001` EUR while settlement still records an actual cost of `0` EUR without charging the epsilon. Unavailable model catalog metadata, missing provider pricing metadata, or invalid provider technical bounds (`max_tokens`, `max_price`) still fail closed as before.
+- Model medians are stored in a shared server-side aggregate cache with a 6-hour TTL and no new database table or migration. On cache miss, the service recomputes from persisted canonical observations so cold starts use existing history; query errors never become a `0` EUR hold. The scheduled command `billing:compute-model-medians` refreshes the cache every six hours (`everySixHours()->onOneServer()->withoutOverlapping()`). Aggregated model cost statistics are internal server data only and are never exposed through customer APIs.
+- The wallet retains reserved credit (`reserved_amount` in storage and `reserved` in wallet JSON), and the internal quote contract retains the historical field name `max_amount` for protocol compatibility. For LLM quotes, `max_amount` carries the estimated reservation hold (median or `1` EUR fallback), not a guaranteed maximum final cost, while provider technical bounds (`max_tokens`, `max_price`) remain separate and unchanged.
+- Admission check and reservation creation across the company wallet, project cap, and API key cap execute atomically in the same distributed PostgreSQL critical section. Locking serializes admission and hold commitment only, never the model inference itself, and introduces no separate concurrency feature. For example, with `1.00` EUR available and a `0.70` EUR model median, one request holds `0.70` EUR and concurrent parallel requests requiring `0.70` EUR see `0.30` EUR available and are atomically rejected until capacity changes.
+- An existing reservation freezes its hold amount at admission. Retries or replays of the same intent reuse the frozen hold and never recompute it or open a second hold when the median cache refreshes or expires.
+- Settlement uses the actual cost from the canonical source, idempotently, even when the actual cost exceeds the reservation hold (for example, a `0.70` EUR hold settling at `50.00` EUR actual cost). When actual cost is below the hold, only the verified excess of the reservation is released; when actual cost exceeds the hold, the full actual cost is debited against the wallet, project cap, and key cap.
+- An unknown cost is not zero and is never settled at the model median or the `1` EUR fallback. A hold with unknown outcome is never freed by TTL, client loss, or end of turn. Recovery never repeats a provider call to learn its cost.
+- Attribution is immutable per turn: project and paying key are fixed at admission, as the tenancy directive defines.
+- The posted balance may become technically negative only through costs already incurred (an actual cost above its reservation, or a reversal). It is reconciled and signaled. A negative or empty wallet never allows a new reservation.
+
+### Internal money channel
+
+- Laravel is the sole money owner. The gateway never receives money DML grants, no money table is added to the Go role, and the gateway never talks to Stripe.
+- Go calls Laravel over a dedicated internal HMAC channel with its own secret, separate from the cron and wiki service secrets and never reused from a public key. The channel is not exposed by the edge.
+- Each call is source-bound: it carries the project and key provenance plus the proof of the originating work (intent, claim, fence, turn, or operation), and Laravel revalidates tenant and fence. A declared project alone is never proof. Replays are rejected or return the original result. Anything not provably bound fails closed.
+- An unavailable channel blocks new paid operations only. It never blocks reads, SSE, Stop, or settlement of work already admitted.
+
+### Media
+
+- Reservations and per-generation contribution markers live inside the ephemeral generation graph. While the graph lives, the wallet and caps are updated by difference.
+- After purge, only the allowed aggregate by project, key, UTC day, currency, and category survives, with exact totals and counters of priced and unknown observations.
+- No persistent per-generation financial ledger, hash, or replacement opaque identifier exists. A permanent per-generation journal, even without its identifier, is forbidden.
+- Unknown holds on media are never auto-released as a side effect of purge. Purge is never delayed to reconstruct a bill.
+
+### ATP v3 events and HTTP error
+
+- Two new additive v3 event types: `billing.limit_reached` (scope `project` or `api_key`, currency EUR, nullable `reset_at`) and `billing.credit_exhausted` (company credit unavailable). Reasons distinguish a truly exhausted balance, temporarily reserved funds, and credit that is positive but insufficient for the next step, and never claim a false balance.
+- The event is emitted in the existing chat, never in a new chat. Before admission, `turn_id` is null and no fake completion exists. Mid-turn, the real turn ID is used. The event never replaces the single terminal event of an admitted turn and adds no second terminal.
+- `events.json`, capabilities, the decoder, the reducer, and trace sanitization are updated. `events-v2.json` stays frozen and unchanged.
+- The HTTP response for a refused admission is a typed `402`, never `401` or `403`. It does not revoke the key and never triggers an automatic retry. A message that failed for funds is not retried automatically after a top-up.
+- The decision and its identifier are durable. ATP buffering is not the ledger. Notification deduplication and replay limits at restart are defined without claiming guarantees the transport lacks.
+- Reads, SSE, and Stop stay available at zero credit. Payloads to a project key never include the balance or consumption of sibling projects.
+
+### Customer payload privacy
+
+- New customer-facing payloads expose final prices, credit amounts, and VAT only. They never expose provider cost, fee derivation, margin, or internal breakdown. Internal accounting keeps those. Earlier observation contracts keep their meaning.
+
+### Console and API surface
+
+- Company credit page, top-up, automatic top-up, and cap editors for project and key are the approved console surface (phase 5 of the user-approved plan), implemented and off by default until operator activation, and use only the financial rights enumerated in this directive, with no new roles, no human-started paid AI, and no unrelated UI. They use only real endpoints and never show invented values. Each new Laravel endpoint is action-first, generated with the repository generator, with one YouTrack issue per endpoint.
+- The console never starts paid work from these screens. Opening or rendering anything sends no message.
+
+### Rollout
+
+- The feature is off by default in versioned configuration, and initial code delivery did not modify the demo. That code-only boundary is not a permanent ban on operator activation: under explicit user authorization for the local demo (`APP_ENV=local`, Compose project `envai-console-demo-20261022`), a private rollout profile under `/home/lorenzo/.cache/envai-demo-billing-20261030` is prepared and not yet promoted or activated, with no real Stripe configuration or webhook tunnel started. Bounded activation is permitted after taking private custom-format backups of the two preserved demo databases (`console_demo` and `envai_fake_filesystem`, never the disposable Pest `testing` database) and recording only backup targets and PDO/database aggregate metadata (never actual dump content), applying only the two incremental billing schema migrations with no database reset, reseed, free credit, or changes to users, passwords, roles, permissions, or API keys, preserving the shared database cache, database queue, HMAC secret, non-root `queue` and `scheduler` workers, and existing data, and keeping shipped defaults outside the demo `false`. Laravel (`billing.enabled`) and Go (`BILLING_ENABLED`) gates must enable together so existing companies start with automatic top-up off and zero credit, where new paid admissions return typed `402` while reads, SSE, and Stop still work; Stripe stays test-only (`livemode = false`, with no live account login or payment performed), and the deployment flag `billing_payments.enabled` (`BILLING_PAYMENTS_ENABLED`) may be set to `true` while payment readiness remains false (`enabled: true` and `payments_configured: false` in the wallet JSON response) until Stripe test credentials, the webhook secret, `stripe.tax_code`, and checkout and setup URLs are set.
+- Schema changes are incremental Laravel migrations, schema only. Test data uses seeders, which stay a no-op outside local environments.
+- No exchange-rate or foreign exchange schema exists.
+
+## Inputs & outputs
+
+### Inputs
+
+| Input | Source | Notes |
+| --- | --- | --- |
+| Top-up request (nominal credit) | Authorized human session | Nominal is credit, fee and VAT are added |
+| Automatic top-up configuration | Authorized human session | Enabled, amount at least 10, threshold at least 5, payment method reference, consent |
+| Cap configuration | Authorized human session | Amount or absent, reset calendar or none |
+| Admission, reserve, settle, release | Go gateway over the internal channel | Source-bound, HMAC signed, replay safe |
+| Stripe webhook | Stripe | Signature on raw body, timestamp window |
+
+### Outputs
+
+| Output | Audience | Content |
+| --- | --- | --- |
+| Wallet and transactions | Company admins, super admins | Nominal credit, final amounts, VAT, movements |
+| Remaining limits | Assigned users, admins | Caps and residuals for their scope |
+| `billing.limit_reached` | Chat subscribers | Scope, EUR, nullable `reset_at`, reason |
+| `billing.credit_exhausted` | Chat subscribers | Reason, no sibling balances |
+| Typed `402` | Caller of a refused admission | Distinct code, no revocation |
+
+## Edge / failure cases
+
+| Scenario | Expected result |
+| --- | --- |
+| Provider cost `0.003` USD | Wallet debit `0.003` EUR, original USD observation unchanged |
+| Provider cost in another currency | Not auto 1:1, failing closed or held as unknown |
+| Cap of zero | Blocks new spend, distinct from no cap |
+| Balance equal to threshold | No automatic top-up |
+| Two workers cross the threshold together | One pending automatic top-up for the company |
+| Top-up leaves balance below threshold | No chained charge until a new downward crossing |
+| Disabled while submitting is queued | Queued work cancelled, a payment already sent is credited once |
+| SCA required or unknown outcome | No credit, visible state, no loop |
+| Duplicate or reordered webhook | Credit posted once per payment |
+| Late settlement after cap reset | Counts in the reservation period |
+| LLM model with known canonical cost history | Reserves exact 12-decimal `requested_model` median (for example `0.70` EUR on a `1.00` EUR balance leaves `0.30` EUR and atomically rejects parallel `0.70` EUR calls) |
+| LLM model with no canonical cost samples | Reserves exact `1.000000000000` EUR fallback without failing closed; unavailable model/pricing metadata still fails closed |
+| LLM model with computed median `0` | Reserves `0.000000000001` EUR technical epsilon, settles actual `0` EUR without charging epsilon |
+| Retry or replay after median cache refresh | Reuses the frozen reservation hold without recomputing or creating a second hold |
+| Unknown cost on a hold | Hold stays open, never freed by TTL and never charged at the median or `1` EUR fallback |
+| Actual cost above reservation (for example `0.70` EUR hold, `50.00` EUR actual) | Full actual cost debited on wallet and caps, technical negative balance recorded and signaled, no new reservation allowed |
+| Refused before admission | Event with null `turn_id`, `402`, no completion, no provider call |
+| Credit exhausted mid-turn | Event with the real turn ID, no extra terminal event |
+| Money channel unavailable | New paid steps refused, reads, SSE, Stop work |
+| Media purge with an unknown hold | Aggregate survives, hold not auto-released |
+| Top-up after a failed message | Message not resent |
+
+## Acceptance criteria
+
+- [ ] Numeric parity holds: `0.003` USD debits `0.003` EUR with exact 12 digit decimals, the original USD observation is retained unchanged, and no exchange rate, foreign exchange source, or schema exists.
+- [ ] Other currencies are never automatically treated as 1:1, and completions plus invocations of the same work are never summed twice.
+- [ ] A `100.00` nominal top-up costs `105.50` plus VAT and a `10.00` nominal top-up costs `10.55` plus VAT, the wallet receives only nominal credit, and no fixed 22 percent rate exists in code.
+- [ ] A top-up credits once per payment object under duplicate, concurrent, and out-of-order webhooks, and never on redirect, `no_payment_required`, or pending status.
+- [ ] Automatic top-up is opt-in, enforces minimums 10 and 5, triggers only strictly below threshold on the posted balance, runs one pending attempt per company, never chains, credits an already sent payment once after disable, and never advances credit on SCA, unknown, or failure.
+- [ ] Caps exist for project and key with calendar reset or none, zero differs from absent, a reset never touches the wallet, and only admins and super admins change them.
+- [ ] Every paid step reserves before paying and settles the actual canonical cost idempotently; OpenRouter LLM calls reserve the exact 12-decimal canonical `requested_model` median (cached server-side for 6 hours with cold recompute and refreshed by `billing:compute-model-medians` every six hours on one server without overlapping, using `0.000000000001` EUR epsilon when the median is `0`) or an exact `1` EUR fallback when no samples exist, keep reserved credit and internal `max_amount` (as estimated hold for LLM, separate from `max_tokens` and `max_price`), freeze existing holds across retries, atomically reject parallel admissions that exceed remaining balance or caps, debit full actual cost when consumption exceeds the hold (such as `0.70` EUR held and `50.00` EUR actual), and never charge unknown holds at the median or fallback or free them by TTL.
+- [ ] A refusal before admission emits one event with null `turn_id`, returns typed `402`, creates no completion or provider call, and a mid-turn event carries the real turn ID without a second terminal event.
+- [ ] Reads, SSE, and Stop remain available at zero credit, and no payload leaks sibling balances or provider cost.
+- [ ] The gateway has no money grants, uses only the dedicated HMAC source-bound channel, and fails closed on any unbound call.
+- [ ] Media keeps no per-generation financial record after purge, only the allowed aggregate.
+- [ ] `events-v2.json` is unchanged and the feature is off by default until explicit configuration.
+- [ ] Bounded local demo activation (`envai-console-demo-20261022`, prepared in `/home/lorenzo/.cache/envai-demo-billing-20261030` and not yet promoted) backs up the two preserved demo databases (`console_demo` and `envai_fake_filesystem`, never the disposable Pest `testing` database) and records only backup targets and PDO/database snapshot metadata (not dump content) first, runs only the two incremental billing migrations with zero provider or payment calls, and preserves all existing users, passwords, roles, permissions, projects, keys, cache/queue/HMAC worker settings, and data without reset, reseed, or free credit.
+- [ ] Postflight on an activated local demo confirms Laravel (`billing.enabled`) and Go (`BILLING_ENABLED`) gates are enabled together while shipped defaults outside the demo remain `false`, unfunded companies with automatic top-up off receive typed `402` on new paid work while reads, SSE, and Stop continue to work, and enabling `billing_payments.enabled` in test mode (`livemode = false`) leaves payment readiness false (`enabled: true` and `payments_configured: false` in the wallet JSON) until Stripe test secrets, `stripe.tax_code`, and return URLs are supplied.
+
+## Constraints / non-goals
+
+- No per-chat budget, no per-project or per-key wallet, no subscription credit, no free credit, and no consumption margin.
+- No new role, no key that manages money, and no paid work started by a session.
+- No automatic retry of paid messages after a top-up.
+- No exchange-rate, foreign exchange, or ECB schema or feed, and no reopening of the currency question.
+- No demo fixture reset, no unrequested demo mutation outside the explicitly authorized local demo activation (`envai-console-demo-20261022`), no real payment, and no credential in this directive.
+- No claim of production deployment, verified real Stripe account operation, or live payment.
+
+## Open questions
+
+- Reversal formulas for partial refunds and disputes beyond the conservative state described above.
+- Stripe processing fee treatment in company reporting.

@@ -4096,6 +4096,439 @@ paths:
                 $ref: '#/components/schemas/Error'
         '422':
           $ref: '#/components/responses/ValidationError'
+  /companies/{company_id}/billing/wallet:
+    get:
+      operationId: getCompanyBillingWallet
+      summary: Read the company prepaid wallet
+      description: 'Company admins and the global super admin read the single EUR wallet, active reservations,
+        available balance, payment readiness and automatic top-up state. No project header is required. When
+        payments are disabled the response is an explicit capability with enabled false, never an invented balance.
+        Internal fee derivation, provider cost and margin are not exposed.
+
+        '
+      tags:
+      - Billing
+      security:
+      - session: []
+      parameters:
+      - $ref: '#/components/parameters/CompanyId'
+      responses:
+        '200':
+          description: Wallet or an explicit disabled capability
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BillingWalletResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+  /companies/{company_id}/billing/transactions:
+    get:
+      operationId: listCompanyBillingTransactions
+      summary: List wallet movements
+      description: 'Admins read append-only wallet movements for the company. Top-up rows carry nominal credit,
+        final paid amount and VAT; provider cost, fee derivation and source observations stay internal. The
+        disabled feature returns an empty page without reading billing tables.
+
+        '
+      tags:
+      - Billing
+      security:
+      - session: []
+      parameters:
+      - $ref: '#/components/parameters/CompanyId'
+      - $ref: '#/components/parameters/PageQuery'
+      - $ref: '#/components/parameters/PerPageQuery'
+      responses:
+        '200':
+          description: Paginated company transactions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BillingTransactionCollection'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /companies/{company_id}/billing/top-up-quotes:
+    post:
+      operationId: quoteCompanyBillingTopup
+      summary: Quote a manual top-up
+      description: 'Returns nominal credit, amount before tax, the frozen quote version and the pending Stripe
+        Tax status. The fee is included in the amount before tax and is not a separate customer field. Quoting
+        moves no money.
+
+        '
+      tags:
+      - Billing
+      security:
+      - session: []
+      parameters:
+      - $ref: '#/components/parameters/CompanyId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BillingTopupQuoteRequest'
+      responses:
+        '200':
+          description: Top-up quote
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BillingTopupQuoteResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '402':
+          $ref: '#/components/responses/BillingErrorResponse'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '419':
+          description: CSRF token mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /companies/{company_id}/billing/top-ups:
+    post:
+      operationId: createCompanyBillingTopup
+      summary: Start a manual Checkout top-up
+      description: 'Persists the local pending attempt before any Stripe call, creates a one-off EUR Checkout
+        Session with automatic Stripe Tax, server tax code and an idempotency key derived from the local attempt.
+        The redirect credits nothing: only an authoritative paid object may post the nominal credit.
+
+        '
+      tags:
+      - Billing
+      security:
+      - session: []
+      parameters:
+      - $ref: '#/components/parameters/CompanyId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BillingTopupRequest'
+      responses:
+        '200':
+          description: Checkout created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BillingTopupCheckoutResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '402':
+          $ref: '#/components/responses/BillingErrorResponse'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '409':
+          $ref: '#/components/responses/ConflictError'
+        '419':
+          description: CSRF token mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/BillingErrorResponse'
+  /companies/{company_id}/billing/payment-methods/setup:
+    post:
+      operationId: setupCompanyBillingPaymentMethod
+      summary: Start an off-session payment method setup
+      description: 'Creates a setup-mode Checkout Session for an authorized company admin with versioned consent,
+        company billing address and tax id collection. The response returns a local setup reference and the
+        hosted URL; card data and client secrets are never returned or persisted.
+
+        '
+      tags:
+      - Billing
+      security:
+      - session: []
+      parameters:
+      - $ref: '#/components/parameters/CompanyId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BillingPaymentMethodSetupRequest'
+      responses:
+        '200':
+          description: Setup created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BillingPaymentMethodSetupResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '402':
+          $ref: '#/components/responses/BillingErrorResponse'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '409':
+          $ref: '#/components/responses/ConflictError'
+        '419':
+          description: CSRF token mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/BillingErrorResponse'
+  /companies/{company_id}/billing/auto-recharge:
+    put:
+      operationId: updateCompanyAutoRecharge
+      summary: Configure the automatic top-up
+      description: 'Enables or disables the opt-in automatic top-up with versioned consent, nominal amount at
+        least 10 and threshold at least 5. Disabling blocks new authorizations and cancels unsent queued work.
+        A payment already sent may still be credited once after disable.
+
+        '
+      tags:
+      - Billing
+      security:
+      - session: []
+      parameters:
+      - $ref: '#/components/parameters/CompanyId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BillingAutoRechargeUpdateRequest'
+      responses:
+        '200':
+          description: Automatic top-up state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BillingAutoRechargeResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '402':
+          $ref: '#/components/responses/BillingErrorResponse'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '419':
+          description: CSRF token mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /billing/webhooks/stripe:
+    post:
+      operationId: receiveStripeBillingWebhook
+      summary: Receive a Stripe billing webhook
+      description: 'The only public billing route. Authenticates the raw body with the official Stripe SDK over
+        the Stripe-Signature header and a bounded timestamp window instead of CSRF. Stores durable inbox metadata
+        only, never the payload or PII, and processes asynchronously. Duplicate, concurrent and out-of-order
+        deliveries credit once per payment object.
+
+        '
+      tags:
+      - Billing
+      security: []
+      parameters:
+      - $ref: '#/components/parameters/StripeSignatureHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Raw Stripe event; only the verified metadata and object id are retained.
+      responses:
+        '200':
+          description: Webhook accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BillingWebhookOk'
+        '400':
+          $ref: '#/components/responses/BillingErrorResponse'
+        '409':
+          $ref: '#/components/responses/BillingErrorResponse'
+        '413':
+          $ref: '#/components/responses/BillingErrorResponse'
+        '503':
+          $ref: '#/components/responses/BillingErrorResponse'
+  /projects/{project_id}/spend-limit:
+    get:
+      operationId: getProjectSpendLimit
+      summary: Read a project spend cap
+      description: 'Admins see and manage the cap; an assigned company user reads the cap that applies to the
+        project and never raises it. A project outside the caller scope answers 404.
+
+        '
+      tags:
+      - Billing
+      security:
+      - session: []
+      parameters:
+      - $ref: '#/components/parameters/ProjectIdParam'
+      responses:
+        '200':
+          description: Project cap
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BillingSpendLimitResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '402':
+          $ref: '#/components/responses/BillingErrorResponse'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+    put:
+      operationId: updateProjectSpendLimit
+      summary: Set a project spend cap
+      description: 'Admins and the global super admin set amount and reset only. Null amount removes the cap;
+        zero is an explicit zero. A lower amount never clears consumed spend and a reset never touches the
+        wallet.
+
+        '
+      tags:
+      - Billing
+      security:
+      - session: []
+      parameters:
+      - $ref: '#/components/parameters/ProjectIdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BillingSpendLimitUpdateRequest'
+      responses:
+        '200':
+          description: Project cap updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BillingSpendLimitResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '402':
+          $ref: '#/components/responses/BillingErrorResponse'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '409':
+          $ref: '#/components/responses/ConflictError'
+        '419':
+          description: CSRF token mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /api-keys/{key_id}/spend-limit:
+    get:
+      operationId: getApiKeySpendLimit
+      summary: Read an API key spend cap
+      description: 'Requires the parent X-Envai-Project-Id header and a matching key project. Admins manage the
+        cap; an assigned user reads it with can_manage false. Project keys cannot manage financial limits.
+
+        '
+      tags:
+      - Billing
+      security:
+      - session: []
+      parameters:
+      - $ref: '#/components/parameters/KeyId'
+      - $ref: '#/components/parameters/BillingProjectHeaderRequired'
+      responses:
+        '200':
+          description: API key cap
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BillingSpendLimitResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '402':
+          $ref: '#/components/responses/BillingErrorResponse'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    put:
+      operationId: updateApiKeySpendLimit
+      summary: Set an API key spend cap
+      description: 'Admins and the global super admin only, with the parent project header matching the key.
+        The body carries amount and reset only; zero is explicit and null removes the cap.
+
+        '
+      tags:
+      - Billing
+      security:
+      - session: []
+      parameters:
+      - $ref: '#/components/parameters/KeyId'
+      - $ref: '#/components/parameters/BillingProjectHeaderRequired'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BillingSpendLimitUpdateRequest'
+      responses:
+        '200':
+          description: API key cap updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BillingSpendLimitResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '402':
+          $ref: '#/components/responses/BillingErrorResponse'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '409':
+          $ref: '#/components/responses/ConflictError'
+        '419':
+          description: CSRF token mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /projects/{project_id}:
     get:
       operationId: getProject
@@ -4851,6 +5284,238 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /internal/v1/billing/admissions/check:
+    servers:
+    - url: http://control-plane
+      description: Private control-plane network only; not routed by public edge
+    x-internal: true
+    post:
+      operationId: checkAdmissionBilling
+      summary: Check billing admission
+      description: 'Internal service-to-service check before a paid step. It answers `allowed: true` for the
+        supplied project, key, workspace and chat provenance without creating an invocation, reservation or
+        completion. A refusal is a typed 402 billing error carrying the sanitized notice; it is never a fabricated
+        completion or a paid response. The check reads the stored wallet and spend caps and hardcodes no price.
+        The route is marked `x-internal`, is not part of the public `/api/v1` surface, and is never authorized by a
+        public project key or a human session. Runtime use is controlled by a deployment boolean flag that is
+        disabled by default.
+
+        '
+      tags:
+      - Internal billing
+      x-internal: true
+      security:
+      - billingServiceSignature: []
+      parameters:
+      - $ref: '#/components/parameters/BillingAudienceHeader'
+      - $ref: '#/components/parameters/BillingTimestampHeader'
+      - $ref: '#/components/parameters/BillingNonceHeader'
+      - $ref: '#/components/parameters/BillingSignatureHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalBillingAdmissionRequest'
+      responses:
+        '200':
+          description: Admission allowed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalBillingAdmissionResource'
+        '400':
+          $ref: '#/components/responses/InternalBillingErrorResponse'
+        '401':
+          $ref: '#/components/responses/InternalBillingErrorResponse'
+        '402':
+          $ref: '#/components/responses/InternalBillingNoticeErrorResponse'
+        '404':
+          $ref: '#/components/responses/InternalBillingErrorResponse'
+        '409':
+          $ref: '#/components/responses/InternalBillingErrorResponse'
+        '413':
+          $ref: '#/components/responses/InternalBillingErrorResponse'
+        '415':
+          $ref: '#/components/responses/InternalBillingErrorResponse'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/InternalBillingUnavailableResponse'
+  /internal/v1/billing/reservations:
+    servers:
+    - url: http://control-plane
+      description: Private control-plane network only; not routed by public edge
+    x-internal: true
+    post:
+      operationId: reserveBilling
+      summary: Reserve a billing hold
+      description: 'Internal service-to-service reservation of the quoted maximum for one source-bound paid step.
+        The request carries the source provenance and, when the caller holds one, the journal claim pair captured
+        from the active lease. An LLM reservation answers with canonical per-million rates and a positive token
+        bound; a tool reservation answers `max_tokens` 0 and an empty `max_price` object, and only a Sprite
+        reservation carries `tool_limits`. `max_amount` is the EUR hold, never a budget total. The claim pair is
+        stored on the reservation and must be repeated exactly at settlement and release, even after the lease
+        expires or the key is revoked. A quote or budget refusal creates no reservation and invents no amount.
+        The route is marked `x-internal`, is not part of the public `/api/v1` surface, and is never authorized by a
+        public project key or a human session. Runtime use is controlled by a deployment boolean flag that is
+        disabled by default.
+
+        '
+      tags:
+      - Internal billing
+      x-internal: true
+      security:
+      - billingServiceSignature: []
+      parameters:
+      - $ref: '#/components/parameters/BillingAudienceHeader'
+      - $ref: '#/components/parameters/BillingTimestampHeader'
+      - $ref: '#/components/parameters/BillingNonceHeader'
+      - $ref: '#/components/parameters/BillingSignatureHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalBillingReserveRequest'
+      responses:
+        '200':
+          description: Reservation held
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalBillingReservationResource'
+        '400':
+          $ref: '#/components/responses/InternalBillingErrorResponse'
+        '401':
+          $ref: '#/components/responses/InternalBillingErrorResponse'
+        '402':
+          $ref: '#/components/responses/InternalBillingNoticeErrorResponse'
+        '404':
+          $ref: '#/components/responses/InternalBillingErrorResponse'
+        '409':
+          $ref: '#/components/responses/InternalBillingErrorResponse'
+        '413':
+          $ref: '#/components/responses/InternalBillingErrorResponse'
+        '415':
+          $ref: '#/components/responses/InternalBillingErrorResponse'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/InternalBillingUnavailableResponse'
+  /internal/v1/billing/reservations/{reservation_id}/settle:
+    servers:
+    - url: http://control-plane
+      description: Private control-plane network only; not routed by public edge
+    x-internal: true
+    post:
+      operationId: settleBilling
+      summary: Settle a billing reservation
+      description: 'Internal service-to-service settlement of an existing reservation with its source identity and
+        the claim pair captured at reserve. The request never declares a cost or a prompt: the source observation
+        or the tariff captured at reserve determines the amount. The reply echoes the actual reservation id, the
+        resulting status (`settled` or `unknown`) and the threshold notices. Repeating the same settlement keeps
+        the same result. The route is marked `x-internal`, is not part of the public `/api/v1` surface, and is
+        never authorized by a public project key or a human session. Runtime use is controlled by a deployment
+        boolean flag that is disabled by default.
+
+        '
+      tags:
+      - Internal billing
+      x-internal: true
+      security:
+      - billingServiceSignature: []
+      parameters:
+      - $ref: '#/components/parameters/BillingAudienceHeader'
+      - $ref: '#/components/parameters/BillingTimestampHeader'
+      - $ref: '#/components/parameters/BillingNonceHeader'
+      - $ref: '#/components/parameters/BillingSignatureHeader'
+      - $ref: '#/components/parameters/BillingReservationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalBillingSettleRequest'
+      responses:
+        '200':
+          description: Settlement result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalBillingSettleResource'
+        '400':
+          $ref: '#/components/responses/InternalBillingErrorResponse'
+        '401':
+          $ref: '#/components/responses/InternalBillingErrorResponse'
+        '404':
+          $ref: '#/components/responses/InternalBillingErrorResponse'
+        '409':
+          $ref: '#/components/responses/InternalBillingErrorResponse'
+        '413':
+          $ref: '#/components/responses/InternalBillingErrorResponse'
+        '415':
+          $ref: '#/components/responses/InternalBillingErrorResponse'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/InternalBillingUnavailableResponse'
+  /internal/v1/billing/reservations/{reservation_id}/release:
+    servers:
+    - url: http://control-plane
+      description: Private control-plane network only; not routed by public edge
+    x-internal: true
+    post:
+      operationId: releaseBilling
+      summary: Release a billing reservation
+      description: 'Internal service-to-service release of the unused hold of an existing reservation with its
+        source identity and the claim pair captured at reserve. The reply echoes the actual reservation id with
+        status `released` and returns no notices. Repeating a release keeps the same released identity. The route
+        is marked `x-internal`, is not part of the public `/api/v1` surface, and is never authorized by a public
+        project key or a human session. Runtime use is controlled by a deployment boolean flag that is disabled by
+        default.
+
+        '
+      tags:
+      - Internal billing
+      x-internal: true
+      security:
+      - billingServiceSignature: []
+      parameters:
+      - $ref: '#/components/parameters/BillingAudienceHeader'
+      - $ref: '#/components/parameters/BillingTimestampHeader'
+      - $ref: '#/components/parameters/BillingNonceHeader'
+      - $ref: '#/components/parameters/BillingSignatureHeader'
+      - $ref: '#/components/parameters/BillingReservationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalBillingReleaseRequest'
+      responses:
+        '200':
+          description: Reservation released
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalBillingReleaseResource'
+        '400':
+          $ref: '#/components/responses/InternalBillingErrorResponse'
+        '401':
+          $ref: '#/components/responses/InternalBillingErrorResponse'
+        '404':
+          $ref: '#/components/responses/InternalBillingErrorResponse'
+        '409':
+          $ref: '#/components/responses/InternalBillingErrorResponse'
+        '413':
+          $ref: '#/components/responses/InternalBillingErrorResponse'
+        '415':
+          $ref: '#/components/responses/InternalBillingErrorResponse'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/InternalBillingUnavailableResponse'
 components:
   securitySchemes:
     bearerAuth:
@@ -4883,7 +5548,64 @@ components:
         constant time. A public project key presented as a service token is rejected. Used only by the internal
         service-to-service endpoints; callers must also carry the project and key provenance of the originating
         work and its existing proof (lease, fence, journal, turn or operation).'
+    billingServiceSignature:
+      type: apiKey
+      in: header
+      name: X-Envai-Billing-Signature
+      description: 'HMAC-SHA256 signature of the billing service request. The signed canonical string is the
+        audience, timestamp, nonce, uppercase HTTP method, raw request path and lowercase hex SHA-256 digest of the
+        exact raw request body bytes, joined with a single newline in that order. The body digest binds every byte,
+        so adding, removing or changing any field invalidates the signature. The timestamp is unix seconds and must
+        stay within 60 seconds of the server clock; the nonce is 32 lowercase hex characters and is replay protected
+        for 120 seconds. The shared secret is deployment configuration and is never published in this contract.
+        This channel is separate from public project keys and from the internal service bearer. A missing, stale,
+        replayed or mismatched signature is rejected before request validation.
+
+        '
   parameters:
+    BillingAudienceHeader:
+      name: X-Envai-Billing-Audience
+      in: header
+      required: true
+      description: Fixed billing service audience, always `envai-billing`.
+      schema:
+        type: string
+        const: envai-billing
+    BillingTimestampHeader:
+      name: X-Envai-Billing-Timestamp
+      in: header
+      required: true
+      description: Unix seconds of the signature; the control plane rejects more than 60 seconds of clock skew.
+      schema:
+        type: string
+        pattern: ^\d{1,12}$
+    BillingNonceHeader:
+      name: X-Envai-Billing-Nonce
+      in: header
+      required: true
+      description: 32 lowercase hex characters, unique per request and replay protected for 120 seconds.
+      schema:
+        type: string
+        pattern: ^[0-9a-f]{32}$
+    BillingSignatureHeader:
+      name: X-Envai-Billing-Signature
+      in: header
+      required: true
+      description: 'Lowercase hex HMAC-SHA256 over the canonical string described by the billing service signature
+        scheme; it covers the exact raw body digest and is never a public project key.
+
+        '
+      schema:
+        type: string
+        pattern: ^[0-9a-f]{64}$
+    BillingReservationId:
+      name: reservation_id
+      in: path
+      required: true
+      description: Reservation id `bres_<ulid>` returned by the reserve call.
+      schema:
+        type: string
+        pattern: ^bres_[0-9A-HJKMNP-TV-Z]{26}$
     AfterSeq:
       name: after
       in: query
@@ -5181,6 +5903,22 @@ components:
         type: string
         pattern: ^[pP][rR][jJ]_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$
         example: prj_01j5abcdefghjkmnpqrstvwxyz
+    BillingProjectHeaderRequired:
+      name: X-Envai-Project-Id
+      in: header
+      required: true
+      description: Parent project id `prj_<ulid>` for an API key spend cap; it must match the key project.
+      schema:
+        type: string
+        pattern: ^[pP][rR][jJ]_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$
+        example: prj_01j5abcdefghjkmnpqrstvwxyz
+    StripeSignatureHeader:
+      name: Stripe-Signature
+      in: header
+      required: true
+      description: Stripe webhook signature over the raw request body with a bounded timestamp window.
+      schema:
+        type: string
     ProjectSkillId:
       name: skill_id
       in: path
@@ -6859,6 +7597,496 @@ components:
           - string
           - 'null'
           maxLength: 5000
+    BillingWallet:
+      type: object
+      additionalProperties: false
+      required:
+      - company_id
+      - currency
+      - balance
+      - reserved
+      - available
+      - revision
+      - enabled
+      - payments_configured
+      - payment_method_configured
+      - auto_recharge
+      properties:
+        company_id:
+          type: string
+        currency:
+          type: string
+          const: EUR
+        balance:
+          type:
+          - string
+          - 'null'
+          pattern: ^-?[0-9]+\.[0-9]{12}$
+          description: Null only in the disabled capability response, never a fabricated zero.
+        reserved:
+          type:
+          - string
+          - 'null'
+          pattern: ^-?[0-9]+\.[0-9]{12}$
+        available:
+          type:
+          - string
+          - 'null'
+          pattern: ^-?[0-9]+\.[0-9]{12}$
+        revision:
+          type: integer
+          minimum: 0
+        enabled:
+          type: boolean
+        payments_configured:
+          type: boolean
+        payment_method_configured:
+          type: boolean
+        financial_state:
+          type:
+          - string
+          - 'null'
+          enum:
+          - normal
+          - review_required
+          - null
+          description: Null only in the disabled capability response; review_required blocks new spend without erasing booked credit.
+        financial_review_reason:
+          type:
+          - string
+          - 'null'
+          maxLength: 80
+        auto_recharge:
+          $ref: '#/components/schemas/BillingAutoRecharge'
+        capability:
+          type: object
+          additionalProperties: false
+          properties:
+            configured:
+              type: boolean
+            reason:
+              type: string
+            version:
+              type: string
+      description: 'Customer-safe wallet. No fee derivation, provider cost, margin or secret is present.'
+    BillingWalletResource:
+      type: object
+      required:
+      - data
+      properties:
+        data:
+          $ref: '#/components/schemas/BillingWallet'
+    BillingTransaction:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - kind
+      - amount
+      - currency
+      - status
+      - created_at
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          enum:
+          - consumption
+          - consumption_adjustment
+          - topup_credit
+          - topup_reversal
+          - adjustment
+        amount:
+          type: string
+          pattern: ^-?[0-9]+\.[0-9]{12}$
+        currency:
+          type: string
+          const: EUR
+        status:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        credit_amount:
+          type: string
+          pattern: ^-?[0-9]+\.[0-9]{12}$
+        amount_paid:
+          type:
+          - string
+          - 'null'
+        tax_amount:
+          type:
+          - string
+          - 'null'
+    BillingTransactionCollection:
+      type: object
+      required:
+      - data
+      - links
+      - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/BillingTransaction'
+        links:
+          type: object
+          properties:
+            first:
+              type:
+              - string
+              - 'null'
+            last:
+              type:
+              - string
+              - 'null'
+            prev:
+              type:
+              - string
+              - 'null'
+            next:
+              type:
+              - string
+              - 'null'
+        meta:
+          type: object
+          properties:
+            current_page:
+              type: integer
+            from:
+              type:
+              - integer
+              - 'null'
+            last_page:
+              type: integer
+            per_page:
+              type: integer
+            to:
+              type:
+              - integer
+              - 'null'
+            total:
+              type: integer
+    BillingTopupQuoteRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - credit_amount
+      properties:
+        credit_amount:
+          type: string
+          pattern: ^-?(?:0|[1-9][0-9]{0,17})(?:\.[0-9]{1,12})?$
+          example: '100.00'
+    BillingTopupQuote:
+      type: object
+      additionalProperties: false
+      required:
+      - credit_amount
+      - amount_before_tax
+      - currency
+      - quote_version
+      - tax_status
+      properties:
+        credit_amount:
+          type: string
+          pattern: ^-?[0-9]+\.[0-9]{12}$
+        amount_before_tax:
+          type: string
+          pattern: ^-?[0-9]+\.[0-9]{12}$
+        currency:
+          type: string
+          const: EUR
+        quote_version:
+          type: string
+        tax_status:
+          type: string
+    BillingTopupQuoteResource:
+      type: object
+      required:
+      - data
+      properties:
+        data:
+          $ref: '#/components/schemas/BillingTopupQuote'
+    BillingTopupRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - credit_amount
+      - quote_version
+      properties:
+        credit_amount:
+          type: string
+          pattern: ^-?(?:0|[1-9][0-9]{0,17})(?:\.[0-9]{1,12})?$
+        quote_version:
+          type: string
+        consent_version:
+          type:
+          - string
+          - 'null'
+    BillingTopupCheckout:
+      type: object
+      additionalProperties: false
+      required:
+      - topup_id
+      - checkout_url
+      - credit_amount
+      - amount_before_tax
+      - currency
+      - quote_version
+      - tax_status
+      properties:
+        topup_id:
+          type: string
+        checkout_url:
+          type: string
+          format: uri
+        credit_amount:
+          type: string
+        amount_before_tax:
+          type: string
+        currency:
+          type: string
+          const: EUR
+        quote_version:
+          type: string
+        tax_status:
+          type: string
+    BillingTopupCheckoutResource:
+      type: object
+      required:
+      - data
+      properties:
+        data:
+          $ref: '#/components/schemas/BillingTopupCheckout'
+    BillingPaymentMethodSetupRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - consent_version
+      properties:
+        consent_version:
+          type: string
+    BillingPaymentMethodSetup:
+      type: object
+      additionalProperties: false
+      required:
+      - setup_id
+      - checkout_url
+      - consent_version
+      properties:
+        setup_id:
+          type: string
+        checkout_url:
+          type: string
+          format: uri
+        consent_version:
+          type: string
+    BillingPaymentMethodSetupResource:
+      type: object
+      required:
+      - data
+      properties:
+        data:
+          $ref: '#/components/schemas/BillingPaymentMethodSetup'
+    BillingAutoRechargeUpdateRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - enabled
+      properties:
+        enabled:
+          type: boolean
+        amount:
+          type:
+          - string
+          - 'null'
+        threshold:
+          type:
+          - string
+          - 'null'
+        consent_version:
+          type:
+          - string
+          - 'null'
+    BillingAutoRecharge:
+      type: object
+      additionalProperties: false
+      required:
+      - enabled
+      - amount
+      - threshold
+      - state
+      - consent_version
+      properties:
+        enabled:
+          type: boolean
+        amount:
+          type: string
+        threshold:
+          type: string
+        state:
+          type: string
+          enum:
+          - disabled
+          - idle
+          - armed
+          - submitting
+          - pending
+          - unknown
+        consent_version:
+          type:
+          - string
+          - 'null'
+    BillingAutoRechargeResource:
+      type: object
+      required:
+      - data
+      properties:
+        data:
+          $ref: '#/components/schemas/BillingAutoRecharge'
+    BillingSpendLimitReset:
+      type: object
+      additionalProperties: false
+      required:
+      - unit
+      - every
+      - anchor_at
+      - timezone
+      properties:
+        unit:
+          type: string
+          enum:
+          - hour
+          - day
+          - week
+          - month
+        every:
+          type: integer
+          minimum: 1
+        anchor_at:
+          type: string
+          format: date-time
+        timezone:
+          type: string
+    BillingSpendPeriod:
+      type: object
+      additionalProperties: false
+      required:
+      - starts_at
+      - ends_at
+      - spent
+      - reserved
+      - remaining
+      - reset_version
+      properties:
+        starts_at:
+          type: string
+          format: date-time
+        ends_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        spent:
+          type: string
+        reserved:
+          type: string
+        remaining:
+          type:
+          - string
+          - 'null'
+        reset_version:
+          type: integer
+    BillingSpendLimit:
+      type: object
+      additionalProperties: false
+      required:
+      - scope
+      - scope_id
+      - project_id
+      - api_key_id
+      - amount
+      - reset
+      - period
+      - can_manage
+      properties:
+        scope:
+          type: string
+          enum:
+          - project
+          - api_key
+        scope_id:
+          type: string
+        project_id:
+          type: string
+        api_key_id:
+          type:
+          - string
+          - 'null'
+        amount:
+          type:
+          - string
+          - 'null'
+          description: Null means no cap; zero is an explicit cap of zero.
+        reset:
+          oneOf:
+          - $ref: '#/components/schemas/BillingSpendLimitReset'
+          - type: 'null'
+        period:
+          oneOf:
+          - $ref: '#/components/schemas/BillingSpendPeriod'
+          - type: 'null'
+        can_manage:
+          type: boolean
+    BillingSpendLimitResource:
+      type: object
+      required:
+      - data
+      properties:
+        data:
+          $ref: '#/components/schemas/BillingSpendLimit'
+    BillingSpendLimitUpdateRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - amount
+      - reset
+      properties:
+        amount:
+          type:
+          - string
+          - 'null'
+        reset:
+          oneOf:
+          - $ref: '#/components/schemas/BillingSpendLimitReset'
+          - type: 'null'
+    BillingWebhookOk:
+      type: object
+      required:
+      - status
+      properties:
+        status:
+          type: string
+          const: ok
+    BillingError:
+      type: object
+      required:
+      - error
+      properties:
+        error:
+          type: object
+          required:
+          - type
+          - code
+          properties:
+            type:
+              type: string
+              const: billing_error
+            code:
+              type: string
+            message:
+              type: string
     ProjectMember:
       type: object
       description: 'A project assignment. Assignments have no role: a project membership grants project access,
@@ -7584,6 +8812,578 @@ components:
           minimum: 0
         conversion:
           $ref: '#/components/schemas/AttachmentConversion'
+    InternalBillingToolLimits:
+      type: object
+      description: 'Physical execution bound carried only by a Sprite reserve response. model and Exa reservations omit
+        the field entirely. A Sprite configuration whose maximum powered milliseconds is not a positive exact integer
+        above the cleanup grace is unquotable and is refused before any paid provider call.
+
+        '
+      additionalProperties: false
+      required:
+      - max_powered_ms
+      - cleanup_grace_ms
+      properties:
+        max_powered_ms:
+          type: integer
+          exclusiveMinimum: 5000
+          description: 'Exact powered milliseconds, the minimum of the configured CPU milliseconds maximum and twice
+            the configured RAM GB milliseconds maximum. The cleanup grace is not part of this powered window.
+
+            '
+        cleanup_grace_ms:
+          type: integer
+          const: 5000
+          description: Fixed milliseconds reserved for the closing call after the powered window.
+    InternalBillingLlmRates:
+      type: object
+      description: 'Canonical model rates for an LLM reservation. Each value is an exact decimal string in the billing
+        currency per million tokens or per request. These are rates, never a budget or a total hold.
+
+        '
+      additionalProperties: false
+      required:
+      - prompt
+      - completion
+      - request
+      properties:
+        prompt:
+          type: string
+          pattern: '^(?:0|[1-9][0-9]{0,17})(?:\.[0-9]{1,12})?$'
+          description: Price per million prompt tokens
+        completion:
+          type: string
+          pattern: '^(?:0|[1-9][0-9]{0,17})(?:\.[0-9]{1,12})?$'
+          description: Price per million completion tokens
+        request:
+          type: string
+          pattern: '^(?:0|[1-9][0-9]{0,17})(?:\.[0-9]{1,12})?$'
+          description: Price per request
+    InternalBillingReservation:
+      type: object
+      description: 'Successful reserve response data for one source-bound paid step. An LLM reservation carries the
+        canonical per-million rates and a positive token bound. A tool reservation, including Exa and Sprite, carries
+        `max_tokens` 0 and an empty `max_price` object; only a Sprite reservation also carries `tool_limits`. The EUR
+        `max_amount` is the hold, not a customer budget total.
+
+        '
+      additionalProperties: false
+      required:
+      - reservation_id
+      - max_amount
+      - currency
+      - max_tokens
+      - max_price
+      - status
+      properties:
+        reservation_id:
+          type: string
+          pattern: '^bres_[0-9A-HJKMNP-TV-Z]{26}$'
+          description: Reservation id `bres_<ulid>`
+        max_amount:
+          type: string
+          pattern: '^(?:0|[1-9][0-9]{0,17})(?:\.[0-9]{1,12})?$'
+          description: Exact EUR hold for the quoted maximum
+        currency:
+          type: string
+          const: EUR
+        max_tokens:
+          type: integer
+          minimum: 0
+          description: 'LLM completion token bound. Tool reservations return 0 and use unit prices instead.
+
+            '
+        max_price:
+          oneOf:
+          - $ref: '#/components/schemas/InternalBillingLlmRates'
+          - type: object
+            additionalProperties: false
+            maxProperties: 0
+            description: Empty object for Exa and Sprite tool reservations
+        tool_limits:
+          $ref: '#/components/schemas/InternalBillingToolLimits'
+        status:
+          type: string
+          const: held
+    InternalBillingReservationResource:
+      type: object
+      required:
+      - data
+      properties:
+        data:
+          $ref: '#/components/schemas/InternalBillingReservation'
+    InternalBillingAdmissionRequest:
+      type: object
+      additionalProperties: false
+      description: 'Admission provenance for one paid step. The fields name the persisted work; none of them is a
+        user identity and none sets an amount or a price. A project id or key id alone is not proof of the parent
+        work; the control plane resolves the stored project, key, workspace and chat.
+
+        '
+      required:
+      - project_id
+      - api_key_id
+      - workspace_id
+      - chat_id
+      properties:
+        project_id:
+          type: string
+          maxLength: 40
+          description: Project id `prj_<ulid>` of the work.
+        api_key_id:
+          type: string
+          maxLength: 40
+          description: Active api key id `key_<ulid>` in the same project; never a user.
+        workspace_id:
+          type: string
+          maxLength: 40
+          description: Workspace id `wsp_<ulid>` of the chat.
+        chat_id:
+          type: string
+          maxLength: 40
+          description: Chat id `cht_<ulid>` that owns the paid step.
+    InternalBillingReserveRequest:
+      type: object
+      additionalProperties: false
+      description: 'Reserve payload accepted by the generated Laravel request and the Go client. Only validated
+        fields are present: there is no declared cost, no declared prompt and no raw body escape hatch. The claim
+        token and fence are an optional pair; when one is present the other must be present too.
+
+        '
+      required:
+      - invocation_id
+      - owner_token
+      - project_id
+      - api_key_id
+      - workspace_id
+      - origin_type
+      - origin_id
+      dependentRequired:
+        claim_token:
+        - claim_fence
+        claim_fence:
+        - claim_token
+      properties:
+        invocation_id:
+          type: string
+          maxLength: 40
+          description: Invocation id `ainv_<ulid>` of the source work.
+        owner_token:
+          type: string
+          maxLength: 80
+          description: Opaque owner token that binds the reservation to one caller.
+        project_id:
+          type: string
+          maxLength: 40
+          description: Project id `prj_<ulid>`; must match the persisted source.
+        api_key_id:
+          type: string
+          maxLength: 40
+          description: Api key id `key_<ulid>`; attribution of the paid step, never a user.
+        workspace_id:
+          type: string
+          maxLength: 40
+          description: Workspace id `wsp_<ulid>` of the source.
+        chat_id:
+          type:
+          - string
+          - 'null'
+          maxLength: 40
+          description: Optional chat id `cht_<ulid>` of the source.
+        origin_type:
+          type: string
+          enum:
+          - turn
+          - wiki_operation
+          - upload
+          description: Source kind bound to the reservation.
+        origin_id:
+          type: string
+          maxLength: 80
+          description: Persisted source id of the declared origin type.
+        claim_token:
+          type:
+          - string
+          - 'null'
+          maxLength: 80
+          description: 'Optional journal claim token captured from the active lease. The control plane stores it on
+            the reservation; settle and release must repeat the exact pair even after the lease expires or the key
+            is revoked. Provide together with claim_fence or omit both.
+
+            '
+        claim_fence:
+          type:
+          - integer
+          - 'null'
+          minimum: 1
+          description: Optional positive journal fence captured with claim_token; provide only as the same pair.
+        purpose:
+          type: string
+          maxLength: 120
+          description: Optional purpose label of the paid step.
+        operation:
+          type: string
+          maxLength: 120
+          description: Optional tool operation label of the paid step.
+    InternalBillingSettleRequest:
+      type: object
+      additionalProperties: false
+      description: 'Settle payload accepted by the generated Laravel request and the Go client. It repeats the
+        source identity and the claim pair captured at reserve. It carries no declared cost and no prompt: the
+        optional observation id selects an already recorded source amount.
+
+        '
+      required:
+      - invocation_id
+      - owner_token
+      - project_id
+      - api_key_id
+      - workspace_id
+      - origin_type
+      - origin_id
+      dependentRequired:
+        claim_token:
+        - claim_fence
+        claim_fence:
+        - claim_token
+      properties:
+        invocation_id:
+          type: string
+          maxLength: 40
+          description: Invocation id `ainv_<ulid>` of the source work.
+        owner_token:
+          type: string
+          maxLength: 80
+          description: Opaque owner token that binds the settlement to one caller.
+        project_id:
+          type: string
+          maxLength: 40
+          description: Project id `prj_<ulid>`; must match the reservation and source.
+        api_key_id:
+          type: string
+          maxLength: 40
+          description: Api key id `key_<ulid>`; attribution of the paid step, never a user.
+        workspace_id:
+          type: string
+          maxLength: 40
+          description: Workspace id `wsp_<ulid>` of the source.
+        chat_id:
+          type:
+          - string
+          - 'null'
+          maxLength: 40
+          description: Optional chat id `cht_<ulid>` of the source.
+        origin_type:
+          type: string
+          enum:
+          - turn
+          - wiki_operation
+          - upload
+          description: Source kind bound to the reservation.
+        origin_id:
+          type: string
+          maxLength: 80
+          description: Persisted source id of the declared origin type.
+        claim_token:
+          type:
+          - string
+          - 'null'
+          maxLength: 80
+          description: 'Journal claim token captured at reserve, repeated exactly here. A missing or changed pair
+            is rejected with a source mismatch.
+
+            '
+        claim_fence:
+          type:
+          - integer
+          - 'null'
+          minimum: 1
+          description: Positive journal fence captured with claim_token, repeated exactly here.
+        purpose:
+          type: string
+          maxLength: 120
+          description: Optional purpose label of the paid step.
+        operation:
+          type: string
+          maxLength: 120
+          description: Optional tool operation label of the paid step.
+        observation_id:
+          type:
+          - string
+          - 'null'
+          maxLength: 40
+          description: Optional usage cost observation id `ucob_<ulid>` that fixes the source amount.
+    InternalBillingReleaseRequest:
+      type: object
+      additionalProperties: false
+      description: 'Release payload accepted by the generated Laravel request and the Go client. It repeats the
+        source identity and the claim pair captured at reserve. It carries no declared cost, no prompt and no
+        observation: release only returns the unused hold.
+
+        '
+      required:
+      - invocation_id
+      - owner_token
+      - project_id
+      - api_key_id
+      - workspace_id
+      - origin_type
+      - origin_id
+      dependentRequired:
+        claim_token:
+        - claim_fence
+        claim_fence:
+        - claim_token
+      properties:
+        invocation_id:
+          type: string
+          maxLength: 40
+          description: Invocation id `ainv_<ulid>` of the source work.
+        owner_token:
+          type: string
+          maxLength: 80
+          description: Opaque owner token that binds the release to one caller.
+        project_id:
+          type: string
+          maxLength: 40
+          description: Project id `prj_<ulid>`; must match the reservation and source.
+        api_key_id:
+          type: string
+          maxLength: 40
+          description: Api key id `key_<ulid>`; attribution of the paid step, never a user.
+        workspace_id:
+          type: string
+          maxLength: 40
+          description: Workspace id `wsp_<ulid>` of the source.
+        chat_id:
+          type:
+          - string
+          - 'null'
+          maxLength: 40
+          description: Optional chat id `cht_<ulid>` of the source.
+        origin_type:
+          type: string
+          enum:
+          - turn
+          - wiki_operation
+          - upload
+          description: Source kind bound to the reservation.
+        origin_id:
+          type: string
+          maxLength: 80
+          description: Persisted source id of the declared origin type.
+        claim_token:
+          type:
+          - string
+          - 'null'
+          maxLength: 80
+          description: 'Journal claim token captured at reserve, repeated exactly here. A missing or changed pair
+            is rejected with a source mismatch.
+
+            '
+        claim_fence:
+          type:
+          - integer
+          - 'null'
+          minimum: 1
+          description: Positive journal fence captured with claim_token, repeated exactly here.
+        purpose:
+          type: string
+          maxLength: 120
+          description: Optional purpose label of the paid step.
+        operation:
+          type: string
+          maxLength: 120
+          description: Optional tool operation label of the paid step.
+    InternalBillingAdmissionResource:
+      type: object
+      required:
+      - data
+      properties:
+        data:
+          type: object
+          additionalProperties: false
+          required:
+          - allowed
+          properties:
+            allowed:
+              type: boolean
+              const: true
+              description: The context may start the paid step; no reservation or completion is created by the
+                check.
+    InternalBillingSettleResource:
+      type: object
+      description: 'Settlement reply: the actual reservation id, the resulting status and the threshold notices.
+        It never carries a fabricated completion or a paid response.
+
+        '
+      required:
+      - data
+      properties:
+        data:
+          type: object
+          additionalProperties: false
+          required:
+          - reservation_id
+          - status
+          - notices
+          properties:
+            reservation_id:
+              type: string
+              pattern: ^bres_[0-9A-HJKMNP-TV-Z]{26}$
+              description: Reservation id `bres_<ulid>` echoed from the path.
+            status:
+              type: string
+              enum:
+              - settled
+              - unknown
+              description: Settled when the source amount is known, unknown when it cannot be priced safely.
+            notices:
+              type: array
+              description: Threshold notices recorded by this settlement; empty when no cap was reached.
+              items:
+                $ref: '#/components/schemas/InternalBillingNotice'
+    InternalBillingReleaseResource:
+      type: object
+      description: 'Release reply: the actual reservation identity and the released status. Release returns no
+        notices and no amount.
+
+        '
+      required:
+      - data
+      properties:
+        data:
+          type: object
+          additionalProperties: false
+          required:
+          - reservation_id
+          - status
+          properties:
+            reservation_id:
+              type: string
+              pattern: ^bres_[0-9A-HJKMNP-TV-Z]{26}$
+              description: Reservation id `bres_<ulid>` echoed from the path.
+            status:
+              type: string
+              const: released
+              description: The reservation is released and its unused hold is returned.
+    InternalBillingNotice:
+      description: 'Sanitized billing notice. A company notice is amount free and reports exhausted credit; a
+        project or api key notice carries the nonnegative cap amount and the nonnegative public remaining. No
+        provider cost, fee derivation or user identity is exposed.
+
+        '
+      oneOf:
+      - $ref: '#/components/schemas/InternalBillingCompanyNotice'
+      - $ref: '#/components/schemas/InternalBillingScopedNotice'
+    InternalBillingCompanyNotice:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - type
+      - reason
+      - scope
+      - currency
+      properties:
+        id:
+          type: string
+          pattern: ^evt_[0-7][0-9A-HJKMNP-TV-Z]{25}$
+          description: Notice id `evt_<ulid>`.
+        type:
+          type: string
+          const: billing.credit_exhausted
+        reason:
+          type: string
+          minLength: 1
+          description: Stable reason code such as `credit_exhausted` or `credit_reserved`.
+        scope:
+          type: string
+          const: company
+        currency:
+          type: string
+          const: EUR
+    InternalBillingScopedNotice:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - type
+      - reason
+      - scope
+      - currency
+      - amount
+      - remaining
+      properties:
+        id:
+          type: string
+          pattern: ^evt_[0-7][0-9A-HJKMNP-TV-Z]{25}$
+          description: Notice id `evt_<ulid>`.
+        type:
+          type: string
+          const: billing.limit_reached
+        reason:
+          type: string
+          minLength: 1
+          description: Stable reason code such as `limit_reserved` or `limit_reached`.
+        scope:
+          type: string
+          enum:
+          - project
+          - api_key
+        currency:
+          type: string
+          const: EUR
+        amount:
+          type: string
+          pattern: ^(?:0|[1-9][0-9]{0,17})(?:\.[0-9]{1,12})?$
+          description: Configured cap amount in EUR as an exact decimal string.
+        remaining:
+          type: string
+          pattern: ^(?:0|[1-9][0-9]{0,17})(?:\.[0-9]{1,12})?$
+          description: Public remaining as max(0, amount - spent - reserved); never negative.
+        reset_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: Optional end of the current spend period.
+    InternalBillingError:
+      type: object
+      additionalProperties: false
+      description: 'Typed billing service error. `details` is null when no notice applies, otherwise it carries
+        exactly one sanitized notice. It is never a fabricated completion, a raw provider payload or a paid
+        response.
+
+        '
+      required:
+      - error
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required:
+          - type
+          - code
+          - details
+          properties:
+            type:
+              type: string
+              const: billing_error
+            code:
+              type: string
+              minLength: 1
+              description: Stable lower-case error code.
+            details:
+              oneOf:
+              - type: 'null'
+              - type: object
+                additionalProperties: false
+                required:
+                - notice
+                properties:
+                  notice:
+                    $ref: '#/components/schemas/InternalBillingNotice'
     Error:
       type: object
       description: Standard error envelope shared by both planes
@@ -9832,7 +11632,9 @@ components:
       type: object
       description: 'Payload to create a project api key. `user_id` and `project_id` are prohibited: the key belongs
         to the project named by the project header of the human session. `scopes` defaults to
-        `["completions:write"]` and `expires_at` defaults to `30d`.
+        `["completions:write"]` and `expires_at` defaults to `30d`. The optional `spend_limit` is applied in the
+        same transaction as the key: any refusal rolls back the key, the cap, and its period. Only a company admin
+        or a global super admin may set it; omitting it keeps the existing behavior for every authorized creator.
 
         '
       required:
@@ -9867,6 +11669,14 @@ components:
           - 90d
           - 1y
           - never
+        spend_limit:
+          $ref: '#/components/schemas/BillingSpendLimitUpdateRequest'
+          description: 'Optional initial cap for the new key. When the object is present, both `amount` and `reset`
+            are required and no other keys are accepted. `amount: "0"` is an explicit zero cap, distinct from an
+            omitted `spend_limit`. Only a company admin or a global super admin may set it. The cap and its period
+            commit atomically with the key.
+
+            '
     JwksDocument:
       type: object
       description: JSON Web Key Set of the control plane signing keys
@@ -11754,6 +13564,40 @@ components:
             error:
               type: access_denied
               message: You do not have permission to access this resource.
+    BillingErrorResponse:
+      description: Typed billing refusal or conflict
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BillingError'
+          example:
+            error:
+              type: billing_error
+              code: billing_disabled
+              message: billing disabled
+    InternalBillingErrorResponse:
+      description: Typed billing service error with a stable lower-case code and no paid side effect
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/InternalBillingError'
+    InternalBillingNoticeErrorResponse:
+      description: Typed billing refusal carrying the sanitized company, project or api key notice; never a
+        fabricated completion or a paid response
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/InternalBillingError'
+    InternalBillingUnavailableResponse:
+      description: 'Billing is disabled or unconfigured, the replay store is unavailable, or no admissible quote
+        exists for the requested source. The request fails closed, creates no reservation, and invents no amount or
+        price.
+
+        '
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/InternalBillingError'
     FileNotFoundError:
       description: The requested file or directory was not found
       content:

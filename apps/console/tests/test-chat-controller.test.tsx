@@ -1026,3 +1026,162 @@ it('erases credentials and transcript on pagehide without treating BFCache navig
   expect(view.result.current.hasCredential).toBe(false);
   expect(await view.start()).toBe(true);
 });
+
+describe('billing refusals and notices', () => {
+  const billingNotice = {
+    id: 'evt_00000000000000000000000090',
+    type: 'billing.credit_exhausted',
+    reason: 'credit_exhausted',
+    scope: 'company',
+    currency: 'EUR',
+    resetAt: null,
+    amount: null,
+    remaining: null,
+    turnId: null,
+  } as const;
+
+  const billingEvent = (
+    seq: number,
+    type: 'billing.limit_reached' | 'billing.credit_exhausted',
+    data: Record<string, unknown>,
+    options: { turn?: string | null; id?: string } = {},
+  ) =>
+    parseChatEvent({
+      v: 3,
+      id: options.id ?? `evt_${String(seq).padStart(26, '0')}`,
+      seq,
+      ts: '2026-10-24T06:00:00Z',
+      chat_id: chatId,
+      turn_id: options.turn === undefined ? turnId : options.turn,
+      agent: null,
+      type,
+      data,
+    });
+
+  it('keeps the stream ready, the notice and a known outcome after a definitive 402 refusal', async () => {
+    const fake = fakeTransport();
+    fake.transport.send.mockRejectedValue(
+      new ChatTransportError('billing', 402, false, billingNotice),
+    );
+    const view = renderChat(fake);
+    await view.start();
+    expect(await view.send('Hello team')).toBe(false);
+    expect(view.result.current).toMatchObject({
+      phase: 'ready',
+      outcomeUnknown: false,
+      canSend: true,
+      pendingMessage: null,
+      error: { kind: 'billing', outcomeUnknown: false },
+      billingNotices: [billingNotice],
+    });
+    expect(view.streams[0]!.args.signal?.aborted).toBe(false);
+    await act(async () => {});
+    expect(view.transport.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('merges the HTTP refusal notice and the duplicate stream delivery by event id', async () => {
+    const fake = fakeTransport();
+    fake.transport.send.mockRejectedValueOnce(
+      new ChatTransportError('billing', 402, false, billingNotice),
+    );
+    const view = renderChat(fake);
+    await view.start();
+    await view.send('Hello team');
+    view.emit(
+      billingEvent(
+        1,
+        'billing.credit_exhausted',
+        {
+          reason: 'credit_exhausted',
+          scope: 'company',
+          currency: 'EUR',
+        },
+        { turn: null, id: billingNotice.id },
+      ),
+    );
+    expect(view.result.current.billingNotices).toEqual([billingNotice]);
+  });
+
+  it('never drops the pending message for a pre-admission notice with a null turn id', async () => {
+    const fake = fakeTransport();
+    fake.transport.send.mockResolvedValue({ status: 'accepted', turn_id: turnId });
+    const view = renderChat(fake);
+    await view.start();
+    const submission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValueOnce(submission.promise);
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = view.result.current.send('Hello team');
+    });
+    view.emit(
+      billingEvent(
+        1,
+        'billing.credit_exhausted',
+        {
+          reason: 'credit_exhausted',
+          scope: 'company',
+          currency: 'EUR',
+        },
+        { turn: null, id: billingNotice.id },
+      ),
+    );
+    expect(view.result.current.pendingMessage).toBe('Hello team');
+    await act(async () => {
+      submission.resolve({ status: 'accepted', turn_id: turnId });
+      expect(await pending).toBe(true);
+    });
+    expect(view.result.current.pendingMessage).toBeNull();
+  });
+
+  it('keeps stop available at zero credit and ends the turn only on the authoritative terminal', async () => {
+    const fake = fakeTransport();
+    fake.transport.send.mockResolvedValue({ status: 'accepted', turn_id: turnId });
+    const view = renderChat(fake);
+    await view.start();
+    await view.send('Hello team');
+    view.emit(started(1));
+    view.emit(
+      billingEvent(
+        2,
+        'billing.credit_exhausted',
+        {
+          reason: 'credit_exhausted',
+          scope: 'company',
+          currency: 'EUR',
+        },
+        { turn: turnId, id: 'evt_00000000000000000000000091' },
+      ),
+    );
+    expect(view.result.current.canStop).toBe(true);
+    expect(view.result.current.billingNotices).toHaveLength(1);
+    await act(async () => {
+      expect(await view.result.current.stop()).toBe(true);
+    });
+    view.emit(terminal(3, 'turn.cancelled'));
+    expect(view.result.current).toMatchObject({
+      phase: 'ready',
+      outcomeUnknown: false,
+      canSend: true,
+    });
+    expect(view.result.current.transcript?.turns[0]?.status).toBe('cancelled');
+    expect(view.result.current.billingNotices).toHaveLength(1);
+  });
+
+  it('wipes notices on a scope switch and keeps the old chat untouched', async () => {
+    const fake = fakeTransport();
+    fake.transport.send.mockRejectedValue(
+      new ChatTransportError('billing', 402, false, billingNotice),
+    );
+    const view = renderChat(fake);
+    await view.start();
+    await view.send('Hello team');
+    expect(view.result.current.billingNotices).toHaveLength(1);
+    view.rerender({ ...scope, workspaceId: 'wsp_other', transport: fake.transport });
+    expect(view.result.current).toMatchObject({
+      phase: 'idle',
+      chat: null,
+      billingNotices: [],
+      outcomeUnknown: false,
+    });
+  });
+});

@@ -36,6 +36,12 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 
 func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (http.Handler, *chat.Manager, error) {
 	cfg := auth.ConfigFromEnv()
+	billing := wireBilling()
+	if bc, ok := provider.(interface {
+		SetBillingLedger(orchestrator.BillingLedger)
+	}); ok {
+		bc.SetBillingLedger(billing)
+	}
 
 	db, err := auth.NewDB(ctx, cfg.DatabaseURL)
 	if err != nil {
@@ -85,14 +91,15 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 		if account == "" {
 			account = "default"
 		}
-		_, wikiShutdown, err = wireUsage(ctx, rt, provider, pool, account)
+		_, wikiShutdown, err = wireUsage(ctx, rt, provider, pool, account, billing)
 	} else {
-		wikiShutdown, err = wireWiki(ctx, rt, provider, pool, contentGuard)
+		wikiShutdown, err = wireWiki(ctx, rt, provider, pool, contentGuard, billing)
 	}
 	if err != nil {
 		return nil, nil, err
 	}
 	mgrCfg := chat.DefaultConfig()
+	mgrCfg.Billing = billing
 	configureRouterAdapters(rt, &mgrCfg, mode)
 	mgrCfg.OnClose = wikiShutdown
 	// Event trace: every buffered event, sanitized, metadata only, written
@@ -140,6 +147,8 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 	}
 	mgr := chat.NewManager(rt, store, mgrCfg)
 	api.mgr = mgr
+	billing.notifier = mgr
+	rt.SetBillingNotifier(mgr)
 
 	r := chi.NewRouter()
 

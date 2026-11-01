@@ -1,0 +1,424 @@
+'use client';
+
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useTranslations } from 'next-intl';
+import { useEffect, useRef, useState } from 'react';
+import { useApiErrorCopy, ResourceErrorState, ResourceState } from '@/components/resource-state';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Field } from '@/components/ui/field';
+import { Input } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
+import { ApiError } from '@/lib/api/errors';
+import { formatUtcDateTime } from '@/lib/format-date';
+import {
+  emptySpendLimitFormState,
+  isSpendLimitFormDirty,
+  spendLimitFormIssues,
+  spendLimitFormStateFromSnapshot,
+  spendLimitUpdateBody,
+  timezoneOptionsWith,
+  type SpendLimitFormIssue,
+  type SpendLimitFormState,
+} from '@/lib/billing/form-state';
+import { formatMoney, moneyCompare } from '@/lib/billing/money';
+import {
+  apiKeySpendLimitQueryKey,
+  getApiKeySpendLimit,
+  getProjectSpendLimit,
+  projectSpendLimitQueryKey,
+  updateApiKeySpendLimit,
+  updateProjectSpendLimit,
+  type SpendLimitUpdate,
+} from '@/lib/billing/service';
+import type { SpendLimit } from '@/lib/billing/schemas';
+import { useDraftGuard } from '@/lib/tenancy/project-context';
+
+export type SpendLimitEditorProps = {
+  companyId: string;
+  userId: string;
+  projectId: string;
+  scopeKind: 'project' | 'api_key';
+  scopeId: string;
+  allowedKeyIds: readonly string[];
+  title: string;
+};
+
+const issueKeys: Record<SpendLimitFormIssue, string> = {
+  limitAmountInvalid: 'limitAmountInvalid',
+  limitAmountNegative: 'limitAmountNegative',
+  limitEveryInvalid: 'limitEveryInvalid',
+  limitAnchorRequired: 'limitAnchorRequired',
+  limitTimezoneInvalid: 'limitTimezoneInvalid',
+};
+
+const fallbackError = new ApiError('server');
+
+function issueError(
+  issues: SpendLimitFormIssue[],
+  candidates: SpendLimitFormIssue[],
+  translate: (key: string) => string,
+): string | undefined {
+  const detected = candidates.find((candidate) => issues.includes(candidate));
+  return detected === undefined ? undefined : translate(`errors.${issueKeys[detected]}`);
+}
+
+export function SpendLimitEditor({
+  companyId,
+  userId,
+  projectId,
+  scopeKind,
+  scopeId,
+  allowedKeyIds,
+  title,
+}: SpendLimitEditorProps) {
+  const t = useTranslations('billing.limits');
+  const queryClient = useQueryClient();
+  const scope = { companyId, userId };
+  const [formOverride, setFormOverride] = useState<SpendLimitFormState | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [issues, setIssues] = useState<SpendLimitFormIssue[]>([]);
+  const [failure, setFailure] = useState<ApiError | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [pending, setPending] = useState(false);
+  const summaryRef = useRef<HTMLDivElement>(null);
+  const scopeTokenRef = useRef(`${userId}:${companyId}:${scopeId}`);
+  useEffect(() => {
+    scopeTokenRef.current = `${userId}:${companyId}:${scopeId}`;
+  }, [userId, companyId, scopeId]);
+
+  const limitQuery = useQuery<SpendLimit, ApiError>({
+    queryKey:
+      scopeKind === 'project'
+        ? projectSpendLimitQueryKey(scope, scopeId)
+        : apiKeySpendLimitQueryKey(scope, scopeId),
+    queryFn: ({ signal }) =>
+      scopeKind === 'project'
+        ? getProjectSpendLimit({ projectId: scopeId, signal })
+        : getApiKeySpendLimit({ projectId, apiKeyId: scopeId, allowedKeyIds, signal }),
+  });
+
+  const snapshot = limitQuery.data ?? null;
+  const snapshotForm =
+    snapshot === null ? emptySpendLimitFormState() : spendLimitFormStateFromSnapshot(snapshot);
+  const form = formOverride ?? snapshotForm;
+  const dirty = formOverride !== null && isSpendLimitFormDirty(form, snapshotForm);
+  const canManage = snapshot?.can_manage ?? false;
+  const failureCopy = useApiErrorCopy(failure ?? fallbackError);
+
+  useDraftGuard({
+    dirty,
+    pending,
+    message: t('leaveWarning'),
+  });
+
+  async function submitForm(): Promise<void> {
+    const detected = spendLimitFormIssues(form);
+    setIssues(detected);
+    if (detected.length > 0) {
+      window.setTimeout(() => summaryRef.current?.focus(), 0);
+      return;
+    }
+    const body = spendLimitUpdateBody(form);
+    if (body === null) {
+      setIssues(['limitAmountInvalid']);
+      return;
+    }
+    const update: SpendLimitUpdate = { amount: body.amount, reset: body.reset };
+    setFailure(null);
+    setSaved(false);
+    const token = scopeTokenRef.current;
+    setPending(true);
+    try {
+      await (scopeKind === 'project'
+        ? updateProjectSpendLimit({ projectId: scopeId, update })
+        : updateApiKeySpendLimit({ projectId, apiKeyId: scopeId, allowedKeyIds, update }));
+      if (scopeTokenRef.current !== token) {
+        return;
+      }
+      setEditing(false);
+      setFormOverride(null);
+      setSaved(true);
+      await queryClient.invalidateQueries({
+        queryKey:
+          scopeKind === 'project'
+            ? projectSpendLimitQueryKey(scope, scopeId)
+            : apiKeySpendLimitQueryKey(scope, scopeId),
+      });
+    } catch (error) {
+      if (scopeTokenRef.current !== token) {
+        return;
+      }
+      setFailure(error instanceof ApiError ? error : new ApiError('server'));
+    } finally {
+      if (scopeTokenRef.current === token) {
+        setPending(false);
+      }
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{title}</CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-5">
+        {limitQuery.isPending ? (
+          <ResourceState variant="loading" title={t('loading')} compact />
+        ) : limitQuery.isError && limitQuery.error !== null ? (
+          <ResourceErrorState error={limitQuery.error} onRetry={() => void limitQuery.refetch()} />
+        ) : snapshot === null ? null : editing && canManage ? (
+          <form
+            className="flex flex-col gap-4"
+            noValidate
+            onSubmit={(event) => {
+              event.preventDefault();
+              void submitForm();
+            }}
+          >
+            <Field
+              id={`billing-limit-amount-${scopeId}`}
+              label={t('amountLabel')}
+              hint={t('amountHint')}
+              error={issueError(issues, ['limitAmountInvalid', 'limitAmountNegative'], (key) =>
+                t(key),
+              )}
+            >
+              {(control) => (
+                <Input
+                  {...control}
+                  name="amount"
+                  inputMode="decimal"
+                  autoComplete="off"
+                  value={form.amount}
+                  onChange={(event) => {
+                    setFormOverride({ ...form, amount: event.target.value });
+                    setIssues([]);
+                  }}
+                />
+              )}
+            </Field>
+            <Field id={`billing-limit-reset-mode-${scopeId}`} label={t('resetModeLabel')}>
+              {(control) => (
+                <Select
+                  {...control}
+                  name="resetMode"
+                  value={form.resetMode}
+                  onChange={(event) => {
+                    setFormOverride({
+                      ...form,
+                      resetMode: event.target.value === 'calendar' ? 'calendar' : 'none',
+                    });
+                    setIssues([]);
+                  }}
+                >
+                  <option value="none">{t('resetModeNone')}</option>
+                  <option value="calendar">{t('resetModeCalendar')}</option>
+                </Select>
+              )}
+            </Field>
+            {form.resetMode === 'calendar' && (
+              <>
+                <Field id={`billing-limit-unit-${scopeId}`} label={t('unitLabel')}>
+                  {(control) => (
+                    <Select
+                      {...control}
+                      name="unit"
+                      value={form.unit}
+                      onChange={(event) => {
+                        setFormOverride({
+                          ...form,
+                          unit: event.target.value as SpendLimitFormState['unit'],
+                        });
+                        setIssues([]);
+                      }}
+                    >
+                      <option value="hour">{t('resetUnit.hour')}</option>
+                      <option value="day">{t('resetUnit.day')}</option>
+                      <option value="week">{t('resetUnit.week')}</option>
+                      <option value="month">{t('resetUnit.month')}</option>
+                    </Select>
+                  )}
+                </Field>
+                <Field
+                  id={`billing-limit-every-${scopeId}`}
+                  label={t('everyLabel')}
+                  hint={t('everyHint')}
+                  error={issueError(issues, ['limitEveryInvalid'], (key) => t(key))}
+                >
+                  {(control) => (
+                    <Input
+                      {...control}
+                      name="every"
+                      inputMode="numeric"
+                      value={form.every}
+                      onChange={(event) => {
+                        setFormOverride({ ...form, every: event.target.value });
+                        setIssues([]);
+                      }}
+                    />
+                  )}
+                </Field>
+                <Field
+                  id={`billing-limit-anchor-${scopeId}`}
+                  label={t('anchorLabel')}
+                  error={issueError(issues, ['limitAnchorRequired'], (key) => t(key))}
+                >
+                  {(control) => (
+                    <Input
+                      {...control}
+                      name="anchorAt"
+                      type="datetime-local"
+                      value={form.anchorAt}
+                      onChange={(event) => {
+                        setFormOverride({ ...form, anchorAt: event.target.value });
+                        setIssues([]);
+                      }}
+                    />
+                  )}
+                </Field>
+                <Field
+                  id={`billing-limit-timezone-${scopeId}`}
+                  label={t('timezoneLabel')}
+                  error={issueError(issues, ['limitTimezoneInvalid'], (key) => t(key))}
+                >
+                  {(control) => (
+                    <Select
+                      {...control}
+                      name="timezone"
+                      value={form.timezone}
+                      onChange={(event) => {
+                        setFormOverride({ ...form, timezone: event.target.value });
+                        setIssues([]);
+                      }}
+                    >
+                      {timezoneOptionsWith(form.timezone).map((timezone) => (
+                        <option key={timezone} value={timezone}>
+                          {timezone}
+                        </option>
+                      ))}
+                    </Select>
+                  )}
+                </Field>
+                <p className="text-sm leading-relaxed text-ink-muted">{t('scheduleWarning')}</p>
+              </>
+            )}
+            <div ref={summaryRef} tabIndex={-1} className="flex flex-col gap-2 outline-none">
+              {issues.length > 0 && (
+                <p role="alert" className="text-sm leading-relaxed text-danger">
+                  {t('errors.summary')}
+                </p>
+              )}
+              {failure !== null && (
+                <p role="alert" className="text-sm leading-relaxed text-danger">
+                  {failureCopy.description}
+                </p>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-3">
+              <Button type="submit" disabled={pending}>
+                {pending ? t('savePending') : t('saveAction')}
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={pending}
+                onClick={() => {
+                  setEditing(false);
+                  setFormOverride(null);
+                  setIssues([]);
+                }}
+              >
+                {t('cancelAction')}
+              </Button>
+            </div>
+          </form>
+        ) : (
+          <div className="flex flex-col gap-4">
+            <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="flex flex-col gap-1">
+                <dt className="text-sm text-ink-muted">{t('capLabel')}</dt>
+                <dd className="flex flex-wrap items-center gap-2 text-base font-semibold text-ink">
+                  {snapshot.amount === null ? t('capNone') : formatMoney(snapshot.amount)}
+                  {snapshot.amount !== null &&
+                    moneyCompare(snapshot.amount, '0.000000000000') === 0 && (
+                      <Badge variant="neutral">{t('capZeroNote')}</Badge>
+                    )}
+                </dd>
+              </div>
+              <div className="flex flex-col gap-1">
+                <dt className="text-sm text-ink-muted">{t('resetLabel')}</dt>
+                <dd className="text-base text-ink">
+                  {snapshot.reset === null
+                    ? t('resetNone')
+                    : t('resetOf', {
+                        every: snapshot.reset.every,
+                        unit: t(`resetUnit.${snapshot.reset.unit}`),
+                      })}
+                </dd>
+              </div>
+            </dl>
+            {snapshot.period !== null && snapshot.period !== undefined && (
+              <div className="flex flex-col gap-2 rounded-lg border border-border bg-surface-muted px-4 py-3">
+                <p className="text-sm font-medium text-ink">{t('periodTitle')}</p>
+                <dl className="grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-ink-muted">{t('spentLabel')}</dt>
+                    <dd className="text-ink">{formatMoney(snapshot.period.spent)}</dd>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-ink-muted">{t('reservedLabel')}</dt>
+                    <dd className="text-ink">{formatMoney(snapshot.period.reserved)}</dd>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-ink-muted">{t('remainingLabel')}</dt>
+                    <dd className="text-ink">
+                      {snapshot.period.remaining === null || snapshot.period.remaining === undefined
+                        ? t('remainingNone')
+                        : formatMoney(snapshot.period.remaining)}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-ink-muted">{t('resetAtLabel')}</dt>
+                    <dd className="text-ink">
+                      {snapshot.period.ends_at === null || snapshot.period.ends_at === undefined
+                        ? t('resetAtNone')
+                        : (formatUtcDateTime(snapshot.period.ends_at) ?? t('resetAtNone'))}
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+            )}
+            {saved && (
+              <p role="status" className="text-sm leading-relaxed text-ink">
+                {t('saved')}
+              </p>
+            )}
+            {failure !== null && (
+              <p role="alert" className="text-sm leading-relaxed text-danger">
+                {failureCopy.description}
+              </p>
+            )}
+            {canManage ? (
+              <div>
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    setEditing(true);
+                    setFormOverride(snapshotForm);
+                    setSaved(false);
+                  }}
+                >
+                  {t('editAction')}
+                </Button>
+              </div>
+            ) : (
+              <p className="text-sm leading-relaxed text-ink-muted">{t('readOnlyNote')}</p>
+            )}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}

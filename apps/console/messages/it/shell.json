@@ -8,9 +8,13 @@
     "skills": "Skill di progetto",
     "workspace": "Workspace",
     "apikeys": "Chiavi API",
+    "projectSettings": "Impostazioni del progetto",
+    "companySettings": "Impostazioni aziendali",
     "account": "Account",
     "unavailable": "Sezione non ancora disponibile",
     "projectLabel": "Progetto",
+    "companyLabel": "Azienda",
+    "accountLabel": "Account",
     "attivita": "Attività",
     "eventi": "Eventi"
   },

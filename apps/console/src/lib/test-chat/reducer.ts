@@ -242,6 +242,9 @@ export function reduceChatEvent(state: ChatState, event: ChatEvent): ChatState {
   if (event.kind === 'unknown') {
     return next;
   }
+  if (event.kind === 'billing.limit_reached' || event.kind === 'billing.credit_exhausted') {
+    return next;
+  }
   if (event.kind === 'chat.title.updated') {
     return { ...next, title: event.data.title };
   }

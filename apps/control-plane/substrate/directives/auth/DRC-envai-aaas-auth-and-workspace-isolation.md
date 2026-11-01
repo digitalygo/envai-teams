@@ -125,7 +125,7 @@ A chat requires an explicit `team_id` fixed at creation. There is no default tea
 
 - This directive does not define the Agent Team Protocol streaming envelope. That is defined in `docs/agent-team-protocol.md` and the streaming interface directive.
 - This directive does not define team orchestration internals beyond isolation and auth.
-- This directive does not define billing invoices. It defines the per completion cost aggregation that billing consumes.
+- This directive does not define billing invoices. It defines the per completion cost aggregation that billing consumes. Company credit, top-ups, and spend caps are defined in the [company credit and spend limits directive](../billing/DRC-company-credit-and-spend-limits.md).
 - Fine grained api key capability scopes beyond the fixed `completions:write` scope remain a future auth task. This directive fixes jwt creation, rotation, revocation and the database authorization of workspace and chat ownership, not the scope matrix.
 
 ## Open questions

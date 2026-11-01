@@ -145,6 +145,18 @@ func (f *turnLifecycle) event(t string, agent *AgentRef, payload map[string]any)
 	return f.sink.Emit(f.ctx, NewEvent(t, agent, payload))
 }
 
+func (f *turnLifecycle) emitRaw(e Event) error {
+	f.emitMu.Lock()
+	defer f.emitMu.Unlock()
+	f.mu.Lock()
+	if f.closed {
+		f.mu.Unlock()
+		return nil
+	}
+	f.mu.Unlock()
+	return f.sink.Emit(f.ctx, e)
+}
+
 func (f *turnLifecycle) emitLocked(t string, agent *AgentRef, payload map[string]any) {
 	_ = f.sink.Emit(f.ctx, NewEvent(t, agent, payload))
 }

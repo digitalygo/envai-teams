@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import {
   createdApiKeyPayload,
   demoApiKey,
+  demoCompany,
   demoProject,
   demoUser,
   mockAuthApi,
@@ -27,6 +28,51 @@ const secondaryApiKey: MockApiKey = {
   revoked_at: null,
   created_at: '2026-10-02T09:00:00.000000Z',
 };
+
+const secondApiKey: MockApiKey = {
+  id: 'key_01j5demoapikey0000000second',
+  project_id: demoProject.id,
+  created_by_user_id: demoUser.id,
+  name: 'chiave-seconda',
+  scopes: ['completions:write'],
+  expires_at: null,
+  revoked_at: null,
+  created_at: '2026-10-03T09:00:00.000000Z',
+};
+
+function spendLimitEnvelope(keyId: string, canManage = true) {
+  return {
+    data: {
+      scope: 'api_key',
+      scope_id: keyId,
+      project_id: demoProject.id,
+      api_key_id: keyId,
+      amount: '25.000000000000',
+      reset: null,
+      period: null,
+      can_manage: canManage,
+    },
+  };
+}
+
+async function stubKeySpendLimits(page: Page, requests: LoggedRequest[]): Promise<void> {
+  await page.route(/\/api\/v1\/api-keys\/[^/]+\/spend-limit$/, async (route) => {
+    requests.push({
+      method: route.request().method(),
+      url: route.request().url(),
+      headers: route.request().headers(),
+      body: route.request().postDataJSON() ?? null,
+    });
+    const keyId = decodeURIComponent(
+      /\/api\/v1\/api-keys\/([^/]+)\/spend-limit$/.exec(route.request().url())?.[1] ?? '',
+    );
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(spendLimitEnvelope(keyId)),
+    });
+  });
+}
 
 function postsTo(requests: LoggedRequest[], fragment: string): LoggedRequest[] {
   return requestsTo(requests, fragment).filter((request) => request.method === 'POST');
@@ -280,6 +326,120 @@ test.describe('api keys management', () => {
     await expect(page.getByLabel('Token della chiave')).toHaveValue(syntheticE2eToken);
     const post = postsTo(requests, '/api-keys')[0];
     expect(post?.body).toEqual({ name: 'chiave-oraria', expires_at: '1h' });
+  });
+});
+
+test.describe('api key limits', () => {
+  test('creates a key with an explicit zero limit and sends the spend_limit object', async ({
+    page,
+  }) => {
+    const requests: LoggedRequest[] = [];
+    await mockAuthApi(page, {
+      requests,
+      user: demoUser,
+      management: {
+        apiKeys: [],
+        createApiKey: ({ body }) => ({
+          status: 201,
+          body: { data: createdApiKeyPayload(demoProject.id, body) },
+        }),
+      },
+    });
+
+    await openApiKeys(page);
+    await openCreateDialog(page);
+    await expect(
+      createDialog(page).getByRole('group', { name: 'Limite della chiave' }),
+    ).toBeVisible();
+    await page.getByLabel('Nome della chiave').fill('chiave-zero');
+    await page.getByLabel('Tetto di spesa (EUR)').fill('0');
+    await submitCreate(page);
+
+    await expect(page.getByLabel('Token della chiave')).toHaveValue(syntheticE2eToken);
+    const post = postsTo(requests, '/api-keys')[0];
+    expect(post?.body).toEqual({
+      name: 'chiave-zero',
+      expires_at: '30d',
+      spend_limit: { amount: '0.000000000000', reset: null },
+    });
+  });
+
+  test('blocks an invalid initial limit without posting', async ({ page }) => {
+    const requests: LoggedRequest[] = [];
+    await mockAuthApi(page, { requests, user: demoUser, management: { apiKeys: [] } });
+
+    await openApiKeys(page);
+    await openCreateDialog(page);
+    await page.getByLabel('Nome della chiave').fill('non-valida');
+    await page.getByLabel('Tetto di spesa (EUR)').fill('9,12345678901234');
+    await submitCreate(page);
+
+    await expect(page.getByText('Il tetto di spesa non è valido.')).toBeVisible();
+    await expect(page.getByLabel('Token della chiave')).toHaveCount(0);
+    expect(postsTo(requests, '/api-keys')).toHaveLength(0);
+  });
+
+  test('hides the initial limit fieldset from assigned company members', async ({ page }) => {
+    const requests: LoggedRequest[] = [];
+    await mockAuthApi(page, {
+      requests,
+      user: demoUser,
+      management: {
+        companies: [{ ...demoCompany, role: 'user' }],
+        apiKeys: [],
+        createApiKey: ({ body }) => ({
+          status: 201,
+          body: { data: createdApiKeyPayload(demoProject.id, body) },
+        }),
+      },
+    });
+
+    await openApiKeys(page);
+    await openCreateDialog(page);
+    await expect(page.getByLabel('Tetto di spesa (EUR)')).toHaveCount(0);
+    await page.getByLabel('Nome della chiave').fill('chiave-utente');
+    await submitCreate(page);
+
+    await expect(page.getByLabel('Token della chiave')).toHaveValue(syntheticE2eToken);
+    const post = postsTo(requests, '/api-keys')[0];
+    expect(post?.body).toEqual({ name: 'chiave-utente', expires_at: '30d' });
+  });
+
+  test('opens the key limit dialog only for the explicitly selected key', async ({ page }) => {
+    const requests: LoggedRequest[] = [];
+    await mockAuthApi(page, {
+      requests,
+      user: demoUser,
+      management: { apiKeys: [demoApiKey, secondApiKey] },
+    });
+    await stubKeySpendLimits(page, requests);
+
+    await openApiKeys(page);
+    await expect(page.getByText('chiave-demo')).toBeVisible();
+    await expect(page.getByText('chiave-seconda')).toBeVisible();
+    expect(requestsTo(requests, '/spend-limit')).toHaveLength(0);
+
+    await page.getByRole('button', { name: 'Limite di spesa della chiave chiave-demo' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Limite di spesa' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText('25,00 €')).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Modifica limite' })).toBeVisible();
+    const demoReads = requestsTo(requests, '/spend-limit').filter(
+      (request) => request.method === 'GET',
+    );
+    expect(demoReads).toHaveLength(1);
+    expect(demoReads[0]?.url).toContain('/api-keys/key_01j5demoapikey00000000a/spend-limit');
+
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Limite di spesa della chiave chiave-seconda' }).click();
+    await expect(page.getByRole('dialog', { name: 'Limite di spesa' })).toBeVisible();
+    const allReads = requestsTo(requests, '/spend-limit').filter(
+      (request) => request.method === 'GET',
+    );
+    expect(allReads).toHaveLength(2);
+    expect(allReads[1]?.url).toContain('/api-keys/key_01j5demoapikey0000000second/spend-limit');
   });
 });
 

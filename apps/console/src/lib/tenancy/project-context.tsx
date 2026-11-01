@@ -57,6 +57,8 @@ export type ProjectContextValue = {
   selectCompany: (companyId: string) => void;
   selectProject: (projectId: string) => void;
   hrefFor: (path: string, extraParams?: Readonly<Record<string, string>>) => string;
+  companyHrefFor: (path: string, extraParams?: Readonly<Record<string, string>>) => string;
+  projectHrefFor: (path: string, extraParams?: Readonly<Record<string, string>>) => string;
   reload: () => void;
 };
 
@@ -271,6 +273,30 @@ export function ProjectProvider({ user, children, projectScoped = true }: Projec
     [searchParams, companyId, projectId],
   );
 
+  const companyHrefFor = useCallback(
+    (path: string, extraParams?: Readonly<Record<string, string>>) =>
+      buildScopedHref({
+        path,
+        searchParams: new URLSearchParams(searchParams.toString()),
+        companyId: companyId ?? undefined,
+        projectId: null,
+        extraParams,
+      }),
+    [searchParams, companyId],
+  );
+
+  const projectHrefFor = useCallback(
+    (path: string, extraParams?: Readonly<Record<string, string>>) =>
+      buildScopedHref({
+        path,
+        searchParams: new URLSearchParams(searchParams.toString()),
+        companyId: companyId ?? undefined,
+        projectId: projectId ?? projects[0]?.id ?? null,
+        extraParams,
+      }),
+    [searchParams, companyId, projectId, projects],
+  );
+
   const selectCompany = useCallback(
     (nextCompanyId: string) => {
       if (!confirmNavigationLeave()) {
@@ -357,6 +383,8 @@ export function ProjectProvider({ user, children, projectScoped = true }: Projec
       selectCompany,
       selectProject,
       hrefFor,
+      companyHrefFor,
+      projectHrefFor,
       reload,
     }),
     [
@@ -376,6 +404,8 @@ export function ProjectProvider({ user, children, projectScoped = true }: Projec
       selectCompany,
       selectProject,
       hrefFor,
+      companyHrefFor,
+      projectHrefFor,
       reload,
     ],
   );

@@ -15,6 +15,8 @@ const (
 	EventTurnSteered            = "turn.steered"
 	EventChatTitleUpdated       = "chat.title.updated"
 	EventChatCronWakeup         = "chat.cron.wakeup"
+	EventBillingLimitReached    = "billing.limit_reached"
+	EventBillingCreditExhausted = "billing.credit_exhausted"
 	EventAgentStarted           = "agent.started"
 	EventAgentPlan              = "agent.plan"
 	EventAgentTextDelta         = "agent.text.delta"

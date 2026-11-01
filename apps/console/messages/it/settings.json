@@ -1,0 +1,13 @@
+{
+  "breadcrumb": {
+    "label": "Percorso",
+    "settings": "Impostazioni",
+    "project": "Progetto",
+    "company": "Azienda"
+  },
+  "project": {
+    "title": "Impostazioni del progetto",
+    "description": "Gestisci il limite di spesa per {name}.",
+    "limitTitle": "Limite di spesa del progetto"
+  }
+}

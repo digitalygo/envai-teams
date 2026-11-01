@@ -95,7 +95,7 @@ Every event uses one envelope.
 - `agent`: the agent that produced the event. Null for `turn.*` events, `ping`,
   `approval.response` (which echoes the user, not an agent), and the chat-level
   `chat.title.updated` and `chat.cron.wakeup` events.
-- `type`: dotted namespace, see section 7.
+- `type`: dotted namespace of lowercase segments that may contain underscores, see section 7.
 - `data`: payload specific to the `type`.
 
 ## 5. Chat and turn lifecycle
@@ -183,7 +183,14 @@ POST /api/v1/atp/v3/chats/{chat_id}/messages
 The server emits `turn.started` with the message as the turn's input.
 Rejected with `409 turn_in_progress` when a turn is already in progress, and
 with `503 server_error` (code `gateway_draining`) while the gateway is
-draining for shutdown, in which case no turn starts.
+draining for shutdown, in which case no turn starts. When billing is enabled
+and the company wallet or a project or API key cap refuses the message, the
+response is a typed `402` with `{ "error": { "type": "billing_error",
+"code": ..., "details": { "notice": ... } } }`: distinct from `401`/`403`, it
+does not revoke the key, it never retries the message, and reads, SSE and
+Stop stay available. The refusal is also emitted as `billing.limit_reached`
+or `billing.credit_exhausted` with a null `turn_id` and the durable notice id
+as the event id, which callers must use for deduplication.
 
 ### Scheduled wakeups
 
@@ -341,8 +348,9 @@ The two chats evolve independently afterwards.
 ### Capabilities
 
 Returns protocol metadata and positive feature discovery. The current Envai
-`alpha` response advertises exactly the 19 event types the gateway emits:
+`alpha` response advertises exactly the 21 event types the gateway emits:
 `ping`, `turn.started`, `chat.title.updated`, `chat.cron.wakeup`,
+`billing.limit_reached`, `billing.credit_exhausted`,
 `turn.completed`, `turn.cancelled`,
 `turn.failed`, `turn.steered`, `agent.started`, `agent.text.delta`,
 `agent.text.done`, `agent.delegated`, `agent.tool.start`, `agent.tool.complete`,
@@ -358,8 +366,8 @@ never infer approval support from event names alone.
 
 ## 7. Events
 
-`events.json` declares 30 event types. The current gateway emits and advertises
-19 of them; the other declared types are reserved and schema-valid but not
+`events.json` declares 32 event types. The current gateway emits and advertises
+21 of them; the other declared types are reserved and schema-valid but not
 emitted. The sections below describe the full taxonomy.
 
 ### Chat and turn
@@ -384,6 +392,20 @@ emitted. The sections below describe the full taxonomy.
   active one. The prompt is a stream field only: the durable trace keeps the
   identifiers and times without it.
 - `ping`: `{}`
+- `billing.limit_reached`: `{ reason, scope, currency, reset_at?, amount?,
+  remaining? }`. A project or API key spend cap refused paid work. `agent` is
+  null; `turn_id` is null when the refusal happened before the turn was
+  admitted and the real turn id when the refusal hit a running turn. `amount`
+  and `remaining` describe the refusal's own scope only; `reset_at` is null for
+  a lifetime cap. The event never replaces the single terminal event of an
+  admitted turn. `reason` is `limit_reached`, `limit_insufficient` or
+  `limit_reserved`.
+- `billing.credit_exhausted`: `{ reason, scope, currency }`. Company credit
+  refused paid work. Carries no amounts: the company balance and sibling
+  consumption are never exposed on the stream. `agent` is null and `turn_id`
+  follows the same pre-turn and mid-turn rule as `billing.limit_reached`.
+  `reason` is `financial_review_required`, `credit_exhausted`,
+  `credit_reserved`, `credit_insufficient` or `credit_unavailable`.
 
 Known payloads validate strictly; an unknown `type` still validates as a plain
 envelope. `Usage` is mandatory on every event that carries it; its provider cost may be unknown,

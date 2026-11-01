@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/billing"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
@@ -29,21 +30,42 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 	// shares the same Sprite sandbox.
 	ce := rt.CodeExecutor()
 	sessionActive := false
+	var sessionIntent usage.Intent
+	var sessionReservation billing.Reservation
 	if sc, ok := ce.(SessionCodeExecutor); ok {
-		if sess, err := sc.StartSession(ctx); err == nil {
+		var sessionErr error
+		sessionIntent, sessionReservation, sessionErr = rt.reserveSpriteSession(ctx)
+		if sessionErr != nil {
+			return "", mapBillingError(sessionErr)
+		}
+		if ctx.Err() != nil {
+			return "", errors.Join(errChildCancelled, rt.releaseNotSubmittedSpriteSession(context.WithoutCancel(ctx), sessionIntent, sessionReservation.ReservationID))
+		}
+		runCtx := ctx
+		spriteGrace := 5 * time.Second
+		if window, bounded := sessionReservation.ToolLimits.ExecutionWindow(); bounded {
+			var runCancel context.CancelFunc
+			runCtx, runCancel = context.WithTimeout(ctx, window)
+			defer runCancel()
+			spriteGrace = time.Duration(sessionReservation.ToolLimits.CleanupGraceMS) * time.Millisecond
+		}
+		ctx = runCtx
+		sess, startErr := sc.StartSession(ctx)
+		if startErr != nil {
+			rt.recordUnknownSpriteSessionOutcome(context.WithoutCancel(ctx), sessionIntent, sessionReservation.ReservationID)
+		} else {
 			ce = sess
 			sessionActive = true
-			// Close runs on a fresh background context with its own timeout:
-			// the child context may already be cancelled, but the sandbox
-			// must still be destroyed. Billing counts the session sandbox's
-			// powered-on wall time (create -> Close), so the powered-on ms
-			// are accumulated right after Close completes, exactly once.
 			defer func() {
-				closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				closeCtx, cancel := context.WithTimeout(context.Background(), spriteGrace)
 				defer cancel()
-				_ = sess.Close(closeCtx)
+				if closeErr := sess.Close(closeCtx); closeErr != nil {
+					rt.recordUnknownSpriteSessionOutcome(context.WithoutCancel(ctx), sessionIntent, sessionReservation.ReservationID)
+					return
+				}
 				powered := sess.PoweredMS()
 				child.addSpriteUsage(powered, powered*512/1024)
+				rt.settleSpriteSession(context.WithoutCancel(ctx), sessionIntent, sessionReservation.ReservationID, powered, powered*512/1024)
 			}()
 		}
 		// A StartSession error falls back to the shared executor: the child
@@ -131,6 +153,12 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 			if ctx.Err() != nil {
 				return "", errChildCancelled
 			}
+			if noticeErr := child.st.emitBillingFailure(err); noticeErr != nil {
+				return "", noticeErr
+			}
+			return "", err
+		}
+		if err := child.st.emitBillingSettlement(res.SettlementNotices); err != nil {
 			return "", err
 		}
 		if ctx.Err() != nil {

@@ -18,6 +18,7 @@ Precedence rule: wherever another directive describes a resource, key, tool, quo
 - [Chat execution model directive](../streaming/DRC-envai-aaas-chat-execution-model.md) and [Streaming interface directive](../streaming/DRC-envai-aaas-streaming-interface.md) for chat execution and the ATP v3 surface.
 - [Team orchestration directive](../orchestration/DRC-envai-aaas-team-orchestration.md) for team membership and delegation, and [Shared fixed project skills directive](../orchestration/DRC-envai-project-shared-skills.md) for project-scoped read-only skills (`project_skills`).
 - [Generation-scoped media retention directive](../images/DRC-generation-scoped-media-retention.md) for the media retention boundary that this directive must not weaken.
+- [Company credit and spend limits directive](../billing/DRC-company-credit-and-spend-limits.md) for the company wallet, project and key spend caps, and the financial rights below.
 
 The business outcomes are defined in [Company project access and accountability expectation](../../expectations/auth/EXP-company-project-access-and-accountability.md). This directive states how they are implemented.
 
@@ -57,6 +58,7 @@ Status: this directive is the normative target. It does not assert that the cont
 | Start paid work | Via a project key | Via a project key | Via a project key | Own project only |
 | Read project usage and logs | Assigned projects | All company projects | All | Own project only |
 | Read aggregated company usage | No | Own company | All | No |
+| Manage company credit, top-ups, and spend caps | No (reads own limits) | Own company | All | No |
 | Manage platform identities and the global flag | No | No | Yes, audited | No |
 | List companies, users, or memberships | Own visibility | Own company | All | No |
 
@@ -136,6 +138,7 @@ Table and column names below are indicative. The invariants are normative.
 ### Paid work, key management, and session boundaries
 
 - Starting paid work requires a project key: chat messages, image generation, wiki ingestion, attachment conversion, and any operation that calls a provider, a Sprite, or a billed tool. A human session cannot start paid work. No key is invented, defaulted, or borrowed from the creator.
+- Sessions may fund the company wallet when authorized by the company credit directive, but funding is never paid AI work and a session never starts it. Project keys have no financial management.
 - Sessions manage identity, tenancy, and keys: login, companies, memberships, invitations, projects, assignments, key creation, listing, and revocation, plus authorized reads of usage and logs.
 - A project key cannot manage keys. Creating, listing, and revoking keys requires a session whose user has access to the project, and such a user manages every key of the project, not only the ones they created.
 - Authentication and administrative events without a key (login, registration, invitation) are audited as human or platform events, never attributed to an invented key. Audit records identify the actor (human or key), company or project when applicable, action, target, result, timestamp, and request identifier, and contain no secret or content.
@@ -267,7 +270,7 @@ Table and column names below are indicative. The invariants are normative.
 
 ## Constraints / non-goals
 
-- No new frontend, panel, OAuth, SSO, or MFA in the tenancy delivery; this stays the historical delivery statement. The approved extension permits the `apps/console` account session UI plus session-authenticated project management of agents, prompts and configuration, per-agent tool assignments, team composition, shared project skills (`/console/skills/`), workspaces, files, workspace skills, and `MEMORY.md`, and a project-scoped read-only overview. It does not authorize screens for companies, members, or invitations, signup, email verification, or password reset pages, OAuth, SSO, or MFA, company transfer, billing, automatic paid turns, new `maxTokens`, new storage versions, or new roles and API rights. These remain unimplemented unless separately requested. Project creation in the console has been separately requested and approved for company admins and global super admins, without extending company, membership, or invitation management UI. Project API key listing, creation with one-time token display, and revocation have also been separately requested and approved for authorized human sessions under the unchanged permission matrix, including the explicit-click one-hour key issued for the internal test chat. Registration and CRUD of project client tools are not implemented by the agent tool-assignment editor.
+- No new frontend, panel, OAuth, SSO, or MFA in the tenancy delivery; this stays the historical delivery statement. The approved extension permits the `apps/console` account session UI plus session-authenticated project management of agents, prompts and configuration, per-agent tool assignments, team composition, shared project skills (`/console/skills/`), workspaces, files, workspace skills, and `MEMORY.md`, and a project-scoped read-only overview. It does not authorize screens for companies, members, or invitations, signup, email verification, or password reset pages, OAuth, SSO, or MFA, company transfer, billing or credit screens beyond the approved company credit, top-up, automatic top-up, and spend cap screens, which are governed by the company credit directive, carry its enumerated financial rights, and are implemented and off by default until operator activation, automatic paid turns, new `maxTokens`, new storage versions, or new roles and API rights. These remain unimplemented unless separately requested. Project creation in the console has been separately requested and approved for company admins and global super admins, without extending company, membership, or invitation management UI. Project API key listing, creation with one-time token display, and revocation have also been separately requested and approved for authorized human sessions under the unchanged permission matrix, including the explicit-click one-hour key issued for the internal test chat. Registration and CRUD of project client tools are not implemented by the agent tool-assignment editor.
 - No project transfer between companies and no resource transfer between projects.
 - No backfill or automatic migration of pre-existing personal data.
 - No rescope of model or provider accounts and no per-project provider credentials.

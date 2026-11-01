@@ -1,4 +1,12 @@
-import type { ApiKeyCreateBody, ApiKeyExpiration } from './schemas';
+import {
+  emptySpendLimitFormState,
+  isSpendLimitFormDirty,
+  spendLimitFormIssues,
+  spendLimitUpdateBody,
+  type SpendLimitFormIssue,
+  type SpendLimitFormState,
+} from '@/lib/billing/form-state';
+import type { ApiKeyCreateBody, ApiKeyExpiration, ApiKeySpendLimit } from './schemas';
 
 export type ApiKeyFormState = {
   name: string;
@@ -35,6 +43,36 @@ export function apiKeyFormIssues(state: ApiKeyFormState): ApiKeyFormIssue[] {
   return issues;
 }
 
-export function apiKeyCreatePayload(state: ApiKeyFormState): ApiKeyCreateBody {
-  return { name: state.name, expires_at: state.expiresAt };
+export function apiKeyCreatePayload(
+  state: ApiKeyFormState,
+  limit?: SpendLimitFormState,
+): ApiKeyCreateBody {
+  const payload: ApiKeyCreateBody = { name: state.name, expires_at: state.expiresAt };
+  const spendLimit = limit === undefined ? undefined : apiKeySpendLimitPayload(limit);
+  if (spendLimit !== undefined) {
+    payload.spend_limit = spendLimit;
+  }
+  return payload;
+}
+
+export type ApiKeyLimitFormState = SpendLimitFormState;
+
+export type ApiKeyLimitFormIssue = SpendLimitFormIssue;
+
+export const emptyApiKeyLimitFormState = emptySpendLimitFormState;
+
+export function isApiKeyLimitFormDirty(state: SpendLimitFormState): boolean {
+  return isSpendLimitFormDirty(state, emptySpendLimitFormState());
+}
+
+export function apiKeyLimitFormIssues(state: SpendLimitFormState): SpendLimitFormIssue[] {
+  return spendLimitFormIssues(state);
+}
+
+export function apiKeySpendLimitPayload(limit: SpendLimitFormState): ApiKeySpendLimit | undefined {
+  const body = spendLimitUpdateBody(limit);
+  if (body === null || body.amount === null) {
+    return undefined;
+  }
+  return { amount: body.amount, reset: body.reset };
 }

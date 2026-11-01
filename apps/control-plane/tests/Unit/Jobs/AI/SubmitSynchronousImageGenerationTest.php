@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Events\AI\ImageGenerationFinalized;
 use App\Jobs\AI\SubmitSynchronousImageGeneration;
 use App\Models\ApiKey;
+use App\Models\BillingReservation;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
@@ -657,6 +658,36 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
         expect($record->error_payload['code'])->toBe('upload_unavailable');
 
         Event::assertDispatched(ImageGenerationFinalized::class);
+    });
+
+    it('finalizes as failed without provider HTTP when billing is enabled and no reservation exists', function (): void {
+        config()->set('billing.enabled', true);
+
+        [$record, $attempt] = makeVertexAttemptAndRequest();
+        $expiresAt = $record->expires_at;
+
+        Http::fake();
+
+        $job = new SubmitSynchronousImageGeneration((string) $record->getKey(), (string) $attempt->getKey());
+        $job->handle(...buildDeps());
+
+        Http::assertNothingSent();
+
+        $record = $record->fresh();
+        $attempt = $attempt->fresh();
+
+        expect($record->status)->toBe(GenerationStatus::Failed)
+            ->and($record->completed_at)->not->toBeNull()
+            ->and($record->error_payload['code'])->toBe('billing_reservation_required')
+            ->and($record->expires_at->getTimestamp())->toBe($expiresAt->getTimestamp())
+            ->and($attempt->status)->toBe(GenerationStatus::Failed)
+            ->and($attempt->submitted_at)->toBeNull()
+            ->and(BillingReservation::query()->count())->toBe(0);
+
+        Event::assertDispatched(ImageGenerationFinalized::class, function (ImageGenerationFinalized $event) use ($record): bool {
+            return $event->requestId === (string) $record->getKey()
+                && $event->status === GenerationStatus::Failed;
+        });
     });
 });
 

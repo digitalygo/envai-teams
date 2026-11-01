@@ -19,6 +19,8 @@ use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Enums\InputImageType;
 use App\Services\AI\ProviderRegistry;
 use App\Services\AI\Routing\ImageRouter;
+use App\Services\Billing\BillingException;
+use App\Services\Billing\Integration\BillingIntegrationService;
 use App\Services\Media\ImageGenerationIdempotency;
 use App\Services\Media\MediaBillingAggregateService;
 use App\Services\Media\MediaClock;
@@ -54,6 +56,7 @@ final class Generate
         private readonly ProjectAccess $projectAccess,
         private readonly MediaBillingAggregateService $billingAggregates,
         private readonly ImageGenerationIdempotency $idempotency,
+        private readonly BillingIntegrationService $billing,
     ) {}
 
     public function handle(
@@ -163,6 +166,7 @@ final class Generate
                     'callback_token' => $attempt->callback_token,
                 ]);
                 $this->billingAggregates->captureUnknown($record);
+                $this->billing->reserveImageGeneration($record, $data, $routingDecision);
 
                 if ($uploadIds !== []) {
                     $this->bindUploads($uploads, $journals, $record, $generationKey);
@@ -174,6 +178,12 @@ final class Generate
             }
 
             throw $e;
+        } catch (BillingException $e) {
+            if ($generationKey !== null) {
+                $this->deleteGenerationKeyQuietly($requestId);
+            }
+
+            throw $this->billing->recordDenial($e, $projectId, $apiKeyId, null, null, null);
         } catch (QueryException $e) {
             if ($generationKey !== null) {
                 $this->deleteGenerationKeyQuietly($requestId);

@@ -46,6 +46,15 @@ func WithPurpose(ctx context.Context, purpose, agent string) context.Context {
 	return WithScope(ctx, scope)
 }
 
+func WithOperation(ctx context.Context, operation string) context.Context {
+	scope, ok := FromContext(ctx)
+	if !ok {
+		return ctx
+	}
+	scope.Purpose = operation
+	return WithScope(ctx, scope)
+}
+
 type Intent struct {
 	ID               string
 	OwnerToken       string
@@ -59,15 +68,16 @@ type Intent struct {
 }
 
 type Observation struct {
-	Status       string    `json:"status"`
-	RequestID    string    `json:"request_id,omitempty"`
-	Model        string    `json:"model,omitempty"`
-	InputTokens  *int      `json:"input_tokens,omitempty"`
-	OutputTokens *int      `json:"output_tokens,omitempty"`
-	Cost         *string   `json:"cost,omitempty"`
-	Currency     string    `json:"currency,omitempty"`
-	ErrorCode    string    `json:"error_code,omitempty"`
-	FinishedAt   time.Time `json:"finished_at"`
+	Status       string         `json:"status"`
+	RequestID    string         `json:"request_id,omitempty"`
+	Model        string         `json:"model,omitempty"`
+	InputTokens  *int           `json:"input_tokens,omitempty"`
+	OutputTokens *int           `json:"output_tokens,omitempty"`
+	Cost         *string        `json:"cost,omitempty"`
+	Currency     string         `json:"currency,omitempty"`
+	ErrorCode    string         `json:"error_code,omitempty"`
+	Units        map[string]any `json:"units,omitempty"`
+	FinishedAt   time.Time      `json:"finished_at"`
 }
 
 type Recorder interface {
@@ -78,6 +88,23 @@ type Recorder interface {
 var ErrUntracked = errors.New("usage: durable invocation could not be recorded")
 var ErrObservationConflict = errors.New("usage: observation conflict")
 var ErrPending = errors.New("usage: provider outcome recorded as pending reconciliation")
+var ErrNoCallConflict = errors.New("usage: no-call completion contradicts an observed provider call")
+
+const (
+	StatusNoCall          = "cancelled"
+	ErrorCodeNotSubmitted = "provider_not_submitted"
+)
+
+func NoCallObservation() Observation {
+	return Observation{Status: StatusNoCall, ErrorCode: ErrorCodeNotSubmitted, FinishedAt: time.Now().UTC()}
+}
+
+func (o Observation) NoCall() bool {
+	return o.Status == StatusNoCall && o.ErrorCode == ErrorCodeNotSubmitted &&
+		o.RequestID == "" && o.Model == "" &&
+		o.InputTokens == nil && o.OutputTokens == nil &&
+		o.Cost == nil && o.Currency == "" && len(o.Units) == 0
+}
 
 func ID(prefix string) string {
 	var bytes [16]byte

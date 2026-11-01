@@ -176,7 +176,14 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			writeErrorCode(w, 422, "validation_error", "attachment_context_limit_exceeded", "complete attachment context does not fit")
 		case errors.Is(err, attachments.ErrAttributionMismatch):
 			writeErrorCode(w, http.StatusConflict, "conflict", "message_attribution_mismatch", "message attribution does not match the persisted input")
+		case errors.Is(err, chat.ErrBillingUnavailable):
+			writeErrorCode(w, http.StatusServiceUnavailable, "server_error", "billing_unavailable", "billing control-plane unavailable")
 		default:
+			var denial *chat.BillingDenied
+			if errors.As(err, &denial) {
+				writeBillingDenial(w, denial.Denial)
+				return
+			}
 			writeError(w, http.StatusInternalServerError, "internal_error", "internal error")
 		}
 		return

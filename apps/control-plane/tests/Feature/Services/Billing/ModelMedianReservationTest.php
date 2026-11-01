@@ -1,0 +1,420 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Models\BillingReservation;
+use App\Models\BillingWallet;
+use App\Models\LlmModel;
+use App\Models\UsageCostObservation;
+use App\Services\Billing\BillingLedger;
+use App\Services\Billing\ModelCostMedianService;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Tests\Support\BillingFixtures;
+use Tests\Support\BillingInternalFixtures;
+use Tests\Support\BillingInternalRequests;
+use Tests\Support\BillingMedianConcurrencyWorker;
+use Tests\Support\BillingMedianFixtures;
+
+uses(BillingFixtures::class, BillingInternalFixtures::class, BillingInternalRequests::class, BillingMedianFixtures::class);
+
+beforeEach(function (): void {
+    config()->set('billing.enabled', true);
+    config()->set('cache.default', 'array');
+    Cache::flush();
+    $this->medianWorkers = [];
+    $this->medianInvocationIds = [];
+    $this->medianWorkspaceIds = [];
+    $this->medianApiKeyIds = [];
+    $this->medianProjectIds = [];
+    $this->medianCompanyIds = [];
+    $this->medianModelIds = [];
+    $this->medianAgentDefinitionIds = [];
+});
+
+afterEach(function (): void {
+    foreach ($this->medianWorkers as $worker) {
+        $worker->cleanup();
+    }
+
+    try {
+        DB::statement('TRUNCATE TABLE billing_transactions, billing_reservations, billing_media_aggregates, billing_notices, billing_webhook_receipts, billing_topups, billing_auto_recharge_settings, billing_spend_periods, billing_spend_limits, billing_wallets RESTART IDENTITY CASCADE');
+        Cache::store('database')->flush();
+    } catch (Throwable) {
+    }
+
+    if ($this->medianWorkspaceIds !== []) {
+        DB::table('execution_turn_journal')->whereIn('workspace_id', $this->medianWorkspaceIds)->delete();
+        DB::table('ai_usage_scopes')->whereIn('workspace_id', $this->medianWorkspaceIds)->delete();
+    }
+
+    if ($this->medianInvocationIds !== []) {
+        DB::table('usage_cost_observations')->whereIn('invocation_id', $this->medianInvocationIds)->delete();
+        DB::table('ai_invocations')->whereIn('id', $this->medianInvocationIds)->delete();
+    }
+
+    if ($this->medianModelIds !== []) {
+        DB::table('models')->whereIn('id', $this->medianModelIds)->delete();
+    }
+
+    if ($this->medianWorkspaceIds !== []) {
+        DB::table('chats')->whereIn('workspace_id', $this->medianWorkspaceIds)->delete();
+        DB::table('workspaces')->whereIn('id', $this->medianWorkspaceIds)->delete();
+    }
+
+    if ($this->medianApiKeyIds !== []) {
+        DB::table('api_keys')->whereIn('id', $this->medianApiKeyIds)->delete();
+    }
+
+    if ($this->medianProjectIds !== []) {
+        DB::table('teams')->whereIn('project_id', $this->medianProjectIds)->delete();
+    }
+
+    if ($this->medianAgentDefinitionIds !== []) {
+        DB::table('agent_definitions')->whereIn('id', $this->medianAgentDefinitionIds)->delete();
+    }
+
+    if ($this->medianProjectIds !== []) {
+        DB::table('projects')->whereIn('id', $this->medianProjectIds)->delete();
+    }
+
+    if ($this->medianCompanyIds !== []) {
+        DB::table('companies')->whereIn('id', $this->medianCompanyIds)->delete();
+    }
+});
+
+it('holds the model median instead of the full catalogue window and preserves provider bounds', function (): void {
+    $fixture = $this->billingInternalTurn(seedMedian: false);
+    $this->billingMedianSample($fixture, $fixture['model']->getKey(), '0.70');
+
+    $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload'])
+        ->assertSuccessful()
+        ->assertJsonPath('data.max_amount', '0.700000000000')
+        ->assertJsonPath('data.max_tokens', 100)
+        ->assertJsonPath('data.max_price.prompt', '1.000000000000')
+        ->assertJsonPath('data.max_price.completion', '2.000000000000')
+        ->assertJsonPath('data.max_price.request', '0.001000000000');
+
+    expect(BillingWallet::query()->where('company_id', $fixture['company']->getKey())->value('reserved_amount'))
+        ->toBe('0.700000000000')
+        ->and(BillingWallet::query()->where('company_id', $fixture['company']->getKey())->value('balance_amount'))
+        ->toBe('1.000000000000');
+});
+
+it('falls back to exactly one euro only when no valid median exists and treats corrupt entries as absent', function (): void {
+    $fixture = $this->billingInternalTurn(seedMedian: false);
+
+    $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload'])
+        ->assertSuccessful()
+        ->assertJsonPath('data.max_amount', '1.000000000000');
+
+    expect(BillingWallet::query()->where('company_id', $fixture['company']->getKey())->value('reserved_amount'))
+        ->toBe('1.000000000000');
+
+    $this->signedBillingPost('/internal/v1/billing/admissions/check', [
+        'project_id' => $fixture['project']->getKey(),
+        'api_key_id' => $fixture['api_key']->getKey(),
+        'workspace_id' => $fixture['workspace']->getKey(),
+        'chat_id' => $fixture['chat']->getKey(),
+    ])
+        ->assertStatus(402)
+        ->assertJsonPath('error.code', 'billing_wallet_insufficient');
+
+    $other = $this->billingInternalTurn(seedMedian: false);
+    Cache::put(app(ModelCostMedianService::class)->cacheKey(), [
+        'version' => (int) config('billing.estimation.cache_version'),
+        'computed_at' => now()->toIso8601String(),
+        'expires_at' => now()->addHours(6)->toIso8601String(),
+        'medians' => [$other['model']->getKey() => 'broken'],
+    ], now()->addHours(6));
+
+    $this->signedBillingPost('/internal/v1/billing/reservations', $other['payload'])
+        ->assertSuccessful()
+        ->assertJsonPath('data.max_amount', '1.000000000000');
+});
+
+it('keeps a known zero median at the technical minimum hold and never charges it', function (): void {
+    $fixture = $this->billingInternalTurn(seedMedian: false);
+    $this->billingMedianSample($fixture, $fixture['model']->getKey(), '0');
+
+    $reserved = $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload'])
+        ->assertSuccessful()
+        ->assertJsonPath('data.max_amount', '0.000000000001');
+    $reservationId = $reserved->json('data.reservation_id');
+    $zero = $this->billingObservation($fixture['invocation'], '0', 'USD', 'provider_reported', 'actual-zero');
+
+    $this->signedBillingPost(
+        '/internal/v1/billing/reservations/'.$reservationId.'/settle',
+        [...$fixture['payload'], 'observation_id' => (string) $zero->getKey()],
+    )
+        ->assertSuccessful()
+        ->assertJsonPath('data.status', 'settled');
+
+    expect(BillingWallet::query()->where('company_id', $fixture['company']->getKey())->value('balance_amount'))
+        ->toBe('1.000000000000')
+        ->and(BillingWallet::query()->where('company_id', $fixture['company']->getKey())->value('reserved_amount'))
+        ->toBe('0.000000000000');
+});
+
+it('settles an actual cost above the hold, releases it, and blocks the next admission', function (): void {
+    $fixture = $this->billingInternalTurn(seedMedian: false);
+    $this->billingMedianSample($fixture, $fixture['model']->getKey(), '0.70');
+
+    $reserved = $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload'])
+        ->assertSuccessful()
+        ->assertJsonPath('data.max_amount', '0.700000000000');
+    $reservationId = $reserved->json('data.reservation_id');
+    $actual = $this->billingObservation($fixture['invocation'], '50.000000000000', 'USD', 'provider_reported', 'actual-above');
+
+    $this->signedBillingPost(
+        '/internal/v1/billing/reservations/'.$reservationId.'/settle',
+        [...$fixture['payload'], 'observation_id' => (string) $actual->getKey()],
+    )
+        ->assertSuccessful()
+        ->assertJsonPath('data.status', 'settled');
+
+    expect(BillingWallet::query()->where('company_id', $fixture['company']->getKey())->value('balance_amount'))
+        ->toBe('-49.000000000000')
+        ->and(BillingWallet::query()->where('company_id', $fixture['company']->getKey())->value('reserved_amount'))
+        ->toBe('0.000000000000');
+
+    $this->signedBillingPost('/internal/v1/billing/admissions/check', [
+        'project_id' => $fixture['project']->getKey(),
+        'api_key_id' => $fixture['api_key']->getKey(),
+        'workspace_id' => $fixture['workspace']->getKey(),
+        'chat_id' => $fixture['chat']->getKey(),
+    ])
+        ->assertStatus(402)
+        ->assertJsonPath('error.code', 'billing_wallet_insufficient')
+        ->assertJsonPath('error.details.notice.reason', 'credit_exhausted');
+});
+
+it('settles an actual cost below the hold at the provider numeric value and allows the next admission', function (): void {
+    $fixture = $this->billingInternalTurn(seedMedian: false);
+    $this->billingMedianSample($fixture, $fixture['model']->getKey(), '0.70');
+
+    $reserved = $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload'])
+        ->assertSuccessful()
+        ->assertJsonPath('data.max_amount', '0.700000000000');
+    $reservationId = $reserved->json('data.reservation_id');
+    $actual = $this->billingObservation($fixture['invocation'], '0.003000000000', 'USD', 'provider_reported', 'actual-below');
+
+    $this->signedBillingPost(
+        '/internal/v1/billing/reservations/'.$reservationId.'/settle',
+        [...$fixture['payload'], 'observation_id' => (string) $actual->getKey()],
+    )
+        ->assertSuccessful()
+        ->assertJsonPath('data.status', 'settled');
+
+    expect(BillingWallet::query()->where('company_id', $fixture['company']->getKey())->value('balance_amount'))
+        ->toBe('0.997000000000')
+        ->and(BillingWallet::query()->where('company_id', $fixture['company']->getKey())->value('reserved_amount'))
+        ->toBe('0.000000000000');
+
+    $this->signedBillingPost('/internal/v1/billing/admissions/check', [
+        'project_id' => $fixture['project']->getKey(),
+        'api_key_id' => $fixture['api_key']->getKey(),
+        'workspace_id' => $fixture['workspace']->getKey(),
+        'chat_id' => $fixture['chat']->getKey(),
+    ])
+        ->assertSuccessful()
+        ->assertJsonPath('data.allowed', true);
+});
+
+it('never charges the median or fallback for an unknown settlement', function (): void {
+    $fixture = $this->billingInternalTurn(seedMedian: false);
+    $this->billingMedianSample($fixture, $fixture['model']->getKey(), '0.70');
+
+    $reserved = $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload'])
+        ->assertSuccessful();
+    $reservationId = $reserved->json('data.reservation_id');
+
+    $this->signedBillingPost(
+        '/internal/v1/billing/reservations/'.$reservationId.'/settle',
+        $fixture['payload'],
+    )
+        ->assertSuccessful()
+        ->assertJsonPath('data.status', 'unknown');
+
+    expect(BillingWallet::query()->where('company_id', $fixture['company']->getKey())->value('balance_amount'))
+        ->toBe('1.000000000000')
+        ->and(BillingWallet::query()->where('company_id', $fixture['company']->getKey())->value('reserved_amount'))
+        ->toBe('0.700000000000')
+        ->and(BillingReservation::query()->whereKey($reservationId)->value('settled_amount'))
+        ->toBeNull();
+});
+
+it('denies by project then key cap and freezes the original hold when the median changes', function (): void {
+    $fixture = $this->billingInternalTurn(seedMedian: false);
+    $this->billingMedianSample($fixture, $fixture['model']->getKey(), '0.70');
+    $admin = $this->billingAdmin($fixture['company']);
+    $ledger = app(BillingLedger::class);
+    $projectId = (string) $fixture['project']->getKey();
+    $apiKeyId = (string) $fixture['api_key']->getKey();
+
+    $ledger->setLimit($projectId, null, '0.60', null, $admin);
+
+    $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload'])
+        ->assertStatus(402)
+        ->assertJsonPath('error.code', 'billing_project_limit_reached');
+
+    $ledger->setLimit($projectId, null, null, null, $admin);
+    $ledger->setLimit($projectId, $apiKeyId, '0.60', null, $admin);
+
+    $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload'])
+        ->assertStatus(402)
+        ->assertJsonPath('error.code', 'billing_api_key_limit_reached');
+
+    $ledger->setLimit($projectId, $apiKeyId, '0.70', null, $admin);
+
+    $first = $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload'])
+        ->assertSuccessful()
+        ->assertJsonPath('data.max_amount', '0.700000000000');
+
+    $this->billingMedianSample($fixture, $fixture['model']->getKey(), '2.00');
+    app(ModelCostMedianService::class)->refresh();
+
+    $second = $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload'])
+        ->assertSuccessful()
+        ->assertJsonPath('data.max_amount', '0.700000000000');
+
+    expect($second->json('data.reservation_id'))->toBe($first->json('data.reservation_id'))
+        ->and(BillingReservation::query()->count())->toBe(1)
+        ->and(BillingWallet::query()->where('company_id', $fixture['company']->getKey())->value('reserved_amount'))
+        ->toBe('0.700000000000');
+});
+
+it('keeps the original hold on retry even after the median history is reset', function (): void {
+    $fixture = $this->billingInternalTurn(seedMedian: false);
+    $this->billingMedianSample($fixture, $fixture['model']->getKey(), '0.70');
+
+    $first = $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload'])
+        ->assertSuccessful()
+        ->assertJsonPath('data.max_amount', '0.700000000000');
+
+    UsageCostObservation::query()->delete();
+    app(ModelCostMedianService::class)->refresh();
+
+    $second = $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload'])
+        ->assertSuccessful()
+        ->assertJsonPath('data.max_amount', '0.700000000000');
+
+    expect($second->json('data.reservation_id'))->toBe($first->json('data.reservation_id'))
+        ->and(BillingWallet::query()->where('company_id', $fixture['company']->getKey())->value('reserved_amount'))
+        ->toBe('0.700000000000');
+});
+
+it('serializes two same-invocation internal retries into the original hold without a conflict', function (): void {
+    $fixture = $this->billingInternalTurn(seedMedian: false);
+    $this->medianCompanyIds[] = (string) $fixture['company']->getKey();
+    $this->medianProjectIds[] = (string) $fixture['project']->getKey();
+    $this->medianApiKeyIds[] = (string) $fixture['api_key']->getKey();
+    $this->medianWorkspaceIds[] = (string) $fixture['workspace']->getKey();
+    $this->medianInvocationIds[] = (string) $fixture['invocation']->getKey();
+    $this->medianModelIds[] = (string) $fixture['model']->getKey();
+    $this->medianAgentDefinitionIds[] = (string) $fixture['team']->orchestrator_id;
+    $sample = $this->billingMedianSample($fixture, $fixture['model']->getKey(), '0.70');
+    $this->medianInvocationIds[] = (string) $sample->getKey();
+    Cache::store('database')->forget(app(ModelCostMedianService::class)->cacheKey());
+
+    $workers = [
+        BillingMedianConcurrencyWorker::start([['payload' => $fixture['payload']]]),
+        BillingMedianConcurrencyWorker::start([['payload' => $fixture['payload']]]),
+    ];
+    $this->medianWorkers = $workers;
+
+    DB::connection()->commit();
+
+    foreach ($workers as $worker) {
+        $worker->waitUntilReady();
+    }
+
+    foreach ($workers as $worker) {
+        $worker->release();
+    }
+
+    $results = array_merge(...array_map(fn (BillingMedianConcurrencyWorker $worker): array => $worker->results(), $workers));
+
+    expect($results)->toHaveCount(2)
+        ->and(array_column($results, 'ok'))->toBe([true, true])
+        ->and(array_unique(array_column($results, 'id')))->toHaveCount(1)
+        ->and(BillingReservation::query()->count())->toBe(1)
+        ->and(BillingWallet::query()->where('company_id', $fixture['company']->getKey())->value('reserved_amount'))
+        ->toBe('0.700000000000');
+});
+
+it('serializes one hundred median hold attempts across two worker processes into one funded reservation', function (): void {
+    $tenant = $this->billingMedianTenant();
+    $this->medianCompanyIds[] = (string) $tenant['company']->getKey();
+    $this->medianProjectIds[] = (string) $tenant['project']->getKey();
+    $this->medianApiKeyIds[] = (string) $tenant['api_key']->getKey();
+    $this->medianWorkspaceIds[] = (string) $tenant['workspace']->getKey();
+    $modelId = 'model-c-'.(string) Str::ulid();
+    LlmModel::factory()->create([
+        'id' => $modelId,
+        'provider' => 'openrouter',
+        'context_length' => 1000,
+        'max_completion_tokens' => 100,
+        'pricing' => ['prompt' => '0.000001', 'completion' => '0.000002', 'request' => '0.001'],
+    ]);
+    $this->medianModelIds[] = $modelId;
+    $sample = $this->billingMedianSample($tenant, $modelId, '0.70');
+    $this->medianInvocationIds[] = (string) $sample->getKey();
+    Cache::store('database')->forget(app(ModelCostMedianService::class)->cacheKey());
+    app(BillingLedger::class)->creditTopup($this->verifiedTopup($tenant['company'], '1.00'));
+
+    $attempts = [];
+
+    for ($index = 1; $index <= 100; $index++) {
+        $turnId = 'tmc_'.$index.'_'.(string) Str::ulid();
+        $invocation = $this->billingInvocation(
+            $tenant['project'],
+            $tenant['api_key'],
+            $tenant['workspace'],
+            $turnId,
+            ['requested_model' => $modelId],
+        );
+        $this->medianInvocationIds[] = (string) $invocation->getKey();
+        $attempts[] = [
+            'company_id' => (string) $tenant['company']->getKey(),
+            'project_id' => (string) $tenant['project']->getKey(),
+            'api_key_id' => (string) $tenant['api_key']->getKey(),
+            'workspace_id' => (string) $tenant['workspace']->getKey(),
+            'turn_id' => $turnId,
+            'invocation_id' => (string) $invocation->getKey(),
+            'owner_token' => (string) $invocation->owner_token,
+            'idempotency_key' => 'reserve:median:'.$index,
+        ];
+    }
+
+    $workers = [
+        BillingMedianConcurrencyWorker::start(array_slice($attempts, 0, 50)),
+        BillingMedianConcurrencyWorker::start(array_slice($attempts, 50)),
+    ];
+    $this->medianWorkers = $workers;
+
+    DB::connection()->commit();
+
+    foreach ($workers as $worker) {
+        $worker->waitUntilReady();
+    }
+
+    foreach ($workers as $worker) {
+        $worker->release();
+    }
+
+    $results = array_merge(...array_map(fn (BillingMedianConcurrencyWorker $worker): array => $worker->results(), $workers));
+    $successes = array_values(array_filter($results, fn (array $result): bool => $result['ok'] === true));
+    $failures = array_values(array_filter($results, fn (array $result): bool => $result['ok'] === false));
+
+    expect($successes)->toHaveCount(1)
+        ->and($failures)->toHaveCount(99)
+        ->and(array_unique(array_column($failures, 'code')))->toBe(['billing_wallet_insufficient'])
+        ->and(BillingReservation::query()->count())->toBe(1)
+        ->and(BillingReservation::query()->value('max_amount'))->toBe('0.700000000000')
+        ->and(BillingWallet::query()->where('company_id', $tenant['company']->getKey())->value('reserved_amount'))
+        ->toBe('0.700000000000')
+        ->and(app(BillingLedger::class)->walletSnapshot((string) $tenant['company']->getKey())->available)
+        ->toBe('0.300000000000');
+});

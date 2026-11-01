@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/dialog';
 import { useDraftGuard } from '@/lib/tenancy/project-context';
 import { useTestChat } from '@/lib/test-chat/use-test-chat';
+import { ChatBillingNoticeBanner } from './chat-billing-banner';
 import { ChatConversation } from './chat-conversation';
 import { ChatOpenPanel } from './chat-open';
 
@@ -59,6 +60,9 @@ export function TestChatSession({
           {chat.outcomeUnknown && <p className="mt-2">{t('unknownOutcome')}</p>}
         </div>
       )}
+      {chat.billingNotices.map((notice) => (
+        <ChatBillingNoticeBanner key={notice.id} notice={notice} />
+      ))}
       {chat.transcript?.historyIncomplete && (
         <p role="alert" className="rounded-xl border border-border bg-surface-muted p-4 text-sm">
           {t('partialHistory')}

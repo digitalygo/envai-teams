@@ -22,6 +22,33 @@
       "never": "Nessuna scadenza"
     },
     "scopeHint": "Ambito supportato: completions:write. La chiave è limitata a questo progetto e non può gestire altre chiavi API.",
+    "limit": {
+      "title": "Limite della chiave",
+      "amount": "Tetto di spesa (EUR)",
+      "amountHint": "In euro. Lascia vuoto per nessun limite: zero blocca la spesa.",
+      "amountPlaceholder": "per esempio 25,00",
+      "resetMode": "Reset del limite",
+      "resetModeNone": "Nessun reset",
+      "resetModeCalendar": "A scadenza",
+      "unit": "Unità",
+      "resetUnit": {
+        "hour": "ora",
+        "day": "giorno",
+        "week": "settimana",
+        "month": "mese"
+      },
+      "every": "Frequenza",
+      "everyHint": "Numero di unità per ogni ciclo, minimo 1.",
+      "anchor": "Inizio scansione (UTC)",
+      "timezone": "Fuso orario",
+      "errors": {
+        "limitAmountInvalid": "Il tetto di spesa non è valido.",
+        "limitAmountNegative": "Il tetto di spesa non può essere negativo.",
+        "limitEveryInvalid": "La frequenza deve essere un numero intero maggiore di zero.",
+        "limitAnchorRequired": "Inserisci l'inizio della scansione.",
+        "limitTimezoneInvalid": "Seleziona un fuso orario valido."
+      }
+    },
     "submit": "Crea chiave",
     "pending": "Creazione in corso…",
     "leaveWarning": "La chiave non è stata creata e i dati inseriti andranno persi. Vuoi lasciare la pagina?",
@@ -47,6 +74,9 @@
       "revoked": "Revocata"
     },
     "count": "{count, plural, =0 {Nessuna chiave} one {# chiave} other {# chiavi}}",
+    "limitAction": "Limite di spesa",
+    "limitActionKey": "Limite di spesa della chiave {name}",
+    "limitDialogTitle": "Limite di spesa",
     "emptyTitle": "Nessuna chiave API nel progetto",
     "emptyBody": "Usa il modulo per creare la prima chiave e chiamare le API del progetto da un sistema esterno.",
     "revoke": "Revoca",

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { billingNoticeFromErrorPayload, type ChatBillingNotice } from './billing';
 import { ChatTransportError, type ChatTransportErrorKind } from './errors';
 import type { ChatEvent } from './events';
 import { chatCapabilitiesSchema, type ChatCapabilities } from './schemas';
@@ -40,6 +41,39 @@ function errorKind(status: number): ChatTransportErrorKind {
   }
 }
 
+export const maximumBillingErrorBodyBytes = 8192;
+
+async function billingRefusal(response: Response): Promise<ChatTransportError> {
+  let notice: ChatBillingNotice | null = null;
+  try {
+    const reader = response.body?.getReader() ?? null;
+    if (reader !== null) {
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      while (total < maximumBillingErrorBodyBytes) {
+        const { done, value } = await reader.read();
+        if (done || value === undefined) break;
+        chunks.push(value);
+        total += value.byteLength;
+      }
+      await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+      const bytes = new Uint8Array(Math.min(total, maximumBillingErrorBodyBytes));
+      let offset = 0;
+      for (const chunk of chunks) {
+        const length = Math.min(chunk.length, bytes.length - offset);
+        bytes.set(chunk.subarray(0, length), offset);
+        offset += length;
+      }
+      const payload: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+      notice = billingNoticeFromErrorPayload(payload);
+    }
+  } catch {
+    notice = null;
+  }
+  return new ChatTransportError('billing', response.status, false, notice);
+}
+
 async function request(
   args: ChatExecutionScope & {
     path: string;
@@ -78,6 +112,9 @@ async function request(
     throw new ChatTransportError(args.signal?.aborted ? 'aborted' : 'network', null, mutation);
   }
   if (!response.ok) {
+    if (response.status === 402) {
+      throw await billingRefusal(response);
+    }
     await response.body?.cancel().catch(() => undefined);
     throw new ChatTransportError(
       errorKind(response.status),

@@ -88,6 +88,11 @@ var keepKeys = map[string]bool{
 	// of a client tool result (metadata, like status/code).
 	"signature": true,
 	"is_error":  true,
+	"scope":     true,
+	"currency":  true,
+	"reset_at":  true,
+	"amount":    true,
+	"remaining": true,
 }
 
 // excludeKeys is the content blacklist applied at EVERY nesting level: the

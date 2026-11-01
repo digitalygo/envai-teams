@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
@@ -45,6 +46,9 @@ type turnState struct {
 	bg            *bgScheduler
 	inject        chan string
 	deliveryInbox *DeliveryInbox
+
+	billingNoticeMu  sync.Mutex
+	billingNoticeIDs map[string]struct{}
 
 	// clientTools is the per-turn broker of pending client tool calls
 	// (CompletionRequest.ClientTools, created by the chat at StartTurn).
@@ -145,6 +149,12 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			if st.ctx.Err() != nil {
 				return errTurnCancelled
 			}
+			if noticeErr := st.emitBillingFailure(err); noticeErr != nil {
+				return noticeErr
+			}
+			return mapBillingError(err)
+		}
+		if err := st.emitBillingSettlement(res.SettlementNotices); err != nil {
 			return err
 		}
 		if st.ctx.Err() != nil {

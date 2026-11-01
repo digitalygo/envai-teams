@@ -21,6 +21,17 @@ use App\Actions\v1\Auth\RegisterFromInvitationAuthAction;
 use App\Actions\v1\Auth\ResetPasswordAuthAction;
 use App\Actions\v1\Auth\SendEmailVerificationNotificationAuthAction;
 use App\Actions\v1\Auth\VerifyEmailAuthAction;
+use App\Actions\v1\Billing\GetApiKeySpendLimitBillingAction;
+use App\Actions\v1\Billing\GetProjectSpendLimitBillingAction;
+use App\Actions\v1\Billing\GetWalletBillingAction;
+use App\Actions\v1\Billing\IndexTransactionBillingAction;
+use App\Actions\v1\Billing\QuoteTopupBillingAction;
+use App\Actions\v1\Billing\ReceiveStripeWebhookBillingAction;
+use App\Actions\v1\Billing\SetupPaymentMethodBillingAction;
+use App\Actions\v1\Billing\StoreTopupBillingAction;
+use App\Actions\v1\Billing\UpdateApiKeySpendLimitBillingAction;
+use App\Actions\v1\Billing\UpdateAutoRechargeBillingAction;
+use App\Actions\v1\Billing\UpdateProjectSpendLimitBillingAction;
 use App\Actions\v1\Chat\DeleteChatAction;
 use App\Actions\v1\Chat\GetChatAction;
 use App\Actions\v1\Chat\IndexChatAction;
@@ -166,6 +177,12 @@ Route::group(['prefix' => 'v1'], function () {
                 Route::put('/', UpdateCompanyAction::class)->middleware('company.live');
                 Route::delete('/', DeleteCompanyAction::class);
                 Route::get('/usage', UsageCompanyAction::class);
+                Route::get('/billing/wallet', GetWalletBillingAction::class);
+                Route::get('/billing/transactions', IndexTransactionBillingAction::class);
+                Route::post('/billing/top-up-quotes', QuoteTopupBillingAction::class);
+                Route::post('/billing/top-ups', StoreTopupBillingAction::class);
+                Route::post('/billing/payment-methods/setup', SetupPaymentMethodBillingAction::class);
+                Route::put('/billing/auto-recharge', UpdateAutoRechargeBillingAction::class);
 
                 Route::group(['prefix' => 'members'], function (): void {
                     Route::get('/', IndexCompanyMemberAction::class);
@@ -214,6 +231,9 @@ Route::group(['prefix' => 'v1'], function () {
     Route::group(['prefix' => 'webhooks/providers', 'middleware' => 'throttle:120,1'], function () {
         Route::post('/{provider}', ProviderWebhookHandle::class);
     });
+
+    Route::post('/billing/webhooks/stripe', ReceiveStripeWebhookBillingAction::class)
+        ->middleware('throttle:120,1');
 
     Route::group(['prefix' => 'workspaces', 'middleware' => ['human.session', 'auth.principal', 'human.session.integrity', 'human.csrf', 'project.context', 'verified.human']], function () {
         Route::post('/', StoreWorkspaceAction::class)->middleware('project.live');
@@ -304,6 +324,8 @@ Route::group(['prefix' => 'v1'], function () {
         Route::get('/', IndexApiKeyAction::class);
 
         Route::group(['prefix' => '{apiKey}'], function () {
+            Route::get('/spend-limit', GetApiKeySpendLimitBillingAction::class);
+            Route::put('/spend-limit', UpdateApiKeySpendLimitBillingAction::class);
             Route::delete('/', DeleteApiKeyAction::class);
         });
     });
@@ -325,6 +347,8 @@ Route::group(['prefix' => 'v1'], function () {
 
     Route::group(['prefix' => 'projects', 'middleware' => ['human.session', 'auth.principal', 'human.session.integrity', 'human.csrf', 'project.context', 'project.live', 'verified.human']], function (): void {
         Route::group(['prefix' => '{project}'], function (): void {
+            Route::get('/spend-limit', GetProjectSpendLimitBillingAction::class);
+            Route::put('/spend-limit', UpdateProjectSpendLimitBillingAction::class);
             Route::get('/skills', IndexProjectSkillAction::class);
             Route::post('/skills', StoreProjectSkillAction::class);
             Route::group(['prefix' => 'skills'], function (): void {

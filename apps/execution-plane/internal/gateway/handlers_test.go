@@ -168,6 +168,8 @@ func TestCapabilitiesContract(t *testing.T) {
 		"turn.started",
 		"chat.title.updated",
 		"chat.cron.wakeup",
+		"billing.limit_reached",
+		"billing.credit_exhausted",
 		"turn.completed",
 		"turn.cancelled",
 		"turn.failed",
@@ -219,8 +221,8 @@ func TestCapabilitiesContract(t *testing.T) {
 
 func TestCapabilitiesMatchesEmittedEventTypes(t *testing.T) {
 	caps := Capabilities()
-	if len(caps.EventTypes) != 19 {
-		t.Fatalf("emitted event type count = %d, want 19", len(caps.EventTypes))
+	if len(caps.EventTypes) != 21 {
+		t.Fatalf("emitted event type count = %d, want 21", len(caps.EventTypes))
 	}
 	seen := make(map[string]bool, len(caps.EventTypes))
 	for _, e := range caps.EventTypes {

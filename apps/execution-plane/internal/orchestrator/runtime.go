@@ -173,14 +173,16 @@ type Runtime struct {
 	primaryTools    []string
 	compaction      CompactionConfig
 
-	mu         sync.Mutex
-	fs         fakesystem.Filesystem
-	codeExec   CodeExecutor
-	active     map[string]*activeTurn
-	children   map[string]*childTask
-	writer     completions.Writer
-	clientReg  clienttools.Registry
-	cronCaller cron.ToolCaller
+	mu              sync.Mutex
+	fs              fakesystem.Filesystem
+	codeExec        CodeExecutor
+	active          map[string]*activeTurn
+	children        map[string]*childTask
+	writer          completions.Writer
+	clientReg       clienttools.Registry
+	cronCaller      cron.ToolCaller
+	meter           *metering
+	billingNotifier BillingNotifier
 
 	chatTitleStore ChatTitleStore
 	titleTimeout   time.Duration

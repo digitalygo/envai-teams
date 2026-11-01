@@ -625,3 +625,60 @@ describe('required scope guard rejects null and empty fields', () => {
     expect(view.transport.create).not.toHaveBeenCalled();
   });
 });
+
+describe('billing refusal keeps the credential', () => {
+  const billingNotice = {
+    id: 'evt_00000000000000000000000090',
+    type: 'billing.credit_exhausted',
+    reason: 'credit_exhausted',
+    scope: 'company',
+    currency: 'EUR',
+    resetAt: null,
+    amount: null,
+    remaining: null,
+    turnId: null,
+  } as const;
+
+  it('never revokes the good temporary key when the 402 refusal is only about credit', async () => {
+    const provider = fakeCredentialProvider();
+    const fake = fakeChatTransport();
+    fake.transport.send.mockRejectedValue(
+      new ChatTransportError('billing', 402, false, billingNotice),
+    );
+    const view = renderAutoChat({ provider, transport: fake });
+    await view.open();
+    expect(await view.send()).toBe(false);
+    expect(view.result.current).toMatchObject({
+      phase: 'ready',
+      canSend: true,
+      outcomeUnknown: false,
+      error: { kind: 'billing', outcomeUnknown: false },
+      billingNotices: [billingNotice],
+    });
+    await act(async () => {});
+    expect(view.credentials.revokeCalls).toHaveLength(0);
+    act(() => view.result.current.close());
+    await act(async () => {});
+    expect(view.credentials.revokeCalls).toEqual([
+      { projectId: testChatScope.projectId, keyId: provider.issued[0]!.keyId },
+    ]);
+  });
+
+  it('issues a fresh temporary key for the next chat and can send again once funds return', async () => {
+    const provider = fakeCredentialProvider();
+    const fake = fakeChatTransport();
+    fake.transport.send.mockRejectedValueOnce(
+      new ChatTransportError('billing', 402, false, billingNotice),
+    );
+    const view = renderAutoChat({ provider, transport: fake });
+    await view.open();
+    expect(await view.send()).toBe(false);
+    act(() => view.result.current.close());
+    await act(async () => {});
+    await view.open();
+    expect(provider.issueCalls).toHaveLength(2);
+    expect(view.result.current.billingNotices).toEqual([]);
+    expect(await view.send()).toBe(true);
+    expect(view.result.current.pendingMessage).toBeNull();
+  });
+});

@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Exceptions\CronApiException;
+use App\Http\Middleware\AuthenticateBillingService;
 use App\Http\Middleware\AuthenticateCronService;
 use App\Http\Middleware\AuthenticatePrincipal;
 use App\Http\Middleware\GuardCompanyContent;
@@ -18,6 +19,7 @@ use App\Http\Middleware\RequireVerifiedHumanEmail;
 use App\Http\Middleware\ResolveProjectContext;
 use App\Services\AI\Exceptions\ProviderResponseException;
 use App\Services\AI\Exceptions\UnknownModelException;
+use App\Services\Billing\BillingException;
 use App\Services\FakeFilesystem\Exceptions\FakeFilesystemException;
 use App\Services\FakeFilesystem\Exceptions\FakeFilesystemFailure;
 use Illuminate\Auth\AuthenticationException;
@@ -45,6 +47,7 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
         then: function (): void {
             Route::middleware(['cron.service'])->prefix('internal')->group(base_path('routes/internal.php'));
+            Route::middleware(['billing.service'])->prefix('internal/v1/billing')->group(base_path('routes/billing-internal.php'));
         },
     )
     ->withMiddleware(function (Middleware $middleware): void {
@@ -53,6 +56,7 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->alias([
             'env.local_testing' => RequireDevelopmentOrTestingEnvironment::class,
             'cron.service' => AuthenticateCronService::class,
+            'billing.service' => AuthenticateBillingService::class,
             'contract' => NegotiateContractVersion::class,
             'human.bearer' => RejectBearerOnHumanRoutes::class,
             'human.csrf' => HumanCsrf::class,
@@ -242,6 +246,32 @@ return Application::configure(basePath: dirname(__DIR__))
             return null;
         });
 
+        $exceptions->render(function (BillingException $e, Request $request): ?JsonResponse {
+            $notice = is_array($e->context['notice'] ?? null) ? $e->context['notice'] : [];
+            $allowedNoticeKeys = ['id', 'type', 'reason', 'scope', 'reset_at', 'currency'];
+
+            if (in_array($notice['scope'] ?? null, ['project', 'api_key'], true)) {
+                $allowedNoticeKeys = [...$allowedNoticeKeys, 'amount', 'remaining'];
+            }
+
+            $notice = array_intersect_key($notice, array_flip($allowedNoticeKeys));
+            $safeNotice = [];
+
+            foreach ($notice as $key => $value) {
+                if (is_string($value) && $value !== '') {
+                    $safeNotice[$key] = $value;
+                }
+            }
+
+            return response()->json([
+                'error' => [
+                    'type' => 'billing_error',
+                    'code' => $e->errorCode,
+                    'details' => $safeNotice === [] ? null : ['notice' => $safeNotice],
+                ],
+            ], $e->status);
+        });
+
         $exceptions->render(function (CronApiException $e, Request $request): ?JsonResponse {
             return response()->json([
                 'error' => [
@@ -253,7 +283,7 @@ return Application::configure(basePath: dirname(__DIR__))
         });
 
         $exceptions->render(function (Throwable $e, Request $request): ?JsonResponse {
-            if (($request->is('api/*') || $request->is('internal/*')) && ! $e instanceof AuthenticationException && ! $e instanceof ValidationException && ! $e instanceof NotFoundHttpException && ! $e instanceof AccessDeniedHttpException && ! $e instanceof UnknownModelException && ! $e instanceof ProviderResponseException && ! $e instanceof FakeFilesystemException) {
+            if (($request->is('api/*') || $request->is('internal/*')) && ! $e instanceof AuthenticationException && ! $e instanceof ValidationException && ! $e instanceof NotFoundHttpException && ! $e instanceof AccessDeniedHttpException && ! $e instanceof UnknownModelException && ! $e instanceof ProviderResponseException && ! $e instanceof FakeFilesystemException && ! $e instanceof BillingException) {
                 return response()->json([
                     'error' => [
                         'type' => 'server_error',

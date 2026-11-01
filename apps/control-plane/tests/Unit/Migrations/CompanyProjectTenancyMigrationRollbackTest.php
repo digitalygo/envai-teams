@@ -30,6 +30,8 @@ function coreCutoverMigrationFiles(): array
         '2026_10_20_000004_convert_user_tools_to_project_tools.php',
         '2026_10_20_000007_tighten_project_tenancy.php',
         '2026_10_27_000001_create_project_skills_table.php',
+        '2026_10_30_000001_create_billing_tables.php',
+        '2026_10_30_000002_add_billing_payment_snapshots_and_wallet_financial_state.php',
     ];
 }
 

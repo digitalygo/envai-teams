@@ -12,6 +12,7 @@ use App\Models\UsageCostObservation;
 use App\Models\WikiOperation;
 use App\Models\WikiSource;
 use App\Models\Workspace;
+use App\Services\Billing\Integration\BillingIntegrationService;
 use App\Services\Tenancy\ProjectAccess;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -55,7 +56,7 @@ final class UsageRecorder
         return DB::transaction(function () use ($attributes): AiInvocation {
             $scope = $this->openScope($attributes);
             $scope = AiUsageScope::query()->lockForUpdate()->findOrFail($scope->id);
-            $values = array_intersect_key($attributes, array_flip(['attempt_id', 'logical_request_id', 'previous_invocation_id', 'project_id', 'api_key_id', 'actor_user_id', 'workspace_id', 'origin_type', 'origin_id', 'phase', 'purpose', 'provider', 'provider_account', 'requested_model']));
+            $values = array_intersect_key($attributes, array_flip(['attempt_id', 'logical_request_id', 'previous_invocation_id', 'project_id', 'api_key_id', 'actor_user_id', 'workspace_id', 'origin_type', 'origin_id', 'phase', 'purpose', 'provider', 'provider_account', 'requested_model', 'owner_token', 'lease_expires_at']));
             $values['attempt_id'] ??= 'iat_'.Str::ulid();
             $existing = AiInvocation::query()->where('attempt_id', $values['attempt_id'])->first();
             if ($existing !== null) {
@@ -128,7 +129,7 @@ final class UsageRecorder
         $this->assertMetadata($values['formula'] ?? []);
         $hash = hash('sha256', json_encode($values, JSON_THROW_ON_ERROR));
 
-        return DB::transaction(function () use ($invocationId, $observationKey, $values, $hash): UsageCostObservation {
+        $observation = DB::transaction(function () use ($invocationId, $observationKey, $values, $hash): UsageCostObservation {
             $invocation = $this->lockInvocation($invocationId);
             $existing = UsageCostObservation::query()->where('invocation_id', $invocationId)->where('observation_key', $observationKey)->first();
             if ($existing !== null) {
@@ -144,6 +145,10 @@ final class UsageRecorder
 
             return $observation;
         });
+
+        app(BillingIntegrationService::class)->settleAiInvocation($invocationId);
+
+        return $observation;
     }
 
     public function closeScope(string $originType, string $originId): void

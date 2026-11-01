@@ -920,3 +920,344 @@ describe('bounded SSE parser and ephemeral authenticated transport', () => {
     ).rejects.toMatchObject({ kind: 'aborted', outcomeUnknown: true });
   });
 });
+
+describe('billing refusal events', () => {
+  const limitNotice = {
+    reason: 'limit_reached',
+    scope: 'project',
+    currency: 'EUR',
+    reset_at: null,
+    amount: '12.500000000000',
+    remaining: '0.000000000001',
+  };
+  const creditData = { reason: 'credit_exhausted', scope: 'company', currency: 'EUR' };
+
+  it('accepts pre-admission billing notices with a null turn id and no agent', () => {
+    const parsed = event('billing.limit_reached', 1, limitNotice, { turn_id: null });
+    expect(parsed.kind).toBe('billing.limit_reached');
+    expect(parsed.turn_id).toBeNull();
+    expect(parsed.agent).toBeNull();
+    expect(parsed.data).toEqual(limitNotice);
+  });
+
+  it('accepts mid-turn billing notices bound to the real accepted turn', () => {
+    const parsed = event('billing.credit_exhausted', 2, creditData, { turn_id: turnId });
+    expect(parsed.kind).toBe('billing.credit_exhausted');
+    expect(parsed.turn_id).toBe(turnId);
+  });
+
+  it('keeps unknown billing reasons and additive metadata forward compatible without leaking them into known fields', () => {
+    const parsed = event(
+      'billing.credit_exhausted',
+      1,
+      { ...creditData, reason: 'financial_review_required', future_field: 'future' },
+      { turn_id: null },
+    );
+    expect(parsed.kind).toBe('billing.credit_exhausted');
+    expect(parsed.data).toEqual({
+      reason: 'financial_review_required',
+      scope: 'company',
+      currency: 'EUR',
+    });
+    const reserved = event(
+      'billing.limit_reached',
+      2,
+      { ...limitNotice, reason: 'limit_reserved' },
+      { turn_id: null },
+    );
+    expect(reserved.data).toMatchObject({ reason: 'limit_reserved' });
+  });
+
+  it('never exposes company amounts on credit exhaustion and rejects forbidden billing fields', () => {
+    const leaked = parseChatEvent(
+      wire(
+        'billing.credit_exhausted',
+        1,
+        { ...creditData, amount: '5.000000000000', remaining: '4', internal_id: scope.apiKey },
+        { turn_id: null },
+      ),
+    );
+    expect(leaked.data).not.toHaveProperty('amount');
+    expect(leaked.data).not.toHaveProperty('remaining');
+    expect(JSON.stringify(leaked.data)).not.toContain(scope.apiKey);
+    for (const item of [
+      wire('billing.limit_reached', 1, { ...limitNotice, scope: 'company' }, { turn_id: null }),
+      wire(
+        'billing.credit_exhausted',
+        1,
+        { reason: 'credit_exhausted', scope: 'project', currency: 'EUR' },
+        { turn_id: null },
+      ),
+      wire('billing.limit_reached', 1, limitNotice, { agent: root }),
+      wire('billing.limit_reached', 1, limitNotice, { turn_id: 'bad' }),
+      wire('billing.limit_reached', 0, limitNotice, { turn_id: null }),
+      wire(
+        'billing.credit_exhausted',
+        1,
+        { reason: 'credit_exhausted', scope: 'company' },
+        { turn_id: null },
+      ),
+      wire('billing.limit_reached', 1, { ...limitNotice, amount: 'NaN' }, { turn_id: null }),
+      wire('billing.limit_reached', 1, { ...limitNotice, amount: '-1' }, { turn_id: null }),
+      wire('billing.limit_reached', 1, { ...limitNotice, amount: '01.5' }, { turn_id: null }),
+      wire('billing.limit_reached', 1, { ...limitNotice, amount: '1e3' }, { turn_id: null }),
+      wire(
+        'billing.limit_reached',
+        1,
+        { ...limitNotice, amount: '1'.repeat(32) },
+        { turn_id: null },
+      ),
+      wire('billing.limit_reached', 1, { ...limitNotice, reset_at: 'tomorrow' }, { turn_id: null }),
+      wire('billing.limit_reached', 1, { ...limitNotice, currency: 'eur' }, { turn_id: null }),
+      wire('billing.limit_reached', 1, { ...limitNotice, reason: '   ' }, { turn_id: null }),
+      wire(
+        'billing.credit_exhausted',
+        1,
+        { reason: '', scope: 'company', currency: 'EUR' },
+        { turn_id: null },
+      ),
+    ]) {
+      expect(() => parseChatEvent(item)).toThrow(ChatTransportError);
+    }
+  });
+
+  it('keeps a valid reset date and a valid tiny sub-cent amount on limit notices', () => {
+    const parsed = event(
+      'billing.limit_reached',
+      1,
+      {
+        ...limitNotice,
+        reset_at: '2026-11-01T00:00:00Z',
+        amount: '0.000000000001',
+        remaining: '0',
+      },
+      { turn_id: null },
+    );
+    expect(parsed.data).toEqual({
+      reason: 'limit_reached',
+      scope: 'project',
+      currency: 'EUR',
+      reset_at: '2026-11-01T00:00:00Z',
+      amount: '0.000000000001',
+      remaining: '0',
+    });
+  });
+
+  it('advances the cursor without inventing turns or lifecycle changes for billing notices', () => {
+    let state = createChatState(chatId);
+    state = reduceChatEvent(
+      state,
+      event('billing.credit_exhausted', 1, creditData, { turn_id: null }),
+    );
+    expect(state.cursor).toBe(1);
+    expect(state.turns).toEqual([]);
+    expect(state.historyIncomplete).toBe(false);
+    state = reduceChatEvent(state, event('turn.started', 2, { turn_id: turnId, input: 'Hello' }));
+    state = reduceChatEvent(
+      state,
+      event('billing.credit_exhausted', 3, creditData, { turn_id: turnId }),
+    );
+    const running = state.turns.find((turn) => turn.id === turnId);
+    expect(running?.status).toBe('running');
+    expect(running?.usage).toBeNull();
+    state = reduceChatEvent(
+      state,
+      event(
+        'billing.limit_reached',
+        4,
+        { reason: 'limit_reached', scope: 'api_key', currency: 'EUR' },
+        { turn_id: id('cmpl', 9) },
+      ),
+    );
+    expect(state.historyIncomplete).toBe(false);
+    expect(state.turns.find((turn) => turn.id === turnId)?.status).toBe('running');
+  });
+
+  it('ends the turn only on the authoritative terminal event after a mid-turn billing notice', () => {
+    let state = createChatState(chatId);
+    state = reduceChatEvent(state, event('turn.started', 1, { turn_id: turnId, input: 'Hello' }));
+    state = reduceChatEvent(
+      state,
+      event('billing.credit_exhausted', 2, creditData, { turn_id: turnId }),
+    );
+    state = reduceChatEvent(
+      state,
+      event('turn.cancelled', 3, {
+        turn_id: turnId,
+        usage,
+        cost: null,
+        chat_usage: usage,
+        chat_cost: null,
+        reason: 'user_request',
+      }),
+    );
+    expect(state.turns[0]?.status).toBe('cancelled');
+    expect(state.turns[0]?.cost).toBeNull();
+  });
+
+  it('ignores duplicated billing deliveries of the same event id and keeps the cursor stable', () => {
+    let state = createChatState(chatId);
+    state = reduceChatEvent(
+      state,
+      event('billing.credit_exhausted', 1, creditData, { turn_id: null, id: id('evt', 50) }),
+    );
+    const afterFirst = state;
+    state = reduceChatEvent(
+      state,
+      event('billing.credit_exhausted', 1, creditData, { turn_id: null, id: id('evt', 50) }),
+    );
+    expect(state).toBe(afterFirst);
+  });
+});
+
+describe('typed HTTP 402 billing refusal', () => {
+  const notice402 = {
+    id: id('evt', 90),
+    type: 'billing.credit_exhausted',
+    reason: 'credit_exhausted',
+    scope: 'company',
+    currency: 'EUR',
+  };
+
+  function refusal(body: string, status = 402) {
+    return new Response(body, { status, headers: { 'content-type': 'application/json' } });
+  }
+
+  it('parses the bounded sanitized notice into a billing transport error with a known outcome', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      refusal(
+        JSON.stringify({
+          error: {
+            type: 'billing_error',
+            code: 'billing_wallet_insufficient',
+            details: { notice: { ...notice402, internal_note: scope.apiKey } },
+          },
+        }),
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const error = await sendChatMessage({ ...scope, message: 'Hello' }).then(
+      () => null,
+      (value: unknown) => value as ChatTransportError,
+    );
+    expect(error).toBeInstanceOf(ChatTransportError);
+    expect(error).toMatchObject({ kind: 'billing', status: 402, outcomeUnknown: false });
+    expect(error?.notice).toEqual({
+      id: notice402.id,
+      type: notice402.type,
+      reason: notice402.reason,
+      scope: 'company',
+      currency: 'EUR',
+      resetAt: null,
+      amount: null,
+      remaining: null,
+      turnId: null,
+    });
+    expect(JSON.stringify(error?.notice)).not.toContain(scope.apiKey);
+  });
+
+  it('keeps own-scope amounts and a valid reset date for project limit refusals', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        refusal(
+          JSON.stringify({
+            error: {
+              type: 'billing_error',
+              code: 'billing_project_limit_reached',
+              details: {
+                notice: {
+                  id: id('evt', 91),
+                  type: 'billing.limit_reached',
+                  reason: 'limit_insufficient',
+                  scope: 'api_key',
+                  currency: 'EUR',
+                  reset_at: '2026-11-01T00:00:00Z',
+                  amount: '12.5',
+                  remaining: '0.003',
+                },
+              },
+            },
+          }),
+        ),
+      ),
+    );
+    await expect(sendChatMessage({ ...scope, message: 'Hello' })).rejects.toMatchObject({
+      kind: 'billing',
+      status: 402,
+      outcomeUnknown: false,
+      notice: {
+        type: 'billing.limit_reached',
+        scope: 'api_key',
+        resetAt: '2026-11-01T00:00:00Z',
+        amount: '12.5',
+        remaining: '0.003',
+      },
+    });
+  });
+
+  it('drops company amounts and unknown fields from the HTTP notice without failing the refusal', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        refusal(
+          JSON.stringify({
+            error: {
+              type: 'billing_error',
+              code: 'billing_wallet_insufficient',
+              details: {
+                notice: { ...notice402, amount: '5.000000000000', internal_id: scope.apiKey },
+              },
+            },
+          }),
+        ),
+      ),
+    );
+    await expect(sendChatMessage({ ...scope, message: 'Hello' })).rejects.toMatchObject({
+      kind: 'billing',
+      notice: { scope: 'company', amount: null, remaining: null, resetAt: null },
+    });
+  });
+
+  it('falls back to a noticeless billing error for malformed or oversized refusal bodies', async () => {
+    const malformed = [refusal('not json'), refusal('[]'), refusal(JSON.stringify({ error: 5 }))];
+    for (const response of malformed) {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+      await expect(sendChatMessage({ ...scope, message: 'Hello' })).rejects.toMatchObject({
+        kind: 'billing',
+        status: 402,
+        outcomeUnknown: false,
+        notice: null,
+      });
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        refusal(
+          JSON.stringify({
+            error: { type: 'billing_error', details: { notice: notice402 } },
+            padding: 'x'.repeat(16384),
+          }),
+        ),
+      ),
+    );
+    await expect(sendChatMessage({ ...scope, message: 'Hello' })).rejects.toMatchObject({
+      kind: 'billing',
+      notice: null,
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        refusal(
+          JSON.stringify({
+            error: { type: 'billing_error', details: { notice: { ...notice402, id: 'bad' } } },
+          }),
+        ),
+      ),
+    );
+    await expect(sendChatMessage({ ...scope, message: 'Hello' })).rejects.toMatchObject({
+      kind: 'billing',
+      notice: null,
+    });
+  });
+});

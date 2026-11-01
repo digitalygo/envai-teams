@@ -7,6 +7,7 @@ namespace App\Services\Media;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\MediaBillingAggregate;
+use App\Services\Billing\Integration\BillingIntegrationService;
 use Closure;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -34,6 +35,12 @@ final class MediaBillingAggregateService
             $request,
             fn (ImageGenerationRequestRecord $locked): ?array => $this->pricedContribution($locked),
         );
+
+        $status = $request->status instanceof \BackedEnum ? $request->status->value : $request->status;
+
+        if (in_array($status, self::TERMINAL_STATUSES, true)) {
+            app(BillingIntegrationService::class)->settleMediaGeneration((string) $request->getKey());
+        }
     }
 
     public static function decimalFromMicros(int|string $micros): ?string

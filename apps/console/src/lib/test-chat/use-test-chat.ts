@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { ApiError } from '@/lib/api/errors';
+import { billingNoticeFromChatEvent, type ChatBillingNotice } from './billing';
 import {
   apiKeyCredentialProvider,
   type TestChatCredentialMetadata,
@@ -41,9 +42,12 @@ export type TestChatPhase =
 export type TestChatError = {
   kind: ChatTransportErrorKind;
   outcomeUnknown: boolean;
+  notice?: ChatBillingNotice | null;
 };
 
 type Transcript = ReturnType<typeof createChatState>;
+
+const maximumBillingNotices = 8;
 
 type TestChatSnapshot = {
   phase: TestChatPhase;
@@ -53,6 +57,7 @@ type TestChatSnapshot = {
   hasCredential: boolean;
   pendingMessage: string | null;
   outcomeUnknown: boolean;
+  billingNotices: ChatBillingNotice[];
   isActive: boolean;
   canSend: boolean;
   canStop: boolean;
@@ -82,6 +87,7 @@ function emptySnapshot(): TestChatSnapshot {
     hasCredential: false,
     pendingMessage: null,
     outcomeUnknown: false,
+    billingNotices: [],
     isActive: false,
     canSend: false,
     canStop: false,
@@ -91,7 +97,7 @@ function emptySnapshot(): TestChatSnapshot {
 
 function safeError(error: unknown, mutation = false): TestChatError {
   if (error instanceof ChatTransportError) {
-    return { kind: error.kind, outcomeUnknown: error.outcomeUnknown };
+    return { kind: error.kind, outcomeUnknown: error.outcomeUnknown, notice: error.notice };
   }
   if (error instanceof ApiError) {
     const kind =
@@ -124,6 +130,7 @@ class TestChatController {
   private submissionConflict = false;
   private observedTerminalSinceSubmission = false;
   private disposed = false;
+  private billingNotices: ChatBillingNotice[] = [];
 
   constructor(
     private readonly scope: Omit<UseTestChatOptions, 'transport' | 'credentials'>,
@@ -181,6 +188,13 @@ class TestChatController {
     return !this.disposed && generation === this.generation;
   }
 
+  private addBillingNotice(notice: ChatBillingNotice | null | undefined): void {
+    if (!notice || notice.id === '') return;
+    if (this.billingNotices.some((item) => item.id === notice.id)) return;
+    this.billingNotices = [...this.billingNotices, notice].slice(-maximumBillingNotices);
+    this.update({ billingNotices: this.billingNotices });
+  }
+
   private activityPhase(): TestChatPhase {
     if (!this.streamOpen) return 'disconnected';
     if (this.snapshot.transcript?.historyIncomplete) return 'connecting';
@@ -202,6 +216,7 @@ class TestChatController {
     this.generation += 1;
     this.streamGeneration += 1;
     this.credential = null;
+    this.billingNotices = [];
     this.scopeRequest.abort();
     this.streamRequest?.abort();
     this.scopeRequest = new AbortController();
@@ -399,6 +414,9 @@ class TestChatController {
 
   private receive(event: ChatEvent): void {
     if (!this.snapshot.transcript) return;
+    if (event.kind === 'billing.limit_reached' || event.kind === 'billing.credit_exhausted') {
+      this.addBillingNotice(billingNoticeFromChatEvent(event));
+    }
     const previous = this.snapshot.transcript;
     const transcript = reduceChatEvent(previous, event);
     if (transcript === previous) return;
@@ -546,6 +564,7 @@ class TestChatController {
       if (!this.current(generation)) return false;
       this.submitting = false;
       const failure = safeError(error, true);
+      this.addBillingNotice(failure.notice);
       this.revokeCredential(failure);
       this.submissionConflict = failure.kind === 'conflict';
       this.snapshot = {
@@ -592,6 +611,7 @@ class TestChatController {
       if (!this.current(generation)) return false;
       this.cancelling = false;
       const failure = safeError(error, true);
+      this.addBillingNotice(failure.notice);
       this.stopRequested =
         failure.outcomeUnknown &&
         Boolean(

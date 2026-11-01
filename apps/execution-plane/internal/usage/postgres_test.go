@@ -164,3 +164,64 @@ func TestPGUsageOwnershipBindingAndEmptyScope(t *testing.T) {
 		t.Fatal("illegal status")
 	}
 }
+
+func TestPGUsageNoCallCompletionKeepsProofWithoutCostObservation(t *testing.T) {
+	pool, scope := usageDB(t)
+	ctx := WithScope(context.Background(), scope)
+	recorder := &PGRecorder{DB: pool}
+	intent, err := Prepare(ctx, recorder, "sprites", "fixture", "sprite_session", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	observation := NoCallObservation()
+	for n := 0; n < 3; n++ {
+		if err = recorder.Finish(ctx, intent, observation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var status, errorCode string
+	var providerRequestID *string
+	if err = pool.QueryRow(ctx, `SELECT status,error_code,provider_request_id FROM ai_invocations WHERE id=$1`, intent.ID).Scan(&status, &errorCode, &providerRequestID); err != nil {
+		t.Fatal(err)
+	}
+	if status != "cancelled" || errorCode != "provider_not_submitted" || providerRequestID != nil {
+		t.Fatalf("invocation = %s/%s/%v, want the persisted PHP release proof", status, errorCode, providerRequestID)
+	}
+	var observations int
+	if err = pool.QueryRow(ctx, `SELECT count(*) FROM usage_cost_observations WHERE invocation_id=$1`, intent.ID).Scan(&observations); err != nil || observations != 0 {
+		t.Fatal(observations, err)
+	}
+	if err = recorder.Finish(ctx, intent, Observation{Status: "completed", Cost: pointerToString("0.003000000000"), Currency: "USD"}); err != nil {
+		t.Fatal(err)
+	}
+	if err = pool.QueryRow(ctx, `SELECT count(*) FROM usage_cost_observations WHERE invocation_id=$1`, intent.ID).Scan(&observations); err != nil || observations != 1 {
+		t.Fatal(observations, err)
+	}
+	if err = recorder.Finish(ctx, intent, observation); !errors.Is(err, ErrNoCallConflict) {
+		t.Fatalf("late no-call after an observed call = %v, want ErrNoCallConflict", err)
+	}
+	freeIntent, err := Prepare(ctx, recorder, "sprites", "fixture", "sprite_session", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = recorder.Finish(ctx, freeIntent, NoCallObservation()); err != nil {
+		t.Fatal(err)
+	}
+	recorder.CloseScope(ctx, scope)
+	result, err := recorder.Summary(ctx, scope)
+	if err != nil || result.Status != "complete" || result.ScopeStatus != "closed" || result.InvocationCount != 1 || result.Totals == nil || len(result.Totals) != 1 || result.Totals[0].Amount != "0.003000000000" || result.PendingInvocationCount != 0 {
+		t.Fatalf("intermediate summary did not price exactly the observed call and exclude the no-call proof: %+v %v", result, err)
+	}
+	if _, err = Prepare(ctx, recorder, "sprites", "fixture", "sprite_session", ""); !errors.Is(err, ErrUntracked) {
+		t.Fatalf("prepare after a closed scope = %v, want ErrUntracked", err)
+	}
+	recorder.CloseScope(ctx, scope)
+	result, err = recorder.Summary(ctx, scope)
+	if err != nil || result.Status != "complete" || result.Totals == nil || len(result.Totals) != 1 || result.Totals[0].Amount != "0.003000000000" || result.PendingInvocationCount != 0 {
+		t.Fatalf("summary counted the no-call invocation as a priced or pending entry: %+v %v", result, err)
+	}
+}
+
+func pointerToString(value string) *string {
+	return &value
+}

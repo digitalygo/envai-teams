@@ -498,28 +498,34 @@ func (rt *Runtime) executeSubagentTool(ctx context.Context, fs fakesystem.Filesy
 		if ce == nil {
 			return StructuredToolError("code_error", "code executor not configured"), kind, true, nil
 		}
-		result, err := ce.Exec(ctx, sprites.ExecRequest{
-			Code:     code,
-			Language: language,
-			Timeout:  execTimeout(args),
-		})
-		if err != nil {
-			return StructuredToolError("exec_failed", err.Error()), ToolKindCode, true, nil
+		if _, isSession := ce.(CodeSession); isSession {
+			result, err := ce.Exec(ctx, sprites.ExecRequest{
+				Code:     code,
+				Language: language,
+				Timeout:  execTimeout(args),
+			})
+			return finishExecuteTool(result, err)
 		}
-		out, _ := json.Marshal(map[string]any{
-			"stdout":    result.Stdout,
-			"stderr":    result.Stderr,
-			"exit_code": result.ExitCode,
+		result, err := rt.meterSpriteExec(ctx, func(opCtx context.Context) (sprites.ExecResult, error) {
+			return ce.Exec(opCtx, sprites.ExecRequest{
+				Code:     code,
+				Language: language,
+				Timeout:  execTimeout(args),
+			})
 		})
-		return string(out), ToolKindCode, false, map[string]any{"sprite_ms": result.CPUMs, "sprite_ram_gb_ms": result.RAMGBMs}
+		return finishExecuteTool(result, err)
 	case "exa_search":
-		content, err := executeExaSearch(ctx, args)
+		content, err := rt.meterExa(ctx, "exa_search", func(opCtx context.Context) (string, error) {
+			return executeExaSearch(opCtx, args)
+		})
 		if err != nil {
 			return StructuredToolError(toolErrCode(err, "exa_error"), err.Error()), kind, true, nil
 		}
 		return content, kind, false, nil
 	case "exa_contents":
-		content, err := executeExaContents(ctx, args)
+		content, err := rt.meterExa(ctx, "exa_contents", func(opCtx context.Context) (string, error) {
+			return executeExaContents(opCtx, args)
+		})
 		if err != nil {
 			return StructuredToolError(toolErrCode(err, "exa_error"), err.Error()), kind, true, nil
 		}
@@ -539,6 +545,18 @@ func (rt *Runtime) executeSubagentTool(ctx context.Context, fs fakesystem.Filesy
 	default:
 		return StructuredToolError("unknown_tool", "unknown tool: "+tc.Name), ToolKindServer, true, nil
 	}
+}
+
+func finishExecuteTool(result sprites.ExecResult, err error) (string, string, bool, map[string]any) {
+	if err != nil {
+		return StructuredToolError("exec_failed", err.Error()), ToolKindCode, true, nil
+	}
+	out, _ := json.Marshal(map[string]any{
+		"stdout":    result.Stdout,
+		"stderr":    result.Stderr,
+		"exit_code": result.ExitCode,
+	})
+	return string(out), ToolKindCode, false, map[string]any{"sprite_ms": result.CPUMs, "sprite_ram_gb_ms": result.RAMGBMs}
 }
 
 // mapFsError maps a fakesystem sentinel error to the compact ATP error code

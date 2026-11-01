@@ -65,7 +65,7 @@ type WireEvent = {
   seq: number;
   ts: string;
   chat_id: string;
-  turn_id: string;
+  turn_id: string | null;
   agent: typeof orchestrator | typeof researcher | null;
   type: string;
   data: Record<string, unknown>;
@@ -76,7 +76,7 @@ function event(
   type: string,
   data: Record<string, unknown>,
   agent: WireEvent['agent'] = null,
-  activeTurn = turnId,
+  activeTurn: string | null = turnId,
 ): WireEvent {
   return {
     v: 3,
@@ -179,6 +179,7 @@ async function mockChatApi(page: Page) {
     unexpected: [] as string[],
     capabilityStatus: 200,
     messageStatus: 202,
+    messageBody: { status: 'accepted', turn_id: turnId } as Record<string, unknown>,
     messageDelay: 0,
     cancelDelay: 0,
     acceptedTurnId: turnId,
@@ -249,7 +250,7 @@ async function mockChatApi(page: Page) {
       await route.fulfill({
         status: state.messageStatus,
         headers,
-        json: { status: 'accepted', turn_id: state.acceptedTurnId },
+        json: state.messageBody,
       });
     } else if (pathname.endsWith('/cancel')) {
       if (state.cancelDelay) await new Promise((resolve) => setTimeout(resolve, state.cancelDelay));
@@ -556,6 +557,114 @@ test.describe('internal team test chat', () => {
     expect(requestsEnding(mock, '/messages')).toHaveLength(1);
     expect(requestsEnding(mock, '/chats')).toHaveLength(1);
     expect(requestsEnding(mock, '/capabilities')).toHaveLength(2);
+    expect(mock.unexpected).toEqual([]);
+  });
+
+  test('shows one billing refusal banner for the real user flow, keeps the draft and never resends automatically', async ({
+    page,
+  }) => {
+    const mock = await mockChatApi(page);
+    mock.messageStatus = 402;
+    mock.messageBody = {
+      error: {
+        type: 'billing_error',
+        code: 'billing_wallet_insufficient',
+        details: {
+          notice: {
+            id: identifier('evt', 90),
+            type: 'billing.credit_exhausted',
+            reason: 'credit_exhausted',
+            scope: 'company',
+            currency: 'EUR',
+          },
+        },
+      },
+    };
+    await openChat(page);
+    await connect(page);
+    const composer = page.getByLabel('Messaggio al team', { exact: true });
+    await composer.fill('Bozza rifiutata per credito');
+    await composer.press('Enter');
+    const banner = page.getByTestId('billing-notice');
+    await expect(banner).toBeVisible();
+    await expect(banner).toContainText('Credito aziendale esaurito');
+    await expect(banner).toContainText('non viene ritrasmesso automaticamente');
+    await expect(composer).toHaveValue('Bozza rifiutata per credito');
+    await expect(composer).toBeEnabled();
+    await expect(page.getByRole('status').filter({ hasText: 'Connesso · pronto' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Invia messaggio', exact: true })).toBeEnabled();
+    await expect(page.locator('body')).not.toContainText('billing_wallet_insufficient');
+    expect(requestsEnding(mock, '/messages')).toHaveLength(1);
+    await emit(page, [
+      {
+        ...event(
+          1,
+          'billing.credit_exhausted',
+          { reason: 'credit_exhausted', scope: 'company', currency: 'EUR' },
+          null,
+          null,
+        ),
+        id: identifier('evt', 90),
+      },
+    ]);
+    await expect(page.getByTestId('billing-notice')).toHaveCount(1);
+    await expect(page.getByTestId('billing-notice')).toContainText('Credito aziendale esaurito');
+    expect(requestsEnding(mock, '/messages')).toHaveLength(1);
+    const workspace = page.getByRole('combobox', { name: 'Workspace', exact: true });
+    page.once('dialog', (dialog) => dialog.dismiss());
+    await workspace.selectOption(secondWorkspace.id);
+    await expect(workspace).toHaveValue(demoWorkspace.id);
+    await expect(page.getByTestId('billing-notice')).toHaveCount(1);
+    await expect(composer).toHaveValue('Bozza rifiutata per credito');
+    page.once('dialog', (dialog) => dialog.accept());
+    await workspace.selectOption(secondWorkspace.id);
+    await expect(page.getByTestId('billing-notice')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Apri chat di test', exact: true })).toBeVisible();
+    await expect(page.locator('input[type="password"]')).toHaveCount(0);
+    expect(requestsEnding(mock, '/messages')).toHaveLength(1);
+    expect(mock.unexpected).toEqual([]);
+  });
+
+  test('keeps the banner and stop available when company credit ends mid-turn, at 320px too', async ({
+    page,
+  }, testInfo) => {
+    const mock = await mockChatApi(page);
+    await openChat(page);
+    await connect(page);
+    const composer = page.getByLabel('Messaggio al team', { exact: true });
+    await composer.fill('Lavoro fino all esaurimento');
+    await composer.press('Enter');
+    await beginTurn(page, 'Lavoro fino all esaurimento');
+    await emit(page, [
+      event(
+        3,
+        'billing.credit_exhausted',
+        { reason: 'credit_exhausted', scope: 'company', currency: 'EUR' },
+        null,
+        turnId,
+      ),
+    ]);
+    const banner = page.getByTestId('billing-notice');
+    await expect(banner).toBeVisible();
+    const stop = page.getByRole('button', { name: 'Interrompi', exact: true });
+    await expect(stop).toBeEnabled();
+    await stop.focus();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => requestsEnding(mock, '/cancel').length).toBe(1);
+    await emit(page, [event(4, 'turn.cancelled', { ...terminal, reason: 'user_request' })]);
+    await expect(page.getByText('Interrotto', { exact: true })).toBeVisible();
+    await expect(banner).toBeVisible();
+    const send = page.getByRole('button', { name: 'Invia messaggio', exact: true });
+    await expect(composer).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: 'Connesso · pronto' })).toBeVisible();
+    await expect(send).toBeDisabled();
+    await composer.fill('Nuova bozza dopo l interruzione');
+    await expect(send).toBeEnabled();
+    await page.setViewportSize({ width: 320, height: 720 });
+    const box = await banner.boundingBox();
+    expect(box?.width ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(320);
+    await screenshot(page, testInfo, 'billing-banner-320px');
+    expect(requestsEnding(mock, '/messages')).toHaveLength(1);
     expect(mock.unexpected).toEqual([]);
   });
 

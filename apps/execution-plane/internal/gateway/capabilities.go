@@ -20,6 +20,8 @@ var emittedEventTypes = []string{
 	orchestrator.EventTurnStarted,
 	orchestrator.EventChatTitleUpdated,
 	orchestrator.EventChatCronWakeup,
+	orchestrator.EventBillingLimitReached,
+	orchestrator.EventBillingCreditExhausted,
 	orchestrator.EventTurnCompleted,
 	orchestrator.EventTurnCancelled,
 	orchestrator.EventTurnFailed,

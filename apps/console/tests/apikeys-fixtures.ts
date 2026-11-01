@@ -6,6 +6,7 @@ import {
   type InternalAxiosRequestConfig,
 } from 'axios';
 import { apiClient } from '@/lib/api/client';
+import type { SpendLimit } from '@/lib/billing/schemas';
 import type { ApiKeyMetadata } from '@/lib/apikeys/schemas';
 import type { Company, Project } from '@/lib/tenancy/schemas';
 import { createTenancyMockApi, type TenancyPages } from './tenancy-mock';
@@ -98,4 +99,18 @@ export function setApiKeysMock(options: ApiKeysMockOptions = {}): ApiKeysMockApi
   const mock = createApiKeysMockApi(options);
   apiClient.defaults.adapter = mock.adapter;
   return mock;
+}
+
+export function fixtureKeySpendLimit(overrides: Partial<SpendLimit> = {}): SpendLimit {
+  return {
+    scope: 'api_key',
+    scope_id: 'key_01j5viewactive0000000a',
+    project_id: 'prj_01j5abcdefghjkmnpqrstvwxyz',
+    api_key_id: 'key_01j5viewactive0000000a',
+    amount: '25.000000000000',
+    reset: null,
+    period: null,
+    can_manage: true,
+    ...overrides,
+  };
 }

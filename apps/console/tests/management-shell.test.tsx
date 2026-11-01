@@ -473,27 +473,35 @@ describe('ManagementShell project scope', () => {
 });
 
 describe('ManagementShell chrome', () => {
-  it('links every management section with the active project scope', async () => {
+  it('scopes project settings to both ids and company settings to the company only', async () => {
     mockedFetchMe.mockResolvedValue(testUser);
     setTenancyMock({ companies: [[testCompany]], projects: [[testProject]] });
 
     renderShell();
 
     await screen.findByText('contenuto protetto');
-    const expectedSections = [
+    const expectedProjectSections = [
       [shellMessages.nav.panoramica, '/dashboard'],
+      [shellMessages.nav.attivita, '/activity'],
+      [shellMessages.nav.eventi, '/events'],
       [shellMessages.nav.team, '/team'],
       [shellMessages.nav.agenti, '/agents'],
       [shellMessages.nav.skills, '/skills'],
       [shellMessages.nav.workspace, '/workspace'],
+      [shellMessages.nav.apikeys, '/api-keys'],
+      [shellMessages.nav.projectSettings, '/settings/project'],
       [shellMessages.nav.account, '/account'],
     ] as const;
-    for (const [label, path] of expectedSections) {
+    for (const [label, path] of expectedProjectSections) {
       expect(screen.getByRole('link', { name: label })).toHaveAttribute(
         'href',
         `${path}?company=${testCompany.id}&project=${testProject.id}`,
       );
     }
+    expect(screen.getByRole('link', { name: shellMessages.nav.companySettings })).toHaveAttribute(
+      'href',
+      `/settings/company/billing?company=${testCompany.id}`,
+    );
   });
 
   it('places the user card after navigation at the bottom of the scoped dark sidebar', async () => {
@@ -883,7 +891,7 @@ describe('ManagementShell navigation accessibility', () => {
 
     const navigation = await screen.findByRole('navigation', { name: shellMessages.nav.label });
     const links = within(navigation).getAllByRole('link');
-    expect(links).toHaveLength(9);
+    expect(links).toHaveLength(11);
     expect(
       within(navigation).getByRole('link', { name: shellMessages.nav.panoramica }),
     ).toHaveAttribute('aria-current', 'page');

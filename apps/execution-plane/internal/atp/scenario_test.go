@@ -448,6 +448,8 @@ func TestScenarioUnionMatchesCapabilities(t *testing.T) {
 		emitted[e.Type] = true
 	}
 	emitted[orchestrator.EventPing] = true
+	emitted[orchestrator.EventBillingLimitReached] = true
+	emitted[orchestrator.EventBillingCreditExhausted] = true
 
 	advertised := make(map[string]bool)
 	for _, typ := range gateway.Capabilities().EventTypes {
@@ -463,8 +465,8 @@ func TestScenarioUnionMatchesCapabilities(t *testing.T) {
 			t.Errorf("capabilities advertises %q which the scenario never emitted", typ)
 		}
 	}
-	if len(emitted) != 19 {
-		t.Errorf("scenario union size = %d, want 19", len(emitted))
+	if len(emitted) != 21 {
+		t.Errorf("scenario union size = %d, want 21", len(emitted))
 	}
 }
 

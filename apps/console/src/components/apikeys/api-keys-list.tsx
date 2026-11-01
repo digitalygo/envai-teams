@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslations } from 'next-intl';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ResourceState, useApiErrorCopy } from '@/components/resource-state';
+import { ApiKeyLimitDialog } from '@/components/apikeys/api-key-limit-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -77,6 +78,7 @@ export function ApiKeysList({
   const tCommon = useTranslations('apikeys');
   const queryClient = useQueryClient();
   const [revokeTarget, setRevokeTarget] = useState<ApiKeyMetadata | null>(null);
+  const [limitTarget, setLimitTarget] = useState<ApiKeyMetadata | null>(null);
   const liveIdentity = useRef({ userId, scopeKey, mounted: true });
 
   useLayoutEffect(() => {
@@ -188,8 +190,16 @@ export function ApiKeysList({
                     </dd>
                   </div>
                 </dl>
-                {status === 'active' && (
-                  <div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    aria-label={t('limitActionKey', { name: key.name })}
+                    onClick={() => setLimitTarget(key)}
+                  >
+                    {t('limitAction')}
+                  </Button>
+                  {status === 'active' && (
                     <Button
                       variant="secondary"
                       size="sm"
@@ -200,8 +210,8 @@ export function ApiKeysList({
                     >
                       {t('revoke')}
                     </Button>
-                  </div>
-                )}
+                  )}
+                </div>
               </Card>
             </li>
           );
@@ -222,6 +232,14 @@ export function ApiKeysList({
             setRevokeTarget(null);
           }
         }}
+      />
+
+      <ApiKeyLimitDialog
+        companyId={scope.companyId}
+        userId={userId}
+        projectId={scope.projectId}
+        target={limitTarget}
+        onClose={() => setLimitTarget(null)}
       />
     </div>
   );

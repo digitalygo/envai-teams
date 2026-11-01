@@ -4,6 +4,10 @@ import { useTranslations } from 'next-intl';
 import type { FormEvent, RefObject } from 'react';
 import { Button } from '@/components/ui/button';
 import { Field } from '@/components/ui/field';
+import {
+  ApiKeyLimitFieldset,
+  type ApiKeyLimitFieldsetProps,
+} from '@/components/apikeys/api-key-limit-fieldset';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { apiKeyExpirationSchema, type ApiKeyExpiration } from '@/lib/apikeys/schemas';
@@ -17,6 +21,7 @@ export type CreateApiKeyFormProps = {
   busy: boolean;
   onNameChange: (name: string) => void;
   onExpirationChange: (expiresAt: ApiKeyExpiration) => void;
+  limit?: ApiKeyLimitFieldsetProps;
   onSubmit: () => void;
   onCancel: () => void;
 };
@@ -74,6 +79,7 @@ export function CreateApiKeyForm(props: CreateApiKeyFormProps) {
             </Select>
           )}
         </Field>
+        {props.limit !== undefined && <ApiKeyLimitFieldset {...props.limit} />}
         <p className="text-sm leading-relaxed text-ink-muted">{t('scopeHint')}</p>
       </fieldset>
       <div aria-busy={props.busy} className="flex flex-wrap items-center gap-3">

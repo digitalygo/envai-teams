@@ -294,6 +294,63 @@ func TestSchemaNegativeSpecimens(t *testing.T) {
 	}
 }
 
+func TestSchemaBillingNoticeEnvelopesValidate(t *testing.T) {
+	t.Parallel()
+	sch := atpSchema(t)
+
+	limitReasons := []string{"limit_reached", "limit_insufficient", "limit_reserved"}
+	creditReasons := []string{"financial_review_required", "credit_exhausted", "credit_reserved", "credit_insufficient", "credit_unavailable"}
+	limitData := func(reason, scope string) string {
+		return `{"reason":"` + reason + `","scope":"` + scope + `","currency":"EUR","reset_at":null,"amount":"10.00","remaining":"0.00"}`
+	}
+	creditData := func(reason string) string {
+		return `{"reason":"` + reason + `","scope":"company","currency":"EUR"}`
+	}
+
+	positive := map[string]string{
+		"limit pre-admission null turn":  `{"v":3,"id":"` + validEvtID + `","seq":1,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":null,"agent":null,"type":"billing.limit_reached","data":` + limitData("limit_reached", "project") + `}`,
+		"limit mid turn":                 newEnvelope("billing.limit_reached", limitData("limit_insufficient", "project")),
+		"limit api key scope":            newEnvelope("billing.limit_reached", limitData("limit_reserved", "api_key")),
+		"credit pre-admission null turn": `{"v":3,"id":"` + validEvtID + `","seq":1,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":null,"agent":null,"type":"billing.credit_exhausted","data":` + creditData("credit_exhausted") + `}`,
+		"credit mid turn":                newEnvelope("billing.credit_exhausted", creditData("credit_reserved")),
+		"credit financial review":        newEnvelope("billing.credit_exhausted", creditData("financial_review_required")),
+		"credit credit_insufficient":     newEnvelope("billing.credit_exhausted", creditData("credit_insufficient")),
+		"credit credit_unavailable":      newEnvelope("billing.credit_exhausted", creditData("credit_unavailable")),
+		"limit limit_reserved":           newEnvelope("billing.limit_reached", limitData("limit_reserved", "project")),
+		"limit limit_reached api key":    newEnvelope("billing.limit_reached", limitData("limit_reached", "api_key")),
+	}
+	for name, raw := range positive {
+		if err := validateRaw(t, sch, name, raw); err != nil {
+			t.Errorf("billing notice envelope %s rejected by schema: %v", name, err)
+		}
+	}
+
+	negative := map[string]string{
+		"billing event with agent":        newAgentEnvelope("billing.limit_reached", limitData("limit_reached", "project")),
+		"billing event without seq":       `{"v":3,"id":"` + validEvtID + `","ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":null,"agent":null,"type":"billing.credit_exhausted","data":` + creditData("credit_exhausted") + `}`,
+		"billing event bad scope":         newEnvelope("billing.credit_exhausted", `{"reason":"credit_exhausted","scope":"chat","currency":"EUR"}`),
+		"billing event unknown reason":    newEnvelope("billing.limit_reached", `{"reason":"wallet_empty","scope":"project","currency":"EUR"}`),
+		"billing limit on company scope":  newEnvelope("billing.limit_reached", limitData("limit_reached", "company")),
+		"billing credit on project scope": newEnvelope("billing.credit_exhausted", `{"reason":"credit_exhausted","scope":"project","currency":"EUR"}`),
+	}
+	for name, raw := range negative {
+		if err := validateRaw(t, sch, name, raw); err == nil {
+			t.Errorf("billing notice envelope %s accepted by schema, want rejection", name)
+		}
+	}
+
+	for _, reason := range limitReasons {
+		if err := validateRaw(t, sch, "limit reason "+reason, newEnvelope("billing.limit_reached", limitData(reason, "project"))); err != nil {
+			t.Errorf("limit reason %s rejected: %v", reason, err)
+		}
+	}
+	for _, reason := range creditReasons {
+		if err := validateRaw(t, sch, "credit reason "+reason, newEnvelope("billing.credit_exhausted", creditData(reason))); err != nil {
+			t.Errorf("credit reason %s rejected: %v", reason, err)
+		}
+	}
+}
+
 func TestSchemaAllowsUnknownDottedType(t *testing.T) {
 	t.Parallel()
 	sch := atpSchema(t)

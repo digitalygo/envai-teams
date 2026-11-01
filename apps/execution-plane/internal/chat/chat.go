@@ -10,6 +10,7 @@ import (
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/billing"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
@@ -81,6 +82,7 @@ type Chat struct {
 	controlActorAPIKeyID        string
 	pendingControlActorAPIKeyID string
 	controlMu                   sync.Mutex
+	billingNotices              map[string]struct{}
 
 	// compactAtSeq is the seq of the last compaction event (0 = none): the
 	// value persisted into chat_contexts.compact_at_seq.
@@ -293,6 +295,18 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		}
 		identity.ProjectID = options.prepared.ProjectID
 		identity.KeyID = options.prepared.APIKeyID
+	}
+	if c.manager.cfg.Billing != nil {
+		if err := c.manager.cfg.Billing.AdmissionCheck(ctx, c.projectID, identity.KeyID, c.workspaceID, c.chatID); err != nil {
+			var denial *billing.DenialError
+			if errors.As(err, &denial) {
+				c.appendBillingNoticeLocked(denial.Notice)
+				c.mu.Unlock()
+				return &BillingDenied{Denial: denial}
+			}
+			c.mu.Unlock()
+			return fmt.Errorf("%w: %v", ErrBillingUnavailable, err)
+		}
 	}
 	if strict {
 		if err := c.manager.rt.ValidateAttachmentContext(ctx, c.projectID, c.workspaceID, c.chatID, c.model, history); err != nil {

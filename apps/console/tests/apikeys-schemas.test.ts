@@ -125,6 +125,97 @@ describe('apiKeyCreateBodySchema', () => {
   });
 });
 
+describe('apiKeySpendLimitSchema', () => {
+  it('accepts an omitted spend_limit and a present one with null amount and reset', () => {
+    expect(apiKeyCreateBodySchema.parse({ name: 'k', expires_at: '30d' })).toEqual({
+      name: 'k',
+      expires_at: '30d',
+    });
+    expect(
+      apiKeyCreateBodySchema.parse({
+        name: 'k',
+        expires_at: '30d',
+        spend_limit: { amount: null, reset: null },
+      }),
+    ).toEqual({
+      name: 'k',
+      expires_at: '30d',
+      spend_limit: { amount: null, reset: null },
+    });
+  });
+
+  it('accepts the contract zero example and a full reset schedule', () => {
+    expect(
+      apiKeyCreateBodySchema.parse({
+        name: 'k',
+        expires_at: '1h',
+        spend_limit: { amount: '0', reset: null },
+      }).spend_limit,
+    ).toEqual({ amount: '0', reset: null });
+    const spend_limit = {
+      amount: '0.000000000000',
+      reset: {
+        unit: 'week',
+        every: 2,
+        anchor_at: '2026-11-01T09:00:00Z',
+        timezone: 'Europe/Rome',
+      },
+    };
+    expect(
+      apiKeyCreateBodySchema.parse({ name: 'k', expires_at: '1h', spend_limit }).spend_limit,
+    ).toEqual(spend_limit);
+  });
+
+  it('rejects a null spend_limit, missing keys and unknown keys inside the object', () => {
+    expect(
+      apiKeyCreateBodySchema.safeParse({ name: 'k', expires_at: '30d', spend_limit: null }).success,
+    ).toBe(false);
+    expect(
+      apiKeyCreateBodySchema.safeParse({
+        name: 'k',
+        expires_at: '30d',
+        spend_limit: { amount: '1.000000000000' },
+      }).success,
+    ).toBe(false);
+    expect(
+      apiKeyCreateBodySchema.safeParse({
+        name: 'k',
+        expires_at: '30d',
+        spend_limit: { reset: null },
+      }).success,
+    ).toBe(false);
+    expect(
+      apiKeyCreateBodySchema.safeParse({
+        name: 'k',
+        expires_at: '30d',
+        spend_limit: { amount: '1.000000000000', reset: null, currency: 'EUR' },
+      }).success,
+    ).toBe(false);
+  });
+
+  it('rejects empty amounts and malformed reset schedules', () => {
+    const body = { name: 'k', expires_at: '30d' } as const;
+    expect(
+      apiKeyCreateBodySchema.safeParse({ ...body, spend_limit: { amount: '', reset: null } })
+        .success,
+    ).toBe(false);
+    for (const reset of [
+      { unit: 'year', every: 1, anchor_at: '2026-11-01T09:00:00Z', timezone: 'UTC' },
+      { unit: 'day', every: 0, anchor_at: '2026-11-01T09:00:00Z', timezone: 'UTC' },
+      { unit: 'day', every: 1.5, anchor_at: '2026-11-01T09:00:00Z', timezone: 'UTC' },
+      { unit: 'day', every: 2, anchor_at: '', timezone: 'UTC' },
+      { unit: 'day', every: 2, anchor_at: '2026-11-01T09:00:00Z', timezone: '' },
+    ]) {
+      expect(
+        apiKeyCreateBodySchema.safeParse({
+          ...body,
+          spend_limit: { amount: '1.000000000000', reset },
+        }).success,
+      ).toBe(false);
+    }
+  });
+});
+
 describe('apiKeyStatus', () => {
   const now = new Date('2026-10-23T12:00:00.000000Z');
 

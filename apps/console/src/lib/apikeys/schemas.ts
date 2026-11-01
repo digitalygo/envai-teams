@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { resetScheduleSchema } from '@/lib/billing/schemas';
 
 export const apiKeyScopeSchema = z.literal('completions:write');
 
@@ -27,9 +28,19 @@ export const apiKeyExpirationSchema = z.enum(['1h', '30d', '90d', '1y', 'never']
 
 export type ApiKeyExpiration = z.infer<typeof apiKeyExpirationSchema>;
 
+export const apiKeySpendLimitSchema = z
+  .object({
+    amount: z.string().min(1).nullable(),
+    reset: resetScheduleSchema.nullable(),
+  })
+  .strict();
+
+export type ApiKeySpendLimit = z.infer<typeof apiKeySpendLimitSchema>;
+
 export const apiKeyCreateBodySchema = z.object({
   name: z.string().min(1),
   expires_at: apiKeyExpirationSchema,
+  spend_limit: apiKeySpendLimitSchema.optional(),
 });
 
 export type ApiKeyCreateBody = z.infer<typeof apiKeyCreateBodySchema>;

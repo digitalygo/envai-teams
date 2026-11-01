@@ -5,6 +5,7 @@ import { useTranslations } from 'next-intl';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ApiKeyReveal } from '@/components/apikeys/api-key-reveal';
 import { ApiKeysList } from '@/components/apikeys/api-keys-list';
+import type { ApiKeyLimitErrors } from '@/components/apikeys/api-key-limit-fieldset';
 import { CreateApiKeyForm } from '@/components/apikeys/create-api-key-form';
 import { ResourceState, useApiErrorCopy } from '@/components/resource-state';
 import { Button } from '@/components/ui/button';
@@ -13,13 +14,17 @@ import type { ApiError } from '@/lib/api/errors';
 import {
   apiKeyCreatePayload,
   apiKeyFormIssues,
+  apiKeyLimitFormIssues,
   emptyApiKeyFormState,
+  emptyApiKeyLimitFormState,
   isApiKeyFormDirty,
+  isApiKeyLimitFormDirty,
   type ApiKeyFormIssue,
   type ApiKeyFormState,
+  type ApiKeyLimitFormIssue,
 } from '@/lib/apikeys/api-keys-form-state';
 import { apiKeysQueryKey, createApiKey } from '@/lib/apikeys/service';
-import type { ApiKeyMetadata } from '@/lib/apikeys/schemas';
+import type { ApiKeyCreateBody, ApiKeyMetadata } from '@/lib/apikeys/schemas';
 import type { TenancyScope } from '@/lib/tenancy/query-keys';
 import { useDraftGuard } from '@/lib/tenancy/project-context';
 
@@ -27,6 +32,7 @@ export type ApiKeysManagerProps = {
   scope: TenancyScope;
   scopeKey: string;
   userId: string;
+  canConfigureLimit: boolean;
   keys: readonly ApiKeyMetadata[];
 };
 
@@ -44,18 +50,26 @@ function CreateErrorBanner({ error, onDismiss }: { error: ApiError; onDismiss: (
   );
 }
 
-export function ApiKeysManager({ scope, scopeKey, userId, keys }: ApiKeysManagerProps) {
+export function ApiKeysManager({
+  scope,
+  scopeKey,
+  userId,
+  canConfigureLimit,
+  keys,
+}: ApiKeysManagerProps) {
   const t = useTranslations('apikeys');
   const queryClient = useQueryClient();
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [revealedToken, setRevealedToken] = useState<string | null>(null);
   const [formState, setFormState] = useState<ApiKeyFormState>(emptyApiKeyFormState);
+  const [limitState, setLimitState] = useState(emptyApiKeyLimitFormState);
   const [submitted, setSubmitted] = useState(false);
   const [revokePending, setRevokePending] = useState(false);
   const liveIdentity = useRef({ userId, scopeKey, mounted: true });
   const submittingRef = useRef(false);
   const createDialogOpenRef = useRef(false);
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const limitAmountInputRef = useRef<HTMLInputElement>(null);
 
   useLayoutEffect(() => {
     liveIdentity.current = { userId, scopeKey, mounted: true };
@@ -74,11 +88,11 @@ export function ApiKeysManager({ scope, scopeKey, userId, keys }: ApiKeysManager
     return () => window.removeEventListener('pagehide', eraseCreateDialog);
   }, []);
 
-  const createMutation = useMutation<ApiKeyMetadata, ApiError, ApiKeyFormState>({
-    mutationFn: (candidate) =>
+  const createMutation = useMutation<ApiKeyMetadata, ApiError, ApiKeyCreateBody>({
+    mutationFn: (body) =>
       createApiKey({
         projectId: scope.projectId,
-        body: apiKeyCreatePayload(candidate),
+        body,
         onToken: (token) => {
           const live = liveIdentity.current;
           if (
@@ -97,6 +111,7 @@ export function ApiKeysManager({ scope, scopeKey, userId, keys }: ApiKeysManager
         return;
       }
       setFormState(emptyApiKeyFormState);
+      setLimitState(emptyApiKeyLimitFormState());
       setSubmitted(false);
       void queryClient.invalidateQueries({ queryKey: apiKeysQueryKey(scope) });
     },
@@ -107,20 +122,24 @@ export function ApiKeysManager({ scope, scopeKey, userId, keys }: ApiKeysManager
 
   const createPending = createMutation.isPending;
   const busy = createPending || revokePending;
-  const issues = apiKeyFormIssues(formState);
-  const dirty = isApiKeyFormDirty(formState);
+  const nameIssues = apiKeyFormIssues(formState);
+  const limitIssues = canConfigureLimit ? apiKeyLimitFormIssues(limitState) : [];
+  const issues = [...nameIssues, ...limitIssues];
+  const dirty = isApiKeyFormDirty(formState) || isApiKeyLimitFormDirty(limitState);
   useDraftGuard({
     dirty,
     message: t('create.leaveWarning'),
     pending: busy,
   });
 
-  function issueMessage(issue: ApiKeyFormIssue): string {
+  function issueMessage(issue: ApiKeyFormIssue | ApiKeyLimitFormIssue): string {
     switch (issue) {
       case 'nameRequired':
         return t('create.errors.nameRequired');
       case 'nameTooLong':
         return t('create.errors.nameTooLong');
+      default:
+        return t(`create.limit.errors.${issue}`);
     }
   }
 
@@ -146,19 +165,58 @@ export function ApiKeysManager({ scope, scopeKey, userId, keys }: ApiKeysManager
       return;
     }
     setSubmitted(true);
-    if (issues.length > 0) {
+    if (nameIssues.length > 0) {
       nameInputRef.current?.focus();
       return;
     }
+    if (limitIssues.length > 0) {
+      limitAmountInputRef.current?.focus();
+      return;
+    }
     submittingRef.current = true;
-    createMutation.mutate(formState);
+    createMutation.mutate(
+      apiKeyCreatePayload(formState, canConfigureLimit ? limitState : undefined),
+    );
   }
 
-  const serverNameError =
-    createMutation.error?.kind === 'validation' ? createMutation.error.fields.name?.[0] : undefined;
-  const clientNameIssue = submitted ? issues[0] : undefined;
+  const validationFields =
+    createMutation.error?.kind === 'validation' ? createMutation.error.fields : null;
+  const serverNameError = validationFields?.name?.[0];
+  const clientNameIssue = submitted ? nameIssues[0] : undefined;
   const clientNameError = clientNameIssue === undefined ? null : issueMessage(clientNameIssue);
   const hasBlockingIssues = submitted && issues.length > 0;
+
+  function limitIssueError(issue: ApiKeyLimitFormIssue): string | undefined {
+    return submitted && limitIssues.includes(issue) ? issueMessage(issue) : undefined;
+  }
+
+  const limitErrors: ApiKeyLimitErrors = canConfigureLimit
+    ? {
+        amount:
+          validationFields?.['spend_limit.amount']?.[0] ??
+          validationFields?.spend_limit?.[0] ??
+          limitIssueError('limitAmountInvalid') ??
+          limitIssueError('limitAmountNegative'),
+        unit: validationFields?.['spend_limit.reset.unit']?.[0],
+        every:
+          validationFields?.['spend_limit.reset.every']?.[0] ??
+          limitIssueError('limitEveryInvalid'),
+        anchorAt:
+          validationFields?.['spend_limit.reset.anchor_at']?.[0] ??
+          limitIssueError('limitAnchorRequired'),
+        timezone:
+          validationFields?.['spend_limit.reset.timezone']?.[0] ??
+          limitIssueError('limitTimezoneInvalid'),
+      }
+    : {};
+  const limitFieldset = canConfigureLimit
+    ? {
+        amountInputRef: limitAmountInputRef,
+        state: limitState,
+        errors: limitErrors,
+        onChange: setLimitState,
+      }
+    : undefined;
 
   return (
     <div className="flex flex-col gap-8">
@@ -198,6 +256,7 @@ export function ApiKeysManager({ scope, scopeKey, userId, keys }: ApiKeysManager
               busy={createPending}
               onNameChange={(name) => setFormState({ ...formState, name })}
               onExpirationChange={(expiresAt) => setFormState({ ...formState, expiresAt })}
+              limit={limitFieldset}
               onSubmit={submit}
               onCancel={closeCreateDialog}
             />

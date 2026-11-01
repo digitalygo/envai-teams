@@ -64,7 +64,7 @@ All endpoints require a project API key JWT. A session cookie is not accepted. T
 
 The envelope and every event type follow `docs/agent-team-protocol.md` sections 4, 7, and 8. The gateway must emit the exact `type` strings and payload fields defined there, carry a monotonic `seq` on every event, and attribute every `agent.*` event with `agent: {instance_id, name, role, parent_id}`. The envelope carries `chat_id` (not `run_id`).
 
-Unknown event types must be forward-compatible: additive only within a protocol version.
+Unknown event types must be forward-compatible: additive only within a protocol version. The additive v3 events `billing.limit_reached` and `billing.credit_exhausted`, their nullable `turn_id` before admission, and the typed `402` are defined in the [company credit and spend limits directive](../billing/DRC-company-credit-and-spend-limits.md).
 
 ### Tool model
 

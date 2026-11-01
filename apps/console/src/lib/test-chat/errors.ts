@@ -1,3 +1,5 @@
+import type { ChatBillingNotice } from './billing';
+
 export type ChatTransportErrorKind =
   | 'unauthenticated'
   | 'forbidden'
@@ -9,13 +11,15 @@ export type ChatTransportErrorKind =
   | 'server'
   | 'network'
   | 'protocol'
-  | 'aborted';
+  | 'aborted'
+  | 'billing';
 
 export class ChatTransportError extends Error {
   constructor(
     readonly kind: ChatTransportErrorKind,
     readonly status: number | null = null,
     readonly outcomeUnknown = false,
+    readonly notice: ChatBillingNotice | null = null,
   ) {
     super(kind);
     this.name = 'ChatTransportError';

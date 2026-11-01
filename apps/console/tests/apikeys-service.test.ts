@@ -135,6 +135,40 @@ describe('createApiKey', () => {
     expect(request?.data).toEqual({ name: 'ci-deploy', expires_at: '90d' });
   });
 
+  it('posts the optional spend_limit in the create body unchanged', async () => {
+    const onToken = vi.fn();
+    const mock = setRoutes([
+      {
+        method: 'post',
+        url: '/api-keys',
+        status: 201,
+        data: { data: { ...keyMetadata, token: syntheticToken } },
+      },
+    ]);
+    const spend_limit = {
+      amount: '0.000000000000',
+      reset: {
+        unit: 'week' as const,
+        every: 2,
+        anchor_at: '2026-11-01T09:00:00Z',
+        timezone: 'Europe/Rome',
+      },
+    };
+
+    await createApiKey({
+      projectId: keyMetadata.project_id,
+      body: { name: 'ci-deploy', expires_at: '90d', spend_limit },
+      onToken,
+    });
+
+    const request = mock.requests.find((candidate) => candidate.method === 'post');
+    expect(request?.data).toEqual({
+      name: 'ci-deploy',
+      expires_at: '90d',
+      spend_limit,
+    });
+  });
+
   it('never exposes the token when the created key reports another project', async () => {
     const onToken = vi.fn();
     setRoutes([

@@ -77,9 +77,9 @@ func TestPGRecorderAllowsLateFinishAfterParentDeletionAndKeyRevocation(t *testin
 	db.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM ai_usage_scopes WHERE origin_type=$1 AND origin_id=$2 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5 FOR UPDATE`)).
 		WithArgs(scope.OriginType, scope.OriginID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID).
 		WillReturnRows(pgxmock.NewRows([]string{"id"}).AddRow("usc_test"))
-	db.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM ai_invocations WHERE id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND origin_type=$5 AND origin_id=$6 AND attempt_id=$7 AND provider=$8 AND provider_account=$9 AND requested_model=$10 FOR UPDATE`)).
+	db.ExpectQuery(regexp.QuoteMeta(`SELECT id,status,COALESCE(error_code,''),COALESCE(provider_request_id,'') FROM ai_invocations WHERE id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND origin_type=$5 AND origin_id=$6 AND attempt_id=$7 AND provider=$8 AND provider_account=$9 AND requested_model=$10 FOR UPDATE`)).
 		WithArgs(intent.ID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID, scope.OriginType, scope.OriginID, intent.AttemptID, intent.Provider, intent.Account, intent.Model).
-		WillReturnRows(pgxmock.NewRows([]string{"id"}).AddRow(intent.ID))
+		WillReturnRows(pgxmock.NewRows([]string{"id", "status", "error_code", "provider_request_id"}).AddRow(intent.ID, "running", "", ""))
 	db.ExpectQuery(regexp.QuoteMeta(`SELECT payload_hash FROM usage_cost_observations WHERE invocation_id=$1 AND observation_key='response'`)).
 		WithArgs(intent.ID).WillReturnError(pgx.ErrNoRows)
 	db.ExpectExec(regexp.QuoteMeta(`UPDATE ai_invocations SET status=$2,provider_request_id=NULLIF($3,''),resolved_model=NULLIF($4,''),usage=$5,error_code=NULLIF($6,''),finished_at=$7,revision=revision+1,updated_at=clock_timestamp() WHERE id=$1 AND project_id=$8 AND api_key_id=$9 AND workspace_id=$10`)).
@@ -244,6 +244,148 @@ func TestTurnClaimCheckUsesProjectKeyScope(t *testing.T) {
 	}
 	if err := db.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPGRecorderNoCallFinishPersistsStatusWithoutCostObservation(t *testing.T) {
+	t.Parallel()
+	db := newUsageMock(t)
+	recorder := &PGRecorder{DB: db}
+	scope := usageScopeFixture()
+	intent := Intent{ID: "ainv_test", AttemptID: "att_test", Scope: scope, Provider: "sprites", Account: "account", Model: "model", StartedAt: time.Now().UTC(), OwnerToken: "owner_test"}
+	finished := time.Now().UTC()
+	observation := NoCallObservation()
+	observation.FinishedAt = finished
+
+	db.ExpectBegin()
+	db.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM ai_usage_scopes WHERE origin_type=$1 AND origin_id=$2 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5 FOR UPDATE`)).
+		WithArgs(scope.OriginType, scope.OriginID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID).
+		WillReturnRows(pgxmock.NewRows([]string{"id"}).AddRow("usc_test"))
+	db.ExpectQuery(regexp.QuoteMeta(`SELECT id,status,COALESCE(error_code,''),COALESCE(provider_request_id,'') FROM ai_invocations WHERE id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND origin_type=$5 AND origin_id=$6 AND attempt_id=$7 AND provider=$8 AND provider_account=$9 AND requested_model=$10 FOR UPDATE`)).
+		WithArgs(intent.ID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID, scope.OriginType, scope.OriginID, intent.AttemptID, intent.Provider, intent.Account, intent.Model).
+		WillReturnRows(pgxmock.NewRows([]string{"id", "status", "error_code", "provider_request_id"}).AddRow(intent.ID, "running", "", ""))
+	db.ExpectQuery(regexp.QuoteMeta(`SELECT payload_hash FROM usage_cost_observations WHERE invocation_id=$1 AND observation_key='response'`)).
+		WithArgs(intent.ID).WillReturnError(pgx.ErrNoRows)
+	db.ExpectExec(regexp.QuoteMeta(`UPDATE ai_invocations SET status=$2,error_code=NULLIF($3,''),finished_at=$4,revision=revision+1,updated_at=clock_timestamp() WHERE id=$1 AND project_id=$5 AND api_key_id=$6 AND workspace_id=$7`)).
+		WithArgs(intent.ID, "cancelled", "provider_not_submitted", finished, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID).
+		WillReturnResult(pgconn.NewCommandTag("UPDATE 1"))
+	db.ExpectExec(regexp.QuoteMeta(`UPDATE ai_usage_scopes SET revision=revision+1,status=CASE WHEN close_requested_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ai_invocations i WHERE i.origin_type=$1 AND i.origin_id=$2 AND i.status IN ('prepared','submitting','running')) THEN 'closed' ELSE status END,updated_at=clock_timestamp() WHERE origin_type=$1 AND origin_id=$2 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5`)).
+		WithArgs(scope.OriginType, scope.OriginID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID).
+		WillReturnResult(pgconn.NewCommandTag("UPDATE 1"))
+	db.ExpectCommit()
+	if err := recorder.Finish(context.Background(), intent, observation); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ExpectationsWereMet(); err != nil {
+		t.Fatalf("no-call finish must never insert a usage_cost_observations row: %v", err)
+	}
+}
+
+func TestPGRecorderNoCallReplayIsIdempotentWithoutNewRows(t *testing.T) {
+	t.Parallel()
+	db := newUsageMock(t)
+	recorder := &PGRecorder{DB: db}
+	scope := usageScopeFixture()
+	intent := Intent{ID: "ainv_test", AttemptID: "att_test", Scope: scope, Provider: "sprites", Account: "account", Model: "model", StartedAt: time.Now().UTC(), OwnerToken: "owner_test"}
+
+	db.ExpectBegin()
+	db.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM ai_usage_scopes WHERE origin_type=$1 AND origin_id=$2 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5 FOR UPDATE`)).
+		WithArgs(scope.OriginType, scope.OriginID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID).
+		WillReturnRows(pgxmock.NewRows([]string{"id"}).AddRow("usc_test"))
+	db.ExpectQuery(regexp.QuoteMeta(`SELECT id,status,COALESCE(error_code,''),COALESCE(provider_request_id,'') FROM ai_invocations WHERE id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND origin_type=$5 AND origin_id=$6 AND attempt_id=$7 AND provider=$8 AND provider_account=$9 AND requested_model=$10 FOR UPDATE`)).
+		WithArgs(intent.ID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID, scope.OriginType, scope.OriginID, intent.AttemptID, intent.Provider, intent.Account, intent.Model).
+		WillReturnRows(pgxmock.NewRows([]string{"id", "status", "error_code", "provider_request_id"}).AddRow(intent.ID, "cancelled", "provider_not_submitted", ""))
+	db.ExpectQuery(regexp.QuoteMeta(`SELECT payload_hash FROM usage_cost_observations WHERE invocation_id=$1 AND observation_key='response'`)).
+		WithArgs(intent.ID).WillReturnError(pgx.ErrNoRows)
+	db.ExpectExec(regexp.QuoteMeta(`UPDATE ai_usage_scopes SET revision=revision+1,status=CASE WHEN close_requested_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ai_invocations i WHERE i.origin_type=$1 AND i.origin_id=$2 AND i.status IN ('prepared','submitting','running')) THEN 'closed' ELSE status END,updated_at=clock_timestamp() WHERE origin_type=$1 AND origin_id=$2 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5`)).
+		WithArgs(scope.OriginType, scope.OriginID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID).
+		WillReturnResult(pgconn.NewCommandTag("UPDATE 1"))
+	db.ExpectCommit()
+	if err := recorder.Finish(context.Background(), intent, NoCallObservation()); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ExpectationsWereMet(); err != nil {
+		t.Fatalf("no-call replay must not update the invocation or insert an observation: %v", err)
+	}
+}
+
+func TestPGRecorderNoCallContradictedByPriorObservationOrProviderRequest(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name             string
+		priorObservation bool
+		status           string
+		providerRequest  string
+	}{
+		{name: "observed cost row", priorObservation: true, status: "running"},
+		{name: "provider request captured", status: "running", providerRequest: "req_1"},
+		{name: "already completed", status: "completed"},
+		{name: "failed call", status: "failed"},
+		{name: "unknown outcome", status: "outcome_unknown"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			db := newUsageMock(t)
+			recorder := &PGRecorder{DB: db}
+			scope := usageScopeFixture()
+			intent := Intent{ID: "ainv_test", AttemptID: "att_test", Scope: scope, Provider: "sprites", Account: "account", Model: "model", StartedAt: time.Now().UTC(), OwnerToken: "owner_test"}
+			db.ExpectBegin()
+			db.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM ai_usage_scopes WHERE origin_type=$1 AND origin_id=$2 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5 FOR UPDATE`)).
+				WithArgs(scope.OriginType, scope.OriginID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID).
+				WillReturnRows(pgxmock.NewRows([]string{"id"}).AddRow("usc_test"))
+			db.ExpectQuery(regexp.QuoteMeta(`SELECT id,status,COALESCE(error_code,''),COALESCE(provider_request_id,'') FROM ai_invocations WHERE id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND origin_type=$5 AND origin_id=$6 AND attempt_id=$7 AND provider=$8 AND provider_account=$9 AND requested_model=$10 FOR UPDATE`)).
+				WithArgs(intent.ID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID, scope.OriginType, scope.OriginID, intent.AttemptID, intent.Provider, intent.Account, intent.Model).
+				WillReturnRows(pgxmock.NewRows([]string{"id", "status", "error_code", "provider_request_id"}).AddRow(intent.ID, testCase.status, "", testCase.providerRequest))
+			if testCase.priorObservation {
+				db.ExpectQuery(regexp.QuoteMeta(`SELECT payload_hash FROM usage_cost_observations WHERE invocation_id=$1 AND observation_key='response'`)).
+					WithArgs(intent.ID).WillReturnRows(pgxmock.NewRows([]string{"payload_hash"}).AddRow("abc"))
+			} else {
+				db.ExpectQuery(regexp.QuoteMeta(`SELECT payload_hash FROM usage_cost_observations WHERE invocation_id=$1 AND observation_key='response'`)).
+					WithArgs(intent.ID).WillReturnError(pgx.ErrNoRows)
+			}
+			db.ExpectRollback()
+			if err := recorder.Finish(context.Background(), intent, NoCallObservation()); !errors.Is(err, ErrNoCallConflict) {
+				t.Fatalf("Finish() error = %v, want ErrNoCallConflict", err)
+			}
+			if err := db.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestPGRecorderNoCallRejectedForObservedUnits(t *testing.T) {
+	t.Parallel()
+	db := newUsageMock(t)
+	recorder := &PGRecorder{DB: db}
+	scope := usageScopeFixture()
+	intent := Intent{ID: "ainv_test", AttemptID: "att_test", Scope: scope, Provider: "sprites", Account: "account", Model: "model", StartedAt: time.Now().UTC(), OwnerToken: "owner_test"}
+	db.ExpectBegin()
+	db.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM ai_usage_scopes WHERE origin_type=$1 AND origin_id=$2 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5 FOR UPDATE`)).
+		WithArgs(scope.OriginType, scope.OriginID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID).
+		WillReturnRows(pgxmock.NewRows([]string{"id"}).AddRow("usc_test"))
+	db.ExpectQuery(regexp.QuoteMeta(`SELECT id,status,COALESCE(error_code,''),COALESCE(provider_request_id,'') FROM ai_invocations WHERE id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND origin_type=$5 AND origin_id=$6 AND attempt_id=$7 AND provider=$8 AND provider_account=$9 AND requested_model=$10 FOR UPDATE`)).
+		WithArgs(intent.ID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID, scope.OriginType, scope.OriginID, intent.AttemptID, intent.Provider, intent.Account, intent.Model).
+		WillReturnRows(pgxmock.NewRows([]string{"id", "status", "error_code", "provider_request_id"}).AddRow(intent.ID, "running", "", ""))
+	db.ExpectQuery(regexp.QuoteMeta(`SELECT payload_hash FROM usage_cost_observations WHERE invocation_id=$1 AND observation_key='response'`)).
+		WithArgs(intent.ID).WillReturnError(pgx.ErrNoRows)
+	db.ExpectExec(regexp.QuoteMeta(`UPDATE ai_invocations SET status=$2,provider_request_id=NULLIF($3,''),resolved_model=NULLIF($4,''),usage=$5,error_code=NULLIF($6,''),finished_at=$7,revision=revision+1,updated_at=clock_timestamp() WHERE id=$1 AND project_id=$8 AND api_key_id=$9 AND workspace_id=$10`)).
+		WithArgs(intent.ID, "cancelled", pgxmock.AnyArg(), pgxmock.AnyArg(), pgxmock.AnyArg(), "provider_not_submitted", pgxmock.AnyArg(), scope.ProjectID, scope.APIKeyID, scope.WorkspaceID).
+		WillReturnResult(pgconn.NewCommandTag("UPDATE 1"))
+	db.ExpectExec(regexp.QuoteMeta(`INSERT INTO usage_cost_observations (id,invocation_id,observation_key,payload_hash,provenance,currency,amount,units,formula,reason,observed_at,created_at,updated_at) VALUES ($1,$2,'response',$3,$4,NULLIF($5,''),$6,$7,'{}',NULLIF($8,''),$9,clock_timestamp(),clock_timestamp())`)).
+		WithArgs(pgxmock.AnyArg(), intent.ID, pgxmock.AnyArg(), "unknown", "", pgxmock.AnyArg(), pgxmock.AnyArg(), "provider_cost_missing", pgxmock.AnyArg()).
+		WillReturnResult(pgconn.NewCommandTag("INSERT 0 1"))
+	db.ExpectExec(regexp.QuoteMeta(`UPDATE ai_usage_scopes SET revision=revision+1,status=CASE WHEN close_requested_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ai_invocations i WHERE i.origin_type=$1 AND i.origin_id=$2 AND i.status IN ('prepared','submitting','running')) THEN 'closed' ELSE status END,updated_at=clock_timestamp() WHERE origin_type=$1 AND origin_id=$2 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5`)).
+		WithArgs(scope.OriginType, scope.OriginID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID).
+		WillReturnResult(pgconn.NewCommandTag("UPDATE 1"))
+	db.ExpectCommit()
+	observed := Observation{Status: "cancelled", ErrorCode: "provider_not_submitted", Units: map[string]any{"sprite_ms": 120}, FinishedAt: time.Now().UTC()}
+	if err := recorder.Finish(context.Background(), intent, observed); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ExpectationsWereMet(); err != nil {
+		t.Fatalf("observed units must take the ordinary observation path, never the no-call shortcut: %v", err)
 	}
 }
 

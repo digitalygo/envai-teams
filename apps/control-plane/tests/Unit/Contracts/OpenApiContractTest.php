@@ -130,6 +130,102 @@ describe('OpenAPI contract', function (): void {
             ->toContain(['type' => 'object']);
     });
 
+    it('documents the internal reserve response without a budget total', function (): void {
+        foreach (['docs', 'contracts'] as $copy) {
+            $document = openApiDocument($copy);
+            $schemas = $document['components']['schemas'];
+            $reservation = $schemas['InternalBillingReservation'];
+            $limits = $schemas['InternalBillingToolLimits'];
+            $rates = $schemas['InternalBillingLlmRates'];
+
+            expect($reservation['required'])->not->toContain('tool_limits')
+                ->and($reservation['properties']['max_tokens']['minimum'])->toBe(0)
+                ->and($reservation['properties']['max_price']['oneOf'][0]['$ref'])->toBe('#/components/schemas/InternalBillingLlmRates')
+                ->and($reservation['properties']['max_price']['oneOf'][1]['maxProperties'])->toBe(0)
+                ->and($rates['required'])->toBe(['prompt', 'completion', 'request'])
+                ->and($rates['properties'])->not->toHaveKey('total')
+                ->and($limits['properties']['max_powered_ms']['exclusiveMinimum'])->toBe(5000)
+                ->and($limits['properties']['cleanup_grace_ms']['const'])->toBe(5000);
+        }
+
+        expect(file_get_contents(OpenApiContractPath::resolve('docs')))
+            ->toBe(file_get_contents(OpenApiContractPath::resolve('contracts')));
+    });
+
+    it('documents the four internal billing routes as signature-only internal operations', function (): void {
+        $operations = [
+            '/internal/v1/billing/admissions/check' => ['checkAdmissionBilling', 'InternalBillingAdmissionResource', true],
+            '/internal/v1/billing/reservations' => ['reserveBilling', 'InternalBillingReservationResource', true],
+            '/internal/v1/billing/reservations/{reservation_id}/settle' => ['settleBilling', 'InternalBillingSettleResource', false],
+            '/internal/v1/billing/reservations/{reservation_id}/release' => ['releaseBilling', 'InternalBillingReleaseResource', false],
+        ];
+
+        foreach (['docs', 'contracts'] as $copy) {
+            $document = openApiDocument($copy);
+            $schemas = $document['components']['schemas'];
+            $parameters = $document['components']['parameters'];
+            $scheme = $document['components']['securitySchemes']['billingServiceSignature'];
+
+            expect($scheme['type'])->toBe('apiKey')
+                ->and($scheme['in'])->toBe('header')
+                ->and($scheme['name'])->toBe('X-Envai-Billing-Signature');
+
+            foreach ($operations as $path => [$operationId, $resource, $notice]) {
+                $pathItem = $document['paths'][$path];
+                $operation = $pathItem['post'];
+
+                expect($pathItem['servers'][0]['url'])->toBe('http://control-plane')
+                    ->and($pathItem['servers'][0]['description'])->toBe('Private control-plane network only; not routed by public edge')
+                    ->and($pathItem['x-internal'])->toBeTrue()
+                    ->and($operation['operationId'])->toBe($operationId)
+                    ->and($operation['x-internal'])->toBeTrue()
+                    ->and($operation['tags'])->toBe(['Internal billing'])
+                    ->and($operation['security'])->toBe([['billingServiceSignature' => []]])
+                    ->and($operation['responses']['200']['content']['application/json']['schema']['$ref'])
+                    ->toBe('#/components/schemas/'.$resource)
+                    ->and($operation['responses']['503']['$ref'])
+                    ->toBe('#/components/responses/InternalBillingUnavailableResponse');
+
+                if ($notice) {
+                    expect($operation['responses']['402']['$ref'])
+                        ->toBe('#/components/responses/InternalBillingNoticeErrorResponse');
+                }
+
+                $headerRefs = array_column($operation['parameters'], '$ref');
+
+                foreach (['BillingAudienceHeader', 'BillingTimestampHeader', 'BillingNonceHeader', 'BillingSignatureHeader'] as $header) {
+                    expect($headerRefs)->toContain('#/components/parameters/'.$header)
+                        ->and($parameters[$header]['in'])->toBe('header')
+                        ->and($parameters[$header]['required'])->toBeTrue();
+                }
+            }
+
+            foreach (['InternalBillingReserveRequest', 'InternalBillingSettleRequest', 'InternalBillingReleaseRequest'] as $request) {
+                expect($schemas[$request]['additionalProperties'])->toBeFalse()
+                    ->and($schemas[$request]['dependentRequired'])->toBe(['claim_token' => ['claim_fence'], 'claim_fence' => ['claim_token']])
+                    ->and($schemas[$request]['properties'])->not->toHaveKey('max_amount')
+                    ->and($schemas[$request]['properties'])->not->toHaveKey('prompt');
+            }
+
+            expect($schemas['InternalBillingAdmissionResource']['properties']['data']['properties']['allowed']['const'])->toBeTrue()
+                ->and($schemas['InternalBillingError']['properties']['error']['properties']['type']['const'])->toBe('billing_error')
+                ->and($schemas['InternalBillingError']['properties']['error']['properties']['details']['oneOf'][1]['properties']['notice']['$ref'])
+                ->toBe('#/components/schemas/InternalBillingNotice')
+                ->and($schemas['InternalBillingSettleResource']['properties']['data']['required'])->toBe(['reservation_id', 'status', 'notices'])
+                ->and($schemas['InternalBillingSettleResource']['properties']['data']['properties']['status']['enum'])->toBe(['settled', 'unknown'])
+                ->and($schemas['InternalBillingReleaseResource']['properties']['data']['properties']['status']['const'])->toBe('released')
+                ->and($schemas['InternalBillingCompanyNotice']['properties'])->not->toHaveKey('amount')
+                ->and($schemas['InternalBillingCompanyNotice']['properties']['currency']['const'])->toBe('EUR')
+                ->and($schemas['InternalBillingScopedNotice']['properties']['remaining']['pattern'])
+                ->toBe('^(?:0|[1-9][0-9]{0,17})(?:\\.[0-9]{1,12})?$')
+                ->and($schemas['InternalBillingReservation']['properties']['currency']['const'])->toBe('EUR')
+                ->and($schemas['InternalBillingScopedNotice']['properties']['currency']['const'])->toBe('EUR');
+        }
+
+        expect(file_get_contents(OpenApiContractPath::resolve('docs')))
+            ->toBe(file_get_contents(OpenApiContractPath::resolve('contracts')));
+    });
+
     it('keeps both contract copies byte identical', function (): void {
         expect(hash_file('sha256', OpenApiContractPath::resolve('docs')))
             ->toBe(hash_file('sha256', OpenApiContractPath::resolve('contracts')));

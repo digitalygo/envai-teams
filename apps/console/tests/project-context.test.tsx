@@ -353,18 +353,22 @@ describe('useProjectContext', () => {
     );
   });
 
-  it('drops the stale project when the company changes', async () => {
+  it('drops the stale project when the company changes from project settings', async () => {
+    navigation.pathname = '/settings/project';
     navigation.searchParams = new URLSearchParams(`project=${testProject.id}`);
     setTenancyMock({ companies: [[testCompany]], projects: [[testProject]] });
 
     const { result } = renderProjectContext();
     await waitFor(() => expect(result.current.status).toBe('ready'));
+    navigation.replace.mockClear();
 
     act(() => {
       result.current.selectCompany(secondaryCompany.id);
     });
 
-    expect(navigation.replace).toHaveBeenCalledWith(`/dashboard?company=${secondaryCompany.id}`);
+    expect(navigation.replace).toHaveBeenCalledWith(
+      `/settings/project?company=${secondaryCompany.id}`,
+    );
   });
 
   it('keeps an unknown company in the url without issuing other project queries', async () => {
@@ -458,7 +462,10 @@ describe('useProjectContext', () => {
     confirmSpy.mockRestore();
   });
 
-  it('builds section links that preserve the selected scope', async () => {
+  it('builds project and company links with only their required scope', async () => {
+    navigation.searchParams = new URLSearchParams(
+      `company=${testCompany.id}&project=${testProject.id}&draft=hello`,
+    );
     setTenancyMock({ companies: [[testCompany]], projects: [[testProject]] });
 
     const { result } = renderProjectContext();
@@ -469,6 +476,12 @@ describe('useProjectContext', () => {
     );
     expect(result.current.hrefFor('/workspace', { file: 'wfl_1' })).toBe(
       `/workspace?company=${testCompany.id}&project=${testProject.id}&file=wfl_1`,
+    );
+    expect(result.current.companyHrefFor('/settings/company/billing')).toBe(
+      `/settings/company/billing?company=${testCompany.id}`,
+    );
+    expect(result.current.projectHrefFor('/settings/project')).toBe(
+      `/settings/project?company=${testCompany.id}&project=${testProject.id}`,
     );
   });
 
@@ -703,6 +716,12 @@ describe('project creation context', () => {
     expect(result.current.projectId).toBeNull();
     expect(result.current.scope).toBeNull();
     expect(result.current.canCreateProject).toBe(true);
+    expect(result.current.companyHrefFor('/settings/company/billing')).toBe(
+      `/settings/company/billing?company=${testCompany.id}`,
+    );
+    expect(result.current.projectHrefFor('/settings/project')).toBe(
+      `/settings/project?company=${testCompany.id}&project=${testProject.id}`,
+    );
     expect(navigation.replace).not.toHaveBeenCalled();
   });
 });

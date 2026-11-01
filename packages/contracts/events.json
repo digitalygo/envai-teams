@@ -68,8 +68,8 @@
         },
         "type": {
           "type": "string",
-          "pattern": "^[a-z][a-z0-9]*([.][a-z][a-z0-9]*)*$",
-          "description": "Dotted event type namespace. Known types are the `$defs` entries of this document; an unknown or future type is valid and ignored by clients (additive compatibility within `v`)."
+          "pattern": "^[a-z][a-z0-9_]*([.][a-z][a-z0-9_]*)*$",
+          "description": "Dotted event type namespace of lowercase segments; each segment starts with a letter and may contain letters, digits and underscores. Known types are the `$defs` entries of this document; an unknown or future type is valid and ignored by clients (additive compatibility within `v`)."
         },
         "data": {
           "type": "object",
@@ -1740,6 +1740,46 @@
               "$ref": "#/$defs/Envelope"
             },
             {
+              "properties": {
+                "type": {
+                  "const": "billing.limit_reached"
+                },
+                "data": {
+                  "$ref": "#/$defs/billing.limit_reached"
+                },
+                "agent": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "billing.credit_exhausted"
+                },
+                "data": {
+                  "$ref": "#/$defs/billing.credit_exhausted"
+                },
+                "agent": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
               "not": {
                 "properties": {
                   "type": {
@@ -1773,7 +1813,9 @@
                       "agent.failed",
                       "approval.request",
                       "approval.response",
-                      "approval.expire"
+                      "approval.expire",
+                      "billing.limit_reached",
+                      "billing.credit_exhausted"
                     ]
                   }
                 },
@@ -1786,6 +1828,87 @@
           "description": "Unknown or future event type. Accepted verbatim: clients ignore what they do not know (additive compatibility within `v`)."
         }
       ]
+    },
+    "billing.limit_reached": {
+      "type": "object",
+      "description": "Payload of `billing.limit_reached`: a project or API key spend cap refused paid work. `amount` and `remaining` describe the refusal's own scope only; sibling scopes are never exposed.",
+      "additionalProperties": false,
+      "required": [
+        "reason",
+        "scope",
+        "currency"
+      ],
+      "properties": {
+        "reason": {
+          "type": "string",
+          "enum": [
+            "limit_reached",
+            "limit_insufficient",
+            "limit_reserved"
+          ],
+          "description": "`limit_reached` when the cap remainder is zero, `limit_insufficient` when the remainder is positive but below the next step cost, `limit_reserved` when the positive remainder is fully held by active reservations."
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "project",
+            "api_key"
+          ]
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+        },
+        "reset_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "description": "When the reached cap resets; null for a lifetime cap."
+        },
+        "amount": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+          "description": "Own-scope cap amount as a decimal string."
+        },
+        "remaining": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+          "description": "Own-scope cap remainder as a decimal string."
+        }
+      }
+    },
+    "billing.credit_exhausted": {
+      "type": "object",
+      "description": "Payload of `billing.credit_exhausted`: company credit refused paid work. Carries no amounts: the company balance is never exposed on the chat stream.",
+      "additionalProperties": false,
+      "required": [
+        "reason",
+        "scope",
+        "currency"
+      ],
+      "properties": {
+        "reason": {
+          "type": "string",
+          "enum": [
+            "financial_review_required",
+            "credit_exhausted",
+            "credit_reserved",
+            "credit_insufficient",
+            "credit_unavailable"
+          ],
+          "description": "Distinguishes a company under financial review, a truly exhausted balance, credit fully held by reservations, and credit positive but below the next step cost, without claiming a balance."
+        },
+        "scope": {
+          "type": "string",
+          "const": "company"
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+        }
+      }
     },
     "BillingState": {
       "type": "object",

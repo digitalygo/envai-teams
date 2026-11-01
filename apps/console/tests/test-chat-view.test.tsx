@@ -75,6 +75,7 @@ function emptyChat(): ReturnType<typeof useTestChat> {
     hasCredential: false,
     pendingMessage: null,
     outcomeUnknown: false,
+    billingNotices: [],
     isActive: false,
     canSend: false,
     canStop: false,

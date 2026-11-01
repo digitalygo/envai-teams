@@ -220,19 +220,19 @@ func TestWikiWiringRecoveryShutdownAndRequiredSpool(t *testing.T) {
 	rt := orchestrator.NewRuntime(nil, provider, subagent.Config{SubagentDepth: 1})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	stop, err := wireWiki(ctx, rt, provider, pool, wikiTestGuard{})
+	stop, err := wireWiki(ctx, rt, provider, pool, wikiTestGuard{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	stop()
 	t.Setenv("WIKI_ENABLED", "false")
-	stop, err = wireWiki(ctx, rt, provider, pool, nil)
+	stop, err = wireWiki(ctx, rt, provider, pool, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	stop()
 	t.Setenv("EXECUTION_USAGE_REDIS_PREFIX", "")
-	if _, err = wireWiki(ctx, rt, provider, pool, wikiTestGuard{}); err == nil {
+	if _, err = wireWiki(ctx, rt, provider, pool, wikiTestGuard{}, nil); err == nil {
 		t.Fatal("missing Redis prefix silently accepted")
 	}
 }
@@ -249,7 +249,7 @@ func TestWikiWiringRequiresContentGuardWhenEnabled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	defer cancel()
-	if _, err := wireWiki(ctx, rt, provider, pool, nil); err == nil {
+	if _, err := wireWiki(ctx, rt, provider, pool, nil, nil); err == nil {
 		t.Fatal("wiki enabled without a workspace content guard must fail to wire")
 	}
 }
@@ -264,7 +264,7 @@ func TestUsageSpoolRejectsInvalidRedisURLWithWikiDisabled(t *testing.T) {
 	configureWikiTest(t)
 	t.Setenv("WIKI_ENABLED", "false")
 	t.Setenv("REDIS_URL", "://invalid")
-	if _, err := wireWiki(context.Background(), nil, nil, nil, nil); err == nil {
+	if _, err := wireWiki(context.Background(), nil, nil, nil, nil, nil); err == nil {
 		t.Fatal("invalid Redis URL accepted")
 	}
 }

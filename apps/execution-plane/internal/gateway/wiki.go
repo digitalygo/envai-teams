@@ -138,12 +138,12 @@ func wikiConfigFromEnv() (wikiConfig, error) {
 	return config, nil
 }
 
-func wireWiki(ctx context.Context, rt *orchestrator.Runtime, provider MeteredProvider, pool *pgxpool.Pool, contentGuard vfsguard.Locker) (func(), error) {
+func wireWiki(ctx context.Context, rt *orchestrator.Runtime, provider MeteredProvider, pool *pgxpool.Pool, contentGuard vfsguard.Locker, billing *billingLedger) (func(), error) {
 	config, err := wikiConfigFromEnv()
 	if err != nil {
 		return nil, err
 	}
-	recorder, stopRecovery, err := wireUsage(ctx, rt, provider, pool, config.ProviderAccount)
+	recorder, stopRecovery, err := wireUsage(ctx, rt, provider, pool, config.ProviderAccount, billing)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +153,7 @@ func wireWiki(ctx context.Context, rt *orchestrator.Runtime, provider MeteredPro
 	if contentGuard == nil {
 		return nil, errors.New("wiki enabled without a workspace content guard")
 	}
-	classifier := &wiki.Classifier{Provider: decisions.NewClient(os.Getenv("OPENROUTER_API_KEY"), config.DecisionsURL, config.ProviderAccount, config.DecisionsModel, recorder), MaxInputBytes: config.MaxInputBytes}
+	classifier := &wiki.Classifier{Provider: newDecisionsClient(config, recorder, billing), MaxInputBytes: config.MaxInputBytes}
 	service := &wiki.Service{Domain: wiki.NewDomainClient(config.ControlURL, config.ServiceToken), Guard: contentGuard, Classifier: classifier, QueryThreshold: config.QueryThreshold}
 	service.Filesystem = func(actor wiki.Actor) (wiki.ManagedFS, error) {
 		token := config.RetrievalToken
@@ -180,7 +180,7 @@ func wireWiki(ctx context.Context, rt *orchestrator.Runtime, provider MeteredPro
 	}, nil
 }
 
-func wireUsage(ctx context.Context, rt *orchestrator.Runtime, provider MeteredProvider, pool *pgxpool.Pool, providerAccount string) (*usage.DurableRecorder, func(), error) {
+func wireUsage(ctx context.Context, rt *orchestrator.Runtime, provider MeteredProvider, pool *pgxpool.Pool, providerAccount string, billing *billingLedger) (*usage.DurableRecorder, func(), error) {
 	redisClient, err := auth.NewRedisClient(auth.ConfigFromEnv())
 	if err != nil {
 		return nil, nil, err
@@ -195,6 +195,7 @@ func wireUsage(ctx context.Context, rt *orchestrator.Runtime, provider MeteredPr
 	recorder := usage.NewDurableRecorder(pool, spool)
 	journal := &completions.Journal{DB: pool, Spool: spool}
 	rt.SetJournal(journal)
+	rt.SetMetering(recorder, billing, providerAccount)
 	recoveryCtx, recoveryCancel := context.WithCancel(ctx)
 	recoveryDone := make(chan struct{})
 	go func() {
@@ -236,4 +237,10 @@ func wireUsage(ctx context.Context, rt *orchestrator.Runtime, provider MeteredPr
 	provider.SetUsageRecorder(recorder, providerAccount)
 	rt.SetUsageReporter(recorder)
 	return recorder, stopRecovery, nil
+}
+
+func newDecisionsClient(config wikiConfig, recorder usage.Recorder, billing *billingLedger) *decisions.Client {
+	client := decisions.NewClient(os.Getenv("OPENROUTER_API_KEY"), config.DecisionsURL, config.ProviderAccount, config.DecisionsModel, recorder)
+	client.Billing = billing
+	return client
 }

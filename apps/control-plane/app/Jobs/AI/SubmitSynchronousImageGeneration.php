@@ -21,6 +21,8 @@ use App\Services\AI\Lifecycle\GenerationRetentionGuard;
 use App\Services\AI\Lifecycle\ResultFinalizer;
 use App\Services\AI\Lifecycle\StateTransitionService;
 use App\Services\AI\ProviderRegistry;
+use App\Services\Billing\BillingException;
+use App\Services\Billing\Integration\BillingIntegrationService;
 use App\Services\Media\Exceptions\MediaKeyStoreException;
 use App\Services\Tenancy\ProjectAccess;
 use App\Services\Tenancy\ProjectContext;
@@ -110,6 +112,24 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
 
         if ($attempt->superseded_at !== null) {
             return;
+        }
+
+        if ($attempt->submitted_at === null) {
+            try {
+                app(BillingIntegrationService::class)->assertImageGenerationReserved($record);
+            } catch (BillingException $exception) {
+                $failure = new NormalizedFailureData(
+                    code: $exception->errorCode,
+                    message: 'Billing admission is unavailable for this generation.',
+                );
+                $attempt = $resultFinalizer->finalizeAttempt(
+                    $attempt,
+                    new LifecycleUpdateData(status: GenerationStatus::Failed, failure: $failure),
+                );
+                $resultFinalizer->finalizeRequestFromAttempt($record->fresh() ?? $record, $attempt->fresh() ?? $attempt);
+
+                return;
+            }
         }
 
         $claimed = DB::transaction(function () use ($record, $guard): bool {
