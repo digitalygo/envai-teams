@@ -14,16 +14,16 @@ func TestLedgerReserveSettleReleaseFlow(t *testing.T) {
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
-		switch {
-		case calls == 1:
+		switch calls {
+		case 1:
 			w.WriteHeader(http.StatusPaymentRequired)
 			_, _ = w.Write([]byte(`{"error":{"type":"billing_error","code":"billing_project_limit_reached","details":{"notice":{"id":"evt_01ARZ3NDEKTSV4RRFFQ69G5FAV","type":"billing.limit_reached","reason":"limit_reached","scope":"project","currency":"EUR","reset_at":null,"amount":"10.00","remaining":"0.000000000000"}}}}`))
-		case calls == 2:
+		case 2:
 			w.WriteHeader(http.StatusPaymentRequired)
 			_, _ = w.Write([]byte(`{"error":{"type":"billing_error","code":"billing_wallet_insufficient","details":{"notice":{"id":"evt_01ARZ3NDEKTSV4RRFFQ69G5FAW","type":"billing.credit_exhausted","reason":"credit_exhausted","scope":"company","currency":"EUR"}}}}`))
-		case calls == 3:
+		case 3:
 			_, _ = w.Write([]byte(`{"data":{"reservation_id":"bres_01ARZ3NDEKTSV4RRFFQ69G5FAV","max_amount":"0.003000000000","currency":"EUR","max_tokens":64,"max_price":{"prompt":1,"completion":4,"request":0},"status":"held"}}`))
-		case calls == 4:
+		case 4:
 			_, _ = w.Write([]byte(`{"data":{"reservation_id":"bres_01ARZ3NDEKTSV4RRFFQ69G5FAV","status":"settled","notices":[{"id":"evt_01ARZ3NDEKTSV4RRFFQ69G5FAX","type":"billing.limit_reached","reason":"limit_reached","scope":"project","currency":"EUR","reset_at":null,"amount":"10.00","remaining":"0.000000000000"}]}}`))
 		default:
 			_, _ = w.Write([]byte(`{"data":{"reservation_id":"bres_01ARZ3NDEKTSV4RRFFQ69G5FAV","status":"released","notices":[]}}`))

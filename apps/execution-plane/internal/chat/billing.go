@@ -28,14 +28,6 @@ func (e *BillingDenied) Unwrap() error {
 	return e.Denial
 }
 
-func (c *Chat) admissionDenied(ctx context.Context, identityProjectID, apiKeyID string) error {
-	checker := c.manager.cfg.Billing
-	if checker == nil {
-		return nil
-	}
-	return checker.AdmissionCheck(ctx, c.projectID, apiKeyID, c.workspaceID, c.chatID)
-}
-
 func (c *Chat) appendBillingNoticeLocked(notice billing.Notice) bool {
 	if !validBillingNotice(notice) {
 		return false

@@ -364,6 +364,7 @@ files_edited:
   - packages/contracts/billing-quote.json
   - packages/contracts/billing-service-payloads.json
 rationale:
+  - On 2026-11-01, correct the first published billing commit's console formatting and five Go lint findings without changing financial or authorization behavior.
   - On 2026-11-01, remove redundant payment UI explanations and Stripe Tax branding and hide reserved credit in the company page, without changing internal holds, tax computation or financial consent.
   - On 2026-11-01, replace theoretical maximum LLM holds with pure model-median actual request costs or a 1 EUR fallback, retaining distributed PostgreSQL reservation and full actual settlement under the explicitly accepted overage risk.
   - Implement company EUR credit, project and key spend caps, Stripe top-ups and opt-in automatic recharge in code, with Laravel as the only money authority and the Go gateway limited to scoped, HMAC-proven admission, reservation, settlement and release calls.
@@ -655,3 +656,31 @@ This is presentation only. Backend reservations, median estimates, API fields, a
 - Quality fallback B PASS on corrected manifest 370bcd180fcfe2098be0fe5dc02e562bab3f58c43f5032f61b02a28e9d95ad87. Primary DeepSeek reviewer was skipped due to the already-observed provider outage. Security review N/A for this frontend-only delta. Parent rechecked all eight source hashes after rollout.
 - Parent confirmed new image, non-root user 65534:65534, read-only rootfs and healthy runtime. The live company billing HTML is byte-identical to the tested export. Source hash c9a3b8796ae74537f2de7ee2de00067d69177fed779fa5a45dae0ee824d2cac3, export hash 04bb9ba227074b83518cf993ad3114e27a6c69e369ae9c23c9ff5b42b7d8bec8. Ten services remain healthy; all temporary verification containers and both task previews were stopped, and the owned browser tab was closed. Required export and rollback images are retained.
 - No real login, payment, provider call, wallet/database mutation, migration, seed, commit or push. Detailed dated checkpoints and the artifact-loss limitation remain in the [billing console simplification plan](../plans/2026-10-31-billing-console-simplification.md). Documentation closure uses static checks, executable tests and coverage N/A.
+
+## Update 2026-11-01: billing CI formatting and Go lint
+
+### Summary of changes
+
+After publishing `84f1890` to the existing feature branch, the user authorized correcting the failed Console and Execution plane checks and pushing a follow-up. Six source and test files change: one Playwright formatting hunk, a dead private chat helper removed, a direct equivalent rates type conversion, a tagged switch in a test, two explicitly checked CloseScope errors and a regression for all four rate fields including invalid image rates.
+
+### Technical reasoning
+
+The live admission check remains in chat.go, before accepting a turn; the deleted helper has no callers. MaxPrice and ProviderRates contain the same four DecimalRate fields in the same order, so direct Go conversion preserves exact values and leaves all validation and provider serialization unchanged. The test-only changes strengthen error handling without weakening or removing assertions. No median, wallet, cap, currency, pricing, API, authorization, provider, dependency, workflow or production UI behavior changes.
+
+The standard console-tooling volume set does not mount e2e, explaining why earlier local format checks could miss this file. The parent therefore ran the declared console targets with the existing console-e2e runner, which mounts the actual E2E sources, and pinned Prettier 3.9.10. No ignore rule or workflow was modified to obtain a pass.
+
+### Impact assessment
+
+- Baseline and quality cursor: `84f1890e57fc5214160db427031bf1c2a5cd21a6`. Untracked telemetry, the local coding-load-test binary and ignored scratch reproducers are preserved and remain outside publication.
+- Scope is mechanical and low complexity, with no migration or architectural decision; no new plan is required. This entry extends the existing financial operation rather than creating a second feature record.
+- A first backend proposal merely moved the rates struct literal into a helper and was rejected on inspection. The fallback replaces it with the actual direct conversion and adds coverage. No rejected helper remains.
+- A minimal private PostgreSQL harness uses current read-only source, explicit non-root containers and a dedicated testing database, no host ports or real credentials. Its current Laravel migrations provision only that disposable database; historical data migrations are not new changes. No custom executable verification helper was introduced. Docker is used because the approved cached images and isolated volume are unavailable in Podman; no existing runtime was migrated.
+
+### Validation steps
+
+- Parent executed all six root console targets: formatting, lint, typecheck, 1470 unit tests, build with 19 routes and 129 Playwright cases pass. The formatter sees the real E2E file; the single formatting hunk changes no test semantics. Two unchanged ESLint warnings remain in filesystem.spec.ts and management.spec.ts.
+- Parent ran root Make Go tests across all local packages with race detection and coverage, and go vet across all packages, both passing. Pinned golangci-lint 2.13.2 reports zero issues for every versioned Go package. The exact production delta is one executable statement in Rates, covered nine times; Rates is 100% covered. The overall Go report is 79.1%, an out-of-delta baseline metric, not the changed-line result. Test-source instrumentation and formatting-only frontend coverage are N/A; all affected tests ran.
+- The real PostgreSQL usage suite passes, including TestPGUsageNoCallCompletionKeepsProofWithoutCostObservation with both newly checked errors, not skipped. Assertions still prove cancellation without cost, late actual-cost recording, scope closure and exclusion of the no-call proof from priced totals.
+- Initial private test execution failed before any test ran because temporary binaries could not execute. The failure log is retained; only the private Go tmpfs was corrected to permit execution and all checks were rerun. A whole-worktree lint also found four unrelated problems exclusively in ignored tmp/coding-load-live-20261014 scratch programs. The parent independently verified that all versioned Go packages live in cmd and internal and linted both trees, matching a clean CI checkout; no source, test, exclusion or CI setting was changed to hide a versioned failure.
+- Independent quality fallback B PASS and focused security primary A PASS. DeepSeek primary quality was skipped for the previously verified session outage. Six tested and reviewed file hashes match manifest `866b51c6223176b432707afa061dd25668fbdd484d42137d7e09d010886a55a7`; logs, coverage and manifest are private under /home/lorenzo/.cache/envai-billing-ci-20261101. The quality input initially requested exact authority paths; supplying the full named inputs resolved that clarification without changing code or requirements.
+- Parent removed only the owned test containers, PostgreSQL volume and network via root Make, verified no task container remains and confirmed ten demo services healthy. No payment, provider call, application-data reset, migration on the demo, credential change or application deployment was performed. Fresh publication checks belong to the existing [draft pull request 53](https://github.com/digitalygo/envai-teams/pull/53); local results above are independent of the earlier failed run. Documentation closure is static-only, tests and coverage N/A.

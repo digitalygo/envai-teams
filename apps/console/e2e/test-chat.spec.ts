@@ -619,7 +619,9 @@ test.describe('internal team test chat', () => {
     page.once('dialog', (dialog) => dialog.accept());
     await workspace.selectOption(secondWorkspace.id);
     await expect(page.getByTestId('billing-notice')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Apri chat di test', exact: true })).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: 'Apri chat di test', exact: true }),
+    ).toBeVisible();
     await expect(page.locator('input[type="password"]')).toHaveCount(0);
     expect(requestsEnding(mock, '/messages')).toHaveLength(1);
     expect(mock.unexpected).toEqual([]);

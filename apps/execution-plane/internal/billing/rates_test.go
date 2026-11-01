@@ -86,6 +86,33 @@ func TestMaxPriceRatesCanonicalPassthrough(t *testing.T) {
 	}
 }
 
+func TestMaxPriceRatesPreservesAllFieldsAndRejectsInvalidImage(t *testing.T) {
+	reservation := MaxPrice{Prompt: "0.001", Completion: "2", Request: "0.5", Image: "10"}
+	rates, err := reservation.Rates()
+	if err != nil {
+		t.Fatalf("rates: %v", err)
+	}
+	if rates != (ProviderRates{Prompt: "0.001", Completion: "2", Request: "0.5", Image: "10"}) {
+		t.Fatalf("rates = %+v, want all four fields preserved", rates)
+	}
+	encoded, err := json.Marshal(rates.ProviderMaxPrice())
+	if err != nil {
+		t.Fatalf("marshal max_price: %v", err)
+	}
+	want := `{"prompt":0.001,"completion":2,"request":0.5,"image":10}`
+	if string(encoded) != want {
+		t.Fatalf("max_price wire = %s, want %s", encoded, want)
+	}
+	for name, maxPrice := range map[string]MaxPrice{
+		"negative image": {Image: "-1"},
+		"garbage image":  {Image: "abc"},
+	} {
+		if _, err := maxPrice.Rates(); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}
+
 func TestMaxPriceRatesRejectsInvalid(t *testing.T) {
 	for name, maxPrice := range map[string]MaxPrice{
 		"negative prompt":     {Prompt: "-1"},

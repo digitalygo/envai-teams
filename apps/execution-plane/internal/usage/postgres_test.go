@@ -207,7 +207,9 @@ func TestPGUsageNoCallCompletionKeepsProofWithoutCostObservation(t *testing.T) {
 	if err = recorder.Finish(ctx, freeIntent, NoCallObservation()); err != nil {
 		t.Fatal(err)
 	}
-	recorder.CloseScope(ctx, scope)
+	if err = recorder.CloseScope(ctx, scope); err != nil {
+		t.Fatal(err)
+	}
 	result, err := recorder.Summary(ctx, scope)
 	if err != nil || result.Status != "complete" || result.ScopeStatus != "closed" || result.InvocationCount != 1 || result.Totals == nil || len(result.Totals) != 1 || result.Totals[0].Amount != "0.003000000000" || result.PendingInvocationCount != 0 {
 		t.Fatalf("intermediate summary did not price exactly the observed call and exclude the no-call proof: %+v %v", result, err)
@@ -215,7 +217,9 @@ func TestPGUsageNoCallCompletionKeepsProofWithoutCostObservation(t *testing.T) {
 	if _, err = Prepare(ctx, recorder, "sprites", "fixture", "sprite_session", ""); !errors.Is(err, ErrUntracked) {
 		t.Fatalf("prepare after a closed scope = %v, want ErrUntracked", err)
 	}
-	recorder.CloseScope(ctx, scope)
+	if err = recorder.CloseScope(ctx, scope); err != nil {
+		t.Fatal(err)
+	}
 	result, err = recorder.Summary(ctx, scope)
 	if err != nil || result.Status != "complete" || result.Totals == nil || len(result.Totals) != 1 || result.Totals[0].Amount != "0.003000000000" || result.PendingInvocationCount != 0 {
 		t.Fatalf("summary counted the no-call invocation as a priced or pending entry: %+v %v", result, err)

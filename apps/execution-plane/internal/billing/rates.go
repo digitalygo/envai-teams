@@ -84,7 +84,7 @@ type ProviderRates struct {
 }
 
 func (m MaxPrice) Rates() (ProviderRates, error) {
-	rates := ProviderRates{Prompt: m.Prompt, Completion: m.Completion, Request: m.Request, Image: m.Image}
+	rates := ProviderRates(m)
 	for _, rate := range []DecimalRate{rates.Prompt, rates.Completion, rates.Request, rates.Image} {
 		if !rate.Empty() {
 			if _, ok := rate.Decimal(); !ok {
