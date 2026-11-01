@@ -7,7 +7,10 @@ Durable turn/usage recovery has its own validation owner and tests.
 
 ## Current notice: managed inbox category team
 
-Current code (`internal/orchestrator/managed_inbox.go`, `internal/gateway/wiki.go`) handles only `new_category` inbox files with a leader and three proposers. The leader (`WIKI_SUPERVISOR_MODEL`) starts with one foreground `delegate_task`. The initial call always starts exactly three independent, parallel, tool-free proposers with the identical full bound Markdown (stable slots `managed_inbox_proposer_1` to `_3`), and a quorum is two valid proposals. The leader receives the valid proposals plus, for every slot, a safe failure kind, the HTTP status code when known, retry eligibility, and attempts used, limit, and remaining. Valid proposals are cached and never rerun. Only a later explicit `delegate_task` request from the leader can make new calls, and only for failed slots marked retry eligible. Each retry uses that slot's same configured model and the same Markdown, with no critique, no peer round, no fallback, and no replacement agent. A completed but invalid proposal or a known HTTP status below 500 is retry eligible. A 5xx, transport error, or timeout leaves the outcome unknown, so it is not blindly retried. Retries reuse `WIKI_FILE_MAX_ATTEMPTS` (the per-slot cap including the initial call, default `3`) and `WIKI_FILE_TIMEOUT` (the total team deadline, default `3m`). The leader step bound and the deadline can end the file with a technical error when the leader cannot report. With fewer than two valid proposals the leader creates no category: it may retry eligible slots within budget or call `report_problem`. Cancellation of the whole parent or claim still blocks. The same entire checksum- and revision-bound OCR Markdown goes directly to the leader and each proposer, and the server binds the exact `ready` summary into the atomic category and RAW service. The normal path with no retries still attempts five managed-team Chat calls (two leader, three proposer), in addition to the dedicated summary and any Decisions call. Retries increase leader and slot call consumption, and each retry call is a distinct metered intent. A failed or unknown-outcome call may have been charged for an unknown amount, and an unknown price stays `pending`, never zero. This does not claim live quality or cost efficacy, which need measurement. The team only names and describes the new category; classifier and summary stay outside it, and no artifacts are produced. Existing-category, outbox, classifier, and summary paths are unchanged. This notice was not validated by the dated sections below, which describe earlier behavior and were not rerun for this change.
+Current code (`internal/orchestrator/managed_inbox.go`, `internal/gateway/wiki.go`) handles only `new_category` inbox files with a leader and three proposers. The leader (`WIKI_SUPERVISOR_MODEL`) starts with one foreground `delegate_task`. The initial call always starts exactly three independent, parallel, tool-free proposers with the identical full bound Markdown (stable slots `managed_inbox_proposer_1` to `_3`), and a quorum is two valid proposals. The leader receives the valid proposals plus, for every slot, a safe failure kind, the HTTP status code when known, retry eligibility, and attempts used, limit, and remaining. Valid proposals are cached and never rerun. Only a later explicit `delegate_task` request from the leader can make new calls, and only for failed slots marked retry eligible. Each retry uses that slot's same configured model and the same Markdown, with no critique, no peer round, no fallback, and no replacement agent. A completed but invalid proposal or a known HTTP status below 500 is retry eligible. A 5xx, transport error, or timeout leaves the outcome unknown, so it is not blindly retried. Retries reuse `WIKI_FILE_MAX_ATTEMPTS` (the per-slot cap including the initial call, default `3`) and `WIKI_FILE_TIMEOUT` (the total team deadline, default `3m`). The leader step bound and the deadline can end the file with a technical error when the leader cannot report. With fewer than two valid proposals the leader creates no category: it may retry eligible slots within budget or call `report_problem`. Cancellation of the whole parent or claim still blocks. The same entire checksum- and revision-bound OCR Markdown goes directly to the leader and each proposer, and the server binds the exact `ready` summary into the atomic category and RAW service. The normal path with no retries still attempts five managed-team Chat calls (two leader, three proposer), in addition to the dedicated summary and any Decisions call. Retries increase leader and slot call consumption, and each retry call is a distinct metered intent. A failed or unknown-outcome call may have been charged for an unknown amount, and an unknown price stays `pending`, never zero. This does not claim live quality or cost efficacy, which need measurement. The team only names and describes the new category; classifier and summary stay outside it, and no artifacts are produced. The team change leaves existing-category, outbox and summary responsibilities
+outside the team; classification paging is described in the category-page
+routing notice below. This notice was not validated by the dated sections
+below, which describe earlier behavior and were not rerun for this change.
 
 ## Current notice: inbox no-replay admission marker
 
@@ -20,6 +23,22 @@ The leader alone has `report_problem(message)`, available after the initial atte
 ## Current summary and category policy notice
 
 Summaries now use `wiki-summary-v2` with no output character limit, and complete valid text is stored verbatim. Category assignment prefers the best semantically fitting existing reusable topic. Sections below preserve dated historical results and were not rerun for this change, so they do not measure the current policy.
+
+## Current category-page routing notice
+
+Catalogs up to 254 categories retain one flat category-or-`new_category` choice.
+Above that count, one root question sees the complete source and full catalog
+as stable pages of at most 255 categories, then chooses a page or
+`new_category` directly. A selected page receives one category-only question,
+with no extra option or backtracking; a singleton maps directly. The same
+complete source and catalog snapshot are retained across the invoked hops,
+with separate usage intents, cost observations and decisive invocation IDs.
+Both hops enforce the input-byte limit and closed response validation. The
+root page-option ceiling is checked locally; no category is silently dropped.
+The shared Decisions validator rejects more than 255 choices before HTTP.
+This changes neither the three-proposer policy nor QUERY's 200-question
+batches. The dated results below do not validate this new flow or establish
+production adoption, semantic accuracy or live provider acceptance.
 
 ## Current cardinality notice
 
