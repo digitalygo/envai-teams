@@ -100,6 +100,7 @@ final class ToolQuoteService
             }
         }
 
+        $approximation = $this->approximation($tariff);
         $cpuPrice = $this->normalized($tariff['cpu_ms_price']);
         $ramPrice = $this->normalized($tariff['ram_gb_ms_price']);
         $maximumCpuMs = $this->normalized($tariff['max_cpu_ms']);
@@ -123,9 +124,36 @@ final class ToolQuoteService
                 'max_cpu_ms' => $maximumCpuMs,
                 'max_ram_gb_ms' => $maximumRamGbMs,
                 'max_amount' => $maximumAmount,
+                ...($approximation === null ? [] : ['approximation' => $approximation]),
             ]),
             $this->toolLimits($maximumCpuMs, $maximumRamGbMs),
         );
+    }
+
+    private function approximation(array $tariff): ?array
+    {
+        if (! array_key_exists('approximation', $tariff)) {
+            return null;
+        }
+
+        $approximation = $tariff['approximation'];
+
+        if (! is_array($approximation)
+            || ! is_string($approximation['basis'] ?? null)
+            || $approximation['basis'] === ''
+            || strlen($approximation['basis']) > 120
+            || ! is_string($approximation['storage'] ?? null)
+            || $approximation['storage'] === ''
+            || strlen($approximation['storage']) > 40
+            || ($approximation['provider_reported'] ?? null) !== false) {
+            throw new BillingException('billing_quote_unavailable', 503);
+        }
+
+        return [
+            'basis' => $approximation['basis'],
+            'storage' => $approximation['storage'],
+            'provider_reported' => false,
+        ];
     }
 
     private function snapshot(string $provider, string $operation, array $tariff, array $bounded): array

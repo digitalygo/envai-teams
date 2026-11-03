@@ -26,6 +26,7 @@ return [
         'cache_version' => 1,
         'cache_ttl_hours' => 6,
         'fallback_hold' => '1.000000000000',
+        'default_max_completion_tokens' => 4096,
     ],
 
     'stripe' => [

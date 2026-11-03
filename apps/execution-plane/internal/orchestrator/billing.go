@@ -19,6 +19,8 @@ const (
 	BillingCodeUnavail  = "billing_unavailable"
 	BillingCodeRecorder = "billing_recorder_missing"
 
+	BillingCodeSpriteUnconfigured = "sprites_not_configured"
+
 	spriteMeterOperation   = "sprite_exec"
 	spriteSessionOperation = "sprite_session"
 )
@@ -238,7 +240,25 @@ func exaBillableNumber(raw json.Number) (json.Number, bool) {
 	return raw, true
 }
 
-func (rt *Runtime) meterSpriteExec(ctx context.Context, call func(context.Context) (sprites.ExecResult, error)) (sprites.ExecResult, error) {
+func (rt *Runtime) spriteCredentialsReady() error {
+	return executorCredentialsReady(rt.CodeExecutor())
+}
+
+func executorCredentialsReady(ce CodeExecutor) error {
+	checker, ok := ce.(readinessChecker)
+	if !ok {
+		return nil
+	}
+	if err := checker.Ready(); err != nil {
+		return toolErr(BillingCodeSpriteUnconfigured, "paid operation refused: sandbox credentials not configured")
+	}
+	return nil
+}
+
+func (rt *Runtime) meterSpriteExec(ctx context.Context, ce CodeExecutor, call func(context.Context) (sprites.ExecResult, error)) (sprites.ExecResult, error) {
+	if err := executorCredentialsReady(ce); err != nil {
+		return sprites.ExecResult{}, err
+	}
 	meter := rt.meteringRef()
 	if meter == nil || meter.ledger == nil || !meter.ledger.Enabled() {
 		return call(ctx)
@@ -258,6 +278,9 @@ func (rt *Runtime) meterSpriteExec(ctx context.Context, call func(context.Contex
 var errSpriteToolLimits = errors.New("billing: sprite tool limits missing or unusable")
 
 func (rt *Runtime) reserveSpriteSession(ctx context.Context) (usage.Intent, billing.Reservation, error) {
+	if err := rt.spriteCredentialsReady(); err != nil {
+		return usage.Intent{}, billing.Reservation{}, err
+	}
 	meter := rt.meteringRef()
 	if meter == nil || meter.ledger == nil || !meter.ledger.Enabled() {
 		return usage.Intent{}, billing.Reservation{}, nil

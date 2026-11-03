@@ -72,13 +72,7 @@ final class SpriteSettlementTariff
             'tariff_id' => $snapshot['id'],
             'tariff_version' => $snapshot['version'],
             'units' => $units,
-            'formula' => [
-                'cpu_ms' => $units['sprite_ms'],
-                'cpu_ms_price' => $snapshot['cpu_ms_price'],
-                'ram_gb_ms' => $units['sprite_ram_gb_ms'],
-                'ram_gb_ms_price' => $snapshot['ram_gb_ms_price'],
-                'overrun' => $this->overrun($units, $snapshot),
-            ],
+            'formula' => $this->formula($units, $snapshot),
         ];
 
         UsageCostObservation::query()->create($evidence + [
@@ -174,6 +168,23 @@ final class SpriteSettlementTariff
         } catch (\Throwable) {
             return false;
         }
+    }
+
+    private function formula(array $units, array $snapshot): array
+    {
+        $formula = [
+            'cpu_ms' => $units['sprite_ms'],
+            'cpu_ms_price' => $snapshot['cpu_ms_price'],
+            'ram_gb_ms' => $units['sprite_ram_gb_ms'],
+            'ram_gb_ms_price' => $snapshot['ram_gb_ms_price'],
+            'overrun' => $this->overrun($units, $snapshot),
+        ];
+
+        if (is_array($snapshot['approximation'] ?? null)) {
+            $formula['approximation'] = $snapshot['approximation'];
+        }
+
+        return $formula;
     }
 
     private function amount(array $units, array $snapshot): ?string

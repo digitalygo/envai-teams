@@ -23,7 +23,7 @@ WWWGROUP ?= $(shell id -g)
 export WWWUSER WWWGROUP CONSOLE_USERNS_MODE
 
 .PHONY: help up down restart ps logs
-.PHONY: php artisan tinker migrate migrate-fresh fresh test test-edge test-debug-ui test-laravel test-php test-go test-go-live test-go-live-compile test-go-live-m7 test-all pint install
+.PHONY: php artisan tinker migrate migrate-fresh fresh test test-edge test-debug-ui test-resendbox test-laravel test-php test-go test-go-live test-go-live-compile test-go-live-m7 test-all pint install
 .PHONY: go gateway gateway-logs subagent-lab subagent-lab-load
 .PHONY: console-prepare console-install console-lint console-formatcheck console-typecheck console-test console-build console-dev console-e2e console-image test-console-make
 .PHONY: build rebuild clean
@@ -131,6 +131,9 @@ test-edge: console-build ## Run edge and console image integration tests
 test-debug-ui: ## Run debug UI Node tests (node --test)
 	node --test debug-ui/*.test.mjs
 
+test-resendbox: ## Run ResendBox overlay config tests (node --test, needs podman or docker)
+	COMPOSE="$(COMPOSE)" node --test infra/resendbox/resendbox.test.mjs
+
 test: ## Run all tests (Go + Laravel + UI + scenarios + console)
 	@echo "==> Go tests"
 	@$(MAKE) test-go || (echo "Go tests failed" && exit 1)
@@ -138,6 +141,8 @@ test: ## Run all tests (Go + Laravel + UI + scenarios + console)
 	@$(MAKE) test-laravel || (echo "Laravel tests failed" && exit 1)
 	@echo "==> debug UI tests"
 	@$(MAKE) test-debug-ui || (echo "debug UI tests failed" && exit 1)
+	@echo "==> resendbox config tests"
+	@$(MAKE) test-resendbox || (echo "ResendBox config tests failed" && exit 1)
 	@echo "==> scenario consumer tests"
 	@$(MAKE) test-scenario-example || (echo "Scenario consumer tests failed" && exit 1)
 	@echo "==> console tests"

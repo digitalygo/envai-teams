@@ -3,11 +3,72 @@
     "label": "Percorso",
     "settings": "Impostazioni",
     "project": "Progetto",
-    "company": "Azienda"
+    "company": "Azienda",
+    "billing": "Fatturazione"
   },
   "project": {
     "title": "Impostazioni del progetto",
     "description": "Gestisci il limite di spesa per {name}.",
     "limitTitle": "Limite di spesa del progetto"
+  },
+  "company": {
+    "title": "Impostazioni aziendali",
+    "description": "Gestisci gli inviti per {name}.",
+    "loading": "Caricamento delle impostazioni aziendali in corso…",
+    "accessDeniedTitle": "Accesso non disponibile",
+    "accessDeniedBody": "La gestione degli inviti è riservata agli amministratori aziendali e ai super amministratori.",
+    "invitations": {
+      "title": "Inviti aziendali",
+      "description": "Invita persone nell'azienda e gestisci gli inviti in attesa.",
+      "listLabel": "Inviti aziendali",
+      "loading": "Caricamento degli inviti in corso…",
+      "emptyTitle": "Nessun invito",
+      "emptyBody": "Gli inviti creati per questa azienda compariranno qui.",
+      "createAction": "Invita una persona",
+      "createTitle": "Invita una persona",
+      "createPending": "Creazione in corso…",
+      "emailLabel": "Indirizzo email",
+      "roleLabel": "Ruolo",
+      "roles": {
+        "user": "Utente",
+        "admin": "Amministratore"
+      },
+      "statuses": {
+        "pending": "In attesa",
+        "accepted": "Accettato",
+        "expired": "Scaduto",
+        "revoked": "Revocato"
+      },
+      "expiresLabel": "Scadenza",
+      "expiresUnknown": "Data non disponibile",
+      "actions": {
+        "resend": "Invia di nuovo",
+        "resendPending": "Invio in corso…",
+        "resendFor": "Invia di nuovo l'invito per {email}",
+        "revoke": "Revoca",
+        "revokeFor": "Revoca l'invito per {email}"
+      },
+      "pagination": {
+        "label": "Paginazione degli inviti",
+        "page": "Pagina {current} di {total}",
+        "previous": "Precedente",
+        "next": "Successiva"
+      },
+      "cancel": "Annulla",
+      "serverValidation": "Controlla i dati dell'invito e riprova.",
+      "created": "Invito creato. La consegna dell'email non è confermata.",
+      "resent": "Invito aggiornato. Il link precedente non è più valido; la consegna dell'email non è confermata.",
+      "revoked": "Invito revocato.",
+      "leaveWarning": "La bozza dell'invito andrà persa se lasci la pagina. Vuoi continuare?",
+      "discardWarning": "L'invito non è stato creato. Vuoi chiudere e scartare le modifiche?",
+      "revokeTitle": "Revocare l'invito?",
+      "revokeDescription": "La persona all'indirizzo {email} non potrà più usare questo invito.",
+      "revokeConfirm": "Revoca invito",
+      "revokePending": "Revoca in corso…",
+      "errors": {
+        "emailRequired": "Inserisci un indirizzo email.",
+        "emailInvalid": "Inserisci un indirizzo email valido."
+      }
+    }
   }
 }

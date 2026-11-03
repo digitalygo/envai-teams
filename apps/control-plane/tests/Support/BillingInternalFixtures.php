@@ -105,8 +105,24 @@ trait BillingInternalFixtures
         return $contract;
     }
 
+    protected function billingInternalLlmFixture(
+        string $name,
+        mixed $pricing = ['prompt' => '0.000001', 'completion' => '0.000002', 'request' => '0.001'],
+        array $modelOverrides = [],
+        bool $seedMedian = false,
+    ): array {
+        return $this->billingInternalTurn(
+            $pricing,
+            modelOverrides: [
+                'id' => 'openrouter/'.$name.'-'.(string) Str::ulid(),
+                ...$modelOverrides,
+            ],
+            seedMedian: $seedMedian,
+        );
+    }
+
     protected function billingInternalTurn(
-        array $pricing = ['prompt' => '0.000001', 'completion' => '0.000002', 'request' => '0.001'],
+        mixed $pricing = ['prompt' => '0.000001', 'completion' => '0.000002', 'request' => '0.001'],
         bool $fund = true,
         array $modelOverrides = [],
         string $invocationProvider = 'openrouter',

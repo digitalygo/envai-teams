@@ -8,7 +8,8 @@ test.describe('logout flow', () => {
 
     await page.goto('/console/dashboard/');
     await expect(page.getByText(demoUser.name).first()).toBeVisible();
-    await page.getByRole('button', { name: 'Esci' }).click();
+    await page.getByRole('button', { name: 'Menu utente' }).click();
+    await page.getByRole('menuitem', { name: 'Esci' }).click();
 
     await expect(page).toHaveURL(/\/console\/login\/?$/);
     const logoutRequest = requestsTo(requests, '/auth/session')[0];
@@ -36,7 +37,8 @@ test.describe('logout flow', () => {
     await page.getByRole('button', { name: 'Accedi' }).click();
     await expect(page.getByText(demoUser.name).first()).toBeVisible();
 
-    await page.getByRole('button', { name: 'Esci' }).click();
+    await page.getByRole('button', { name: 'Menu utente' }).click();
+    await page.getByRole('menuitem', { name: 'Esci' }).click();
     await expect(page).toHaveURL(/\/console\/login\/?$/);
 
     await page.getByLabel('Indirizzo email').fill('ada@example.com');
@@ -58,7 +60,8 @@ test.describe('logout flow', () => {
 
     await page.goto('/console/dashboard/');
     await expect(page.getByText(demoUser.name).first()).toBeVisible();
-    await page.getByRole('button', { name: 'Esci' }).click();
+    await page.getByRole('button', { name: 'Menu utente' }).click();
+    await page.getByRole('menuitem', { name: 'Esci' }).click();
 
     await expect(page).toHaveURL(/\/console\/login\/?$/);
     await expect(appAlert(page)).toHaveCount(0);
@@ -73,7 +76,8 @@ test.describe('logout flow', () => {
 
     await page.goto('/console/dashboard/');
     await expect(page.getByText(demoUser.name).first()).toBeVisible();
-    await page.getByRole('button', { name: 'Esci' }).click();
+    await page.getByRole('button', { name: 'Menu utente' }).click();
+    await page.getByRole('menuitem', { name: 'Esci' }).click();
 
     await expect(appAlert(page)).toHaveText(
       'Chiusura della sessione non riuscita. La sessione potrebbe essere ancora attiva: riprova.',

@@ -1,3 +1,5 @@
+import type { Company } from '@/lib/tenancy/schemas';
+
 export type ManagementNavItemId =
   | 'panoramica'
   | 'attivita'
@@ -8,8 +10,7 @@ export type ManagementNavItemId =
   | 'workspace'
   | 'apikeys'
   | 'projectSettings'
-  | 'companySettings'
-  | 'account';
+  | 'fatturazione';
 
 export type ManagementNavItem = {
   id: ManagementNavItemId;
@@ -17,9 +18,9 @@ export type ManagementNavItem = {
 };
 
 export type ManagementNavGroup = {
-  id: 'project' | 'company' | 'account';
-  label: 'projectLabel' | 'companyLabel' | 'accountLabel';
-  scope: 'project' | 'company' | 'current';
+  id: 'project' | 'company';
+  label: 'projectLabel' | 'companyLabel';
+  scope: 'project' | 'company';
   items: readonly ManagementNavItem[];
 };
 
@@ -44,12 +45,30 @@ export const managementNavGroups: readonly ManagementNavGroup[] = [
     id: 'company',
     label: 'companyLabel',
     scope: 'company',
-    items: [{ id: 'companySettings', href: '/settings/company/billing' }],
-  },
-  {
-    id: 'account',
-    label: 'accountLabel',
-    scope: 'current',
-    items: [{ id: 'account', href: '/account' }],
+    items: [{ id: 'fatturazione', href: '/settings/company/billing' }],
   },
 ];
+
+export type UserMenuLinkId = 'account' | 'companySettings';
+
+export type UserMenuLinkItem = {
+  id: UserMenuLinkId;
+  href: string;
+  scope: 'current' | 'company';
+};
+
+export const userMenuLinkItems: readonly UserMenuLinkItem[] = [
+  { id: 'account', href: '/account', scope: 'current' },
+  { id: 'companySettings', href: '/settings/company', scope: 'company' },
+];
+
+export function canViewCompanySection(args: {
+  company: Company | null;
+  emailVerified: boolean;
+  isSuperAdmin: boolean;
+}): boolean {
+  if (args.company === null || !args.emailVerified) {
+    return false;
+  }
+  return args.isSuperAdmin || args.company.role === 'admin';
+}

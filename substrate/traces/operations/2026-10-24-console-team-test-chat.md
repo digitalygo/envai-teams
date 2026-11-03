@@ -3,9 +3,38 @@ document_type: mycelium-operation
 operation_id: 2026-10-24-console-team-test-chat
 status: completed
 created_at: 2026-10-24
-last_updated_at: 2026-10-28
-updated_at: 2026-10-28
+last_updated_at: 2026-11-03
+updated_at: 2026-11-03
 files_edited:
+  - apps/control-plane/config/billing.php
+  - apps/control-plane/config/billing_tool_tariffs.php
+  - apps/control-plane/config/wiki_conversion.php
+  - apps/control-plane/app/Services/Billing/Internal/BillingInternalService.php
+  - apps/control-plane/app/Services/Billing/Internal/Quote/InvocationQuote.php
+  - apps/control-plane/app/Services/Billing/Internal/Quote/InvocationQuoteService.php
+  - apps/control-plane/app/Services/Billing/Internal/Quote/ConversionQuoteService.php
+  - apps/control-plane/app/Services/Billing/Internal/Quote/ToolQuoteService.php
+  - apps/control-plane/app/Services/Billing/Internal/SpriteSettlementTariff.php
+  - apps/control-plane/app/Services/Wiki/Conversion/ConversionAttempts.php
+  - apps/control-plane/app/Services/Wiki/Conversion/ConversionCostEvidence.php
+  - apps/control-plane/app/Services/Wiki/Conversion/MistralOcrProvider.php
+  - apps/control-plane/app/Services/Wiki/Conversion/MistralOcrRenderer.php
+  - apps/execution-plane/internal/completions/pricing.go
+  - apps/execution-plane/internal/orchestrator/billing.go
+  - apps/execution-plane/internal/orchestrator/tools.go
+  - apps/execution-plane/internal/sprites/client.go
+  - apps/execution-plane/internal/sprites/session.go
+  - apps/execution-plane/internal/orchestrator/billing_readiness_test.go
+  - apps/execution-plane/internal/sprites/readiness_test.go
+  - apps/control-plane/substrate/directives/billing/DRC-company-credit-and-spend-limits.md
+  - apps/control-plane/substrate/expectations/billing/EXP-company-credit-and-spend-limits.md
+  - substrate/traces/plans/2026-11-02-provider-billing-activation.md
+  - apps/execution-plane/internal/orchestrator/openrouter.go
+  - apps/execution-plane/internal/orchestrator/provider_usage.go
+  - apps/execution-plane/internal/orchestrator/provider_billing_test.go
+  - apps/control-plane/tests/Feature/Http/Actions/v1/Billing/ReserveBillingActionTest.php
+  - packages/contracts/fixtures/billing-operation-cases.json
+  - substrate/traces/plans/2026-11-02-chat-billing-fix.md
   - .env
   - /home/lorenzo/.cache/envai-console-demo-20261022/secrets.env
   - /home/lorenzo/.cache/envai-demo-execution-20261024/verify-runtime-config.py
@@ -40,6 +69,10 @@ supporting_docs:
   - apps/control-plane/substrate/directives/infrastructure/DRC-envai-aaas-control-execution-plane.md
   - substrate/traces/operations/2026-10-23-console-ui-polish.md
   - substrate/traces/plans/2026-10-24-demo-execution-activation.md
+  - 2026-11-02-message-preparation-runtime.md
+  - 2026-11-02-resendbox-email.md
+  - ../plans/2026-11-02-chat-billing-fix.md
+  - ../plans/2026-11-02-provider-billing-activation.md
 execution_owner: orchestrator
 baseline_version: 1
 ---
@@ -166,3 +199,62 @@ Active, submitting, stopping, and outcome-unknown work is checked synchronously 
 - Full row-metadata comparison preserves 53 business tables/3012 rows and FFS 8/5, with zero audit appends and seven API keys unchanged. Ledger/grants remain 63/52/12. Independent HTTP checks confirm exact static HTML and all referenced assets on VPN and loopback. There was no login, actual key issuance, DML, provider request, or paid turn during the rollout.
 
 Evidence and raw coverage remain in `/home/lorenzo/.cache/envai-api-key-dialogs-20261028/evidence/`. Preview and test resources were removed; the user demo stays running. No commit or push is implied by this request and none occurred. Real paid-provider/SSE behavior remains a separate user action, not an automated test claim. The documentation-only closure has executable tests and coverage N/A, with Markdown, links, and whitespace checks.
+
+## Update 2026-11-02: read-only diagnosis of failed messages
+
+The user reported that chat did not work and asked for reproduction and an explanation. This update records a diagnosis, not a fix or a successful new paid turn. The branch remains the previously approved `feature/user-company-projects`, HEAD `527fbfd763f8a22bc9c3f0492f123eeaab2f19d7`, above the preserved onboarding and mail changes.
+
+### Confirmed primary blocker
+
+Read-only runtime metadata shows two failed turns at 2026-11-02 11:23 and 11:24 UTC, each with title and orchestrator invocations. All four invocations failed with `billing_source_mismatch` and null provider request identifiers; the turn reports the less specific `provider_error`.
+
+The [OpenRouter client](../../../apps/execution-plane/internal/orchestrator/openrouter.go) sends billing operation `chat` for non-streaming calls and `chat_stream` for streaming calls. The [billing ledger client](../../../apps/execution-plane/internal/billing/ledger.go) forwards that operation separately from the invocation purpose. The [Laravel binding validator](../../../apps/control-plane/app/Services/Billing/Internal/BillingInvocationBinder.php) requires operation to equal the stored `phase ?? purpose`. These actual rows have null phase and purposes `title` and `orchestrator`, so the control plane rejects the reservation before the provider HTTP call.
+
+The parent reproduced this without a new reservation: the historical invocation data and matching owner proof were read only inside the process, with live-lease and active-key checks disabled solely for inspection of already terminal rows. Passing `chat` or `chat_stream` to the existing binding method returned `billing_source_mismatch`; passing the row's own purpose passed binding. No token or owner proof was printed, no guard was changed, and no reserve, provider, new turn or write method was called. Independent codebase analysis confirmed the same cross-language mismatch. Existing isolated fake control-plane tests do not prove agreement with Laravel's operation rule.
+
+### Separate deployment regression
+
+After the [message preparation runtime setup](2026-11-02-message-preparation-runtime.md), gateway still has the preparation URL and shared service token. The control plane was subsequently recreated by the [mail deployment](2026-11-02-resendbox-email.md) from the older four-file profile, without the preparation overlay. Actual container labels and Laravel effective config confirm the token is missing in PHP. A deliberately empty internal resolve request using the gateway's configured service token returns 403, rather than reaching required-field validation with 422.
+
+This is a real regression but not the primary cause of the two ordinary console sends: their failures predate the mail recreation, and the current console sends neither attachment IDs nor an Idempotency-Key header. Go enters preparation only when attachments or that header are present. The missing configuration independently blocks those prepared/idempotent request paths. Comparing two renders of the older profile did not prove preservation of a configuration applied by another wrapper; preflight must derive the ordered files and effective environment from the actual target containers.
+
+### Outcome and limits
+
+The primary operation-contract mismatch and the separate configuration regression remain unresolved by this diagnostic task. The safe follow-up is to align the cross-language operation contract without weakening source attribution or disabling billing, and durably layer both preparation and mail settings before recreating only the affected service. No original message should be retried automatically, no history or credit reset, and no free credit should be introduced.
+
+Evidence is metadata-only under `/home/lorenzo/.cache/envai-chat-diagnosis-20261102/evidence/`: recent runtime metadata, read-only binding comparison, and negative preparation probe. No prompt, message content, actual token, provider request, paid work, new chat, API-key issuance, schema change, application edit, restart, seed, credit mutation, commit or push was performed. One anonymous Browser Use tab was opened and closed; it did not authenticate or issue a message. Executable delta tests, coverage, quality and security gates are N/A for this read-only investigation and Markdown-only record; source inspection, live safe probes, independent analysis and static document checks are the verification evidence.
+
+## Update 2026-11-02: approved repair deployed
+
+After the user approved the repair, the LLM caller was corrected to derive billing operation from the persisted invocation phase, or purpose when phase is empty, instead of the HTTP transport name. Laravel binding checks and financial behavior are unchanged. Shared regression cases cover both Go transports and signed PHP reservation/settlement endpoints, including title, orchestrator, compaction, subagent, wiki phase precedence and rejection of mismatched source proof.
+
+The private canonical deployment wrapper now retains both preparation and mail configuration plus the patched gateway build and image. Only gateway and control plane were recreated. Parent independently confirmed twelve healthy services, ten unchanged service IDs and images, all mounts/ports/networks preserved, matching preparation tokens, effective SMTP and billing, 403/403/422 authentication probes with empty JSON, and unchanged counts across eleven business/accounting tables. The gateway image is `sha256:e06f94937bee3141f60c47cabadaaf3680137c8c640861b49845af538427bc6a`, built from the deployed snapshot with exactly the two approved production file changes, not an unrelated source upgrade.
+
+Verification: six Go packages with race detector and vet pass; the same race suites pass on the exact patched deployment source; 41 PHP tests and 397 assertions pass, as does Pint. Changed production lines have 100% coverage. Thirty-five runtime comparator tests, configuration preflight and live postflight pass. Quality and focused security returned PASS on the frozen package, with final operational quality PASS. Disposable test resources were removed. No real provider request, message replay, free credit, database reset, seed, migration, key issuance, commit or push occurred. Live paid inference is not claimed as tested. The [completed repair plan](../plans/2026-11-02-chat-billing-fix.md) records rejected intermediate outputs, evidence and gate continuity.
+
+## Update 2026-11-02: local completion cap for the free router
+
+The user's next real attempt reached a different blocker, `billing_quote_unavailable`: the available `openrouter/free` catalog row had `max_completion_tokens = NULL`. The previous deployment fixed operation binding, not this catalog condition, and had not established a successful live conversation.
+
+The user explicitly requested a value. A guarded Laravel transaction through root Make changed only this existing row's `max_completion_tokens` to `4096` and its normal `updated_at` on the local `console_demo` database. This is an operator-selected output cap, not a claim about OpenRouter's upstream maximum. No fixture was created, migration or seeder run, provider called, model changed in a team, service restarted, financial policy altered or repository code edited.
+
+The parent independently read the live row and exercised `InvocationQuoteService::quoteReplay` using an existing invocation and a dummy zero amount, strictly to validate the catalog quote without admission, reservation, settlement, median-cache access or provider execution. It returns `max_tokens=4096`; availability and zero catalog prices remain unchanged. Before/after metadata confirms the other 469 model rows and business/accounting counts are unchanged. All 2514 pre-existing source/artifact hashes matched before this documentation update. Quality-gate-b returned PASS; executable tests and coverage are N/A for this data-only operation. No new sensitive-data, authorization or API surface was introduced, so a separate security review was not required.
+
+This is a local catalog override: the existing hourly `models:sync-openrouter` reconciliation can replace it with upstream data, including NULL. Sync policy and persistent override mechanisms are outside this request and remain unchanged. Verification establishes the configured limit and technical quote only, not a successful full chat. Private before/after evidence is in `/home/lorenzo/.cache/envai-model-cap-20261102/`.
+
+## Update 2026-11-03: provider billing implementation and partial activation
+
+The user approved removing OpenRouter's catalog-price prerequisite and temporarily accepting approximate Fly.io accounting until provider replacement. The [provider activation plan](../plans/2026-11-02-provider-billing-activation.md) records the full 33-file application manifest, governance amendments, rejected intermediate outputs, tests, rollback and successful deployment.
+
+- OpenRouter retains exact median or one-euro holds and provider-reported final-cost settlement. Missing/negative catalog rates omit optional `max_price` instead of blocking admission or becoming zero. Null completion limits use the explicit 4096 cap clipped to context; availability, context, non-null invalid limits, provenance and financial controls remain enforced.
+- Exa has versioned conservative reservation bounds covering supported options, while settlement still uses `costDollars`. Its existing private credential is now explicitly mapped to the demo gateway.
+- Sprites has the approved temporary wall-time/one-CPU/0.5-GB approximation, versioned and recorded as such with storage omitted and bounded lifetime/cleanup. A missing credential now fails before invocation, reservation or provider HTTP. No claim is made that this estimate is Fly's actual bill.
+- OCR request, invocation and renderer metadata are pinned consistently to Mistral OCR 4.1 at the published per-page rate. Scribe v2 uses exact hour-to-duration division without a rounded per-second rate or invented whole-second customer surcharge. Account/model/unit binding and unknown-cost protections remain.
+
+The first deployment failed because `.env` and `vendor` targets were absent under the read-only PHP snapshot. Parent authorized a scoped rollback and independently verified all twelve original service images healthy with unchanged wallet/key/data state. The corrected freeze creates only validated empty placeholders, never copies secrets/dependencies, and passed an actual isolated Docker mount and Laravel bootstrap smoke before a new gated apply.
+
+Version 3 successfully recreated only gateway, control plane, queue and scheduler. Parent independently confirmed twelve healthy services, eight unrelated IDs/images unchanged, all ports/networks preserved, only the intended PHP source binds changed, and SMTP, preparation authentication and billing intact. Application source was promoted only after successful runtime postflight, with all 33 hashes matching. The gateway image is `sha256:667e1448a7fa008f47f0b52740aba3c7ecfca2b9386a11ecbec882027ccb869d`; PHP now runs from the reviewed immutable tree under `/home/lorenzo/.cache/envai-provider-billing-20261102/runtime/frozen-php/apps/control-plane`, not directly from mutable repository PHP. The canonical wrapper preserves this source and image for future recreations.
+
+Parent verification: PHP 165 tests / 1148 assertions with zero failures/errors/skips, Pint 20 files, Go nine-package race/vet and exact deployment-source regression checks, 100% modified production line coverage, 58 runtime tests and live technical quote probes. Quality and focused security PASS apply to the frozen v3 package. All disposable test containers, network/database volume and task compiler-cache volumes were removed. Broader unrelated tests exposed missing Stripe SDK and root-compose harness fixtures; they were not hidden or repaired in this task.
+
+Activation is explicitly partial: Sprites and ElevenLabs credential paths are still missing and were requested from the user. Mistral tariff code is ready, but full conversion/wiki prerequisites were not enabled merely because a local key file exists. Exa's runtime credential presence and tariff readiness are verified, not a real paid search. No paid provider smoke, customer-message replay, schema/seed/reset, new project key, credit mutation, commit or push occurred. The plan remains blocked on the outstanding integration prerequisites rather than claiming that every provider works.

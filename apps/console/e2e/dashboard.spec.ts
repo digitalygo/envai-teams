@@ -73,7 +73,11 @@ test.describe('management shell', () => {
       'href',
       new RegExp(`company=${demoCompany.id}.*project=${demoProject.id}`),
     );
-    await expect(sidebar.getByRole('link', { name: 'Account' })).toBeVisible();
+    await page.getByRole('button', { name: 'Menu utente' }).click();
+    await expect(
+      page.getByRole('menu', { name: 'Menu utente' }).getByRole('menuitem', { name: 'Account' }),
+    ).toBeVisible();
+    await page.keyboard.press('Escape');
     for (const [label, path] of [
       ['Team', '/team'],
       ['Agenti', '/agents'],

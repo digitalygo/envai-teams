@@ -1,11 +1,12 @@
 import userEvent from '@testing-library/user-event';
-import { screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import loginMessages from '../messages/it/login.json';
+import { LoginForm } from '@/components/login/login-form';
 import { LoginView } from '@/components/login/login-view';
 import { ApiError } from '@/lib/api/errors';
 import type { AuthUser } from '@/lib/auth/schemas';
-import { login } from '@/lib/auth/service';
+import { fetchMe, login } from '@/lib/auth/service';
 import { renderWithProviders, testUser } from './helpers';
 
 const { replaceMock } = vi.hoisted(() => ({ replaceMock: vi.fn() }));
@@ -29,6 +30,7 @@ vi.mock('@/lib/auth/service', () => ({
 }));
 
 const mockedLogin = vi.mocked(login);
+const mockedFetchMe = vi.mocked(fetchMe);
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -48,6 +50,7 @@ async function fillAndSubmit(user: ReturnType<typeof userEvent.setup>) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockedFetchMe.mockRejectedValue(new ApiError('unauthenticated', 401));
 });
 
 describe('LoginView', () => {
@@ -202,6 +205,22 @@ describe('LoginView', () => {
     await waitFor(() => expect(replaceMock).toHaveBeenCalledWith('/dashboard'));
   });
 
+  it('ignores rapid duplicate submissions while the login is pending', async () => {
+    const user = userEvent.setup();
+    const pending = deferred<AuthUser>();
+    mockedLogin.mockReturnValue(pending.promise);
+    renderWithProviders(<LoginView />);
+
+    await fillAndSubmit(user);
+    fireEvent.submit(
+      screen.getByRole('button', { name: loginMessages.submit }).closest('form') as HTMLFormElement,
+    );
+
+    expect(mockedLogin).toHaveBeenCalledTimes(1);
+    pending.resolve(testUser);
+    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith('/dashboard'));
+  });
+
   it('keeps the password out of the rendered output', async () => {
     const user = userEvent.setup();
     mockedLogin.mockRejectedValue(new ApiError('unauthenticated', 401));
@@ -212,5 +231,59 @@ describe('LoginView', () => {
 
     expect(container.textContent).not.toContain('secret-value');
     expect(screen.getByLabelText(loginMessages.password.label)).toHaveValue('secret-value');
+  });
+
+  it('reveals and hides the password with an accessible toggle that preserves the value', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<LoginView />);
+
+    const password = screen.getByLabelText(loginMessages.password.label);
+    await user.type(password, 'secret-value');
+    const toggle = screen.getByRole('button', { name: loginMessages.password.show });
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+
+    await user.click(toggle);
+    expect(screen.getByLabelText(loginMessages.password.label)).toHaveAttribute('type', 'text');
+    expect(screen.getByLabelText(loginMessages.password.label)).toHaveValue('secret-value');
+    expect(screen.getByRole('button', { name: loginMessages.password.hide })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+
+    await user.click(screen.getByRole('button', { name: loginMessages.password.hide }));
+    expect(screen.getByLabelText(loginMessages.password.label)).toHaveAttribute('type', 'password');
+    expect(screen.getByLabelText(loginMessages.password.label)).toHaveValue('secret-value');
+  });
+
+  it('links to the public registration page', () => {
+    renderWithProviders(<LoginView />);
+
+    expect(screen.getByRole('link', { name: loginMessages.register.link })).toHaveAttribute(
+      'href',
+      '/register',
+    );
+    expect(screen.getByText(loginMessages.register.prompt)).toBeInTheDocument();
+  });
+});
+
+describe('LoginForm inline usage', () => {
+  it('hands success to the safe callback instead of navigating away', async () => {
+    const user = userEvent.setup();
+    const onLoginStart = vi.fn();
+    const onLoginSuccess = vi.fn();
+    mockedLogin.mockResolvedValue(testUser);
+    renderWithProviders(<LoginForm onLoginStart={onLoginStart} onLoginSuccess={onLoginSuccess} />);
+
+    await user.type(screen.getByLabelText(loginMessages.email.label), 'ada@example.com');
+    await user.type(screen.getByLabelText(loginMessages.password.label), 'secret-value');
+    await user.click(screen.getByRole('button', { name: loginMessages.submit }));
+
+    await waitFor(() => expect(onLoginSuccess).toHaveBeenCalledTimes(1));
+    expect(onLoginStart).toHaveBeenCalledTimes(1);
+    expect(replaceMock).not.toHaveBeenCalled();
+    expect(mockedLogin).toHaveBeenCalledWith({
+      email: 'ada@example.com',
+      password: 'secret-value',
+    });
   });
 });

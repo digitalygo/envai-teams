@@ -69,11 +69,78 @@ func TestApplySpendBoundsCanonicalPassthrough(t *testing.T) {
 	}
 }
 
+func TestApplySpendBoundsAcceptsAbsentRatesAndPreservesOtherOptions(t *testing.T) {
+	wire := wireChatRequest{Provider: &openrouter.ProviderRouting{
+		Order:          []string{"openai"},
+		Only:           openrouter.TrustedProviders(),
+		AllowFallbacks: boolPointer(true),
+		MaxPrice:       &openrouter.ProviderMaxPrice{Prompt: "9", Completion: "9", Request: "9"},
+	}}
+	reservation := billing.Reservation{
+		ReservationID: "bres_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+		MaxTokens:     300,
+		Status:        "held",
+	}
+	if err := applySpendBounds(&wire, reservation); err != nil {
+		t.Fatalf("applySpendBounds without rates: %v", err)
+	}
+	if wire.MaxTokens == nil || *wire.MaxTokens != 300 {
+		t.Fatalf("max_tokens = %v, want 300", wire.MaxTokens)
+	}
+	if wire.Provider.MaxPrice != nil {
+		t.Fatalf("max_price = %+v, want omitted", wire.Provider.MaxPrice)
+	}
+	if wire.Provider.RequireParameters == nil || !*wire.Provider.RequireParameters {
+		t.Fatal("require_parameters not conserved")
+	}
+	if len(wire.Provider.Order) != 1 || wire.Provider.Order[0] != "openai" || !*wire.Provider.AllowFallbacks {
+		t.Fatalf("provider options changed: %+v", wire.Provider)
+	}
+	encoded, err := json.Marshal(wire)
+	if err != nil {
+		t.Fatalf("marshal wire: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatalf("decode wire: %v", err)
+	}
+	if decoded["max_tokens"] != float64(300) {
+		t.Fatalf("max_tokens wire = %v", decoded["max_tokens"])
+	}
+	provider := decoded["provider"].(map[string]any)
+	if _, ok := provider["max_price"]; ok {
+		t.Fatalf("max_price unexpectedly serialized: %v", provider["max_price"])
+	}
+}
+
+func TestApplySpendBoundsCreatesProviderRoutingForAbsentRates(t *testing.T) {
+	wire := wireChatRequest{}
+	reservation := billing.Reservation{
+		ReservationID: "bres_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+		MaxTokens:     64,
+		Status:        "held",
+	}
+	if err := applySpendBounds(&wire, reservation); err != nil {
+		t.Fatalf("applySpendBounds without provider routing: %v", err)
+	}
+	if wire.MaxTokens == nil || *wire.MaxTokens != 64 {
+		t.Fatalf("max_tokens = %v, want 64", wire.MaxTokens)
+	}
+	if wire.Provider == nil || wire.Provider.MaxPrice != nil {
+		t.Fatalf("provider routing = %+v, want required-parameters policy without max_price", wire.Provider)
+	}
+	if wire.Provider.RequireParameters == nil || !*wire.Provider.RequireParameters {
+		t.Fatal("require_parameters not set")
+	}
+}
+
 func TestApplySpendBoundsRejectsNonCanonicalRates(t *testing.T) {
 	for name, maxPrice := range map[string]billing.MaxPrice{
-		"garbage prompt":      {Prompt: "abc", Completion: "4"},
-		"negative prompt":     {Prompt: "-1", Completion: "4"},
-		"negative completion": {Completion: "-4"},
+		"garbage prompt":      {Prompt: "abc", Completion: "4", Request: "0"},
+		"negative prompt":     {Prompt: "-1", Completion: "4", Request: "0"},
+		"negative completion": {Prompt: "1", Completion: "-4", Request: "0"},
+		"missing completion":  {Prompt: "1", Request: "0"},
+		"missing request":     {Prompt: "1", Completion: "4"},
 	} {
 		wire := wireChatRequest{}
 		reservation := billing.Reservation{ReservationID: "bres_01ARZ3NDEKTSV4RRFFQ69G5FAV", MaxAmount: "0.003", Currency: "EUR", MaxTokens: 500, MaxPrice: maxPrice, Status: "held"}

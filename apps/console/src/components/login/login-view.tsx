@@ -1,6 +1,7 @@
 'use client';
 
 import { useTranslations } from 'next-intl';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef } from 'react';
 import { BrandMark } from '@/components/brand-mark';
@@ -47,6 +48,15 @@ export function LoginView() {
                 }}
               />
             </div>
+            <p className="mt-6 text-sm leading-relaxed text-ink-muted">
+              {t('register.prompt')}{' '}
+              <Link
+                href="/register"
+                className="font-medium text-accent underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-page"
+              >
+                {t('register.link')}
+              </Link>
+            </p>
             <p className="mt-6 text-sm leading-relaxed text-ink-muted lg:hidden">
               {t('brandPanel.note')}
             </p>

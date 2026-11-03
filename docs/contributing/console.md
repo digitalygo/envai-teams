@@ -10,9 +10,16 @@ The console extends the original account interface with the project management s
 
 Implemented foundation:
 
-- Login with email and password.
+- Login with email and password (including a password visibility toggle).
 - An authenticated account dashboard for the signed-in user.
 - Logout.
+
+Implemented and locally verified onboarding, user menu, and company settings extension (see the [onboarding delivery record](../../substrate/traces/operations/2026-11-02-console-onboarding-and-company-settings.md); real email delivery and production deployment are not claimed):
+
+- Public self-service registration at `/console/register/` creating one user, one company, and the admin membership through `POST /api/v1/auth/register`, with no automatic project, resource, or API key creation.
+- Company invitation acceptance and registration at `/console/invitations/accept/` using the `#token` URL fragment (captured in ephemeral memory and scrubbed from the address bar, never placed in query parameters, persistent storage, caches, or logs) over the existing `POST /api/v1/invitations/accept` and `POST /api/v1/auth/register-from-invitation` endpoints, without creating an extra company.
+- Footer user menu linking to Account (`/console/account/`), company settings (`/console/settings/company/`), and logout, plus a separate primary `Fatturazione` navigation link to `/console/settings/company/billing/` (with `/console/billing/` bookmark redirect preserved).
+- Company settings at `/console/settings/company/` for existing company admins and global super admins to list, create, resend, and revoke pending company invitations through the existing `/api/v1/companies/{company_id}/invitations*` endpoints, with no company CRUD or member-editing rights.
 
 Implemented project management:
 
@@ -33,9 +40,11 @@ Boundaries of the extension:
 
 Not authorized and not claimed as implemented:
 
-- Management screens for companies, members, and invitations.
-- Signup, invitation, email verification, or password reset pages. Sign in with an account that already exists.
+- Management screens for company CRUD or editing existing company members and project assignments.
+- Dedicated password reset pages or standalone email verification landing pages (backend verification and password reset APIs already exist, and Account exposes verification resend).
 - OAuth, SSO, MFA, or any new principal.
+
+The onboarding UI was initially verified with the array mailer. The authorized local demo now captures verification, password-reset, and invitation messages through the [ResendBox sandbox](resendbox.md). The sandbox does not deliver email externally; real delivery still requires a production mail transport. Mail checks use unsaved synthetic models and do not create users or memberships.
 
 The historical tenancy delivery statement of "no new frontend" stays true for that delivery. The [tenancy directive](../../apps/control-plane/substrate/directives/auth/DRC-envai-company-project-tenancy.md) records this extension as the current scope.
 
@@ -51,7 +60,7 @@ The project overview shows observed costs for today in UTC, invocation and recor
 | --- | --- |
 | Framework | Next.js App Router with `output: 'export'` (static files only) |
 | Base path | `/console`, with `trailingSlash: true` |
-| Pages | `/console/` (redirect), `/console/login/`, `/console/dashboard/`, `/console/activity/`, `/console/activity/explore/`, `/console/events/`, `/console/account/`, `/console/agents/`, `/console/team/`, `/console/team/test/`, `/console/skills/`, `/console/workspace/`, `/console/projects/new/`, `/console/api-keys/`, `/console/settings/project/`, `/console/settings/company/billing/`, `/console/billing/` (bookmark redirect) |
+| Pages | `/console/` (redirect), `/console/login/`, `/console/register/`, `/console/invitations/accept/`, `/console/dashboard/`, `/console/activity/`, `/console/activity/explore/`, `/console/events/`, `/console/account/`, `/console/agents/`, `/console/team/`, `/console/team/test/`, `/console/skills/`, `/console/workspace/`, `/console/projects/new/`, `/console/api-keys/`, `/console/settings/project/`, `/console/settings/company/`, `/console/settings/company/billing/`, `/console/billing/` (bookmark redirect) |
 | Authentication | Existing Laravel cookie session and CSRF API, called from the browser |
 | Not used | NextAuth, server-side rendering, user data fetched at build time |
 | Language | A single Italian message catalog (`apps/console/messages/it/`) |

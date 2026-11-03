@@ -6,20 +6,19 @@ import { usePathname } from 'next/navigation';
 import {
   ChartNoAxesCombined,
   Bot,
-  Building2,
   FileText,
   FolderOpen,
   KeyRound,
   LayoutDashboard,
   ListFilter,
   Network,
+  Receipt,
   Settings2,
-  UserRound,
 } from 'lucide-react';
 import { BrandMark } from '@/components/brand-mark';
 import { ShellUserCard } from '@/components/shell/shell-user-card';
 import type { AuthUser } from '@/lib/auth/schemas';
-import { managementNavGroups } from '@/components/shell/shell-nav';
+import { canViewCompanySection, managementNavGroups } from '@/components/shell/shell-nav';
 import { useProjectContext } from '@/lib/tenancy/project-context';
 import { guardNavigationClick } from '@/lib/tenancy/navigation-guard';
 import { cn } from '@/lib/cn';
@@ -34,8 +33,7 @@ const navigationIcons = {
   workspace: FolderOpen,
   apikeys: KeyRound,
   projectSettings: Settings2,
-  companySettings: Building2,
-  account: UserRound,
+  fatturazione: Receipt,
 };
 
 function isActivePath(pathname: string, href: string): boolean {
@@ -46,64 +44,79 @@ function isActivePath(pathname: string, href: string): boolean {
   return withoutBase === href || (href === '/activity' && withoutBase.startsWith('/activity/'));
 }
 
-export function ShellNav() {
+type ShellNavProps = {
+  user: AuthUser;
+};
+
+export function ShellNav({ user }: ShellNavProps) {
   const t = useTranslations('shell');
   const pathname = usePathname();
-  const { hrefFor, companyHrefFor, projectHrefFor } = useProjectContext();
+  const { company, hrefFor, companyHrefFor, projectHrefFor } = useProjectContext();
+  const companySectionVisible = canViewCompanySection({
+    company,
+    emailVerified: user.email_verified,
+    isSuperAdmin: user.is_super_admin,
+  });
 
   return (
     <nav
       aria-label={t('nav.label')}
       className="-mx-1 flex gap-1 overflow-x-auto px-1 py-1 lg:mx-0 lg:flex-col lg:gap-1 lg:overflow-x-visible lg:px-0 lg:py-0"
     >
-      {managementNavGroups.map((group) => (
-        <div
-          key={group.id}
-          className={cn(
-            'flex shrink-0 items-center gap-1 lg:flex-col lg:items-stretch',
-            group.id !== 'project' && 'lg:mt-5',
-          )}
-        >
-          <p className="hidden px-3 text-xs font-normal tracking-wider text-ink-muted uppercase lg:block">
-            {t(`nav.${group.label}`)}
-          </p>
-          {group.items.map((item) => {
-            const label = t(`nav.${item.id}`);
-            const Icon = navigationIcons[item.id];
-            const href =
-              group.scope === 'project'
-                ? projectHrefFor(item.href)
-                : group.scope === 'company'
-                  ? companyHrefFor(item.href)
-                  : hrefFor(item.href);
-            const active = isActivePath(pathname, item.href);
-            return (
-              <Link
-                key={item.id}
-                href={href}
-                onClick={guardNavigationClick}
-                aria-current={active ? 'page' : undefined}
-                className={cn(
-                  'flex min-h-11 min-w-0 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-normal transition-colors duration-150 sm:text-sm lg:justify-start lg:gap-3 lg:px-3',
-                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
-                  active
-                    ? 'bg-accent-soft text-accent-strong'
-                    : 'text-ink-muted hover:bg-surface-muted hover:text-ink',
-                )}
-              >
-                <Icon
-                  aria-hidden="true"
-                  className="size-4 shrink-0 lg:size-[1.125rem]"
-                  strokeWidth={1.5}
-                />
-                <span className="min-w-0 truncate" title={label}>
-                  {label}
-                </span>
-              </Link>
-            );
-          })}
-        </div>
-      ))}
+      {managementNavGroups.map((group) => {
+        const items = group.scope === 'company' && !companySectionVisible ? [] : group.items;
+        if (items.length === 0) {
+          return null;
+        }
+        return (
+          <div
+            key={group.id}
+            className={cn(
+              'flex shrink-0 items-center gap-1 lg:flex-col lg:items-stretch',
+              group.id !== 'project' && 'lg:mt-5',
+            )}
+          >
+            <p className="hidden px-3 text-xs font-normal tracking-wider text-ink-muted uppercase lg:block">
+              {t(`nav.${group.label}`)}
+            </p>
+            {items.map((item) => {
+              const label = t(`nav.${item.id}`);
+              const Icon = navigationIcons[item.id];
+              const href =
+                group.scope === 'project'
+                  ? projectHrefFor(item.href)
+                  : group.scope === 'company'
+                    ? companyHrefFor(item.href)
+                    : hrefFor(item.href);
+              const active = isActivePath(pathname, item.href);
+              return (
+                <Link
+                  key={item.id}
+                  href={href}
+                  onClick={guardNavigationClick}
+                  aria-current={active ? 'page' : undefined}
+                  className={cn(
+                    'flex min-h-11 min-w-0 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-normal transition-colors duration-150 sm:text-sm lg:justify-start lg:gap-3 lg:px-3',
+                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
+                    active
+                      ? 'bg-accent-soft text-accent-strong'
+                      : 'text-ink-muted hover:bg-surface-muted hover:text-ink',
+                  )}
+                >
+                  <Icon
+                    aria-hidden="true"
+                    className="size-4 shrink-0 lg:size-[1.125rem]"
+                    strokeWidth={1.5}
+                  />
+                  <span className="min-w-0 truncate" title={label}>
+                    {label}
+                  </span>
+                </Link>
+              );
+            })}
+          </div>
+        );
+      })}
     </nav>
   );
 }
@@ -119,7 +132,7 @@ export function ShellSidebar({ user }: ShellSidebarProps) {
         <BrandMark />
       </div>
       <div className="flex flex-col gap-3">
-        <ShellNav />
+        <ShellNav user={user} />
       </div>
       <ShellUserCard user={user} />
     </aside>

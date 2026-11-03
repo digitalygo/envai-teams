@@ -38,11 +38,19 @@ final class ConversionQuoteService
             throw new BillingException('billing_quote_unavailable', 503);
         }
 
-        foreach (['unit_price', 'minimum_units', 'rounding_step'] as $field) {
-            if (! $this->decimal($tariff[$field] ?? null, true)) {
+        foreach (['unit_price' => true, 'minimum_units' => false, 'rounding_step' => true] as $field => $positive) {
+            if (! $this->decimal($tariff[$field] ?? null, $positive)) {
                 throw new BillingException('billing_quote_unavailable', 503);
             }
         }
+
+        $denominator = $tariff['price_unit_denominator'] ?? null;
+
+        if ($denominator !== null && ! $this->decimal($denominator, true)) {
+            throw new BillingException('billing_quote_unavailable', 503);
+        }
+
+        $denominator = (string) ($denominator ?? '1');
 
         $measured = $this->measuredUnits($provider, $attemptMetadata);
         $measuredValue = $measured === null ? null : BigDecimal::of($measured);
@@ -67,7 +75,10 @@ final class ConversionQuoteService
         }
 
         $billable = $blocks->multipliedBy($step)->toScale(Money::SCALE, RoundingMode::Unnecessary);
-        $amount = $billable->multipliedBy((string) $tariff['unit_price'])->toScale(Money::SCALE, RoundingMode::Down);
+        $product = $billable->multipliedBy((string) $tariff['unit_price']);
+        $amount = $denominator === '1'
+            ? $product->toScale(Money::SCALE, RoundingMode::Down)
+            : $product->dividedBy($denominator, Money::SCALE, RoundingMode::Up);
 
         try {
             $maximumAmount = Money::fromDecimal((string) $amount)->toDecimalString();
@@ -90,6 +101,7 @@ final class ConversionQuoteService
                 'units' => $maximum,
                 'billable_units' => (string) $billable,
                 'unit_price' => Money::fromDecimal((string) $tariff['unit_price'])->toDecimalString(),
+                'price_unit_denominator' => $denominator,
                 'amount' => $maximumAmount,
                 'tariff_id' => $tariff['id'],
                 'tariff_version' => $tariff['version'],

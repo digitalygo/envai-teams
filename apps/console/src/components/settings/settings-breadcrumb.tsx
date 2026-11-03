@@ -2,7 +2,7 @@
 
 import { useTranslations } from 'next-intl';
 
-export function SettingsBreadcrumb({ section }: { section: 'company' | 'project' }) {
+export function SettingsBreadcrumb({ section }: { section: 'billing' | 'company' | 'project' }) {
   const t = useTranslations('settings.breadcrumb');
 
   return (

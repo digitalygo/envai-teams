@@ -16,6 +16,16 @@ use Tests\Support\BillingInternalRequests;
 
 uses(BillingFixtures::class, BillingInternalFixtures::class, BillingInternalRequests::class);
 
+$billingOperationContract = json_decode(
+    file_get_contents(dirname(__DIR__, 8).'/packages/contracts/fixtures/billing-operation-cases.json') ?: 'null',
+    true,
+    flags: JSON_THROW_ON_ERROR,
+);
+$billingOperationCases = [];
+foreach ($billingOperationContract['cases'] as $case) {
+    $billingOperationCases[$case['name']] = [$case];
+}
+
 beforeEach(function (): void {
     config()->set('billing.enabled', true);
 });
@@ -45,6 +55,113 @@ it('quotes from persisted model pricing and reserves before paid work', function
         ->and(BillingWallet::query()->where('company_id', $fixture['company']->getKey())->value('reserved_amount'))
         ->toBe('0.002200000000');
 });
+
+it('accepts the persisted LLM purpose operation and rejects mismatched source claims', function (): void {
+    $fixture = $this->billingInternalTurn();
+    $path = '/internal/v1/billing/reservations';
+    $payload = [...$fixture['payload'], 'operation' => $fixture['payload']['purpose']];
+
+    $this->signedBillingPost($path, $payload)
+        ->assertSuccessful()
+        ->assertJsonPath('data.status', 'held');
+
+    $this->signedBillingPost($path, [...$payload, 'operation' => 'chat'])
+        ->assertStatus(409)
+        ->assertJsonPath('error.code', 'billing_source_mismatch');
+
+    $this->signedBillingPost($path, [...$payload, 'purpose' => 'title'])
+        ->assertStatus(409)
+        ->assertJsonPath('error.code', 'billing_source_mismatch');
+
+    $this->signedBillingPost($path, [...$payload, 'owner_token' => 'owner_wrong'])
+        ->assertStatus(409)
+        ->assertJsonPath('error.code', 'billing_source_mismatch');
+
+    $this->signedBillingPost($path, [...$payload, 'claim_token' => 'claim_wrong'])
+        ->assertStatus(409)
+        ->assertJsonPath('error.code', 'billing_source_unbound');
+
+    expect(BillingReservation::query()->count())->toBe(1);
+});
+
+it('binds shared billing operation cases and settles a nonempty held reservation', function (array $case): void {
+    $fixture = $case['origin_type'] === 'wiki_operation'
+        ? $this->billingInternalWikiAttempt()
+        : $this->billingInternalTurn();
+
+    if ($case['origin_type'] === 'turn') {
+        $fixture['invocation']->forceFill([
+            'purpose' => $case['purpose'],
+            'phase' => $case['phase'],
+        ])->save();
+    }
+
+    $payload = [
+        ...$fixture['payload'],
+        'purpose' => $case['purpose'],
+        'operation' => $case['operation'],
+    ];
+    $path = '/internal/v1/billing/reservations';
+    $reservation = $this->signedBillingPost($path, $payload);
+
+    $reservation
+        ->assertSuccessful()
+        ->assertJsonPath('data.status', 'held');
+
+    $reservationId = $reservation->json('data.reservation_id');
+    expect($reservationId)->toBeString()->not->toBeEmpty();
+
+    foreach (['chat', 'chat_stream'] as $transportOperation) {
+        $this->signedBillingPost($path, [...$payload, 'operation' => $transportOperation])
+            ->assertStatus(409)
+            ->assertJsonPath('error.code', 'billing_source_mismatch');
+    }
+
+    if ($case['phase'] !== null) {
+        $this->signedBillingPost($path, [...$payload, 'operation' => $case['purpose']])
+            ->assertStatus(409)
+            ->assertJsonPath('error.code', 'billing_source_mismatch');
+    }
+
+    $wrongPurpose = $case['purpose'] === 'title' ? 'orchestrator' : 'title';
+    $this->signedBillingPost($path, [...$payload, 'purpose' => $wrongPurpose])
+        ->assertStatus(409)
+        ->assertJsonPath('error.code', 'billing_source_mismatch');
+
+    $otherProject = Project::factory()->create(['company_id' => $fixture['company']->getKey()]);
+    $this->signedBillingPost($path, [...$payload, 'project_id' => $otherProject->getKey()])
+        ->assertStatus(409)
+        ->assertJsonPath('error.code', 'billing_source_mismatch');
+
+    $this->signedBillingPost($path, [...$payload, 'owner_token' => 'owner_wrong'])
+        ->assertStatus(409)
+        ->assertJsonPath('error.code', 'billing_source_mismatch');
+
+    $this->signedBillingPost($path, [...$payload, 'claim_token' => 'claim_wrong'])
+        ->assertStatus(409)
+        ->assertJsonPath('error.code', 'billing_source_unbound');
+
+    $observation = $this->billingObservation(
+        $fixture['invocation'],
+        '0.001000000000',
+        'USD',
+        'provider_reported',
+        'operation-case-'.$case['name'],
+    );
+    $this->signedBillingPost(
+        '/internal/v1/billing/reservations/'.$reservationId.'/settle',
+        [...$payload, 'observation_id' => (string) $observation->getKey()],
+    )
+        ->assertSuccessful()
+        ->assertJsonPath('data.reservation_id', $reservationId)
+        ->assertJsonPath('data.status', 'settled');
+
+    expect(BillingReservation::query()->count())->toBe(1)
+        ->and(BillingReservation::query()->whereKey($reservationId)->value('settled_amount'))
+        ->toBe('0.001000000000')
+        ->and(BillingWallet::query()->where('company_id', $fixture['company']->getKey())->value('reserved_amount'))
+        ->toBe('0.000000000000');
+})->with($billingOperationCases);
 
 it('returns the original held reservation for an idempotent invocation retry', function (): void {
     $fixture = $this->billingInternalTurn();
@@ -199,28 +316,40 @@ it('fails closed for an unknown model instead of trusting configured tariffs', f
     expect(BillingReservation::query()->count())->toBe(0);
 });
 
-it('fails closed for malformed catalog prices', function (): void {
+it('omits malformed catalog prices without changing the median hold', function (): void {
     $fixture = $this->billingInternalTurn();
     $fixture['model']->forceFill([
         'pricing' => ['prompt' => 0.000001, 'completion' => '0.000002', 'request' => '0'],
     ])->save();
 
-    $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload'])
-        ->assertStatus(503)
-        ->assertJsonPath('error.code', 'billing_quote_unavailable');
+    $response = $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload']);
 
-    expect(BillingReservation::query()->count())->toBe(0);
+    $response
+        ->assertSuccessful()
+        ->assertJsonPath('data.max_amount', '0.002200000000')
+        ->assertJsonPath('data.max_tokens', 100);
+    $document = json_decode((string) $response->getContent(), flags: JSON_THROW_ON_ERROR);
+
+    expect($document->data->max_price)->toBeInstanceOf(stdClass::class)
+        ->and(get_object_vars($document->data->max_price))->toBe([])
+        ->and(BillingReservation::query()->count())->toBe(1);
 });
 
-it('fails closed when the persisted model tariff is missing or unbounded', function (): void {
+it('omits missing catalog prices without changing the median hold', function (): void {
     $fixture = $this->billingInternalTurn();
     $fixture['model']->forceFill(['pricing' => ['prompt' => '0.000001']])->save();
 
-    $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload'])
-        ->assertStatus(503)
-        ->assertJsonPath('error.code', 'billing_quote_unavailable');
+    $response = $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload']);
 
-    expect(BillingReservation::query()->count())->toBe(0);
+    $response
+        ->assertSuccessful()
+        ->assertJsonPath('data.max_amount', '0.002200000000')
+        ->assertJsonPath('data.max_tokens', 100);
+    $document = json_decode((string) $response->getContent(), flags: JSON_THROW_ON_ERROR);
+
+    expect($document->data->max_price)->toBeInstanceOf(stdClass::class)
+        ->and(get_object_vars($document->data->max_price))->toBe([])
+        ->and(BillingReservation::query()->count())->toBe(1);
 });
 
 it('maps financial review to one minimal company budget notice for a reservation refusal', function (): void {

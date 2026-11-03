@@ -81,7 +81,7 @@ func (c *OpenRouterClient) Chat(ctx context.Context, model string, messages []Me
 		}
 		return out, err
 	}
-	reservation, resErr := c.reserveFor(ctx, intent, "chat")
+	reservation, resErr := c.reserveFor(ctx, intent)
 	if resErr != nil {
 		c.recordDeniedCall(ctx, intent, resErr, &out)
 		return out, resErr
@@ -142,7 +142,7 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 		}
 		return out, err
 	}
-	reservation, resErr := c.reserveFor(ctx, intent, "chat_stream")
+	reservation, resErr := c.reserveFor(ctx, intent)
 	if resErr != nil {
 		c.recordDeniedCall(ctx, intent, resErr, &out)
 		return out, resErr

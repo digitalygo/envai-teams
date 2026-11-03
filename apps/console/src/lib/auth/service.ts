@@ -3,9 +3,16 @@ import { ApiError, toApiError } from '@/lib/api/errors';
 import {
   authUserEnvelopeSchema,
   csrfEnvelopeSchema,
+  invitationRegistrationSchema,
+  invitationTokenSchema,
   loginCredentialsSchema,
+  publicRegistrationSchema,
+  registrationEmailIsValid,
+  registrationPasswordsMatch,
   type AuthUser,
+  type InvitationRegistration,
   type LoginCredentials,
+  type PublicRegistration,
 } from '@/lib/auth/schemas';
 
 export type LogoutOutcome = 'closed' | 'already-expired';
@@ -79,4 +86,61 @@ export async function sendEmailVerificationNotification(): Promise<void> {
   } catch (error) {
     throw toApiError(error);
   }
+}
+
+type AuthMutationStatus = 200 | 201;
+
+async function postForAuthUser(
+  path: string,
+  body: unknown,
+  expectedStatus: AuthMutationStatus,
+): Promise<AuthUser> {
+  try {
+    const csrfToken = await fetchCsrfToken();
+    const response = await apiClient.post(path, body, {
+      headers: { 'X-CSRF-TOKEN': csrfToken },
+    });
+    if (response.status !== expectedStatus) {
+      throw new ApiError('server');
+    }
+    const parsed = authUserEnvelopeSchema.safeParse(response.data);
+    if (!parsed.success) {
+      throw new ApiError('server');
+    }
+    return parsed.data.data;
+  } catch (error) {
+    throw toApiError(error);
+  }
+}
+
+export async function registerAccount(input: PublicRegistration): Promise<AuthUser> {
+  const validated = publicRegistrationSchema.safeParse(input);
+  if (
+    !validated.success ||
+    !registrationEmailIsValid(validated.data.email) ||
+    !registrationPasswordsMatch(validated.data.password, validated.data.password_confirmation)
+  ) {
+    throw new ApiError('validation');
+  }
+  return postForAuthUser('/auth/register', validated.data, 201);
+}
+
+export async function registerFromInvitation(input: InvitationRegistration): Promise<AuthUser> {
+  const validated = invitationRegistrationSchema.safeParse(input);
+  if (
+    !validated.success ||
+    !registrationEmailIsValid(validated.data.email) ||
+    !registrationPasswordsMatch(validated.data.password, validated.data.password_confirmation)
+  ) {
+    throw new ApiError('validation');
+  }
+  return postForAuthUser('/auth/register-from-invitation', validated.data, 201);
+}
+
+export async function acceptInvitation(token: string): Promise<AuthUser> {
+  const validated = invitationTokenSchema.safeParse(token);
+  if (!validated.success) {
+    throw new ApiError('validation');
+  }
+  return postForAuthUser('/invitations/accept', { token: validated.data }, 200);
 }

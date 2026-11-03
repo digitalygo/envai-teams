@@ -9,7 +9,7 @@ return [
 
     'invitations' => [
         'expiry_days' => (int) env('ENVAI_INVITATION_EXPIRY_DAYS', 7),
-        'landing_url' => env('ENVAI_INVITATION_LANDING_URL', rtrim((string) env('APP_URL', 'http://localhost'), '/').'/invitations/accept'),
+        'landing_url' => env('ENVAI_INVITATION_LANDING_URL', rtrim((string) env('APP_URL', 'http://localhost'), '/').'/console/invitations/accept'),
     ],
 
     'api_keys' => [

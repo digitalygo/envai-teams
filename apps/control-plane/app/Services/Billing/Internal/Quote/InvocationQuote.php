@@ -9,9 +9,9 @@ final readonly class InvocationQuote
     public function __construct(
         public string $maximumAmount,
         public int $maxTokens,
-        public string $promptPricePerMillionTokens,
-        public string $completionPricePerMillionTokens,
-        public string $requestPricePerRequest,
+        public ?string $promptPricePerMillionTokens,
+        public ?string $completionPricePerMillionTokens,
+        public ?string $requestPricePerRequest,
         public string $currency = 'EUR',
         public array $unitPrices = [],
         public array $tariff = [],
@@ -20,7 +20,10 @@ final readonly class InvocationQuote
 
     public function maxPrice(): array
     {
-        if ($this->isTool()) {
+        if ($this->isTool()
+            || $this->promptPricePerMillionTokens === null
+            || $this->completionPricePerMillionTokens === null
+            || $this->requestPricePerRequest === null) {
             return [];
         }
 

@@ -104,12 +104,13 @@ final class BillingInternalService
             throw $this->withNotice($exception, $bound->context, $quoteAmount);
         }
 
+        $maxPrice = $quote->maxPrice();
         $response = [
             'reservation_id' => $reservation->id,
             'max_amount' => $reservation->maxAmount,
             'currency' => $reservation->currency,
             'max_tokens' => $quote->maxTokens,
-            'max_price' => $quote->isTool() ? (object) [] : $quote->maxPrice(),
+            'max_price' => $maxPrice === [] ? (object) [] : $maxPrice,
             'status' => $reservation->status,
         ];
 

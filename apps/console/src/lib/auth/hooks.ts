@@ -1,10 +1,18 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import type { ApiError } from '@/lib/api/errors';
-import type { AuthUser, LoginCredentials } from '@/lib/auth/schemas';
+import { ApiError } from '@/lib/api/errors';
+import type {
+  AuthUser,
+  InvitationRegistration,
+  LoginCredentials,
+  PublicRegistration,
+} from '@/lib/auth/schemas';
 import {
+  acceptInvitation,
   fetchMe,
   login,
   logoutSession,
+  registerAccount,
+  registerFromInvitation,
   sendEmailVerificationNotification,
   type LogoutOutcome,
 } from '@/lib/auth/service';
@@ -15,6 +23,18 @@ export const sessionQueryKey = ['auth', 'session'] as const;
 const loginMutationKey = ['auth', 'login'] as const;
 const logoutMutationKey = ['auth', 'logout'] as const;
 const resendVerificationMutationKey = ['auth', 'resend-verification'] as const;
+const registerMutationKey = ['auth', 'register'] as const;
+const registerFromInvitationMutationKey = ['auth', 'register-from-invitation'] as const;
+const acceptInvitationMutationKey = ['auth', 'accept-invitation'] as const;
+
+export type RegistrationDraft = {
+  name: string;
+  email: string;
+  password: string;
+  passwordConfirmation: string;
+};
+
+export type PublicRegistrationDraft = RegistrationDraft & { companyName: string };
 
 export async function clearCachedSession(queryClient: QueryClient): Promise<void> {
   await queryClient.cancelQueries({ queryKey: sessionQueryKey });
@@ -92,5 +112,84 @@ export function useResendVerification() {
   return useMutation<void, ApiError, void>({
     mutationKey: resendVerificationMutationKey,
     mutationFn: () => sendEmailVerificationNotification(),
+  });
+}
+
+export function useRegisterAccount(getDraft: () => PublicRegistrationDraft) {
+  const queryClient = useQueryClient();
+  return useMutation<AuthUser, ApiError, void>({
+    mutationKey: registerMutationKey,
+    mutationFn: () => {
+      const draft = getDraft();
+      return registerAccount({
+        name: draft.name,
+        email: draft.email,
+        company_name: draft.companyName,
+        password: draft.password,
+        password_confirmation: draft.passwordConfirmation,
+      } satisfies PublicRegistration);
+    },
+    gcTime: 0,
+    retry: false,
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey: sessionQueryKey });
+    },
+    onSuccess: async () => {
+      await clearCachedSession(queryClient);
+    },
+  });
+}
+
+export function useRegisterFromInvitation(
+  getToken: () => string | null,
+  getDraft: () => RegistrationDraft,
+) {
+  const queryClient = useQueryClient();
+  return useMutation<AuthUser, ApiError, void>({
+    mutationKey: registerFromInvitationMutationKey,
+    mutationFn: () => {
+      const token = getToken();
+      if (token === null) {
+        throw new ApiError('validation');
+      }
+      const draft = getDraft();
+      return registerFromInvitation({
+        token,
+        name: draft.name,
+        email: draft.email,
+        password: draft.password,
+        password_confirmation: draft.passwordConfirmation,
+      } satisfies InvitationRegistration);
+    },
+    gcTime: 0,
+    retry: false,
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey: sessionQueryKey });
+    },
+    onSuccess: async () => {
+      await clearCachedSession(queryClient);
+    },
+  });
+}
+
+export function useAcceptInvitation(getToken: () => string | null) {
+  const queryClient = useQueryClient();
+  return useMutation<AuthUser, ApiError, void>({
+    mutationKey: acceptInvitationMutationKey,
+    mutationFn: () => {
+      const token = getToken();
+      if (token === null) {
+        throw new ApiError('validation');
+      }
+      return acceptInvitation(token);
+    },
+    gcTime: 0,
+    retry: false,
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey: sessionQueryKey });
+    },
+    onSuccess: async () => {
+      await clearCachedSession(queryClient);
+    },
   });
 }

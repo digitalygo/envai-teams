@@ -304,9 +304,7 @@ test.describe('billing page desktop flow', () => {
     const requests: LoggedRequest[] = [];
     await openBillingPage(page, { requests });
 
-    await expect(
-      page.getByRole('heading', { level: 1, name: 'Impostazioni aziendali' }),
-    ).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Fatturazione' })).toBeVisible();
     expect(await page.locator('h1').count()).toBe(1);
     await expect(page.getByText('Credito disponibile')).toBeVisible();
     await expect(page.getByText('0,002 €', { exact: true })).toBeVisible();
@@ -419,9 +417,7 @@ test.describe('billing page desktop flow', () => {
     );
 
     await page.goBack();
-    await expect(
-      page.getByRole('heading', { level: 1, name: 'Impostazioni aziendali' }),
-    ).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Fatturazione' })).toBeVisible();
     await expect(page).toHaveURL(
       new RegExp(`/console/settings/company/billing/\\?company=${demoCompany.id}$`),
     );
@@ -454,7 +450,8 @@ test.describe('billing page desktop flow', () => {
       expect(dialog.type()).toBe('confirm');
       await dialog.dismiss();
     });
-    await page.getByRole('link', { name: 'Impostazioni aziendali' }).click();
+    await page.getByRole('button', { name: 'Menu utente' }).click();
+    await page.getByRole('menuitem', { name: 'Impostazioni aziendali' }).click();
     await expect(page).toHaveURL(/\/console\/settings\/project\//);
     await expect(amount).toHaveValue('99');
     await page.getByRole('button', { name: 'Annulla' }).click();
@@ -606,9 +603,7 @@ test.describe('billing page role and configuration states', () => {
     await stubBillingApi(page, { requests });
     await page.goto(`/console/billing/?company=${demoCompany.id}&project=${demoProject.id}`);
 
-    await expect(
-      page.getByRole('heading', { level: 1, name: 'Impostazioni aziendali' }),
-    ).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Fatturazione' })).toBeVisible();
     await expect(page).toHaveURL(`/console/settings/company/billing/?company=${demoCompany.id}`);
     expect(requestsTo(requests, '/billing/wallet')).toHaveLength(1);
   });
@@ -753,9 +748,7 @@ test.describe('billing page keyboard, theme and responsive layout', () => {
     await page.setViewportSize({ width: 320, height: 720 });
     await openBillingPage(page, { requests });
 
-    await expect(
-      page.getByRole('heading', { level: 1, name: 'Impostazioni aziendali' }),
-    ).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Fatturazione' })).toBeVisible();
     await expect(page.getByText('0,002 €', { exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
       320,

@@ -314,7 +314,7 @@ func TestMeterUnitsReserveDenialEmitsNoticeBeforeDenial(t *testing.T) {
 	rt.SetMetering(recorder, ledger, "acc")
 	rt.SetBillingNotifier(notifier)
 
-	_, err := rt.meterSpriteExec(meterScopeContext(), func(context.Context) (sprites.ExecResult, error) {
+	_, err := rt.meterSpriteExec(meterScopeContext(), nil, func(context.Context) (sprites.ExecResult, error) {
 		t.Error("sprite exec ran after denial")
 		return sprites.ExecResult{}, nil
 	})

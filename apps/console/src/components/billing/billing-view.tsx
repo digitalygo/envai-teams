@@ -60,7 +60,7 @@ export function BillingView() {
   const header = (
     <header className="flex flex-wrap items-start justify-between gap-4">
       <div className="flex flex-col gap-3">
-        <SettingsBreadcrumb section="company" />
+        <SettingsBreadcrumb section="billing" />
         <div className="flex flex-col gap-1">
           <h1 className="text-[1.75rem] leading-tight font-semibold tracking-tight text-balance">
             {t('title')}

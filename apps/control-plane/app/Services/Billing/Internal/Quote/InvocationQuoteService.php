@@ -65,29 +65,23 @@ final class InvocationQuoteService
         }
 
         $contextLength = $this->positiveInteger($model->context_length);
-        $completionLimit = $this->positiveInteger($model->max_completion_tokens);
-        $pricing = $model->pricing;
+        $completionLimit = $model->max_completion_tokens === null
+            ? $this->defaultCompletionLimit()
+            : $this->positiveInteger($model->max_completion_tokens);
 
-        if ($contextLength === null || $completionLimit === null || ! is_array($pricing)) {
+        if ($contextLength === null || $completionLimit === null) {
             throw new BillingException('billing_quote_unavailable', 503);
         }
 
         $maxTokens = min($completionLimit, $contextLength);
-
-        if ($maxTokens < 1) {
-            throw new BillingException('billing_quote_unavailable', 503);
-        }
-
-        $promptRate = $this->tokenRate($pricing['prompt'] ?? null);
-        $completionRate = $this->tokenRate($pricing['completion'] ?? null);
-        $requestCost = $this->requestPrice($pricing['request'] ?? '0');
+        $rates = $this->routingRates($model->pricing);
 
         return new InvocationQuote(
             Money::zero()->toDecimalString(),
             $maxTokens,
-            $this->ratePerMillionTokens($promptRate),
-            $this->ratePerMillionTokens($completionRate),
-            $requestCost->toDecimalString(),
+            $rates['prompt'] ?? null,
+            $rates['completion'] ?? null,
+            $rates['request'] ?? null,
         );
     }
 
@@ -108,6 +102,11 @@ final class InvocationQuoteService
         return $fallback;
     }
 
+    private function defaultCompletionLimit(): ?int
+    {
+        return $this->positiveInteger(config('billing.estimation.default_max_completion_tokens', 4096));
+    }
+
     private function positiveInteger(mixed $value): ?int
     {
         if (! is_int($value) && (! is_string($value) || preg_match('/^[1-9][0-9]{0,8}$/D', $value) !== 1)) {
@@ -119,21 +118,38 @@ final class InvocationQuoteService
         return $number > 0 ? $number : null;
     }
 
-    private function tokenRate(mixed $rawRate): BigDecimal
+    private function routingRates(mixed $pricing): ?array
     {
-        if (! is_string($rawRate) || preg_match('/^(?:0|[1-9][0-9]{0,17})(?:\.[0-9]{1,12})?$/D', $rawRate) !== 1) {
-            throw new BillingException('billing_quote_unavailable', 503);
+        if (! is_array($pricing)) {
+            return null;
         }
 
-        try {
-            return BigDecimal::of($rawRate);
-        } catch (\Throwable) {
-            throw new BillingException('billing_quote_unavailable', 503);
+        $prompt = $this->ratePerMillionTokens($this->tokenRate($pricing['prompt'] ?? null));
+        $completion = $this->ratePerMillionTokens($this->tokenRate($pricing['completion'] ?? null));
+        $request = $this->requestPrice($pricing['request'] ?? null);
+
+        if ($prompt === null || $completion === null || $request === null) {
+            return null;
         }
+
+        return ['prompt' => $prompt, 'completion' => $completion, 'request' => $request];
     }
 
-    private function ratePerMillionTokens(BigDecimal $rate): string
+    private function tokenRate(mixed $rawRate): ?BigDecimal
     {
+        if (! is_string($rawRate) || preg_match('/^(?:0|[1-9][0-9]{0,17})(?:\.[0-9]{1,12})?$/D', $rawRate) !== 1) {
+            return null;
+        }
+
+        return BigDecimal::of($rawRate);
+    }
+
+    private function ratePerMillionTokens(?BigDecimal $rate): ?string
+    {
+        if ($rate === null) {
+            return null;
+        }
+
         try {
             $amount = $rate
                 ->multipliedBy('1000000')
@@ -141,20 +157,16 @@ final class InvocationQuoteService
 
             return Money::fromDecimal((string) $amount)->toDecimalString();
         } catch (\Throwable) {
-            throw new BillingException('billing_quote_unavailable', 503);
+            return null;
         }
     }
 
-    private function requestPrice(mixed $rawPrice): Money
+    private function requestPrice(mixed $rawPrice): ?string
     {
         if (! is_string($rawPrice) || preg_match('/^(?:0|[1-9][0-9]{0,17})(?:\.[0-9]{1,12})?$/D', $rawPrice) !== 1) {
-            throw new BillingException('billing_quote_unavailable', 503);
+            return null;
         }
 
-        try {
-            return Money::fromDecimal((string) BigDecimal::of($rawPrice)->toScale(Money::SCALE, RoundingMode::Unnecessary));
-        } catch (\Throwable) {
-            throw new BillingException('billing_quote_unavailable', 503);
-        }
+        return Money::fromDecimal((string) BigDecimal::of($rawPrice)->toScale(Money::SCALE, RoundingMode::Unnecessary))->toDecimalString();
     }
 }

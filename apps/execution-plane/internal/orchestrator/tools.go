@@ -57,6 +57,10 @@ type SessionCodeExecutor interface {
 	StartSession(ctx context.Context) (CodeSession, error)
 }
 
+type readinessChecker interface {
+	Ready() error
+}
+
 // toolKindRegistry maps the subagent tool names to their ATP kind. Unknown
 // tools default to ToolKindServer.
 var toolKindRegistry = map[string]string{
@@ -506,7 +510,7 @@ func (rt *Runtime) executeSubagentTool(ctx context.Context, fs fakesystem.Filesy
 			})
 			return finishExecuteTool(result, err)
 		}
-		result, err := rt.meterSpriteExec(ctx, func(opCtx context.Context) (sprites.ExecResult, error) {
+		result, err := rt.meterSpriteExec(ctx, ce, func(opCtx context.Context) (sprites.ExecResult, error) {
 			return ce.Exec(opCtx, sprites.ExecRequest{
 				Code:     code,
 				Language: language,
@@ -549,7 +553,7 @@ func (rt *Runtime) executeSubagentTool(ctx context.Context, fs fakesystem.Filesy
 
 func finishExecuteTool(result sprites.ExecResult, err error) (string, string, bool, map[string]any) {
 	if err != nil {
-		return StructuredToolError("exec_failed", err.Error()), ToolKindCode, true, nil
+		return StructuredToolError(execToolErrorCode(err), err.Error()), ToolKindCode, true, nil
 	}
 	out, _ := json.Marshal(map[string]any{
 		"stdout":    result.Stdout,
@@ -557,6 +561,16 @@ func finishExecuteTool(result sprites.ExecResult, err error) (string, string, bo
 		"exit_code": result.ExitCode,
 	})
 	return string(out), ToolKindCode, false, map[string]any{"sprite_ms": result.CPUMs, "sprite_ram_gb_ms": result.RAMGBMs}
+}
+
+func execToolErrorCode(err error) string {
+	if code := toolErrCode(err, ""); code != "" {
+		return code
+	}
+	if errors.Is(err, sprites.ErrNotConfigured) {
+		return BillingCodeSpriteUnconfigured
+	}
+	return "exec_failed"
 }
 
 // mapFsError maps a fakesystem sentinel error to the compact ATP error code

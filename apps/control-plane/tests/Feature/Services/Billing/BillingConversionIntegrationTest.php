@@ -37,10 +37,10 @@ it('reserves a bounded conversion tariff, settles observed cost, and releases on
     $company = $project->company;
     app(BillingLedger::class)->creditTopup($this->verifiedTopup($company, '1.00'));
     config()->set('wiki_conversion.mistral.tariff', [
-        'id' => 'mistral-ocr-pages',
+        'id' => 'mistral-ocr-4-1-pages',
         'version' => '2026-10',
         'provider_account' => 'test-account',
-        'model' => 'mistral-ocr-latest',
+        'model' => 'mistral-ocr-4-1',
         'unit' => 'pages_processed',
         'currency' => 'USD',
         'unit_price' => '0.001',
@@ -53,10 +53,11 @@ it('reserves a bounded conversion tariff, settles observed cost, and releases on
     $reservation = BillingReservation::query()->where('invocation_id', $attempt->invocation_id)->firstOrFail();
 
     expect($reservation->max_amount)->toBe('0.005000000000')
-        ->and($reservation->status)->toBe('held');
+        ->and($reservation->status)->toBe('held')
+        ->and((string) AiInvocation::query()->findOrFail($attempt->invocation_id)->requested_model)->toBe('mistral-ocr-4-1');
 
     app(ConversionAttempts::class)->begin($source, $claim, $attempt);
-    app(ConversionAttempts::class)->recordResult($attempt, ['pages_processed' => 5], 'mistral-ocr-latest');
+    app(ConversionAttempts::class)->recordResult($attempt, ['pages_processed' => 5], 'mistral-ocr-4-1');
 
     expect(BillingReservation::query()->whereKey($reservation->getKey())->value('status'))->toBe('settled')
         ->and(BillingWallet::query()->where('company_id', $company->getKey())->value('balance_amount'))->toBe('0.995000000000')
@@ -80,10 +81,10 @@ it('reserves the exact ceiling of a fractional conversion rounding step', functi
     $company = $project->company;
     app(BillingLedger::class)->creditTopup($this->verifiedTopup($company, '1.00'));
     config()->set('wiki_conversion.mistral.tariff', [
-        'id' => 'mistral-ocr-pages',
+        'id' => 'mistral-ocr-4-1-pages',
         'version' => '2026-10',
         'provider_account' => 'test-account',
-        'model' => 'mistral-ocr-latest',
+        'model' => 'mistral-ocr-4-1',
         'unit' => 'pages_processed',
         'currency' => 'USD',
         'unit_price' => '0.000000000001',

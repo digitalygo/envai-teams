@@ -6,6 +6,7 @@ import { LoaderCircle } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { PasswordInput } from '@/components/ui/password-input';
 import type { ApiErrorKind } from '@/lib/api/errors';
 import { useLogin } from '@/lib/auth/hooks';
 import { loginEmailSchema, type LoginCredentials } from '@/lib/auth/schemas';
@@ -14,10 +15,11 @@ type FieldName = 'email' | 'password';
 type FieldErrors = Partial<Record<FieldName, string>>;
 
 type LoginFormProps = {
-  onLoginStart: () => void;
+  onLoginStart?: () => void;
+  onLoginSuccess?: () => void;
 };
 
-export function LoginForm({ onLoginStart }: LoginFormProps) {
+export function LoginForm({ onLoginStart, onLoginSuccess }: LoginFormProps) {
   const t = useTranslations('login');
   const router = useRouter();
   const { mutate: submitLogin, isPending, status: loginStatus, reset: resetLogin } = useLogin();
@@ -27,6 +29,7 @@ export function LoginForm({ onLoginStart }: LoginFormProps) {
   const [submitError, setSubmitError] = useState<ApiErrorKind | null>(null);
   const emailRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
+  const submissionPendingRef = useRef(false);
 
   useEffect(() => {
     if (loginStatus === 'success') {
@@ -67,6 +70,9 @@ export function LoginForm({ onLoginStart }: LoginFormProps) {
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submissionPendingRef.current) {
+      return;
+    }
     setSubmitError(null);
     const values: LoginCredentials = { email, password };
     const errors = validate(values);
@@ -79,11 +85,16 @@ export function LoginForm({ onLoginStart }: LoginFormProps) {
       passwordRef.current?.focus();
       return;
     }
-    onLoginStart();
+    submissionPendingRef.current = true;
+    onLoginStart?.();
     submitLogin(values, {
       onSuccess: () => {
         setEmail('');
         setPassword('');
+        if (onLoginSuccess !== undefined) {
+          onLoginSuccess();
+          return;
+        }
         router.replace('/dashboard');
       },
       onError: (error) => {
@@ -98,6 +109,9 @@ export function LoginForm({ onLoginStart }: LoginFormProps) {
           setFieldErrors(serverErrors);
         }
         setSubmitError(error.kind);
+      },
+      onSettled: () => {
+        submissionPendingRef.current = false;
       },
     });
   }
@@ -141,10 +155,9 @@ export function LoginForm({ onLoginStart }: LoginFormProps) {
         <label htmlFor="login-password" className="text-sm font-medium">
           {t('password.label')}
         </label>
-        <Input
+        <PasswordInput
           id="login-password"
           name="password"
-          type="password"
           autoComplete="current-password"
           autoCapitalize="none"
           autoCorrect="off"
@@ -154,6 +167,8 @@ export function LoginForm({ onLoginStart }: LoginFormProps) {
           ref={passwordRef}
           value={password}
           onChange={(event) => setPassword(event.target.value)}
+          showLabel={t('password.show')}
+          hideLabel={t('password.hide')}
           aria-invalid={fieldErrors.password !== undefined || undefined}
           aria-describedby={fieldErrors.password !== undefined ? 'login-password-error' : undefined}
         />

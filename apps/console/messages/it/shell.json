@@ -16,7 +16,11 @@
     "companyLabel": "Azienda",
     "accountLabel": "Account",
     "attivita": "Attività",
-    "eventi": "Eventi"
+    "eventi": "Eventi",
+    "fatturazione": "Fatturazione"
+  },
+  "userMenu": {
+    "trigger": "Menu utente"
   },
   "logout": {
     "action": "Esci",

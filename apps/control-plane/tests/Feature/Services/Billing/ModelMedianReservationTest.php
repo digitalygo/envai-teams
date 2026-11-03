@@ -103,13 +103,17 @@ it('holds the model median instead of the full catalogue window and preserves pr
 });
 
 it('falls back to exactly one euro only when no valid median exists and treats corrupt entries as absent', function (): void {
-    $fixture = $this->billingInternalTurn(seedMedian: false);
+    $fixture = $this->billingInternalLlmFixture('no-history-without-pricing', null);
+    $response = $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload']);
 
-    $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload'])
+    $response
         ->assertSuccessful()
         ->assertJsonPath('data.max_amount', '1.000000000000');
+    $document = json_decode((string) $response->getContent(), flags: JSON_THROW_ON_ERROR);
 
-    expect(BillingWallet::query()->where('company_id', $fixture['company']->getKey())->value('reserved_amount'))
+    expect($document->data->max_price)->toBeInstanceOf(stdClass::class)
+        ->and(get_object_vars($document->data->max_price))->toBe([])
+        ->and(BillingWallet::query()->where('company_id', $fixture['company']->getKey())->value('reserved_amount'))
         ->toBe('1.000000000000');
 
     $this->signedBillingPost('/internal/v1/billing/admissions/check', [
@@ -133,6 +137,69 @@ it('falls back to exactly one euro only when no valid median exists and treats c
         ->assertSuccessful()
         ->assertJsonPath('data.max_amount', '1.000000000000');
 });
+
+it('omits missing, null, malformed and negative catalog rates while reserving the median', function (mixed $pricing): void {
+    $fixture = $this->billingInternalLlmFixture('unpriced-model', $pricing);
+    $this->billingMedianSample($fixture, $fixture['model']->getKey(), '0.70');
+    $response = $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload']);
+
+    $response
+        ->assertSuccessful()
+        ->assertJsonPath('data.max_amount', '0.700000000000')
+        ->assertJsonPath('data.max_tokens', 100);
+    $document = json_decode((string) $response->getContent(), flags: JSON_THROW_ON_ERROR);
+
+    expect($document->data->max_price)->toBeInstanceOf(stdClass::class)
+        ->and(get_object_vars($document->data->max_price))->toBe([])
+        ->and(BillingWallet::query()->where('company_id', $fixture['company']->getKey())->value('reserved_amount'))
+        ->toBe('0.700000000000');
+})->with([
+    'null pricing' => [null],
+    'missing rates' => [[]],
+    'missing prompt rate' => [['completion' => '2', 'request' => '0']],
+    'missing completion rate' => [['prompt' => '1', 'request' => '0']],
+    'missing request rate' => [['prompt' => '1', 'completion' => '2']],
+    'null rate' => [['prompt' => null, 'completion' => '2', 'request' => '0']],
+    'malformed rate' => [['prompt' => 0.000001, 'completion' => '2', 'request' => '0']],
+    'negative rate' => [['prompt' => '-1', 'completion' => '2', 'request' => '0']],
+    'rate conversion exceeds the supported amount' => [['prompt' => '999999999999999999', 'completion' => '2', 'request' => '0']],
+]);
+
+it('falls back to the configured completion cap only for a null catalog limit and clips it to context', function (int $contextLength, int $expected): void {
+    $fixture = $this->billingInternalLlmFixture('null-completion-limit', [
+        'prompt' => '0.000001',
+        'completion' => '0.000002',
+        'request' => '0.001',
+    ], ['context_length' => $contextLength, 'max_completion_tokens' => null]);
+    $this->billingMedianSample($fixture, $fixture['model']->getKey(), '0.70');
+
+    $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload'])
+        ->assertSuccessful()
+        ->assertJsonPath('data.max_tokens', $expected)
+        ->assertJsonPath('data.max_amount', '0.700000000000');
+})->with([
+    'configured cap below context' => [8192, 4096],
+    'context clips configured cap' => [3000, 3000],
+]);
+
+it('rejects invalid non-null completion limits and invalid context bounds', function (array $modelOverrides): void {
+    $fixture = $this->billingInternalLlmFixture('invalid-technical-bound', [
+        'prompt' => '0.000001',
+        'completion' => '0.000002',
+        'request' => '0.001',
+    ], $modelOverrides);
+
+    $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload'])
+        ->assertStatus(503)
+        ->assertJsonPath('error.code', 'billing_quote_unavailable');
+
+    expect(BillingReservation::query()->count())->toBe(0);
+})->with([
+    'zero completion limit' => [['max_completion_tokens' => 0]],
+    'negative completion limit' => [['max_completion_tokens' => -1]],
+    'missing context' => [['context_length' => null]],
+    'zero context' => [['context_length' => 0]],
+]);
 
 it('keeps a known zero median at the technical minimum hold and never charges it', function (): void {
     $fixture = $this->billingInternalTurn(seedMedian: false);

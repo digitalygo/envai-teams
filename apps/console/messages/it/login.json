@@ -11,10 +11,16 @@
     "placeholder": "nome@esempio.com"
   },
   "password": {
-    "label": "Password"
+    "label": "Password",
+    "show": "Mostra password",
+    "hide": "Nascondi password"
   },
   "submit": "Accedi",
   "submitting": "Accesso in corso",
+  "register": {
+    "prompt": "Non hai un account?",
+    "link": "Registrati"
+  },
   "errors": {
     "emailRequired": "Inserisci il tuo indirizzo email.",
     "emailInvalid": "Inserisci un indirizzo email valido.",

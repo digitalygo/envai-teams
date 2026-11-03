@@ -321,10 +321,9 @@ describe('financial role rights', () => {
     expect(postRequests(mock)).toHaveLength(0);
     expect(mock.requests.filter((request) => request.method === 'put')).toHaveLength(0);
     expect(screen.getByRole('heading', { level: 1, name: billingMessages.title })).toBeVisible();
-    expect(screen.getByRole('link', { name: shellMessages.nav.companySettings })).toHaveAttribute(
-      'href',
-      `/settings/company/billing?company=${testCompany.id}`,
-    );
+    expect(
+      await screen.findByRole('link', { name: shellMessages.nav.fatturazione }),
+    ).toHaveAttribute('href', `/settings/company/billing?company=${testCompany.id}`);
     expect(screen.getByRole('link', { name: shellMessages.nav.projectSettings })).toHaveAttribute(
       'href',
       `/settings/project?company=${testCompany.id}&project=${testProject.id}`,

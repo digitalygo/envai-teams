@@ -43,7 +43,8 @@ test.describe('mobile layout at 320px', () => {
     await expect(page.getByText(demoUser.email).first()).toBeVisible();
     await expect(page.getByText('Identità')).toBeVisible();
 
-    const logoutButton = page.getByRole('button', { name: 'Esci' });
+    await page.getByRole('button', { name: 'Menu utente' }).click();
+    const logoutButton = page.getByRole('menuitem', { name: 'Esci' });
     await expect(logoutButton).toBeVisible();
     const box = await logoutButton.boundingBox();
     expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
@@ -159,7 +160,8 @@ test.describe('long account identity', () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
       768,
     );
-    const logout = await page.getByRole('button', { name: 'Esci', exact: true }).boundingBox();
+    await page.getByRole('button', { name: 'Menu utente' }).click();
+    const logout = await page.getByRole('menuitem', { name: 'Esci' }).boundingBox();
     expect(logout).not.toBeNull();
     expect((logout?.x ?? 0) + (logout?.width ?? 0)).toBeLessThanOrEqual(768);
     expect(logout?.height ?? 0).toBeGreaterThanOrEqual(44);
@@ -214,10 +216,13 @@ for (const viewport of [
     await expect(page.getByRole('heading', { level: 1, name: 'Panoramica' })).toBeVisible();
     const sidebar = page.getByRole('complementary');
     const card = sidebar.getByRole('region', { name: 'Account utente' });
-    const logout = card.getByRole('button', { name: 'Esci' });
-    await logout.scrollIntoViewIfNeeded();
+    const trigger = card.getByRole('button', { name: 'Menu utente' });
+    await trigger.scrollIntoViewIfNeeded();
+    await trigger.click();
+    const logout = card.getByRole('menuitem', { name: 'Esci' });
     await expect(logout).toBeVisible();
-    await expect(page.getByRole('banner').getByRole('button', { name: 'Esci' })).toHaveCount(0);
+    await expect(logout).toBeVisible();
+    await expect(page.getByRole('banner').getByRole('menuitem', { name: 'Esci' })).toHaveCount(0);
     expect((await logout.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
     const navigation = await sidebar.getByRole('navigation').boundingBox();
     const footer = await card.boundingBox();

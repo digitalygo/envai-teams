@@ -2,6 +2,7 @@ import userEvent from '@testing-library/user-event';
 import { screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import dashboardMessages from '../messages/it/dashboard.json';
+import shellMessages from '../messages/it/shell.json';
 import commonMessages from '../messages/it/common.json';
 import { DashboardGate } from '@/components/dashboard/dashboard-gate';
 import { ApiError } from '@/lib/api/errors';
@@ -128,7 +129,8 @@ describe('DashboardGate', () => {
     const { queryClient } = renderWithProviders(<DashboardGate />);
     await screen.findAllByText(testUser.name);
 
-    await user.click(screen.getByRole('button', { name: dashboardMessages.logout.action }));
+    await user.click(screen.getByRole('button', { name: shellMessages.userMenu.trigger }));
+    await user.click(screen.getByRole('menuitem', { name: dashboardMessages.logout.action }));
 
     await waitFor(() => expect(replaceMock).toHaveBeenCalledWith('/login'));
     expect(mockedLogoutSession).toHaveBeenCalledTimes(1);
@@ -142,7 +144,8 @@ describe('DashboardGate', () => {
     const { queryClient } = renderWithProviders(<DashboardGate />);
     await screen.findAllByText(testUser.name);
 
-    await user.click(screen.getByRole('button', { name: dashboardMessages.logout.action }));
+    await user.click(screen.getByRole('button', { name: shellMessages.userMenu.trigger }));
+    await user.click(screen.getByRole('menuitem', { name: dashboardMessages.logout.action }));
 
     await waitFor(() => expect(replaceMock).toHaveBeenCalledWith('/login'));
     await waitFor(() => expect(queryClient.getQueryData(sessionQueryKey)).toBeUndefined());
@@ -156,7 +159,8 @@ describe('DashboardGate', () => {
     renderWithProviders(<DashboardGate />);
     await screen.findAllByText(testUser.name);
 
-    await user.click(screen.getByRole('button', { name: dashboardMessages.logout.action }));
+    await user.click(screen.getByRole('button', { name: shellMessages.userMenu.trigger }));
+    await user.click(screen.getByRole('menuitem', { name: dashboardMessages.logout.action }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
       dashboardMessages.errors.logoutFailed,
@@ -173,9 +177,10 @@ describe('DashboardGate', () => {
     renderWithProviders(<DashboardGate />);
     await screen.findAllByText(testUser.name);
 
-    await user.click(screen.getByRole('button', { name: dashboardMessages.logout.action }));
+    await user.click(screen.getByRole('button', { name: shellMessages.userMenu.trigger }));
+    await user.click(screen.getByRole('menuitem', { name: dashboardMessages.logout.action }));
 
-    const logoutButton = screen.getByRole('button', { name: dashboardMessages.logout.action });
+    const logoutButton = screen.getByRole('menuitem', { name: dashboardMessages.logout.action });
     expect(logoutButton).toBeDisabled();
     expect(logoutButton).toHaveAttribute('aria-busy', 'true');
     expect(screen.getByText(dashboardMessages.logout.pending)).toBeInTheDocument();

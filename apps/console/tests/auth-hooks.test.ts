@@ -4,11 +4,21 @@ import { ApiError } from '@/lib/api/errors';
 import {
   clearCachedSession,
   sessionQueryKey,
+  useAcceptInvitation,
   useLogin,
   useLogout,
+  useRegisterAccount,
+  useRegisterFromInvitation,
   useSession,
 } from '@/lib/auth/hooks';
-import { fetchMe, login, logoutSession } from '@/lib/auth/service';
+import {
+  acceptInvitation,
+  fetchMe,
+  login,
+  logoutSession,
+  registerAccount,
+  registerFromInvitation,
+} from '@/lib/auth/service';
 import { managementQueryKey } from '@/lib/tenancy/query-keys';
 import {
   createProvidersWrapper,
@@ -24,11 +34,17 @@ vi.mock('@/lib/auth/service', () => ({
   login: vi.fn(),
   logoutSession: vi.fn(),
   sendEmailVerificationNotification: vi.fn(),
+  registerAccount: vi.fn(),
+  registerFromInvitation: vi.fn(),
+  acceptInvitation: vi.fn(),
 }));
 
 const mockedFetchMe = vi.mocked(fetchMe);
 const mockedLogin = vi.mocked(login);
 const mockedLogoutSession = vi.mocked(logoutSession);
+const mockedRegisterAccount = vi.mocked(registerAccount);
+const mockedRegisterFromInvitation = vi.mocked(registerFromInvitation);
+const mockedAcceptInvitation = vi.mocked(acceptInvitation);
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -158,6 +174,164 @@ describe('useLogout', () => {
 
     await waitFor(() => expect(result.current.error?.kind).toBe('server'));
     expect(queryClient.getQueryData(sessionQueryKey)).toEqual(testUser);
+  });
+});
+
+describe('useRegisterAccount', () => {
+  it('maps the draft to the public registration payload and clears cached identities', async () => {
+    mockedRegisterAccount.mockResolvedValue(testUser);
+    const queryClient = createTestQueryClient();
+    queryClient.setQueryData(sessionQueryKey, unverifiedUser);
+    const teamsKey = managementQueryKey(
+      { companyId: testCompany.id, projectId: testProject.id },
+      'teams',
+    );
+    queryClient.setQueryData(teamsKey, [{ id: 'team_1' }]);
+
+    const { result } = renderHook(
+      () =>
+        useRegisterAccount(() => ({
+          name: 'Ada Lovelace',
+          email: 'ada@example.com',
+          companyName: 'Azienda Alpha',
+          password: 'secret-value',
+          passwordConfirmation: 'secret-value',
+        })),
+      { wrapper: createProvidersWrapper(queryClient) },
+    );
+    result.current.mutate();
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(mockedRegisterAccount).toHaveBeenCalledWith({
+      name: 'Ada Lovelace',
+      email: 'ada@example.com',
+      company_name: 'Azienda Alpha',
+      password: 'secret-value',
+      password_confirmation: 'secret-value',
+    });
+    expect(queryClient.getQueryData(sessionQueryKey)).toBeUndefined();
+    expect(queryClient.getQueryData(teamsKey)).toBeUndefined();
+    expect(result.current.variables).toBeUndefined();
+  });
+
+  it('keeps the cached session when the registration fails', async () => {
+    mockedRegisterAccount.mockRejectedValue(new ApiError('validation', 422));
+    const queryClient = createTestQueryClient();
+    queryClient.setQueryData(sessionQueryKey, unverifiedUser);
+
+    const { result } = renderHook(
+      () =>
+        useRegisterAccount(() => ({
+          name: 'Ada Lovelace',
+          email: 'ada@example.com',
+          companyName: 'Azienda Alpha',
+          password: 'secret-value',
+          passwordConfirmation: 'secret-value',
+        })),
+      { wrapper: createProvidersWrapper(queryClient) },
+    );
+    result.current.mutate();
+
+    await waitFor(() => expect(result.current.error?.kind).toBe('validation'));
+    expect(queryClient.getQueryData(sessionQueryKey)).toEqual(unverifiedUser);
+  });
+});
+
+describe('useRegisterFromInvitation', () => {
+  it('sends the token with the profile and never keeps secrets in mutation state', async () => {
+    mockedRegisterFromInvitation.mockResolvedValue(testUser);
+    const queryClient = createTestQueryClient();
+
+    const { result, unmount } = renderHook(
+      () =>
+        useRegisterFromInvitation(
+          () => 'invite-token-value',
+          () => ({
+            name: 'Ada Lovelace',
+            email: 'ada@example.com',
+            password: 'secret-value',
+            passwordConfirmation: 'secret-value',
+          }),
+        ),
+      { wrapper: createProvidersWrapper(queryClient) },
+    );
+    result.current.mutate();
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(mockedRegisterFromInvitation).toHaveBeenCalledWith({
+      token: 'invite-token-value',
+      name: 'Ada Lovelace',
+      email: 'ada@example.com',
+      password: 'secret-value',
+      password_confirmation: 'secret-value',
+    });
+    expect(result.current.variables).toBeUndefined();
+    expect(JSON.stringify(queryClient.getMutationCache().getAll())).not.toContain(
+      'invite-token-value',
+    );
+    expect(JSON.stringify(queryClient.getMutationCache().getAll())).not.toContain('secret-value');
+    unmount();
+  });
+
+  it('refuses to build a request when the token is already cleared', async () => {
+    const queryClient = createTestQueryClient();
+
+    const { result } = renderHook(
+      () =>
+        useRegisterFromInvitation(
+          () => null,
+          () => ({
+            name: 'Ada Lovelace',
+            email: 'ada@example.com',
+            password: 'secret-value',
+            passwordConfirmation: 'secret-value',
+          }),
+        ),
+      { wrapper: createProvidersWrapper(queryClient) },
+    );
+    result.current.mutate();
+
+    await waitFor(() => expect(result.current.error?.kind).toBe('validation'));
+    expect(mockedRegisterFromInvitation).not.toHaveBeenCalled();
+  });
+});
+
+describe('useAcceptInvitation', () => {
+  it('accepts with the private token and clears cached identities on success', async () => {
+    mockedAcceptInvitation.mockResolvedValue(testUser);
+    const queryClient = createTestQueryClient();
+    queryClient.setQueryData(sessionQueryKey, testUser);
+    const teamsKey = managementQueryKey(
+      { companyId: testCompany.id, projectId: testProject.id },
+      'teams',
+    );
+    queryClient.setQueryData(teamsKey, [{ id: 'team_1' }]);
+
+    const { result } = renderHook(() => useAcceptInvitation(() => 'invite-token-value'), {
+      wrapper: createProvidersWrapper(queryClient),
+    });
+    result.current.mutate();
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(mockedAcceptInvitation).toHaveBeenCalledWith('invite-token-value');
+    expect(queryClient.getQueryData(sessionQueryKey)).toBeUndefined();
+    expect(queryClient.getQueryData(teamsKey)).toBeUndefined();
+    expect(result.current.variables).toBeUndefined();
+    expect(JSON.stringify(queryClient.getMutationCache().getAll())).not.toContain(
+      'invite-token-value',
+    );
+  });
+
+  it('does not call the service when the token is gone', async () => {
+    const queryClient = createTestQueryClient();
+
+    const { result } = renderHook(() => useAcceptInvitation(() => null), {
+      wrapper: createProvidersWrapper(queryClient),
+    });
+    result.current.mutate();
+
+    await waitFor(() => expect(result.current.error?.kind).toBe('validation'));
+    expect(mockedAcceptInvitation).not.toHaveBeenCalled();
   });
 });
 

@@ -1,0 +1,63 @@
+'use client';
+
+import { useTranslations } from 'next-intl';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { useEffect } from 'react';
+import { BrandMark } from '@/components/brand-mark';
+import { RegisterForm } from '@/components/register/register-form';
+import { sessionViewFor, useSession } from '@/lib/auth/hooks';
+
+export function RegisterView() {
+  const t = useTranslations('registration');
+  const router = useRouter();
+  const sessionView = sessionViewFor(useSession());
+
+  useEffect(() => {
+    if (sessionView.status !== 'authenticated') {
+      return;
+    }
+    router.replace('/account');
+  }, [sessionView.status, router]);
+
+  return (
+    <div className="min-h-dvh lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]">
+      <aside className="hidden bg-ink px-6 py-10 text-page sm:px-10 lg:flex lg:min-h-dvh lg:flex-col lg:justify-between lg:gap-10">
+        <BrandMark tone="dark" />
+        <div className="flex max-w-md flex-col gap-4">
+          <p className="text-3xl font-semibold leading-tight text-balance">
+            {t('brandPanel.headline')}
+          </p>
+          <p className="text-lg leading-relaxed text-page/80">{t('brandPanel.body')}</p>
+        </div>
+        <p className="max-w-md text-sm leading-relaxed text-page/70">{t('brandPanel.note')}</p>
+      </aside>
+      <div className="flex min-h-dvh flex-col lg:min-h-0">
+        <header className="bg-ink px-5 py-4 text-page lg:hidden">
+          <BrandMark tone="dark" />
+        </header>
+        <main className="flex flex-1 flex-col justify-center px-4 py-8 sm:px-8 lg:py-12">
+          <div className="w-full max-w-md">
+            <h1 className="text-3xl font-semibold tracking-tight text-balance">{t('title')}</h1>
+            <p className="mt-2 text-base leading-relaxed text-ink-muted">{t('subtitle')}</p>
+            <div className="mt-8">
+              <RegisterForm />
+            </div>
+            <p className="mt-6 text-sm leading-relaxed text-ink-muted">
+              {t('login.prompt')}{' '}
+              <Link
+                href="/login"
+                className="font-medium text-accent underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-page"
+              >
+                {t('login.link')}
+              </Link>
+            </p>
+            <p className="mt-6 text-sm leading-relaxed text-ink-muted lg:hidden">
+              {t('brandPanel.note')}
+            </p>
+          </div>
+        </main>
+      </div>
+    </div>
+  );
+}

@@ -147,6 +147,7 @@ it('keeps a configured tool quote canonical with an empty max_price object while
 });
 
 it('fails closed when the Exa operation tariff is not configured', function (): void {
+    config()->set('billing_tool_tariffs.exa.operations.search', null);
     $fixture = toolQuoteInvocation($this->billingInternalTurn(), 'exa', 'search');
 
     $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload'])
@@ -483,3 +484,141 @@ it('prefers a provider reported cost to a later Sprite units observation', funct
 
     expect($later->fresh()->amount)->toBeNull();
 });
+
+it('reserves the shipped conservative Exa upper bound for the highest allowed request', function (): void {
+    $fixture = toolQuoteInvocation($this->billingInternalTurn(), 'exa', 'search');
+
+    $reserved = $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload'])
+        ->assertSuccessful()
+        ->assertJsonPath('data.max_amount', '0.205000000000')
+        ->assertJsonPath('data.currency', 'EUR');
+
+    $snapshot = $fixture['invocation']->fresh()->metadata['billing_tariff'];
+
+    expect($snapshot)->toMatchArray([
+        'provider' => 'exa',
+        'operation' => 'search',
+        'id' => 'exa-search',
+        'version' => 'exa-public-2026-11-v1',
+        'currency' => 'USD',
+        'unit' => 'requests',
+        'unit_price' => '0.205000000000',
+        'max_units' => '1.000000000000',
+        'max_amount' => '0.205000000000',
+    ]);
+
+    $contents = toolQuoteInvocation($this->billingInternalTurn(), 'exa', 'contents');
+
+    $this->signedBillingPost('/internal/v1/billing/reservations', $contents['payload'])
+        ->assertSuccessful()
+        ->assertJsonPath('data.max_amount', '0.030000000000');
+});
+
+it('reserves and settles the shipped temporary Sprite approximation with explicit metadata', function (): void {
+    $fixture = toolQuoteInvocation($this->billingInternalTurn(), 'sprites', 'sprite_session');
+
+    $reserved = $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload'])
+        ->assertSuccessful()
+        ->assertJsonPath('data.max_amount', '0.004119600000')
+        ->assertJsonPath('data.currency', 'EUR');
+
+    assertToolLimits($reserved, 300_000);
+    assertEmptyToolMaxPriceObject($reserved);
+
+    $snapshot = $fixture['invocation']->fresh()->metadata['billing_tariff'];
+
+    expect($snapshot['id'])->toBe('fly-sprite-session')
+        ->and($snapshot['version'])->toBe('fly-2026-11-walltime-halfup12-v1')
+        ->and($snapshot['cpu_ms_price'])->toBe('0.000000010694')
+        ->and($snapshot['ram_gb_ms_price'])->toBe('0.000000006076')
+        ->and($snapshot['max_cpu_ms'])->toBe('300000.000000000000')
+        ->and($snapshot['max_ram_gb_ms'])->toBe('150000.000000000000')
+        ->and($snapshot['approximation'])->toMatchArray([
+            'basis' => 'temporary_wall_time_1cpu_512mb_v1',
+            'storage' => 'omitted',
+            'provider_reported' => false,
+        ]);
+
+    $this->billingObservation(
+        $fixture['invocation'],
+        null,
+        'USD',
+        'unknown',
+        'response',
+        null,
+        ['sprite_ms' => 300000, 'sprite_ram_gb_ms' => 150000],
+    );
+    $fixture['invocation']->forceFill(['status' => 'completed', 'finished_at' => now()])->save();
+
+    $this->signedBillingPost(
+        '/internal/v1/billing/reservations/'.$reserved->json('data.reservation_id').'/settle',
+        $fixture['payload'],
+    )
+        ->assertSuccessful()
+        ->assertJsonPath('data.status', 'settled');
+
+    $derived = UsageCostObservation::query()
+        ->where('invocation_id', $fixture['invocation']->getKey())
+        ->where('provenance', 'tariff_calculated')
+        ->sole();
+
+    expect($derived->amount)->toBe('0.004119600000')
+        ->and($derived->formula['approximation'])->toMatchArray([
+            'basis' => 'temporary_wall_time_1cpu_512mb_v1',
+            'storage' => 'omitted',
+            'provider_reported' => false,
+        ])
+        ->and(BillingWallet::query()->where('company_id', $fixture['company']->getKey())->value('balance_amount'))
+        ->toBe('0.995880400000');
+});
+
+it('settles a legacy Sprite snapshot without approximation metadata unchanged', function (): void {
+    config()->set('billing_tool_tariffs.sprites.operations.sprite_session', toolQuoteSpriteTariff());
+    $fixture = toolQuoteInvocation($this->billingInternalTurn(), 'sprites', 'sprite_session');
+    $reserved = $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload'])
+        ->assertSuccessful();
+
+    $this->billingObservation(
+        $fixture['invocation'],
+        null,
+        'USD',
+        'unknown',
+        'response',
+        null,
+        ['sprite_ms' => 1000, 'sprite_ram_gb_ms' => 500],
+    );
+    $fixture['invocation']->forceFill(['status' => 'completed', 'finished_at' => now()])->save();
+
+    $this->signedBillingPost(
+        '/internal/v1/billing/reservations/'.$reserved->json('data.reservation_id').'/settle',
+        $fixture['payload'],
+    )
+        ->assertSuccessful()
+        ->assertJsonPath('data.status', 'settled');
+
+    $derived = UsageCostObservation::query()
+        ->where('invocation_id', $fixture['invocation']->getKey())
+        ->where('provenance', 'tariff_calculated')
+        ->sole();
+
+    expect($derived->amount)->toBe('0.000025000000')
+        ->and($derived->formula)->not->toHaveKey('approximation');
+});
+
+it('fails closed on a malformed Sprite approximation declaration', function (array $approximation): void {
+    config()->set('billing_tool_tariffs.sprites.operations.sprite_session', [
+        ...toolQuoteSpriteTariff(),
+        'approximation' => $approximation,
+    ]);
+    $fixture = toolQuoteInvocation($this->billingInternalTurn(), 'sprites', 'sprite_session');
+
+    $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload'])
+        ->assertStatus(503)
+        ->assertJsonPath('error.code', 'billing_quote_unavailable');
+
+    expect(BillingReservation::query()->count())->toBe(0);
+})->with([
+    'missing storage and provider_reported' => [['basis' => 'broken']],
+    'missing provider_reported' => [['basis' => 'temporary_wall_time_1cpu_512mb_v1', 'storage' => 'omitted']],
+    'provider_reported not false' => [['basis' => 'temporary_wall_time_1cpu_512mb_v1', 'storage' => 'omitted', 'provider_reported' => true]],
+]);

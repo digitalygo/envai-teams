@@ -140,4 +140,50 @@ test.describe('login page', () => {
     expect(requestsTo(requests, '/auth/me').length).toBeGreaterThanOrEqual(1);
     await expect(page.getByLabel('Indirizzo email')).toHaveCount(0);
   });
+
+  test('reveals and hides the password with an accessible toggle', async ({ page }) => {
+    await mockAuthApi(page, { requests: [], session: 'anonymous' });
+    await page.goto('/console/login/');
+
+    const password = page.getByLabel('Password');
+    const toggle = page.getByRole('button', { name: 'Mostra password' });
+    await expect(password).toHaveAttribute('type', 'password');
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    await expect(toggle).toHaveAttribute('type', 'button');
+
+    await password.fill('secret-value');
+    await toggle.click();
+
+    await expect(page.getByLabel('Password')).toHaveAttribute('type', 'text');
+    await expect(page.getByLabel('Password')).toHaveValue('secret-value');
+    await expect(page.getByRole('button', { name: 'Nascondi password' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+
+    await page.getByRole('button', { name: 'Nascondi password' }).click();
+    await expect(page.getByLabel('Password')).toHaveAttribute('type', 'password');
+    await expect(page.getByLabel('Password')).toHaveValue('secret-value');
+  });
+
+  test('toggles the password from the keyboard', async ({ page }) => {
+    await mockAuthApi(page, { requests: [], session: 'anonymous' });
+    await page.goto('/console/login/');
+
+    const toggle = page.getByRole('button', { name: 'Mostra password' });
+    await toggle.focus();
+    await page.keyboard.press('Enter');
+
+    await expect(page.getByRole('button', { name: 'Nascondi password' })).toBeVisible();
+    await expect(page.getByLabel('Password')).toHaveAttribute('type', 'text');
+  });
+
+  test('links to the public registration page', async ({ page }) => {
+    await mockAuthApi(page, { requests: [], session: 'anonymous' });
+    await page.goto('/console/login/');
+
+    const registerLink = page.getByRole('link', { name: 'Registrati' });
+    await expect(registerLink).toBeVisible();
+    await expect(registerLink).toHaveAttribute('href', /\/console\/register/);
+  });
 });

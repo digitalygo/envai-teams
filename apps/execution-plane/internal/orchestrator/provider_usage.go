@@ -22,9 +22,13 @@ func (c *OpenRouterClient) beginUsage(ctx context.Context, model string) (usage.
 	return usage.Prepare(ctx, c.recorder, "openrouter", c.providerAccount, model, "")
 }
 
-func (c *OpenRouterClient) reserveFor(ctx context.Context, intent usage.Intent, operation string) (billing.Reservation, error) {
+func (c *OpenRouterClient) reserveFor(ctx context.Context, intent usage.Intent) (billing.Reservation, error) {
 	if c.billing == nil || !c.billing.Enabled() {
 		return billing.Reservation{}, nil
+	}
+	operation := intent.Scope.Phase
+	if operation == "" {
+		operation = intent.Scope.Purpose
 	}
 	return c.billing.Reserve(ctx, intent, operation)
 }
@@ -106,10 +110,10 @@ func applySpendBounds(wire *wireChatRequest, reservation billing.Reservation) er
 		return nil
 	}
 	rates, err := reservation.MaxPrice.Rates()
-	if err != nil {
+	if err != nil || reservation.MaxTokens <= 0 {
 		return errBillingBound
 	}
-	if reservation.MaxTokens <= 0 || rates.Empty() {
+	if !rates.Empty() && (rates.Prompt.Empty() || rates.Completion.Empty() || rates.Request.Empty()) {
 		return errBillingBound
 	}
 	maxTokens := reservation.MaxTokens
@@ -117,7 +121,11 @@ func applySpendBounds(wire *wireChatRequest, reservation billing.Reservation) er
 	if wire.Provider == nil {
 		wire.Provider = &openrouter.ProviderRouting{}
 	}
-	wire.Provider.MaxPrice = rates.ProviderMaxPrice()
+	if rates.Empty() {
+		wire.Provider.MaxPrice = nil
+	} else {
+		wire.Provider.MaxPrice = rates.ProviderMaxPrice()
+	}
 	require := true
 	wire.Provider.RequireParameters = &require
 	return nil

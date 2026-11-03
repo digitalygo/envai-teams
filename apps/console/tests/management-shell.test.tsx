@@ -473,7 +473,8 @@ describe('ManagementShell project scope', () => {
 });
 
 describe('ManagementShell chrome', () => {
-  it('scopes project settings to both ids and company settings to the company only', async () => {
+  it('scopes project settings to both ids and billing to the company only', async () => {
+    const user = userEvent.setup();
     mockedFetchMe.mockResolvedValue(testUser);
     setTenancyMock({ companies: [[testCompany]], projects: [[testProject]] });
 
@@ -490,7 +491,6 @@ describe('ManagementShell chrome', () => {
       [shellMessages.nav.workspace, '/workspace'],
       [shellMessages.nav.apikeys, '/api-keys'],
       [shellMessages.nav.projectSettings, '/settings/project'],
-      [shellMessages.nav.account, '/account'],
     ] as const;
     for (const [label, path] of expectedProjectSections) {
       expect(screen.getByRole('link', { name: label })).toHaveAttribute(
@@ -498,13 +498,30 @@ describe('ManagementShell chrome', () => {
         `${path}?company=${testCompany.id}&project=${testProject.id}`,
       );
     }
-    expect(screen.getByRole('link', { name: shellMessages.nav.companySettings })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: shellMessages.nav.fatturazione })).toHaveAttribute(
       'href',
       `/settings/company/billing?company=${testCompany.id}`,
     );
+    const nav = screen.getByRole('navigation', { name: shellMessages.nav.label });
+    expect(within(nav).queryByRole('link', { name: shellMessages.nav.account })).toBeNull();
+    expect(within(nav).queryByRole('link', { name: shellMessages.nav.companySettings })).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: shellMessages.userMenu.trigger }));
+    const menu = screen.getByRole('menu', { name: shellMessages.userMenu.trigger });
+    expect(within(menu).getByRole('menuitem', { name: shellMessages.nav.account })).toHaveAttribute(
+      'href',
+      `/account?company=${testCompany.id}&project=${testProject.id}`,
+    );
+    expect(
+      within(menu).getByRole('menuitem', { name: shellMessages.nav.companySettings }),
+    ).toHaveAttribute('href', `/settings/company?company=${testCompany.id}`);
+    expect(
+      within(menu).getByRole('menuitem', { name: shellMessages.logout.action }),
+    ).toHaveAttribute('type', 'button');
   });
 
-  it('places the user card after navigation at the bottom of the scoped dark sidebar', async () => {
+  it('places the user card with its menu trigger after navigation at the bottom of the scoped dark sidebar', async () => {
+    const user = userEvent.setup();
     mockedFetchMe.mockResolvedValue(testUser);
     setTenancyMock({ companies: [[testCompany]], projects: [[testProject]] });
     renderShell();
@@ -516,13 +533,23 @@ describe('ManagementShell chrome', () => {
     expect(card).toHaveClass('lg:mt-auto');
     expect(within(card).getByText(testUser.name)).toHaveAttribute('title', testUser.name);
     expect(within(card).getByText(testUser.email)).toHaveClass('truncate');
-    expect(within(card).getByRole('button', { name: shellMessages.logout.action })).toHaveClass(
-      'size-11',
+    const trigger = within(card).getByRole('button', { name: shellMessages.userMenu.trigger });
+    expect(trigger).toHaveAttribute('aria-haspopup', 'menu');
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(trigger).toHaveClass('min-h-11', 'focus-visible:ring-accent');
+    expect(screen.queryByRole('menuitem', { name: shellMessages.logout.action })).toBeNull();
+    await user.click(trigger);
+    const menu = screen.getByRole('menu', { name: shellMessages.userMenu.trigger });
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    expect(trigger).toHaveAttribute('aria-controls', menu.id);
+    expect(within(menu).getByRole('menuitem', { name: shellMessages.logout.action })).toHaveClass(
+      'min-h-11',
     );
-    expect(screen.getAllByRole('button', { name: shellMessages.logout.action })).toHaveLength(1);
     const header = screen.getByRole('banner');
     expect(within(header).queryByText(testUser.name)).toBeNull();
-    expect(within(header).queryByRole('button', { name: shellMessages.logout.action })).toBeNull();
+    expect(
+      within(header).queryByRole('button', { name: shellMessages.userMenu.trigger }),
+    ).toBeNull();
     expect(within(header).getAllByRole('combobox')).toHaveLength(2);
     expect(sidebar.parentElement).toHaveAttribute('data-console-theme', 'dark');
   });
@@ -538,7 +565,8 @@ describe('ManagementShell chrome', () => {
     navigation.replace.mockClear();
 
     const card = screen.getByRole('region', { name: shellMessages.userCardLabel });
-    const logout = within(card).getByRole('button', { name: shellMessages.logout.action });
+    await user.click(within(card).getByRole('button', { name: shellMessages.userMenu.trigger }));
+    const logout = within(card).getByRole('menuitem', { name: shellMessages.logout.action });
     await user.click(logout);
     await user.click(logout);
     expect(mockedLogoutSession).toHaveBeenCalledTimes(1);
@@ -565,7 +593,8 @@ describe('ManagementShell chrome', () => {
     renderShell();
 
     await screen.findByText('contenuto protetto');
-    await user.click(screen.getByRole('button', { name: shellMessages.logout.action }));
+    await user.click(screen.getByRole('button', { name: shellMessages.userMenu.trigger }));
+    await user.click(screen.getByRole('menuitem', { name: shellMessages.logout.action }));
 
     await waitFor(() => expect(mockedLogoutSession).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(navigation.replace).toHaveBeenCalledWith('/login'));
@@ -588,10 +617,11 @@ describe('ManagementShell chrome', () => {
     confirmSpy.mockRestore();
   });
 
-  it('keeps modified clicks outside the draft guard and preserves the account link', async () => {
+  it('keeps modified clicks outside the draft guard and preserves the account menu link', async () => {
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
     mockedFetchMe.mockResolvedValue(testUser);
     setTenancyMock({ companies: [[testCompany]], projects: [[testProject]] });
+    const user = userEvent.setup();
 
     renderShell(<DraftGuardedContent />);
 
@@ -604,7 +634,9 @@ describe('ManagementShell chrome', () => {
     expect(clickNavLink(panoramica, { button: 1 })).toBe(false);
     expect(confirmSpy).not.toHaveBeenCalled();
 
-    const account = screen.getByRole('link', { name: shellMessages.nav.account });
+    await user.click(screen.getByRole('button', { name: shellMessages.userMenu.trigger }));
+    const menu = screen.getByRole('menu', { name: shellMessages.userMenu.trigger });
+    const account = within(menu).getByRole('menuitem', { name: shellMessages.nav.account });
     expect(account).toHaveAttribute(
       'href',
       `/account?company=${testCompany.id}&project=${testProject.id}`,
@@ -890,8 +922,9 @@ describe('ManagementShell navigation accessibility', () => {
     renderShell();
 
     const navigation = await screen.findByRole('navigation', { name: shellMessages.nav.label });
+    await within(navigation).findByRole('link', { name: shellMessages.nav.fatturazione });
     const links = within(navigation).getAllByRole('link');
-    expect(links).toHaveLength(11);
+    expect(links).toHaveLength(10);
     expect(
       within(navigation).getByRole('link', { name: shellMessages.nav.panoramica }),
     ).toHaveAttribute('aria-current', 'page');
