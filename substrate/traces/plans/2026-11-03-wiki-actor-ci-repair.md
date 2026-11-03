@@ -1,7 +1,7 @@
 ---
 document_type: mycelium-plan
 plan_id: 2026-11-03-wiki-actor-ci-repair
-status: in-progress
+status: completed
 created_at: 2026-11-03
 planner: orchestrator
 baseline_version: 1
@@ -14,15 +14,15 @@ last_updated_at: 2026-11-03
 
 ## Current execution snapshot
 
-- **Status:** In progress.
+- **Status:** Completed; published source integration and all four CI workflows pass.
 - **Baseline identity:** `2026-11-03-wiki-actor-ci-repair`, version 1.
 - **Execution baseline:** Published topic `12324e1`; alpha `f1a34ae`; clean predicted merge tree `042b0c264de8670321d7160bd29b55ae82a41547`.
-- **Active phase:** Phase 2, publication and remote CI.
-- **Last verified checkpoint:** Integrated source passes independent full race, vet, lint and focused checks; quality and focused security PASS.
-- **Last successful checks:** Root Make full Go race/coverage, vet, golangci-lint 2.13.2, focused projection tests, 275 Python checks, 170 debug UI tests, 23 scenario tests, shell syntax and diff checks.
+- **Active phase:** Closed.
+- **Last verified checkpoint:** Published `7c82d0bed8b3fb1cd05b4af0b9964367c3adc899`, alpha is an ancestor, PR 53 mergeable and all four current-source CI workflows completed successfully.
+- **Last successful checks:** Independent local race/vet/lint and focused suites; remote execution-plane, control-plane, console and release-automation CI all PASS.
 - **Open blockers:** None.
 - **Required approvals and gates:** User authorized CI correction, topic publication and rechecks. Root Make local tests, coverage, independent quality, proportionate integration security, remote CI. No deployment or data changes.
-- **Next action:** Commit the reviewed integration and publish to the existing topic, then wait for every current-commit CI workflow.
+- **Next action:** Publish this documentation-only closure, then verify its checks before the final user report. No code or deployment work remains.
 
 ## Planner baseline
 
@@ -82,7 +82,13 @@ Only the orchestrator updates this ledger. Traces stay outside executable review
 
 ### Phase 2 execution checkpoints
 
-Local checks complete; publication pending.
+#### Checkpoint 2026-11-03: source published and CI green
+
+- **Independently verified facts:** Merge commit `7c82d0bed8b3fb1cd05b4af0b9964367c3adc899` has parents `12324e1` and `f1a34ae`. Normal push updated only `feature/user-company-projects`; PR 53 remains open and draft, is mergeable, and reports that exact head.
+- **Remote verification:** [Execution plane CI](https://github.com/digitalygo/envai-teams/actions/runs/41679863971), [control plane CI](https://github.com/digitalygo/envai-teams/actions/runs/41679864277), [console CI](https://github.com/digitalygo/envai-teams/actions/runs/41679864220) and [release automation CI](https://github.com/digitalygo/envai-teams/actions/runs/41679864098) all completed successfully. Go test and golangci-lint pass; console includes browser tests and production image build.
+- **Cleanup:** All one-off containers are removed. Task-owned compiler/dependency/lint/Python caches were removed; passive source/hash/evidence records and public reusable tooling images remain. No global prune or unrelated resource deletion.
+- **Impact:** No demo deployment or data change. Existing telemetry, generated binary and ignored local reproducers are preserved. Only this closure documentation remains to publish.
+- **Decision:** The requested source repair and CI loop are complete; documentation-only publication cannot change reviewed source behavior and will still be checked remotely.
 
 ## Plan-variation ledger
 
@@ -98,12 +104,12 @@ Local checks complete; publication pending.
 
 ### Final outcome
 
-Pending.
+The PR's merged tree compiles with project/key wiki actors and passes every remote workflow. Four constructors and one equivalent test dispatch were corrected without weakening assertions or restoring legacy user ownership. The five upstream alpha commits are integrated without rewriting history. No provider activation or demo rollout was performed.
 
 ### Quality and security evidence
 
-Local quality and focused security PASS on frozen package `eaa50fecbf40c3ca173534ae46bbd4811cca8ed1bc8ec097f2c3b2fb9c8afb27`. Independent root Make results and coverage are recorded in phase 1; remote CI remains pending publication.
+Local quality and focused security PASS on frozen package `eaa50fecbf40c3ca173534ae46bbd4811cca8ed1bc8ec097f2c3b2fb9c8afb27`. Independent root Make results and imported-production coverage 94.06% are recorded in phase 1; all four source-commit remote CI workflows pass. This closure is Markdown-only, with executable tests and coverage N/A; static structure, links and whitespace checks apply.
 
 ### Operation record
 
-Extend the existing alpha integration operation after verification; do not create a duplicate record.
+Updated [the existing alpha integration operation](../operations/2026-10-25-merge-alpha-into-user-company-projects.md) with the correction, verification, publication and cleanup outcomes.
