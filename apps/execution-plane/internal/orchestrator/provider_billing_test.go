@@ -487,8 +487,8 @@ func TestOpenRouterRealLedgerReleasesIncompletePriceBoundsForChatAndStream(t *te
 				body, verifyErr := verifier.VerifyRequest(r, r.Body)
 				call.verifyErr = verifyErr
 				if verifyErr == nil {
-					switch {
-					case call.path == "/internal/v1/billing/reservations":
+					switch call.path {
+					case "/internal/v1/billing/reservations":
 						var request billing.ReservationRequest
 						call.decodeErr = json.Unmarshal(body, &request)
 						call.reservation = &request

@@ -10,6 +10,7 @@ import (
 
 const Model = "openai/gpt-6-luna-decisions"
 const MaxQuestions = 200
+const MaxChoices = 255
 
 type Question struct {
 	Type         string `json:"type"`
@@ -66,8 +67,8 @@ func (r Request) Validate() error {
 		switch q.Type {
 		case "choice":
 			criteria, ok := q.Criteria.(map[string]string)
-			if !ok || len(criteria) < 2 {
-				return errors.New("decisions: choice requires closed criteria")
+			if !ok || len(criteria) < 2 || len(criteria) > MaxChoices {
+				return errors.New("decisions: choice requires 2..255 closed criteria")
 			}
 		case "noul":
 			criteria, ok := q.Criteria.(map[string]string)

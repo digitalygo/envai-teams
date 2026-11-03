@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-10-19
-updated_at: 2026-10-25
+updated_at: 2026-10-26
 files_edited:
   - apps/execution-plane/internal/wiki/classifier.go
   - apps/execution-plane/internal/wiki/worker.go
@@ -42,6 +42,46 @@ files_edited:
   - apps/execution-plane/internal/orchestrator/managed_inbox_test.go
   - apps/execution-plane/internal/orchestrator/managed_inbox_recovery_test.go
   - apps/execution-plane/internal/orchestrator/managed_inbox_retry_test.go
+  - substrate/traces/plans/2026-10-26-cheap-model-sixty-document-benchmark.md
+  - tmp/wiki-load-60-20261026-cheap-models/launcher.py
+  - tmp/wiki-load-60-20261026-cheap-models/test_launcher.py
+  - tmp/wiki-load-60-20261026-cheap-models/test_run_binding.py
+  - tmp/wiki-load-60-20261026-cheap-models/test_make_entrypoint.py
+  - tmp/wiki-load-60-20261026-cheap-models/local-check.mk
+  - tmp/wiki-load-60-20261026-cheap-models/report.md
+  - tmp/wiki-load-60-20261026-cheap-models/metrics.json
+  - tmp/wiki-load-60-20261026-cheap-models/timing.json
+  - tmp/wiki-load-60-20261026-cheap-models/documents-detailed.csv
+  - tmp/wiki-load-60-20261026-cheap-models/categories.csv
+  - tmp/wiki-load-60-20261026-cheap-models/model-usage.csv
+  - tmp/wiki-load-60-20261026-cheap-models/comparison.json
+  - tmp/wiki-load-60-20261026-cheap-models/assignment-comparison.csv
+  - substrate/traces/plans/2026-10-26-ffs-stable-sixty-document-rerun.md
+  - tmp/wiki-load-60-20261026-alpha13-ffs-stable/launcher.py
+  - tmp/wiki-load-60-20261026-alpha13-ffs-stable/test_launcher.py
+  - tmp/wiki-load-60-20261026-alpha13-ffs-stable/resume_uploads.py
+  - tmp/wiki-load-60-20261026-alpha13-ffs-stable/test_resume_uploads.py
+  - tmp/wiki-load-60-20261026-alpha13-ffs-stable/local-check.mk
+  - tmp/wiki-load-60-20261026-alpha13-ffs-stable/report.md
+  - tmp/wiki-load-60-20261026-alpha13-ffs-stable/metrics.json
+  - tmp/wiki-load-60-20261026-alpha13-ffs-stable/timing.json
+  - tmp/wiki-load-60-20261026-alpha13-ffs-stable/documents-detailed.csv
+  - tmp/wiki-load-60-20261026-alpha13-ffs-stable/categories.csv
+  - tmp/wiki-load-60-20261026-alpha13-ffs-stable/model-usage.csv
+  - tmp/wiki-load-60-20261026-alpha13-ffs-stable/comparison.json
+  - substrate/traces/plans/2026-10-26-alpha13-sixty-document-benchmark.md
+  - tmp/wiki-load-60-20261026-alpha13/launcher.py
+  - tmp/wiki-load-60-20261026-alpha13/test_launcher.py
+  - tmp/wiki-load-60-20261026-alpha13/resume_uploads.py
+  - tmp/wiki-load-60-20261026-alpha13/test_resume_uploads.py
+  - tmp/wiki-load-60-20261026-alpha13/local-check.mk
+  - tmp/wiki-load-60-20261026-alpha13/report.md
+  - tmp/wiki-load-60-20261026-alpha13/metrics.json
+  - tmp/wiki-load-60-20261026-alpha13/documents-detailed.csv
+  - tmp/wiki-load-60-20261026-alpha13/categories.csv
+  - tmp/wiki-load-60-20261026-alpha13/model-usage.csv
+  - tmp/wiki-load-60-20261026-alpha13/timing.json
+  - tmp/wiki-load-60-20261026-alpha13/comparison-alpha11.json
   - apps/execution-plane/internal/wiki/problem.go
   - apps/execution-plane/internal/wiki/reported_problem_test.go
   - apps/control-plane/app/Http/Resources/v1/Wiki/WikiOperationResource.php
@@ -97,6 +137,9 @@ rationale:
   - Replace the managed inbox writer child with three independent tool-free category proposers and an orchestrator-only final category write.
   - Accept at least two valid proposals while preserving exact source delivery, authoritative summaries and no-replay recovery.
   - Let the leader explicitly retry eligible failed slots while preserving valid proposals and report a freely composed failure reason through an owner-only operation field.
+  - Measure the separately authorized alpha.13 mixed-proposer sixty-document run, preserving uncertain-upload recovery, exact partial costs and infrastructure-failure boundaries.
+  - Repeat the whole corpus in a new workspace after the reported FFS stability change, verifying sixty successful indexed originals, category reuse and complete known-cost traceability without replay.
+  - Compare the user's already-deployed cheaper proposers on the same sixty originals and processing order, separating proposer savings, unchanged-leader costs and catalog granularity from unmeasured semantic accuracy.
   - Enforce the user-required single-source Decisions boundary independently of legacy scheduling metadata.
   - Checkpoint successful classifications per document and preserve existing uncertain-outcome recovery.
   - Prevent shared multi-document provider context without truncating source content or changing provider routing.
@@ -108,6 +151,18 @@ rationale:
   - Extend the frozen comparison to three explicitly requested classifiers and report neutral common-case accuracy without assuming Luna is best.
   - Implement integral source summaries, reusable category guidance and the approved Chat-subagent source assignment while preserving Luna Decisions and immutable paid checkpoints.
 supporting_docs:
+  - substrate/traces/plans/2026-10-26-cheap-model-sixty-document-benchmark.md
+  - tmp/wiki-load-60-20261026-cheap-models/report.md
+  - tmp/wiki-load-60-20261026-cheap-models/metrics.json
+  - tmp/wiki-load-60-20261026-cheap-models/comparison.json
+  - tmp/wiki-load-60-20261026-cheap-models/assignment-comparison.csv
+  - substrate/traces/plans/2026-10-26-ffs-stable-sixty-document-rerun.md
+  - tmp/wiki-load-60-20261026-alpha13-ffs-stable/report.md
+  - tmp/wiki-load-60-20261026-alpha13-ffs-stable/metrics.json
+  - tmp/wiki-load-60-20261026-alpha13-ffs-stable/comparison.json
+  - substrate/traces/plans/2026-10-26-alpha13-sixty-document-benchmark.md
+  - tmp/wiki-load-60-20261026-alpha13/report.md
+  - tmp/wiki-load-60-20261026-alpha13/metrics.json
   - substrate/traces/plans/2026-10-25-inbox-category-proposal-team.md
   - substrate/traces/status/2026-10-25-inbox-retry-report-workspace-state.md
   - tmp/inbox-retry-report-verification-20261025/reports/delta-coverage-final.json
@@ -568,3 +623,107 @@ Parent-owned root-Makefile Podman checks used a curated read-only snapshot, synt
 Unioned atomic profiles cover 286/322 changed instrumented Go lines (88.82%) and 207/229 intersecting statements. Clover covers the Resource 26/26 and new migration 11/11 executable lines. Both mandatory quality judgment and focused security review return PASS for the tested source; the 24-file package identity is 8e1fd89639ed43756117b048d500649667fabf5664d689a965da4e7ef59ad6b4. Two deterministic fixture errors, wrong slot indexing and missing Route binding, were corrected without production workarounds or weaker tests; no runtime flakiness or data race was established.
 
 The full FFS/Laravel HTTP lifecycle smoke and live sixty-document semantic benchmark were not executed; the quality advisory accepts the targeted owner-route/PostgreSQL coverage and retains those limits. All task containers, networks, volumes, images and curated/build inputs were removed, with protected reports and the immutable pre-fix baseline retained under tmp/inbox-retry-report-verification-20261025. Final hashes match the reviewed package, both Git indexes are unchanged, and both sibling Swarm edits are untouched. No commit, push, deploy, live inference, OCR, corpus replay, secret change or summary reset occurred. Local source is ready for review, not active in production.
+
+## Update 2026-10-26: live alpha.13 sixty-document benchmark
+
+### Execution and input integrity
+
+After reporting the alpha.13 deployment, the user explicitly requested repeating the same sixty original PDFs in one new workspace with cost, time, category and reuse tracing. The [completed benchmark plan](../plans/2026-10-26-alpha13-sixty-document-benchmark.md) retains the new-run authorization, original predictions, local runner corrections, mutation journals, native/public evidence and limitations. The active three-component images were independently observed at alpha.13 revision 36489c4 with the user's mixed Kimi K3.1 Pro, Sonnet 5.5 and Gemini 4 Argon proposers, Sol leader, Luna Decisions classifier and ScaleDown summary. No model setting or deployment was changed by the benchmark.
+
+All sixty original hashes match corpus digest bda1fe9cf51e5dbfa811d72f9d7548fcd24cf0e21f60c2cd170d4051d7c9bab3, 17,961,862 bytes and 666 manifest pages. New workspace wsp_01M5TWP8HWHT3DZ1HZDWTS044V retained all sixty originals. The first upload returned HTTP 503 original_storage_unavailable after 61.318 seconds, but a read-only native audit and independent owner GET proved its later accepted source and completed OCR. The client never posted that file again. A separately tested, reviewed continuation adopted that known ID and sent only the 59 never-submitted originals, once each, with the original namespace and same workspace. Exactly sixty client source POSTs and sixty actual OCR provider attempts occurred; 62 background job claims are not 62 OCR calls. Initial storage-error cause remains unknown.
+
+### Terminal outcome and category reuse
+
+Exactly one inbox operation, wop_01M5V1JAV8021PMD168FM4YFQC, started at 02:45:24Z and finished failed at 03:11:38Z. All sixty OCRs completed, but only 37 files reached classification and ready summaries: 29 new-category decisions and eight reuse assignments. The operation has 36 succeeded and 24 deferred files, with one storage_unavailable and 23 transient_failure codes. Twenty-three files have no classification, summary or LLM work in this operation.
+
+The new empty workspace contains 29 created category records, not imported historical categories. Of those, 28 have visible RAW entries; the 29th category has a physical reference for deferred file 37, which remains inbox/pending and is correctly hidden by the public lifecycle gate. There are therefore 37 physical links but only 36 confirmed visible RAWs. The 36 successes comprise 28 new-category files and eight reuse documents across six distinct reused category IDs. Visible occupancy is 22 singleton categories, four with two entries, two with three, and one empty category.
+
+All three proposer slots have 29 completed requests each, with zero explicit slot retries. Completed request metadata does not prove every proposal was syntactically valid; each creation proves only that the minimum-two quorum passed. No owner-visible reported-problem message is recorded. The document that persistently failed the old team at manifest index five now succeeds. The observed current failure is not evidence that any proposer was offline.
+
+### Exact cost, timing and comparison
+
+All 218 operation invocations are completed and priced, with identical native/public projections of USD 18.373616760000. This is one scope projection, never two additive amounts. Sol contributes USD 9.123171500000; Kimi USD 2.757195600000; Sonnet USD 3.696852000000; Gemini USD 2.581948000000; Decisions USD 0.153598500000; summaries USD 0.060851160000. Sixty separate closed upload scopes still contain unpriced OCR calls, so the complete monetary grand total is unavailable, not zero. Exact Decimal addends and 61 deduplicated resource scopes are preserved in the report. The known subtotal is about 23.08 times alpha.11's known subtotal, not a certified ratio of complete invoices.
+
+Inbox wall time is 26m14s. Active upload phases total 907.733 seconds; workspace-intent-to-terminal elapsed time is 6688.987240 seconds, explicitly including a 2798.957824-second diagnostic/helper-verification pause. OCR overlaps acquisition, so provider latency is not summed into wall time. Kimi's median provider latency is 36 seconds versus Sonnet three and Gemini six; these are per-call figures, not whole-file durations. The 26m14s versus prior 27m does not demonstrate faster full ingestion: current indexing confirmed 36 files versus prior 59.
+
+The same 35 files succeeded in both runs use 27 current categories versus 34 previous categories. This is a measured granularity change on a common cohort, not proof of semantic accuracy or a controlled prompt-only improvement; models, call topology and fresh OCR outputs differ.
+
+### Verification, diagnosis and handoff
+
+Parent-owned public verification passed the exact terminal snapshot, all source identities, exhaustive visible catalog, and 36 authorized original PDF downloads with matching hashes and sizes. Native read-only metadata independently matches every original name, byte count and hash. All report CSV counts, category occupancy and exact cost sums were independently recomputed. The application outcome remains failed despite successful verification of those observed facts.
+
+The fake-filesystem task was unhealthy with health-check exit 8 and then exited cleanly without OOM during the failure window. Its replacement started about one second after file 37 was deferred. This is temporal evidence, not request-level causal proof. Available worker code and metadata cannot distinguish whether the other 23 transient deferrals were phase-error cleanup or individual preclassification failures; their root cause remains unknown. No service repair, storage confirmation, source retry, summary reset or second inbox was attempted.
+
+At the 03:52:57Z native snapshot, all 37 webhook events were pending and 154 delivery attempts had received HTTP 429. No webhook delivery/signature success is claimed. The unchanged core retained 121 passing offline tests; the redacting launcher added 24 and the guarded continuation 11, all independently run through the root Makefile. Executable coverage was 235/243 launcher lines and 246/295 continuation lines, with quality and focused security PASS before each live mutation. A receiver-capability logging finding was corrected at the output boundary before inbox submission; neither credentials nor capabilities were printed.
+
+Protected report.md, metrics.json, detailed document/category/model CSVs, timing, common-cohort comparison and native evidence remain under tmp/wiki-load-60-20261026-alpha13. Generated data and documentation have tests/coverage N/A; no application code, schema, runtime setting, credential or prior workspace was changed. No local runner, temporary server or container remains running. Originals, the new workspace and the partial index are retained. The result is ready for review; repair or another paid attempt requires a separate scope.
+
+## Update 2026-10-26: fresh run after FFS stabilization
+
+### Execution and preserved boundaries
+
+The user separately authorized one full fresh sixty-document run after reporting FFS should be stable; duplicate messages were treated as one request. The [completed fresh-run plan](../plans/2026-10-26-ffs-stable-sixty-document-rerun.md) preserves that authorization, immutable predictions, checked runtime evidence, guarded acquisition and independent closure. The previous partial workspace, completed plan and protected reports remain unchanged. This benchmark did not modify production code, services, schema, models, keys or deployment configuration.
+
+Current FFS API/converter task identities were healthy and stable across repeated observations, and an internal read-only health GET returned HTTP 200. The API's four-GiB limit and two-minute/seventy-second health policy were observed; its unchanged alpha.4 image is not evidence that an operational stability fix was absent. Actual workload success, rather than a promised load-stability guarantee, supplies the result below.
+
+Workspace wsp_01M5VKMMW51TDD7AAZGGVKVBBQ received all sixty byte-identical originals, 17,961,862 bytes and 666 pages. Initial source responses at indices one, two and seven returned original_storage_unavailable HTTP 503 but later had accepted native receipts and matching owner GET identities. Those three requests were never repeated. Reviewed continuation batches first-submitted 1, 5 and 53 untouched originals and adopted one already accepted ID each. There were exactly sixty source POSTs and sixty actual OCR attempts. Initial object-storage error cause remains unknown and is not attributed to FFS.
+
+### Successful terminal and category reuse
+
+One inbox operation, wop_01M5VTKMFKQ0QTAMZ6NNRBMZHQ, started 10:03:01Z and completed 10:36:34Z: sixty succeeded, zero failed/deferred/withdrawn and no owner-reported problem. All sixty OCRs, summaries and classifications completed. Sixty physical references are lifecycle-confirmed and visible RAWs, with no partial hidden reference as in the earlier run. Parent owner verification downloaded and hash/size-matched all sixty original PDFs and verified the exhaustive visible catalog; every check passed.
+
+Forty categories were created from zero, with twenty document reuse assignments across thirteen distinct categories. Occupancy is 27 singleton categories, eight with two documents, three with three and two with four, with none empty. The team ran for forty files: eighty leader calls and forty requests per each of Kimi, Sonnet and Gemini, 120 proposal calls total. Grouping by proposal purpose, file ID and AgentID proves zero explicit proposer retries; request completion is not a claim that all individual proposal payloads were syntactically valid. Each creation proves the minimum-two quorum. The first empty-catalog classification needed no provider request, so sixty classifications correspond to 59 Decisions calls. There were sixty summary calls.
+
+### Exact financial and timing evidence
+
+All 319 operation invocations are completed and provider-priced. Parent canonical per-call Decimal aggregation equals both native and public projections: USD 19.769440000000. Sol contributes USD 9.639697000000; Kimi USD 3.062052800000; Sonnet USD 4.021036000000; Gemini USD 2.778504000000; Decisions USD 0.196571800000; summaries USD 0.071578400000. The sixty separate OCR calls remain unpriced with null cost. Thus the complete monetary grand total is unavailable, not zero: 379 actual invocations span 61 distinct latest resource scopes. No tariff estimate or duplicate addition of native/public projections is used.
+
+Inbox wall time is 2013 seconds, 33m33s. Workspace-intent-to-terminal time is 9320.856581 seconds, 2h35m20.856581s, explicitly including upload reconciliation and handoff pauses. Active upload phases total 1214.929 measured seconds; three interbatch gaps total 3939.375967 seconds, with a further 1063.837645 seconds between observed OCR readiness and inbox start. OCR overlaps upload and parallel model latency is not added into wall time. These intervals are not a controlled speed benchmark.
+
+Against alpha.11, created categories decrease 56 to 40, document reuse increases three to twenty and team file-runs decrease 57 to 40. This is measured reuse/granularity, not certified semantic accuracy. Twenty-seven categories still contain one document. On the immediately previous same-model run's 36 successful files, distinct categories instead increase 28 to 30; that non-monotonic result is retained. Fresh OCR outputs and processing order differ, and the earlier alpha.11 model mix differs. The former persistent agent-failed document succeeds again.
+
+### Validation, corrections and handoff
+
+Parent reran 157 offline tests with no skips or weaker assertions: 121 core, 24 launcher and twelve continuation tests. Launcher coverage is 235/243 executable lines and continuation 246/295, with independent quality and security PASS before live use. Quality caught that synthetic tests mocked the actual production workspace pin; a separate unmocked regression fixed that gap before continuation. The fresh executable changes are only identity/path/module/User-Agent rebinding and the fixed new-workspace pin; historical core and prior run files retain baseline hashes.
+
+A malformed native audit query and an overly narrow host assumption were corrected through bounded read-only extraction. Early claims of no price observations and a 259-retry grouping were rejected: canonical terminal pricing is complete for the operation, and slot=inbox is a pipeline label rather than a proposer identity. Parent recomputed the correct 120 file/AgentID groups with one call each. Generated reports distinguish pending execution from pending prices, visible RAWs from unmeasured RAW body hashes, and terminal totals from earlier provisional subtotals.
+
+At the native 11:20:12Z snapshot, all 61 webhook events remain pending and 265 delivery attempts returned HTTP 429. No delivery or signature-verification success is claimed; this does not undo the completed inbox result. Protected report.md, metrics, per-document/category/model CSVs, exact timings and historical comparison remain under tmp/wiki-load-60-20261026-alpha13-ffs-stable. Generated data and Markdown have executable tests/coverage N/A; static checks and source/collateral hashes close the handoff. Originals, the new workspace and previous workspaces are retained. No further provider call, retry, repair or deployment follows this benchmark.
+
+## Update 2026-10-26: cheaper proposer comparison on the complete corpus
+
+### Fresh finite workflow and runtime settings
+
+The user separately authorized one new sixty-document workflow after changing the proposer models in production, requesting the same metrics and an assessment of quality versus savings. The [cheap-model benchmark plan](../plans/2026-10-26-cheap-model-sixty-document-benchmark.md) retains exact scope, preparation and source gates, live observations and comparison limits. All earlier workspaces, journals, reports and completed plans remain unchanged.
+
+Read-only configuration observation confirms proposer slots minimax/minimax-m3.1-flash, deepseek/deepseek-v4.1-flash-1017 and xiaomi/mimo-v2.6-pro. Sol remains the leader, Luna Decisions the classifier and ScaleDown the summary model; the test does not override any production setting. Release remains alpha.13 revision 36489c4.
+
+One incidental preflight GET /readyz used a five-second bound before its contract was inspected. It timed out; later deployed-code inspection revealed unique zero-byte storage PUT/DELETE with best-effort cleanup. No additional readiness call or cleanup was made and possible orphan state is unconfirmed. The first probe cannot be represented as strictly read-only. Normal user-authorized admission and sixty successful conversions subsequently provide actual functional evidence, without bypassing ownership, durable intent or recovery safeguards.
+
+### Functional outcome and complete traceability
+
+New workspace wsp_01M5W95XB35JC41HWC2FRPZ32P accepted all sixty source requests at first HTTP 202, without 503, duplicate upload or continuation. Sixty actual OCR attempts completed all 666 pages over the same 17,961,862 original bytes. One inbox wop_01M5WAB4D1E3P8WYPP5YP17QXT started 14:37:59Z and completed 15:06:19Z with sixty succeeded, no failed/deferred files and no owner-reported problems. All sixty summaries and classifications completed, and sixty physical references are lifecycle-confirmed visible RAWs. Parent owner verification downloaded all sixty originals with matching SHA-256 and size and verified the entire visible catalog; every terminal/source/catalog/download check passed.
+
+The empty workspace gained 48 categories, twelve document reuse assignments across eight categories and no empty category. Occupancy is forty categories with one document, four with two and four with three. There were 48 team file-runs and 96 leader calls; 144 proposal requests, 48 per actual cheap model, form 144 distinct file/AgentID groups with one request each and zero explicit retries. Sixty classifications require 59 provider calls because of the existing empty-catalog shortcut; sixty summaries complete 359 operation invocations. Request completion is not a claim that every proposal payload was valid; each creation establishes minimum-two quorum.
+
+### Exact savings, unchanged-leader cost and timing
+
+All 359 operation invocations are completed with provider-reported canonical costs. Parent per-call Decimal sum, native ledger projection and owner GET agree on USD 12.921406881000; they describe one scope and are never added together. MiniMax costs USD 0.231849795000, DeepSeek USD 0.148819892000 and MiMo USD 0.688470474000, totaling USD 1.069140161000 for proposers. Sol costs USD 11.574148000000, Decisions USD 0.204614200000 and summaries USD 0.073504520000. Sixty separate OCR calls remain unpriced with null amounts, so the complete monetary grand total is unknown, not zero; 419 actual calls span 61 distinct latest resources.
+
+Against the successful premium baseline's known USD 19.769440000000, inbox saving is USD 6.848033119000, 34.6394896315%. Proposer-only cost decreases 89.1585448448% from USD 9.861592800000, but unchanged Sol now represents 89.5734350492% of current known spending. Eight additional category/team files require sixteen extra leader calls under the fixed two-call workflow; input/output differences also affect cost. No rate estimate or extra paid judge is used.
+
+Native inbox wall time is 1700 seconds, 28m20s, versus prior 2013 seconds, an observed 313-second reduction. Workspace-intent-to-terminal is 2919.871983 seconds, 48m39.871983s, including a 217.595154-second OCR-ready-to-inbox-start gap, but excluding preparation begun 13:05:00Z before workspace creation. Upload active duration is 418.464 seconds and command wall duration 419.158 seconds. No long upload reconciliation pause occurred this run, so its full elapsed time is not a controlled comparison to the prior 2h35 supervised run. Provider latency remains separate from elapsed wall time.
+
+### Catalog comparison and bounded quality judgment
+
+All sixty original names, original SHA-256 values and actual processing positions match the premium run. Full converted OCR-text checksums are unavailable, so identical originals/order do not prove identical fresh OCR inputs. Only the three configured proposer assignments changed; the single-run comparison is informative but does not establish absolute semantic accuracy or pure model causality.
+
+The cheap catalog is coherent and usable by metadata review, but more fragmented: 48 versus forty categories, twelve versus twenty reuse assignments, and forty versus 27 singletons. Several titles narrow reusable scope to their seed institution or industry, such as DOE Contractor Security and Compliance versus Contractor Facility and Personnel Security Compliance, Department of Justice Oversight and Delegated Authorities versus Government Agency Organization and Internal Oversight, and Broadcasting and Audiovisual Technology Careers versus Career Exploration and Occupational Information. Some separations are reasonable taxonomies: bankruptcy statistics versus case administration is coherent, not automatically worse. The career pair now splits between Broadcasting and Audiovisual Technology Careers and Regional Economic Development; without document-body review neither assignment set is gold. Food-service and public-health descriptions remain coherent. Aquatic Vegetation is a rename of an already separate premium category, not a new split from Natural Resources.
+
+Positive document coassignment pairs change from 29 to sixteen: twelve are retained, seventeen prior pairs split and four new pairs merge. These measure partition differences, not semantic true/false positives or accuracy. Fewer categories, singleton counts and name changes alone cannot certify quality. All 48 names/descriptions and the sixty matched assignments remain available for manual review.
+
+### Verification, limits and handoff
+
+Parent root-Makefile checks pass 151 tests: 121 unchanged core, 24 strengthened launcher, four unmocked binding and two inert Make entrypoint tests. Launcher coverage is 235/243 executable lines and 27/30 branches; independent quality and focused security PASS precede live use. An incorrect initial test recipe and gaps in actual Make allowlist, isolated module and captured User-Agent assertions were corrected without production workarounds, skipped tests or weaker expectations. The fresh launcher changes only run/path/namespace, isolated module and User-Agent; no application code, API, schema, credential, deployment or production model was modified.
+
+At the native 15:12:13Z snapshot, 61 webhook events remain pending and 214 delivery attempts returned HTTP 429; no delivery/signature success is claimed. Protected reports, exact timing, per-document/category/model CSVs and premium/cheap assignment comparison remain under tmp/wiki-load-60-20261026-cheap-models. Generated reports have executable tests/coverage N/A and static checks at closure. All original inputs and prior artifacts are retained. No second operation, provider trial, repair or publication follows this finite benchmark.

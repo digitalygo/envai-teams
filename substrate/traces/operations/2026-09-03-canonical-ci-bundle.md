@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-09-03
-updated_at: 2026-10-22
+updated_at: 2026-10-30
 files_edited:
   - .github/CODEOWNERS
   - .github/renovate.json
@@ -215,6 +215,9 @@ supporting_docs:
   - https://github.com/aquasecurity/trivy-action/releases/tag/v0.36.0
   - https://github.com/digitalygo/envai-teams/actions/runs/37502996154
   - https://github.com/digitalygo/envai-teams/actions/runs/37503405530
+  - https://github.com/go-jose/go-jose/security/advisories/GHSA-mgcc-cww5-fp2q
+  - https://github.com/go-jose/go-jose/releases/tag/v4.1.6
+  - https://github.com/digitalygo/envai-teams/actions/runs/41089138334
   - https://pkg.go.dev/vuln/GO-2026-6809
   - https://go.dev/doc/devel/release
   - https://github.com/digitalygo/envai-teams/actions/runs/39635193380
@@ -527,3 +530,31 @@ Downloaded per-component scan evidence matches the release SHA. GitHub Packages 
 The Go blocker is resolved on the actual published artifacts, not just a local rebuild. Existing alpha.9 evidence remains historical and was not relabeled or promoted retroactively. No SSH, deployment or manual Swarm source change occurred; normal repository automation alone dispatched Renovate.
 
 Task containers, networks, volumes, SDK/runtime images, labelled intermediates, archives and the large private Trivy database were removed. Pre-existing development/scanner images and unrelated resources were preserved. Small private logs, coverage and remote evidence remain. This audit-only update adds no executable behavior; its tests/coverage are N/A beyond Markdown/link/diff checks and normal publication CI.
+
+## Update 2026-10-30: edge go-jose remediation, phase A checkpoint
+
+### Summary of changes
+
+In the isolated `alpha` clone at baseline `56f41fdbad7528906e4a343f24178686617c2ce4`, `infra/edge/go.mod` selects go-jose/v4 v4.1.6 instead of v4.1.5 and `infra/edge/go.sum` adds authentic module checksums. `infra/edge/edge-integration-test.sh` checks both the declared version and the installed Caddy dependency against v4.1.6. Four added cases in `.github/scripts/tests/test_edge_integration_versions.py` accept patched and future versions and reject vulnerable or missing dependencies.
+
+### Technical reasoning
+
+The [failed beta image scan](https://github.com/digitalygo/envai-teams/actions/runs/41089138334) reported fixable HIGH CVE-2026-116587 in the Caddy binary. The [maintainer advisory](https://github.com/go-jose/go-jose/security/advisories/GHSA-mgcc-cww5-fp2q) and [v4.1.6 release notes](https://github.com/go-jose/go-jose/releases/tag/v4.1.6) identify the minimal correction. The patch bounds RSA JWK parsing, with a documented default 4096-bit modulus limit. Caddy v2.11.7, Go 1.26.10, standard-module imports and every unrelated selected dependency remain unchanged. Non-selected old checksum rows remain; the optional tidy diff also proposes removing unrelated existing x/net rows, so it was not applied.
+
+### Impact assessment
+
+Only the edge dependency graph changes. No routing, application source, API, schema, runtime privilege, workflow, scan threshold or exclusion changes. The unchanged fixable HIGH/CRITICAL gate passes locally, but the image is not vulnerability-free: the complete scan retains seven findings in unchanged dependencies, including an unfixed HIGH in go-jose/v3 v3.0.5. Removing or upgrading those dependencies requires separate scope.
+
+Phase A explicitly stops before commit, push, workflow execution or beta promotion. No publication or deployment is claimed. The checkpoint report and raw evidence are retained at `/home/luca/artifacts/envai-teams-beta-fix-447584/implementation-report.md` and its sibling `evidence/` directory.
+
+### Validation steps
+
+- Leader-owned Python release and edge contracts: 275 tests pass, including 27 focused edge-version tests. Compilation, shell syntax and diff checks pass.
+- Real root `make test-edge`: 96 assertions pass, including routing, streaming, redaction, ownership, context hygiene, health, shutdown and actual binary provenance. A separate optional Bash xtrace run also passes.
+- The module list contains 599 entries before and after, with only go-jose/v4 changing. Module verification passes both through tooling and in the genuine pinned image build.
+- Actual binary: Go 1.26.10, Caddy v2.11.7, go-jose/v4 v4.1.6 and 135 standard Caddy modules. The tested Docker archive has SHA-256 `3fa2615b21062b4bc390102dc2cd471bf4e5cf363a4e6a03812302fa2fa9ae7c`; its config/image ID is `ebe675d21fbbf7eb393162470dfce498f7d05ce64e1471d0366768bed4b33225`.
+- Official checksum-verified Trivy 0.75.0 scans that exact archive using a fresh database: fixable HIGH/CRITICAL OS/library gate exit 0, full-severity secret/config gate exit 0. The separate unrestricted JSON report preserves all seven residuals.
+- Changed executable-line coverage: Python 21/21 and shell 3/3, both 100%. Module metadata and this audit-only Markdown update have no application executable-line denominator.
+- Hybrid quality judgment PASS and focused read-only security judgment PASS. Remaining advisories are disclosed in the external report.
+- The private Podman adapter stays outside Git. Docker metadata, non-root ownership, read-only operation, noexec/nosuid and capability semantics are retained; artificial tmpfs-size and PID caps are omitted locally as explicitly required. Only synthetic loopback fixtures ran.
+- Task containers and networks are gone. Owned caches, duplicate archives and identified build intermediates were removed; the original tested archive, scanner binary, complete scan reports and small evidence remain for independent readback. Existing unrelated services were not touched.

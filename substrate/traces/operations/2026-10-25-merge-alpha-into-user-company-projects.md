@@ -1,8 +1,12 @@
 ---
 status: completed
 created_at: 2026-10-25
-updated_at: 2026-10-26
+updated_at: 2026-11-03
 files_edited:
+  - apps/execution-plane/internal/orchestrator/summary_projection_test.go
+  - apps/execution-plane/internal/orchestrator/wiki_model_context_test.go
+  - apps/execution-plane/internal/orchestrator/provider_billing_test.go
+  - substrate/traces/plans/2026-11-03-wiki-actor-ci-repair.md
   - apps/console/e2e/agents.spec.ts
   - apps/console/e2e/filesystem.spec.ts
   - apps/console/e2e/teams.spec.ts
@@ -41,6 +45,7 @@ rationale:
   - Merge alpha into the requested feature branch while preserving project tenancy and local work.
   - Integrate native-file and wiki changes without restoring legacy user ownership or hidden conversion.
 supporting_docs:
+  - substrate/traces/plans/2026-11-03-wiki-actor-ci-repair.md
   - docs/contributing/console.md
   - substrate/traces/plans/2026-10-26-alpha-wiki-merge-into-company-projects.md
   - substrate/traces/plans/2026-10-24-merge-alpha-into-user-company-projects.md
@@ -157,3 +162,13 @@ Quality-gate-b returned PASS. Frozen evidence package: `/home/lorenzo/.cache/env
 The tooling profile does not bind the E2E directory, so the leader seeded a fresh private workspace with the current tracked files rather than validating stale cached specs. The source snapshot hashes match all three working files. The existing network isolation, read-only source mounts, UID mapping, resource limits and dropped capabilities were preserved. Two pre-existing unused-variable lint warnings remain out of scope and were not suppressed.
 
 No demo service, datastore, migration, provider call or other worktree was touched. One-off test containers and the temporary image alias are removed during closure; logs, syntax-tree proof and passive source evidence remain private. Remote CI verification follows publication of this formatting correction and is not claimed in advance by this record.
+
+## Update 2026-11-03: wiki actor PR integration repair
+
+After publishing `12324e1`, [PR 53 execution CI](https://github.com/digitalygo/envai-teams/actions/runs/41650967246) failed in both Go tests and lint on four references to the removed `wiki.Actor.UserID`. The topic-only checkout passed locally because those tests were new in alpha; GitHub tested the combined PR tree. The user approved correction, commit, push and repeated CI verification on the same topic.
+
+The conflict-free integration imports alpha `f1a34ae` without rebasing published history. Manual changes are limited to three tests: four actor constructors now carry project and API-key attribution, and a subsequently exposed QF1002 finding uses a behavior-equivalent tagged switch. No assertion is removed, no test is skipped and no legacy user ownership is restored. Both parents' production changes remain as automatically merged. The [repair plan](../plans/2026-11-03-wiki-actor-ci-repair.md) preserves the baseline, verification and publication status.
+
+The parent independently ran the full Go race/coverage suite, vet and golangci-lint 2.13.2 over an exact tracked-source snapshot; all pass with zero lint findings. Focused projection tests, 275 Python CI tests, 170 debug UI tests, 23 scenario tests, shell syntax and diff checks pass. Imported production changed-block statement coverage is 285/303 (94.06%); the manual test-only correction adds no production lines. The ignored local reproducer initially appeared in a whole-worktree lint run; it was preserved and excluded from the Git-tracked snapshot rather than edited or suppressed.
+
+Quality-gate-b and focused security-review-specialist-a returned PASS for package SHA `eaa50fecbf40c3ca173534ae46bbd4811cca8ed1bc8ec097f2c3b2fb9c8afb27`. Private evidence is under `/home/lorenzo/.cache/envai-wiki-actor-ci-20261103`. No demo deployment, restart, provider call, credential change, migration, seed or data mutation occurred. Telemetry, the generated load-test binary and ignored local reproducers remain intact. Remote publication and CI results will be appended only after they are observed.
