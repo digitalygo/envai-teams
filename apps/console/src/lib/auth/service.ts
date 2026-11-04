@@ -3,6 +3,7 @@ import { ApiError, toApiError } from '@/lib/api/errors';
 import {
   authUserEnvelopeSchema,
   csrfEnvelopeSchema,
+  emailVerificationEnvelopeSchema,
   invitationRegistrationSchema,
   invitationTokenSchema,
   loginCredentialsSchema,
@@ -83,6 +84,21 @@ export async function sendEmailVerificationNotification(): Promise<void> {
     await apiClient.post('/auth/email/verification-notification', undefined, {
       headers: { 'X-CSRF-TOKEN': csrfToken },
     });
+  } catch (error) {
+    throw toApiError(error);
+  }
+}
+
+export async function verifyEmailFromSignedUrl(signedUrl: string): Promise<void> {
+  try {
+    const response = await apiClient.get(signedUrl);
+    if (response.status !== 200) {
+      throw new ApiError('server');
+    }
+    const parsed = emailVerificationEnvelopeSchema.safeParse(response.data);
+    if (!parsed.success || parsed.data.data.email_verified !== true) {
+      throw new ApiError('server');
+    }
   } catch (error) {
     throw toApiError(error);
   }

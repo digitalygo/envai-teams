@@ -53,13 +53,13 @@ These routes reject `Authorization` headers (`401`). State-changing session endp
 | Method | Path from `$BASE_URL` | `operationId` | Plane | Auth | Summary |
 | --- | --- | --- | --- | --- | --- |
 | `GET` | `/api/v1/auth/csrf` | `getAuthCsrf` | Control | Session cookie | Issue or refresh session cookie and return `data.csrf_token`. |
-| `POST` | `/api/v1/auth/register` | `registerUser` | Control | Public + CSRF | Register user, create initial company and `admin` membership, and send verification email. |
+| `POST` | `/api/v1/auth/register` | `registerUser` | Control | Public + CSRF | Register user, create initial company and `admin` membership, and send verification email without logging in (`201 Created`). |
 | `POST` | `/api/v1/auth/register-from-invitation` | `registerFromInvitation` | Control | Public + CSRF | Register user from a pending company invitation without creating an extra company. |
 | `POST` | `/api/v1/auth/login` | `login` | Control | Public + CSRF | Authenticate email and password and regenerate session ID. |
 | `DELETE` | `/api/v1/auth/session` | `logout` | Control | Session + CSRF | Log out and invalidate session and CSRF token (`204 No Content`). |
 | `GET` | `/api/v1/auth/me` | `getAuthenticatedUser` | Control | Session | Return the authenticated `UserResource`. |
-| `POST` | `/api/v1/auth/email/verification-notification` | `sendEmailVerification` | Control | Session + CSRF | Resend the email verification link (`202 Accepted`). |
-| `GET` | `/api/v1/auth/email/verify/{id}/{hash}` | `verifyEmail` | Control | Session + signed URL | Verify email address using signed URL parameters. |
+| `POST` | `/api/v1/auth/email/verification-notification` | `sendEmailVerification` | Control | Session + CSRF | Resend the email verification link for the authenticated user (`202 Accepted`). |
+| `GET` | `/api/v1/auth/email/verify/{id}/{hash}` | `verifyEmail` | Control | Signed URL (guest or session) | Verify target email address using 60-minute signed URL parameters without requiring an authenticated session or changing any authenticated identity (`{"data":{"email_verified":true}}`). |
 | `POST` | `/api/v1/auth/password/forgot` | `forgotPassword` | Control | Public + CSRF | Request a password reset link (`202 Accepted`). |
 | `POST` | `/api/v1/auth/password/reset` | `resetPassword` | Control | Public + CSRF | Reset password using reset token and invalidate other browser sessions. |
 | `POST` | `/api/v1/invitations/accept` | `acceptInvitation` | Control | Session + CSRF | Accept a company invitation as an authenticated existing user. |

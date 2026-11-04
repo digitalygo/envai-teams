@@ -151,7 +151,7 @@ Because migrations no longer insert catalog rows, initialize the model catalog e
 ### Step 6: Start services, bootstrap the first super admin, and mint project keys
 
 1. Start the pinned `control-plane` (`app`, `queue-worker`, and `scheduler`), `gateway`, and `edge` containers.
-2. **Create the first user and company**: register the initial administrator account through `POST /api/v1/auth/register` (after obtaining a session cookie and CSRF token from `GET /api/v1/auth/csrf`), and complete email verification.
+2. **Create the first user and company**: register the initial administrator account through `POST /api/v1/auth/register` (after obtaining a session cookie and CSRF token from `GET /api/v1/auth/csrf`), complete email verification via the signed verification link, and sign in through `POST /api/v1/auth/login` to establish a verified human session.
 3. **Bootstrap the first global super admin**: run the audited administrative command inside the `control-plane` container, passing the normalized email address of that existing user:
 
    ```bash

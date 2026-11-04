@@ -14,7 +14,6 @@ use App\Services\Audit\AuditLogger;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Validation\ValidationException;
@@ -89,8 +88,6 @@ final class RegisterAuthAction
                 'email' => ['The email has already been taken.'],
             ]);
         }
-
-        Auth::guard('web')->login($user);
 
         $this->audit->record(
             AuditLogger::ACTION_REGISTER,

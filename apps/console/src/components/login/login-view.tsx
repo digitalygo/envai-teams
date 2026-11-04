@@ -1,9 +1,10 @@
 'use client';
 
+import { Mail } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { BrandMark } from '@/components/brand-mark';
 import { LoginForm } from '@/components/login/login-form';
 import { sessionViewFor, useSession } from '@/lib/auth/hooks';
@@ -13,6 +14,14 @@ export function LoginView() {
   const router = useRouter();
   const sessionView = sessionViewFor(useSession());
   const loginStarted = useRef(false);
+  const registeredFlagRef = useRef(false);
+  const [registeredNotice, setRegisteredNotice] = useState(false);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    registeredFlagRef.current = params.get('registered') === '1';
+    setRegisteredNotice(registeredFlagRef.current);
+  }, []);
 
   useEffect(() => {
     if (sessionView.status !== 'authenticated' || loginStarted.current) {
@@ -41,6 +50,15 @@ export function LoginView() {
           <div className="w-full max-w-md">
             <h1 className="text-3xl font-semibold tracking-tight text-balance">{t('title')}</h1>
             <p className="mt-2 text-base leading-relaxed text-ink-muted">{t('subtitle')}</p>
+            {registeredNotice && (
+              <div
+                role="status"
+                className="mt-6 flex items-start gap-2.5 rounded-lg border border-accent/40 bg-accent-soft px-4 py-3"
+              >
+                <Mail aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-accent" />
+                <p className="text-sm leading-relaxed text-ink">{t('registered.notice')}</p>
+              </div>
+            )}
             <div className="mt-8">
               <LoginForm
                 onLoginStart={() => {

@@ -165,7 +165,7 @@ In production (`APP_ENV=production`), `php artisan dev:api-key` is disabled, `/a
 
 To bootstrap the first user account, global super admin, project, and project API key:
 
-1. Obtain a session cookie and CSRF token from `GET /api/v1/auth/csrf`, then register the initial user and company through `POST /api/v1/auth/register` and verify the user's email address (see [Authentication reference](../reference/authentication.md)).
+1. Obtain a session cookie and CSRF token from `GET /api/v1/auth/csrf`, register the initial user and company through `POST /api/v1/auth/register`, verify the user's email address via the signed verification link, and then sign in through `POST /api/v1/auth/login` to establish an authenticated human session (see [Authentication reference](../reference/authentication.md)).
 2. Grant the first global `super admin` flag to that existing user by running the audited administrative command inside a running `control-plane` (`CONTAINER_ROLE=app`) container:
 
    ```bash

@@ -67,7 +67,7 @@ describe('Register Auth endpoint', function (): void {
             ->and($event->metadata)->toBe(['role' => 'admin', 'company_created' => true]);
     });
 
-    it('logs the new account into a real session after registration', function (): void {
+    it('keeps the new account logged out with a real cookie and csrf session', function (): void {
         Notification::fake();
         $this->useDatabaseSessionsWithCsrf();
         $this->bootstrapHumanSession();
@@ -81,8 +81,13 @@ describe('Register Auth endpoint', function (): void {
         ])->assertCreated();
 
         $this->getWithHumanSession('/api/v1/auth/me')
-            ->assertOk()
-            ->assertJsonPath('data.email', 'session.person@example.com');
+            ->assertUnauthorized();
+
+        $user = User::query()->where('email', 'session.person@example.com')->sole();
+
+        $this->assertGuest('web');
+        $this->assertDatabaseMissing('sessions', ['user_id' => $user->getKey()]);
+        Notification::assertSentTo($user, VerifyEmail::class);
     });
 
     it('rejects a case-insensitive duplicate email and creates no extra company', function (): void {

@@ -141,13 +141,14 @@ Route::group(['prefix' => 'v1'], function () {
             Route::post('/password/forgot', ForgotPasswordAuthAction::class);
             Route::post('/password/reset', ResetPasswordAuthAction::class);
 
+            Route::get('/email/verify/{id}/{hash}', VerifyEmailAuthAction::class)
+                ->middleware('signed')
+                ->name('verification.verify');
+
             Route::group(['middleware' => ['auth:web', 'auth.session']], function (): void {
                 Route::delete('/session', DestroySessionAuthAction::class);
                 Route::get('/me', MeAuthAction::class);
                 Route::post('/email/verification-notification', SendEmailVerificationNotificationAuthAction::class);
-                Route::get('/email/verify/{id}/{hash}', VerifyEmailAuthAction::class)
-                    ->middleware('signed')
-                    ->name('verification.verify');
             });
         });
     });

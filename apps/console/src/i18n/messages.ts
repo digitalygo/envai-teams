@@ -15,6 +15,7 @@ import skills from '../../messages/it/skills.json';
 import teams from '../../messages/it/teams.json';
 import testChat from '../../messages/it/test-chat.json';
 import tenancy from '../../messages/it/tenancy.json';
+import verifyEmail from '../../messages/it/verify-email.json';
 import workspaces from '../../messages/it/workspaces.json';
 
 export const locale = 'it';
@@ -38,6 +39,7 @@ export const messages = {
   filesystem,
   apikeys,
   billing,
+  verifyEmail,
 };
 
 export type Messages = typeof messages;

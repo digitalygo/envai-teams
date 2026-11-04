@@ -282,6 +282,46 @@ describe('OpenAPI contract', function (): void {
             ->and($projectHeader['name'])->toBe('X-Envai-Project-Id');
     });
 
+    it('documents guest email verification with a minimal confirmed result', function (): void {
+        foreach (['docs', 'contracts'] as $copy) {
+            $document = openApiDocument($copy);
+            $operation = $document['paths']['/auth/email/verify/{id}/{hash}']['get'];
+            $parameters = $document['components']['parameters'];
+            $schema = $document['components']['schemas']['EmailVerificationResource'];
+
+            expect($operation['security'])->toBe([])
+                ->and(array_column($operation['parameters'], '$ref'))->toBe([
+                    '#/components/parameters/EmailVerificationId',
+                    '#/components/parameters/EmailVerificationHash',
+                    '#/components/parameters/EmailVerificationExpires',
+                    '#/components/parameters/EmailVerificationSignature',
+                ])
+                ->and($parameters['EmailVerificationId']['schema']['pattern'])->toBe('^usr_[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$')
+                ->and($parameters['EmailVerificationId']['schema']['example'])->toBe('usr_01ARZ3NDEKTSV4RRFFQ69G5FAV')
+                ->and($parameters['EmailVerificationHash']['schema']['pattern'])->toBe('^[0-9a-f]{40}$')
+                ->and($parameters['EmailVerificationExpires']['in'])->toBe('query')
+                ->and($parameters['EmailVerificationExpires']['required'])->toBeTrue()
+                ->and($parameters['EmailVerificationExpires']['schema']['type'])->toBe('integer')
+                ->and($parameters['EmailVerificationSignature']['in'])->toBe('query')
+                ->and($parameters['EmailVerificationSignature']['required'])->toBeTrue()
+                ->and($parameters['EmailVerificationSignature']['schema']['pattern'])->toBe('^[0-9a-f]{64}$')
+                ->and($operation['responses']['200']['content']['application/json']['schema']['$ref'])
+                ->toBe('#/components/schemas/EmailVerificationResource')
+                ->and($schema['additionalProperties'])->toBeFalse()
+                ->and($schema['required'])->toBe(['data'])
+                ->and($schema['properties']['data']['additionalProperties'])->toBeFalse()
+                ->and($schema['properties']['data']['required'])->toBe(['email_verified'])
+                ->and($schema['properties']['data']['properties'])->toHaveCount(1)
+                ->and($schema['properties']['data']['properties']['email_verified']['const'])->toBeTrue();
+
+            expect($document['paths']['/auth/register']['post']['security'])->toBe([])
+                ->and($document['paths']['/auth/register']['post']['description'])->toContain('does not authenticate')
+                ->and($document['paths']['/auth/register']['post']['responses']['201']['description'])->toContain('not authenticated')
+                ->and($document['paths']['/auth/email/verification-notification']['post']['security'])->toBe([['session' => []]])
+                ->and($document['paths']['/auth/email/verification-notification']['post']['responses'])->toHaveKey('419');
+        }
+    });
+
     it('keeps the tenancy resource shapes aligned with the runtime', function (): void {
         $document = openApiDocument('contracts');
         $schemas = $document['components']['schemas'];

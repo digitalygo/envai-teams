@@ -6,6 +6,7 @@ import { RegisterView } from '@/components/register/register-view';
 import { ApiError } from '@/lib/api/errors';
 import type { AuthUser } from '@/lib/auth/schemas';
 import { registerAccount, fetchMe } from '@/lib/auth/service';
+import { sessionQueryKey } from '@/lib/auth/hooks';
 import { renderWithProviders, testUser } from './helpers';
 
 const { replaceMock } = vi.hoisted(() => ({ replaceMock: vi.fn() }));
@@ -160,14 +161,14 @@ describe('RegisterView', () => {
     expect(mockedRegisterAccount).not.toHaveBeenCalled();
   });
 
-  it('registers with the mapped payload and lands on the account page', async () => {
+  it('registers with the mapped payload and lands on the login page without an active session', async () => {
     const user = userEvent.setup();
     mockedRegisterAccount.mockResolvedValue(testUser);
-    renderWithProviders(<RegisterView />);
+    const { queryClient } = renderWithProviders(<RegisterView />);
 
     await fillAndSubmit(user);
 
-    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith('/account'));
+    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith('/login?registered=1'));
     expect(mockedRegisterAccount).toHaveBeenCalledWith({
       name: 'Ada Lovelace',
       email: 'ada@example.com',
@@ -177,6 +178,7 @@ describe('RegisterView', () => {
     });
     expect(screen.getByLabelText(registrationMessages.fields.name.label)).toHaveValue('');
     expect(screen.getByLabelText(registrationMessages.fields.password.label)).toHaveValue('');
+    expect(queryClient.getQueryData(sessionQueryKey)).toBeUndefined();
   });
 
   it('disables the submit button and announces progress while pending', async () => {
@@ -192,7 +194,18 @@ describe('RegisterView', () => {
     expect(submit).toHaveAttribute('aria-busy', 'true');
     expect(screen.getByRole('status')).toHaveTextContent(registrationMessages.submitting);
     pending.resolve(testUser);
-    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith('/account'));
+    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith('/login?registered=1'));
+  });
+
+  it('never seeds the session from the signup response', async () => {
+    const user = userEvent.setup();
+    mockedRegisterAccount.mockResolvedValue(testUser);
+    const { queryClient } = renderWithProviders(<RegisterView />);
+
+    await fillAndSubmit(user);
+    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith('/login?registered=1'));
+
+    expect(queryClient.getQueryData(sessionQueryKey)).toBeUndefined();
   });
 
   it('maps a duplicate email to the field error and keeps the alert generic', async () => {
@@ -255,7 +268,7 @@ describe('RegisterView', () => {
 
     expect(mockedRegisterAccount).toHaveBeenCalledTimes(1);
     pending.resolve(testUser);
-    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith('/account'));
+    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith('/login?registered=1'));
   });
 
   it('keeps the typed password through the visibility toggles and out of the output', async () => {

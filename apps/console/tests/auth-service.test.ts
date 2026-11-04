@@ -9,9 +9,15 @@ import {
   registerAccount,
   registerFromInvitation,
   sendEmailVerificationNotification,
+  verifyEmailFromSignedUrl,
 } from '@/lib/auth/service';
 import { testUser } from './helpers';
 import { createMockApi, headerValue, type MockRoute, type RecordedRequest } from './mock-api';
+import {
+  signedVerificationUrl,
+  unsignedVerificationUrl,
+  verificationSignatureFor,
+} from './email-verification-fixtures';
 
 const originalAdapter = apiClient.defaults.adapter;
 
@@ -339,6 +345,65 @@ const validPublicRegistration = {
   password: 'secret-value',
   password_confirmation: 'secret-value',
 };
+
+describe('verifyEmailFromSignedUrl', () => {
+  const verificationOrigin = 'http://localhost:3000';
+  const signature = verificationSignatureFor(unsignedVerificationUrl(verificationOrigin));
+  const signedUrl = signedVerificationUrl(verificationOrigin);
+
+  it('gets the exact signed url bytes and resolves on the minimal envelope', async () => {
+    const { requests } = useRoutes([
+      { method: 'get', url: signedUrl, status: 200, data: { data: { email_verified: true } } },
+    ]);
+
+    await expect(verifyEmailFromSignedUrl(signedUrl)).resolves.toBeUndefined();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.method).toBe('get');
+    expect(requests[0]?.url).toBe(signedUrl);
+    assertCommonHeaders(requests[0] as RecordedRequest);
+  });
+
+  it('rejects wrong statuses and malformed verification payloads as server errors', async () => {
+    useRoutes([
+      { method: 'get', url: signedUrl, status: 201, data: { data: { email_verified: true } } },
+    ]);
+    await expect(verifyEmailFromSignedUrl(signedUrl)).rejects.toMatchObject({ kind: 'server' });
+
+    useRoutes([
+      { method: 'get', url: signedUrl, status: 200, data: { data: { email_verified: false } } },
+    ]);
+    await expect(verifyEmailFromSignedUrl(signedUrl)).rejects.toMatchObject({ kind: 'server' });
+
+    useRoutes([{ method: 'get', url: signedUrl, status: 200, data: { data: {} } }]);
+    await expect(verifyEmailFromSignedUrl(signedUrl)).rejects.toMatchObject({ kind: 'server' });
+  });
+
+  it('maps rejected links to forbidden and failures to server errors without leaking the signature', async () => {
+    useRoutes([
+      {
+        method: 'get',
+        url: signedUrl,
+        status: 403,
+        data: { error: { type: 'invalid_signature' } },
+      },
+    ]);
+
+    const forbidden = await verifyEmailFromSignedUrl(signedUrl).catch((error: unknown) => error);
+    expect(forbidden).toMatchObject({ kind: 'forbidden', status: 403 });
+    expect(JSON.stringify(forbidden)).not.toContain(signature);
+
+    useRoutes([
+      { method: 'get', url: signedUrl, status: 500, data: { error: { type: 'server_error' } } },
+    ]);
+    await expect(verifyEmailFromSignedUrl(signedUrl)).rejects.toMatchObject({ kind: 'server' });
+  });
+
+  it('maps unreachable verification endpoints to network errors', async () => {
+    useRoutes([]);
+
+    await expect(verifyEmailFromSignedUrl(signedUrl)).rejects.toMatchObject({ kind: 'network' });
+  });
+});
 
 describe('registerAccount', () => {
   it('fetches a fresh csrf token and posts the registration payload', async () => {

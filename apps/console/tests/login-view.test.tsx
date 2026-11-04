@@ -264,6 +264,26 @@ describe('LoginView', () => {
     );
     expect(screen.getByText(loginMessages.register.prompt)).toBeInTheDocument();
   });
+
+  it('shows the check email notice from the registration flag without personal data', async () => {
+    window.history.replaceState(null, '', '/login?registered=1');
+    const { container } = renderWithProviders(<LoginView />);
+
+    const notice = await screen.findByText(loginMessages.registered.notice);
+    expect(notice.closest('[role="status"]')).not.toBeNull();
+    expect(container.textContent).not.toContain('ada@example.com');
+    expect(container.textContent).not.toContain('secret-value');
+  });
+
+  it('shows no registration notice without the exact query flag', () => {
+    window.history.replaceState(null, '', '/login?registered=0');
+    const { rerender } = renderWithProviders(<LoginView />);
+    expect(screen.queryByText(loginMessages.registered.notice)).toBeNull();
+
+    window.history.replaceState(null, '', '/login');
+    rerender(<LoginView />);
+    expect(screen.queryByText(loginMessages.registered.notice)).toBeNull();
+  });
 });
 
 describe('LoginForm inline usage', () => {

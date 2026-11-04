@@ -17,6 +17,10 @@ export const csrfEnvelopeSchema = z.object({
   data: z.object({ csrf_token: z.string().min(1) }),
 });
 
+export const emailVerificationEnvelopeSchema = z.object({
+  data: z.object({ email_verified: z.boolean() }),
+});
+
 export const loginEmailSchema = z.email();
 
 export const loginCredentialsSchema = z.object({

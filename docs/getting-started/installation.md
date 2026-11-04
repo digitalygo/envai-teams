@@ -153,7 +153,7 @@ make COMPOSE="podman compose" DC="podman compose exec" artisan ARGS="dev:api-key
 
 Running `dev:api-key` again without `--email` creates a brand-new user account, company, and project. Because agents, teams, workspaces, client tools, and chats are strictly scoped to their owning project (`project_id`), resources created under one project's key are not accessible to a different project's key (`404 Not Found` on route lookups or `422 Unprocessable Entity` on body references; see [Errors reference](../reference/errors.md)). To issue an additional key for the same local project later, pass `--email=<printed-email>` inside `ARGS`.
 
-In non-local environments, `dev:api-key` is disabled; create a user and company via `POST /api/v1/auth/register`, verify the email, create a project via `POST /api/v1/companies/{company}/projects`, and mint keys via `POST /api/v1/api-keys` with `X-Envai-Project-Id` (see [Authentication reference](../reference/authentication.md) and [Production deployment](../self-hosting/deployment.md)).
+In non-local environments, `dev:api-key` is disabled; create a user and company via `POST /api/v1/auth/register`, verify the email address, sign in via `POST /api/v1/auth/login`, create a project via `POST /api/v1/companies/{company}/projects`, and mint keys via `POST /api/v1/api-keys` with `X-Envai-Project-Id` (see [Authentication reference](../reference/authentication.md) and [Production deployment](../self-hosting/deployment.md)).
 
 Export `BASE_URL` (the full origin without `/api/v1`, matching `EDGE_PORT` if you changed it) and store your `envai_sk_...` token (without the `Bearer` word or quotes) in `ENVAI_API_KEY`:
 

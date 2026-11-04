@@ -88,7 +88,9 @@ test.describe('registration page', () => {
     expect(requestsTo(requests, '/auth/csrf')).toHaveLength(0);
   });
 
-  test('registers with a fresh csrf token and lands on the account page', async ({ page }) => {
+  test('registers without opening a session and lands on the login page with the check email notice', async ({
+    page,
+  }) => {
     const requests: LoggedRequest[] = [];
     await mockAuthOnboardingApi(page, {
       requests,
@@ -100,7 +102,13 @@ test.describe('registration page', () => {
     await fillRegistrationForm(page);
     await page.getByRole('button', { name: 'Crea account' }).click();
 
-    await expect(page).toHaveURL(/\/console\/account\/?(\?.*)?$/);
+    await expect(page).toHaveURL(/\/console\/login\/\?registered=1$/);
+    await expect(page.getByRole('heading', { level: 1, name: 'Accedi' })).toBeVisible();
+    await expect(
+      page.getByText(
+        'Registrazione completata. Controlla la tua casella di posta e conferma il tuo indirizzo email per poter accedere.',
+      ),
+    ).toBeVisible();
 
     const csrfRequest = requestsTo(requests, '/auth/csrf')[0];
     const registerRequest = requestsTo(requests, '/auth/register')[0];
@@ -178,7 +186,9 @@ test.describe('registration page', () => {
     await expect(page.getByLabel('Password', { exact: true })).toHaveAttribute('type', 'password');
   });
 
-  test('persists nothing and calls no paid endpoint after registration', async ({ page }) => {
+  test('persists nothing, opens no session and calls no paid endpoint after registration', async ({
+    page,
+  }) => {
     const requests: LoggedRequest[] = [];
     await mockAuthOnboardingApi(page, {
       requests,
@@ -190,8 +200,16 @@ test.describe('registration page', () => {
     await fillRegistrationForm(page);
     await page.getByRole('button', { name: 'Crea account' }).click();
 
-    await expect(page).toHaveURL(/\/console\/account\/?(\?.*)?$/);
-    await expect(page.getByText(demoUser.name).first()).toBeVisible();
+    await expect(page).toHaveURL(/\/console\/login\/\?registered=1$/);
+    await expect(page.getByRole('heading', { level: 1, name: 'Accedi' })).toBeVisible();
+    await expect(
+      page.getByText(
+        'Registrazione completata. Controlla la tua casella di posta e conferma il tuo indirizzo email per poter accedere.',
+      ),
+    ).toBeVisible();
+    await expect(page.getByText(demoUser.name)).toHaveCount(0);
+    expect(requestsTo(requests, '/auth/me').length).toBeGreaterThanOrEqual(1);
+    expect(await page.content()).not.toContain('ada@example.com');
 
     const storage = await page.evaluate(() => ({
       local: window.localStorage.length,

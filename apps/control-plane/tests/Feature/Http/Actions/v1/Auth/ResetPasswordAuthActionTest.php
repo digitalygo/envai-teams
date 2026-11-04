@@ -84,14 +84,16 @@ describe('ResetPassword Auth endpoint', function (): void {
             ])->assertCreated();
 
             $user = User::query()->where('email', 'session.person@example.com')->sole();
+
+            $this->getWithHumanSession('/api/v1/auth/me')->assertUnauthorized();
         } else {
             $user = User::factory()->create(['password' => Hash::make('old-password')]);
-
-            $this->postWithHumanCsrf('/api/v1/auth/login', [
-                'email' => $user->email,
-                'password' => 'old-password',
-            ])->assertOk();
         }
+
+        $this->postWithHumanCsrf('/api/v1/auth/login', [
+            'email' => $user->email,
+            'password' => 'old-password',
+        ])->assertOk();
 
         expect(Auth::getDefaultDriver())->toBe('api-key');
 
@@ -114,7 +116,7 @@ describe('ResetPassword Auth endpoint', function (): void {
             ->assertJsonPath('error.type', 'unauthenticated');
     })->with([
         'login' => 'login',
-        'registration' => 'registration',
+        'registration then login' => 'registration',
     ]);
 
     it('allows only one concurrent password reset token consumption', function (): void {

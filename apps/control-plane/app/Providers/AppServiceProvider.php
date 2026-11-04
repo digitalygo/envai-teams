@@ -40,6 +40,7 @@ use Illuminate\Auth\Notifications\ResetPassword;
 use Illuminate\Auth\Notifications\VerifyEmail;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Http\Request;
+use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
@@ -87,14 +88,20 @@ final class AppServiceProvider extends ServiceProvider
             }
         });
 
-        VerifyEmail::createUrlUsing(static fn (User $user): string => URL::temporarySignedRoute(
+        VerifyEmail::createUrlUsing(static fn (User $user): string => url('/console/verify-email/').'#verification_url='.rawurlencode(URL::temporarySignedRoute(
             'verification.verify',
             now()->addMinutes((int) config('auth.verification.expire', 60)),
             [
                 'id' => $user->getKey(),
                 'hash' => sha1($user->getEmailForVerification()),
             ],
-        ));
+        )));
+
+        VerifyEmail::toMailUsing(static fn (User $user, string $verificationUrl): MailMessage => (new MailMessage)
+            ->subject('Verify your email for Envai Teams')
+            ->from((string) config('mail.from.address'), 'Envai Teams')
+            ->view('emails.auth.verify-email', ['verificationUrl' => $verificationUrl])
+            ->text('emails.auth.verify-email-text', ['verificationUrl' => $verificationUrl]));
 
         ResetPassword::createUrlUsing(static function (User $user, string $token): string {
             $baseUrl = (string) (config('envai.auth.password_reset_url') ?: url('/reset-password'));

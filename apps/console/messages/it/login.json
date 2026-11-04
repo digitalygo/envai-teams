@@ -17,6 +17,9 @@
   },
   "submit": "Accedi",
   "submitting": "Accesso in corso",
+  "registered": {
+    "notice": "Registrazione completata. Controlla la tua casella di posta e conferma il tuo indirizzo email per poter accedere."
+  },
   "register": {
     "prompt": "Non hai un account?",
     "link": "Registrati"

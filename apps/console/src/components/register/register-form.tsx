@@ -124,7 +124,7 @@ export function RegisterForm() {
           password: '',
           passwordConfirmation: '',
         });
-        router.replace('/account');
+        router.replace('/login?registered=1');
       },
       onError: (error: ApiError) => {
         if (error.kind === 'validation') {

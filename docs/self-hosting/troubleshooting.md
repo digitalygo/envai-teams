@@ -113,7 +113,7 @@ For HTTP status codes and error payload shapes returned to API clients, see [Err
 
 - **Symptom**: Running `php artisan dev:api-key` returns exit code `1` with an environment error.
 - **Cause**: `DevApiKey` is restricted to `APP_ENV=local` and `APP_ENV=testing`.
-- **Fix**: In non-local environments, register a user and company via `POST /api/v1/auth/register` (with CSRF from `GET /api/v1/auth/csrf`), verify the email address, create a project via `POST /api/v1/companies/{company}/projects`, and create your project API key via `POST /api/v1/api-keys` with `X-Envai-Project-Id` (see [Authentication reference](../reference/authentication.md) and [Production deployment](deployment.md)).
+- **Fix**: In non-local environments, register a user and company via `POST /api/v1/auth/register` (with CSRF from `GET /api/v1/auth/csrf`), verify the email address, sign in via `POST /api/v1/auth/login`, create a project via `POST /api/v1/companies/{company}/projects`, and create your project API key via `POST /api/v1/api-keys` with `X-Envai-Project-Id` (see [Authentication reference](../reference/authentication.md) and [Production deployment](deployment.md)).
 
 ### Created agents, teams, workspaces, or chats are not accessible
 

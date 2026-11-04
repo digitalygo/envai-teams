@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace App\Actions\v1\Auth;
 
 use App\Http\Requests\v1\Auth\VerifyEmailAuthRequest;
-use App\Http\Resources\v1\Auth\UserResource;
 use App\Models\User;
 use App\Services\Audit\AuditLogger;
 use Illuminate\Auth\Events\Verified;
@@ -21,10 +20,12 @@ final class VerifyEmailAuthAction
         private readonly AuditLogger $audit,
     ) {}
 
-    public function handle(User $user, string $id, string $hash): User
+    public function handle(string $id, string $hash): User
     {
-        if ($user->getKey() !== $id || ! hash_equals(sha1($user->getEmailForVerification()), $hash)) {
-            throw new AccessDeniedHttpException('This email verification link is invalid for the authenticated user.');
+        $user = User::query()->find($id);
+
+        if (! $user instanceof User || ! hash_equals(sha1((string) $user->getEmailForVerification()), $hash)) {
+            throw new AccessDeniedHttpException('This email verification link is invalid.');
         }
 
         $alreadyVerified = $user->hasVerifiedEmail();
@@ -50,9 +51,12 @@ final class VerifyEmailAuthAction
 
     public function asController(VerifyEmailAuthRequest $request, string $id, string $hash): JsonResponse
     {
-        $user = $request->user();
-        assert($user instanceof User);
+        $this->handle($id, $hash);
 
-        return (new UserResource($this->handle($user, $id, $hash)))->response();
+        return response()->json([
+            'data' => [
+                'email_verified' => true,
+            ],
+        ]);
     }
 }

@@ -89,9 +89,6 @@ export async function mockAuthOnboardingApi(
   await page.route('**/api/v1/auth/register', async (route) => {
     logRequest(route.request(), options.requests);
     await fulfill(route, registerStub);
-    if (registerStub.status >= 200 && registerStub.status < 300) {
-      sessionActive = true;
-    }
   });
 
   await page.route('**/api/v1/auth/register-from-invitation', async (route) => {
