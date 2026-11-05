@@ -38,3 +38,23 @@ A `request_id` can be admitted only once for a caller and chat, including across
 An unavailable admission store returns HTTP 503 with `classification_admission_failed` before a provider call. Provider failures return HTTP 502; malformed answers use `classification_invalid_response`, and transport ambiguity or pending usage uses `classification_outcome_unknown`. An accounting-close failure also reports `classification_outcome_unknown` with HTTP 503. A failure after admission reserves the request identifier. Response loss or a crash may leave the outcome uncertain; the service never automatically repeats paid work. Resolve that uncertainty before explicitly creating a new classification request identifier. A technical retry must reuse the saved phase output and must not rerun the phase team.
 
 The accounting origin ID is `cls_` followed by the first 144 bits of SHA-256 in hexadecimal (40 characters total). The hash binds the authenticated user, chat and request ID with NUL separators. This fits both existing `origin_id` columns without a schema change; retries preserve the same identity.
+
+## Finite workflow choices
+
+With `finite_choice_classification`, `POST /api/v1/atp/v3/chats/{chat_id}/classify-choice` selects one explicitly defined workflow branch. Authentication, admission, accounting, body limit and error semantics are identical to phase classification. It does not execute tools or open a turn.
+
+```json
+{
+  "request_id": "workflow_17-branch_2",
+  "context": {"outputs": ["The complete previous output"]},
+  "question": "Which branch can proceed from these results?",
+  "choices": [
+    {"label": "review", "description": "Further review is required"},
+    {"label": "ready", "description": "The result is ready for delivery"}
+  ]
+}
+```
+
+Supply 2 to 32 choices with unique exact labels. Each label is 1 to 128 bytes, without surrounding whitespace or control characters; descriptions are nonempty and at most 4096 bytes. The question is nonempty and at most 8192 bytes, and context is any non-null JSON value. No context is summarized or truncated. The successful response is `{"choice":"ready","model":"openai/gpt-6-luna-decisions","request_id":"workflow_17-branch_2","invocation_id":"ainv_..."}`. `choice` must exactly match one requested label; an invented label or invalid probability schema fails with HTTP 502. The configured Decisions adapter disables model fallback.
+
+Choice admission uses a separate request-ID namespace from binary phase classification. Its 40-character accounting origin hashes `choice`, user, chat and request ID with NUL separators. Exact retry returns HTTP 409 rather than replaying the provider call or response. Save the returned choice before advancing the workflow. Classification failure or uncertainty must pause the workflow; do not silently select a branch.

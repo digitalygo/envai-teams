@@ -18,8 +18,9 @@ var (
 )
 
 type Delivery struct {
+	StrictModel  bool   `json:"strict_model,omitempty"`
 	EventID      string `json:"event_id"`
-	OriginTurnID string `json:"origin_turn_id"`
+	OriginTurnID string `json:"origin_turn_id,omitempty"`
 	TaskID       string `json:"task_id"`
 	Status       string `json:"status"`
 	Output       string `json:"output"`
@@ -61,7 +62,7 @@ func (c *Chat) deliverForJob(ctx context.Context, d Delivery, internal bool, job
 	if err := ctx.Err(); err != nil {
 		return DeliveryReceipt{}, err
 	}
-	if strings.TrimSpace(d.EventID) == "" || d.OriginTurnID == "" || d.TaskID == "" {
+	if strings.TrimSpace(d.EventID) == "" || d.TaskID == "" {
 		return DeliveryReceipt{}, ErrInvalidDelivery
 	}
 	switch d.Status {
@@ -87,11 +88,11 @@ func (c *Chat) deliverForJob(ctx context.Context, d Delivery, internal bool, job
 		receipt.Duplicate = true
 		return receipt, nil
 	}
-	if task := c.tasks[d.TaskID]; task != nil && (task.Status == "cancelled" || task.OriginTurnID != d.OriginTurnID) {
+	if task := c.tasks[d.TaskID]; task != nil && (task.Status == "cancelled" || (job == nil && task.OriginTurnID != d.OriginTurnID)) {
 		c.mu.Unlock()
 		return DeliveryReceipt{}, ErrInvalidDelivery
 	}
-	if !c.knownTurns[d.OriginTurnID] {
+	if d.OriginTurnID != "" && !c.knownTurns[d.OriginTurnID] {
 		c.mu.Unlock()
 		return DeliveryReceipt{}, ErrInvalidDelivery
 	}
@@ -103,7 +104,7 @@ func (c *Chat) deliverForJob(ctx context.Context, d Delivery, internal bool, job
 		c.deliveries = make(map[string]*deliveryRecord)
 	}
 	receipt := DeliveryReceipt{EventID: d.EventID, Status: "queued"}
-	strictModel := c.strictTurns[d.OriginTurnID]
+	strictModel := d.StrictModel || c.strictTurns[d.OriginTurnID]
 	if job != nil {
 		strictModel = job.strictModel
 	}

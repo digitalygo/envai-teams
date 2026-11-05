@@ -162,6 +162,8 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 	r.Post("/api/v1/atp/v3/chats/{chat_id}/deliveries", authMW.Wrap(bodyLimit(http.HandlerFunc(api.deliverChat))).ServeHTTP)
 	r.Post("/api/v1/atp/v3/chats/{chat_id}/delegations", authMW.Wrap(bodyLimit(http.HandlerFunc(api.delegateChat))).ServeHTTP)
 	r.Post("/api/v1/atp/v3/chats/{chat_id}/classify-phase", authMW.Wrap(bodyLimit(http.HandlerFunc(api.classifyPhase))).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/classify-choice", authMW.Wrap(bodyLimit(http.HandlerFunc(api.classifyChoice))).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/jobs", authMW.Wrap(bodyLimit(http.HandlerFunc(api.startJob))).ServeHTTP)
 	r.Get("/api/v1/atp/v3/capabilities", authMW.Wrap(http.HandlerFunc(api.capabilities)).ServeHTTP)
 
 	return r, mgr, nil

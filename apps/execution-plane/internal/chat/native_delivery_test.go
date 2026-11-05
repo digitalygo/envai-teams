@@ -317,7 +317,7 @@ func TestNativeDeliveryValidationAndCapacity(t *testing.T) {
 	}
 	defer close(p.release)
 	valid := Delivery{EventID: "evt", OriginTurnID: c.TurnID(), TaskID: "task", Status: "completed", Output: "result"}
-	for _, mutation := range []func(*Delivery){func(d *Delivery) { d.EventID = " " }, func(d *Delivery) { d.TaskID = "" }, func(d *Delivery) { d.OriginTurnID = "" }, func(d *Delivery) { d.Status = "running" }} {
+	for _, mutation := range []func(*Delivery){func(d *Delivery) { d.EventID = " " }, func(d *Delivery) { d.TaskID = "" }, func(d *Delivery) { d.OriginTurnID = "unknown" }, func(d *Delivery) { d.Status = "running" }} {
 		d := valid
 		mutation(&d)
 		if _, err := c.Deliver(context.Background(), d); !errors.Is(err, ErrInvalidDelivery) {

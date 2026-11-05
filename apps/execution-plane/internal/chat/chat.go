@@ -27,6 +27,7 @@ const subscriberBuffer = 256
 // passed. All methods are safe for concurrent use.
 type Chat struct {
 	jobs            map[string]*delegatedJob
+	jobAdmissions   map[string]jobAdmission
 	turnJobs        map[string]*delegatedJob
 	deliveryMu      sync.Mutex
 	deliveries      map[string]*deliveryRecord

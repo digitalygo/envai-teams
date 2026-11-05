@@ -20,6 +20,7 @@ import (
 func nativeRequest(a *api, method, path, body, userID string) *httptest.ResponseRecorder {
 	router := chi.NewRouter()
 	router.Post("/api/v1/atp/v3/chats/{chat_id}/deliveries", a.deliverChat)
+	router.Post("/api/v1/atp/v3/chats/{chat_id}/jobs", a.startJob)
 	router.Post("/api/v1/atp/v3/chats/{chat_id}/delegations", a.delegateChat)
 	router.Get("/api/v1/atp/v3/chats/{chat_id}/tasks/{task_id}", a.taskChat)
 	router.Post("/api/v1/atp/v3/chats/{chat_id}/tasks/{task_id}/cancel", a.cancelTaskChat)

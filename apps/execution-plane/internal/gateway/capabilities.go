@@ -56,7 +56,7 @@ func CapabilitiesWithExtensions(version int, nativeTasks bool) CapabilitiesRespo
 		if nativeTasks {
 			response.EventTypes = append(response.EventTypes, "task.started", "task.event", "task.completed", "task.failed", "task.cancelled", "chat.delivery.queued", "chat.delivery.delivered")
 			response.Families = append(response.Families, "task")
-			response.Features = append(response.Features, "detached_background", "native_deliveries", "cross_team_delegation", "phase_classification", "delegated_job_lifecycle", "delegation_notify_origin", "strict_model")
+			response.Features = append(response.Features, "detached_background", "native_deliveries", "cross_team_delegation", "phase_classification", "finite_choice_classification", "independent_jobs", "originless_deliveries", "delegated_job_lifecycle", "delegation_notify_origin", "strict_model")
 		}
 		if os.Getenv("CHAT_ATTACHMENTS_ENABLED") == "true" {
 			response.Features = append(response.Features, "chat_attachments", "chat_attachment_originals")

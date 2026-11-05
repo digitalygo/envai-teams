@@ -698,7 +698,8 @@ Late provider-cost reconciliation can advance the completion's current `usage_co
 
 Contract 3 capabilities include `detached_background`, `native_deliveries`,
 `cross_team_delegation`, `delegated_job_lifecycle`, `delegation_notify_origin` and
-`phase_classification`.
+`phase_classification`, `finite_choice_classification`, `independent_jobs` and
+`originless_deliveries`.
 Workflow consumers must require `delegated_job_lifecycle` before relying on final
 delegated-job outcomes. `cross_team_delegation` alone does not establish that job
 boundary. The feature is additive within contract 3. The machine-readable integration
@@ -767,7 +768,13 @@ task result and decide when to send their own native delivery to the CEO. Omitte
 effective boolean for an existing event ID returns 409.
 
 `POST /chats/{chat_id}/deliveries` accepts external workflow results with
-`workspace_id`, `event_id`, `origin_turn_id`, `task_id`, `status` and `output`.
+`workspace_id`, `event_id`, `task_id`, `status` and `output`, with optional
+`origin_turn_id` and `strict_model`. With `originless_deliveries`, omission of the
+origin permits the first notification in a newly created owned chat. When supplied,
+the origin must be known to this resident chat. Strict model true requires the
+configured root model when the delivery is admitted; a referenced strict origin
+cannot be downgraded by false or omission. An unavailable model fails the receipt
+without inference or tools.
 Status is `completed`, `blocked`, `failed` or `cancelled`. The known origin turn
 correlates the result; it need not still be active. The server returns 202 and a
 receipt with status `queued`, `delivered`, `cancelled` or `failed`. A cancelled
@@ -780,6 +787,26 @@ system-input turn. A busy chat queues the result until its terminal boundary, th
 starts a new turn with the result. `chat.delivery.queued` acknowledges enqueueing;
 `chat.delivery.delivered` supplies the new `delivery_turn_id`. The old origin turn
 is never reopened.
+
+With `independent_jobs`, `POST /chats/{chat_id}/jobs` admits a native job in an
+owned workflow execution chat without a parent turn or user conversation. Supply
+`workspace_id`, `request_id`, `prompt` and optional `strict_model` (default false).
+The 202 receipt contains `task_id` and the initial coordinator `turn_id`. Its root
+task snapshot and terminal event use an empty `origin_turn_id`. The native
+cohort and synthesis lifecycle above applies unchanged. Follow `task.completed`
+or GET task for the full final output and `result_turn_id`; the first turn terminal
+is only an acknowledgment if children remain. Keep this execution chat's SSE open
+for root and detached client-tool requests. No result notification automatically
+wakes another chat. A workflow manager can later create an owned notification chat
+and deliver the final output natively with no origin turn.
+
+An independent job's identical `request_id` and payload return the same receipt
+while resident. A changed prompt or strict policy conflicts with HTTP 409; a busy
+chat also returns 409. Strict policy is checked before admission and preserved for
+synthesis. Cancellation uses the existing task endpoint with optional subtree.
+Request IDs are nonempty and limited to 128 bytes; prompts are nonempty and the
+request body limit is 1 MiB. These jobs use the same resident recovery boundaries
+as delegated jobs, not durable exactly-once execution.
 
 Delivery receipts, deduplication, known-origin correlations and task status are
 retained only while the chat remains resident in the gateway. `GET

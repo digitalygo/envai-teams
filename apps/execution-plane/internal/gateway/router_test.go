@@ -40,6 +40,8 @@ func TestRouterStatusCodes(t *testing.T) {
 		{"delegation unauthenticated", http.MethodPost, "/api/v1/atp/v3/chats/cht_x/delegations", http.StatusUnauthorized},
 		{"task status unauthenticated", http.MethodGet, "/api/v1/atp/v3/chats/cht_x/tasks/task_x", http.StatusUnauthorized},
 		{"task cancel unauthenticated", http.MethodPost, "/api/v1/atp/v3/chats/cht_x/tasks/task_x/cancel", http.StatusUnauthorized},
+		{"independent job unauthenticated", http.MethodPost, "/api/v1/atp/v3/chats/cht_x/jobs", http.StatusUnauthorized},
+		{"choice classification unauthenticated", http.MethodPost, "/api/v1/atp/v3/chats/cht_x/classify-choice", http.StatusUnauthorized},
 		{"classification unauthenticated", http.MethodPost, "/api/v1/atp/v3/chats/cht_x/classify-phase", http.StatusUnauthorized},
 		{"health", http.MethodGet, "/health", http.StatusOK},
 		{"legacy chat completions", http.MethodPost, "/v1/chat/completions", http.StatusNotFound},

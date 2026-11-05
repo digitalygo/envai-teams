@@ -25,6 +25,11 @@ func TestCapabilitiesExtensionNegotiation(t *testing.T) {
 		if slices.Contains(response.Families, "task") != enabled || slices.Contains(response.Features, "strict_model") != enabled || slices.Contains(response.EventTypes, "task.event") != enabled {
 			t.Fatal(response)
 		}
+		for _, feature := range []string{"finite_choice_classification", "independent_jobs", "originless_deliveries"} {
+			if slices.Contains(response.Features, feature) != enabled {
+				t.Fatalf("feature %s enabled=%v", feature, enabled)
+			}
+		}
 		if !enabled && len(response.Families) != 3 {
 			t.Fatal(response.Families)
 		}
@@ -38,7 +43,7 @@ func TestCapabilitiesExtensionNegotiation(t *testing.T) {
 }
 
 func TestExtensionAcknowledgmentOnNegotiatedRoutes(t *testing.T) {
-	for _, path := range []string{"messages", "events", "delegations", "deliveries", "tasks/task_1", "tasks/task_1/cancel", "classify-phase"} {
+	for _, path := range []string{"messages", "events", "delegations", "deliveries", "tasks/task_1", "tasks/task_1/cancel", "classify-phase", "classify-choice", "jobs"} {
 		for _, enabled := range []bool{false, true} {
 			request := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/cht_1/"+path, nil)
 			if enabled {
