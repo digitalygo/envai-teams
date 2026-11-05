@@ -242,11 +242,14 @@ export function ProjectProvider({ user, children, projectScoped = true }: Projec
     });
   }, [companyId, searchParams]);
 
-  const error = companiesQuery.error ?? projectsQuery.error ?? null;
+  const error = companiesQuery.error ?? (projectScoped ? projectsQuery.error : null);
   const requestedCompanyMissing = isExplicitlyRequested(requestedCompanyId) && companyId === null;
   const requestedProjectMissing = isExplicitlyRequested(requestedProjectId) && projectId === null;
   const status: ProjectContextStatus = (() => {
-    if (companiesQuery.isPending || (companyId !== null && projectsQuery.isPending)) {
+    if (
+      companiesQuery.isPending ||
+      (projectScoped && companyId !== null && projectsQuery.isPending)
+    ) {
       return 'loading';
     }
     if (error !== null) {

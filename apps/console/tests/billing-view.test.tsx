@@ -284,11 +284,14 @@ describe('financial role rights', () => {
     expect(screen.queryByRole('button', { name: billingMessages.topup.action })).toBeNull();
     expect(billingRequests(mock.requests, '/spend-limit')).toHaveLength(0);
     expect(screen.queryByText(billingMessages.limits.title)).toBeNull();
-    expect(
-      screen.getByRole('link', { name: billingMessages.limits.projectSettingsLink }),
-    ).toHaveAttribute(
-      'href',
-      `/settings/project?company=${testCompany.id}&project=${testProject.id}`,
+    const projectSettingsLink = screen.getByRole('link', {
+      name: billingMessages.limits.projectSettingsLink,
+    });
+    await waitFor(() =>
+      expect(projectSettingsLink).toHaveAttribute(
+        'href',
+        `/settings/project?company=${testCompany.id}&project=${testProject.id}`,
+      ),
     );
   });
 

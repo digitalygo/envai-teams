@@ -18,6 +18,8 @@ export type CompanyInvitationScope = {
   userId: string;
 };
 
+export type CompanyInvitationView = 'all' | 'open';
+
 function requireIdentifier(value: string): string {
   const identifier = value.trim();
   if (identifier === '') {
@@ -36,11 +38,16 @@ function ensurePendingCompanyInvitation(
   return invitation;
 }
 
-export function companyInvitationsQueryKey(scope: CompanyInvitationScope, page: number) {
+export function companyInvitationsQueryKey(
+  scope: CompanyInvitationScope,
+  page: number,
+  view: CompanyInvitationView = 'all',
+) {
   return managementQueryKey(
     { companyId: scope.companyId },
     'company-invitations',
     scope.userId,
+    view,
     String(page),
   );
 }
@@ -56,6 +63,7 @@ export async function listCompanyInvitations(args: {
   companyId: string;
   page: number;
   perPage?: number;
+  excludeAccepted?: boolean;
   signal?: AbortSignal;
 }): Promise<CompanyInvitationPage> {
   const companyId = requireIdentifier(args.companyId);
@@ -70,7 +78,11 @@ export async function listCompanyInvitations(args: {
   }
   const result = await readResource({
     path: `/companies/${encodeURIComponent(companyId)}/invitations`,
-    params: { page: args.page, per_page: perPage },
+    params: {
+      page: args.page,
+      per_page: perPage,
+      ...(args.excludeAccepted === true ? { exclude_accepted: 1 } : {}),
+    },
     signal: args.signal,
     schema: companyInvitationPageSchema,
   });

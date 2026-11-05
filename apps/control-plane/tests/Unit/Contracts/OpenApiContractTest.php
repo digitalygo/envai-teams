@@ -344,6 +344,25 @@ describe('OpenAPI contract', function (): void {
         expect($schemas['CleanupIntentState']['properties']['status']['enum'])->toBe(['pending', 'processing', 'completed', 'failed']);
     });
 
+    it('documents filtering accepted invitations out of the company invitation list', function (): void {
+        foreach (['docs', 'contracts'] as $copy) {
+            $document = openApiDocument($copy);
+            $parameters = $document['components']['parameters'];
+            $operation = $document['paths']['/companies/{company_id}/invitations']['get'];
+            $refs = array_column($operation['parameters'], '$ref');
+
+            expect($parameters['ExcludeAcceptedInvitationsQuery']['name'])->toBe('exclude_accepted')
+                ->and($parameters['ExcludeAcceptedInvitationsQuery']['in'])->toBe('query')
+                ->and($parameters['ExcludeAcceptedInvitationsQuery']['required'])->toBeFalse()
+                ->and($parameters['ExcludeAcceptedInvitationsQuery']['schema'])->toBe(['type' => 'integer', 'enum' => [0, 1], 'default' => 0])
+                ->and($refs)->toContain('#/components/parameters/ExcludeAcceptedInvitationsQuery')
+                ->and($operation['responses']['422']['$ref'])->toBe('#/components/responses/ValidationError');
+        }
+
+        expect(file_get_contents(OpenApiContractPath::resolve('docs')))
+            ->toBe(file_get_contents(OpenApiContractPath::resolve('contracts')));
+    });
+
     it('carries project and key provenance on the internal service endpoints without user identity', function (): void {
         $document = openApiDocument('contracts');
 

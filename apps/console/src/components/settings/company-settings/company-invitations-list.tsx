@@ -44,62 +44,87 @@ export function CompanyInvitationsList({
   };
 
   return (
-    <ul aria-label={t('listLabel')} className="flex flex-col gap-3">
-      {invitations.map((invitation) => {
-        const status = companyInvitationDisplayStatus(invitation, now);
-        const actionable = isCompanyInvitationActionable(invitation, now);
-        const badgeVariant =
-          status === 'accepted' ? 'success' : status === 'pending' ? 'accent' : 'neutral';
-        const expiration = formatDate(invitation.expires_at) ?? t('expiresUnknown');
+    <div className="overflow-hidden rounded-xl border border-border bg-surface">
+      <div className="relative overflow-x-auto">
+        <table
+          aria-label={t('listLabel')}
+          className="w-full min-w-[52rem] border-collapse text-left text-sm"
+        >
+          <thead className="border-b border-border bg-surface-muted/40 text-xs text-ink-muted">
+            <tr>
+              <th scope="col" className="px-4 py-3 font-medium">
+                {t('columns.email')}
+              </th>
+              <th scope="col" className="px-4 py-3 font-medium">
+                {t('columns.role')}
+              </th>
+              <th scope="col" className="px-4 py-3 font-medium">
+                {t('columns.status')}
+              </th>
+              <th scope="col" className="px-4 py-3 font-medium">
+                {t('columns.expires')}
+              </th>
+              <th scope="col" className="px-4 py-3">
+                <span className="sr-only">{t('columns.actions')}</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {invitations.map((invitation) => {
+              const status = companyInvitationDisplayStatus(invitation, now);
+              const actionable = isCompanyInvitationActionable(invitation, now);
+              const badgeVariant =
+                status === 'accepted' ? 'success' : status === 'pending' ? 'accent' : 'neutral';
+              const expiration = formatDate(invitation.expires_at) ?? t('expiresUnknown');
 
-        return (
-          <li key={invitation.id}>
-            <article className="flex flex-col gap-4 rounded-lg border border-border bg-surface p-4 sm:p-5">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <p className="min-w-0 break-all font-medium text-ink">{invitation.email}</p>
-                <Badge variant={badgeVariant}>{statusLabels[status]}</Badge>
-              </div>
-              <dl className="grid grid-cols-1 gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
-                <div className="flex flex-col gap-1">
-                  <dt className="text-ink-muted">{t('roleLabel')}</dt>
-                  <dd className="font-medium text-ink">{roleLabels[invitation.role]}</dd>
-                </div>
-                <div className="flex flex-col gap-1">
-                  <dt className="text-ink-muted">{t('expiresLabel')}</dt>
-                  <dd className="font-medium text-ink">{expiration}</dd>
-                </div>
-              </dl>
-              <div className="flex flex-wrap gap-3">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  aria-label={
-                    pendingResendId === invitation.id
-                      ? undefined
-                      : t('actions.resendFor', { email: invitation.email })
-                  }
-                  aria-busy={pendingResendId === invitation.id}
-                  disabled={!actionable || busy}
-                  onClick={() => onResend(invitation)}
-                >
-                  {pendingResendId === invitation.id
-                    ? t('actions.resendPending')
-                    : t('actions.resend')}
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  aria-label={t('actions.revokeFor', { email: invitation.email })}
-                  disabled={!actionable || busy}
-                  onClick={() => onRevoke(invitation)}
-                >
-                  {t('actions.revoke')}
-                </Button>
-              </div>
-            </article>
-          </li>
-        );
-      })}
-    </ul>
+              return (
+                <tr key={invitation.id} className="align-middle">
+                  <th
+                    scope="row"
+                    className="max-w-64 px-4 py-3 text-left font-medium break-all text-ink"
+                  >
+                    {invitation.email}
+                  </th>
+                  <td className="whitespace-nowrap px-4 py-3">{roleLabels[invitation.role]}</td>
+                  <td className="whitespace-nowrap px-4 py-3">
+                    <Badge variant={badgeVariant}>{statusLabels[status]}</Badge>
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-3 text-ink-muted">{expiration}</td>
+                  <td className="px-4 py-3">
+                    <div className="flex flex-wrap gap-3">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        aria-label={
+                          pendingResendId === invitation.id
+                            ? undefined
+                            : t('actions.resendFor', { email: invitation.email })
+                        }
+                        aria-busy={pendingResendId === invitation.id}
+                        disabled={!actionable || busy}
+                        onClick={() => onResend(invitation)}
+                      >
+                        {pendingResendId === invitation.id
+                          ? t('actions.resendPending')
+                          : t('actions.resend')}
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        aria-label={t('actions.revokeFor', { email: invitation.email })}
+                        disabled={!actionable || busy}
+                        onClick={() => onRevoke(invitation)}
+                      >
+                        {t('actions.revoke')}
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
   );
 }

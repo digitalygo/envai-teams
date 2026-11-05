@@ -3897,7 +3897,8 @@ paths:
       operationId: listCompanyInvitations
       summary: List company invitations
       description: 'Lists the invitations of the company with their state. The invitation token is never listed
-        or returned; only its hash is stored.
+        or returned; only its hash is stored. The optional `exclude_accepted` filter removes accepted
+        invitations before pagination.
 
         '
       tags:
@@ -3908,6 +3909,7 @@ paths:
       - $ref: '#/components/parameters/CompanyId'
       - $ref: '#/components/parameters/PageQuery'
       - $ref: '#/components/parameters/PerPageQuery'
+      - $ref: '#/components/parameters/ExcludeAcceptedInvitationsQuery'
       responses:
         '200':
           description: Company invitations
@@ -3921,6 +3923,8 @@ paths:
           $ref: '#/components/responses/AccessDeniedError'
         '404':
           $ref: '#/components/responses/NotFoundError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
     post:
       operationId: inviteCompanyMember
       summary: Invite a company member
@@ -5964,6 +5968,22 @@ components:
         type: string
         pattern: ^[iI][nN][vV]_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$
         example: inv_01j5abcdefghjkmnpqrstvwxyz
+    ExcludeAcceptedInvitationsQuery:
+      name: exclude_accepted
+      in: query
+      required: false
+      description: 'Boolean flag serialized as the integer `1` (exclude) or `0` (include), default `0`.
+        When `1`, invitations with the `accepted` status are removed before pagination, so `meta.total`,
+        `meta.last_page`, and page contents describe the filtered collection. Other invitation states
+        are unchanged, and any other value is rejected with `422`.
+
+        '
+      schema:
+        type: integer
+        enum:
+        - 0
+        - 1
+        default: 0
     PageQuery:
       name: page
       in: query

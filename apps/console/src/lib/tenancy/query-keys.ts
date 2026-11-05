@@ -31,6 +31,10 @@ export function matchesQueryPrefix(key: QueryKey, prefix: QueryKey): boolean {
   return prefix.every((segment, index) => key[index] === segment);
 }
 
+export function isCompanyScopedQueryKey(key: QueryKey, companyId: string): boolean {
+  return key.length > 1 && key[0] === managementRootKey[0] && key[1] === companyId;
+}
+
 export function companyQueryKey(): QueryKey {
   return managementQueryKey(null, 'companies');
 }
@@ -42,6 +46,16 @@ export function projectListQueryKey(companyId: string | null): QueryKey {
 export type ClearManagementCacheOptions = {
   scope?: TenancyScope | null;
 };
+
+export async function clearCompanyManagementCache(
+  queryClient: QueryClient,
+  companyId: string,
+): Promise<void> {
+  const matchesTarget = (query: { queryKey: QueryKey }): boolean =>
+    isCompanyScopedQueryKey(query.queryKey, companyId);
+  await queryClient.cancelQueries({ queryKey: managementRootKey, predicate: matchesTarget });
+  queryClient.removeQueries({ queryKey: managementRootKey, predicate: matchesTarget });
+}
 
 export async function clearManagementCache(
   queryClient: QueryClient,

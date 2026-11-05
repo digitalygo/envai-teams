@@ -724,4 +724,70 @@ describe('project creation context', () => {
     );
     expect(navigation.replace).not.toHaveBeenCalled();
   });
+
+  it('does not block non project scoped pages on an unrelated projects request failure', async () => {
+    const Providers = createProvidersWrapper(createTestQueryClient());
+    setTenancyMock({
+      companies: [[testCompany]],
+      projects: { status: 503, data: { error: { type: 'server_error' } } },
+    });
+
+    const { result } = renderHook(() => useProjectContext(), {
+      wrapper: function Wrapper({ children }: { children: ReactNode }) {
+        return (
+          <Providers>
+            <ProjectProvider user={testUser} projectScoped={false}>
+              {children}
+            </ProjectProvider>
+          </Providers>
+        );
+      },
+      initialProps: {},
+    });
+
+    await waitFor(() => expect(result.current.companyId).toBe(testCompany.id));
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(result.current.status).toBe('no-projects');
+    expect(result.current.error).toBeNull();
+    expect(result.current.projectHrefFor('/settings/project')).toBe(
+      `/settings/project?company=${testCompany.id}`,
+    );
+  });
+
+  it('does not wait for unrelated projects on non project scoped pages', async () => {
+    const Providers = createProvidersWrapper(createTestQueryClient());
+    setTenancyMock({
+      companies: [[testCompany]],
+      projects: [[testProject]],
+      projectsDelayMs: 2000,
+    });
+
+    const { result } = renderHook(() => useProjectContext(), {
+      wrapper: function Wrapper({ children }: { children: ReactNode }) {
+        return (
+          <Providers>
+            <ProjectProvider user={testUser} projectScoped={false}>
+              {children}
+            </ProjectProvider>
+          </Providers>
+        );
+      },
+      initialProps: {},
+    });
+
+    await waitFor(() => expect(result.current.status).toBe('no-projects'), { timeout: 800 });
+    expect(result.current.companyId).toBe(testCompany.id);
+  });
+
+  it('still reports projects failures on project scoped pages', async () => {
+    setTenancyMock({
+      companies: [[testCompany]],
+      projects: { status: 503, data: { error: { type: 'server_error' } } },
+    });
+
+    const { result } = renderProjectContext();
+
+    await waitFor(() => expect(result.current.status).toBe('error'));
+    expect(result.current.error?.kind).toBe('unavailable');
+  });
 });

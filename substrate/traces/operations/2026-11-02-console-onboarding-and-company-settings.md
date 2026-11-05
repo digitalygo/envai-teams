@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-11-02
-updated_at: 2026-11-04
+updated_at: 2026-11-05
 files_edited:
   - AGENTS.md
   - docs/contributing/console.md
@@ -80,6 +80,34 @@ files_edited:
   - docs/self-hosting/troubleshooting.md
   - /var/home/cristian/.cache/envai-teams-local/runtime.mk
   - /var/home/cristian/.agents/skills/local-runtime-refresh/SKILL.md
+  - apps/control-plane/app/Actions/v1/CompanyInvitation/IndexCompanyInvitationAction.php
+  - apps/control-plane/app/Http/Requests/v1/CompanyInvitation/IndexCompanyInvitationRequest.php
+  - apps/control-plane/tests/Feature/Http/Actions/v1/CompanyInvitation/IndexCompanyInvitationActionTest.php
+  - apps/console/src/components/settings/company-settings/company-invitation-create-action.tsx
+  - apps/console/src/components/settings/company-settings/company-members-list.tsx
+  - apps/console/src/components/settings/company-settings/company-members-manager.tsx
+  - apps/console/src/lib/company-members/schemas.ts
+  - apps/console/src/lib/company-members/service.ts
+  - apps/console/src/lib/api/pagination.ts
+  - apps/console/src/lib/tenancy/project-context.tsx
+  - apps/console/src/lib/tenancy/query-keys.ts
+  - apps/console/tests/company-members/schemas.test.ts
+  - apps/console/tests/company-members/service.test.ts
+  - apps/console/tests/company-members/company-members-view.test.tsx
+  - apps/console/tests/company-members/company-members-actions.test.tsx
+  - apps/console/tests/company-members/company-settings-warm-cache.test.tsx
+  - apps/console/tests/api-pagination.test.ts
+  - apps/console/tests/company-invitations/company-settings-view.test.tsx
+  - apps/console/tests/company-invitations/company-invitations-actions.test.tsx
+  - apps/console/tests/company-invitations/fixtures.ts
+  - apps/console/tests/company-invitations/service.test.ts
+  - apps/console/tests/project-context.test.tsx
+  - apps/console/tests/query-keys.test.ts
+  - apps/console/tests/billing-view.test.tsx
+  - apps/console/tests/tenancy-mock.ts
+  - apps/console/e2e/company-settings-fixtures.ts
+  - apps/console/e2e/company-settings.spec.ts
+  - apps/console/e2e/support.ts
 rationale:
   - Expose the existing registration and invitation flows without new principals, company rights, default resources or paid work.
   - Move account and company settings into the footer user menu and give the existing financial page a separate primary navigation entry.
@@ -195,3 +223,60 @@ Il primo preflight si è fermato prima della build: il container era ancora atti
 - Quality judgment focalizzato: PASS sul target privato e sulle prove runtime. Copertura e nuovi test applicativi N/A, perché non ci sono nuove linee applicative; il comportamento operativo è coperto da build, applicazione limitata, idempotenza e controlli di contenuto e isolamento. Nessun nuovo gate security sul solo follow-up, senza variazioni ad API, autenticazione, segreti o privilegi.
 
 Le evidenze strutturate valide sono `final-report.json` e `content-match.json` in `/var/home/cristian/.cache/envai-teams-local/console-apply-20261104T141653Z/`; equivalenza rollback in `rollback-equivalence-20261104T141148Z/` nella stessa directory privata. File iniziali falliti e output diagnostici sono conservati come tentativi superati, non come prova di completamento. Il [ledger del piano](../plans/2026-11-04-registration-email-confirmation.md) distingue la prima chiusura, la nuova autorizzazione e la promozione verificata.
+
+## Aggiornamento 2026-11-05: utenti e inviti in tabella
+
+### Modifiche e autorizzazione
+
+L'utente ha autorizzato di proseguire sul branch `feature/user-company-projects` e di trasformare le impostazioni aziendali in gestione dei membri, con cambio ruolo e rimozione perché gli endpoint esistono già. La baseline è `5289b692ce0600eba3ba939c0ec477e37b2e4b8a`; le modifiche preesistenti al Dockerfile PHP e al record di avvio stack restano intatte. BudgetMind e Danza sono stati consultati soltanto come riferimenti di interfaccia, senza modificarli.
+
+- La tabella membri mostra nome, email e ruolo e identifica con `Tu` la membership dell'utente collegato. Cambio ruolo e rimozione usano gli endpoint esistenti con `user_id`, cookie e CSRF, senza bearer o nuovi diritti. La rimozione richiede conferma, elimina la membership e le assegnazioni ai progetti dell'azienda, non l'account. Il backend mantiene la protezione dell'ultimo amministratore con `409`; dopo un'operazione sulla propria membership la UI sospende le azioni e rivalida l'accesso.
+- Gli inviti sono una tabella separata. Il filtro opzionale `exclude_accepted=1` sull'index esistente esclude gli accettati prima della paginazione, preservando il comportamento precedente quando omesso o impostato a `0`. Restano visibili inviti pending, scaduti e revocati. Se il totale filtrato è zero, tabella e intestazione spariscono, ma `Invita una persona` rimane disponibile. Gli errori non diventano stati vuoti.
+- Le due paginazioni sono indipendenti e compaiono soltanto con `last_page > 1`. Il recupero di una pagina rimasta fuori intervallo è limitato e conserva il filtro. Il cambio ruolo o la rimozione aggiornano anche gli inviti, che il backend può revocare.
+- Il caricamento delle aziende forza una nuova lettura al mount, mantenendo il controllo sui ruoli aggiornati ed eliminando il blocco causato da cache fresca e `isFetchedAfterMount`. Le pagine non project-scoped non attendono né falliscono soltanto per richieste ai progetti, senza cambiare il comportamento delle pagine project-scoped.
+
+### Verifiche della gestione utenti
+
+- Il leader ha eseguito i sei target Make root `console-lint`, `console-formatcheck`, `console-typecheck`, `console-test`, `console-build` e `console-e2e`: 1712 test in 96 file e 165 test browser passano. La navigazione client reale attraverso il menu utente è coperta con cache già popolata, insieme a tabelle, identificazione di sé, ruoli, conferme, conflitti, isolamento, errori indipendenti e paginazioni condizionali. Nessun test è stato eliminato o saltato.
+- Il leader ha rieseguito attraverso Make 78 test Pest, 1487 asserzioni, e Pint sui quattro file PHP modificati. Il database PostgreSQL temporaneo conteneva soltanto `testing`; target risolto, assenza di `DB_URL` e di configurazione cached sono stati verificati prima di `RefreshDatabase`. Container, rete e volume dedicati sono stati rimossi. Un primo errore del solo parser ANSI del riepilogo è stato corretto nel runner temporaneo; il run completo successivo passa e le prove precedenti sono conservate.
+- Copertura delle righe eseguibili aggiunte o modificate, calcolata dal leader sulle mappe Istanbul e Clover: frontend 255/258, 98,84%; backend 12/12, 100%. Copertura totale console: 97,09% righe. OpenAPI spec e mirror sono byte-identici; Markdown lint con esclusione del preesistente MD013 e `git diff --check` passano.
+- Il primario frontend si è interrotto per errore provider e il primario documentale per errore di credito. I fallback sequenziali hanno verificato e conservato il progresso utile, senza reset o writer concorrenti. Quality judgment primario `PASS` e revisione sicurezza focalizzata primario `PASS`, entrambi read-only e response-only, sul delta completo prima dell'aggiornamento runtime. Nessuna modifica eseguibile successiva.
+
+Log e copertura del leader sono in `/tmp/envai-company-management-parent-20261105/`; sono artefatti locali, non una prova di CI remota.
+
+### Console locale aggiornata
+
+La console è stata ricostruita e applicata con il Makefile root e il profilo locale esistente, limitando il riavvio al solo servizio console. L'immagine attiva è `sha256:c4dc028c6e91de027cf467f86ba873a7e9e8148d34f75c780544631ea5cb4e8d`, container `6fb288ae185f089a42f24962d3c41396566373c6ee4b94f3a6a566a9f5cfff0b`, healthy, UID/GID 65534:65534, rootfs read-only, capability rimosse e no-new-privileges. Il rollback dell'immagine precedente è conservato come `envai-console:local-rollback-20261105T114851Z`. Gli altri 34 container presenti al momento del refresh conservano identità, immagini e configurazione; il backend era stato riavviato da un attore esterno durante le verifiche, non da questo task.
+
+Il leader ha verificato indipendentemente health, hardening e hash del chunk servito dall'edge rispetto all'export testato: `484582bbe557ceb393033b12315d48a8524b852c6c23aa68cacb059047899985`, identico. Il rebuild produce CSS con meno selettori dell'export del tooling: non è dichiarata uguaglianza byte per byte del CSS. Browser Use ha quindi verificato gli asset realmente serviti, tramite proxy statico locale con API interamente sintetiche: desktop 1440px e mobile 320px, due tabelle, badge `Tu`, nessun overflow della pagina, scorrimento confinato alle tabelle, inviti accettati assenti, tabella vuota nascosta con creazione accessibile e controlli di paginazione presenti soltanto negli scenari a più pagine. Gli screenshot sono stati letti dal leader.
+
+Nessun account, invito, email, seed, reset o turno AI reale è stato creato per queste prove. Il proxy sintetico e le tab Browser Use sono stati chiusi; il servizio applicativo richiesto resta attivo. I record runtime dettagliati sono in `/var/home/cristian/.cache/envai-teams-local/console-refresh-20261105T114851Z/`. Nessun commit, push o rilascio in produzione.
+
+## Aggiornamento 2026-11-05: azione nel percorso e ordine delle tabelle
+
+### Delta di impaginazione
+
+Il successivo follow-up UI sposta `Invita una persona` in alto a destra, sulla stessa riga del percorso `Impostazioni / Azienda`, come elemento fratello esterno alla navigazione del breadcrumb. Titolo e descrizione restano sotto; su schermi stretti la riga può andare a capo mantenendo il pulsante allineato a destra. Gli inviti, quando presenti, precedono ora i membri. Il leader ha dichiarato questa interpretazione della frase che ripeteva utenti in entrambe le posizioni.
+
+Il delta è limitato a `company-settings-view.tsx`, al relativo test in `tests/company-invitations/` e a `e2e/company-settings.spec.ts`. Chiavi, scope, etichette, callback, dialoghi, protezioni e comportamento delle tabelle vuote non cambiano. Le 44 modifiche già presenti erano la baseline verificata del follow-up e restano preservate.
+
+### Prove del follow-up
+
+- Il leader ha eseguito nuovamente i sei target Make console: lint, formattazione, TypeScript, 1714 test unitari, build e 168 test browser passano. Il primo run browser aveva superato tutti i 13 casi delle impostazioni aziendali ma incontrato un errore temporale nel test preesistente di redirect verifica email; il run completo successivo passa senza correzioni né riduzioni ai test.
+- I nuovi test verificano ordine DOM, azione esterna alla navigazione, allineamento desktop, assenza di overflow a 320px e disponibilità della creazione senza inviti. La singola riga eseguibile spostata e misurata è coperta, 1/1; la copertura complessiva rimane 97,09% righe. La nuova impaginazione JSX è verificata anche geometricamente nel browser.
+- Quality judgment fallback `PASS`; il primario non aveva prodotto un risultato per errore di credito. Nessuna nuova revisione automatica di sicurezza: questo delta modifica soltanto frontend e test, senza API, autorizzazione o gestione di dati sensibili.
+- Browser Use sugli asset realmente aggiornati, con API locali sintetiche: a 1440px differenza tra i centri verticali di breadcrumb e pulsante pari a zero e bordo destro coincidente; inviti sopra membri. A 320px documento largo 320px, pulsante visibile entro il contenuto. Senza inviti restano membri e azione di creazione. Screenshot desktop e mobile letti dal leader.
+
+Log, snapshot della baseline e immagini sono in `/tmp/envai-company-header-followup-20261105/`. Markdown e `git diff --check` sono verificati separatamente; la chiusura documentale non aggiunge comportamento eseguibile.
+
+### Aggiornamento del servizio locale
+
+La sola console è stata ricostruita e ricreata attraverso i target root e il profilo privato esistente. Immagine attiva `sha256:f4b72a50b754e5ab5bada7519b3a2d697716a81f7863eaf6dc1fcfb105a94c9b`, container `08e67240d4f78432ab02ece55879353e4c5440f8eeec5b93450f59708dfa5d98`, healthy e hardening invariato. Rollback `envai-console:local-rollback-company-header-refresh-20261105T131139Z`; gli altri 34 container e la configurazione Compose restano invariati. Prove private in `/var/home/cristian/.cache/envai-teams-local/company-header-refresh-20261105T131139Z/`.
+
+Proxy di verifica e tab sono chiusi. Nessuna modifica backend, migrazione, account, invito, email o operazione AI reale; nessun commit o push.
+
+### Etichetta breve del pulsante
+
+Su ulteriore richiesta, `settings.company.invitations.createAction` diventa `Invita`, sia sul pulsante della pagina sia sul submit del dialogo; il titolo `Invita una persona` resta invariato. Il delta comprende soltanto il catalogo italiano e due file di test, senza nuove righe applicative eseguibili: copertura delta N/A per modifica di testo. Il leader ha rieseguito i sei target Make console, con 1714 test unitari e 168 browser superati, e verificato i diff rispetto agli snapshot del follow-up. Un'opzione non supportata nella nuova asserzione test è stata corretta con regex ancorata prima del run completo. Quality judgment fallback `PASS`; nessuna revisione automatica di sicurezza per questo solo testo frontend.
+
+La console locale è stata aggiornata all'immagine `sha256:fe7abf9ad45dcb87224b408610169e579c4a306ae4f831c5bfbbe8f203d5d960` ed è healthy. Browser Use sugli asset realmente serviti, con API sintetiche, ha verificato pulsante pagina `Invita`, nessun pulsante con la vecchia etichetta e dialogo con titolo invariato e submit `Invita`. Proxy e tab sono stati chiusi. Le modifiche concorrenti al record preesistente di avvio stack sono rimaste intatte. Log del leader in `/tmp/envai-company-invite-label-20261105/`, prove runtime in `/tmp/company-invite-label-refresh-20261105-151130/`. Nessuna modifica a layout, API, dati o altri servizi.

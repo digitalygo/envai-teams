@@ -30,6 +30,7 @@ final class IndexCompanyInvitationRequest extends FormRequest
         return [
             'page' => ['sometimes', 'integer', 'min:1'],
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
+            'exclude_accepted' => ['sometimes', 'boolean'],
         ];
     }
 }

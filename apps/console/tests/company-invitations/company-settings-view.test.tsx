@@ -76,6 +76,10 @@ function invitationRequests(mock: CompanyInvitationMock) {
   return mock.requests.filter((request) => request.url.includes('/invitations'));
 }
 
+function memberRequests(mock: CompanyInvitationMock) {
+  return mock.requests.filter((request) => request.url.includes('/members'));
+}
+
 function postRequests(mock: CompanyInvitationMock) {
   return mock.requests.filter(
     (request) => request.method === 'post' && request.url.includes('/invitations'),
@@ -108,6 +112,57 @@ describe('company settings view', () => {
     expect(screen.queryByText(/nessun progetto/i)).toBeNull();
   });
 
+  it('shares the breadcrumb row with the create action outside the breadcrumb navigation before the heading', async () => {
+    renderCompanySettings();
+
+    const breadcrumb = await screen.findByRole('navigation', {
+      name: settingsMessages.breadcrumb.label,
+    });
+    const createAction = screen.getByRole('button', {
+      name: settingsMessages.company.invitations.createAction,
+    });
+    expect(createAction).toHaveAccessibleName('Invita');
+    expect(createAction).toHaveTextContent(/^Invita$/);
+    const headerRow = breadcrumb.parentElement;
+    expect(headerRow).toContainElement(createAction);
+    expect(breadcrumb.contains(createAction)).toBe(false);
+
+    const heading = screen.getByRole('heading', {
+      level: 1,
+      name: settingsMessages.company.title,
+    });
+    expect(headerRow).not.toContainElement(heading);
+    expect(
+      createAction.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      breadcrumb.compareDocumentPosition(createAction) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it('renders the invitations region and table before the members region and table', async () => {
+    renderCompanySettings();
+
+    const invitationsSection = await screen.findByRole('region', {
+      name: settingsMessages.company.invitations.title,
+    });
+    const membersSection = screen.getByRole('region', {
+      name: settingsMessages.company.members.title,
+    });
+    expect(
+      invitationsSection.compareDocumentPosition(membersSection) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    const invitationsTable = within(invitationsSection).getByRole('table', {
+      name: settingsMessages.company.invitations.listLabel,
+    });
+    const membersTable = within(membersSection).getByRole('table', {
+      name: settingsMessages.company.members.listLabel,
+    });
+    expect(
+      invitationsTable.compareDocumentPosition(membersTable) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
   it('does not fetch invitations for a verified company user', async () => {
     const mock = setCompanyInvitationMock({
       companies: [[{ ...testCompany, role: 'user' }]],
@@ -117,6 +172,7 @@ describe('company settings view', () => {
 
     expect(await screen.findByText(settingsMessages.company.accessDeniedTitle)).toBeInTheDocument();
     expect(invitationRequests(mock)).toHaveLength(0);
+    expect(memberRequests(mock)).toHaveLength(0);
     expect(screen.queryByText(fixtureInvitation.email)).toBeNull();
   });
 
@@ -127,7 +183,7 @@ describe('company settings view', () => {
     const queryClient = isolatedQueryClient();
     queryClient.setQueryData(companyQueryKey(), [testCompany]);
     queryClient.setQueryData(
-      companyInvitationsQueryKey({ companyId: testCompany.id, userId: testUser.id }, 1),
+      companyInvitationsQueryKey({ companyId: testCompany.id, userId: testUser.id }, 1, 'open'),
       {
         data: [fixtureInvitation],
         meta: { current_page: 1, last_page: 1, per_page: 10, total: 1 },
@@ -161,6 +217,7 @@ describe('company settings view', () => {
 
     expect(await screen.findByText(commonMessages.errors.emailNotVerified)).toBeInTheDocument();
     expect(invitationRequests(mock)).toHaveLength(0);
+    expect(memberRequests(mock)).toHaveLength(0);
   });
 
   it('does not fetch invitations for an explicitly unknown company', async () => {
@@ -173,6 +230,7 @@ describe('company settings view', () => {
       await screen.findByText(tenancyMessages.states.companyNotFoundTitle),
     ).toBeInTheDocument();
     expect(invitationRequests(mock)).toHaveLength(0);
+    expect(memberRequests(mock)).toHaveLength(0);
   });
 
   it('does not fetch invitations when company authorization returns 401', async () => {
@@ -424,29 +482,38 @@ describe('company settings view', () => {
     expect(
       await screen.findByText(settingsMessages.company.invitations.revoked),
     ).toBeInTheDocument();
-    expect(screen.getByText(settingsMessages.company.invitations.emptyTitle)).toBeInTheDocument();
+    expect(
+      screen.queryByRole('table', { name: settingsMessages.company.invitations.listLabel }),
+    ).toBeNull();
+    expect(screen.queryByText(/nessun invito/i)).toBeNull();
+    expect(
+      screen.getByRole('button', { name: settingsMessages.company.invitations.createAction }),
+    ).toBeEnabled();
     expect(mock.requests.filter((request) => request.method === 'delete')).toHaveLength(1);
     expect(mock.requests.find((request) => request.method === 'delete')?.data).toBeUndefined();
   });
 
-  it('disables actions for expired and accepted invitation statuses', async () => {
+  it('lists expired and revoked invitations with their actions disabled', async () => {
     const mock = setCompanyInvitationMock({
       invitations: [
         { ...fixtureInvitation, expires_at: '2026-01-01T00:00:00.000000Z' },
         {
           ...fixtureInvitation,
-          id: 'cin_accepted',
-          email: 'accepted@example.com',
-          status: 'accepted',
+          id: 'cin_revoked',
+          email: 'revoked@example.com',
+          status: 'revoked',
         },
       ],
     });
 
     renderCompanySettings();
 
-    expect(await screen.findByText('accepted@example.com')).toBeInTheDocument();
+    expect(await screen.findByText('revoked@example.com')).toBeInTheDocument();
     expect(
       screen.getByText(settingsMessages.company.invitations.statuses.expired),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(settingsMessages.company.invitations.statuses.revoked),
     ).toBeInTheDocument();
     expect(
       screen.getByRole('button', {
@@ -460,7 +527,15 @@ describe('company settings view', () => {
       screen.getByRole('button', {
         name: settingsMessages.company.invitations.actions.revokeFor.replace(
           '{email}',
-          'accepted@example.com',
+          fixtureInvitation.email,
+        ),
+      }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole('button', {
+        name: settingsMessages.company.invitations.actions.revokeFor.replace(
+          '{email}',
+          'revoked@example.com',
         ),
       }),
     ).toBeDisabled();
@@ -480,7 +555,7 @@ describe('company settings view', () => {
     });
     const queryClient = isolatedQueryClient();
     queryClient.setQueryData(
-      companyInvitationsQueryKey({ companyId: testCompany.id, userId: testUser.id }, 1),
+      companyInvitationsQueryKey({ companyId: testCompany.id, userId: testUser.id }, 1, 'open'),
       {
         data: [fixtureInvitation],
         meta: { current_page: 1, last_page: 1, per_page: 10, total: 1 },
@@ -640,7 +715,7 @@ describe('company settings view', () => {
     const observer = new MutationObserver(() => {
       const text = document.body.textContent ?? '';
       if (
-        text.includes(settingsMessages.company.invitations.emptyTitle) ||
+        !text.includes(settingsMessages.company.invitations.title) ||
         text.includes('Pagina 3 di 2')
       ) {
         foreignPageRenders.push(text);
@@ -670,14 +745,161 @@ describe('company settings view', () => {
     });
     expect(screen.getByText('invitee10@example.com')).toBeInTheDocument();
     expect(screen.queryByText('invitee20@example.com')).toBeNull();
-    expect(screen.queryByText(settingsMessages.company.invitations.emptyTitle)).toBeNull();
+    expect(
+      screen.queryByRole('table', { name: settingsMessages.company.invitations.listLabel }),
+    ).not.toBeNull();
 
     observer.disconnect();
     expect(foreignPageRenders).toEqual([]);
     const listGets = invitationRequests(mock).filter((request) => request.method === 'get');
     expect(listGets.slice(-2).map((request) => request.params)).toEqual([
-      { page: 3, per_page: 10 },
-      { page: 2, per_page: 10 },
+      { page: 3, per_page: 10, exclude_accepted: 1 },
+      { page: 2, per_page: 10, exclude_accepted: 1 },
     ]);
+  });
+
+  it('excludes accepted invitations in server pagination instead of filtering locally', async () => {
+    const accepted = Array.from({ length: 12 }, (_, index) => ({
+      ...fixtureInvitation,
+      id: `cin_accepted_${index}`,
+      email: `accettata${index}@example.com`,
+      status: 'accepted' as const,
+    }));
+    const pending = Array.from({ length: 5 }, (_, index) => ({
+      ...fixtureInvitation,
+      id: `cin_pending_${index}`,
+      email: `attesa${index}@example.com`,
+    }));
+    const mock = setCompanyInvitationMock({ invitations: [...accepted, ...pending] });
+
+    renderCompanySettings();
+
+    expect(await screen.findByText('attesa0@example.com')).toBeInTheDocument();
+    expect(screen.getByText('attesa4@example.com')).toBeInTheDocument();
+    expect(screen.queryByText('accettata0@example.com')).toBeNull();
+    expect(screen.queryByText('accettata11@example.com')).toBeNull();
+    expect(
+      screen.queryByRole('navigation', {
+        name: settingsMessages.company.invitations.pagination.label,
+      }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole('table', { name: settingsMessages.company.invitations.listLabel }),
+    ).not.toBeNull();
+    const listGets = invitationRequests(mock).filter((request) => request.method === 'get');
+    expect(listGets).toHaveLength(1);
+    expect(listGets[0]?.params).toEqual({ page: 1, per_page: 10, exclude_accepted: 1 });
+  });
+
+  it('hides the invitation section when only accepted invitations exist but the create action still works', async () => {
+    const mock = setCompanyInvitationMock({
+      invitations: [
+        {
+          ...fixtureInvitation,
+          id: 'cin_accepted_only',
+          email: 'solo-accettata@example.com',
+          status: 'accepted',
+        },
+      ],
+    });
+    const user = userEvent.setup();
+
+    renderCompanySettings();
+
+    expect(
+      await screen.findByRole('table', {
+        name: settingsMessages.company.members.listLabel,
+      }),
+    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(invitationRequests(mock).filter((request) => request.method === 'get')).toHaveLength(
+        1,
+      ),
+    );
+    expect(
+      screen.queryByRole('table', { name: settingsMessages.company.invitations.listLabel }),
+    ).toBeNull();
+    expect(screen.queryByText('solo-accettata@example.com')).toBeNull();
+    expect(screen.queryByText(/nessun invito/i)).toBeNull();
+    expect(
+      screen.queryByRole('heading', {
+        level: 2,
+        name: settingsMessages.company.invitations.title,
+      }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole('navigation', {
+        name: settingsMessages.company.invitations.pagination.label,
+      }),
+    ).toBeNull();
+    const breadcrumb = screen.getByRole('navigation', {
+      name: settingsMessages.breadcrumb.label,
+    });
+    const createAction = screen.getByRole('button', {
+      name: settingsMessages.company.invitations.createAction,
+    });
+    expect(breadcrumb.parentElement).toContainElement(createAction);
+    expect(breadcrumb.contains(createAction)).toBe(false);
+    expect(
+      screen.getByRole('region', { name: settingsMessages.company.members.title }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('table', { name: settingsMessages.company.members.listLabel }),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole('button', { name: settingsMessages.company.invitations.createAction }),
+    );
+    const dialog = screen.getByRole('dialog');
+    await user.type(
+      within(dialog).getByLabelText(settingsMessages.company.invitations.emailLabel),
+      'nuova@example.com',
+    );
+    await user.click(
+      within(dialog).getByRole('button', {
+        name: settingsMessages.company.invitations.createAction,
+      }),
+    );
+
+    expect(
+      await screen.findByText(settingsMessages.company.invitations.created),
+    ).toBeInTheDocument();
+    expect(postRequests(mock)).toHaveLength(1);
+  });
+
+  it('hides the pagination navigation for a single invitation page and shows it beyond one', async () => {
+    setCompanyInvitationMock({
+      invitations: Array.from({ length: 3 }, (_, index) => ({
+        ...fixtureInvitation,
+        id: `cin_single_${index}`,
+        email: `singola${index}@example.com`,
+      })),
+    });
+
+    const view = renderCompanySettings();
+
+    expect(await screen.findByText('singola2@example.com')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('navigation', {
+        name: settingsMessages.company.invitations.pagination.label,
+      }),
+    ).toBeNull();
+
+    view.unmount();
+    setCompanyInvitationMock({
+      invitations: Array.from({ length: 11 }, (_, index) => ({
+        ...fixtureInvitation,
+        id: `cin_multi_${index}`,
+        email: `multipla${index}@example.com`,
+      })),
+    });
+    renderCompanySettings();
+
+    expect(await screen.findByText('multipla0@example.com')).toBeInTheDocument();
+    expect(
+      screen.getByRole('navigation', {
+        name: settingsMessages.company.invitations.pagination.label,
+      }),
+    ).toBeInTheDocument();
   });
 });

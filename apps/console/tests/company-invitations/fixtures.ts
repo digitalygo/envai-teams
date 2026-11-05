@@ -8,9 +8,14 @@ import {
 import { apiClient } from '@/lib/api/client';
 import { testCompany, testUser } from '../helpers';
 import type { RecordedRequest } from '../mock-api';
-import { createTenancyMockApi, type TenancyPages } from '../tenancy-mock';
+import {
+  createTenancyMockApi,
+  type TenancyCompaniesResponder,
+  type TenancyPages,
+} from '../tenancy-mock';
 import type { Company, Project } from '@/lib/tenancy/schemas';
 import type { CompanyInvitation } from '@/lib/company-invitations/schemas';
+import type { CompanyMember, CompanyMemberRole } from '@/lib/company-members/schemas';
 
 export type InvitationStub = {
   status: number;
@@ -18,21 +23,34 @@ export type InvitationStub = {
   delayMs?: number;
 };
 
+export type MemberStub = {
+  status: number;
+  body?: unknown;
+  delayMs?: number;
+};
+
 export type CompanyInvitationMockOptions = {
-  companies?: TenancyPages<Company>;
+  companies?: TenancyPages<Company> | TenancyCompaniesResponder;
   projects?: TenancyPages<Project>;
   invitations?: CompanyInvitation[];
+  members?: CompanyMember[];
+  companiesGate?: () => Promise<void>;
   list?: InvitationStub;
   listDelayMs?: number;
+  memberList?: MemberStub;
+  memberListDelayMs?: number;
   create?: InvitationStub | ((body: unknown, companyId: string) => InvitationStub);
   resend?: InvitationStub | ((invitationId: string, companyId: string) => InvitationStub);
   revoke?: InvitationStub;
+  updateRole?: MemberStub | ((userId: string, role: string, companyId: string) => MemberStub);
+  removeMember?: MemberStub | ((userId: string, companyId: string) => MemberStub);
   csrfTokens?: string[];
 };
 
 export type CompanyInvitationMock = {
   requests: RecordedRequest[];
   invitations: CompanyInvitation[];
+  members: CompanyMember[];
 };
 
 export const fixtureInvitation: CompanyInvitation = {
@@ -49,6 +67,28 @@ export const fixtureInvitation: CompanyInvitation = {
   updated_at: '2026-10-29T10:15:00.000000Z',
 };
 
+export const fixtureMember: CompanyMember = {
+  id: 'cmb_01j5member00000000000000a',
+  company_id: testCompany.id,
+  user_id: testUser.id,
+  name: testUser.name,
+  email: testUser.email,
+  role: 'admin',
+  created_at: '2026-10-20T09:00:00.000000Z',
+  updated_at: '2026-10-20T09:00:00.000000Z',
+};
+
+export const fixtureOtherMember: CompanyMember = {
+  id: 'cmb_01j5member00000000000000b',
+  company_id: testCompany.id,
+  user_id: 'usr_01j5othermember000000000',
+  name: 'Paolo Bianchi',
+  email: 'paolo@example.com',
+  role: 'user',
+  created_at: '2026-10-21T09:00:00.000000Z',
+  updated_at: '2026-10-21T09:00:00.000000Z',
+};
+
 export function invitationPage(invitations: CompanyInvitation[], page = 1, perPage = 10): unknown {
   const lastPage = Math.max(1, Math.ceil(invitations.length / perPage));
   const start = (page - 1) * perPage;
@@ -60,6 +100,21 @@ export function invitationPage(invitations: CompanyInvitation[], page = 1, perPa
       last_page: lastPage,
       per_page: perPage,
       total: invitations.length,
+    },
+  };
+}
+
+export function memberPage(members: CompanyMember[], page = 1, perPage = 10): unknown {
+  const lastPage = Math.max(1, Math.ceil(members.length / perPage));
+  const start = (page - 1) * perPage;
+  return {
+    data: members.slice(start, start + perPage),
+    links: { first: null, last: null, prev: null, next: null },
+    meta: {
+      current_page: page,
+      last_page: lastPage,
+      per_page: perPage,
+      total: members.length,
     },
   };
 }
@@ -79,8 +134,17 @@ function normalizeParams(params: unknown): Record<string, unknown> {
   return typeof params === 'object' && params !== null ? (params as Record<string, unknown>) : {};
 }
 
+function isExcludeAccepted(params: Record<string, unknown>): boolean {
+  const value = params.exclude_accepted;
+  return value !== undefined && value !== '' && value !== 0 && value !== '0' && value !== false;
+}
+
 function invitationEnvelope(invitation: CompanyInvitation): unknown {
   return { data: invitation };
+}
+
+function memberEnvelope(member: CompanyMember): unknown {
+  return { data: member };
 }
 
 export function setCompanyInvitationMock(
@@ -89,8 +153,14 @@ export function setCompanyInvitationMock(
   const tenancy = createTenancyMockApi({
     companies: options.companies ?? [[testCompany]],
     projects: options.projects ?? [[]],
+    companiesGate: options.companiesGate,
   });
-  const invitations = [...(options.invitations ?? [fixtureInvitation])];
+  const invitations = (options.invitations ?? [fixtureInvitation]).map((invitation) => ({
+    ...invitation,
+  }));
+  const members = (options.members ?? [fixtureMember, fixtureOtherMember]).map((member) => ({
+    ...member,
+  }));
   const requests: RecordedRequest[] = [];
   const csrfTokens = (options.csrfTokens ?? ['csrf-invitation-1']).slice();
   let createdIndex = 0;
@@ -109,6 +179,75 @@ export function setCompanyInvitationMock(
       return response(config, 200, { data: { csrf_token: csrfToken ?? 'csrf-invitation-1' } });
     }
 
+    const memberMatch = /^\/companies\/([^/]+)\/members(?:\/([^/]+))?$/.exec(url);
+    if (memberMatch !== null) {
+      const companyId = decodeURIComponent(memberMatch[1] ?? '');
+      const memberUserId =
+        memberMatch[2] === undefined ? undefined : decodeURIComponent(memberMatch[2]);
+
+      if (method === 'get' && memberUserId === undefined) {
+        const page = Number(params.page ?? 1);
+        const perPage = Number(params.per_page ?? 10);
+        const companyMembers = members.filter((member) => member.company_id === companyId);
+        const fallback: MemberStub = {
+          status: 200,
+          body: memberPage(companyMembers, page, perPage),
+        };
+        const listStub = options.memberList ?? fallback;
+        return sendStub(config, {
+          ...listStub,
+          delayMs: listStub.delayMs ?? options.memberListDelayMs,
+        });
+      }
+
+      if (method === 'put' && memberUserId !== undefined) {
+        const role = (data as { role?: unknown } | null)?.role;
+        const row = members.find(
+          (member) => member.company_id === companyId && member.user_id === memberUserId,
+        );
+        const updated =
+          row === undefined
+            ? undefined
+            : {
+                ...row,
+                role: (role === 'user' || role === 'admin' ? role : row.role) as CompanyMemberRole,
+                updated_at: '2026-11-01T10:15:00.000000Z',
+              };
+        const configured = options.updateRole;
+        const stub =
+          configured === undefined
+            ? { status: 200, body: memberEnvelope(updated ?? fixtureMember) }
+            : typeof configured === 'function'
+              ? configured(memberUserId, String(role), companyId)
+              : configured;
+        if (stub.status === 200 && row !== undefined && updated !== undefined) {
+          Object.assign(row, updated);
+        }
+        return sendStub(config, stub);
+      }
+
+      if (method === 'delete' && memberUserId !== undefined) {
+        const configured = options.removeMember;
+        const stub =
+          configured === undefined
+            ? { status: 204 }
+            : typeof configured === 'function'
+              ? configured(memberUserId, companyId)
+              : configured;
+        if (stub.status === 204) {
+          const index = members.findIndex(
+            (member) => member.company_id === companyId && member.user_id === memberUserId,
+          );
+          if (index >= 0) {
+            members.splice(index, 1);
+          }
+        }
+        return sendStub(config, stub);
+      }
+
+      throw new AxiosError(`unexpected request: ${method} ${url}`, 'ERR_BAD_REQUEST', config, null);
+    }
+
     const match = /^\/companies\/([^/]+)\/invitations(?:\/([^/]+)(?:\/(resend))?)?$/.exec(url);
     if (match === null) {
       return tenancy.adapter(config);
@@ -121,9 +260,9 @@ export function setCompanyInvitationMock(
     if (method === 'get' && invitationId === undefined) {
       const page = Number(params.page ?? 1);
       const perPage = Number(params.per_page ?? 10);
-      const companyInvitations = invitations.filter(
-        (invitation) => invitation.company_id === companyId,
-      );
+      const companyInvitations = invitations
+        .filter((invitation) => invitation.company_id === companyId)
+        .filter((invitation) => !isExcludeAccepted(params) || invitation.status !== 'accepted');
       const fallback: InvitationStub = {
         status: 200,
         body: invitationPage(companyInvitations, page, perPage),
@@ -197,7 +336,7 @@ export function setCompanyInvitationMock(
   };
 
   apiClient.defaults.adapter = adapter;
-  return { requests, invitations };
+  return { requests, invitations, members };
 }
 
 function response(
@@ -210,7 +349,7 @@ function response(
 
 async function sendStub(
   config: InternalAxiosRequestConfig,
-  stub: InvitationStub,
+  stub: InvitationStub | MemberStub,
 ): Promise<AxiosResponse> {
   if (stub.delayMs !== undefined) {
     await new Promise((resolve) => setTimeout(resolve, stub.delayMs));

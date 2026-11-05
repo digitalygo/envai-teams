@@ -15,10 +15,15 @@ export type TenancyFailure = {
 
 export type TenancyPages<Item> = Item[][] | TenancyFailure;
 
+export type TenancyCompaniesResponder = () => Company[];
+
 export type TenancyMockOptions = {
-  companies?: TenancyPages<Company>;
+  companies?: TenancyPages<Company> | TenancyCompaniesResponder;
   projects?: TenancyPages<Project>;
   projectsByCompany?: Record<string, TenancyPages<Project>>;
+  companiesDelayMs?: number;
+  projectsDelayMs?: number;
+  companiesGate?: () => Promise<void>;
 };
 
 export type TenancyMockApi = {
@@ -63,7 +68,10 @@ function normalizeParams(params: unknown): Record<string, unknown> {
 }
 
 export function createTenancyMockApi(options: TenancyMockOptions = {}): TenancyMockApi {
-  const companyPages = options.companies ?? [[]];
+  const companiesOption = options.companies ?? [[]];
+  const companiesResponder = typeof companiesOption === 'function' ? companiesOption : null;
+  const companyPages: TenancyPages<Company> =
+    typeof companiesOption === 'function' ? [[]] : companiesOption;
   const projectPages = options.projects ?? [[]];
   const companyCursor = { index: 0 };
   const projectCursors = new Map<string, number>();
@@ -88,6 +96,32 @@ export function createTenancyMockApi(options: TenancyMockOptions = {}): TenancyM
     });
 
     if (method === 'get' && url === '/companies') {
+      if (options.companiesDelayMs !== undefined) {
+        await new Promise((resolve) => setTimeout(resolve, options.companiesDelayMs));
+      }
+      const fetchIndex = companyCursor.index;
+      companyCursor.index += 1;
+      if (options.companiesGate !== undefined) {
+        await options.companiesGate();
+      }
+      if (companiesResponder !== null) {
+        const items = companiesResponder();
+        return {
+          data: {
+            data: items,
+            meta: {
+              current_page: 1,
+              last_page: 1,
+              per_page: 100,
+              total: items.length,
+            },
+          },
+          status: 200,
+          statusText: '',
+          headers: {},
+          config,
+        };
+      }
       if (isFailure(companyPages)) {
         throw new AxiosError(
           'request failed',
@@ -97,10 +131,8 @@ export function createTenancyMockApi(options: TenancyMockOptions = {}): TenancyM
           failureResponse(companyPages),
         );
       }
-      const index = companyCursor.index;
-      companyCursor.index += 1;
       return {
-        data: pageResponse(companyPages, index),
+        data: pageResponse(companyPages, fetchIndex),
         status: 200,
         statusText: '',
         headers: {},
@@ -111,6 +143,9 @@ export function createTenancyMockApi(options: TenancyMockOptions = {}): TenancyM
     if (method === 'get' && projectsMatch !== null) {
       const companyId = projectsMatch[1] ?? '';
       const pages = options.projectsByCompany?.[companyId] ?? projectPages;
+      if (options.projectsDelayMs !== undefined) {
+        await new Promise((resolve) => setTimeout(resolve, options.projectsDelayMs));
+      }
       if (isFailure(pages)) {
         throw new AxiosError(
           'request failed',

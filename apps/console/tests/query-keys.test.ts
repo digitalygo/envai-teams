@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  clearCompanyManagementCache,
   companyQueryKey,
   isManagementMutationKey,
   isManagementQueryKey,
@@ -7,7 +8,7 @@ import {
   matchesQueryPrefix,
   projectListQueryKey,
 } from '@/lib/tenancy/query-keys';
-import { secondaryCompany, testCompany } from './helpers';
+import { createTestQueryClient, secondaryCompany, testCompany, testUser } from './helpers';
 
 describe('management query keys', () => {
   it('builds scoped keys with wildcards for the missing scope halves', () => {
@@ -60,5 +61,57 @@ describe('management query keys', () => {
       'projects',
     ]);
     expect(projectListQueryKey(null)).toEqual(['management', '*', '*', 'projects']);
+  });
+});
+
+describe('company management cache clearing', () => {
+  it('clears every company scoped key while keeping the global companies key for revalidation', async () => {
+    const queryClient = createTestQueryClient();
+    queryClient.setQueryData(companyQueryKey(), [testCompany]);
+    queryClient.setQueryData(projectListQueryKey(testCompany.id), []);
+    queryClient.setQueryData(
+      managementQueryKey({ companyId: testCompany.id }, 'company-members', testUser.id, '1'),
+      { data: [] },
+    );
+    queryClient.setQueryData(
+      managementQueryKey({ companyId: testCompany.id, projectId: 'prj_1' }, 'teams', 'team_1'),
+      [],
+    );
+    queryClient.setQueryData(
+      managementQueryKey({ companyId: secondaryCompany.id }, 'company-members', testUser.id, '1'),
+      { data: [] },
+    );
+
+    await clearCompanyManagementCache(queryClient, testCompany.id);
+
+    const keys = queryClient
+      .getQueryCache()
+      .getAll()
+      .map((query) => query.queryKey);
+    expect(keys.some((key) => key[1] === testCompany.id)).toBe(false);
+    expect(keys).toContainEqual(companyQueryKey());
+    expect(keys).toContainEqual(
+      managementQueryKey({ companyId: secondaryCompany.id }, 'company-members', testUser.id, '1'),
+    );
+  });
+
+  it('leaves other companies and non management keys untouched', async () => {
+    const queryClient = createTestQueryClient();
+    queryClient.setQueryData(['auth', 'session'], { user: null });
+    queryClient.setQueryData(
+      managementQueryKey({ companyId: secondaryCompany.id, projectId: 'prj_2' }, 'teams'),
+      [],
+    );
+
+    await clearCompanyManagementCache(queryClient, testCompany.id);
+
+    const keys = queryClient
+      .getQueryCache()
+      .getAll()
+      .map((query) => query.queryKey);
+    expect(keys).toContainEqual(['auth', 'session']);
+    expect(keys).toContainEqual(
+      managementQueryKey({ companyId: secondaryCompany.id, projectId: 'prj_2' }, 'teams'),
+    );
   });
 });

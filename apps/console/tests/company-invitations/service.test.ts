@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { ApiError } from '@/lib/api/errors';
 import {
   companyInvitationsQueryKey,
+  companyInvitationsQueryPrefix,
   createCompanyInvitation,
   listCompanyInvitations,
   resendCompanyInvitation,
@@ -42,7 +43,57 @@ describe('company invitation service', () => {
     expect(request?.headers).not.toHaveProperty('Authorization');
     expect(
       companyInvitationsQueryKey({ companyId: testCompany.id, userId: testUser.id }, 2),
-    ).toEqual(['management', testCompany.id, '*', 'company-invitations', testUser.id, '2']);
+    ).toEqual(['management', testCompany.id, '*', 'company-invitations', testUser.id, 'all', '2']);
+  });
+
+  it('sends the numeric exclude accepted flag and keys the filtered view apart', async () => {
+    mock = setCompanyInvitationMock({
+      invitations: [
+        fixtureInvitation,
+        {
+          ...fixtureInvitation,
+          id: 'cin_accepted',
+          email: 'accepted@example.com',
+          status: 'accepted',
+        },
+      ],
+    });
+
+    const page = await listCompanyInvitations({
+      companyId: testCompany.id,
+      page: 1,
+      excludeAccepted: true,
+    });
+    const request = mock.requests.find((item) => item.url.endsWith('/invitations'));
+
+    expect(request?.params).toEqual({ page: 1, per_page: 10, exclude_accepted: 1 });
+    expect(page.data.map((invitation) => invitation.email)).toEqual([fixtureInvitation.email]);
+    expect(
+      companyInvitationsQueryKey({ companyId: testCompany.id, userId: testUser.id }, 1, 'open'),
+    ).toEqual(['management', testCompany.id, '*', 'company-invitations', testUser.id, 'open', '1']);
+  });
+
+  it('keeps the default listing unfiltered for callers that need every status', async () => {
+    mock = setCompanyInvitationMock({
+      invitations: [
+        fixtureInvitation,
+        {
+          ...fixtureInvitation,
+          id: 'cin_accepted',
+          email: 'accepted@example.com',
+          status: 'accepted',
+        },
+      ],
+    });
+
+    const page = await listCompanyInvitations({ companyId: testCompany.id, page: 1 });
+    const request = mock.requests.find((item) => item.url.endsWith('/invitations'));
+
+    expect(request?.params).not.toHaveProperty('exclude_accepted');
+    expect(page.data).toHaveLength(2);
+    expect(
+      companyInvitationsQueryPrefix({ companyId: testCompany.id, userId: testUser.id }),
+    ).toEqual(['management', testCompany.id, '*', 'company-invitations', testUser.id]);
   });
 
   it('strips an unexpected token field from list resources before returning them', async () => {

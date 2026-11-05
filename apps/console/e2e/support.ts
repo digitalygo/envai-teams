@@ -391,7 +391,7 @@ function logRequest(
   });
 }
 
-async function fulfill(route: Route, stub: EndpointStub) {
+export async function fulfill(route: Route, stub: EndpointStub) {
   if (stub.delayMs !== undefined) {
     await new Promise((resolve) => setTimeout(resolve, stub.delayMs));
   }
