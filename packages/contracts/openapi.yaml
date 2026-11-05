@@ -5636,7 +5636,7 @@ components:
                 description: 'Plaintext token `envai_sk_<ulid><jwt>`, shown exactly once at creation and never persisted
 
                   '
-                example: envai_sk_01j5abcdefghjkmnpqrstvwxyz.eyJhbGciOiJFZERTQSIsImtpZCI6InNpZ18wMWo1YWJjZGVmZ2hqa21ucHFyc3R2d3h5eiJ9.eyJzdWIiOiJ1c3JfMDFqNWFiY2RlZmdoamttbnBxcnN0dnd4eXoiLCJqdGkiOiJrZXlfMDFqNWFiY2RlZmdoamttbnBxcnN0dnd4eXoiLCJzY29wZXMiOlsiY29tcGxldGlvbnM6d3JpdGUiXSwiaWF0IjoxNzg2MzIwMDAwLCJleHAiOjE3ODg5MTIwMDB9.WLT23fZdpGKu9WldiGSAl9fEl_HZiU_HeG_-_8IXe3mPEafsxdVa6ilRefxjdBJ8uH2Clp8HJNZc5UQIveeCDg
+                example: envai_sk_<ulid><jwt>
     ApiKeyCollection:
       type: object
       description: Laravel JsonResource collection wrapper for api keys
