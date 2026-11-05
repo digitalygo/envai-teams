@@ -27,7 +27,8 @@ Pick the path that matches your role. Both entry guides prepare `BASE_URL` and `
 
 ## Integration guides
 
-- [Chat attachments](guides/chat-attachments.md) covers private uploads, asynchronous conversion, retry, text-only input and retention.
+- [SDK integration](guides/sdk-integration.md) links the TypeScript, Python, Go, and PHP clients and explains how to choose a compatible release.
+- [Chat attachments](guides/chat-attachments.md) covers private original uploads, model input capabilities, authorization, and retention.
 
 - [Client tools](guides/client-tools.md) covers registering user-scoped tools (`POST /api/v1/tools`), enabling them on agents, verifying EdDSA request signatures against `/.well-known/jwks.json`, and submitting outputs to `/api/v1/atp/v3/chats/{chat_id}/tool-output`.
 - [Scenario testing](guides/scenario-testing.md) runs your external application against a local scripted provider with real ATP v3 streaming, signed client tools, child agents and replay checks, without live model keys.
@@ -53,6 +54,11 @@ Pick the path that matches your role. Both entry guides prepare `BASE_URL` and `
 
 - Self-hosting: [Deployment](self-hosting/deployment.md), [Upgrades](self-hosting/upgrades.md), and [Troubleshooting](self-hosting/troubleshooting.md) cover database and Redis topology, migrations, recovery spools, and operational constraints.
 - Contributing: [Development workflow](contributing/development.md) and [Testing](contributing/testing.md) explain how to work on the Laravel and Go codebases alongside [.github/CONTRIBUTING.md](../.github/CONTRIBUTING.md) and [AGENTS.md](../AGENTS.md).
+
+## Documentation formats and questions
+
+- [Frequently asked questions](faq.md) covers hosting, resource ownership, ATP transport, API versions, and documentation access for coding agents.
+- The [documentation website](https://teams.envai.it/docs/) renders these Markdown files and provides [llms.txt](https://teams.envai.it/docs/llms.txt) and [llms-full.txt](https://teams.envai.it/docs/llms-full.txt). It is a static snapshot; use the source revision identified on the website when comparing it with this repository.
 
 ## Repository runbooks and historical design notes
 
