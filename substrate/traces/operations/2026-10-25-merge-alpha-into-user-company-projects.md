@@ -1,8 +1,11 @@
 ---
 status: completed
 created_at: 2026-10-25
-updated_at: 2026-11-03
+updated_at: 2026-11-06
 files_edited:
+  - docs/faq.md
+  - docs/guides/sdk-integration.md
+  - docs/index.md
   - apps/execution-plane/internal/orchestrator/summary_projection_test.go
   - apps/execution-plane/internal/orchestrator/wiki_model_context_test.go
   - apps/execution-plane/internal/orchestrator/provider_billing_test.go
@@ -44,6 +47,7 @@ files_edited:
 rationale:
   - Merge alpha into the requested feature branch while preserving project tenancy and local work.
   - Integrate native-file and wiki changes without restoring legacy user ownership or hidden conversion.
+  - Import the alpha documentation updates while retaining project ownership in the new FAQ.
 supporting_docs:
   - substrate/traces/plans/2026-11-03-wiki-actor-ci-repair.md
   - docs/contributing/console.md
@@ -180,3 +184,17 @@ Published merge commit `7c82d0bed8b3fb1cd05b4af0b9964367c3adc899` to the existin
 All four source-commit workflows completed successfully: [execution plane](https://github.com/digitalygo/envai-teams/actions/runs/41679863971), [control plane](https://github.com/digitalygo/envai-teams/actions/runs/41679864277), [console](https://github.com/digitalygo/envai-teams/actions/runs/41679864220) and [release automation](https://github.com/digitalygo/envai-teams/actions/runs/41679864098). This includes the previously failing Go compiler and staticcheck jobs, plus console browser tests and image build.
 
 One-off test containers are gone and task-only compiler/dependency/lint/Python caches were removed. Source snapshots, manifests and logs remain as passive private evidence. No live demo service, provider, credential or datastore was modified. This final closure changes Markdown only; static checks apply, with executable tests and coverage N/A. Its publication is verified separately without altering the source verdict above.
+
+## Update 2026-11-06: SDK guide and FAQ merge
+
+### Documentation scope and reasoning
+
+The user requested another alpha merge into `feature/user-company-projects` and confirmed that destination. After fetching origin and verifying the topic needed no fast-forward, local `alpha` advanced from `109df0fd34590a0ebfa012045b6da2979d8b60de` to `00089dd8d55db85c5dee4d197521b044614b83ca`. The topic baseline is `efed2d116fc1c280ab95e85c330e4582d782e75d`. The merge was prepared without textual conflicts and without rewriting either parent's history.
+
+The incoming changes add [SDK integration](../../../docs/guides/sdk-integration.md), [Frequently asked questions](../../../docs/faq.md), and their index links. The updated attachment synopsis matches the existing native-file implementation. One semantic reconciliation changes the FAQ's resource ownership from user to project, as required by the [tenancy directive](../../../apps/control-plane/substrate/directives/auth/DRC-envai-company-project-tenancy.md). The existing project-specific index entries remain intact. Both OpenAPI copies already contained alpha's inert API key example and remain byte-identical to the topic baseline.
+
+### Independent verification and boundaries
+
+The leader inspected the complete documentation delta and ran Markdown lint with only the repository-documented MD013 exclusion, checked all 66 relative link targets in the three product pages, verified heading structure and conflict-marker absence, and ran staged and unstaged `git diff --check`. All passed. No shell snippets occur in the three pages. OpenAPI mirror comparison and the comparison against the pre-merge topic baseline also passed.
+
+Executable tests and coverage are N/A: the effective delta contains Markdown only. Automatic quality and security reviews are not applicable to this documentation-only integration. External website and SDK URLs were retained from alpha, not independently checked against live services. No runtime, database, provider, deployment or temporary test resource was touched. The four pre-existing untracked files, including telemetry and `apps/execution-plane/coding-load-test`, retain their recorded SHA-256 hashes and stay outside the merge. No push is part of this task.
