@@ -3,9 +3,36 @@ document_type: mycelium-operation
 operation_id: 2026-10-24-console-team-test-chat
 status: completed
 created_at: 2026-10-24
-last_updated_at: 2026-11-03
-updated_at: 2026-11-03
+last_updated_at: 2026-11-06
+updated_at: 2026-11-06
 files_edited:
+  - apps/control-plane/app/Models/BillingReservation.php
+  - apps/control-plane/app/Services/Billing/BillingLedger.php
+  - apps/control-plane/app/Services/Billing/BillingReservationService.php
+  - apps/control-plane/app/Services/Billing/Integration/BillingIntegrationService.php
+  - apps/control-plane/app/Services/Billing/SourceBindingValidator.php
+  - apps/control-plane/app/Services/Billing/SpendLimitService.php
+  - apps/control-plane/app/Services/Wiki/Conversion/ConversionClaims.php
+  - apps/control-plane/database/migrations/2026_11_05_000001_add_admission_mode_to_billing_reservations.php
+  - apps/control-plane/tests/Feature/Services/Billing/BillingConversionIntegrationTest.php
+  - apps/control-plane/tests/Feature/Services/Billing/BillingMistralOcrNoHoldTest.php
+  - apps/control-plane/tests/Feature/Services/Billing/BillingReservationAdmissionModeMigrationTest.php
+  - docs/guides/billing.md
+  - /home/lorenzo/.cache/envai-mistral-postpaid-20261105/Makefile
+  - /home/lorenzo/.cache/envai-mistral-postpaid-20261105/sync-source.py
+  - /home/lorenzo/.cache/envai-mistral-postpaid-20261105/manifest.py
+  - /home/lorenzo/.cache/envai-mistral-postpaid-20261105/verify-live-baseline.py
+  - /home/lorenzo/.cache/envai-mistral-postpaid-20261105/test_private_helpers.py
+  - /home/lorenzo/.cache/envai-mistral-postpaid-20261105/php/compose.yaml
+  - /home/lorenzo/.cache/envai-mistral-postpaid-20261105/php/preflight.sh
+  - /home/lorenzo/.cache/envai-mistral-postpaid-20261105/php/phpunit.coverage.xml
+  - /home/lorenzo/.cache/envai-provider-credentials-20261104/compose
+  - /home/lorenzo/.cache/envai-provider-credentials-20261104/provider-credentials.overlay.yaml
+  - /home/lorenzo/.cache/envai-provider-credentials-20261104/provider_credentials.py
+  - /home/lorenzo/.cache/envai-provider-credentials-20261104/gated_rollout.py
+  - /home/lorenzo/.cache/envai-provider-credentials-20261104/test_provider_credentials.py
+  - /home/lorenzo/.cache/envai-provider-credentials-20261104/private.mk
+  - substrate/traces/research/2026-11-04-provider-credentials-and-remaining-work.md
   - apps/control-plane/config/billing.php
   - apps/control-plane/config/billing_tool_tariffs.php
   - apps/control-plane/config/wiki_conversion.php
@@ -62,6 +89,8 @@ files_edited:
 rationale:
   - Record the verified VPN stream failure separately from the prior synthetic and frontend verification.
   - Complete the user-approved initial execution-plane promotion while preserving demo data and credentials.
+  - Connect the supplied Sprite and Mistral credentials while preserving billing and deferring ElevenLabs webhook and conversion activation.
+  - Implement the explicitly approved Mistral-only no-hold accounting exception without adding a DOCX renderer, changing other providers or deploying unverified source.
 supporting_docs:
   - ../plans/2026-10-28-api-key-dialogs-test-chat.md
   - 2026-10-23-console-management-demo-refresh.md
@@ -73,6 +102,7 @@ supporting_docs:
   - 2026-11-02-resendbox-email.md
   - ../plans/2026-11-02-chat-billing-fix.md
   - ../plans/2026-11-02-provider-billing-activation.md
+  - ../research/2026-11-06-billing-readiness-audit.md
 execution_owner: orchestrator
 baseline_version: 1
 ---
@@ -258,3 +288,45 @@ Version 3 successfully recreated only gateway, control plane, queue and schedule
 Parent verification: PHP 165 tests / 1148 assertions with zero failures/errors/skips, Pint 20 files, Go nine-package race/vet and exact deployment-source regression checks, 100% modified production line coverage, 58 runtime tests and live technical quote probes. Quality and focused security PASS apply to the frozen v3 package. All disposable test containers, network/database volume and task compiler-cache volumes were removed. Broader unrelated tests exposed missing Stripe SDK and root-compose harness fixtures; they were not hidden or repaired in this task.
 
 Activation is explicitly partial: Sprites and ElevenLabs credential paths are still missing and were requested from the user. Mistral tariff code is ready, but full conversion/wiki prerequisites were not enabled merely because a local key file exists. Exa's runtime credential presence and tariff readiness are verified, not a real paid search. No paid provider smoke, customer-message replay, schema/seed/reset, new project key, credit mutation, commit or push occurred. The plan remains blocked on the outstanding integration prerequisites rather than claiming that every provider works.
+
+## Update 2026-11-04: supplied Sprite and Mistral credentials connected
+
+The user populated `SPRITES_TOKEN` and `MISTRAL_API_KEY` in the ignored root `.env` and explicitly deferred the ElevenLabs webhook. Read-only inspection found both supplied values, but no `ELEVENLABS_API_KEY`. The resumed [provider plan](../plans/2026-11-02-provider-billing-activation.md) limits this slice to credential wiring, not a conversion rollout or paid smoke.
+
+A private two-key environment file and four-service overlay were staged under `/home/lorenzo/.cache/envai-provider-credentials-20261104`. The new canonical wrapper extends an immutable copy of the previously working canonical configuration; the two historical standalone entrypoints now delegate to the same reviewed candidate, avoiding future configuration rollback. The preparation wrapper already delegates to the canonical path. The existing Exa-only credential file remains unchanged. No application source, image or repository Compose/Makefile was edited.
+
+Parent independently ran 41 synthetic tests and full read-only preflight. Actual executable-line coverage is 82.7% for the gated rollout helper and 86.9% for the preparation validator. An earlier apparent 100% trace summary was rejected because it omitted unexecuted lines from its denominator. Corrections also preserved already enabled billing and made postflight strictly require the new keys at their intended destinations. Quality-gate-b and focused security-review-specialist-a PASS apply to fourteen-artifact package SHA `52a4671c72ecfaf1037c052063ef4ef5ec9ac0a7d0f10c9e314a286f9a32056e`; real secret files and values are not included in the hash package or logs.
+
+After explicit parent authorization, root Make apply and post gates passed. Parent separately rechecked the reviewed hashes, actual container environments in memory and Laravel effective configuration. All twelve services are healthy. Only gateway, control plane, queue and scheduler were recreated; the other eight service IDs are unchanged. All images, mounts and networks remain unchanged, including the existing gateway image and frozen PHP source. SMTP, preparation token equality, enabled billing, wallet/key metadata and root dotenv bytes are preserved.
+
+`SPRITES_TOKEN` is installed only in the gateway; `MISTRAL_API_KEY` only in the three PHP consumers. Mistral account and verified-limit settings remain unset; wiki and attachments remain disabled. ElevenLabs key/webhook are absent and its activation remains deferred. No external provider HTTP request, sandbox execution, conversion, upload, message replay, migration, seed, data reset, credit mutation or Git publication occurred. This proves credential installation, not valid provider authentication or successful paid execution.
+
+The [remaining-work document](../research/2026-11-04-provider-credentials-and-remaining-work.md) reflects the new state. Private apply/post and independent parent proofs remain under the new runtime directory. Tests started no service and removed their temporary directories; only persistent demo services and required private runtime inputs remain.
+
+## Update 2026-11-05: Mistral OCR without monetary reservations
+
+### Summary of changes
+
+The user requested eliminating Mistral OCR credit holds and billing page pre-counting for speed, and explicitly confirmed possible negative balances and project/key cap overshoot from already-started OCR. The source now implements that exception for Mistral only. ElevenLabs, OpenRouter, Exa, Sprites, media and existing nonzero reservations keep their existing behavior. The [provider plan](../plans/2026-11-02-provider-billing-activation.md) records Variation V-003 and the detailed execution/gate evidence.
+
+### Technical reasoning
+
+The existing attributed billing record now supports an explicit Mistral no-hold mode with exactly zero held funds, reusing accounting periods, idempotency, actual-cost settlement and unknown-outcome tracking. Ordinary reservations still reject zero. Admission and pre-submit checks require positive available credit and applicable cap remainders, valid persisted source/key/claim proof, and a frozen matched tariff, without needing a page maximum or an added DOCX renderer. Actual processed pages determine the final full debit. Existing PDF integrity, password and completeness checks remain.
+
+Prepared OCR work whose owner lease expired can refresh only ownership/lease/fence after proving the active persisted claim, matching original admission and absence of all submission, spool and usage evidence. It cannot replay submitted or uncertain provider work. The incremental `2026_11_05_000001_add_admission_mode_to_billing_reservations` migration preserves legacy positive records and refuses rollback that would erase or reinterpret zero-hold records.
+
+### Impact assessment
+
+This source slice is complete but not deployed. A future operator must apply the incremental migration before the new source; the earlier storage/runtime activation blockers remain separate. No provider call, production/demo migration, account balance mutation, new renderer, credential/configuration edit, service restart, commit or push occurred. All 22 baseline running container IDs/images/mounts are preserved, and task-only test containers, network and database volume were removed.
+
+### Validation steps
+
+Parent root Make verification on an isolated current-source PHP 8.5/PostgreSQL 18 snapshot passed 473 mapped tests with 2,989 assertions and no failures, errors or skips; Pint passed on 863 files. Parent independently computed 510/534 covered changed executable lines (95.51%), including 100% of the new migration. Fourteen helper tests passed with executable coverage of 88.15%, 90.08% and 96.72%. Source hashes, no-egress isolation, empty dotenv/no DB_URL/no cached config and final cleanup were independently checked.
+
+Quality-gate-a and focused response-only security-review-specialist-a returned PASS on the 24-artifact review manifest SHA `6f837d3ade590c9d1e1ed5ccc228328dd0122193bbad8716942abbd9b39c889b`. Only documentation status and trace updates followed those gates. Parent separately reproduced eleven unrelated Stripe webhook test errors from missing `Stripe\\WebhookSignature`; no test was skipped or weakened and that dependency issue was not repaired inside this change. Logs, coverage and sanitized manifests remain under `/home/lorenzo/.cache/envai-mistral-postpaid-20261105/php/evidence/`.
+
+## Update 2026-11-06: follow-up task and commit preparation
+
+The user authorized local commits and one follow-up task, not a push or deployment. YouTrack `ENVAS-101`, Completare wiki, classificazione e immagini, now records the remaining wiki/Mistral activation prerequisites, the Decisions binding/catalog/optional-price issues, and image credential checks before monetary holds. Parent searched for duplicates and verified the created description and unchanged assignment/state. ElevenLabs remains deferred; paid tests and runtime activation still require separate authorization. The [readiness audit](../research/2026-11-06-billing-readiness-audit.md) is the task's evidence reference.
+
+Before committing, remote commit `dd6d138` added independent console project-settings work and one paragraph to `docs/guides/billing.md`. A verified out-of-tree three-way Markdown merge preserved the local guide and the exact upstream addition. Parent performed a pinned fast-forward without stash, reset or history rewrite and confirmed all twenty other session-file hashes unchanged. No application behavior was changed by this integration; existing executable verification remains applicable. Static Markdown/link/whitespace checks cover the documentation-only merge. Telemetry and the unrelated load-test binary remain outside the intended commits.
