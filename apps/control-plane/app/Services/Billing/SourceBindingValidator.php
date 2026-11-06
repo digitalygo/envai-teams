@@ -7,15 +7,20 @@ namespace App\Services\Billing;
 use App\Models\AiInvocation;
 use App\Models\ApiKey;
 use App\Models\BillingReservation;
+use App\Models\ChatAttachment;
+use App\Models\FileConversionAttempt;
+use App\Models\FileConversionJob;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\Project;
 use App\Models\UsageCostObservation;
+use App\Models\WikiSource;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\Billing\Data\ReservationContext;
 use App\Services\Billing\Data\ReservationSource;
 use App\Services\Billing\Data\SettlementEvidence;
 use App\Services\Billing\Data\SourceBinding;
+use App\Services\Billing\Internal\Quote\ConversionQuoteService;
 use App\Services\Billing\Internal\SpriteSettlementTariff;
 use Brick\Math\BigInteger;
 use Carbon\CarbonImmutable;
@@ -28,6 +33,7 @@ final class SourceBindingValidator
     public function __construct(
         private readonly BillingConfig $config,
         private readonly SpriteSettlementTariff $spriteTariffs,
+        private readonly ConversionQuoteService $conversionQuotes,
     ) {}
 
     public function assertReservable(ReservationContext $context, ReservationSource $source): SourceBinding
@@ -42,6 +48,66 @@ final class SourceBindingValidator
         return $source->isAiInvocation()
             ? $this->aiBinding($context, $source)
             : $this->mediaBinding($context, $source);
+    }
+
+    public function assertMistralOcrAdmission(ReservationContext $context, ReservationSource $source): SourceBinding
+    {
+        if ($source->ownerToken === null || $source->claimToken === null || $source->fence === null) {
+            throw new BillingException('billing_source_unbound', 409);
+        }
+
+        $binding = $this->assertReservable($context, $source);
+        $invocation = AiInvocation::query()->whereKey($source->sourceId)->first();
+
+        if ($invocation === null
+            || $invocation->provider !== 'mistral'
+            || $invocation->purpose !== 'ocr'
+            || $invocation->origin_type !== 'upload'
+            || ! is_string($invocation->attempt_id)
+            || $invocation->attempt_id === '') {
+            throw new BillingException('billing_source_mismatch', 409);
+        }
+
+        $attempt = FileConversionAttempt::query()
+            ->whereKey($invocation->attempt_id)
+            ->where('invocation_id', $invocation->getKey())
+            ->where('provider', 'mistral')
+            ->where('provider_account', (string) $invocation->provider_account)
+            ->where('status', 'prepared')
+            ->lockForUpdate()
+            ->first();
+
+        if ($attempt === null) {
+            throw new BillingException('billing_source_unbound', 409);
+        }
+
+        $job = FileConversionJob::query()
+            ->whereKey($invocation->logical_request_id)
+            ->where('active_attempt_id', $attempt->getKey())
+            ->lockForUpdate()
+            ->first();
+
+        if ($job === null) {
+            throw new BillingException('billing_source_unbound', 409);
+        }
+
+        $this->assertUploadSourceActive($job, $invocation);
+        $this->conversionQuotes->matchedTariff($invocation, $attempt->metadata['tariff'] ?? null);
+
+        return new SourceBinding(
+            $binding->companyId,
+            $binding->projectId,
+            $binding->apiKeyId,
+            $binding->workspaceId,
+            $binding->chatId,
+            $binding->turnId,
+            $binding->originType,
+            $binding->originId,
+            $binding->sourceKind,
+            $binding->sourceId,
+            null,
+            null,
+        );
     }
 
     public function settlementEvidence(BillingReservation $reservation, ?string $observationId): SettlementEvidence
@@ -417,6 +483,30 @@ final class SourceBindingValidator
             if (! $live) {
                 throw new BillingException('billing_source_unbound', 409);
             }
+        }
+    }
+
+    private function assertUploadSourceActive(FileConversionJob $job, AiInvocation $invocation): void
+    {
+        $active = $job->chat_attachment_id !== null
+            ? ChatAttachment::query()
+                ->whereKey($job->chat_attachment_id)
+                ->where('project_id', $invocation->project_id)
+                ->where('workspace_id', $invocation->workspace_id)
+                ->whereNull('withdrawn_at')
+                ->whereNotIn('lifecycle', ['deleting', 'deleted'])
+                ->where('expires_at', '>', now())
+                ->exists()
+            : WikiSource::query()
+                ->whereKey($job->file_id)
+                ->where('project_id', $invocation->project_id)
+                ->where('workspace_id', $invocation->workspace_id)
+                ->whereNull('withdrawn_at')
+                ->whereNotIn('lifecycle', ['outbox', 'deleting', 'deleted'])
+                ->exists();
+
+        if (! $active) {
+            throw new BillingException('billing_source_unbound', 409);
         }
     }
 

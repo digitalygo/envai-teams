@@ -80,6 +80,21 @@ final class BillingLedger
         return $this->reservations->reserve($context, $source, $maxAmountEUR, $idempotencyKey);
     }
 
+    public function admitMistralOcr(
+        ReservationContext $context,
+        ReservationSource $source,
+        ?string $idempotencyKey = null,
+    ): ReservationSnapshot {
+        return $this->reservations->admitMistralOcr($context, $source, $idempotencyKey);
+    }
+
+    public function recheckMistralOcrAdmission(
+        ReservationContext $context,
+        ReservationSource $source,
+    ): void {
+        $this->reservations->recheckMistralOcrAdmission($context, $source);
+    }
+
     public function settle(
         string $reservationId,
         ?string $actualAmount = null,

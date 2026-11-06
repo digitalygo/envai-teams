@@ -7,12 +7,15 @@ namespace App\Services\Wiki\Conversion;
 use App\Models\ChatAttachment;
 use App\Models\ConversionSource;
 use App\Models\FileConversionJob;
+use App\Services\Billing\Integration\BillingIntegrationService;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 final class ConversionClaims
 {
+    public function __construct(private BillingIntegrationService $billing) {}
+
     public function acquire(string $id): ?FileConversionJob
     {
         $lookup = FileConversionJob::query()->findOrFail($id);
@@ -29,12 +32,15 @@ final class ConversionClaims
             if ($job->next_retry_at?->gt($databaseNow) || ($job->metadata['technical_retry_exhausted'] ?? false) || ($job->status === 'failed' && $job->next_retry_at === null)) {
                 return null;
             }
+            $previous = clone $job;
             $job->update(['claim_token' => (string) Str::uuid(), 'lease_expires_at' => $databaseNow->addSeconds((int) config('wiki_conversion.claim_seconds', 600)), 'fence' => $job->fence + 1, 'attempt_count' => $job->attempt_count + 1, 'status' => 'running', 'error_code' => null, 'next_retry_at' => null]);
             if (! $this->withdrawn($source)) {
                 $source->update(['conversion_status' => 'running']);
             }
+            $current = $job->fresh();
+            $this->billing->refreshPreparedMistralOcrOwnership($source, $previous, $current, $databaseNow);
 
-            return $job->fresh();
+            return $current->fresh();
         });
     }
 

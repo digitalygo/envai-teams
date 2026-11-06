@@ -74,6 +74,7 @@ final class ConversionAttempts
             if ($this->claims->withdrawn($currentSource) || $currentAttempt->status !== 'prepared') {
                 throw new ConversionException('provider_submission_not_permitted');
             }
+            $this->billing->assertConversionSubmissionAdmission($currentAttempt, $current);
             $currentAttempt->update(['status' => 'submitting']);
             $this->usage->mark($attempt->invocation_id, 'submitting');
             $this->claims->assertCurrent($claim, $current);

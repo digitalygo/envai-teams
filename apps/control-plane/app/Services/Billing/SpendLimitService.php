@@ -233,6 +233,27 @@ final class SpendLimitService
         }
     }
 
+    public function assertPositiveCapacity(
+        BillingSpendLimit $limit,
+        BillingSpendPeriod $period,
+        string $scope,
+    ): void {
+        if ($limit->amount === null) {
+            return;
+        }
+
+        $remaining = Money::fromDecimal((string) $limit->amount)
+            ->subtract(Money::fromDecimal((string) $period->spent_amount))
+            ->subtract(Money::fromDecimal((string) $period->reserved_amount));
+
+        if (! $remaining->isPositive()) {
+            throw new BillingException(
+                $scope === 'api_key' ? 'billing_api_key_limit_reached' : 'billing_project_limit_reached',
+                402,
+            );
+        }
+    }
+
     public function hold(BillingSpendPeriod $period, Money $amount): void
     {
         $reserved = Money::fromDecimal((string) $period->reserved_amount)->add($amount);
