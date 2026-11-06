@@ -28,10 +28,12 @@
 }
 
 @layer base {
+  [data-page-appearance='light'],
   [data-console-theme='light'] {
     color-scheme: light;
   }
 
+  [data-page-appearance='dark'],
   [data-console-theme='dark'] {
     color-scheme: dark;
     --color-page: #09090b;

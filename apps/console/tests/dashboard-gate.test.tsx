@@ -5,6 +5,7 @@ import dashboardMessages from '../messages/it/dashboard.json';
 import shellMessages from '../messages/it/shell.json';
 import commonMessages from '../messages/it/common.json';
 import { DashboardGate } from '@/components/dashboard/dashboard-gate';
+import { ManagementShell } from '@/components/shell/management-shell';
 import { ApiError } from '@/lib/api/errors';
 import { sessionQueryKey } from '@/lib/auth/hooks';
 import type { AuthUser } from '@/lib/auth/schemas';
@@ -44,6 +45,14 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+function AccountGate() {
+  return (
+    <ManagementShell projectScoped={false}>
+      <DashboardGate />
+    </ManagementShell>
+  );
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
 });
@@ -52,7 +61,7 @@ describe('DashboardGate', () => {
   it('never renders account data before the me request resolves', async () => {
     const pending = deferred<AuthUser>();
     mockedFetchMe.mockReturnValue(pending.promise);
-    renderWithProviders(<DashboardGate />);
+    renderWithProviders(<AccountGate />);
 
     expect(screen.getByText(commonMessages.status.loading)).toBeInTheDocument();
     expect(screen.queryByText(testUser.name)).not.toBeInTheDocument();
@@ -64,7 +73,7 @@ describe('DashboardGate', () => {
 
   it('renders the account identity and real status cards', async () => {
     mockedFetchMe.mockResolvedValue(testUser);
-    renderWithProviders(<DashboardGate />);
+    renderWithProviders(<AccountGate />);
 
     const main = within(await screen.findByRole('main'));
     expect(main.getByText(testUser.name)).toBeInTheDocument();
@@ -80,7 +89,7 @@ describe('DashboardGate', () => {
 
   it('renders unverified accounts without inventing a company role', async () => {
     mockedFetchMe.mockResolvedValue(unverifiedUser);
-    renderWithProviders(<DashboardGate />);
+    renderWithProviders(<AccountGate />);
 
     expect((await screen.findAllByText(unverifiedUser.name)).length).toBeGreaterThan(0);
     expect(
@@ -95,7 +104,7 @@ describe('DashboardGate', () => {
 
   it('redirects to the login page and clears the cached user on 401', async () => {
     mockedFetchMe.mockRejectedValue(new ApiError('unauthenticated', 401));
-    const { queryClient } = renderWithProviders(<DashboardGate />);
+    const { queryClient } = renderWithProviders(<AccountGate />);
 
     expect(await screen.findByText(dashboardMessages.errors.sessionExpired)).toBeInTheDocument();
     await waitFor(() => expect(replaceMock).toHaveBeenCalledWith('/login'));
@@ -105,7 +114,7 @@ describe('DashboardGate', () => {
   it('shows a retry path for network failures', async () => {
     const user = userEvent.setup();
     mockedFetchMe.mockRejectedValueOnce(new ApiError('network')).mockResolvedValue(testUser);
-    renderWithProviders(<DashboardGate />);
+    renderWithProviders(<AccountGate />);
 
     expect(await screen.findByRole('alert')).toHaveTextContent(commonMessages.errors.network);
     await user.click(screen.getByRole('button', { name: commonMessages.actions.retry }));
@@ -116,7 +125,7 @@ describe('DashboardGate', () => {
 
   it('shows the server error message for 5xx failures', async () => {
     mockedFetchMe.mockRejectedValue(new ApiError('server', 500));
-    renderWithProviders(<DashboardGate />);
+    renderWithProviders(<AccountGate />);
 
     expect(await screen.findByRole('alert')).toHaveTextContent(commonMessages.errors.server);
     expect(replaceMock).not.toHaveBeenCalled();
@@ -126,7 +135,7 @@ describe('DashboardGate', () => {
     const user = userEvent.setup();
     mockedFetchMe.mockResolvedValue(testUser);
     mockedLogoutSession.mockResolvedValue('closed');
-    const { queryClient } = renderWithProviders(<DashboardGate />);
+    const { queryClient } = renderWithProviders(<AccountGate />);
     await screen.findAllByText(testUser.name);
 
     await user.click(screen.getByRole('button', { name: shellMessages.userMenu.trigger }));
@@ -141,7 +150,7 @@ describe('DashboardGate', () => {
     const user = userEvent.setup();
     mockedFetchMe.mockResolvedValue(testUser);
     mockedLogoutSession.mockResolvedValue('already-expired');
-    const { queryClient } = renderWithProviders(<DashboardGate />);
+    const { queryClient } = renderWithProviders(<AccountGate />);
     await screen.findAllByText(testUser.name);
 
     await user.click(screen.getByRole('button', { name: shellMessages.userMenu.trigger }));
@@ -156,7 +165,7 @@ describe('DashboardGate', () => {
     const user = userEvent.setup();
     mockedFetchMe.mockResolvedValue(testUser);
     mockedLogoutSession.mockRejectedValue(new ApiError('server', 500));
-    renderWithProviders(<DashboardGate />);
+    renderWithProviders(<AccountGate />);
     await screen.findAllByText(testUser.name);
 
     await user.click(screen.getByRole('button', { name: shellMessages.userMenu.trigger }));
@@ -174,7 +183,7 @@ describe('DashboardGate', () => {
     mockedFetchMe.mockResolvedValue(testUser);
     const pending = deferred<'closed'>();
     mockedLogoutSession.mockReturnValue(pending.promise);
-    renderWithProviders(<DashboardGate />);
+    renderWithProviders(<AccountGate />);
     await screen.findAllByText(testUser.name);
 
     await user.click(screen.getByRole('button', { name: shellMessages.userMenu.trigger }));

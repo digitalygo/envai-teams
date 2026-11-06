@@ -1,4 +1,5 @@
 import { screen } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import apikeysMessages from '../messages/it/apikeys.json';
 import commonMessages from '../messages/it/common.json';
@@ -8,29 +9,38 @@ import shellMessages from '../messages/it/shell.json';
 import tenancyMessages from '../messages/it/tenancy.json';
 import RootLayout, { metadata } from '@/app/layout';
 import { Providers } from '@/app/providers';
-import ActivityPage from '@/app/activity/page';
-import ActivityExplorePage from '@/app/activity/explore/page';
-import EventsPage from '@/app/events/page';
-import AccountPage from '@/app/account/page';
-import ApiKeysPage from '@/app/api-keys/page';
-import DashboardPage from '@/app/dashboard/page';
+import ActivityPage from '@/app/(management)/activity/page';
+import ActivityExplorePage from '@/app/(management)/activity/explore/page';
+import EventsPage from '@/app/(management)/events/page';
+import AccountPage from '@/app/(management)/account/page';
+import ApiKeysPage from '@/app/(management)/api-keys/page';
+import DashboardPage from '@/app/(management)/dashboard/page';
 import LoginPage from '@/app/login/page';
-import ProjectCreatePage from '@/app/projects/new/page';
+import ProjectCreatePage from '@/app/(management)/projects/new/page';
+import { ManagementLayout } from '@/components/shell/management-layout';
 import { messages } from '@/i18n/messages';
 import { fetchMe } from '@/lib/auth/service';
+import { appearanceBootScript } from '@/lib/theme/appearance';
 import { renderWithProviders, setTenancyMock, testCompany, testProject, testUser } from './helpers';
 import { demoApiKey, setApiKeysMock } from './apikeys-fixtures';
 import { setOverviewMock } from './overview-fixtures';
 
+const navigation = vi.hoisted(() => ({
+  replace: vi.fn(),
+  push: vi.fn(),
+  pathname: '/account',
+  searchParams: new URLSearchParams(''),
+}));
+
 vi.mock('next/navigation', () => ({
   useRouter: () => ({
-    replace: vi.fn(),
-    push: vi.fn(),
+    replace: navigation.replace,
+    push: navigation.push,
     prefetch: vi.fn(),
     back: vi.fn(),
   }),
-  usePathname: () => '/account',
-  useSearchParams: () => new URLSearchParams(''),
+  usePathname: () => navigation.pathname,
+  useSearchParams: () => navigation.searchParams,
 }));
 
 vi.mock('@/lib/auth/service', () => ({
@@ -42,8 +52,16 @@ vi.mock('@/lib/auth/service', () => ({
 
 const mockedFetchMe = vi.mocked(fetchMe);
 
+function renderManagementPage(pathname: string, page: ReactElement) {
+  navigation.pathname = pathname;
+  return renderWithProviders(<ManagementLayout>{page}</ManagementLayout>);
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
+  window.localStorage.clear();
+  navigation.pathname = '/account';
+  navigation.searchParams = new URLSearchParams('');
   setTenancyMock();
 });
 
@@ -51,7 +69,7 @@ describe('app pages', () => {
   it('renders the separate events route inside the authenticated project shell', async () => {
     mockedFetchMe.mockResolvedValue(testUser);
     setOverviewMock({ companies: [[testCompany]], projects: [[testProject]] });
-    renderWithProviders(<EventsPage />);
+    renderManagementPage('/events', <EventsPage />);
     expect(
       await screen.findByRole('heading', { level: 1, name: messages.events.title }),
     ).toBeInTheDocument();
@@ -65,7 +83,7 @@ describe('app pages', () => {
   it('renders the activity route inside the existing authenticated project shell', async () => {
     mockedFetchMe.mockResolvedValue(testUser);
     setOverviewMock({ companies: [[testCompany]], projects: [[testProject]] });
-    renderWithProviders(<ActivityPage />);
+    renderManagementPage('/activity', <ActivityPage />);
     expect(
       await screen.findByRole('heading', { level: 1, name: messages.activity.title }),
     ).toBeInTheDocument();
@@ -78,7 +96,7 @@ describe('app pages', () => {
   it('renders the dedicated analysis route within the authenticated project shell', async () => {
     mockedFetchMe.mockResolvedValue(testUser);
     setOverviewMock({ companies: [[testCompany]], projects: [[testProject]] });
-    renderWithProviders(<ActivityExplorePage />);
+    renderManagementPage('/activity/explore', <ActivityExplorePage />);
     expect(
       await screen.findByRole('heading', { level: 1, name: messages.activity.exploreTitle }),
     ).toBeInTheDocument();
@@ -98,7 +116,7 @@ describe('app pages', () => {
 
   it('renders the account page gate with the authenticated identity', async () => {
     mockedFetchMe.mockResolvedValue(testUser);
-    renderWithProviders(<AccountPage />);
+    renderManagementPage('/account', <AccountPage />);
 
     expect(await screen.findByText(testUser.id)).toBeInTheDocument();
   });
@@ -106,7 +124,7 @@ describe('app pages', () => {
   it('renders the project overview page gate inside the management shell', async () => {
     mockedFetchMe.mockResolvedValue(testUser);
     setOverviewMock({ companies: [[testCompany]], projects: [[testProject]] });
-    renderWithProviders(<DashboardPage />);
+    renderManagementPage('/dashboard', <DashboardPage />);
 
     expect(
       await screen.findByRole('heading', { level: 1, name: overviewMessages.title }),
@@ -117,7 +135,7 @@ describe('app pages', () => {
   it('renders the project creation page form for a verified admin', async () => {
     mockedFetchMe.mockResolvedValue(testUser);
     setTenancyMock({ companies: [[testCompany]], projects: [[testProject]] });
-    renderWithProviders(<ProjectCreatePage />);
+    renderManagementPage('/projects/new', <ProjectCreatePage />);
 
     expect(
       await screen.findByRole('heading', { name: tenancyMessages.createProject.title }),
@@ -136,7 +154,7 @@ describe('app pages', () => {
       projects: [[testProject]],
       apiKeys: [demoApiKey],
     });
-    renderWithProviders(<ApiKeysPage />);
+    renderManagementPage('/api-keys', <ApiKeysPage />);
 
     expect(
       await screen.findByRole('heading', { level: 1, name: apikeysMessages.title }),
@@ -154,16 +172,23 @@ describe('app pages', () => {
     expect(metadata.description).toBe(commonMessages.meta.description);
   });
 
-  it('renders the italian document shell around the app providers', () => {
+  it('renders the italian document shell with the appearance boot script around the app providers', () => {
     const tree = RootLayout({
       children: <p data-testid="child">child</p>,
     }) as unknown as { type: string; props: Record<string, unknown> };
 
     expect(tree.type).toBe('html');
     expect(tree.props.lang).toBe('it');
-    const body = tree.props.children as { type: string; props: Record<string, unknown> };
-    expect(body.type).toBe('body');
-    expect(String(body.props.className)).toContain('bg-page');
+    const children = tree.props.children as { type: string; props: Record<string, unknown> }[];
+    const head = children.find((child) => child.type === 'head');
+    const body = children.find((child) => child.type === 'body');
+    expect(head).toBeDefined();
+    expect(body).toBeDefined();
+    expect(String(body?.props.className)).toContain('bg-page');
+    const script = head?.props.children as { props: Record<string, unknown> };
+    const inline = script.props.dangerouslySetInnerHTML as { __html: string };
+    expect(inline.__html).toBe(appearanceBootScript);
+    expect(inline.__html).toContain('data-page-appearance');
   });
 
   it('wraps children in the intl and query providers', () => {

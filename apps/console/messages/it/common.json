@@ -9,6 +9,7 @@
   },
   "status": {
     "loading": "Caricamento in corso…",
+    "loadingContent": "Caricamento del contenuto in corso…",
     "redirecting": "Reindirizzamento in corso…"
   },
   "actions": {

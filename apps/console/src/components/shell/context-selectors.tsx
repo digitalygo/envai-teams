@@ -49,7 +49,7 @@ function ContextSelector({
       <Select
         id={id}
         title={selectedName}
-        className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+        className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:opacity-0"
         value={value ?? ''}
         disabled={disabled}
         onChange={(event) => onChange(event.target.value)}

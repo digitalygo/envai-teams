@@ -1,12 +1,9 @@
 'use client';
 
 import { DashboardView } from '@/components/dashboard/dashboard-view';
-import { ManagementShell } from '@/components/shell/management-shell';
+import { useManagementUser } from '@/components/shell/management-user';
 
 export function DashboardGate() {
-  return (
-    <ManagementShell projectScoped={false}>
-      {(user) => <DashboardView user={user} />}
-    </ManagementShell>
-  );
+  const user = useManagementUser();
+  return <DashboardView user={user} />;
 }

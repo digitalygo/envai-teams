@@ -10,6 +10,7 @@ import { ManagementShell } from '@/components/shell/management-shell';
 import { ApiError } from '@/lib/api/errors';
 import { sessionQueryKey } from '@/lib/auth/hooks';
 import { fetchMe, logoutSession, sendEmailVerificationNotification } from '@/lib/auth/service';
+import { appearancePreferenceValues, appearanceStorageKey } from '@/lib/theme/appearance';
 import { useDraftGuard } from '@/lib/tenancy/project-context';
 import { managementQueryKey } from '@/lib/tenancy/query-keys';
 import {
@@ -93,6 +94,7 @@ function clickNavLink(link: HTMLElement, init: MouseEventInit = {}): boolean {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  window.localStorage.clear();
   navigation.pathname = '/dashboard';
   navigation.searchParams = new URLSearchParams('');
   setTenancyMock();
@@ -138,7 +140,7 @@ describe('ManagementShell session gate', () => {
 });
 
 describe('ManagementShell appearance', () => {
-  it('switches both ways with pointer and keyboard without resetting content or persisting the theme', async () => {
+  it('switches both ways with pointer and keyboard without resetting content and persists the manual theme', async () => {
     mockedFetchMe.mockResolvedValue(testUser);
     const user = userEvent.setup();
     const { container } = renderShell(
@@ -174,11 +176,16 @@ describe('ManagementShell appearance', () => {
     expect(screen.getByLabelText('Bozza da conservare')).toHaveValue('Non perdere questa bozza');
     expect(navigation.push).not.toHaveBeenCalled();
     expect(navigation.replace).not.toHaveBeenCalled();
-    expect(storage).not.toHaveBeenCalled();
+    expect(storage.mock.calls.length).toBeGreaterThan(0);
+    for (const [key, value] of storage.mock.calls) {
+      expect(key).toBe(appearanceStorageKey);
+      expect(appearancePreferenceValues).toContain(value);
+    }
+    expect(window.localStorage.getItem(appearanceStorageKey)).toBe('light');
     storage.mockRestore();
   });
 
-  it('retains the appearance on ordinary rerenders and restores dark on a fresh shell mount', async () => {
+  it('retains the manual appearance on ordinary rerenders and restores it on a fresh shell mount', async () => {
     mockedFetchMe.mockResolvedValue(testUser);
     const user = userEvent.setup();
     const { rerender, unmount } = renderShell(<p>Prima schermata</p>, false);
@@ -196,7 +203,11 @@ describe('ManagementShell appearance', () => {
     renderShell(<p>Nuova sessione locale</p>, false);
     expect(
       await screen.findByRole('switch', { name: shellMessages.theme.darkLabel }),
-    ).toBeChecked();
+    ).not.toBeChecked();
+    expect(
+      screen.getByText('Nuova sessione locale').closest('[data-console-theme]'),
+    ).toHaveAttribute('data-console-theme', 'light');
+    await user.click(screen.getByRole('button', { name: shellMessages.theme.systemLabel }));
     expect(
       screen.getByText('Nuova sessione locale').closest('[data-console-theme]'),
     ).toHaveAttribute('data-console-theme', 'dark');
@@ -225,6 +236,7 @@ describe('ManagementShell system appearance', () => {
       const toggle = await screen.findByRole('switch', { name: shellMessages.theme.darkLabel });
       const automatic = screen.getByRole('button', { name: shellMessages.theme.systemLabel });
       const root = container.querySelector('[data-console-theme]');
+      const storage = vi.spyOn(Storage.prototype, 'setItem');
       expect(root).toHaveAttribute('data-console-theme', 'light');
       expect(automatic).toHaveAttribute('aria-pressed', 'true');
       act(() => {
@@ -232,8 +244,11 @@ describe('ManagementShell system appearance', () => {
         listeners.forEach((listener) => listener());
       });
       expect(root).toHaveAttribute('data-console-theme', 'dark');
+      expect(storage).not.toHaveBeenCalled();
       await userEvent.click(toggle);
       expect(automatic).toHaveAttribute('aria-pressed', 'false');
+      expect(storage).toHaveBeenCalledWith(appearanceStorageKey, 'light');
+      expect(window.localStorage.getItem(appearanceStorageKey)).toBe('light');
       act(() => {
         dark = false;
         listeners.forEach((listener) => listener());
@@ -243,18 +258,73 @@ describe('ManagementShell system appearance', () => {
       expect(root).toHaveAttribute('data-console-theme', 'light');
       await userEvent.click(automatic);
       expect(root).toHaveAttribute('data-console-theme', 'dark');
+      expect(window.localStorage.getItem(appearanceStorageKey)).toBe('system');
       expect(screen.getByLabelText('Bozza tema')).toHaveValue('salva');
       act(() => {
         dark = false;
         listeners.forEach((listener) => listener());
       });
       expect(root).toHaveAttribute('data-console-theme', 'light');
+      storage.mockRestore();
       unmount();
       expect(remove).toHaveBeenCalled();
       expect(listeners.size).toBe(0);
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('ManagementShell navigation revalidation', () => {
+  it('revalidates the session in the background on pathname navigation and keeps the shell mounted', async () => {
+    mockedFetchMe.mockResolvedValueOnce(testUser);
+    const second = deferred<typeof testUser>();
+    mockedFetchMe.mockReturnValueOnce(second.promise);
+    setTenancyMock({ companies: [[testCompany]], projects: [[testProject]] });
+
+    const { rerender } = renderShell(<p>contenuto protetto</p>, false);
+    await screen.findByText('contenuto protetto');
+    const sidebar = screen.getByRole('complementary');
+    const root = sidebar.parentElement;
+
+    navigation.pathname = '/agents';
+    rerender(
+      <ManagementShell projectScoped={false}>
+        <p>contenuto aggiornato</p>
+      </ManagementShell>,
+    );
+
+    await waitFor(() => expect(mockedFetchMe).toHaveBeenCalledTimes(2));
+    expect(screen.getByText('contenuto aggiornato')).toBeInTheDocument();
+    expect(screen.queryByText(commonMessages.status.loading)).not.toBeInTheDocument();
+    expect(screen.getByRole('complementary')).toBe(sidebar);
+    expect(screen.getByRole('complementary').parentElement).toBe(root);
+
+    second.resolve(testUser);
+    expect(await screen.findByText('contenuto aggiornato')).toBeInTheDocument();
+    expect(screen.getByRole('complementary')).toBe(sidebar);
+  });
+
+  it('clears the session and sends the visitor to login when navigation revalidation rejects it', async () => {
+    mockedFetchMe
+      .mockResolvedValueOnce(testUser)
+      .mockRejectedValueOnce(new ApiError('unauthenticated', 401));
+    setTenancyMock({ companies: [[testCompany]], projects: [[testProject]] });
+
+    const { queryClient, rerender } = renderShell(<p>contenuto protetto</p>, false);
+    await screen.findByText('contenuto protetto');
+
+    navigation.pathname = '/agents';
+    rerender(
+      <ManagementShell projectScoped={false}>
+        <p>contenuto aggiornato</p>
+      </ManagementShell>,
+    );
+
+    expect(await screen.findByText(shellMessages.sessionExpired)).toBeInTheDocument();
+    await waitFor(() => expect(navigation.replace).toHaveBeenCalledWith('/login'));
+    await waitFor(() => expect(queryClient.getQueryData(sessionQueryKey)).toBeUndefined());
+    expect(mockedFetchMe).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -19,6 +19,7 @@ import { BrandMark } from '@/components/brand-mark';
 import { ShellUserCard } from '@/components/shell/shell-user-card';
 import type { AuthUser } from '@/lib/auth/schemas';
 import { canViewCompanySection, managementNavGroups } from '@/components/shell/shell-nav';
+import { normalizeConsolePath } from '@/lib/navigation/console-paths';
 import { useProjectContext } from '@/lib/tenancy/project-context';
 import { guardNavigationClick } from '@/lib/tenancy/navigation-guard';
 import { cn } from '@/lib/cn';
@@ -37,11 +38,8 @@ const navigationIcons = {
 };
 
 function isActivePath(pathname: string, href: string): boolean {
-  const normalized = pathname.replace(/\/+$/, '');
-  const withoutBase = normalized.startsWith('/console')
-    ? normalized.slice('/console'.length)
-    : normalized;
-  return withoutBase === href || (href === '/activity' && withoutBase.startsWith('/activity/'));
+  const normalized = normalizeConsolePath(pathname);
+  return normalized === href || (href === '/activity' && normalized.startsWith('/activity/'));
 }
 
 type ShellNavProps = {
