@@ -1,6 +1,7 @@
 import userEvent from '@testing-library/user-event';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import commonMessages from '../messages/it/common.json';
 import loginMessages from '../messages/it/login.json';
 import { LoginForm } from '@/components/login/login-form';
 import { LoginView } from '@/components/login/login-view';
@@ -283,6 +284,61 @@ describe('LoginView', () => {
     window.history.replaceState(null, '', '/login');
     rerender(<LoginView />);
     expect(screen.queryByText(loginMessages.registered.notice)).toBeNull();
+  });
+});
+
+describe('LoginView invitation registration notice', () => {
+  it('shows the invitation notice without the check email notice', async () => {
+    window.history.replaceState(null, '', '/login?invitation_registered=1');
+    const { container } = renderWithProviders(<LoginView />);
+
+    const notice = await screen.findByText(loginMessages.invitationRegistered.notice);
+    expect(notice.closest('[role="status"]')).not.toBeNull();
+    expect(screen.queryByText(loginMessages.registered.notice)).toBeNull();
+    expect(container.textContent).not.toContain('ada@example.com');
+    expect(container.textContent).not.toContain('secret-value');
+  });
+
+  it('never shows the check email notice when both markers are present', async () => {
+    window.history.replaceState(null, '', '/login?registered=1&invitation_registered=1');
+    renderWithProviders(<LoginView />);
+
+    expect(await screen.findByText(loginMessages.invitationRegistered.notice)).toBeInTheDocument();
+    expect(screen.queryByText(loginMessages.registered.notice)).toBeNull();
+  });
+});
+
+describe('LoginForm invited email', () => {
+  it('locks the invited email read-only and submits it exactly', async () => {
+    const user = userEvent.setup();
+    mockedLogin.mockResolvedValue(testUser);
+    renderWithProviders(<LoginForm invitedEmail="ada@example.com" />);
+
+    const email = screen.getByLabelText(loginMessages.email.label);
+    expect(email).toHaveAttribute('readonly');
+    expect(email).toHaveValue('ada@example.com');
+    expect(screen.getByText(commonMessages.email.invitedHint)).toBeInTheDocument();
+
+    fireEvent.change(email, { target: { value: 'evil@example.com' } });
+    expect(email).toHaveValue('ada@example.com');
+
+    await user.type(screen.getByLabelText(loginMessages.password.label), 'secret-value');
+    await user.click(screen.getByRole('button', { name: loginMessages.submit }));
+
+    await waitFor(() =>
+      expect(mockedLogin).toHaveBeenCalledWith({
+        email: 'ada@example.com',
+        password: 'secret-value',
+      }),
+    );
+  });
+
+  it('keeps the normal email field editable without the invited prop', () => {
+    renderWithProviders(<LoginForm />);
+
+    const email = screen.getByLabelText(loginMessages.email.label);
+    expect(email).not.toHaveAttribute('readonly');
+    expect(screen.queryByText(commonMessages.email.invitedHint)).toBeNull();
   });
 });
 

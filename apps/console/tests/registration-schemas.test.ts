@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parseInvitationToken } from '@/lib/auth/invitation';
 import {
   invitationRegistrationSchema,
+  invitationResolutionSchema,
   publicRegistrationSchema,
   registrationEmailIsValid,
   registrationPasswordsMatch,
@@ -87,6 +88,55 @@ describe('invitationRegistrationSchema', () => {
         email: 'ada@example.com',
         password: 'secret-value',
         password_confirmation: 'secret-value',
+      }),
+    ).toThrow();
+  });
+});
+
+describe('invitationResolutionSchema', () => {
+  it('parses the strict resolution envelope for both account states', () => {
+    expect(
+      invitationResolutionSchema.parse({
+        data: { email: 'ada@example.com', account_exists: false },
+      }),
+    ).toEqual({ data: { email: 'ada@example.com', account_exists: false } });
+    expect(
+      invitationResolutionSchema.parse({
+        data: { email: 'ada@example.com', account_exists: true },
+      }).data.account_exists,
+    ).toBe(true);
+  });
+
+  it('rejects an invalid email address and non-boolean account flags', () => {
+    expect(() =>
+      invitationResolutionSchema.parse({
+        data: { email: 'not-an-email', account_exists: false },
+      }),
+    ).toThrow();
+    expect(() =>
+      invitationResolutionSchema.parse({
+        data: { email: 'ada@example.com', account_exists: 'yes' },
+      }),
+    ).toThrow();
+    expect(() =>
+      invitationResolutionSchema.parse({
+        data: { email: 'ada@example.com', account_exists: 1 },
+      }),
+    ).toThrow();
+  });
+
+  it('rejects missing envelopes and unknown envelope fields', () => {
+    expect(() => invitationResolutionSchema.parse({})).toThrow();
+    expect(() => invitationResolutionSchema.parse({ data: {} })).toThrow();
+    expect(() =>
+      invitationResolutionSchema.parse({
+        data: { email: 'ada@example.com', account_exists: false },
+        token: 'invite-token-value',
+      }),
+    ).toThrow();
+    expect(() =>
+      invitationResolutionSchema.parse({
+        data: { email: 'ada@example.com', account_exists: false, user_id: 'usr_1' },
       }),
     ).toThrow();
   });

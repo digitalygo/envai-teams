@@ -15,7 +15,6 @@ use App\Services\Tenancy\InvitationLock;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Validation\ValidationException;
@@ -154,8 +153,6 @@ final class RegisterFromInvitationAuthAction
         $user = $result['user'];
         $invitation = $result['invitation'];
         $company = $result['company'];
-
-        Auth::guard('web')->login($user);
 
         $this->audit->record(
             AuditLogger::ACTION_REGISTER_FROM_INVITATION,

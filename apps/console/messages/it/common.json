@@ -15,6 +15,9 @@
   "actions": {
     "retry": "Riprova"
   },
+  "email": {
+    "invitedHint": "È l'indirizzo email dell'invito e non può essere modificato."
+  },
   "errors": {
     "network": "Impossibile contattare il server. Controlla la connessione e riprova.",
     "server": "Si è verificato un problema del server. Riprova tra qualche istante.",

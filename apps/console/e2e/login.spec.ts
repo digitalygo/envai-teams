@@ -186,4 +186,28 @@ test.describe('login page', () => {
     await expect(registerLink).toBeVisible();
     await expect(registerLink).toHaveAttribute('href', /\/console\/register/);
   });
+
+  test('shows the invitation registration notice without the check email notice', async ({
+    page,
+  }) => {
+    await mockAuthApi(page, { requests: [], session: 'anonymous' });
+    await page.goto('/console/login/?invitation_registered=1');
+
+    await expect(
+      page.getByText('Profilo creato e invito accettato. Accedi per continuare.'),
+    ).toBeVisible();
+    await expect(page.getByText('Controlla la tua casella di posta')).toHaveCount(0);
+  });
+
+  test('never shows the check email notice when both registration markers are present', async ({
+    page,
+  }) => {
+    await mockAuthApi(page, { requests: [], session: 'anonymous' });
+    await page.goto('/console/login/?registered=1&invitation_registered=1');
+
+    await expect(
+      page.getByText('Profilo creato e invito accettato. Accedi per continuare.'),
+    ).toBeVisible();
+    await expect(page.getByText('Controlla la tua casella di posta')).toHaveCount(0);
+  });
 });

@@ -3313,11 +3313,14 @@ paths:
     post:
       operationId: registerFromInvitation
       summary: Register from a company invitation
-      description: 'Dedicated acceptance registration for an invited recipient: it creates the profile and the
-        membership of the invited company in one transaction and creates no extra company. The invitation token is
-        looked up by hash, is single use and honours its expiry; the presented email must match the invited email.
-        An existing account answers 409, an email mismatch or an invalid, expired, revoked or replayed token
-        answers 422. Never grants the global super admin flag.
+      description: 'Dedicated acceptance registration for an invited recipient: it creates the verified user
+        profile (`email_verified_at` set immediately) and the membership of the invited company in one transaction,
+        consumes the single-use token, creates no extra company, sends no verification email notification and does
+        not authenticate the new user or open or replace an authenticated session; login remains a separate explicit
+        request. The invitation token is looked up by SHA-256 hash, is single use and honours its expiry, live
+        company and active inviter authority; the presented email must match the invited email. An existing account
+        answers 409, an email mismatch or an invalid, expired, revoked or replayed token answers 422. Never grants
+        the global super admin flag. Rate limited with 429.
 
         '
       tags:
@@ -3331,7 +3334,7 @@ paths:
               $ref: '#/components/schemas/RegisterFromInvitationRequest'
       responses:
         '201':
-          description: Profile and invited company membership created
+          description: Verified profile and invited company membership created; the user is not authenticated
           content:
             application/json:
               schema:
@@ -3340,6 +3343,12 @@ paths:
           $ref: '#/components/responses/UnauthenticatedError'
         '409':
           $ref: '#/components/responses/ConflictError'
+        '419':
+          description: CSRF token mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '422':
           $ref: '#/components/responses/ValidationError'
         '429':
@@ -3542,6 +3551,59 @@ paths:
           $ref: '#/components/responses/UnauthenticatedError'
         '403':
           $ref: '#/components/responses/AccessDeniedError'
+  /invitations/resolve:
+    post:
+      operationId: resolveInvitation
+      summary: Resolve a pending company invitation token
+      description: 'Guest-capable non-consuming lookup of a pending company invitation token over the first-party
+        web session and CSRF token (`web` middleware group). Requests carrying a bearer header are rejected with 401.
+        Accepts only `token` in the JSON body and rejects any `token` query parameter or prohibited field with 422.
+        Only a valid, pending, unexpired current token (matching the stored SHA-256 hash) whose company is live and
+        whose inviter still holds invitation authority answers 200 with `{ "data": { "email", "account_exists" } }`
+        and `Cache-Control: private, no-store`, narrowly disclosing whether an account already exists for the
+        invited email only to the holder of a valid pending invitation token. It does not consume or mutate the
+        invitation, create a user or membership, verify an email, or open an authenticated session or replace an
+        existing identity (the CSRF bootstrap may still create an anonymous cookie session), and
+        never exposes the token, token hash, user identifier, invitation identifier, company identifier or name,
+        proposed role, inviter metadata, or user name. Unknown, expired, revoked, already-accepted, or
+        resend-rotated tokens, or invitations whose company is deleted or whose inviter lost invitation authority
+        all answer with a generic 422. Rate limited by IP at 30 requests per 60 seconds with 429.
+
+        '
+      tags:
+      - Authentication
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResolveInvitationRequest'
+      responses:
+        '200':
+          description: Pending invitation resolved without consuming the token
+          headers:
+            Cache-Control:
+              description: Prevents caching of the invitation resolution payload
+              schema:
+                type: string
+                example: private, no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationResolutionResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '419':
+          description: CSRF token mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequestsError'
   /invitations/accept:
     post:
       operationId: acceptInvitation
@@ -7129,6 +7191,52 @@ components:
           maxLength: 255
           format: password
           description: Must be confirmed with `password_confirmation`
+    ResolveInvitationRequest:
+      type: object
+      additionalProperties: false
+      description: 'Non-consuming invitation resolution payload; `token` is required in the JSON body (`token` in
+        the query string is rejected with 422) and all other fields are prohibited.
+
+        '
+      required:
+      - token
+      properties:
+        token:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Raw invitation token as delivered; only its SHA-256 hash is stored server side
+    InvitationResolution:
+      type: object
+      additionalProperties: false
+      description: 'Minimal non-consuming resolution result for a valid pending company invitation. Never includes
+        the token, token hash, user identifier, invitation identifier, company identifier or name, proposed role,
+        inviter metadata, or user name.
+
+        '
+      required:
+      - email
+      - account_exists
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 255
+          description: Normalized invited email address
+          example: invitee@example.com
+        account_exists:
+          type: boolean
+          description: Whether an Envai account already exists for the normalized invited email
+          example: false
+    InvitationResolutionResource:
+      type: object
+      additionalProperties: false
+      description: Laravel JsonResource wrapper for a resolved pending company invitation
+      required:
+      - data
+      properties:
+        data:
+          $ref: '#/components/schemas/InvitationResolution'
     AcceptInvitationRequest:
       type: object
       description: 'Acceptance payload for an authenticated user; all other fields are prohibited.

@@ -68,6 +68,7 @@ use App\Actions\v1\Image\Get as ImageGet;
 use App\Actions\v1\Image\Models as ImageModels;
 use App\Actions\v1\Image\Upload as ImageUpload;
 use App\Actions\v1\Invitation\AcceptInvitationAction;
+use App\Actions\v1\Invitation\ResolveInvitationAction;
 use App\Actions\v1\Model\IndexModelAction;
 use App\Actions\v1\Project\DeleteProjectAction;
 use App\Actions\v1\Project\GetProjectAction;
@@ -162,6 +163,10 @@ Route::group(['prefix' => 'v1'], function () {
         Route::get('/generations/{record}', ImageGet::class);
         Route::post('/uploads', ImageUpload::class)->middleware(['throttle:20,1', 'project.paid']);
         Route::get('/models', ImageModels::class);
+    });
+
+    Route::group(['prefix' => 'invitations', 'middleware' => ['human.bearer', 'web']], function (): void {
+        Route::post('/resolve', ResolveInvitationAction::class);
     });
 
     Route::group(['prefix' => 'invitations', 'middleware' => ['human.bearer', 'web', 'auth:web', 'auth.session']], function (): void {

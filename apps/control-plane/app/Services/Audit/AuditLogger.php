@@ -60,6 +60,8 @@ final class AuditLogger
 
     public const ACTION_INVITATION_ACCEPTED = 'invitation.accepted';
 
+    public const ACTION_INVITATION_RESOLVED = 'invitation.resolved';
+
     public const ACTION_PROJECT_CREATED = 'project.created';
 
     public const ACTION_PROJECT_UPDATED = 'project.updated';
@@ -115,6 +117,7 @@ final class AuditLogger
         self::ACTION_COMPANY_INVITATION_REVOKED => ['reason'],
         self::ACTION_COMPANY_INVITATION_RESENT => ['role', 'reason'],
         self::ACTION_INVITATION_ACCEPTED => ['role', 'email_verified', 'reason'],
+        self::ACTION_INVITATION_RESOLVED => ['account_exists', 'reason'],
         self::ACTION_PROJECT_CREATED => ['reason'],
         self::ACTION_PROJECT_UPDATED => ['reason'],
         self::ACTION_PROJECT_DELETED => ['reason'],

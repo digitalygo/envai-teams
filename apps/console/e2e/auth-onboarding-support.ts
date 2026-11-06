@@ -17,6 +17,7 @@ export type AuthOnboardingOptions = {
   login?: EndpointStub;
   register?: EndpointStub;
   registerFromInvitation?: EndpointStub;
+  resolveInvitation?: EndpointStub;
   acceptInvitation?: EndpointStub;
   management?: ManagementMockOptions;
 };
@@ -65,6 +66,10 @@ export async function mockAuthOnboardingApi(
     status: 201,
     body: userBody(user),
   };
+  const resolveStub = options.resolveInvitation ?? {
+    status: 200,
+    body: { data: { email: 'ada@example.com', account_exists: false } },
+  };
   const acceptStub = options.acceptInvitation ?? { status: 200, body: userBody(user) };
   let sessionActive = options.session !== 'anonymous';
 
@@ -94,9 +99,11 @@ export async function mockAuthOnboardingApi(
   await page.route('**/api/v1/auth/register-from-invitation', async (route) => {
     logRequest(route.request(), options.requests);
     await fulfill(route, inviteRegisterStub);
-    if (inviteRegisterStub.status >= 200 && inviteRegisterStub.status < 300) {
-      sessionActive = true;
-    }
+  });
+
+  await page.route('**/api/v1/invitations/resolve', async (route) => {
+    logRequest(route.request(), options.requests);
+    await fulfill(route, resolveStub);
   });
 
   await page.route('**/api/v1/invitations/accept', async (route) => {
