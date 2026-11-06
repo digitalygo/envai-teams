@@ -2,6 +2,9 @@
 
 import { useTranslations } from 'next-intl';
 import { SpendLimitEditor } from '@/components/billing/spend-limit-editor';
+import { ProjectMembersSection } from '@/components/settings/project-members/project-members-section';
+import { ProjectDeleteSection } from '@/components/settings/project-settings/project-delete-section';
+import { ProjectMetadataSection } from '@/components/settings/project-settings/project-metadata-section';
 import { SettingsBreadcrumb } from '@/components/settings/settings-breadcrumb';
 import { sessionViewFor, useSession } from '@/lib/auth/hooks';
 import { useProjectContext } from '@/lib/tenancy/project-context';
@@ -20,6 +23,12 @@ export function ProjectSettingsView() {
     return null;
   }
 
+  const user = sessionView.user;
+  const companyId = context.companyId;
+  const projectId = context.projectId;
+  const canManage = user.is_super_admin || context.company?.role === 'admin';
+  const identity = `${user.id}:${companyId}:${projectId}`;
+
   return (
     <div className="flex flex-col gap-8">
       <header className="flex flex-col gap-3">
@@ -33,16 +42,40 @@ export function ProjectSettingsView() {
           </p>
         </div>
       </header>
+      <ProjectMetadataSection
+        key={`project-metadata:${identity}`}
+        companyId={companyId}
+        projectId={projectId}
+        userId={user.id}
+        canManage={canManage}
+      />
+      {canManage && (
+        <ProjectMembersSection
+          key={`project-members:${identity}`}
+          companyId={companyId}
+          projectId={projectId}
+          userId={user.id}
+        />
+      )}
       <SpendLimitEditor
-        key={`project:${sessionView.user.id}:${context.companyId}:${context.projectId}`}
-        companyId={context.companyId}
-        userId={sessionView.user.id}
-        projectId={context.projectId}
+        key={`project-spend-limit:${identity}`}
+        companyId={companyId}
+        userId={user.id}
+        projectId={projectId}
         scopeKind="project"
-        scopeId={context.projectId}
+        scopeId={projectId}
         allowedKeyIds={[]}
         title={t('limitTitle')}
       />
+      {canManage && (
+        <ProjectDeleteSection
+          key={`project-delete:${identity}`}
+          companyId={companyId}
+          projectId={projectId}
+          projectName={context.project.name}
+          userId={user.id}
+        />
+      )}
     </div>
   );
 }

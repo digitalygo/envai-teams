@@ -12,6 +12,7 @@ import {
   type UserMenuLinkId,
 } from '@/components/shell/shell-nav';
 import { ShellUserMenu, type ShellUserMenuItem } from '@/components/shell/shell-user-menu';
+import { clearDeletionFeedback } from '@/lib/project-settings/deletion-feedback';
 import { useProjectContext } from '@/lib/tenancy/project-context';
 import { confirmNavigationLeave } from '@/lib/tenancy/navigation-guard';
 
@@ -42,6 +43,7 @@ export function ShellUserCard({ user }: ShellUserCardProps) {
     }
     logout.mutate(undefined, {
       onSuccess: () => {
+        clearDeletionFeedback();
         router.replace('/login');
       },
     });

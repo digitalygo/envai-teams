@@ -3,14 +3,15 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslations } from 'next-intl';
 import { useEffect, useRef, useState } from 'react';
-import { useApiErrorCopy, ResourceErrorState, ResourceState } from '@/components/resource-state';
+import { SpendLimitErrorState } from '@/components/billing/spend-limit-error-state';
+import { ResourceState } from '@/components/resource-state';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Field } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
-import { ApiError } from '@/lib/api/errors';
+import { ApiError, isBillingDisabledError } from '@/lib/api/errors';
 import { formatUtcDateTime } from '@/lib/format-date';
 import {
   emptySpendLimitFormState,
@@ -52,8 +53,6 @@ const issueKeys: Record<SpendLimitFormIssue, string> = {
   limitAnchorRequired: 'limitAnchorRequired',
   limitTimezoneInvalid: 'limitTimezoneInvalid',
 };
-
-const fallbackError = new ApiError('server');
 
 function issueError(
   issues: SpendLimitFormIssue[],
@@ -105,7 +104,7 @@ export function SpendLimitEditor({
   const form = formOverride ?? snapshotForm;
   const dirty = formOverride !== null && isSpendLimitFormDirty(form, snapshotForm);
   const canManage = snapshot?.can_manage ?? false;
-  const failureCopy = useApiErrorCopy(failure ?? fallbackError);
+  const disabledBySave = failure !== null && isBillingDisabledError(failure);
 
   useDraftGuard({
     dirty,
@@ -167,7 +166,11 @@ export function SpendLimitEditor({
         {limitQuery.isPending ? (
           <ResourceState variant="loading" title={t('loading')} compact />
         ) : limitQuery.isError && limitQuery.error !== null ? (
-          <ResourceErrorState error={limitQuery.error} onRetry={() => void limitQuery.refetch()} />
+          <SpendLimitErrorState
+            error={limitQuery.error}
+            action="load"
+            onRetry={() => void limitQuery.refetch()}
+          />
         ) : snapshot === null ? null : editing && canManage ? (
           <form
             className="flex flex-col gap-4"
@@ -310,14 +313,10 @@ export function SpendLimitEditor({
                   {t('errors.summary')}
                 </p>
               )}
-              {failure !== null && (
-                <p role="alert" className="text-sm leading-relaxed text-danger">
-                  {failureCopy.description}
-                </p>
-              )}
+              {failure !== null && <SpendLimitErrorState error={failure} action="update" compact />}
             </div>
             <div className="flex flex-wrap gap-3">
-              <Button type="submit" disabled={pending}>
+              <Button type="submit" disabled={pending || disabledBySave}>
                 {pending ? t('savePending') : t('saveAction')}
               </Button>
               <Button
@@ -395,11 +394,7 @@ export function SpendLimitEditor({
                 {t('saved')}
               </p>
             )}
-            {failure !== null && (
-              <p role="alert" className="text-sm leading-relaxed text-danger">
-                {failureCopy.description}
-              </p>
-            )}
+            {failure !== null && <SpendLimitErrorState error={failure} action="update" compact />}
             {canManage ? (
               <div>
                 <Button

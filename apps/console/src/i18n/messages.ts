@@ -8,6 +8,7 @@ import events from '../../messages/it/events.json';
 import filesystem from '../../messages/it/filesystem.json';
 import login from '../../messages/it/login.json';
 import overview from '../../messages/it/overview.json';
+import projectMembers from '../../messages/it/project-members.json';
 import registration from '../../messages/it/registration.json';
 import shell from '../../messages/it/shell.json';
 import settings from '../../messages/it/settings.json';
@@ -30,6 +31,7 @@ export const messages = {
   settings,
   tenancy,
   overview,
+  projectMembers,
   registration,
   agents,
   skills,

@@ -1,6 +1,6 @@
 import { AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios';
 import { describe, expect, it } from 'vitest';
-import { ApiError, toApiError } from '@/lib/api/errors';
+import { ApiError, isBillingDisabledError, toApiError } from '@/lib/api/errors';
 
 function axiosErrorWith(status: number, data: unknown): AxiosError {
   const config = { headers: { 'Content-Type': 'application/json' } } as InternalAxiosRequestConfig;
@@ -114,5 +114,131 @@ describe('toApiError', () => {
     expect(JSON.stringify(error)).not.toContain('password');
     expect(error.message).toBe('unauthenticated');
     expect(error.apiType).toBe('unauthenticated');
+  });
+});
+
+describe('server error code parsing', () => {
+  it('exposes a validated code next to the api type and keeps the generic 402 mapping', () => {
+    const result = toApiError(
+      axiosErrorWith(402, { error: { type: 'billing_error', code: 'billing_disabled' } }),
+    );
+    expect(result.kind).toBe('server');
+    expect(result.status).toBe(402);
+    expect(result.apiType).toBe('billing_error');
+    expect(result.code).toBe('billing_disabled');
+  });
+
+  it('ignores malformed codes', () => {
+    const malformedCodes: unknown[] = [
+      42,
+      null,
+      true,
+      ['billing_disabled'],
+      { code: 'billing_disabled' },
+      '',
+      'billing disabled',
+      'billing.disabled',
+      '<script>alert(1)</script>',
+      'bi\u0000lling',
+      'x'.repeat(65),
+    ];
+    for (const code of malformedCodes) {
+      const result = toApiError(axiosErrorWith(402, { error: { type: 'billing_error', code } }));
+      expect(result.code).toBeNull();
+    }
+  });
+
+  it('reads no code without a valid error envelope', () => {
+    expect(toApiError(axiosErrorWith(402, {})).code).toBeNull();
+    expect(toApiError(axiosErrorWith(402, 'plain body')).code).toBeNull();
+    expect(toApiError(axiosErrorWith(402, { error: 'billing_disabled' })).code).toBeNull();
+    expect(
+      toApiError(axiosErrorWith(422, { error: { details: { code: 'billing_disabled' } } })).code,
+    ).toBeNull();
+    expect(toApiError(new Error('boom')).code).toBeNull();
+    expect(
+      toApiError(new AxiosError('network down', 'ERR_NETWORK', {} as InternalAxiosRequestConfig))
+        .code,
+    ).toBeNull();
+  });
+
+  it('keeps legacy constructors unchanged and accepts the code as a new optional argument', () => {
+    const legacy = new ApiError('csrf', 419, { token: ['expired'] }, 'csrf_token_mismatch');
+    expect(legacy.kind).toBe('csrf');
+    expect(legacy.status).toBe(419);
+    expect(legacy.fields).toEqual({ token: ['expired'] });
+    expect(legacy.apiType).toBe('csrf_token_mismatch');
+    expect(legacy.code).toBeNull();
+
+    const bare = new ApiError('server');
+    expect(bare.status).toBeNull();
+    expect(bare.fields).toEqual({});
+    expect(bare.apiType).toBeNull();
+    expect(bare.code).toBeNull();
+
+    const withCode = new ApiError('server', 402, {}, 'billing_error', 'billing_disabled');
+    expect(withCode.apiType).toBe('billing_error');
+    expect(withCode.code).toBe('billing_disabled');
+    expect(toApiError(withCode)).toBe(withCode);
+  });
+});
+
+describe('isBillingDisabledError', () => {
+  it('is true only for the typed billing_error with the billing_disabled code', () => {
+    const disabled = toApiError(
+      axiosErrorWith(402, { error: { type: 'billing_error', code: 'billing_disabled' } }),
+    );
+    expect(isBillingDisabledError(disabled)).toBe(true);
+    expect(
+      isBillingDisabledError(new ApiError('server', 402, {}, 'billing_error', 'billing_disabled')),
+    ).toBe(true);
+  });
+
+  it('stays false when the status is not 402 even with the exact typed envelope', () => {
+    const envelope = { error: { type: 'billing_error', code: 'billing_disabled' } };
+    const unauthenticated = toApiError(axiosErrorWith(401, envelope));
+    expect(unauthenticated.kind).toBe('unauthenticated');
+    expect(unauthenticated.apiType).toBe('billing_error');
+    expect(unauthenticated.code).toBe('billing_disabled');
+    expect(isBillingDisabledError(unauthenticated)).toBe(false);
+    const forbidden = toApiError(axiosErrorWith(403, envelope));
+    expect(forbidden.kind).toBe('forbidden');
+    expect(isBillingDisabledError(forbidden)).toBe(false);
+    const server = toApiError(axiosErrorWith(500, envelope));
+    expect(server.kind).toBe('server');
+    expect(isBillingDisabledError(server)).toBe(false);
+    const unavailable = toApiError(axiosErrorWith(503, envelope));
+    expect(unavailable.kind).toBe('unavailable');
+    expect(isBillingDisabledError(unavailable)).toBe(false);
+    expect(
+      isBillingDisabledError(
+        new ApiError('forbidden', 403, {}, 'billing_error', 'billing_disabled'),
+      ),
+    ).toBe(false);
+  });
+
+  it('stays false for generic 402 failures, other codes and other kinds', () => {
+    expect(isBillingDisabledError(toApiError(axiosErrorWith(402, {})))).toBe(false);
+    expect(
+      isBillingDisabledError(
+        toApiError(
+          axiosErrorWith(402, {
+            error: { type: 'billing_error', code: 'billing_wallet_insufficient' },
+          }),
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      isBillingDisabledError(
+        toApiError(axiosErrorWith(402, { error: { code: 'billing_disabled' } })),
+      ),
+    ).toBe(false);
+    expect(
+      isBillingDisabledError(
+        toApiError(axiosErrorWith(403, { error: { type: 'forbidden', code: 'billing_disabled' } })),
+      ),
+    ).toBe(false);
+    expect(isBillingDisabledError(new ApiError('server'))).toBe(false);
+    expect(isBillingDisabledError(new ApiError('network'))).toBe(false);
   });
 });

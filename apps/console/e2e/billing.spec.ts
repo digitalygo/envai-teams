@@ -108,7 +108,115 @@ type BillingStubs = {
   setupUrl?: string;
   quoteStatus?: number;
   failAutoRecharge?: boolean;
+  settingsMembershipRole?: 'admin' | 'user';
+  projectMembersStatus?: number;
 };
+
+function regexEscape(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function settingsPageEnvelope(
+  items: unknown[],
+  page: number,
+  perPage: number,
+): Record<string, unknown> {
+  const lastPage = Math.max(1, Math.ceil(items.length / perPage));
+  const start = (page - 1) * perPage;
+  return {
+    data: items.slice(start, start + perPage),
+    meta: { current_page: page, last_page: lastPage, per_page: perPage, total: items.length },
+  };
+}
+
+async function rejectUnhandledSettingsMethod(route: Route): Promise<void> {
+  await fulfillJson(route, 405, {
+    error: { type: 'method_not_allowed', message: 'Method not allowed.' },
+  });
+}
+
+async function stubProjectSettingsReads(page: Page, stubs: BillingStubs): Promise<void> {
+  const projectAnchor = new RegExp(`/api/v1/projects/${regexEscape(demoProject.id)}(?:\\?.*)?$`);
+  const projectMembersAnchor = new RegExp(
+    `/api/v1/projects/${regexEscape(demoProject.id)}/members(?:\\?.*)?$`,
+  );
+  const companyMembersAnchor = new RegExp(
+    `/api/v1/companies/${regexEscape(demoCompany.id)}/members(?:\\?.*)?$`,
+  );
+  const settingsCompanyMembers = [
+    {
+      id: 'cmb_01j5billingmember000000a',
+      company_id: demoCompany.id,
+      user_id: demoUser.id,
+      name: demoUser.name,
+      email: demoUser.email,
+      role: stubs.settingsMembershipRole ?? 'admin',
+      created_at: '2026-10-20T09:00:00.000000Z',
+      updated_at: '2026-10-20T09:00:00.000000Z',
+    },
+  ];
+
+  await page.route(projectAnchor, async (route) => {
+    const request = route.request();
+    stubs.requests.push({
+      method: request.method(),
+      url: request.url(),
+      headers: request.headers(),
+      body: null,
+    });
+    if (request.method() !== 'GET') {
+      await rejectUnhandledSettingsMethod(route);
+      return;
+    }
+    await fulfillJson(route, 200, { data: demoProject });
+  });
+
+  await page.route(companyMembersAnchor, async (route) => {
+    const request = route.request();
+    stubs.requests.push({
+      method: request.method(),
+      url: request.url(),
+      headers: request.headers(),
+      body: null,
+    });
+    if (request.method() !== 'GET') {
+      await rejectUnhandledSettingsMethod(route);
+      return;
+    }
+    const url = new URL(request.url());
+    const pageNumber = Number(url.searchParams.get('page') ?? 1);
+    const perPage = Number(url.searchParams.get('per_page') ?? 100);
+    await fulfillJson(
+      route,
+      200,
+      settingsPageEnvelope(settingsCompanyMembers, pageNumber, perPage),
+    );
+  });
+
+  await page.route(projectMembersAnchor, async (route) => {
+    const request = route.request();
+    stubs.requests.push({
+      method: request.method(),
+      url: request.url(),
+      headers: request.headers(),
+      body: null,
+    });
+    if (request.method() !== 'GET') {
+      await rejectUnhandledSettingsMethod(route);
+      return;
+    }
+    const url = new URL(request.url());
+    const pageNumber = Number(url.searchParams.get('page') ?? 1);
+    const perPage = Number(url.searchParams.get('per_page') ?? 100);
+    if (stubs.projectMembersStatus !== undefined) {
+      await fulfillJson(route, stubs.projectMembersStatus, {
+        error: { type: 'not_found', message: 'Not found.' },
+      });
+      return;
+    }
+    await fulfillJson(route, 200, settingsPageEnvelope([], pageNumber, perPage));
+  });
+}
 
 async function stubBillingApi(page: Page, stubs: BillingStubs): Promise<void> {
   await page.route(/\/api\/v1\/companies\/[^/]+\/billing\/wallet/, async (route) => {
@@ -268,6 +376,8 @@ async function stubBillingApi(page: Page, stubs: BillingStubs): Promise<void> {
     }
     await fulfillJson(route, 200, { data: stubs.projectLimit ?? projectLimitFixture });
   });
+
+  await stubProjectSettingsReads(page, stubs);
 }
 
 function postsToBilling(requests: LoggedRequest[], fragment: string): LoggedRequest[] {
@@ -287,15 +397,18 @@ async function openBillingPage(
     user?: typeof demoUser;
   } = {},
 ): Promise<void> {
+  const companies = management.companies ?? [demoCompany];
   await mockAuthApi(page, {
     requests: stubs.requests,
     user: management.user ?? demoUser,
     management: {
-      companies: management.companies ?? [demoCompany],
+      companies,
       projects: management.projects ?? [demoProject],
     },
   });
-  await stubBillingApi(page, stubs);
+  const membershipRole =
+    companies.find((company) => company.id === demoCompany.id)?.role === 'user' ? 'user' : 'admin';
+  await stubBillingApi(page, { settingsMembershipRole: membershipRole, ...stubs });
   await page.goto(`/console/settings/company/billing/?company=${demoCompany.id}`);
 }
 
@@ -433,6 +546,32 @@ test.describe('billing page desktop flow', () => {
     expect(requestsTo(requests, '/billing/wallet')).toHaveLength(1);
   });
 
+  test('revalidates management data and refetches the wallet once after a project members 404', async ({
+    page,
+  }) => {
+    const requests: LoggedRequest[] = [];
+    await openBillingPage(page, { requests, projectMembersStatus: 404 });
+
+    const projectSettings = page.getByRole('link', { name: 'Impostazioni del progetto' });
+    const membersSnapshot = page.waitForResponse((response) =>
+      response.url().includes(`/api/v1/projects/${demoProject.id}/members`),
+    );
+    await projectSettings.click();
+    expect((await membersSnapshot).status()).toBe(404);
+
+    const walletRefetch = page.waitForResponse((response) =>
+      response.url().includes('/billing/wallet'),
+    );
+    await page.goBack();
+    expect((await walletRefetch).request().method()).toBe('GET');
+    await expect(page.getByRole('heading', { level: 1, name: 'Fatturazione' })).toBeVisible();
+    await expect(page).toHaveURL(
+      new RegExp(`/console/settings/company/billing/\\?company=${demoCompany.id}$`),
+    );
+    expect(requestsTo(requests, '/billing/wallet')).toHaveLength(2);
+    expect(requestsTo(requests, '/billing/top-up')).toHaveLength(0);
+  });
+
   test('keeps a dirty project cap draft when navigation is canceled', async ({ page }) => {
     const requests: LoggedRequest[] = [];
     await mockAuthApi(page, {
@@ -454,7 +593,7 @@ test.describe('billing page desktop flow', () => {
     await page.getByRole('menuitem', { name: 'Impostazioni aziendali' }).click();
     await expect(page).toHaveURL(/\/console\/settings\/project\//);
     await expect(amount).toHaveValue('99');
-    await page.getByRole('button', { name: 'Annulla' }).click();
+    await page.getByRole('button', { name: 'Annulla', exact: true }).click();
     await expect(page.getByText('50,00 €').first()).toBeVisible();
   });
 
@@ -619,6 +758,7 @@ test.describe('billing page role and configuration states', () => {
     });
     await stubBillingApi(page, {
       requests,
+      settingsMembershipRole: 'user',
       projectLimit: { ...projectLimitFixture, can_manage: false },
     });
     await page.goto(`/console/billing/?company=${demoCompany.id}&project=${demoProject.id}`);

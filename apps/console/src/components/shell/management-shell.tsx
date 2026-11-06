@@ -7,6 +7,8 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { FullStatus } from '@/components/full-status';
 import { ResourceErrorState, ResourceState } from '@/components/resource-state';
 import { EmailVerificationBanner } from '@/components/shell/email-verification-banner';
+import { ProjectDeletionFeedback } from '@/components/settings/project-settings/deletion-feedback';
+import { clearDeletionFeedback } from '@/lib/project-settings/deletion-feedback';
 import { ShellHeader } from '@/components/shell/shell-header';
 import { ShellSidebar } from '@/components/shell/shell-sidebar';
 import { useSystemConsoleTheme, type ConsoleThemeMode } from '@/components/shell/theme-mode-toggle';
@@ -50,63 +52,72 @@ function ProjectScopedContent({
   if (!user.email_verified) {
     return <ResourceState variant="loading" title={tCommon('status.redirecting')} />;
   }
-  switch (context.status) {
-    case 'loading':
-      return <ResourceState variant="loading" title={t('states.loadingTitle')} />;
-    case 'error':
-      return context.error === null ? (
-        <ResourceState variant="loading" title={t('states.loadingTitle')} />
-      ) : (
-        <ResourceErrorState error={context.error} onRetry={context.reload} />
-      );
-    case 'company-not-found':
-      return (
-        <ResourceState
-          variant="error"
-          title={t('states.companyNotFoundTitle')}
-          description={t('states.companyNotFoundBody')}
-        />
-      );
-    case 'project-not-found':
-      return (
-        <ResourceState
-          variant="error"
-          title={t('states.projectNotFoundTitle')}
-          description={t('states.projectNotFoundBody')}
-        />
-      );
-    case 'empty-companies':
-      return (
-        <ResourceState
-          variant="empty"
-          title={t('states.emptyCompaniesTitle')}
-          description={t('states.emptyCompaniesBody')}
-        />
-      );
-    case 'no-projects':
-      return (
-        <ResourceState
-          variant="empty"
-          title={t('states.noProjectsTitle')}
-          description={t('states.noProjectsBody')}
-          action={
-            context.canCreateProject && context.createProjectHref !== null
-              ? {
-                  label: t('createProject.action'),
-                  onClick: () => {
-                    if (context.createProjectHref === null || !confirmNavigationLeave()) {
-                      return;
-                    }
-                    router.push(context.createProjectHref);
-                  },
-                }
-              : undefined
-          }
-        />
-      );
-    default:
-      return <>{renderChildren(children, user)}</>;
-  }
+  const content = (() => {
+    switch (context.status) {
+      case 'loading':
+        return <ResourceState variant="loading" title={t('states.loadingTitle')} />;
+      case 'error':
+        return context.error === null ? (
+          <ResourceState variant="loading" title={t('states.loadingTitle')} />
+        ) : (
+          <ResourceErrorState error={context.error} onRetry={context.reload} />
+        );
+      case 'company-not-found':
+        return (
+          <ResourceState
+            variant="error"
+            title={t('states.companyNotFoundTitle')}
+            description={t('states.companyNotFoundBody')}
+          />
+        );
+      case 'project-not-found':
+        return (
+          <ResourceState
+            variant="error"
+            title={t('states.projectNotFoundTitle')}
+            description={t('states.projectNotFoundBody')}
+          />
+        );
+      case 'empty-companies':
+        return (
+          <ResourceState
+            variant="empty"
+            title={t('states.emptyCompaniesTitle')}
+            description={t('states.emptyCompaniesBody')}
+          />
+        );
+      case 'no-projects':
+        return (
+          <ResourceState
+            variant="empty"
+            title={t('states.noProjectsTitle')}
+            description={t('states.noProjectsBody')}
+            action={
+              context.canCreateProject && context.createProjectHref !== null
+                ? {
+                    label: t('createProject.action'),
+                    onClick: () => {
+                      if (context.createProjectHref === null || !confirmNavigationLeave()) {
+                        return;
+                      }
+                      router.push(context.createProjectHref);
+                    },
+                  }
+                : undefined
+            }
+          />
+        );
+      default:
+        return <>{renderChildren(children, user)}</>;
+    }
+  })();
+
+  return (
+    <>
+      <ProjectDeletionFeedback userId={user.id} />
+      {content}
+    </>
+  );
 }
 
 export function ManagementShell({ projectScoped = true, children }: ManagementShellProps) {
@@ -126,6 +137,7 @@ export function ManagementShell({ projectScoped = true, children }: ManagementSh
       return;
     }
     expiryHandled.current = true;
+    clearDeletionFeedback();
     void clearCachedSession(queryClient).then(() => {
       router.replace('/login');
     });

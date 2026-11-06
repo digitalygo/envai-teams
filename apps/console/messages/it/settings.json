@@ -8,8 +8,62 @@
   },
   "project": {
     "title": "Impostazioni del progetto",
-    "description": "Gestisci il limite di spesa per {name}.",
-    "limitTitle": "Limite di spesa del progetto"
+    "description": "Gestisci le impostazioni di {name}.",
+    "limitTitle": "Limite di spesa del progetto",
+    "metadata": {
+      "title": "Dati generali",
+      "loading": "Caricamento dei dati generali in corso…",
+      "nameLabel": "Nome del progetto",
+      "descriptionLabel": "Descrizione",
+      "descriptionHint": "Facoltativa.",
+      "descriptionEmpty": "Nessuna descrizione",
+      "saveAction": "Salva",
+      "cancelAction": "Annulla modifiche",
+      "savePending": "Salvataggio in corso…",
+      "saved": "Dati generali aggiornati.",
+      "readOnlyNote": "Puoi visualizzare i dati generali, ma solo gli amministratori aziendali e i super amministratori possono modificarli.",
+      "leaveWarning": "Le modifiche in corso andranno perse se lasci la pagina. Vuoi continuare?",
+      "errors": {
+        "summary": "Controlla i campi evidenziati e riprova.",
+        "nameRequired": "Inserisci un nome per il progetto.",
+        "nameTooLong": "Il nome può contenere al massimo 255 caratteri.",
+        "descriptionTooLong": "La descrizione può contenere al massimo 5000 caratteri.",
+        "forbidden": "Non hai i permessi per modificare questo progetto.",
+        "serverValidation": "Controlla i dati inseriti e riprova."
+      }
+    },
+    "deletion": {
+      "title": "Elimina progetto",
+      "description": "Elimina definitivamente questo progetto e tutto ciò che contiene.",
+      "action": "Elimina progetto",
+      "confirmTitle": "Eliminare il progetto?",
+      "confirmBody": "L'eliminazione è irreversibile.",
+      "confirmWarning": "I contenuti del progetto, incluse chat, file e configurazioni, verranno rimossi in modo definitivo e le chiavi API del progetto verranno revocate immediatamente. L'azienda, gli account utente e gli altri progetti non saranno interessati.",
+      "confirmNameLabel": "Nome del progetto",
+      "confirmNameHint": "Digita {name} per confermare.",
+      "confirmAction": "Elimina progetto",
+      "cancelAction": "Annulla",
+      "pending": "Eliminazione in corso…",
+      "pendingLeaveWarning": "L'eliminazione del progetto è in corso. Se lasci la pagina, potresti non vederne l'esito.",
+      "conflictTitle": "Eliminazione non possibile",
+      "conflictBody": "Su questo progetto sono attive esecuzioni pianificate o protette. Risolvi o interrompi quelle attività e riprova: nessuna attività verrà sospesa automaticamente.",
+      "notAccessibleTitle": "Progetto non accessibile",
+      "notAccessibleBody": "Il progetto non è più accessibile. Questo non conferma l'eliminazione: potresti semplicemente aver perso l'accesso. Verifica lo stato prima di procedere.",
+      "unknownTitle": "Esito non confermato",
+      "unknownBody": "Non è possibile confermare l'eliminazione. Non sarà effettuato alcun tentativo automatico. Verifica lo stato del progetto prima di riprovare.",
+      "forbiddenBody": "Non hai i permessi per eliminare questo progetto.",
+      "verifyAction": "Verifica stato",
+      "verifyPending": "Verifica in corso…",
+      "verifyStillExists": "Il progetto è ancora esistente. Puoi riprovare l'eliminazione.",
+      "verifyNotAccessible": "Il progetto non è più accessibile, ma questo non conferma che l'eliminazione sia stata completata."
+    },
+    "feedback": {
+      "label": "Esito dell'eliminazione del progetto",
+      "title": "Progetto eliminato",
+      "completedBody": "{name} è stato eliminato. La pulizia dei contenuti è completata.",
+      "pendingBody": "{name} è stato eliminato. La pulizia dei contenuti non è ancora completata e proseguirà in background.",
+      "dismiss": "Chiudi"
+    }
   },
   "company": {
     "title": "Impostazioni aziendali",

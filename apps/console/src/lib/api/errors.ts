@@ -15,17 +15,21 @@ export type ApiErrorKind =
 
 export type ApiFieldErrors = Record<string, string[]>;
 
+export const billingDisabledCode = 'billing_disabled';
+
 export class ApiError extends Error {
   readonly kind: ApiErrorKind;
   readonly status: number | null;
   readonly fields: ApiFieldErrors;
   readonly apiType: string | null;
+  readonly code: string | null;
 
   constructor(
     kind: ApiErrorKind,
     status: number | null = null,
     fields: ApiFieldErrors = {},
     apiType: string | null = null,
+    code: string | null = null,
   ) {
     super(kind);
     this.name = 'ApiError';
@@ -33,7 +37,14 @@ export class ApiError extends Error {
     this.status = status;
     this.fields = fields;
     this.apiType = apiType;
+    this.code = code;
   }
+}
+
+export function isBillingDisabledError(error: ApiError): boolean {
+  return (
+    error.status === 402 && error.apiType === 'billing_error' && error.code === billingDisabledCode
+  );
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -55,6 +66,13 @@ function extractApiType(data: unknown): string | null {
   const envelope = errorEnvelope(data);
   const type = envelope?.type;
   return typeof type === 'string' ? type : null;
+}
+
+const serverCodePattern = /^[a-zA-Z0-9_-]{1,64}$/;
+
+function extractCode(data: unknown): string | null {
+  const code = errorEnvelope(data)?.code;
+  return typeof code === 'string' && serverCodePattern.test(code) ? code : null;
 }
 
 function extractDetails(data: unknown): unknown {
@@ -115,7 +133,8 @@ export function toApiError(error: unknown): ApiError {
     return new ApiError('network');
   }
   const apiType = extractApiType(error.response.data);
+  const code = extractCode(error.response.data);
   const kind = kindForStatus(error.response.status, apiType);
   const fields = kind === 'validation' ? normalizeFields(extractDetails(error.response.data)) : {};
-  return new ApiError(kind, error.response.status, fields, apiType);
+  return new ApiError(kind, error.response.status, fields, apiType, code);
 }

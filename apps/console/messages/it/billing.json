@@ -175,6 +175,10 @@
     "scheduleWarning": "Cambiare il calendario mantiene il periodo corrente: la spesa passata non viene azzerata e la nuova scansione parte dalla prossima frontiera futura.",
     "readOnlyNote": "Puoi consultare i limiti che ti riguardano senza modificarli.",
     "leaveWarning": "Le modifiche al limite non sono state salvate e andranno perse. Vuoi lasciare la pagina?",
+    "disabledTitle": "Gestione dei limiti non attiva",
+    "disabledBody": "La fatturazione non è attiva su questa installazione: la gestione dei limiti di spesa non è disponibile.",
+    "loadErrorTitle": "Impossibile caricare il limite di spesa.",
+    "updateErrorTitle": "Impossibile aggiornare il limite di spesa.",
     "errors": {
       "limitAmountInvalid": "Il tetto di spesa non è valido.",
       "limitAmountNegative": "Il tetto di spesa non può essere negativo.",
