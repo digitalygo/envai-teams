@@ -141,7 +141,7 @@ No new role is created. The tenancy permission matrix gains the financial operat
 
 ### Console and API surface
 
-- Company credit page, top-up, automatic top-up, and cap editors for project and key are the approved console surface (phase 5 of the user-approved plan), implemented and off by default until operator activation, and use only the financial rights enumerated in this directive, with no new roles, no human-started paid AI, and no unrelated UI. They use only real endpoints and never show invented values. Each new Laravel endpoint is action-first, generated with the repository generator, with one YouTrack issue per endpoint.
+- Company credit page, top-up, automatic top-up, and cap editors for project and key are the approved console surface (phase 5 of the user-approved plan), implemented and off by default until operator activation, and use only the financial rights enumerated in this directive, with no new roles, no human-started paid AI, and no unrelated UI. They use only real endpoints and never show invented values. Each new Laravel endpoint is action-first, generated with the repository generator.
 - The console never starts paid work from these screens. Opening or rendering anything sends no message.
 
 ### Rollout

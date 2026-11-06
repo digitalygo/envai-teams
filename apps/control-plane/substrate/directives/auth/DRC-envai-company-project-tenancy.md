@@ -134,7 +134,7 @@ Table and column names below are indicative. The invariants are normative.
 - Routes already addressed through a project or parent verify that every identifier agrees on the same project. Policies and queries scope by project in the query itself, not through a global lookup followed by a late filter.
 - Owner and project fields are not writable through request bodies. Chat update accepts only the allowed fields and never `team_id`, `workspace_id`, or `project_id`.
 - Response semantics: 401 without valid credentials, 404 for resources outside the caller's scope without confirming existence, 403 for a forbidden operation inside an authorized scope, 409 for state conflicts, 422 for invalid payloads, 429 for rate limits.
-- Every endpoint is one Action, one route, and one issue, scaffolded with the generator defined in the contributing guide. The route inventory under `/api/v1` includes `auth`, `companies`, `projects`, `invitations`, `users`, project usage and logs, company usage, workspace delete, and chat update and delete. Legacy `/v1` aliases are never added.
+- Every endpoint is one Action and one route, scaffolded with the generator defined in the contributing guide. The route inventory under `/api/v1` includes `auth`, `companies`, `projects`, `invitations`, `users`, project usage and logs, company usage, workspace delete, and chat update and delete. Legacy `/v1` aliases are never added.
 
 ### Paid work, key management, and session boundaries
 
