@@ -104,69 +104,72 @@ async function installColdAppearanceTracker(
   expectedAppearance: SimulatedAppearance,
   preference: 'light' | 'dark' | 'system',
 ): Promise<void> {
-  await page.addInitScript(({ expected, storedPreference }) => {
-    window.localStorage.setItem('envai-console-appearance', storedPreference);
+  await page.addInitScript(
+    ({ expected, storedPreference }) => {
+      window.localStorage.setItem('envai-console-appearance', storedPreference);
 
-    const tracked = window as unknown as TrackedWindow;
-    tracked.__coldAppearanceDeviation = null;
-    tracked.__coldAppearanceFrames = 0;
+      const tracked = window as unknown as TrackedWindow;
+      tracked.__coldAppearanceDeviation = null;
+      tracked.__coldAppearanceFrames = 0;
 
-    const expectedBackground = expected === 'dark' ? 'rgb(9, 9, 11)' : 'rgb(255, 255, 255)';
-    const recordDeviation = (reason: string): void => {
-      if (tracked.__coldAppearanceDeviation === null) {
-        tracked.__coldAppearanceDeviation = reason;
-      }
-    };
-    const sampleAppearance = (): void => {
-      const pageAppearance = document.documentElement.getAttribute('data-page-appearance');
-      if (pageAppearance !== null && pageAppearance !== expected) {
-        recordDeviation(`page-appearance-${pageAppearance}`);
-      }
-
-      const themed = document.querySelector('[data-console-theme]');
-      const themedMode = themed?.getAttribute('data-console-theme');
-      if (themedMode !== null && themedMode !== undefined && themedMode !== expected) {
-        recordDeviation(`console-theme-${themedMode}`);
-      }
-
-      if (document.body !== null && document.styleSheets.length > 0) {
-        const background = getComputedStyle(document.body).backgroundColor;
-        if (background !== expectedBackground) {
-          recordDeviation(`body-background-${background}`);
+      const expectedBackground = expected === 'dark' ? 'rgb(9, 9, 11)' : 'rgb(255, 255, 255)';
+      const recordDeviation = (reason: string): void => {
+        if (tracked.__coldAppearanceDeviation === null) {
+          tracked.__coldAppearanceDeviation = reason;
         }
-      }
-    };
+      };
+      const sampleAppearance = (): void => {
+        const pageAppearance = document.documentElement.getAttribute('data-page-appearance');
+        if (pageAppearance !== null && pageAppearance !== expected) {
+          recordDeviation(`page-appearance-${pageAppearance}`);
+        }
 
-    const observer = new MutationObserver((mutations) => {
-      for (const mutation of mutations) {
-        if (mutation.type !== 'attributes' || mutation.attributeName === null) {
-          continue;
+        const themed = document.querySelector('[data-console-theme]');
+        const themedMode = themed?.getAttribute('data-console-theme');
+        if (themedMode !== null && themedMode !== undefined && themedMode !== expected) {
+          recordDeviation(`console-theme-${themedMode}`);
         }
-        const currentValue = (mutation.target as Element).getAttribute(mutation.attributeName);
-        if (currentValue !== expected) {
-          recordDeviation(`${mutation.attributeName}-${currentValue ?? 'missing'}`);
-        }
-        if (mutation.oldValue !== null && mutation.oldValue !== expected) {
-          recordDeviation(`transition-from-${mutation.oldValue}`);
-        }
-      }
-      sampleAppearance();
-    });
-    observer.observe(document, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-      attributeFilter: ['data-page-appearance', 'data-console-theme'],
-      attributeOldValue: true,
-    });
 
-    const sampleFrame = (): void => {
-      tracked.__coldAppearanceFrames = (tracked.__coldAppearanceFrames ?? 0) + 1;
-      sampleAppearance();
+        if (document.body !== null && document.styleSheets.length > 0) {
+          const background = getComputedStyle(document.body).backgroundColor;
+          if (background !== expectedBackground) {
+            recordDeviation(`body-background-${background}`);
+          }
+        }
+      };
+
+      const observer = new MutationObserver((mutations) => {
+        for (const mutation of mutations) {
+          if (mutation.type !== 'attributes' || mutation.attributeName === null) {
+            continue;
+          }
+          const currentValue = (mutation.target as Element).getAttribute(mutation.attributeName);
+          if (currentValue !== expected) {
+            recordDeviation(`${mutation.attributeName}-${currentValue ?? 'missing'}`);
+          }
+          if (mutation.oldValue !== null && mutation.oldValue !== expected) {
+            recordDeviation(`transition-from-${mutation.oldValue}`);
+          }
+        }
+        sampleAppearance();
+      });
+      observer.observe(document, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: ['data-page-appearance', 'data-console-theme'],
+        attributeOldValue: true,
+      });
+
+      const sampleFrame = (): void => {
+        tracked.__coldAppearanceFrames = (tracked.__coldAppearanceFrames ?? 0) + 1;
+        sampleAppearance();
+        requestAnimationFrame(sampleFrame);
+      };
       requestAnimationFrame(sampleFrame);
-    };
-    requestAnimationFrame(sampleFrame);
-  }, { expected: expectedAppearance, storedPreference: preference });
+    },
+    { expected: expectedAppearance, storedPreference: preference },
+  );
 }
 
 async function expectColdAppearance(page: Page, expected: SimulatedAppearance): Promise<void> {
@@ -175,7 +178,9 @@ async function expectColdAppearance(page: Page, expected: SimulatedAppearance): 
   await expect(page.locator('body')).toHaveCSS('background-color', background);
   await flushFrames(page);
   await expect
-    .poll(() => page.evaluate(() => (window as unknown as TrackedWindow).__coldAppearanceFrames ?? 0))
+    .poll(() =>
+      page.evaluate(() => (window as unknown as TrackedWindow).__coldAppearanceFrames ?? 0),
+    )
     .toBeGreaterThan(2);
   expect(
     await page.evaluate(

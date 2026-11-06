@@ -587,3 +587,19 @@ Aggiornato soltanto il servizio console con `make -f Makefile -f /var/home/crist
 Nel browser contro l'edge locale, con risposte API sintetiche isolate e nessuna autenticazione reale o mutazione backend, verificati: select disabilitate con opacità computata zero; testo senza sovrapposizione; stessa sidebar DOM tra Account e Panoramica; nessun caricamento a pagina intera durante `/auth/me` sospeso; fondo scuro stabile e preferenza mantenuta anche al reload. Il login pubblico rimane bianco. Il CSS servito dall'edge coincide con quello dell'immagine attiva, SHA-256 `28fbf7eb55a0b7d3e82dff557fc7d57bbcad65f6b7ab15ca726250bc221e6d9f`; l'export del workspace e il build pulito dell'immagine hanno fingerprint distinti e non sono dichiarati byte-identici.
 
 Log, manifest, coverage e snapshot runtime sono in `/tmp/envai-console-navigation-theme/`. Browser e risorse di test effimere chiusi; stack locale richiesto e immagine rollback lasciati disponibili. La verifica frontend sintetica non equivale a un nuovo collaudo Laravel o di invio email.
+
+## Update 2026-11-06: correzione della formattazione CI
+
+### Esito della prima pubblicazione e causa
+
+Il commit `df92547`, pubblicato nella [PR 53](https://github.com/digitalygo/envai-teams/pull/53), ha superato le workflow Control plane, Execution plane e Release automation. [Console CI](https://github.com/digitalygo/envai-teams/actions/runs/42225480591) si è fermata su Prettier per `apps/console/e2e/navigation-appearance.spec.ts`. L'utente ha autorizzato correzione, commit correttivo, push e nuova verifica CI.
+
+Il precedente controllo locale non includeva i file E2E: `console-tooling` non monta `apps/console/e2e`, mentre CI verifica il checkout completo. Il runner esistente `console-e2e` monta tale directory; l'override per invocazione di `CONSOLE_RUN` permette la verifica completa senza modificare Compose, Makefile, ignore o workflow.
+
+### Correzione e verifica locale indipendente
+
+Applicata esclusivamente la formattazione Prettier 3.9.10 al test indicato: indentazione, ritorni a capo e due virgole finali. Il leader ha confrontato gli AST con TypeScript 6.0.3, escludendo posizioni, testo grezzo del SourceFile e metadata delle virgole finali: struttura, identificatori e valori letterali identici; tutti i 13 test del file restano presenti.
+
+Il comando root `make 'CONSOLE_RUN=$(COMPOSE) --profile console-dev run --build --rm --no-deps console-e2e' console-lint console-formatcheck console-typecheck` supera i tre controlli vedendo effettivamente i file E2E. Rimangono soltanto due warning lint preesistenti in altri file. Rieseguiti `make test-console-make console-e2e`: wiring e tutti i 193 scenari browser PASS. `git diff --check` PASS; log in `/tmp/envai-console-ci-format/verification.log`.
+
+Nessuna modifica al codice applicativo, ai test comportamentali o ai diritti. Coverage e nuova review automatica di comportamento/security N/A per il delta di sola formattazione con AST invariato. Nessun refresh runtime necessario: nessun artefatto applicativo cambia. Le due modifiche estranee preesistenti rimangono escluse. Il nuovo esito GitHub va verificato sulla PR dopo il push, senza dedurlo dai controlli locali.
