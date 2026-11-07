@@ -7,6 +7,7 @@ import dashboardMessages from '../messages/it/dashboard.json';
 import loginMessages from '../messages/it/login.json';
 import RootRedirectPage from '@/app/page';
 import { DashboardGate } from '@/components/dashboard/dashboard-gate';
+import { ManagementShell } from '@/components/shell/management-shell';
 import { LoginView } from '@/components/login/login-view';
 import { ApiError } from '@/lib/api/errors';
 import { sessionQueryKey } from '@/lib/auth/hooks';
@@ -65,6 +66,14 @@ async function fillAndSubmit(user: ReturnType<typeof userEvent.setup>, email: st
   await user.click(screen.getByRole('button', { name: loginMessages.submit }));
 }
 
+function AccountGate() {
+  return (
+    <ManagementShell projectScoped={false}>
+      <DashboardGate />
+    </ManagementShell>
+  );
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   focusManager.setFocused(true);
@@ -76,7 +85,7 @@ describe('session transitions', () => {
     queryClient.setQueryData(sessionQueryKey, cachedUser);
     const pending = deferred<AuthUser>();
     mockedFetchMe.mockReturnValue(pending.promise);
-    renderWithProviders(<DashboardGate />, { queryClient });
+    renderWithProviders(<AccountGate />, { queryClient });
 
     expect(screen.getByText(commonMessages.status.loading)).toBeInTheDocument();
     expect(screen.queryByText(cachedUser.name)).not.toBeInTheDocument();
@@ -91,7 +100,7 @@ describe('session transitions', () => {
     const queryClient = createTestQueryClient();
     queryClient.setQueryData(sessionQueryKey, cachedUser);
     mockedFetchMe.mockRejectedValue(new ApiError('unauthenticated', 401));
-    renderWithProviders(<DashboardGate />, { queryClient });
+    renderWithProviders(<AccountGate />, { queryClient });
 
     expect(await screen.findByText(dashboardMessages.errors.sessionExpired)).toBeInTheDocument();
     expect(screen.queryByText(cachedUser.name)).not.toBeInTheDocument();
@@ -104,7 +113,7 @@ describe('session transitions', () => {
     mockedFetchMe
       .mockResolvedValueOnce(cachedUser)
       .mockRejectedValue(new ApiError('unauthenticated', 401));
-    renderWithProviders(<DashboardGate />, { queryClient });
+    renderWithProviders(<AccountGate />, { queryClient });
 
     expect((await screen.findAllByText(cachedUser.name)).length).toBeGreaterThan(0);
 
@@ -122,7 +131,7 @@ describe('session transitions', () => {
     const queryClient = createTestQueryClient();
     queryClient.setQueryData(sessionQueryKey, cachedUser);
     mockedFetchMe.mockResolvedValue(cachedUser);
-    renderWithProviders(<DashboardGate />, { queryClient });
+    renderWithProviders(<AccountGate />, { queryClient });
 
     expect((await screen.findAllByText(cachedUser.name)).length).toBeGreaterThan(0);
     expect(mockedFetchMe).toHaveBeenCalledTimes(1);
@@ -192,7 +201,7 @@ describe('session transitions', () => {
 
     loginScreen.unmount();
     mockedFetchMe.mockResolvedValue(freshUser);
-    renderWithProviders(<DashboardGate />, { queryClient });
+    renderWithProviders(<AccountGate />, { queryClient });
 
     expect((await screen.findAllByText(freshUser.name)).length).toBeGreaterThan(0);
     expect(screen.queryByText(cachedUser.name)).not.toBeInTheDocument();

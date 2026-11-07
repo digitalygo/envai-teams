@@ -4,7 +4,8 @@ import registrationMessages from '../messages/it/registration.json';
 import settingsMessages from '../messages/it/settings.json';
 import InvitationAcceptPage from '@/app/invitations/accept/page';
 import RegisterPage from '@/app/register/page';
-import CompanySettingsPage from '@/app/settings/company/page';
+import CompanySettingsPage from '@/app/(management)/settings/company/page';
+import { ManagementLayout } from '@/components/shell/management-layout';
 import { ApiError } from '@/lib/api/errors';
 import { fetchMe } from '@/lib/auth/service';
 import { renderWithProviders, testUser } from './helpers';
@@ -73,7 +74,11 @@ describe('page route wrappers', () => {
     mockedFetchMe.mockResolvedValue(testUser);
     setCompanyInvitationMock({ projects: [[]] });
 
-    renderWithProviders(<CompanySettingsPage />);
+    renderWithProviders(
+      <ManagementLayout>
+        <CompanySettingsPage />
+      </ManagementLayout>,
+    );
 
     expect(
       await screen.findByRole('heading', { level: 1, name: settingsMessages.company.title }),

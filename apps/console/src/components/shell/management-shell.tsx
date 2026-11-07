@@ -1,19 +1,22 @@
 'use client';
 
 import { useQueryClient } from '@tanstack/react-query';
+import { LoaderCircle } from 'lucide-react';
 import { useTranslations } from 'next-intl';
-import { useRouter } from 'next/navigation';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { usePathname, useRouter } from 'next/navigation';
+import { Suspense, useEffect, useRef, type ReactNode } from 'react';
 import { FullStatus } from '@/components/full-status';
 import { ResourceErrorState, ResourceState } from '@/components/resource-state';
 import { EmailVerificationBanner } from '@/components/shell/email-verification-banner';
+import { ManagementUserProvider } from '@/components/shell/management-user';
 import { ProjectDeletionFeedback } from '@/components/settings/project-settings/deletion-feedback';
 import { clearDeletionFeedback } from '@/lib/project-settings/deletion-feedback';
 import { ShellHeader } from '@/components/shell/shell-header';
 import { ShellSidebar } from '@/components/shell/shell-sidebar';
-import { useSystemConsoleTheme, type ConsoleThemeMode } from '@/components/shell/theme-mode-toggle';
 import { clearCachedSession, sessionViewFor, useSession } from '@/lib/auth/hooks';
 import type { AuthUser } from '@/lib/auth/schemas';
+import { setAppearancePreference } from '@/lib/theme/appearance';
+import { useAppearancePreference, useResolvedAppearance } from '@/lib/theme/use-appearance';
 import { confirmNavigationLeave } from '@/lib/tenancy/navigation-guard';
 import { ProjectProvider, useProjectContext } from '@/lib/tenancy/project-context';
 
@@ -26,6 +29,20 @@ export type ManagementShellProps = {
 
 function renderChildren(children: ManagementShellChildren, user: AuthUser): ReactNode {
   return typeof children === 'function' ? children(user) : children;
+}
+
+function ShellContentPending() {
+  const tCommon = useTranslations('common');
+  return (
+    <div
+      role="status"
+      aria-busy="true"
+      className="flex items-center gap-2 py-3 text-sm text-ink-muted"
+    >
+      <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
+      <span className="sr-only">{tCommon('status.loadingContent')}</span>
+    </div>
+  );
 }
 
 function ProjectScopedContent({
@@ -128,9 +145,19 @@ export function ManagementShell({ projectScoped = true, children }: ManagementSh
   const session = useSession();
   const sessionView = sessionViewFor(session);
   const expiryHandled = useRef(false);
-  const systemTheme = useSystemConsoleTheme();
-  const [themeOverride, setThemeOverride] = useState<ConsoleThemeMode | null>(null);
-  const themeMode = themeOverride ?? systemTheme;
+  const pathname = usePathname();
+  const { refetch: refetchSession } = session;
+  const entryPathname = useRef(pathname);
+  const themePreference = useAppearancePreference();
+  const themeMode = useResolvedAppearance();
+
+  useEffect(() => {
+    if (pathname === entryPathname.current) {
+      return;
+    }
+    entryPathname.current = pathname;
+    void refetchSession();
+  }, [pathname, refetchSession]);
 
   useEffect(() => {
     if (sessionView.status !== 'unauthenticated' || expiryHandled.current) {
@@ -171,39 +198,43 @@ export function ManagementShell({ projectScoped = true, children }: ManagementSh
 
   const user = sessionView.user;
   return (
-    <ProjectProvider user={user} projectScoped={projectScoped}>
-      <div
-        data-console-theme={themeMode}
-        className="flex min-h-dvh flex-col bg-page text-ink lg:flex-row"
-      >
-        <a
-          href="#console-content"
-          className="sr-only z-30 rounded-lg bg-surface px-4 py-3 text-accent focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:ring-2 focus:ring-accent"
+    <ManagementUserProvider user={user}>
+      <ProjectProvider user={user} projectScoped={projectScoped}>
+        <div
+          data-console-theme={themeMode}
+          className="flex min-h-dvh flex-col bg-page text-ink lg:flex-row"
         >
-          {t('skipToContent')}
-        </a>
-        <ShellSidebar user={user} />
-        <div className="flex min-w-0 flex-1 flex-col">
-          <ShellHeader
-            themeMode={themeMode}
-            onThemeModeChange={setThemeOverride}
-            automaticTheme={themeOverride === null}
-            onAutomaticTheme={() => setThemeOverride(null)}
-          />
-          <main
-            id="console-content"
-            tabIndex={-1}
-            className="mx-auto flex w-full max-w-7xl flex-1 scroll-mt-36 flex-col gap-8 px-4 py-6 outline-none sm:px-6 lg:scroll-mt-24 lg:px-10 lg:py-8"
+          <a
+            href="#console-content"
+            className="sr-only z-30 rounded-lg bg-surface px-4 py-3 text-accent focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:ring-2 focus:ring-accent"
           >
-            {!user.email_verified && <EmailVerificationBanner />}
-            {projectScoped ? (
-              <ProjectScopedContent user={user}>{children}</ProjectScopedContent>
-            ) : (
-              renderChildren(children, user)
-            )}
-          </main>
+            {t('skipToContent')}
+          </a>
+          <ShellSidebar user={user} />
+          <div className="flex min-w-0 flex-1 flex-col">
+            <ShellHeader
+              themeMode={themeMode}
+              onThemeModeChange={setAppearancePreference}
+              automaticTheme={themePreference === 'system'}
+              onAutomaticTheme={() => setAppearancePreference('system')}
+            />
+            <main
+              id="console-content"
+              tabIndex={-1}
+              className="mx-auto flex w-full max-w-7xl flex-1 scroll-mt-36 flex-col gap-8 px-4 py-6 outline-none sm:px-6 lg:scroll-mt-24 lg:px-10 lg:py-8"
+            >
+              {!user.email_verified && <EmailVerificationBanner />}
+              <Suspense fallback={<ShellContentPending />}>
+                {projectScoped ? (
+                  <ProjectScopedContent user={user}>{children}</ProjectScopedContent>
+                ) : (
+                  renderChildren(children, user)
+                )}
+              </Suspense>
+            </main>
+          </div>
         </div>
-      </div>
-    </ProjectProvider>
+      </ProjectProvider>
+    </ManagementUserProvider>
   );
 }

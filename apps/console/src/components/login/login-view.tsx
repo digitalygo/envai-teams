@@ -1,6 +1,6 @@
 'use client';
 
-import { Mail } from 'lucide-react';
+import { Mail, UserCheck } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -16,11 +16,14 @@ export function LoginView() {
   const loginStarted = useRef(false);
   const registeredFlagRef = useRef(false);
   const [registeredNotice, setRegisteredNotice] = useState(false);
+  const [invitationRegisteredNotice, setInvitationRegisteredNotice] = useState(false);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    registeredFlagRef.current = params.get('registered') === '1';
+    const invitationRegistered = params.get('invitation_registered') === '1';
+    registeredFlagRef.current = !invitationRegistered && params.get('registered') === '1';
     setRegisteredNotice(registeredFlagRef.current);
+    setInvitationRegisteredNotice(invitationRegistered);
   }, []);
 
   useEffect(() => {
@@ -50,7 +53,18 @@ export function LoginView() {
           <div className="w-full max-w-md">
             <h1 className="text-3xl font-semibold tracking-tight text-balance">{t('title')}</h1>
             <p className="mt-2 text-base leading-relaxed text-ink-muted">{t('subtitle')}</p>
-            {registeredNotice && (
+            {invitationRegisteredNotice && (
+              <div
+                role="status"
+                className="mt-6 flex items-start gap-2.5 rounded-lg border border-accent/40 bg-accent-soft px-4 py-3"
+              >
+                <UserCheck aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-accent" />
+                <p className="text-sm leading-relaxed text-ink">
+                  {t('invitationRegistered.notice')}
+                </p>
+              </div>
+            )}
+            {registeredNotice && !invitationRegisteredNotice && (
               <div
                 role="status"
                 className="mt-6 flex items-start gap-2.5 rounded-lg border border-accent/40 bg-accent-soft px-4 py-3"

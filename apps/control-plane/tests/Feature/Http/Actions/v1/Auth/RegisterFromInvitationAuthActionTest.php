@@ -17,6 +17,9 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Str;
 use Tests\Support\ConcurrentDatabaseWorker;
+use Tests\Support\InteractsWithHumanSession;
+
+uses(InteractsWithHumanSession::class);
 
 function pendingCompanyInvitation(
     string $email = 'invitee@example.com',
@@ -85,7 +88,7 @@ describe('RegisterFromInvitation Auth endpoint', function (): void {
             ->and($response->getContent())->not->toContain($token);
 
         Notification::assertNothingSent();
-        $this->assertAuthenticatedAs($user);
+        $this->assertGuest('web');
 
         $event = AuditEvent::query()->where('action', AuditLogger::ACTION_REGISTER_FROM_INVITATION)->sole();
 
@@ -637,4 +640,84 @@ describe('RegisterFromInvitation Auth endpoint', function (): void {
         'audit actor' => ['actor_id', 'usr_01ARZ3NDEKTSV4RRFFQ69G5FAV'],
         'audit result' => ['result', 'success'],
     ]);
+
+    it('keeps the invited registration signed out and allows explicit login with the verified email', function (): void {
+        Notification::fake();
+        $this->useDatabaseSessionsWithCsrf();
+        [, $token] = pendingCompanyInvitation();
+        $this->bootstrapHumanSession();
+
+        $this->postWithHumanCsrf('/api/v1/auth/register-from-invitation', [
+            'token' => $token,
+            'name' => 'Invited Person',
+            'email' => 'invitee@example.com',
+            'password' => 'correct-password',
+            'password_confirmation' => 'correct-password',
+        ])->assertCreated();
+
+        $user = User::query()->where('email', 'invitee@example.com')->sole();
+
+        $this->assertGuest('web');
+        $this->assertDatabaseMissing('sessions', ['user_id' => $user->getKey()]);
+        $this->getWithHumanSession('/api/v1/auth/me')->assertUnauthorized();
+
+        expect($user->hasVerifiedEmail())->toBeTrue();
+
+        $this->postWithHumanCsrf('/api/v1/auth/login', [
+            'email' => 'INVITEE@example.com',
+            'password' => 'correct-password',
+        ])->assertOk()
+            ->assertJsonPath('data.id', $user->getKey());
+
+        $this->assertAuthenticatedAs($user);
+        $this->getWithHumanSession('/api/v1/auth/me')
+            ->assertOk()
+            ->assertJsonPath('data.id', $user->getKey())
+            ->assertJsonPath('data.email_verified', true);
+
+        Notification::assertNothingSent();
+    });
+
+    it('preserves an unrelated authenticated session when registering an invited account', function (): void {
+        Notification::fake();
+        $this->useDatabaseSessionsWithCsrf();
+        $other = User::factory()->create([
+            'email' => 'other@example.com',
+            'password' => Hash::make('other-password'),
+        ]);
+        [$invitation, $token] = pendingCompanyInvitation();
+        $this->bootstrapHumanSession();
+
+        $this->postWithHumanCsrf('/api/v1/auth/login', [
+            'email' => 'other@example.com',
+            'password' => 'other-password',
+        ])->assertOk();
+
+        $this->assertAuthenticatedAs($other);
+
+        $this->postWithHumanCsrf('/api/v1/auth/register-from-invitation', [
+            'token' => $token,
+            'name' => 'Invited Person',
+            'email' => 'invitee@example.com',
+            'password' => 'correct-password',
+            'password_confirmation' => 'correct-password',
+        ])->assertCreated();
+
+        $this->assertAuthenticatedAs($other);
+        $this->getWithHumanSession('/api/v1/auth/me')
+            ->assertOk()
+            ->assertJsonPath('data.id', $other->getKey());
+
+        $invited = User::query()->where('email', 'invitee@example.com')->sole();
+
+        $this->assertDatabaseHas('sessions', ['user_id' => $other->getKey()]);
+        $this->assertDatabaseMissing('sessions', ['user_id' => $invited->getKey()]);
+
+        expect($invited->hasVerifiedEmail())->toBeTrue()
+            ->and(CompanyMembership::query()->where('user_id', $invited->getKey())->count())->toBe(1)
+            ->and(CompanyMembership::query()->where('user_id', $other->getKey())->count())->toBe(0)
+            ->and($invitation->fresh()->status)->toBe(CompanyInvitationStatus::Accepted);
+
+        Notification::assertNothingSent();
+    });
 });

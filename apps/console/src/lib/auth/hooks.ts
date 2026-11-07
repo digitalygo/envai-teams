@@ -1,8 +1,10 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { ApiError } from '@/lib/api/errors';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiError, toApiError } from '@/lib/api/errors';
 import type {
   AuthUser,
   InvitationRegistration,
+  InvitationResolution,
   LoginCredentials,
   PublicRegistration,
 } from '@/lib/auth/schemas';
@@ -13,6 +15,7 @@ import {
   logoutSession,
   registerAccount,
   registerFromInvitation,
+  resolveInvitation,
   sendEmailVerificationNotification,
   type LogoutOutcome,
 } from '@/lib/auth/service';
@@ -192,4 +195,60 @@ export function useAcceptInvitation(getToken: () => string | null) {
       await clearCachedSession(queryClient);
     },
   });
+}
+
+export type InvitationResolutionState =
+  | { status: 'idle' }
+  | { status: 'pending' }
+  | { status: 'resolved'; resolution: InvitationResolution }
+  | { status: 'failed'; error: ApiError };
+
+export type InvitationResolutionHandle = {
+  state: InvitationResolutionState;
+  retry: () => void;
+};
+
+export function useInvitationResolution(getToken: () => string | null): InvitationResolutionHandle {
+  const getTokenRef = useRef(getToken);
+  const [attempt, setAttempt] = useState(0);
+  const [state, setState] = useState<InvitationResolutionState>({ status: 'idle' });
+
+  useEffect(() => {
+    getTokenRef.current = getToken;
+  });
+
+  useEffect(() => {
+    const token = getTokenRef.current();
+    if (token === null) {
+      setState({ status: 'idle' });
+      return;
+    }
+    const controller = new AbortController();
+    let active = true;
+    setState({ status: 'pending' });
+    resolveInvitation(token, controller.signal).then(
+      (resolution) => {
+        if (!active) {
+          return;
+        }
+        setState({ status: 'resolved', resolution });
+      },
+      (error: unknown) => {
+        if (!active) {
+          return;
+        }
+        setState({ status: 'failed', error: toApiError(error) });
+      },
+    );
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [attempt]);
+
+  const retry = useCallback(() => {
+    setAttempt((current) => current + 1);
+  }, []);
+
+  return { state, retry };
 }

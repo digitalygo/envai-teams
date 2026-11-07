@@ -1,8 +1,21 @@
 ---
 status: completed
 created_at: 2026-11-02
-updated_at: 2026-11-05
+updated_at: 2026-11-06
 files_edited:
+  - apps/control-plane/app/Actions/v1/Invitation/ResolveInvitationAction.php
+  - apps/control-plane/app/Http/Requests/v1/Invitation/ResolveInvitationRequest.php
+  - apps/control-plane/app/Http/Resources/v1/Invitation/InvitationResolutionResource.php
+  - apps/control-plane/tests/Feature/Http/Actions/v1/Invitation/ResolveInvitationActionTest.php
+  - apps/control-plane/app/Actions/v1/Auth/RegisterFromInvitationAuthAction.php
+  - apps/control-plane/app/Services/Audit/AuditLogger.php
+  - apps/control-plane/tests/Feature/Http/Actions/v1/Auth/RegisterFromInvitationAuthActionTest.php
+  - apps/console/e2e/invitations.spec.ts
+  - apps/console/tests/invitation-accept-view.test.tsx
+  - apps/console/tests/auth-hooks.test.ts
+  - apps/console/tests/registration-schemas.test.ts
+  - apps/console/messages/it/common.json
+  - substrate/traces/plans/2026-11-06-invitation-resolution.md
   - AGENTS.md
   - docs/contributing/console.md
   - apps/control-plane/substrate/directives/auth/DRC-envai-company-project-tenancy.md
@@ -115,6 +128,7 @@ rationale:
   - Leave public signup unauthenticated and support guest email confirmation with branded English mail and a timed return to login.
   - Refresh the running local console after verified changes, as subsequently requested by the user, without restarting unrelated services.
 supporting_docs:
+  - ../plans/2026-11-06-invitation-resolution.md
   - ../plans/2026-11-01-console-onboarding-and-company-settings.md
   - ../plans/2026-11-04-registration-email-confirmation.md
   - ../../../docs/contributing/console.md
@@ -280,3 +294,29 @@ Proxy di verifica e tab sono chiusi. Nessuna modifica backend, migrazione, accou
 Su ulteriore richiesta, `settings.company.invitations.createAction` diventa `Invita`, sia sul pulsante della pagina sia sul submit del dialogo; il titolo `Invita una persona` resta invariato. Il delta comprende soltanto il catalogo italiano e due file di test, senza nuove righe applicative eseguibili: copertura delta N/A per modifica di testo. Il leader ha rieseguito i sei target Make console, con 1714 test unitari e 168 browser superati, e verificato i diff rispetto agli snapshot del follow-up. Un'opzione non supportata nella nuova asserzione test è stata corretta con regex ancorata prima del run completo. Quality judgment fallback `PASS`; nessuna revisione automatica di sicurezza per questo solo testo frontend.
 
 La console locale è stata aggiornata all'immagine `sha256:fe7abf9ad45dcb87224b408610169e579c4a306ae4f831c5bfbbe8f203d5d960` ed è healthy. Browser Use sugli asset realmente serviti, con API sintetiche, ha verificato pulsante pagina `Invita`, nessun pulsante con la vecchia etichetta e dialogo con titolo invariato e submit `Invita`. Proxy e tab sono stati chiusi. Le modifiche concorrenti al record preesistente di avvio stack sono rimaste intatte. Log del leader in `/tmp/envai-company-invite-label-20261105/`, prove runtime in `/tmp/company-invite-label-refresh-20261105-151130/`. Nessuna modifica a layout, API, dati o altri servizi.
+
+## Aggiornamento 2026-11-06: inviti con modulo unico e accesso esplicito
+
+### Modifiche e motivazione
+
+Su richiesta dell'utente, la pagina invito mostra un solo modulo anonimo, scelto dal backend: registrazione per un indirizzo senza account, accesso per un account esistente. In entrambi i moduli da invito l'email è precompilata e non modificabile; il valore inviato deriva dalla risposta verificata, non dal DOM. Il login ordinario rimane modificabile.
+
+Il nuovo `POST /api/v1/invitations/resolve`, generato con il comando Artisan prescritto, accetta soltanto il token nel corpo JSON. Riusa il lock esistente, non consuma l'invito, restituisce soltanto email e presenza dell'account, richiede CSRF, rifiuta bearer, limita gli accessi per IP e imposta `private, no-store`. Stato, scadenza, token corrente, azienda e autorizzazione dell'invitante sono verificati prima della risposta; richieste JSON con campi ulteriori e token nella query vengono rifiutate. Il token resta nel frammento soltanto fino alla cattura in memoria privata e alla pulizia dell'indirizzo.
+
+La registrazione da invito continua a creare atomicamente il profilo verificato e la membership, senza altra azienda o email di verifica, ma non autentica più l'utente. Porta a `/console/login/?invitation_registered=1` con il messaggio `Profilo creato e invito accettato. Accedi per continuare.`. L'invito è già consumato a quel punto. L'accesso inline di un account esistente richiede invece una lettura aggiornata della sessione e un clic esplicito su `Accetta l'invito`; nessuna accettazione automatica al caricamento o dopo il login. Un'identità diversa non viene disconnessa o sostituita silenziosamente; il conflitto di membership rimane un errore con collegamento ad Account.
+
+### Verifiche indipendenti del flusso inviti
+
+- Il leader ha eseguito i sei target Make console: lint, formattazione, TypeScript, 2008 test unitari in 114 file, build e 202 test Playwright, tutti superati.
+- Root Make Pest su PostgreSQL `testing` isolato: 255 test e 2855 asserzioni, senza warning nel run finale. Inclusi cookie e CSRF reali, registrazione guest seguita da login esplicito, conservazione di una sessione diversa, inviti scaduti, revocati e ruotati, limite esatto di scadenza e concorrenza. Pint esplicito passa otto file PHP.
+- Copertura delta misurata dal leader: frontend 86/88 righe eseguibili, 97,73%; nuovo resolver, request e resource PHP 92/92, 100%. Le soglie non sono state abbassate e nessun test è stato eliminato o saltato.
+- Mirror OpenAPI identici, cinque test Python dei contratti, Markdown lint e `git diff --check` superati. Quality judgment primario `PASS`; revisione sicurezza focalizzata primaria `PASS` sul manifest di 33 file `4b4f011f21a8de79f9117b4121ee7efa39691e854a0294cced05467dba1c9265`. Nessuna modifica applicativa successiva ai gate.
+- Browser Use del leader sugli asset copiati dalla console effettivamente aggiornata, con API interamente sintetiche: un solo modulo per caso, email readonly, indirizzo senza token, avviso login corretto, nessun overflow a 320px e 1440px. Screenshot desktop e mobile letti dal leader. I contatori registrano zero richieste applicative reali, chiamate esterne o mutazioni; nessun account, invito o email reale creato per le prove grafiche.
+
+### Runtime, preservazione e limiti
+
+Aggiornata soltanto la console tramite il Makefile root e il profilo privato esistente. Immagine `sha256:4bb2376fc1c325a3a17ffa96e03ec3a1f3eabefdb0e51e559844a2a9a9c5d5a1`, container `6f74e9335d893ffdfe4f69814172a826b43c308b36a9fb7331d864ef25ae25f7`, healthy e con hardening invariato. Rollback conservato come `envai-console:pre-invitation-resolution-20261106`. Il leader ha verificato direttamente identità non privilegiata, HTTP interno e hash del chunk con la nuova risoluzione. I 41 chunk JavaScript coincidono con l'export testato; HTML e CSS di build hanno differenze dichiarate e sono stati verificati graficamente, senza falsa promessa di identità byte per byte.
+
+Nove servizi che erano attivi all'inizio sono stati fermati esternamente durante il task. Il loro stato più recente è stato preservato: nessun avvio di edge o backend per la sola prova della console. Il codice PHP è verificato nell'ambiente isolato e resta disponibile al successivo avvio ordinario; questo aggiornamento non certifica uno stack completo attivo né consegna email esterna o produzione.
+
+Server sintetico e tab Browser Use chiusi; container, rete, volume, credenziali e immagine PHP di verifica rimossi. La console richiesta resta attiva. Pin Dockerfile e record locale di avvio preesistenti sono intatti. Le rimozioni preesistenti del vincolo YouTrack sono state riconosciute come nuova baseline, non applicate da questo task. L'utente ha autorizzato commit e push del lavoro verificato come follow-up separato, escludendo le modifiche locali estranee. Il [piano eseguito](../plans/2026-11-06-invitation-resolution.md) e gli artefatti privati in `/tmp/envai-invitation-resolution-20261106/` conservano prove, correzioni e limiti.

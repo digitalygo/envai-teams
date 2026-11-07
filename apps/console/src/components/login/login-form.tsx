@@ -15,13 +15,16 @@ type FieldName = 'email' | 'password';
 type FieldErrors = Partial<Record<FieldName, string>>;
 
 type LoginFormProps = {
+  invitedEmail?: string;
   onLoginStart?: () => void;
   onLoginSuccess?: () => void;
 };
 
-export function LoginForm({ onLoginStart, onLoginSuccess }: LoginFormProps) {
+export function LoginForm({ invitedEmail, onLoginStart, onLoginSuccess }: LoginFormProps) {
   const t = useTranslations('login');
+  const tCommon = useTranslations('common');
   const router = useRouter();
+  const hasInvitedEmail = invitedEmail !== undefined;
   const { mutate: submitLogin, isPending, status: loginStatus, reset: resetLogin } = useLogin();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -74,7 +77,10 @@ export function LoginForm({ onLoginStart, onLoginSuccess }: LoginFormProps) {
       return;
     }
     setSubmitError(null);
-    const values: LoginCredentials = { email, password };
+    const values: LoginCredentials = {
+      email: hasInvitedEmail ? invitedEmail : email,
+      password,
+    };
     const errors = validate(values);
     setFieldErrors(errors);
     if (errors.email !== undefined) {
@@ -115,6 +121,13 @@ export function LoginForm({ onLoginStart, onLoginSuccess }: LoginFormProps) {
       },
     });
   }
+  const emailDescribedBy =
+    [
+      hasInvitedEmail ? 'login-email-hint' : null,
+      fieldErrors.email !== undefined ? 'login-email-error' : null,
+    ]
+      .filter((id): id is string => id !== null)
+      .join(' ') || undefined;
 
   return (
     <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-6">
@@ -139,12 +152,18 @@ export function LoginForm({ onLoginStart, onLoginSuccess }: LoginFormProps) {
           enterKeyHint="next"
           placeholder={t('email.placeholder')}
           required
+          readOnly={hasInvitedEmail}
           ref={emailRef}
-          value={email}
-          onChange={(event) => setEmail(event.target.value)}
+          value={hasInvitedEmail ? invitedEmail : email}
+          onChange={hasInvitedEmail ? undefined : (event) => setEmail(event.target.value)}
           aria-invalid={fieldErrors.email !== undefined || undefined}
-          aria-describedby={fieldErrors.email !== undefined ? 'login-email-error' : undefined}
+          aria-describedby={emailDescribedBy}
         />
+        {hasInvitedEmail && (
+          <p id="login-email-hint" className="text-sm leading-relaxed text-ink-muted">
+            {tCommon('email.invitedHint')}
+          </p>
+        )}
         {fieldErrors.email !== undefined && (
           <p id="login-email-error" className="text-sm text-danger">
             {fieldErrors.email}

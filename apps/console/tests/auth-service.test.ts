@@ -8,6 +8,7 @@ import {
   logoutSession,
   registerAccount,
   registerFromInvitation,
+  resolveInvitation,
   sendEmailVerificationNotification,
   verifyEmailFromSignedUrl,
 } from '@/lib/auth/service';
@@ -776,5 +777,185 @@ describe('acceptInvitation', () => {
       kind: 'unauthenticated',
       status: 401,
     });
+  });
+});
+
+describe('resolveInvitation', () => {
+  const resolutionEnvelope = { data: { email: 'ada@example.com', account_exists: false } };
+
+  it('fetches a fresh csrf token and posts only the token', async () => {
+    const { requests } = useRoutes([
+      { method: 'get', url: '/auth/csrf', status: 200, data: csrfEnvelope('csrf-resolve') },
+      { method: 'post', url: '/invitations/resolve', status: 200, data: resolutionEnvelope },
+    ]);
+
+    await expect(resolveInvitation('invite-token-value')).resolves.toEqual({
+      email: 'ada@example.com',
+      account_exists: false,
+    });
+
+    expect(requests.map((request) => request.url)).toEqual(['/auth/csrf', '/invitations/resolve']);
+    assertCommonHeaders(requests[1] as RecordedRequest);
+    expect(headerValue((requests[1] as RecordedRequest).headers, 'x-csrf-token')).toBe(
+      'csrf-resolve',
+    );
+    expect(requests[1]?.data).toEqual({ token: 'invite-token-value' });
+  });
+
+  it('returns existing account flags unchanged', async () => {
+    useRoutes([
+      { method: 'get', url: '/auth/csrf', status: 200, data: csrfEnvelope('csrf-resolve') },
+      {
+        method: 'post',
+        url: '/invitations/resolve',
+        status: 200,
+        data: { data: { email: 'ada@example.com', account_exists: true } },
+      },
+    ]);
+
+    await expect(resolveInvitation('invite-token-value')).resolves.toEqual({
+      email: 'ada@example.com',
+      account_exists: true,
+    });
+  });
+
+  it('passes the abort signal to the resolution request', async () => {
+    let seenSignal: unknown;
+    apiClient.defaults.adapter = async (config) => {
+      seenSignal = config.signal ?? undefined;
+      const url = config.url ?? '';
+      return {
+        data: url.includes('/auth/csrf')
+          ? csrfEnvelope('csrf-resolve')
+          : { data: { email: 'ada@example.com', account_exists: true } },
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config: config as never,
+      };
+    };
+    const controller = new AbortController();
+
+    await expect(resolveInvitation('invite-token-value', controller.signal)).resolves.toEqual({
+      email: 'ada@example.com',
+      account_exists: true,
+    });
+    expect(seenSignal).toBe(controller.signal);
+  });
+
+  it('maps an aborted resolution to a network error', async () => {
+    useRoutes([
+      { method: 'get', url: '/auth/csrf', status: 200, data: csrfEnvelope('csrf-resolve') },
+      { method: 'post', url: '/invitations/resolve', status: 200, data: resolutionEnvelope },
+    ]);
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(resolveInvitation('invite-token-value', controller.signal)).rejects.toMatchObject({
+      kind: 'network',
+    });
+  });
+
+  it('rejects empty or oversized tokens without touching the network', async () => {
+    const { requests } = useRoutes([]);
+
+    await expect(resolveInvitation('')).rejects.toMatchObject({ kind: 'validation' });
+    await expect(resolveInvitation('x'.repeat(256))).rejects.toMatchObject({ kind: 'validation' });
+    expect(requests).toHaveLength(0);
+  });
+
+  it.each([
+    { data: { email: 'not-an-email', account_exists: false } },
+    { data: { email: 'ada@example.com', account_exists: 'yes' } },
+    { data: { email: 'ada@example.com', account_exists: 1 } },
+    { data: { email: 'ada@example.com', account_exists: false, user_id: 'usr_1' } },
+    { data: {} },
+    {},
+  ])('rejects the non-conforming envelope %j as a server error', async (envelope) => {
+    useRoutes([
+      { method: 'get', url: '/auth/csrf', status: 200, data: csrfEnvelope('csrf-resolve') },
+      { method: 'post', url: '/invitations/resolve', status: 200, data: envelope },
+    ]);
+
+    await expect(resolveInvitation('invite-token-value')).rejects.toMatchObject({ kind: 'server' });
+  });
+
+  it('rejects fulfillment on a wrong status code', async () => {
+    useRoutes([
+      { method: 'get', url: '/auth/csrf', status: 200, data: csrfEnvelope('csrf-resolve') },
+      { method: 'post', url: '/invitations/resolve', status: 201, data: resolutionEnvelope },
+    ]);
+
+    await expect(resolveInvitation('invite-token-value')).rejects.toMatchObject({ kind: 'server' });
+  });
+
+  it('maps invalid invitations to validation errors without echoing the token', async () => {
+    useRoutes([
+      { method: 'get', url: '/auth/csrf', status: 200, data: csrfEnvelope('csrf-resolve') },
+      {
+        method: 'post',
+        url: '/invitations/resolve',
+        status: 422,
+        data: {
+          error: {
+            type: 'validation_failed',
+            details: { token: ['The invitation is invalid or has expired.'] },
+          },
+        },
+      },
+    ]);
+
+    const error = await resolveInvitation('invite-token-value').catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      kind: 'validation',
+      fields: { token: ['The invitation is invalid or has expired.'] },
+    });
+    expect(JSON.stringify(error)).not.toContain('invite-token-value');
+  });
+
+  it('maps throttling, csrf failures and outages without leaking the token', async () => {
+    useRoutes([
+      { method: 'get', url: '/auth/csrf', status: 200, data: csrfEnvelope('csrf-resolve') },
+      {
+        method: 'post',
+        url: '/invitations/resolve',
+        status: 429,
+        data: { error: { type: 'too_many_requests' } },
+      },
+    ]);
+    await expect(resolveInvitation('invite-token-value')).rejects.toMatchObject({
+      kind: 'rateLimit',
+      status: 429,
+    });
+
+    useRoutes([
+      { method: 'get', url: '/auth/csrf', status: 200, data: csrfEnvelope('csrf-resolve') },
+      {
+        method: 'post',
+        url: '/invitations/resolve',
+        status: 419,
+        data: { error: { type: 'csrf_token_mismatch' } },
+      },
+    ]);
+    await expect(resolveInvitation('invite-token-value')).rejects.toMatchObject({ kind: 'csrf' });
+
+    useRoutes([]);
+    await expect(resolveInvitation('invite-token-value')).rejects.toMatchObject({
+      kind: 'network',
+    });
+
+    useRoutes([
+      { method: 'get', url: '/auth/csrf', status: 200, data: csrfEnvelope('csrf-resolve') },
+      {
+        method: 'post',
+        url: '/invitations/resolve',
+        status: 500,
+        data: { error: { type: 'server_error' } },
+      },
+    ]);
+    const error = await resolveInvitation('invite-token-value').catch((caught: unknown) => caught);
+    expect(JSON.stringify(error)).not.toContain('invite-token-value');
+    expect(window.localStorage).toHaveLength(0);
+    expect(window.sessionStorage).toHaveLength(0);
   });
 });

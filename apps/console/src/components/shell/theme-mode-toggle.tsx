@@ -1,28 +1,8 @@
 'use client';
 
-import { useSyncExternalStore } from 'react';
 import { Monitor, Moon, Sun } from 'lucide-react';
 import { useTranslations } from 'next-intl';
-
-export type ConsoleThemeMode = 'light' | 'dark';
-
-function subscribeSystemTheme(onChange: () => void) {
-  if (typeof window.matchMedia !== 'function') return () => {};
-  const query = window.matchMedia('(prefers-color-scheme: dark)');
-  query.addEventListener('change', onChange);
-  return () => query.removeEventListener('change', onChange);
-}
-
-function readSystemTheme(): ConsoleThemeMode {
-  return typeof window.matchMedia !== 'function' ||
-    window.matchMedia('(prefers-color-scheme: dark)').matches
-    ? 'dark'
-    : 'light';
-}
-
-export function useSystemConsoleTheme(): ConsoleThemeMode {
-  return useSyncExternalStore(subscribeSystemTheme, readSystemTheme, () => 'dark');
-}
+import type { Appearance } from '@/lib/theme/appearance';
 
 export function ThemeModeToggle({
   mode,
@@ -30,8 +10,8 @@ export function ThemeModeToggle({
   automatic,
   onAutomatic,
 }: {
-  mode: ConsoleThemeMode;
-  onModeChange: (mode: ConsoleThemeMode) => void;
+  mode: Appearance;
+  onModeChange: (mode: Appearance) => void;
   automatic: boolean;
   onAutomatic: () => void;
 }) {

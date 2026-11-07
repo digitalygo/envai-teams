@@ -76,6 +76,9 @@
       "submit": "Crea profilo",
       "submitting": "Creazione del profilo in corso"
     },
+    "identity": {
+      "title": "Account in sessione diverso dall'invito"
+    },
     "missing": {
       "title": "Link di invito non valido",
       "body": "Il link non contiene il codice dell'invito. Apri di nuovo l'email dell'invito e usa il pulsante di accettazione.",
@@ -85,6 +88,7 @@
       "invalidToken": "L'invito non è valido o è scaduto. Contatta chi ti ha invitato per riceverne uno nuovo.",
       "emailMismatch": "L'indirizzo email non corrisponde all'invito.",
       "accountExists": "Esiste già un account con questo indirizzo email. Accedi con il modulo qui sotto per accettare l'invito.",
+      "identityMismatch": "L'invito è destinato a un altro indirizzo email. Accedi con l'account invitato per accettare l'invito.",
       "alreadyMember": "Fai già parte di questa azienda.",
       "rateLimit": "Troppe operazioni. Attendi qualche minuto e riprova.",
       "network": "Impossibile contattare il server. Controlla la connessione e riprova.",

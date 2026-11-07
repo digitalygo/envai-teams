@@ -69,6 +69,15 @@ export const invitationRegistrationSchema = z.object({
 
 export type InvitationRegistration = z.infer<typeof invitationRegistrationSchema>;
 
+export const invitationResolutionSchema = z.strictObject({
+  data: z.strictObject({
+    email: z.email(),
+    account_exists: z.boolean(),
+  }),
+});
+
+export type InvitationResolution = z.infer<typeof invitationResolutionSchema>['data'];
+
 export function registrationEmailIsValid(email: string): boolean {
   return loginEmailSchema.safeParse(email).success;
 }

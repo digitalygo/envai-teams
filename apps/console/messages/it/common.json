@@ -9,10 +9,14 @@
   },
   "status": {
     "loading": "Caricamento in corso…",
+    "loadingContent": "Caricamento del contenuto in corso…",
     "redirecting": "Reindirizzamento in corso…"
   },
   "actions": {
     "retry": "Riprova"
+  },
+  "email": {
+    "invitedHint": "È l'indirizzo email dell'invito e non può essere modificato."
   },
   "errors": {
     "network": "Impossibile contattare il server. Controlla la connessione e riprova.",

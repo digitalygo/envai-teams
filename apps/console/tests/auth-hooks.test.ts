@@ -1,16 +1,18 @@
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/lib/api/errors';
 import {
   clearCachedSession,
   sessionQueryKey,
   useAcceptInvitation,
+  useInvitationResolution,
   useLogin,
   useLogout,
   useRegisterAccount,
   useRegisterFromInvitation,
   useSession,
 } from '@/lib/auth/hooks';
+import type { InvitationResolution } from '@/lib/auth/schemas';
 import {
   acceptInvitation,
   fetchMe,
@@ -18,6 +20,7 @@ import {
   logoutSession,
   registerAccount,
   registerFromInvitation,
+  resolveInvitation,
 } from '@/lib/auth/service';
 import { managementQueryKey } from '@/lib/tenancy/query-keys';
 import {
@@ -36,6 +39,7 @@ vi.mock('@/lib/auth/service', () => ({
   sendEmailVerificationNotification: vi.fn(),
   registerAccount: vi.fn(),
   registerFromInvitation: vi.fn(),
+  resolveInvitation: vi.fn(),
   acceptInvitation: vi.fn(),
 }));
 
@@ -44,6 +48,7 @@ const mockedLogin = vi.mocked(login);
 const mockedLogoutSession = vi.mocked(logoutSession);
 const mockedRegisterAccount = vi.mocked(registerAccount);
 const mockedRegisterFromInvitation = vi.mocked(registerFromInvitation);
+const mockedResolveInvitation = vi.mocked(resolveInvitation);
 const mockedAcceptInvitation = vi.mocked(acceptInvitation);
 
 function deferred<T>() {
@@ -332,6 +337,113 @@ describe('useAcceptInvitation', () => {
 
     await waitFor(() => expect(result.current.error?.kind).toBe('validation'));
     expect(mockedAcceptInvitation).not.toHaveBeenCalled();
+  });
+});
+
+describe('useInvitationResolution', () => {
+  const freshResolution: InvitationResolution = {
+    email: 'ada@example.com',
+    account_exists: false,
+  };
+
+  it('resolves the invitation from the private token with an abort signal', async () => {
+    mockedResolveInvitation.mockResolvedValue(freshResolution);
+
+    const { result } = renderHook(() => useInvitationResolution(() => 'invite-token-value'), {
+      wrapper: createProvidersWrapper(createTestQueryClient()),
+    });
+
+    await waitFor(() =>
+      expect(result.current.state).toEqual({ status: 'resolved', resolution: freshResolution }),
+    );
+    expect(mockedResolveInvitation).toHaveBeenCalledTimes(1);
+    const [token, signal] = mockedResolveInvitation.mock.calls[0] ?? [];
+    expect(token).toBe('invite-token-value');
+    expect(signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('stays idle and skips the service when the token is gone', async () => {
+    const { result } = renderHook(() => useInvitationResolution(() => null), {
+      wrapper: createProvidersWrapper(createTestQueryClient()),
+    });
+
+    await waitFor(() => expect(result.current.state).toEqual({ status: 'idle' }));
+    expect(mockedResolveInvitation).not.toHaveBeenCalled();
+  });
+
+  it('exposes failures and resolves after an explicit retry', async () => {
+    mockedResolveInvitation.mockRejectedValueOnce(new ApiError('rateLimit', 429));
+
+    const { result } = renderHook(() => useInvitationResolution(() => 'invite-token-value'), {
+      wrapper: createProvidersWrapper(createTestQueryClient()),
+    });
+
+    await waitFor(() =>
+      expect(result.current.state).toMatchObject({
+        status: 'failed',
+        error: { kind: 'rateLimit' },
+      }),
+    );
+    mockedResolveInvitation.mockResolvedValueOnce({ ...freshResolution, account_exists: true });
+    act(() => {
+      result.current.retry();
+    });
+
+    await waitFor(() =>
+      expect(result.current.state).toEqual({
+        status: 'resolved',
+        resolution: { ...freshResolution, account_exists: true },
+      }),
+    );
+    expect(mockedResolveInvitation).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores a stale reply from an aborted attempt after a retry', async () => {
+    const firstAttempt = deferred<InvitationResolution>();
+    const secondAttempt = deferred<InvitationResolution>();
+    mockedResolveInvitation
+      .mockReturnValueOnce(firstAttempt.promise)
+      .mockReturnValueOnce(secondAttempt.promise);
+
+    const { result } = renderHook(() => useInvitationResolution(() => 'invite-token-value'), {
+      wrapper: createProvidersWrapper(createTestQueryClient()),
+    });
+    await waitFor(() => expect(mockedResolveInvitation).toHaveBeenCalledTimes(1));
+
+    act(() => {
+      result.current.retry();
+    });
+    await waitFor(() => expect(mockedResolveInvitation).toHaveBeenCalledTimes(2));
+    const firstSignal = mockedResolveInvitation.mock.calls[0]?.[1];
+    expect(firstSignal?.aborted).toBe(true);
+
+    await act(async () => {
+      firstAttempt.resolve({ email: 'late@example.com', account_exists: true });
+    });
+    expect(result.current.state).toEqual({ status: 'pending' });
+
+    await act(async () => {
+      secondAttempt.resolve(freshResolution);
+    });
+    expect(result.current.state).toEqual({ status: 'resolved', resolution: freshResolution });
+  });
+
+  it('aborts the in-flight request on unmount and ignores its late reply', async () => {
+    const pending = deferred<InvitationResolution>();
+    mockedResolveInvitation.mockReturnValueOnce(pending.promise);
+
+    const { unmount } = renderHook(() => useInvitationResolution(() => 'invite-token-value'), {
+      wrapper: createProvidersWrapper(createTestQueryClient()),
+    });
+    await waitFor(() => expect(mockedResolveInvitation).toHaveBeenCalledTimes(1));
+    const signal = mockedResolveInvitation.mock.calls[0]?.[1];
+
+    unmount();
+
+    expect(signal?.aborted).toBe(true);
+    await act(async () => {
+      pending.resolve({ email: 'late@example.com', account_exists: false });
+    });
   });
 });
 

@@ -5,6 +5,7 @@ import {
   csrfEnvelopeSchema,
   emailVerificationEnvelopeSchema,
   invitationRegistrationSchema,
+  invitationResolutionSchema,
   invitationTokenSchema,
   loginCredentialsSchema,
   publicRegistrationSchema,
@@ -12,6 +13,7 @@ import {
   registrationPasswordsMatch,
   type AuthUser,
   type InvitationRegistration,
+  type InvitationResolution,
   type LoginCredentials,
   type PublicRegistration,
 } from '@/lib/auth/schemas';
@@ -159,4 +161,32 @@ export async function acceptInvitation(token: string): Promise<AuthUser> {
     throw new ApiError('validation');
   }
   return postForAuthUser('/invitations/accept', { token: validated.data }, 200);
+}
+
+export async function resolveInvitation(
+  token: string,
+  signal?: AbortSignal,
+): Promise<InvitationResolution> {
+  const validated = invitationTokenSchema.safeParse(token);
+  if (!validated.success) {
+    throw new ApiError('validation');
+  }
+  try {
+    const csrfToken = await fetchCsrfToken();
+    const response = await apiClient.post(
+      '/invitations/resolve',
+      { token: validated.data },
+      { headers: { 'X-CSRF-TOKEN': csrfToken }, signal },
+    );
+    if (response.status !== 200) {
+      throw new ApiError('server');
+    }
+    const parsed = invitationResolutionSchema.safeParse(response.data);
+    if (!parsed.success) {
+      throw new ApiError('server');
+    }
+    return parsed.data.data;
+  } catch (error) {
+    throw toApiError(error);
+  }
 }

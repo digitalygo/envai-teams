@@ -2,7 +2,6 @@
 
 import { LoaderCircle } from 'lucide-react';
 import { useTranslations } from 'next-intl';
-import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   describedBy,
@@ -21,13 +20,20 @@ import { useRegisterFromInvitation } from '@/lib/auth/hooks';
 const fieldOrder: RegistrationFieldName[] = ['name', 'email', 'password', 'passwordConfirmation'];
 
 type InvitationRegisterFormProps = {
+  invitedEmail: string;
   getToken: () => string | null;
   onAccountExists: () => void;
+  onRegistered: () => void;
 };
 
-export function InvitationRegisterForm({ getToken, onAccountExists }: InvitationRegisterFormProps) {
+export function InvitationRegisterForm({
+  invitedEmail,
+  getToken,
+  onAccountExists,
+  onRegistered,
+}: InvitationRegisterFormProps) {
   const t = useTranslations('registration');
-  const router = useRouter();
+  const tCommon = useTranslations('common');
   const [values, setValues] = useState<RegistrationValues>({
     name: '',
     email: '',
@@ -47,7 +53,12 @@ export function InvitationRegisterForm({ getToken, onAccountExists }: Invitation
     isPending,
     status: registrationStatus,
     reset: resetRegistration,
-  } = useRegisterFromInvitation(getToken, () => values);
+  } = useRegisterFromInvitation(getToken, () => ({
+    name: values.name,
+    email: invitedEmail,
+    password: values.password,
+    passwordConfirmation: values.passwordConfirmation,
+  }));
 
   useEffect(() => {
     if (registrationStatus === 'success') {
@@ -104,7 +115,8 @@ export function InvitationRegisterForm({ getToken, onAccountExists }: Invitation
       return;
     }
     setSubmitError(null);
-    const errors = validateRegistrationFields(values, validationMessagesFor(t), {
+    const submittedValues: RegistrationValues = { ...values, email: invitedEmail };
+    const errors = validateRegistrationFields(submittedValues, validationMessagesFor(t), {
       withCompanyName: false,
     });
     setFieldErrors(errors);
@@ -122,7 +134,7 @@ export function InvitationRegisterForm({ getToken, onAccountExists }: Invitation
           password: '',
           passwordConfirmation: '',
         });
-        router.replace('/account');
+        onRegistered();
       },
       onError: (error: ApiError) => {
         if (error.kind === 'conflict') {
@@ -149,7 +161,7 @@ export function InvitationRegisterForm({ getToken, onAccountExists }: Invitation
     });
   }
 
-  const { name, email, password, passwordConfirmation } = values;
+  const { name, password, passwordConfirmation } = values;
 
   return (
     <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-6">
@@ -196,14 +208,20 @@ export function InvitationRegisterForm({ getToken, onAccountExists }: Invitation
           autoCorrect="off"
           spellCheck={false}
           enterKeyHint="next"
-          placeholder={t('fields.email.placeholder')}
           required
+          readOnly
           ref={emailRef}
-          value={email}
-          onChange={(event) => setValue('email', event.target.value)}
+          value={invitedEmail}
           aria-invalid={fieldErrors.email !== undefined || undefined}
-          aria-describedby={describedBy('invite-register-email', fieldErrors.email)}
+          aria-describedby={describedBy(
+            'invite-register-email',
+            fieldErrors.email,
+            tCommon('email.invitedHint'),
+          )}
         />
+        <p id="invite-register-email-hint" className="text-sm leading-relaxed text-ink-muted">
+          {tCommon('email.invitedHint')}
+        </p>
         {fieldErrors.email !== undefined && (
           <p id="invite-register-email-error" className="text-sm text-danger">
             {fieldErrors.email}

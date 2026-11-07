@@ -1,7 +1,8 @@
 'use client';
 
 import { ContextSelectors } from '@/components/shell/context-selectors';
-import { ThemeModeToggle, type ConsoleThemeMode } from '@/components/shell/theme-mode-toggle';
+import { ThemeModeToggle } from '@/components/shell/theme-mode-toggle';
+import type { Appearance } from '@/lib/theme/appearance';
 
 export function ShellHeader({
   themeMode,
@@ -9,8 +10,8 @@ export function ShellHeader({
   automaticTheme,
   onAutomaticTheme,
 }: {
-  themeMode: ConsoleThemeMode;
-  onThemeModeChange: (mode: ConsoleThemeMode) => void;
+  themeMode: Appearance;
+  onThemeModeChange: (mode: Appearance) => void;
   automaticTheme: boolean;
   onAutomaticTheme: () => void;
 }) {

@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-10-23
-updated_at: 2026-10-24
+updated_at: 2026-11-06
 baseline_commit: d9c1b7971d8c0e4aa47f8422bc6f6059681022c3
 working_branch: feature/user-company-projects
 files_edited:
@@ -69,10 +69,52 @@ files_edited:
   - docs/contributing/console.md
   - docs/openapi.yaml
   - packages/contracts/openapi.yaml
+  - apps/console/src/app/layout.tsx
+  - apps/console/src/app/providers.tsx
+  - apps/console/src/app/(management)/layout.tsx
+  - apps/console/src/app/(management)/account/page.tsx
+  - apps/console/src/app/(management)/activity/page.tsx
+  - apps/console/src/app/(management)/activity/explore/page.tsx
+  - apps/console/src/app/(management)/agents/page.tsx
+  - apps/console/src/app/(management)/api-keys/page.tsx
+  - apps/console/src/app/(management)/billing/page.tsx
+  - apps/console/src/app/(management)/dashboard/page.tsx
+  - apps/console/src/app/(management)/events/page.tsx
+  - apps/console/src/app/(management)/projects/new/page.tsx
+  - apps/console/src/app/(management)/settings/company/page.tsx
+  - apps/console/src/app/(management)/settings/company/billing/page.tsx
+  - apps/console/src/app/(management)/settings/project/page.tsx
+  - apps/console/src/app/(management)/skills/page.tsx
+  - apps/console/src/app/(management)/team/page.tsx
+  - apps/console/src/app/(management)/team/test/page.tsx
+  - apps/console/src/app/(management)/workspace/page.tsx
+  - apps/console/src/components/dashboard/dashboard-gate.tsx
+  - apps/console/src/components/shell/management-layout.tsx
+  - apps/console/src/components/shell/management-user.tsx
+  - apps/console/src/components/theme/appearance-boundary.tsx
+  - apps/console/src/lib/navigation/console-paths.ts
+  - apps/console/src/lib/theme/appearance.ts
+  - apps/console/src/lib/theme/use-appearance.ts
+  - apps/console/messages/it/common.json
+  - apps/console/tests/appearance.test.ts
+  - apps/console/tests/appearance-boundary.test.tsx
+  - apps/console/tests/context-selectors-appearance.test.tsx
+  - apps/console/tests/management-layout.test.tsx
+  - apps/console/tests/route-exports.test.tsx
+  - apps/console/tests/auth-session-transitions.test.tsx
+  - apps/console/tests/billing-page.test.tsx
+  - apps/console/tests/dashboard-gate.test.tsx
+  - apps/console/tests/route-wrappers.test.tsx
+  - apps/console/tests/skills-page.test.tsx
+  - apps/console/tests/test-chat-view.test.tsx
+  - apps/console/tests/workspaces-page.test.tsx
+  - apps/console/e2e/header-selectors.spec.ts
+  - apps/console/e2e/navigation-appearance.spec.ts
 rationale:
   - Migliorare gerarchia, navigazione e leggibilità del pannello senza cambiare API, autorizzazioni o flussi gestionali.
   - Rendere il contesto accessibile sul mobile senza occupare stabilmente la prima schermata.
 supporting_docs:
+  - ../plans/2026-11-06-console-navigation-theme.md
   - 2026-10-24-console-team-test-chat.md
   - 2026-10-23-console-management-demo-refresh.md
   - ../research/2026-10-22-console-design-competitors.md
@@ -510,3 +552,54 @@ Il leader ha verificato direttamente inventario, mount limitato ad apps/control-
 Team mostra Prova team; aprire la pagina e selezionare un workspace resta read-only. Il campo chiave parte vuoto e nessuna richiesta ATP è partita durante la verifica. Non è stata inserita alcuna chiave né inviato un messaggio, cancel o altro lavoro a pagamento. La demo continua ad avere sei servizi, senza gateway Go: la UI chat è presente ma l'esecuzione reale non è attiva. Questo limite deve essere riportato insieme agli accessi, non confuso con i test sintetici superati.
 
 Evidenze, coverage e manifest in `/home/lorenzo/.cache/envai-demo-latest-20261024/verification/`. Risorse e workspace effimeri rimossi, sorgenti congelati riconfrontati dopo il rollout, demo utente lasciata accesa. I cinque piccoli fix e questo record restano locali, senza commit o push.
+
+## Update 2026-11-06: navigazione fluida e preferenza tema salvata
+
+### Richiesta e decisioni aggiornate
+
+L'utente ha richiesto la correzione delle select disabilitate sovrapposte, la rimozione del caricamento a pagina intera durante i cambi pagina e il salvataggio della scelta manuale del tema. Ha confermato il branch `feature/user-company-projects`, diverso dal default remoto `alpha`. Baseline verificato `dd6d138cf6260a37456e9539d6b636a988c72c8d`, sincronizzato con l'upstream. Il [piano con registro di esecuzione](../plans/2026-11-06-console-navigation-theme.md) conserva decisioni, correzioni e gate.
+
+Questa richiesta sostituisce esplicitamente la precedente scelta di un override fino al remount senza storage, senza riscriverne la cronologia. La preferenza `light`, `dark` o `system` viene salvata nel solo profilo browser, sotto `envai-console-appearance`; non diventa un'impostazione account e non contiene credenziali, token o scope di progetto.
+
+### Modifiche e ragionamento tecnico
+
+- Il target nativo trasparente dell'header aggiunge `disabled:opacity-0`, evitando che `disabled:opacity-60` del componente generico renda visibili due testi. I normali controlli form rimangono invariati.
+- Le sedici pagine autenticate condividono il layout persistente `(management)`, senza cambiare URL. Header e sidebar non vengono rimontati durante la navigazione; eventuale sospensione del contenuto rimane interna alla shell.
+- La validazione della sessione al cambio pathname avviene in background. Il primo accesso continua ad attendere una risposta fresca, senza mostrare identità memorizzate non validate; `401`, pulizia cache, verifica email e revalidazione a visibilità/rete ripristinate restano operativi. Il controllo iniziale rimane distinto dai cambi pagina ed è già nel tema corretto.
+- Sistema segue le variazioni live solo in modalità automatica; la scelta manuale sopravvive a navigazione e reload, con ritorno esplicito a Sistema. Storage negato o valori non validi hanno fallback sicuro. Login, registrazione, verifica email, inviti e redirect pubblico conservano il tema chiaro.
+- Lo script iniziale applica il tema prima del paint. Una review ha individuato un ulteriore flash chiaro-scuro-chiaro durante hydration: il layout effect ora risolve i valori client effettivi anziché sovrascrivere il tema con gli snapshot server. Regressioni installate prima della navigazione coprono sistema chiaro, scelta chiara su sistema scuro e scelta scura su sistema chiaro.
+
+### Impatto e verifiche indipendenti
+
+Nessuna dipendenza, API, schema, ruolo, permesso, policy di autenticazione o gestione dei token è stata modificata. Le due modifiche preesistenti, il pin MongoDB del Dockerfile Laravel e il record locale di avvio, sono preservate. Nessun commit, push o deploy di produzione.
+
+- Il leader ha eseguito `make console-lint console-formatcheck console-test console-build console-typecheck console-e2e console-image`: tutti PASS, 1.971 test unitari in 114 file e 193 scenari Playwright, nessuno skip o test rimosso.
+- Guida, piano e status superano Markdownlint; `git diff --check` PASS. Questo record storico conserva esattamente i 13 finding preesistenti di heading duplicati, confrontati con HEAD, senza nuovi finding nel delta: segnale documentale fuori scope, non corretto riscrivendo la cronologia.
+- Coverage linee complessiva 97,05%; delta eseguibile 99/105 linee, 94,29%, intersezione delle linee nuove/modificate con i report Istanbul HTML. CSS e corpo dello script generato non sono dichiarati coperti da strumentazione: hanno test comportamentali dedicati.
+- I primi tre failure browser riguardavano osservazione del testo serializzato Next invece della UI visibile, aspettativa errata del reset Sistema ed evento focus sintetico non ascoltato da TanStack Query. Corretti mantenendo le asserzioni e aggiungendo controllo dei fotogrammi e `401` al ritorno di visibilità.
+- Il primo quality gate è FAIL sul flash durante hydration. Dopo la correzione e la riesecuzione completa, `quality-gate-a` PASS sul package `32f15fa1a94a00c2f3d1a3b4dd3b838e6dd0be42e8e2151e367e78af5e5283e4`. Tracce e modifiche estranee escluse; nessuna review security automatica per questo delta esclusivamente frontend, senza modifiche alle policy.
+- Podman è stato provato tramite il target root, ma il mount locale restituisce `EACCES`; usato Docker senza alterare privilegi o isolamento. Un primo build incontrava tipi Next dev generati prima dello spostamento delle route: rimossi soltanto quegli artefatti obsoleti e rieseguiti i controlli.
+
+### Aggiornamento locale e limiti
+
+Aggiornato soltanto il servizio console con `make -f Makefile -f /var/home/cristian/.cache/envai-teams-local/runtime.mk console-apply`, dopo i gate. Immagine corrente `sha256:ae8527166332829c5d7f3bdd94966d920c555e8e10b084f715900b9b5eec9e27`, container `19fd5e80dfd3`, healthy. Rollback conservato come `envai-console:pre-navigation-theme-20261106`. Il leader ha riconfermato identità, immagini e avvio invariati degli altri nove servizi, oltre all'hardening della console.
+
+Nel browser contro l'edge locale, con risposte API sintetiche isolate e nessuna autenticazione reale o mutazione backend, verificati: select disabilitate con opacità computata zero; testo senza sovrapposizione; stessa sidebar DOM tra Account e Panoramica; nessun caricamento a pagina intera durante `/auth/me` sospeso; fondo scuro stabile e preferenza mantenuta anche al reload. Il login pubblico rimane bianco. Il CSS servito dall'edge coincide con quello dell'immagine attiva, SHA-256 `28fbf7eb55a0b7d3e82dff557fc7d57bbcad65f6b7ab15ca726250bc221e6d9f`; l'export del workspace e il build pulito dell'immagine hanno fingerprint distinti e non sono dichiarati byte-identici.
+
+Log, manifest, coverage e snapshot runtime sono in `/tmp/envai-console-navigation-theme/`. Browser e risorse di test effimere chiusi; stack locale richiesto e immagine rollback lasciati disponibili. La verifica frontend sintetica non equivale a un nuovo collaudo Laravel o di invio email.
+
+## Update 2026-11-06: correzione della formattazione CI
+
+### Esito della prima pubblicazione e causa
+
+Il commit `df92547`, pubblicato nella [PR 53](https://github.com/digitalygo/envai-teams/pull/53), ha superato le workflow Control plane, Execution plane e Release automation. [Console CI](https://github.com/digitalygo/envai-teams/actions/runs/42225480591) si è fermata su Prettier per `apps/console/e2e/navigation-appearance.spec.ts`. L'utente ha autorizzato correzione, commit correttivo, push e nuova verifica CI.
+
+Il precedente controllo locale non includeva i file E2E: `console-tooling` non monta `apps/console/e2e`, mentre CI verifica il checkout completo. Il runner esistente `console-e2e` monta tale directory; l'override per invocazione di `CONSOLE_RUN` permette la verifica completa senza modificare Compose, Makefile, ignore o workflow.
+
+### Correzione e verifica locale indipendente
+
+Applicata esclusivamente la formattazione Prettier 3.9.10 al test indicato: indentazione, ritorni a capo e due virgole finali. Il leader ha confrontato gli AST con TypeScript 6.0.3, escludendo posizioni, testo grezzo del SourceFile e metadata delle virgole finali: struttura, identificatori e valori letterali identici; tutti i 13 test del file restano presenti.
+
+Il comando root `make 'CONSOLE_RUN=$(COMPOSE) --profile console-dev run --build --rm --no-deps console-e2e' console-lint console-formatcheck console-typecheck` supera i tre controlli vedendo effettivamente i file E2E. Rimangono soltanto due warning lint preesistenti in altri file. Rieseguiti `make test-console-make console-e2e`: wiring e tutti i 193 scenari browser PASS. `git diff --check` PASS; log in `/tmp/envai-console-ci-format/verification.log`.
+
+Nessuna modifica al codice applicativo, ai test comportamentali o ai diritti. Coverage e nuova review automatica di comportamento/security N/A per il delta di sola formattazione con AST invariato. Nessun refresh runtime necessario: nessun artefatto applicativo cambia. Le due modifiche estranee preesistenti rimangono escluse. Il nuovo esito GitHub va verificato sulla PR dopo il push, senza dedurlo dai controlli locali.

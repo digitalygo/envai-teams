@@ -1,10 +1,10 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import TestChatPage from '@/app/team/test/page';
+import TestChatPage from '@/app/(management)/team/test/page';
 import { TestChatSession } from '@/components/test-chat/test-chat-session';
 import { TestChatView } from '@/components/test-chat/test-chat-view';
+import { ManagementUserProvider } from '@/components/shell/management-user';
 import { messages } from '@/i18n/messages';
 import { ApiError } from '@/lib/api/errors';
 import { getTeam, teamQueryKey } from '@/lib/teams/service';
@@ -46,10 +46,6 @@ vi.mock('@/lib/teams/service', async (importOriginal) => ({
 vi.mock('@/lib/workspaces/service', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/workspaces/service')>()),
   listWorkspaces: vi.fn(),
-}));
-vi.mock('@/components/shell/management-shell', () => ({
-  ManagementShell: ({ children }: { children: (user: { id: string }) => ReactNode }) =>
-    children({ id: 'session-from-shell' }),
 }));
 
 const copy = messages.testChat;
@@ -358,7 +354,11 @@ describe('TestChatView route and scoped loading', () => {
   );
 
   it('passes the authenticated shell identity through the page route', async () => {
-    renderWithProviders(<TestChatPage />);
+    renderWithProviders(
+      <ManagementUserProvider user={{ ...testUser, id: 'session-from-shell' }}>
+        <TestChatPage />
+      </ManagementUserProvider>,
+    );
     await screen.findByRole('combobox');
     await userEvent.selectOptions(screen.getByRole('combobox'), workspace.id);
     expect(mocks.useChat).toHaveBeenLastCalledWith(

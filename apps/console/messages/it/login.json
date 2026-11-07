@@ -20,6 +20,9 @@
   "registered": {
     "notice": "Registrazione completata. Controlla la tua casella di posta e conferma il tuo indirizzo email per poter accedere."
   },
+  "invitationRegistered": {
+    "notice": "Profilo creato e invito accettato. Accedi per continuare."
+  },
   "register": {
     "prompt": "Non hai un account?",
     "link": "Registrati"
