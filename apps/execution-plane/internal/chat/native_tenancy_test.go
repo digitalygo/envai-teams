@@ -190,3 +190,42 @@ func TestParentVerificationFailureCancelsNativeChildrenAndJob(t *testing.T) {
 		t.Fatal(task)
 	}
 }
+
+func TestNativeSubtreeCancellationRecordsControllerWithoutChangingPayer(t *testing.T) {
+	p := newDelegationJobProvider()
+	m, r := newTestManager(t, p, Config{})
+	t.Cleanup(m.Close)
+	r.team.Members = []orchestrator.Member{{Agent: orchestrator.AgentDefinition{ID: "researcher", Name: "researcher", Mode: orchestrator.ModeSubagent}, Role: "leaf"}}
+	c := getTestChat(t, m)
+	receipt, err := c.StartJob(testAuthContext(), JobInput{RequestID: "controller", Prompt: "job request"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitNative(t, func() bool { c.mu.Lock(); defer c.mu.Unlock(); return len(c.tasks) == 3 && !c.turnInProgress })
+	controller := "key_01ARZ3NDEKTSV4RRFFQ69G5FAW"
+	if ok, err := c.CancelTaskWithActor(receipt.TaskID, true, controller); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	waitNative(t, func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		for _, task := range c.tasks {
+			if !task.settled {
+				return false
+			}
+		}
+		return true
+	})
+	count := 0
+	for _, event := range c.Replay(0) {
+		if event.Type == "task.cancelled" {
+			count++
+			if event.APIKeyID != testAPIKeyID || event.ActorAPIKeyID != controller {
+				t.Fatalf("wrong cancellation attribution %+v", event)
+			}
+		}
+	}
+	if count != 3 {
+		t.Fatalf("cancelled events=%d", count)
+	}
+}

@@ -206,7 +206,7 @@ func (c *Chat) CancelTaskWithActor(taskID string, subtree bool, actorAPIKeyID st
 			if !exists {
 				continue
 			}
-			target.cancelDelegatedJob(descendant.TaskID, true)
+			target.cancelDelegatedJobWithActor(descendant.TaskID, true, actorAPIKeyID)
 			target.mu.Lock()
 			ids := []string{}
 			for id, nested := range target.tasks {
