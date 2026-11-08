@@ -3,39 +3,40 @@
 declare(strict_types=1);
 
 use App\Models\AgentDefinition;
+use App\Models\Project;
 use App\Models\Team;
-use App\Models\User;
 use Illuminate\Support\Facades\DB;
 
 describe('Index Team endpoint', function (): void {
-    it('lists only the teams owned by the authenticated user with members included', function (): void {
-        $user = User::factory()->create();
-        $other = User::factory()->create();
+    it('lists only the teams of the authenticated project with members included', function (): void {
+        $project = Project::factory()->create();
+        $token = projectToken($project);
+        $other = Project::factory()->create();
         $orchestrator = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'mode' => 'primary',
         ]);
         $member = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'name' => 'Researcher',
         ]);
         $own = Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'name' => 'My team',
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
         $foreignOrchestrator = AgentDefinition::factory()->create([
-            'user_id' => $other->getKey(),
+            'project_id' => $other->getKey(),
             'mode' => 'primary',
         ]);
         Team::factory()->create([
-            'user_id' => $other->getKey(),
+            'project_id' => $other->getKey(),
             'name' => 'Secret team',
             'orchestrator_id' => $foreignOrchestrator->getKey(),
         ]);
         DB::table('team_agents')->insert([
             'team_id' => $own->getKey(),
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'agent_definition_id' => $member->getKey(),
             'position' => 0,
             'role' => 'research',
@@ -43,41 +44,42 @@ describe('Index Team endpoint', function (): void {
             'updated_at' => now(),
         ]);
 
-        $response = $this->actingAs($user)->getJson('/api/v1/teams');
+        $response = $this->withToken($token)->getJson('/api/v1/teams');
 
         $response
             ->assertOk()
             ->assertJsonCount(1, 'data')
             ->assertJsonPath('data.0.id', $own->getKey())
-            ->assertJsonPath('data.0.user_id', $user->getKey())
+            ->assertJsonPath('data.0.project_id', $project->getKey())
             ->assertJsonPath('data.0.members.0.agent_definition_id', $member->getKey())
             ->assertJsonPath('data.0.members.0.position', 0)
             ->assertDontSee('Secret team');
     });
 
     it('returns teams ordered deterministically by created_at and id', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
         $orchestrator = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'mode' => 'primary',
         ]);
         $first = Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'created_at' => '2026-01-01 00:00:00',
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
         $second = Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'created_at' => '2026-01-02 00:00:00',
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
         $third = Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'created_at' => '2026-01-03 00:00:00',
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
 
-        $response = $this->actingAs($user)->getJson('/api/v1/teams');
+        $response = $this->withToken($token)->getJson('/api/v1/teams');
 
         $response
             ->assertOk()
@@ -87,9 +89,10 @@ describe('Index Team endpoint', function (): void {
     });
 
     it('returns an empty collection when the user owns no teams', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
 
-        $response = $this->actingAs($user)->getJson('/api/v1/teams');
+        $response = $this->withToken($token)->getJson('/api/v1/teams');
 
         $response
             ->assertOk()

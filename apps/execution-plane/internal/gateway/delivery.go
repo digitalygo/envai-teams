@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chat"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/go-chi/chi/v5"
@@ -43,7 +44,13 @@ func (a *api) cancelTaskChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	taskID := chi.URLParam(r, "task_id")
-	if !c.CancelTask(taskID, req.Subtree) {
+	identity, _ := auth.IdentityFromContext(r.Context())
+	cancelled, err := c.CancelTaskWithActor(taskID, req.Subtree, identity.KeyID)
+	if err != nil {
+		writeNativeError(w, err)
+		return
+	}
+	if !cancelled {
 		writeErrorCode(w, http.StatusNotFound, "not_found", "task_unknown", "active task not found")
 		return
 	}
@@ -100,12 +107,12 @@ func (a *api) delegateChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "validation_error", "workspace_id must match the chat workspace")
 		return
 	}
-	target, err := a.authDB.ResolveChatTarget(r.Context(), req.TargetChatID, c.UserID())
-	if err != nil || target.WorkspaceID != c.WorkspaceID() {
+	target, err := a.authDB.ResolveChatTarget(r.Context(), req.TargetChatID, c.ProjectID())
+	if err != nil || target.ProjectID != c.ProjectID() || target.WorkspaceID != c.WorkspaceID() {
 		writeError(w, http.StatusNotFound, "not_found", "target chat not found")
 		return
 	}
-	receipt, err := a.mgr.Delegate(r.Context(), c.UserID(), c.WorkspaceID(), c.ChatID(), req.Delegation)
+	receipt, err := a.mgr.Delegate(r.Context(), c.ProjectID(), c.WorkspaceID(), c.ChatID(), req.Delegation)
 	if err != nil {
 		writeNativeError(w, err)
 		return
@@ -130,7 +137,16 @@ func decodeNativeRequest(w http.ResponseWriter, r *http.Request, target any) boo
 }
 
 func writeNativeError(w http.ResponseWriter, err error) {
+	var denial *chat.BillingDenied
 	switch {
+	case errors.As(err, &denial):
+		writeBillingDenial(w, denial.Denial)
+	case errors.Is(err, chat.ErrBillingUnavailable):
+		writeErrorCode(w, http.StatusServiceUnavailable, "server_error", "billing_unavailable", "billing control-plane unavailable")
+	case errors.Is(err, auth.ErrKeyRevoked), errors.Is(err, auth.ErrKeyExpired), errors.Is(err, auth.ErrTokenExpired), errors.Is(err, auth.ErrProjectUnavailable), errors.Is(err, auth.ErrKeyNotFound), errors.Is(err, auth.ErrKeyHashMismatch), errors.Is(err, auth.ErrKeyProjectMismatch), errors.Is(err, auth.ErrInvalidClaims):
+		writeError(w, http.StatusUnauthorized, "unauthenticated", "invalid token")
+	case errors.Is(err, auth.ErrDatabase):
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "authorization service unavailable")
 	case errors.Is(err, orchestrator.ErrStrictModelUnavailable):
 		writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "strict_model_unavailable", "configured model is unavailable for strict execution")
 	case errors.Is(err, chat.ErrInvalidDelivery), errors.Is(err, chat.ErrInvalidDelegation), errors.Is(err, chat.ErrInvalidMessage):

@@ -36,7 +36,7 @@ func (f *classificationFixture) Exec(_ context.Context, _ string, args ...any) (
 	if f.admissionErr != nil {
 		return pgconn.CommandTag{}, f.admissionErr
 	}
-	key := args[3].(string)
+	key := args[4].(string)
 	if len(key) > 40 {
 		return pgconn.CommandTag{}, &pgconn.PgError{Code: "22001", Message: "origin_id exceeds varchar(40)"}
 	}
@@ -66,7 +66,7 @@ func (f *classificationFixture) Summary(context.Context, usage.Scope) (usage.Sum
 type classificationTarget struct{ fail bool }
 
 func (f classificationTarget) ResolveChatTarget(_ context.Context, chatID, userID string) (auth.ChatTarget, error) {
-	if f.fail || userID != "usr_1" || chatID != "cht_1" {
+	if f.fail || userID != "prj_1" || chatID != "cht_1" {
 		return auth.ChatTarget{}, errors.New("not found")
 	}
 	return auth.ChatTarget{WorkspaceID: "wsp_1"}, nil
@@ -76,11 +76,14 @@ func classificationAPI(f *classificationFixture) *api {
 	return &api{authDB: classificationTarget{}, classifier: &phaseClassifier{provider: f, db: f, reporter: f}}
 }
 func serveClassification(a *api, body, user string) *httptest.ResponseRecorder {
+	return serveClassificationContext(a, body, auth.WithIdentity(context.Background(), auth.Identity{ProjectID: user, KeyID: "key_1"}), user != "")
+}
+func serveClassificationContext(a *api, body string, ctx context.Context, authenticated bool) *httptest.ResponseRecorder {
 	r := chi.NewRouter()
 	r.Post("/api/v1/atp/v3/chats/{chat_id}/classify-phase", a.classifyPhase)
 	req := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/cht_1/classify-phase", strings.NewReader(body))
-	if user != "" {
-		req = req.WithContext(auth.WithIdentity(req.Context(), auth.Identity{UserID: user}))
+	if authenticated {
+		req = req.WithContext(ctx)
 	}
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
@@ -94,7 +97,7 @@ func TestPhaseClassification(t *testing.T) {
 		t.Run(choice, func(t *testing.T) {
 			f := &classificationFixture{claims: map[string]bool{}, choice: choice}
 			a := classificationAPI(f)
-			rec := serveClassification(a, classificationBody, "usr_1")
+			rec := serveClassification(a, classificationBody, "prj_1")
 			if rec.Code != 200 {
 				t.Fatalf("%d %s", rec.Code, rec.Body.String())
 			}
@@ -105,7 +108,7 @@ func TestPhaseClassification(t *testing.T) {
 			if result["decision"] != choice || result["model"] != decisions.Model || result["invocation_id"] != "ainv_test" {
 				t.Fatal(result)
 			}
-			if f.scope.UserID != "usr_1" || f.scope.WorkspaceID != "wsp_1" || f.scope.ChatID != "cht_1" || f.scope.OriginType != "classification" || f.scope.Purpose != "phase_classification" {
+			if f.scope.ProjectID != "prj_1" || f.scope.WorkspaceID != "wsp_1" || f.scope.ChatID != "cht_1" || f.scope.OriginType != "classification" || f.scope.Purpose != "phase_classification" {
 				t.Fatal(f.scope)
 			}
 			input := f.request.State.(phaseClassificationRequest)
@@ -113,7 +116,7 @@ func TestPhaseClassification(t *testing.T) {
 				t.Fatal(input)
 			}
 			restarted := classificationAPI(f)
-			again := serveClassification(restarted, classificationBody, "usr_1")
+			again := serveClassification(restarted, classificationBody, "prj_1")
 			if again.Code != 409 || f.calls != 1 {
 				t.Fatalf("repeat status %d calls %d", again.Code, f.calls)
 			}
@@ -126,15 +129,15 @@ func TestPhaseClassificationValidation(t *testing.T) {
 		status           int
 	}{
 		{"unauthenticated", classificationBody, "", 401},
-		{"foreign", classificationBody, "usr_other", 404},
-		{"invalid json", "{", "usr_1", 422},
-		{"unknown field", strings.TrimSuffix(classificationBody, "}") + `,"model":"arbitrary"}`, "usr_1", 422},
-		{"trailing json", classificationBody + `{}`, "usr_1", 422},
-		{"missing request", strings.Replace(classificationBody, `"request_1"`, `""`, 1), "usr_1", 422},
-		{"missing phase", strings.Replace(classificationBody, `"phase_id":"review"`, `"phase_id":""`, 1), "usr_1", 422},
-		{"missing context", strings.Replace(classificationBody, `{"original":"Review PR"}`, `null`, 1), "usr_1", 422},
-		{"invalid attempt", strings.Replace(classificationBody, `"attempt":1`, `"attempt":0`, 1), "usr_1", 422},
-		{"too large", strings.Replace(classificationBody, "Review PR", strings.Repeat("x", 1<<20), 1), "usr_1", 413},
+		{"foreign", classificationBody, "prj_other", 404},
+		{"invalid json", "{", "prj_1", 422},
+		{"unknown field", strings.TrimSuffix(classificationBody, "}") + `,"model":"arbitrary"}`, "prj_1", 422},
+		{"trailing json", classificationBody + `{}`, "prj_1", 422},
+		{"missing request", strings.Replace(classificationBody, `"request_1"`, `""`, 1), "prj_1", 422},
+		{"missing phase", strings.Replace(classificationBody, `"phase_id":"review"`, `"phase_id":""`, 1), "prj_1", 422},
+		{"missing context", strings.Replace(classificationBody, `{"original":"Review PR"}`, `null`, 1), "prj_1", 422},
+		{"invalid attempt", strings.Replace(classificationBody, `"attempt":1`, `"attempt":0`, 1), "prj_1", 422},
+		{"too large", strings.Replace(classificationBody, "Review PR", strings.Repeat("x", 1<<20), 1), "prj_1", 413},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -146,7 +149,7 @@ func TestPhaseClassificationValidation(t *testing.T) {
 		})
 	}
 	a := &api{authDB: classificationTarget{}}
-	if got := serveClassification(a, classificationBody, "usr_1"); got.Code != 503 {
+	if got := serveClassification(a, classificationBody, "prj_1"); got.Code != 503 {
 		t.Fatal(got.Code)
 	}
 }
@@ -171,12 +174,12 @@ func TestPhaseClassificationFailures(t *testing.T) {
 			f.claims = map[string]bool{}
 			f.choice = "NOT BLOCKED"
 			a := classificationAPI(f)
-			rec := serveClassification(a, classificationBody, "usr_1")
+			rec := serveClassification(a, classificationBody, "prj_1")
 			if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.code) {
 				t.Fatalf("%d %s", rec.Code, rec.Body.String())
 			}
 			if tc.name != "admission" {
-				again := serveClassification(a, classificationBody, "usr_1")
+				again := serveClassification(a, classificationBody, "prj_1")
 				if again.Code != 409 || f.calls != 1 {
 					t.Fatalf("retry %d calls %d", again.Code, f.calls)
 				}
@@ -192,7 +195,7 @@ func TestPhaseClassificationConcurrentClaim(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			rec := serveClassification(a, classificationBody, "usr_1")
+			rec := serveClassification(a, classificationBody, "prj_1")
 			if rec.Code != 200 && rec.Code != 409 {
 				t.Errorf("status %d", rec.Code)
 			}
@@ -206,14 +209,14 @@ func TestPhaseClassificationConcurrentClaim(t *testing.T) {
 func TestNewPhaseClassifier(t *testing.T) {
 	t.Setenv("OPENROUTER_ACCOUNT_ID", "")
 	t.Setenv("DECISIONS_MODEL", "")
-	classifier := newPhaseClassifier(nil, nil)
+	classifier := newPhaseClassifier(nil, nil, nil)
 	client := classifier.provider.(*decisions.Client)
 	if client.Model != decisions.Model || client.Account != "default" {
 		t.Fatal(client.Model, client.Account)
 	}
 	t.Setenv("DECISIONS_MODEL", "custom/decisions")
 	t.Setenv("OPENROUTER_ACCOUNT_ID", "account")
-	client = newPhaseClassifier(nil, nil).provider.(*decisions.Client)
+	client = newPhaseClassifier(nil, nil, nil).provider.(*decisions.Client)
 	if client.Model != "custom/decisions" || client.Account != "account" {
 		t.Fatal(client.Model, client.Account)
 	}
@@ -258,7 +261,7 @@ func TestPhaseClassificationAdapterAccounting(t *testing.T) {
 	client := decisions.NewClient("fixture", server.URL, "fixture", decisions.Model, recorder)
 	a := classificationAPI(f)
 	a.classifier.provider = client
-	rec := serveClassification(a, classificationBody, "usr_1")
+	rec := serveClassification(a, classificationBody, "prj_1")
 	if rec.Code != 200 {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
@@ -267,13 +270,13 @@ func TestPhaseClassificationAdapterAccounting(t *testing.T) {
 	}
 	intent := recorder.intents[0]
 	observation := recorder.observations[0]
-	if intent.Scope.OriginType != "classification" || intent.Scope.ChatID != "cht_1" || intent.Scope.UserID != "usr_1" || intent.Scope.WorkspaceID != "wsp_1" {
+	if intent.Scope.OriginType != "classification" || intent.Scope.ChatID != "cht_1" || intent.Scope.ProjectID != "prj_1" || intent.Scope.WorkspaceID != "wsp_1" {
 		t.Fatal(intent)
 	}
 	if observation.Status != "completed" || observation.Cost == nil || *observation.Cost != "0.002000000000" {
 		t.Fatal(observation)
 	}
-	again := serveClassification(classificationAPI(f), classificationBody, "usr_1")
+	again := serveClassification(classificationAPI(f), classificationBody, "prj_1")
 	if again.Code != 409 || calls != 1 {
 		t.Fatalf("duplicate %d calls %d", again.Code, calls)
 	}
@@ -283,11 +286,11 @@ func TestPhaseClassificationIdentityIsolation(t *testing.T) {
 	fixture := &classificationFixture{claims: map[string]bool{}, choice: "NOT BLOCKED"}
 	for _, requestID := range []string{"request_1", "request_2", strings.Repeat("x", 128)} {
 		body := strings.Replace(classificationBody, "request_1", requestID, 1)
-		response := serveClassification(classificationAPI(fixture), body, "usr_1")
+		response := serveClassification(classificationAPI(fixture), body, "prj_1")
 		if response.Code != 200 || len(fixture.scope.OriginID) != 40 || !strings.HasPrefix(fixture.scope.OriginID, "cls_") {
 			t.Fatal(response.Code, response.Body.String(), fixture.scope)
 		}
-		if again := serveClassification(classificationAPI(fixture), body, "usr_1"); again.Code != 409 {
+		if again := serveClassification(classificationAPI(fixture), body, "prj_1"); again.Code != 409 {
 			t.Fatal(again.Code)
 		}
 	}

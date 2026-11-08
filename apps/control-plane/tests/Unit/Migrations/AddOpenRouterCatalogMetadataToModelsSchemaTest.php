@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Database\Seeders\ModelCatalogSeeder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -35,6 +36,10 @@ function openRouterCatalogMetadataColumns(): array
 }
 
 describe('models openrouter metadata schema', function (): void {
+    beforeEach(function (): void {
+        $this->seed(ModelCatalogSeeder::class);
+    });
+
     it('adds the openrouter metadata columns', function (): void {
         foreach (openRouterCatalogMetadataColumns() as $column) {
             expect(Schema::hasColumn('models', $column))->toBeTrue();
@@ -106,7 +111,7 @@ describe('models openrouter metadata schema', function (): void {
             ->and($row->upstream_payload_hash)->toBeNull();
     });
 
-    it('does not insert catalog rows', function (): void {
+    it('keeps the catalog rows provided by the explicit seeder', function (): void {
         expect(DB::table('models')->count())->toBe(5);
     });
 

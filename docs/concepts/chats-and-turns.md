@@ -4,22 +4,24 @@ In Envai Teams, a `workspace` (`wsp_<ulid>`) owns shared knowledge files and gro
 
 ## Workspaces and workspace-owned knowledge
 
-Every workspace belongs to a single user (`POST /api/v1/workspaces`):
+Every workspace belongs to a single project (`POST /api/v1/workspaces`; human session requests pass `X-Envai-Project-Id: prj_<ulid>`):
 
 - A workspace owns the virtual filesystem visible to agents: `/wiki`, `/skills`, and `/MEMORY.md`. The files are shared across all chats in the workspace only when the gateway is configured with a remote filesystem service. Without one, each chat falls back to its own non-shared, non-durable in-memory filesystem.
 - Files have no revision history; only the current state is stored, and `/MEMORY.md` is capped at 12,000 characters with priority given to recent facts.
-- Workspaces never select a team. Passing `team_id` when creating or updating a workspace is rejected with `422 Unprocessable Entity`.
+- Workspaces never select a team. Passing `team_id`, `project_id`, `created_by_user_id`, or `user_id` when creating or updating a workspace is rejected with `422 Unprocessable Entity`.
+- Deleting a workspace (`DELETE /api/v1/workspaces/{workspace_id}`) or chat (`DELETE /api/v1/workspaces/{workspace_id}/chats/{chat_id}`) immediately cuts access, leaves content-free tombstones and accounting records, and enqueues durable content cleanup (`CleanupResource`); see [Companies, projects, and principals](tenancy.md).
 
 See [Workspace knowledge guide](../guides/workspace-knowledge.md) for managing workspace files and wiki sources.
 
 ## Mandatory team binding on chats
 
-Creating a chat (`POST /api/v1/workspaces/{workspace_id}/chats`) requires an explicit `team_id` in the request body (`workspace_id` and `user_id` are prohibited in the body):
+Creating a chat (`POST /api/v1/workspaces/{workspace_id}/chats`) requires an explicit `team_id` in the request body (`workspace_id`, `project_id`, `created_by_user_id`, and `user_id` are prohibited in the body):
 
-- The platform has no implicit default team. Omitting `team_id` or referencing a team owned by another user fails validation (`422 Unprocessable Entity`).
-- The team binding is fixed for the life of the chat. Execution requests (`POST /api/v1/atp/v3/chats/{chat_id}/messages`) accept no per-message or per-turn team override.
-- A team that has existing chats cannot be deleted until those chats are deleted.
-- Each chat has a server-managed `title` (nullable at creation, up to 255 characters; client-supplied `title` values on chat creation are ignored). When a chat has no stored title on its first turn, or when the orchestrator invokes `set_chat_title`, the gateway persists the new title to `chats.title` and emits `chat.title.updated` only if the persisted value changed. If the title-generation provider request fails, the gateway uses a fallback title and the turn continues. Only a database failure while loading or persisting the title fails the turn, with code `title_update_failed`.
+- The platform has no implicit default team. Omitting `team_id` or referencing a team outside the workspace's project fails validation (`422 Unprocessable Entity`).
+- The team binding is fixed for the life of the chat. Execution requests (`POST /api/v1/atp/v3/chats/{chat_id}/messages`) and chat updates (`PUT /api/v1/workspaces/{workspace_id}/chats/{chat_id}`, which accepts only `title`) accept no team override.
+- A team that has active chats cannot be deleted until those chats are deleted.
+- All authorized members and API keys of the project share the same chat conversation history, while each turn records the specific `api_key_id` that initiated it. SSE subscribers never change the payer of a turn.
+- Each chat has a `title` (nullable at creation, up to 255 characters; client-supplied `title` values on chat creation are ignored, while `PUT /api/v1/workspaces/{workspace_id}/chats/{chat_id}` can update `title`). When a chat has no stored title on its first turn, or when the orchestrator invokes `set_chat_title`, the gateway persists the new title to `chats.title` and emits `chat.title.updated` only if the persisted value changed. If the title-generation provider request fails, the gateway uses a fallback title and the turn continues. Only a database failure while loading or persisting the title fails the turn, with code `title_update_failed`.
 
 ## Turn lifecycle and `turn_id` correlation
 

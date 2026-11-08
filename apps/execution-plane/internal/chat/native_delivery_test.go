@@ -27,7 +27,7 @@ func waitNative(t *testing.T, predicate func() bool) {
 
 func nativeOrigin(t *testing.T, c *Chat) string {
 	t.Helper()
-	if err := c.StartTurn(context.Background(), "original request"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "original request"); err != nil {
 		t.Fatal(err)
 	}
 	id := c.TurnID()
@@ -47,14 +47,14 @@ func TestNativeDeliveryIdleDeduplicatesAndPreservesFullSystemInput(t *testing.T)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := c.Deliver(context.Background(), d); err != nil {
+			if _, err := c.Deliver(testAuthContext(), d); err != nil {
 				t.Error(err)
 			}
 		}()
 	}
 	wg.Wait()
 	waitNative(t, func() bool { return p.CallCount() == 2 && !c.TurnInProgress() })
-	receipt, err := c.Deliver(context.Background(), d)
+	receipt, err := c.Deliver(testAuthContext(), d)
 	if err != nil || !receipt.Duplicate || receipt.Status != "delivered" || receipt.TurnID == origin {
 		t.Fatalf("receipt=%+v err=%v", receipt, err)
 	}
@@ -72,7 +72,7 @@ func TestNativeDeliveryIdleDeduplicatesAndPreservesFullSystemInput(t *testing.T)
 		t.Fatal("delivery missing from provider input")
 	}
 	d.Output = "different"
-	if _, err := c.Deliver(context.Background(), d); !errors.Is(err, ErrDeliveryConflict) {
+	if _, err := c.Deliver(testAuthContext(), d); !errors.Is(err, ErrDeliveryConflict) {
 		t.Fatalf("conflict error=%v", err)
 	}
 	queued, delivered := 0, 0
@@ -96,13 +96,13 @@ func TestNativeDeliveryBusyDefersToTerminalBoundary(t *testing.T) {
 	p := newBlockingProvider()
 	m, _ := newTestManager(t, p, Config{})
 	c := getTestChat(t, m)
-	if err := c.StartTurn(context.Background(), "busy request"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "busy request"); err != nil {
 		t.Fatal(err)
 	}
 	origin := c.TurnID()
 	waitForCall(t, p, 1)
 	d := Delivery{EventID: "event_busy", OriginTurnID: origin, TaskID: "workflow_task", Status: "blocked", Output: "need input"}
-	r, err := c.Deliver(context.Background(), d)
+	r, err := c.Deliver(testAuthContext(), d)
 	if err != nil || r.Status != "queued" {
 		t.Fatalf("receipt=%+v err=%v", r, err)
 	}
@@ -136,17 +136,17 @@ func TestNativeDeliveryRejectsUnknownOriginAndShutdown(t *testing.T) {
 	m, _ := newTestManager(t, p, Config{})
 	c := getTestChat(t, m)
 	d := Delivery{EventID: "event", OriginTurnID: "unknown", TaskID: "task", Status: "completed", Output: "result"}
-	if _, err := c.Deliver(context.Background(), d); !errors.Is(err, ErrInvalidDelivery) {
+	if _, err := c.Deliver(testAuthContext(), d); !errors.Is(err, ErrInvalidDelivery) {
 		t.Fatalf("unknown origin error=%v", err)
 	}
 	d.OriginTurnID = nativeOrigin(t, c)
-	cancelled, cancel := context.WithCancel(context.Background())
+	cancelled, cancel := context.WithCancel(testAuthContext())
 	cancel()
 	if _, err := c.Deliver(cancelled, d); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled error=%v", err)
 	}
 	m.BeginDrain()
-	if _, err := c.Deliver(context.Background(), d); !errors.Is(err, ErrDraining) {
+	if _, err := c.Deliver(testAuthContext(), d); !errors.Is(err, ErrDraining) {
 		t.Fatalf("draining error=%v", err)
 	}
 }
@@ -157,11 +157,11 @@ func TestNativeDelegationCompletesBackToOriginOnce(t *testing.T) {
 	c := getTestChat(t, m)
 	origin := nativeOrigin(t, c)
 	d := Delegation{EventID: "delegation", OriginTurnID: origin, TargetChatID: "target_chat", Prompt: "review full input"}
-	receipt, err := m.Delegate(context.Background(), testUserID, testWSPID, testChatID, d)
+	receipt, err := m.Delegate(testAuthContext(), testProjectID, testWSPID, testChatID, d)
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := m.Delegate(context.Background(), testUserID, testWSPID, testChatID, d)
+	again, err := m.Delegate(testAuthContext(), testProjectID, testWSPID, testChatID, d)
 	if err != nil || again != receipt {
 		t.Fatalf("duplicate=%+v err=%v", again, err)
 	}
@@ -174,10 +174,10 @@ func TestNativeDelegationCompletesBackToOriginOnce(t *testing.T) {
 		t.Fatalf("task=%+v", task)
 	}
 	d.Prompt = "other"
-	if _, err := m.Delegate(context.Background(), testUserID, testWSPID, testChatID, d); !errors.Is(err, ErrDeliveryConflict) {
+	if _, err := m.Delegate(testAuthContext(), testProjectID, testWSPID, testChatID, d); !errors.Is(err, ErrDeliveryConflict) {
 		t.Fatalf("conflict=%v", err)
 	}
-	if _, err := m.Delegate(context.Background(), "foreign", testWSPID, testChatID, d); !errors.Is(err, ErrChatNotFound) {
+	if _, err := m.Delegate(testAuthContext(), "foreign", testWSPID, testChatID, d); !errors.Is(err, ErrChatNotFound) {
 		t.Fatalf("foreign=%v", err)
 	}
 }
@@ -187,7 +187,7 @@ func TestNativeCancelledTaskSuppressesLateCompletion(t *testing.T) {
 	m, _ := newTestManager(t, p, Config{})
 	c := getTestChat(t, m)
 	origin := nativeOrigin(t, c)
-	execution, err := c.startDetached(context.Background(), orchestrator.DetachedTask{TaskID: "task", OriginTurnID: origin})
+	execution, err := c.startDetached(testAuthContext(), orchestrator.DetachedTask{TaskID: "task", OriginTurnID: origin})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,7 @@ func TestNativeBackgroundClientToolSurvivesParentAndNewTurn(t *testing.T) {
 	if !ok || task.Status != "running" {
 		t.Fatalf("task=%+v found=%v", task, ok)
 	}
-	if err := c.StartTurn(context.Background(), "new user request"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "new user request"); err != nil {
 		t.Fatal(err)
 	}
 	waitNative(t, func() bool { return !c.TurnInProgress() })
@@ -284,7 +284,7 @@ func TestNativeBackgroundClientToolSurvivesParentAndNewTurn(t *testing.T) {
 		}
 		return false
 	})
-	if err := c.ResolveClientTool(callID, `{"sent":true}`, false); err != nil {
+	if err := c.ResolveClientTool(callID, `{"sent":true}`, false, testAPIKeyID); err != nil {
 		t.Fatal(err)
 	}
 	waitNative(t, func() bool { task, _ := c.Task(taskID); return task.Status == "completed" })
@@ -312,7 +312,7 @@ func TestNativeDeliveryValidationAndCapacity(t *testing.T) {
 	p := newBlockingProvider()
 	m, _ := newTestManager(t, p, Config{})
 	c := getTestChat(t, m)
-	if err := c.StartTurn(context.Background(), "hold"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "hold"); err != nil {
 		t.Fatal(err)
 	}
 	defer close(p.release)
@@ -320,14 +320,14 @@ func TestNativeDeliveryValidationAndCapacity(t *testing.T) {
 	for _, mutation := range []func(*Delivery){func(d *Delivery) { d.EventID = " " }, func(d *Delivery) { d.TaskID = "" }, func(d *Delivery) { d.OriginTurnID = "unknown" }, func(d *Delivery) { d.Status = "running" }} {
 		d := valid
 		mutation(&d)
-		if _, err := c.Deliver(context.Background(), d); !errors.Is(err, ErrInvalidDelivery) {
+		if _, err := c.Deliver(testAuthContext(), d); !errors.Is(err, ErrInvalidDelivery) {
 			t.Fatalf("delivery=%+v err=%v", d, err)
 		}
 	}
 	c.mu.Lock()
 	c.deliveryQueue = make([]string, 256)
 	c.mu.Unlock()
-	if _, err := c.Deliver(context.Background(), valid); !errors.Is(err, ErrDeliveryFull) {
+	if _, err := c.Deliver(testAuthContext(), valid); !errors.Is(err, ErrDeliveryFull) {
 		t.Fatalf("capacity error=%v", err)
 	}
 	c.mu.Lock()
@@ -339,19 +339,19 @@ func TestNativeDelegationBusyTargetRejectsWithoutOrphanTask(t *testing.T) {
 	p := newBlockingProvider()
 	m, _ := newTestManager(t, p, Config{})
 	origin := getTestChat(t, m)
-	target, err := m.GetOrCreate(context.Background(), testUserID, testWSPID, "target")
+	target, err := m.GetOrCreate(testAuthContext(), testProjectID, testWSPID, "target")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = origin.StartTurn(context.Background(), "origin"); err != nil {
+	if err = origin.StartTurn(testAuthContext(), "origin"); err != nil {
 		t.Fatal(err)
 	}
-	if err = target.StartTurn(context.Background(), "target busy"); err != nil {
+	if err = target.StartTurn(testAuthContext(), "target busy"); err != nil {
 		t.Fatal(err)
 	}
 	defer close(p.release)
 	d := Delegation{EventID: "delegation", OriginTurnID: origin.TurnID(), TargetChatID: "target", Prompt: "work"}
-	if _, err = m.Delegate(context.Background(), testUserID, testWSPID, testChatID, d); !errors.Is(err, ErrTurnInProgress) {
+	if _, err = m.Delegate(testAuthContext(), testProjectID, testWSPID, testChatID, d); !errors.Is(err, ErrTurnInProgress) {
 		t.Fatalf("busy error=%v", err)
 	}
 	origin.mu.Lock()
@@ -361,11 +361,11 @@ func TestNativeDelegationBusyTargetRejectsWithoutOrphanTask(t *testing.T) {
 		t.Fatalf("orphan tasks=%d", n)
 	}
 	d.OriginTurnID = "unknown"
-	if _, err = m.Delegate(context.Background(), testUserID, testWSPID, testChatID, d); !errors.Is(err, ErrInvalidDelegation) {
+	if _, err = m.Delegate(testAuthContext(), testProjectID, testWSPID, testChatID, d); !errors.Is(err, ErrInvalidDelegation) {
 		t.Fatalf("origin error=%v", err)
 	}
 	d.TargetChatID = testChatID
-	if _, err = m.Delegate(context.Background(), testUserID, testWSPID, testChatID, d); !errors.Is(err, ErrInvalidDelegation) {
+	if _, err = m.Delegate(testAuthContext(), testProjectID, testWSPID, testChatID, d); !errors.Is(err, ErrInvalidDelegation) {
 		t.Fatalf("self error=%v", err)
 	}
 }
@@ -376,12 +376,12 @@ func TestNativeDetachedFailureAndAdmissionCancellation(t *testing.T) {
 	c := getTestChat(t, m)
 	origin := nativeOrigin(t, c)
 	task := orchestrator.DetachedTask{TaskID: "failed_task", OriginTurnID: origin}
-	cancelled, cancel := context.WithCancel(context.Background())
+	cancelled, cancel := context.WithCancel(testAuthContext())
 	cancel()
 	if _, err := c.startDetached(cancelled, task); !errors.Is(err, context.Canceled) {
 		t.Fatalf("admission error=%v", err)
 	}
-	execution, err := c.startDetached(context.Background(), task)
+	execution, err := c.startDetached(testAuthContext(), task)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -397,7 +397,7 @@ func TestNativeDetachedFailureAndAdmissionCancellation(t *testing.T) {
 	}
 	c.finishTask("missing", "completed", "", "")
 	m.BeginDrain()
-	if _, err := c.startDetached(context.Background(), orchestrator.DetachedTask{TaskID: "rejected"}); !errors.Is(err, ErrDraining) {
+	if _, err := c.startDetached(testAuthContext(), orchestrator.DetachedTask{TaskID: "rejected"}); !errors.Is(err, ErrDraining) {
 		t.Fatalf("drain error=%v", err)
 	}
 }
@@ -406,16 +406,16 @@ func TestNativeSubtreeCancelStopsCrossTeamDetachedDescendants(t *testing.T) {
 	p := newBlockingProvider()
 	m, _ := newTestManager(t, p, Config{})
 	origin := getTestChat(t, m)
-	if err := origin.StartTurn(context.Background(), "origin"); err != nil {
+	if err := origin.StartTurn(testAuthContext(), "origin"); err != nil {
 		t.Fatal(err)
 	}
 	defer close(p.release)
-	receipt, err := m.Delegate(context.Background(), testUserID, testWSPID, testChatID, Delegation{EventID: "delegation", OriginTurnID: origin.TurnID(), TargetChatID: "target", Prompt: "work"})
+	receipt, err := m.Delegate(testAuthContext(), testProjectID, testWSPID, testChatID, Delegation{EventID: "delegation", OriginTurnID: origin.TurnID(), TargetChatID: "target", Prompt: "work"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	target, _ := m.Get("target")
-	execution, err := target.startDetached(context.Background(), orchestrator.DetachedTask{TaskID: "nested", OriginTurnID: receipt.TaskID})
+	execution, err := target.startDetached(testAuthContext(), orchestrator.DetachedTask{TaskID: "nested", OriginTurnID: receipt.TaskID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -438,10 +438,10 @@ func TestNativeCancelRemovesQueuedCompletion(t *testing.T) {
 	p := newBlockingProvider()
 	m, _ := newTestManager(t, p, Config{})
 	c := getTestChat(t, m)
-	if err := c.StartTurn(context.Background(), "hold"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "hold"); err != nil {
 		t.Fatal(err)
 	}
-	execution, err := c.startDetached(context.Background(), orchestrator.DetachedTask{TaskID: "queued_task", OriginTurnID: c.TurnID()})
+	execution, err := c.startDetached(testAuthContext(), orchestrator.DetachedTask{TaskID: "queued_task", OriginTurnID: c.TurnID()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -457,7 +457,7 @@ func TestNativeCancelRemovesQueuedCompletion(t *testing.T) {
 	if snapshot.Status != "cancelled" {
 		t.Fatalf("cancelled task status=%s", snapshot.Status)
 	}
-	if _, err := c.Deliver(context.Background(), Delivery{EventID: "late_event", OriginTurnID: snapshot.OriginTurnID, TaskID: snapshot.TaskID, Status: "completed", Output: "late"}); !errors.Is(err, ErrInvalidDelivery) {
+	if _, err := c.Deliver(testAuthContext(), Delivery{EventID: "late_event", OriginTurnID: snapshot.OriginTurnID, TaskID: snapshot.TaskID, Status: "completed", Output: "late"}); !errors.Is(err, ErrInvalidDelivery) {
 		t.Fatalf("late completion error=%v", err)
 	}
 	if queued != 0 || status != "cancelled" {
@@ -477,10 +477,10 @@ func TestNativeRestartDoesNotReplayUnknownPaidWork(t *testing.T) {
 	origin := nativeOrigin(t, c)
 	fresh, _ := newTestManager(t, p, Config{})
 	restored := getTestChat(t, fresh)
-	if _, err := restored.Deliver(context.Background(), Delivery{EventID: "old_delivery", OriginTurnID: origin, TaskID: "old_task", Status: "completed", Output: "result"}); !errors.Is(err, ErrInvalidDelivery) {
+	if _, err := restored.Deliver(testAuthContext(), Delivery{EventID: "old_delivery", OriginTurnID: origin, TaskID: "old_task", Status: "completed", Output: "result"}); !errors.Is(err, ErrInvalidDelivery) {
 		t.Fatalf("restart delivery=%v", err)
 	}
-	if _, err := fresh.Delegate(context.Background(), testUserID, testWSPID, testChatID, Delegation{EventID: "old_delegation", OriginTurnID: origin, TargetChatID: "target", Prompt: "work"}); !errors.Is(err, ErrInvalidDelegation) {
+	if _, err := fresh.Delegate(testAuthContext(), testProjectID, testWSPID, testChatID, Delegation{EventID: "old_delegation", OriginTurnID: origin, TargetChatID: "target", Prompt: "work"}); !errors.Is(err, ErrInvalidDelegation) {
 		t.Fatalf("restart delegation=%v", err)
 	}
 	if _, ok := restored.Task("old_task"); ok {
@@ -495,20 +495,20 @@ func TestNativeCompletionReservesAdmissionWhenExternalInboxFull(t *testing.T) {
 	p := newBlockingProvider()
 	m, _ := newTestManager(t, p, Config{})
 	c := getTestChat(t, m)
-	if err := c.StartTurn(context.Background(), "hold"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "hold"); err != nil {
 		t.Fatal(err)
 	}
 	origin := c.TurnID()
-	execution, err := c.startDetached(context.Background(), orchestrator.DetachedTask{TaskID: "native", OriginTurnID: origin})
+	execution, err := c.startDetached(testAuthContext(), orchestrator.DetachedTask{TaskID: "native", OriginTurnID: origin})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for n := 0; n < 256; n++ {
-		if _, err := c.Deliver(context.Background(), Delivery{EventID: fmt.Sprintf("external_%d", n), OriginTurnID: origin, TaskID: "workflow", Status: "completed", Output: "external result"}); err != nil {
+		if _, err := c.Deliver(testAuthContext(), Delivery{EventID: fmt.Sprintf("external_%d", n), OriginTurnID: origin, TaskID: "workflow", Status: "completed", Output: "external result"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := c.Deliver(context.Background(), Delivery{EventID: "external_overflow", OriginTurnID: origin, TaskID: "workflow", Status: "completed", Output: "external result"}); !errors.Is(err, ErrDeliveryFull) {
+	if _, err := c.Deliver(testAuthContext(), Delivery{EventID: "external_overflow", OriginTurnID: origin, TaskID: "workflow", Status: "completed", Output: "external result"}); !errors.Is(err, ErrDeliveryFull) {
 		t.Fatalf("external overflow=%v", err)
 	}
 	execution.Finish(orchestrator.DetachedResult{Completion: orchestrator.Completion{Status: orchestrator.StatusSucceeded}, Output: "native full output"})
@@ -533,7 +533,7 @@ func TestNativeShutdownCancelsDetachedWithoutWakingParent(t *testing.T) {
 	m, _ := newTestManager(t, p, Config{})
 	c := getTestChat(t, m)
 	origin := nativeOrigin(t, c)
-	execution, err := c.startDetached(context.Background(), orchestrator.DetachedTask{TaskID: "shutdown", OriginTurnID: origin})
+	execution, err := c.startDetached(testAuthContext(), orchestrator.DetachedTask{TaskID: "shutdown", OriginTurnID: origin})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -558,10 +558,10 @@ func TestNativeFailedDeliveryIsVisibleAndProviderErrorReachesParent(t *testing.T
 	p := newBlockingProvider()
 	m, _ := newTestManager(t, p, Config{})
 	c := getTestChat(t, m)
-	if err := c.StartTurn(context.Background(), "hold"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "hold"); err != nil {
 		t.Fatal(err)
 	}
-	execution, err := c.startDetached(context.Background(), orchestrator.DetachedTask{TaskID: "failed", OriginTurnID: c.TurnID()})
+	execution, err := c.startDetached(testAuthContext(), orchestrator.DetachedTask{TaskID: "failed", OriginTurnID: c.TurnID()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -572,7 +572,7 @@ func TestNativeFailedDeliveryIsVisibleAndProviderErrorReachesParent(t *testing.T
 	if output != "provider failed original diagnostic" {
 		t.Fatalf("delivered error=%q", output)
 	}
-	unknown, err := c.startDetached(context.Background(), orchestrator.DetachedTask{TaskID: "unknown_origin", OriginTurnID: "unknown"})
+	unknown, err := c.startDetached(testAuthContext(), orchestrator.DetachedTask{TaskID: "unknown_origin", OriginTurnID: "unknown"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -596,7 +596,7 @@ func TestNativeTaskAdmissionBound(t *testing.T) {
 		c.tasks[fmt.Sprint(n)] = &taskRecord{TaskSnapshot: TaskSnapshot{Status: "completed"}}
 	}
 	c.mu.Unlock()
-	if _, err := c.startDetached(context.Background(), orchestrator.DetachedTask{TaskID: "overflow"}); !errors.Is(err, ErrDeliveryFull) {
+	if _, err := c.startDetached(testAuthContext(), orchestrator.DetachedTask{TaskID: "overflow"}); !errors.Is(err, ErrDeliveryFull) {
 		t.Fatalf("capacity=%v", err)
 	}
 }
@@ -610,7 +610,7 @@ func TestNativeDeliveryTurnAdmissionFailureIsVisibleWithoutReplay(t *testing.T) 
 	c.mu.Lock()
 	c.history = append(c.history, orchestrator.Message{Role: "user", Content: "attachment context", Attachment: true})
 	c.mu.Unlock()
-	execution, err := c.startDetached(context.Background(), orchestrator.DetachedTask{TaskID: "admission_failure", OriginTurnID: origin})
+	execution, err := c.startDetached(testAuthContext(), orchestrator.DetachedTask{TaskID: "admission_failure", OriginTurnID: origin})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -620,7 +620,7 @@ func TestNativeDeliveryTurnAdmissionFailureIsVisibleWithoutReplay(t *testing.T) 
 	if snapshot.Output != "preserved result" || snapshot.Status != "completed" {
 		t.Fatalf("snapshot=%+v", snapshot)
 	}
-	receipt, err := c.Deliver(context.Background(), Delivery{EventID: "result_admission_failure", OriginTurnID: origin, TaskID: "admission_failure", Status: "completed", Output: "preserved result"})
+	receipt, err := c.Deliver(testAuthContext(), Delivery{EventID: "result_admission_failure", OriginTurnID: origin, TaskID: "admission_failure", Status: "completed", Output: "preserved result"})
 	if err != nil || receipt.Status != "failed" || receipt.Error == "" || !receipt.Duplicate {
 		t.Fatalf("receipt=%+v err=%v", receipt, err)
 	}

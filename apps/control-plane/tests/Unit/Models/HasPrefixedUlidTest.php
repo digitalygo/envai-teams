@@ -29,8 +29,7 @@ describe('HasPrefixedUlid', function (): void {
     });
 
     it('generates igr_ prefixed string IDs for ImageGenerationRequestRecord', function (): void {
-        $record = new ImageGenerationRequestRecord;
-        $record->save();
+        $record = ImageGenerationRequestRecord::factory()->create();
 
         $id = $record->getKey();
 
@@ -54,8 +53,7 @@ describe('HasPrefixedUlid', function (): void {
     });
 
     it('generates ide_ prefixed string IDs for ImageGenerationDeliveryEvent', function (): void {
-        $request = new ImageGenerationRequestRecord;
-        $request->save();
+        $request = ImageGenerationRequestRecord::factory()->create();
 
         $event = new ImageGenerationDeliveryEvent;
         $event->request_id = $request->getKey();
@@ -72,14 +70,14 @@ describe('HasPrefixedUlid', function (): void {
     });
 
     it('generates upl_ prefixed string IDs for ImageUploadRecord', function (): void {
-        $upload = new ImageUploadRecord;
-        $upload->disk = 'local';
-        $upload->file_path = 'uploads/test.png';
-        $upload->mime_type = 'image/png';
-        $upload->size = 100;
-        $upload->original_filename = 'test.png';
-        $upload->expires_at = now()->addDay();
-        $upload->save();
+        $upload = ImageUploadRecord::factory()->create([
+            'disk' => 'local',
+            'file_path' => 'uploads/test.png',
+            'mime_type' => 'image/png',
+            'size' => 100,
+            'original_filename' => 'test.png',
+            'expires_at' => now()->addDay(),
+        ]);
 
         $id = $upload->getKey();
 

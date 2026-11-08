@@ -34,24 +34,24 @@ type fakeClientToolsRegistry struct {
 	err  error
 }
 
-func (f *fakeClientToolsRegistry) ForUser(context.Context, string) ([]clienttools.Definition, error) {
+func (f *fakeClientToolsRegistry) ForProject(context.Context, string) ([]clienttools.Definition, error) {
 	return f.defs, f.err
 }
 
-type fakeUserClientToolsRegistry struct {
-	defsByUser map[string][]clienttools.Definition
-	mu         sync.Mutex
-	calls      []string
+type fakeProjectClientToolsRegistry struct {
+	defsByProject map[string][]clienttools.Definition
+	mu            sync.Mutex
+	calls         []string
 }
 
-func (f *fakeUserClientToolsRegistry) ForUser(_ context.Context, userID string) ([]clienttools.Definition, error) {
+func (f *fakeProjectClientToolsRegistry) ForProject(_ context.Context, projectID string) ([]clienttools.Definition, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls = append(f.calls, userID)
-	return f.defsByUser[userID], nil
+	f.calls = append(f.calls, projectID)
+	return f.defsByProject[projectID], nil
 }
 
-func (f *fakeUserClientToolsRegistry) seenUsers() []string {
+func (f *fakeProjectClientToolsRegistry) seenProjects() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.calls...)
@@ -576,7 +576,7 @@ func clientToolsOf(call providerCall) []Tool {
 	return out
 }
 
-func TestClientToolsSameUserAcrossWorkspaces(t *testing.T) {
+func TestClientToolsSharedAcrossProjectWorkspaces(t *testing.T) {
 	t.Parallel()
 
 	team := testTeam(nil, member("researcher", nil))
@@ -587,8 +587,8 @@ func TestClientToolsSameUserAcrossWorkspaces(t *testing.T) {
 		nil,
 	)
 	rt := newTestRuntime(resolver, provider)
-	reg := &fakeUserClientToolsRegistry{defsByUser: map[string][]clienttools.Definition{
-		"user_1": {clientToolDef("send_email", time.Hour)},
+	reg := &fakeProjectClientToolsRegistry{defsByProject: map[string][]clienttools.Definition{
+		"prj_01ARZ3NDEKTSV4RRFFQ69G5FAV": {clientToolDef("send_email", time.Hour)},
 	}}
 	rt.SetClientToolsRegistry(reg)
 
@@ -620,12 +620,12 @@ func TestClientToolsSameUserAcrossWorkspaces(t *testing.T) {
 	if a[0].Name != b[0].Name || a[0].Description != b[0].Description || a[0].Kind != b[0].Kind || !reflect.DeepEqual(a[0].Parameters, b[0].Parameters) {
 		t.Errorf("client tools differ across workspaces: %+v vs %+v", a[0], b[0])
 	}
-	if got := reg.seenUsers(); len(got) != 2 || got[0] != "user_1" || got[1] != "user_1" {
-		t.Errorf("ForUser calls = %v, want [user_1 user_1]", got)
+	if got := reg.seenProjects(); len(got) != 2 || got[0] != "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV" || got[1] != "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV" {
+		t.Errorf("ForProject calls = %v, want the same project twice", got)
 	}
 }
 
-func TestClientToolsDisjointPerUser(t *testing.T) {
+func TestClientToolsIsolatedPerProject(t *testing.T) {
 	t.Parallel()
 
 	team := testTeam(nil, member("researcher", nil))
@@ -636,15 +636,15 @@ func TestClientToolsDisjointPerUser(t *testing.T) {
 		nil,
 	)
 	rt := newTestRuntime(resolver, provider)
-	reg := &fakeUserClientToolsRegistry{defsByUser: map[string][]clienttools.Definition{
-		"user_1": {clientToolDef("send_email", time.Hour)},
-		"user_2": {clientToolDef("lookup_order", time.Hour)},
+	reg := &fakeProjectClientToolsRegistry{defsByProject: map[string][]clienttools.Definition{
+		"prj_01ARZ3NDEKTSV4RRFFQ69G5FAV": {clientToolDef("send_email", time.Hour)},
+		"prj_other":                      {clientToolDef("lookup_order", time.Hour)},
 	}}
 	rt.SetClientToolsRegistry(reg)
 
 	reqA := testRequest("cht_1", testUser("Ciao"))
 	reqB := testRequest("cht_2", testUser("Ciao"))
-	reqB.UserID = "user_2"
+	reqB.ProjectID = "prj_other"
 	for i, req := range []CompletionRequest{reqA, reqB} {
 		completion, err := rt.ExecuteTurn(context.Background(), req, &EventBuffer{})
 		if err != nil {
@@ -666,15 +666,15 @@ func TestClientToolsDisjointPerUser(t *testing.T) {
 		}
 		return out
 	}
-	user1 := names(calls[0].tools)
-	if !user1["send_email"] || user1["lookup_order"] {
-		t.Errorf("user_1 tools = %v, want send_email only (no lookup_order leak)", user1)
+	projectOne := names(calls[0].tools)
+	if !projectOne["send_email"] || projectOne["lookup_order"] {
+		t.Errorf("first project tools = %v, want send_email only (no lookup_order leak)", projectOne)
 	}
-	user2 := names(calls[1].tools)
-	if user2["send_email"] || !user2["lookup_order"] {
-		t.Errorf("user_2 tools = %v, want lookup_order only (no send_email leak)", user2)
+	projectTwo := names(calls[1].tools)
+	if projectTwo["send_email"] || !projectTwo["lookup_order"] {
+		t.Errorf("second project tools = %v, want lookup_order only (no send_email leak)", projectTwo)
 	}
-	if got := reg.seenUsers(); len(got) != 2 || got[0] != "user_1" || got[1] != "user_2" {
-		t.Errorf("ForUser calls = %v, want [user_1 user_2]", got)
+	if got := reg.seenProjects(); len(got) != 2 || got[0] != "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV" || got[1] != "prj_other" {
+		t.Errorf("ForProject calls = %v, want [prj_01ARZ3NDEKTSV4RRFFQ69G5FAV prj_other]", got)
 	}
 }

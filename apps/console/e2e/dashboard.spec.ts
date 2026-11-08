@@ -1,0 +1,194 @@
+import { expect, test } from '@playwright/test';
+import {
+  appAlert,
+  demoCompany,
+  demoProject,
+  demoUser,
+  mockAuthApi,
+  unverifiedUser,
+  userBody,
+  requestsTo,
+  type LoggedRequest,
+} from './support';
+
+test.describe('account page', () => {
+  test('shows the account identity from the me endpoint', async ({ page }) => {
+    await mockAuthApi(page, { requests: [], user: demoUser });
+
+    await page.goto('/console/account/');
+
+    await expect(page.getByRole('heading', { level: 1, name: 'Panoramica account' })).toBeVisible();
+    await expect(page.getByText(demoUser.name).first()).toBeVisible();
+    await expect(page.getByText(demoUser.email).first()).toBeVisible();
+    await expect(page.getByText(demoUser.id)).toBeVisible();
+    await expect(page.getByText('Verificata il 4 marzo 2026')).toBeVisible();
+    await expect(page.getByText('Non attiva')).toBeVisible();
+  });
+
+  test('renders unverified accounts with the global flag only', async ({ page }) => {
+    await mockAuthApi(page, { requests: [], user: unverifiedUser });
+
+    await page.goto('/console/account/');
+
+    await expect(page.getByText(unverifiedUser.name).first()).toBeVisible();
+    await expect(page.getByText('Non verificata')).toBeVisible();
+    await expect(page.getByText('Attiva').first()).toBeVisible();
+  });
+
+  test('keeps account data out of the static html shell', async ({ page, request }) => {
+    const exportedHtml = await request.get('/console/account/');
+    const exportedText = await exportedHtml.text();
+    expect(exportedText).not.toContain(demoUser.email);
+    expect(exportedText).not.toContain(demoUser.name);
+    expect(exportedText).not.toContain(demoUser.id);
+
+    await mockAuthApi(page, {
+      requests: [],
+      user: demoUser,
+      me: { status: 200, body: userBody(demoUser), delayMs: 600 },
+    });
+    await page.goto('/console/account/');
+
+    await expect(page.getByText('Caricamento in corso…')).toBeVisible();
+    await expect(page.getByText(demoUser.email).first()).not.toBeVisible();
+    await expect(page.getByText(demoUser.email).first()).toBeVisible();
+  });
+});
+
+test.describe('management shell', () => {
+  test('shows the selected project on the overview page', async ({ page }) => {
+    await mockAuthApi(page, { requests: [], user: demoUser });
+
+    await page.goto('/console/dashboard/');
+
+    await expect(page.getByRole('heading', { level: 1, name: 'Panoramica' })).toBeVisible();
+    await expect(page.getByText(demoProject.description ?? '')).toBeVisible();
+    await expect(page.getByText(demoProject.id)).toBeVisible();
+    const breadcrumb = page.getByRole('navigation', { name: 'Contesto attivo' });
+    await expect(breadcrumb.getByText(demoCompany.name)).toBeVisible();
+    await expect(breadcrumb.getByText(demoProject.name)).toBeVisible();
+    await expect(page.getByText(demoCompany.id)).toHaveCount(0);
+    const sidebar = page.getByRole('navigation', { name: 'Sezioni della console' });
+    await expect(sidebar.getByRole('link', { name: 'Panoramica' })).toHaveAttribute(
+      'href',
+      new RegExp(`company=${demoCompany.id}.*project=${demoProject.id}`),
+    );
+    await page.getByRole('button', { name: 'Menu utente' }).click();
+    await expect(
+      page.getByRole('menu', { name: 'Menu utente' }).getByRole('menuitem', { name: 'Account' }),
+    ).toBeVisible();
+    await page.keyboard.press('Escape');
+    for (const [label, path] of [
+      ['Team', '/team'],
+      ['Agenti', '/agents'],
+      ['Workspace', '/workspace'],
+    ] as const) {
+      await expect(sidebar.getByRole('link', { name: label })).toHaveAttribute(
+        'href',
+        new RegExp(`${path}/?\\?company=${demoCompany.id}.*project=${demoProject.id}`),
+      );
+    }
+  });
+
+  test('redirects anonymous visitors to the login page', async ({ page }) => {
+    await mockAuthApi(page, {
+      requests: [],
+      me: {
+        status: 401,
+        body: { error: { type: 'unauthenticated', message: 'You must be authenticated.' } },
+      },
+    });
+
+    await page.goto('/console/dashboard/');
+
+    await expect(page).toHaveURL(/\/console\/login\/?$/);
+  });
+
+  test('shows a distinct retry path for network failures', async ({ page }) => {
+    const requests: LoggedRequest[] = [];
+    await mockAuthApi(page, { requests, user: demoUser });
+    let failNext = true;
+    await page.route('**/api/v1/auth/me', async (route) => {
+      if (failNext) {
+        failNext = false;
+        await route.abort('failed');
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(userBody(demoUser)),
+      });
+    });
+
+    await page.goto('/console/dashboard/');
+
+    await expect(appAlert(page)).toContainText(
+      'Impossibile contattare il server. Controlla la connessione e riprova.',
+    );
+    await page.getByRole('button', { name: 'Riprova' }).click();
+    await expect(page.getByText(demoUser.name).first()).toBeVisible();
+  });
+
+  test('reloads and keeps working from the session cookie', async ({ page }) => {
+    const requests: LoggedRequest[] = [];
+    await mockAuthApi(page, { requests, user: demoUser });
+
+    await page.goto('/console/dashboard/');
+    await expect(page.getByText(demoUser.name).first()).toBeVisible();
+
+    await page.reload();
+    await expect(page.getByText(demoUser.name).first()).toBeVisible();
+    expect(requestsTo(requests, '/auth/me').length).toBeGreaterThanOrEqual(2);
+    for (const meRequest of requestsTo(requests, '/auth/me')) {
+      expect(meRequest.headers['authorization']).toBeUndefined();
+      expect(meRequest.headers['accept']).toBe('application/json');
+    }
+  });
+});
+
+test.describe('overview desktop layout', () => {
+  test.use({ viewport: { width: 1440, height: 1000 } });
+
+  test('keeps the operational blocks inside the first desktop viewport', async ({ page }) => {
+    await mockAuthApi(page, { requests: [], user: demoUser });
+
+    await page.goto('/console/dashboard/');
+
+    for (const label of [
+      'Spesa osservata',
+      'Invocazioni',
+      'Turni registrati',
+      'Costi media',
+      'Risorse',
+      'Registrazioni recenti',
+    ]) {
+      const block = page.getByText(label, { exact: true });
+      await expect(block).toBeVisible();
+      const box = await block.boundingBox();
+      expect((box?.y ?? Infinity) + (box?.height ?? Infinity)).toBeLessThanOrEqual(1000);
+    }
+  });
+});
+
+test('opens a resource from the full card target and retains the project scope', async ({
+  page,
+}) => {
+  await mockAuthApi(page, { requests: [], user: demoUser });
+  await page.goto('/console/dashboard/');
+  const resources = page.getByRole('region', { name: 'Risorse', exact: true });
+  const card = resources
+    .getByRole('listitem')
+    .filter({ has: page.getByRole('link', { name: 'Agenti', exact: true }) });
+  const cardBounds = await card.boundingBox();
+  if (cardBounds === null) {
+    throw new Error('Resource card is not visible');
+  }
+  await card.click({ position: { x: cardBounds.width - 20, y: cardBounds.height - 20 } });
+  await expect(page.getByRole('heading', { level: 1, name: 'Agenti' })).toBeVisible();
+  await expect(page).toHaveURL(
+    new RegExp(`/agents/?.*company=${demoCompany.id}.*project=${demoProject.id}`),
+  );
+  await page.goBack();
+  await expect(page.getByRole('heading', { level: 1, name: 'Panoramica' })).toBeVisible();
+});

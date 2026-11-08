@@ -177,8 +177,8 @@ func TestRunInvalidInput(t *testing.T) {
 		req  CompletionRequest
 	}{
 		{"empty user", CompletionRequest{WorkspaceID: "w", ChatID: "c"}},
-		{"empty workspace", CompletionRequest{UserID: "u", ChatID: "c"}},
-		{"empty chat", CompletionRequest{UserID: "u", WorkspaceID: "w"}},
+		{"empty workspace", CompletionRequest{ProjectID: "u", ChatID: "c"}},
+		{"empty chat", CompletionRequest{ProjectID: "u", WorkspaceID: "w"}},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {

@@ -32,7 +32,7 @@ func TestTaskJournalIndependentAuthorityAndParentConcurrency(t *testing.T) {
 	}
 	foreign := task
 	foreign.ID = usage.ID("cmpl_")
-	foreign.UserID = usage.ID("usr_")
+	foreign.ProjectID = usage.ID("prj_")
 	if _, err = j.AcceptTask(ctx, foreign); !errors.Is(err, ErrTurnClaim) {
 		t.Fatal("cross-owner task admission", err)
 	}
@@ -121,7 +121,7 @@ func TestTaskJournalRevocationClosesAuthorityWithoutFreezingAccounting(t *testin
 	if err = pool.QueryRow(ctx, `SELECT j.status,s.close_requested_at IS NOT NULL FROM execution_turn_journal j JOIN ai_usage_scopes s ON s.origin_type='turn' AND s.origin_id=j.turn_id WHERE j.turn_id=$1`, task.ID).Scan(&status, &closeRequested); err != nil || status != "running" || !closeRequested {
 		t.Fatal(status, closeRequested, err)
 	}
-	scope := usage.Scope{UserID: task.UserID, WorkspaceID: task.WorkspaceID, ChatID: task.ChatID, OriginType: "turn", OriginID: task.ID, ClaimToken: claim.Token, ClaimFence: claim.Fence, Purpose: "subagent"}
+	scope := usage.Scope{ProjectID: task.ProjectID, APIKeyID: task.APIKeyID, WorkspaceID: task.WorkspaceID, ChatID: task.ChatID, OriginType: "turn", OriginID: task.ID, ClaimToken: claim.Token, ClaimFence: claim.Fence, Purpose: "subagent"}
 	recorder := &usage.PGRecorder{DB: pool}
 	if _, err = usage.Prepare(usage.WithScope(ctx, scope), recorder, "openrouter", "fixture", "fixture/model", ""); !errors.Is(err, usage.ErrUntracked) {
 		t.Fatal("revoked task started paid call", err)
@@ -138,5 +138,53 @@ func TestTaskJournalRevocationClosesAuthorityWithoutFreezingAccounting(t *testin
 	var prompt, completion int
 	if err = pool.QueryRow(ctx, `SELECT (usage->>'prompt_tokens')::integer,(usage->>'completion_tokens')::integer FROM completions WHERE id=$1`, task.ID).Scan(&prompt, &completion); err != nil || prompt != 17 || completion != 23 {
 		t.Fatal(prompt, completion, err)
+	}
+}
+
+func TestTaskJournalRejectsForgedPayerAndRevokedAdmission(t *testing.T) {
+	pool, journal, task := journalFixture(t)
+	ctx := context.Background()
+	claim, err := journal.AcceptTask(ctx, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"project", "key", "kind"} {
+		wrong := claim
+		switch field {
+		case "project":
+			wrong.ProjectID = usage.ID("prj_")
+		case "key":
+			wrong.APIKeyID = usage.ID("key_")
+		case "kind":
+			wrong.ExecutionKind = "turn"
+		}
+		if err := journal.RevokeTaskAuthority(ctx, wrong); !errors.Is(err, ErrTurnClaim) {
+			t.Fatalf("forged %s revoked authority: %v", field, err)
+		}
+		terminal := terminalFixture(task, wrong)
+		terminal.EventType = "task.completed"
+		if err := journal.Finish(ctx, terminal); !errors.Is(err, ErrTurnClaim) {
+			t.Fatalf("forged %s persisted terminal: %v", field, err)
+		}
+	}
+	if err := journal.Renew(ctx, claim); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE api_keys SET revoked_at=clock_timestamp() WHERE id=$1", task.APIKeyID); err != nil {
+		t.Fatal(err)
+	}
+	next := task
+	next.ID = usage.ID("cmpl_")
+	if _, err := journal.AcceptTask(ctx, next); !errors.Is(err, ErrTurnClaim) {
+		t.Fatal("revoked key admitted task", err)
+	}
+	terminal := terminalFixture(task, claim)
+	terminal.EventType = "task.completed"
+	if err := journal.Finish(ctx, terminal); err != nil {
+		t.Fatal("revoked payer prevented accounting", err)
+	}
+	var project, key string
+	if err := pool.QueryRow(ctx, "SELECT project_id,api_key_id FROM completions WHERE id=$1", task.ID).Scan(&project, &key); err != nil || project != task.ProjectID || key != task.APIKeyID {
+		t.Fatal(project, key, err)
 	}
 }

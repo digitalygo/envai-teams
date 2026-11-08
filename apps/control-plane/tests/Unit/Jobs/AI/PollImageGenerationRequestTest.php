@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 use App\Exceptions\MediaPipelineException;
 use App\Jobs\AI\PollImageGenerationRequest;
+use App\Models\ApiKey;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationDeliveryEvent;
 use App\Models\ImageGenerationProviderEvent;
 use App\Models\ImageGenerationRequestRecord;
+use App\Models\Project;
 use App\Services\AI\Enums\ClientWebhookDeliveryStatus;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Helpers\ProviderEventRecorder;
@@ -22,6 +24,14 @@ use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 
+function scopePollRequest(ImageGenerationRequestRecord $record): void
+{
+    $project = Project::factory()->create();
+    $apiKey = ApiKey::factory()->for($project)->create();
+    $record->project_id = (string) $project->getKey();
+    $record->api_key_id = (string) $apiKey->getKey();
+}
+
 beforeEach(function (): void {
     config()->set('services.fal.api_key', 'test-fal-key');
     config()->set('services.fal.base_url', 'https://queue.fal.run');
@@ -31,6 +41,7 @@ it('is dispatchable via static dispatch method', function (): void {
     Bus::fake();
 
     $record = new ImageGenerationRequestRecord;
+    scopePollRequest($record);
     $record->model = 'google/nano-banana-2';
     $record->webhook_url = 'https://example.com/webhook';
     $record->callback_token = '';
@@ -60,6 +71,25 @@ it('is dispatchable via static dispatch method', function (): void {
     });
 });
 
+it('does not poll provider status after the original key is revoked', function (): void {
+    [$record, $attempt] = pollRecordAndAttempt();
+    DB::table('api_keys')->where('id', $record->api_key_id)->update(['revoked_at' => now()]);
+    Http::fake();
+
+    $job = new PollImageGenerationRequest((string) $record->getKey());
+    $job->handle(
+        app(ProviderRegistry::class),
+        app(ProviderDispatcher::class),
+        app(StateTransitionService::class),
+        app(ResultFinalizer::class),
+        app(FallbackOrchestrator::class),
+        app(ProviderEventRecorder::class),
+    );
+
+    Http::assertNothingSent();
+    expect($attempt->fresh()->last_polled_at)->toBeNull();
+});
+
 it('dispatch matches command invocation pattern', function (): void {
     Bus::fake();
 
@@ -81,6 +111,7 @@ it('polls Fal provider with canonical request model, concrete attempt model, and
     ]);
 
     $record = new ImageGenerationRequestRecord;
+    scopePollRequest($record);
     $record->model = 'google/nano-banana-2';
     $record->webhook_url = 'https://example.com/webhook';
     $record->provider = 'fal';
@@ -134,6 +165,7 @@ it('no-ops without polling once the generation deadline has passed', function ()
     Http::fake();
 
     $record = new ImageGenerationRequestRecord;
+    scopePollRequest($record);
     $record->model = 'google/nano-banana-2';
     $record->provider = 'fal';
     $record->status = GenerationStatus::Submitted;
@@ -169,6 +201,7 @@ it('no-ops without polling once the generation deadline has passed', function ()
 function pollRecordAndAttempt(array $recordOverrides = [], array $attemptOverrides = []): array
 {
     $record = new ImageGenerationRequestRecord;
+    scopePollRequest($record);
     $record->model = 'google/nano-banana-2';
     $record->webhook_url = 'https://example.com/webhook';
     $record->provider = 'fal';

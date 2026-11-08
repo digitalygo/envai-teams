@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"strings"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
@@ -19,8 +20,9 @@ type JobReceipt struct {
 }
 
 type jobAdmission struct {
-	input   JobInput
-	receipt JobReceipt
+	executionCtx context.Context
+	input        JobInput
+	receipt      JobReceipt
 }
 
 func (c *Chat) StartJob(ctx context.Context, input JobInput) (JobReceipt, error) {
@@ -42,7 +44,7 @@ func (c *Chat) StartJob(ctx context.Context, input JobInput) (JobReceipt, error)
 		return JobReceipt{}, ErrDeliveryFull
 	}
 	id := orchestrator.NewCompletionID()
-	job := &delegatedJob{id: id, origin: c, initialTurnID: id, prompt: input.Prompt, running: true, pending: make(map[string]bool), strictModel: input.StrictModel}
+	job := &delegatedJob{executionCtx: auth.CopyReauthorization(ctx, context.WithoutCancel(ctx)), id: id, origin: c, initialTurnID: id, prompt: input.Prompt, running: true, pending: make(map[string]bool), strictModel: input.StrictModel}
 	if c.jobs == nil {
 		c.jobs = make(map[string]*delegatedJob)
 	}
@@ -50,7 +52,7 @@ func (c *Chat) StartJob(ctx context.Context, input JobInput) (JobReceipt, error)
 		c.tasks = make(map[string]*taskRecord)
 	}
 	c.jobs[id] = job
-	c.tasks[id] = &taskRecord{TaskSnapshot: TaskSnapshot{TaskID: id, TargetChatID: c.chatID, Status: "running"}, description: input.Prompt, suppressNotification: true, cancel: func() { c.cancelDelegatedJob(id, false) }}
+	c.tasks[id] = &taskRecord{executionCtx: auth.CopyReauthorization(ctx, context.WithoutCancel(ctx)), TaskSnapshot: TaskSnapshot{TaskID: id, TargetChatID: c.chatID, Status: "running"}, description: input.Prompt, suppressNotification: true, cancelWithActor: func(actor string) { c.cancelDelegatedJobWithActor(id, false, actor) }, cancel: func() { c.cancelDelegatedJob(id, false) }}
 	c.mu.Unlock()
 	err := c.startTurnWithOptions(ctx, input.Prompt, nil, turnOptions{turnID: id, role: "system", strictModel: input.StrictModel, job: job, finish: func(turnID, output, eventType string) { c.finishJobTurn(job, turnID, output, eventType) }})
 	c.mu.Lock()
@@ -64,6 +66,6 @@ func (c *Chat) StartJob(ctx context.Context, input JobInput) (JobReceipt, error)
 	if c.jobAdmissions == nil {
 		c.jobAdmissions = make(map[string]jobAdmission)
 	}
-	c.jobAdmissions[input.RequestID] = jobAdmission{input: input, receipt: receipt}
+	c.jobAdmissions[input.RequestID] = jobAdmission{executionCtx: ctx, input: input, receipt: receipt}
 	return receipt, nil
 }

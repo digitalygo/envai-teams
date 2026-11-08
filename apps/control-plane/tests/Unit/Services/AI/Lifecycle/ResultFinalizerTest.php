@@ -33,6 +33,7 @@ use Illuminate\Support\Facades\Storage;
 
 describe('ResultFinalizer', function (): void {
     beforeEach(function (): void {
+        Carbon::setTestNow(Carbon::now()->startOfSecond());
         Event::fake();
         Storage::fake('public');
         config()->set('filesystems.default', 'public');
@@ -104,7 +105,7 @@ describe('ResultFinalizer', function (): void {
     });
 
     it('sets completed_at and result_payload on terminal succeeded update', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->status = GenerationStatus::Processing;
         $record->submitted_at = now();
@@ -144,7 +145,7 @@ describe('ResultFinalizer', function (): void {
     it('downloaded remote URL is stored locally and source_url updated to the signed download URL', function (): void {
         $this->providerDriver->shouldDownload = 'downloaded-image-bytes';
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Processing;
@@ -189,7 +190,7 @@ describe('ResultFinalizer', function (): void {
     });
 
     it('keeps the immutable admission deadline when artifacts are persisted', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->status = GenerationStatus::Processing;
         $record->submitted_at = now();
@@ -222,7 +223,7 @@ describe('ResultFinalizer', function (): void {
     });
 
     it('sets completed_at and error_payload on terminal failed update', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->status = GenerationStatus::Processing;
         $record->submitted_at = now();
@@ -252,7 +253,7 @@ describe('ResultFinalizer', function (): void {
     });
 
     it('skips finalization when status is already terminal', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->status = GenerationStatus::Succeeded;
         $record->completed_at = now();
@@ -279,7 +280,7 @@ describe('ResultFinalizer', function (): void {
     });
 
     it('skips finalization for non-terminal status', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->status = GenerationStatus::Processing;
         assignGenerationDeadline($record);
@@ -295,7 +296,7 @@ describe('ResultFinalizer', function (): void {
     });
 
     it('does not overwrite or redispatch when record is already terminal in database', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->status = GenerationStatus::Processing;
         $record->submitted_at = now();
@@ -331,7 +332,7 @@ describe('ResultFinalizer', function (): void {
     it('completes full lifecycle: transition then finalize for terminal succeeded', function (): void {
         $transitionService = app(StateTransitionService::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->status = GenerationStatus::Processing;
         $record->submitted_at = now();
@@ -376,7 +377,7 @@ describe('ResultFinalizer', function (): void {
     it('download rejects non-image Content-Type', function (): void {
         $this->providerDriver->shouldRejectDownloadWith = 'Unacceptable Content-Type for artifact download: text/plain';
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Processing;
@@ -409,7 +410,7 @@ describe('ResultFinalizer', function (): void {
     it('download rejects empty body', function (): void {
         $this->providerDriver->shouldRejectDownloadWith = 'Downloaded artifact body is empty';
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Processing;
@@ -447,7 +448,7 @@ describe('ResultFinalizer', function (): void {
         $pngBinary = ob_get_clean();
         imagedestroy($pngImage);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Processing;
@@ -500,7 +501,7 @@ describe('ResultFinalizer', function (): void {
         $pngBinary = ob_get_clean();
         imagedestroy($pngImage);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Processing;
@@ -548,7 +549,7 @@ describe('ResultFinalizer', function (): void {
         $pngBinary = ob_get_clean();
         imagedestroy($pngImage);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Processing;
@@ -594,7 +595,7 @@ describe('ResultFinalizer', function (): void {
 
         $this->providerDriver->shouldDownload = $pngBinary;
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Processing;
@@ -636,7 +637,7 @@ describe('ResultFinalizer', function (): void {
     it('does not finalize or dispatch when artifact storage fails', function (): void {
         config()->set('filesystems.default', 'missing-artifact-disk');
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Processing;
@@ -676,7 +677,7 @@ describe('ResultFinalizer', function (): void {
     });
 
     it('aligns signed download expiry with the attempt completion window', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Processing;
@@ -732,7 +733,7 @@ describe('ResultFinalizer', function (): void {
     });
 
     it('persists a content-free delivery obligation with the terminal publication', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Processing;
@@ -789,7 +790,7 @@ describe('ResultFinalizer', function (): void {
     });
 
     it('does not extend a shorter admission deadline at completion', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->status = GenerationStatus::Processing;
         $record->submitted_at = now();
@@ -823,7 +824,7 @@ describe('ResultFinalizer', function (): void {
     });
 
     it('does not finalize or dispatch when the admission deadline has passed', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->status = GenerationStatus::Processing;
         $record->submitted_at = now();
@@ -856,7 +857,7 @@ describe('ResultFinalizer', function (): void {
     });
 
     it('aligns signed download expiry with the legacy completion window', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Processing;

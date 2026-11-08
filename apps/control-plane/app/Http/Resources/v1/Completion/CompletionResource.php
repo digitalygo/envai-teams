@@ -20,7 +20,7 @@ final class CompletionResource extends JsonResource
     public function toArray(Request $request): array
     {
         $scope = AiUsageScope::query()->where('origin_type', 'turn')->where('origin_id', $this->id)->first();
-        if ($scope !== null && ($scope->user_id !== $this->user_id || $scope->workspace_id !== $this->workspace_id || $scope->chat_id !== $this->chat_id)) {
+        if ($scope !== null && $scope->project_id !== null && ($scope->project_id !== $this->project_id || $scope->workspace_id !== $this->workspace_id || $scope->chat_id !== $this->chat_id)) {
             throw new WikiException('forbidden_scope', 403);
         }
         $usageCost = $scope === null ? null : app(UsageRecorder::class)->project('turn', $this->id);
@@ -36,7 +36,7 @@ final class CompletionResource extends JsonResource
                 }
             }
         }
-        $journal = DB::table('execution_turn_journal')->where('execution_kind', 'turn')->where('turn_id', $this->id)->where('user_id', $this->user_id)->where('workspace_id', $this->workspace_id)->where('chat_id', $this->chat_id)->where('team_id', $this->team_id)->whereIn('status', ['completed', 'failed', 'cancelled'])->first();
+        $journal = DB::table('execution_turn_journal')->where('execution_kind', 'turn')->where('turn_id', $this->id)->where('project_id', $this->project_id)->where('workspace_id', $this->workspace_id)->where('chat_id', $this->chat_id)->where('team_id', $this->team_id)->whereIn('status', ['completed', 'failed', 'cancelled'])->first();
         $terminalSnapshot = $journal?->terminal_payload === null ? null : json_decode($journal->terminal_payload, true, 512, JSON_THROW_ON_ERROR);
         if ($terminalSnapshot !== null) {
             $terminalSnapshot['event_type'] = $journal->terminal_event_type;
@@ -44,10 +44,12 @@ final class CompletionResource extends JsonResource
 
         $data = [
             'id' => $this->id,
+            'project_id' => $this->project_id,
+            'api_key_id' => $this->api_key_id,
             'workspace_id' => $this->workspace_id,
             'chat_id' => $this->chat_id,
             'team_id' => $this->team_id,
-            'user_id' => $this->user_id,
+            'user_id' => $this->created_by_user_id,
             'model_orchestrator' => $this->model_orchestrator,
             'models_subagents' => $this->models_subagents,
             'started_at' => $this->started_at,

@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 use App\Models\User;
 use Illuminate\Support\Facades\Http;
+use Tests\Support\InteractsWithTenancy;
+
+uses(InteractsWithTenancy::class);
 use Illuminate\Support\Facades\Log;
 
 describe('Store Workspace scaffolds the fake filesystem', function (): void {
@@ -16,10 +19,13 @@ describe('Store Workspace scaffolds the fake filesystem', function (): void {
             ]);
 
             $user = User::factory()->create();
+            $project = $this->projectFor($user);
 
-            $response = $this->actingAs($user)->postJson('/api/v1/workspaces', [
-                'name' => 'Product analytics',
-            ]);
+            $response = $this->actingAs($user)
+                ->withHeader('X-Envai-Project-Id', $project->getKey())
+                ->postJson('/api/v1/workspaces', [
+                    'name' => 'Product analytics',
+                ]);
 
             $response->assertCreated();
             $workspaceId = $response->json('data.id');
@@ -56,10 +62,13 @@ describe('Store Workspace scaffolds the fake filesystem', function (): void {
             ]);
 
             $user = User::factory()->create();
+            $project = $this->projectFor($user);
 
-            $response = $this->actingAs($user)->postJson('/api/v1/workspaces', [
-                'name' => 'Product analytics',
-            ]);
+            $response = $this->actingAs($user)
+                ->withHeader('X-Envai-Project-Id', $project->getKey())
+                ->postJson('/api/v1/workspaces', [
+                    'name' => 'Product analytics',
+                ]);
 
             $response->assertCreated();
             $workspaceId = $response->json('data.id');
@@ -82,11 +91,14 @@ describe('Store Workspace scaffolds the fake filesystem', function (): void {
             Http::fake();
 
             $user = User::factory()->create();
+            $project = $this->projectFor($user);
             $recordedBefore = Http::recorded()->count();
 
-            $response = $this->actingAs($user)->postJson('/api/v1/workspaces', [
-                'name' => 'Product analytics',
-            ]);
+            $response = $this->actingAs($user)
+                ->withHeader('X-Envai-Project-Id', $project->getKey())
+                ->postJson('/api/v1/workspaces', [
+                    'name' => 'Product analytics',
+                ]);
 
             $response->assertCreated();
 

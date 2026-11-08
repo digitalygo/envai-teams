@@ -43,7 +43,7 @@ func serveChoice(a *api, body, user string) *httptest.ResponseRecorder {
 	router.Post("/api/v1/atp/v3/chats/{chat_id}/classify-choice", a.classifyChoice)
 	request := v3TestRequest("POST", "/api/v1/atp/v3/chats/cht_1/classify-choice", strings.NewReader(body))
 	if user != "" {
-		request = request.WithContext(auth.WithIdentity(request.Context(), auth.Identity{UserID: user}))
+		request = request.WithContext(auth.WithIdentity(request.Context(), auth.Identity{ProjectID: user, KeyID: "key_1"}))
 	}
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, request)
@@ -55,7 +55,7 @@ const choiceBody = `{"request_id":"request_1","context":{"output":"full evidence
 func TestChoiceClassificationClosedLabelsAndDurableDeduplication(t *testing.T) {
 	for _, choice := range []string{"review", "ready"} {
 		f := &choiceFixture{classificationFixture: &classificationFixture{claims: map[string]bool{}, choice: choice}}
-		response := serveChoice(choiceAPI(f), choiceBody, "usr_1")
+		response := serveChoice(choiceAPI(f), choiceBody, "prj_1")
 		if response.Code != 200 {
 			t.Fatal(response.Code, response.Body.String())
 		}
@@ -66,7 +66,7 @@ func TestChoiceClassificationClosedLabelsAndDurableDeduplication(t *testing.T) {
 		if result["choice"] != choice || result["model"] != decisions.Model || result["invocation_id"] != "ainv_choice" {
 			t.Fatal(result)
 		}
-		if len(f.scope.OriginID) != 40 || f.scope.Purpose != "finite_choice_classification" || f.scope.ChatID != "cht_1" || f.scope.UserID != "usr_1" || f.scope.WorkspaceID != "wsp_1" {
+		if len(f.scope.OriginID) != 40 || f.scope.Purpose != "finite_choice_classification" || f.scope.ChatID != "cht_1" || f.scope.ProjectID != "prj_1" || f.scope.WorkspaceID != "wsp_1" {
 			t.Fatal(f.scope)
 		}
 		if string(f.request.State.(json.RawMessage)) != `{"output":"full evidence\nquoted \"value\""}` {
@@ -76,7 +76,7 @@ func TestChoiceClassificationClosedLabelsAndDurableDeduplication(t *testing.T) {
 		if len(criteria) != 2 || criteria["review"] != "Needs review" || f.request.Validate() != nil {
 			t.Fatal(f.request)
 		}
-		if retry := serveChoice(choiceAPI(f), choiceBody, "usr_1"); retry.Code != 409 || f.calls != 1 {
+		if retry := serveChoice(choiceAPI(f), choiceBody, "prj_1"); retry.Code != 409 || f.calls != 1 {
 			t.Fatal(retry.Code, f.calls)
 		}
 	}
@@ -110,7 +110,7 @@ func TestChoiceClassificationValidationBeforeAdmission(t *testing.T) {
 			tc.mutate(&r)
 			body, _ := json.Marshal(r)
 			f := &choiceFixture{classificationFixture: &classificationFixture{claims: map[string]bool{}}}
-			response := serveChoice(choiceAPI(f), string(body), "usr_1")
+			response := serveChoice(choiceAPI(f), string(body), "prj_1")
 			if response.Code != 422 || f.calls != 0 || len(f.claims) != 0 {
 				t.Fatal(response.Code, response.Body.String(), f.calls)
 			}
@@ -119,14 +119,14 @@ func TestChoiceClassificationValidationBeforeAdmission(t *testing.T) {
 	for _, tc := range []struct {
 		body, user string
 		status     int
-	}{{choiceBody, "", 401}, {choiceBody, "foreign", 404}, {"{", "usr_1", 422}, {choiceBody + "{}", "usr_1", 422}, {strings.Replace(choiceBody, `"question"`, `"tool"`, 1), "usr_1", 422}, {strings.Replace(choiceBody, "full evidence", strings.Repeat("x", 1<<20), 1), "usr_1", 413}} {
+	}{{choiceBody, "", 401}, {choiceBody, "foreign", 404}, {"{", "prj_1", 422}, {choiceBody + "{}", "prj_1", 422}, {strings.Replace(choiceBody, `"question"`, `"tool"`, 1), "prj_1", 422}, {strings.Replace(choiceBody, "full evidence", strings.Repeat("x", 1<<20), 1), "prj_1", 413}} {
 		f := &choiceFixture{classificationFixture: &classificationFixture{claims: map[string]bool{}}}
 		response := serveChoice(choiceAPI(f), tc.body, tc.user)
 		if response.Code != tc.status || f.calls != 0 {
 			t.Fatal(response.Code, response.Body.String(), f.calls)
 		}
 	}
-	if response := serveChoice(&api{authDB: classificationTarget{}}, choiceBody, "usr_1"); response.Code != 503 {
+	if response := serveChoice(&api{authDB: classificationTarget{}}, choiceBody, "prj_1"); response.Code != 503 {
 		t.Fatal(response.Code)
 	}
 }
@@ -148,12 +148,12 @@ func TestChoiceClassificationFailureNeverInventsOrReplays(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &choiceFixture{classificationFixture: tc.fixture}
 			f.claims = map[string]bool{}
-			response := serveChoice(choiceAPI(f), choiceBody, "usr_1")
+			response := serveChoice(choiceAPI(f), choiceBody, "prj_1")
 			if response.Code != tc.status || !strings.Contains(response.Body.String(), tc.code) || strings.Contains(response.Body.String(), "private error") {
 				t.Fatal(response.Code, response.Body.String())
 			}
 			if tc.name != "admission" {
-				if retry := serveChoice(choiceAPI(f), choiceBody, "usr_1"); retry.Code != 409 || f.calls != 1 {
+				if retry := serveChoice(choiceAPI(f), choiceBody, "prj_1"); retry.Code != 409 || f.calls != 1 {
 					t.Fatal(retry.Code, f.calls)
 				}
 			}
@@ -168,7 +168,7 @@ func TestChoiceClassificationConcurrentAndBinaryNamespaces(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			response := serveChoice(choiceAPI(f), choiceBody, "usr_1")
+			response := serveChoice(choiceAPI(f), choiceBody, "prj_1")
 			if response.Code != 200 && response.Code != 409 {
 				t.Error(response.Code)
 			}
@@ -179,7 +179,7 @@ func TestChoiceClassificationConcurrentAndBinaryNamespaces(t *testing.T) {
 		t.Fatal(f.calls)
 	}
 	f.choice = "NOT BLOCKED"
-	response := serveClassification(classificationAPI(f.classificationFixture), classificationBody, "usr_1")
+	response := serveClassification(classificationAPI(f.classificationFixture), classificationBody, "prj_1")
 	if response.Code != 200 || len(f.claims) != 2 || f.calls != 2 {
 		t.Fatal(response.Code, response.Body.String(), f.calls, len(f.claims))
 	}
@@ -209,14 +209,14 @@ func TestChoiceClassificationRealAdapterHasNoToolsOrFallbacksAndAccountsOnce(t *
 	recorder := &classificationRecorder{}
 	a := choiceAPI(f)
 	a.classifier.provider = decisions.NewClient("fixture", server.URL, "fixture", decisions.Model, recorder)
-	response := serveChoice(a, choiceBody, "usr_1")
+	response := serveChoice(a, choiceBody, "prj_1")
 	if response.Code != 200 {
 		t.Fatal(response.Code, response.Body.String())
 	}
 	if len(recorder.intents) != 1 || len(recorder.observations) != 1 || recorder.intents[0].Scope.Purpose != "finite_choice_classification" || *recorder.observations[0].Cost != "0.003000000000" {
 		t.Fatal(recorder)
 	}
-	if retry := serveChoice(a, choiceBody, "usr_1"); retry.Code != 409 || calls != 1 {
+	if retry := serveChoice(a, choiceBody, "prj_1"); retry.Code != 409 || calls != 1 {
 		t.Fatal(retry.Code, calls)
 	}
 }

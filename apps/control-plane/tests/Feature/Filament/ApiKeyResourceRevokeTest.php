@@ -2,72 +2,74 @@
 
 declare(strict_types=1);
 
-use App\Filament\Resources\ApiKeys\Pages\ManageApiKeys;
 use App\Models\ApiKey;
+use App\Models\Project;
 use App\Models\User;
 use App\Services\Auth\ApiKeyService;
-use Filament\Actions\Exceptions\ActionNotResolvableException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Redis;
-use Livewire\Livewire;
 
-describe('Api key admin revoke', function (): void {
+function retiredDenyListKey(): string
+{
+    return (string) config('envai.api_keys.deny_list.key');
+}
+
+describe('Retired api key admin revoke', function (): void {
     beforeEach(function (): void {
         Carbon::setTestNow('2026-09-17 12:00:00');
-        Redis::connection(config('envai.api_keys.deny_list.connection'))->del((string) config('envai.api_keys.deny_list.key'));
+        Redis::connection(config('envai.api_keys.deny_list.connection'))->del(retiredDenyListKey());
     });
 
     afterEach(function (): void {
         Carbon::setTestNow();
-        Redis::connection(config('envai.api_keys.deny_list.connection'))->del((string) config('envai.api_keys.deny_list.key'));
+        Redis::connection(config('envai.api_keys.deny_list.connection'))->del(retiredDenyListKey());
     });
 
-    it('revokes an active key through the service and keeps the row', function (): void {
-        $user = User::factory()->create();
-        [$apiKey] = app(ApiKeyService::class)->create($user, 'CI token');
-        $this->actingAs($user);
+    it('does not revoke an active key through the retired page', function (): void {
+        $superAdmin = User::factory()->superAdmin()->create();
+        $project = Project::factory()->create();
+        [$apiKey] = app(ApiKeyService::class)->createForProject($project, $superAdmin, 'CI token');
 
-        Livewire::test(ManageApiKeys::class)
-            ->callTableAction('revoke', $apiKey->getKey());
+        $this->actingAs($superAdmin)->get('/admin/api-keys')->assertNotFound();
+        $this->actingAs($superAdmin)->delete('/admin/api-keys/'.$apiKey->getKey())->assertNotFound();
 
-        expect($apiKey->fresh())->not->toBeNull();
-        expect($apiKey->fresh()->revoked_at)->not->toBeNull();
-        expect(Redis::connection(config('envai.api_keys.deny_list.connection'))->sismember((string) config('envai.api_keys.deny_list.key'), $apiKey->id))->toBeTrue();
+        expect($apiKey->fresh())->not->toBeNull()
+            ->and($apiKey->fresh()->revoked_at)->toBeNull()
+            ->and(Redis::connection(config('envai.api_keys.deny_list.connection'))->sismember(retiredDenyListKey(), $apiKey->id))->toBeFalse();
     });
 
-    it('only offers the revoke action for active keys', function (): void {
-        $user = User::factory()->create();
-        $active = ApiKey::factory()->create(['user_id' => $user->getKey(), 'expires_at' => now()->addMonth()]);
-        $expired = ApiKey::factory()->create(['user_id' => $user->getKey(), 'expires_at' => now()->subMonth()]);
-        $revoked = ApiKey::factory()->revoked()->create(['user_id' => $user->getKey()]);
-        $this->actingAs($user);
+    it('does not offer a revoke action because the resource is retired', function (): void {
+        $superAdmin = User::factory()->superAdmin()->create();
+        $apiKey = ApiKey::factory()->create(['project_id' => Project::factory()->create()->getKey(), 'expires_at' => now()->addMonth()]);
 
-        Livewire::test(ManageApiKeys::class)
-            ->assertTableActionVisible('revoke', $active)
-            ->assertTableActionHidden('revoke', $expired)
-            ->assertTableActionHidden('revoke', $revoked);
+        expect(class_exists('App\\Filament\\Resources\\ApiKeys\\ApiKeyResource'))->toBeFalse()
+            ->and(class_exists('App\\Filament\\Resources\\ApiKeys\\Pages\\ManageApiKeys'))->toBeFalse()
+            ->and($apiKey->fresh()->revoked_at)->toBeNull();
     });
 
-    it('exposes no generic edit or delete action', function (): void {
-        $user = User::factory()->create();
-        ApiKey::factory()->create(['user_id' => $user->getKey()]);
-        $this->actingAs($user);
+    it('exposes no generic edit or delete action through the retired surface', function (): void {
+        $superAdmin = User::factory()->superAdmin()->create();
+        $apiKey = ApiKey::factory()->create(['project_id' => Project::factory()->create()->getKey()]);
 
-        Livewire::test(ManageApiKeys::class)
-            ->assertTableActionDoesNotExist('edit')
-            ->assertTableActionDoesNotExist('delete');
+        $this->actingAs($superAdmin)->put('/admin/api-keys/'.$apiKey->getKey(), ['name' => 'changed'])->assertNotFound();
+        $this->actingAs($superAdmin)->delete('/admin/api-keys/'.$apiKey->getKey())->assertNotFound();
+
+        expect($apiKey->fresh()->name)->not->toBe('changed')
+            ->and($apiKey->fresh())->not->toBeNull();
     });
 
     it('denies revoking another user key with no mutation', function (): void {
         $owner = User::factory()->create();
-        $attacker = User::factory()->create();
-        ApiKey::factory()->create(['user_id' => $attacker->getKey()]);
-        [$apiKey] = app(ApiKeyService::class)->create($owner, 'CI token');
-        $this->actingAs($attacker);
+        $attacker = User::factory()->superAdmin()->create();
+        $attackerProject = Project::factory()->create();
+        $ownerProject = Project::factory()->create();
+        $attackerKey = ApiKey::factory()->create(['project_id' => $attackerProject->getKey()]);
+        [$apiKey] = app(ApiKeyService::class)->createForProject($ownerProject, $owner, 'CI token');
 
-        expect(fn () => Livewire::test(ManageApiKeys::class)->callTableAction('revoke', $apiKey->getKey()))
-            ->toThrow(ActionNotResolvableException::class, "Record [{$apiKey->getKey()}] no longer exists.");
+        $this->actingAs($attacker)->delete('/admin/api-keys/'.$apiKey->getKey())->assertNotFound();
 
-        expect($apiKey->fresh()->revoked_at)->toBeNull();
+        expect($apiKey->fresh()->revoked_at)->toBeNull()
+            ->and($attackerKey->fresh()->revoked_at)->toBeNull()
+            ->and(Redis::connection(config('envai.api_keys.deny_list.connection'))->smembers(retiredDenyListKey()))->toBe([]);
     });
 });

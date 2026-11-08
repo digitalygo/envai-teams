@@ -1,0 +1,10 @@
+{
+    "name": "envai-resendbox-sandbox",
+    "version": "0.5.1",
+    "private": true,
+    "description": "ResendBox email sandbox image for the opt-in compose.resendbox.yaml demo overlay.",
+    "license": "MIT",
+    "dependencies": {
+        "resend-box": "0.5.1"
+    }
+}

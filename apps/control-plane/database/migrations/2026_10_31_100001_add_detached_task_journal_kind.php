@@ -23,6 +23,9 @@ return new class extends Migration
 
     public function down(): void
     {
+        if (DB::table('execution_turn_journal')->select('chat_id')->where('status', 'running')->groupBy('chat_id')->havingRaw('COUNT(*) > 1')->exists()) {
+            throw new RuntimeException('Cannot roll back detached task journal while a chat has multiple running executions. Drain tasks first.');
+        }
         DB::statement('DROP INDEX execution_turn_one_running_chat');
         DB::statement("CREATE UNIQUE INDEX execution_turn_one_running_chat ON execution_turn_journal (chat_id) WHERE status = 'running'");
         if (DB::getDriverName() === 'pgsql') {

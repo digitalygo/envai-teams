@@ -57,20 +57,25 @@ type SessionCodeExecutor interface {
 	StartSession(ctx context.Context) (CodeSession, error)
 }
 
+type readinessChecker interface {
+	Ready() error
+}
+
 // toolKindRegistry maps the subagent tool names to their ATP kind. Unknown
 // tools default to ToolKindServer.
 var toolKindRegistry = map[string]string{
-	"read":        ToolKindKnowledge,
-	"list":        ToolKindKnowledge,
-	"stat":        ToolKindKnowledge,
-	"write":       ToolKindKnowledge,
-	"execute":     ToolKindCode,
-	"wiki_read":   ToolKindKnowledge,
-	"wiki_ls":     ToolKindKnowledge,
-	"wiki_write":  ToolKindKnowledge,
-	"skill_read":  ToolKindKnowledge,
-	"skill_list":  ToolKindKnowledge,
-	"skill_write": ToolKindKnowledge,
+	"read":            ToolKindKnowledge,
+	"list":            ToolKindKnowledge,
+	"stat":            ToolKindKnowledge,
+	"write":           ToolKindKnowledge,
+	"execute":         ToolKindCode,
+	"wiki_read":       ToolKindKnowledge,
+	"wiki_ls":         ToolKindKnowledge,
+	"wiki_write":      ToolKindKnowledge,
+	skillReadToolName: ToolKindKnowledge,
+	skillListToolName: ToolKindKnowledge,
+	"skill_write":     ToolKindKnowledge,
+	"cron":            ToolKindServer,
 }
 
 // kindForTool returns the ATP tool kind of a tool name, ToolKindServer for
@@ -234,31 +239,7 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 			},
 		})
 	}
-	if derived.Allowed("read") {
-		tools = append(tools, Tool{
-			Kind:        ToolKindKnowledge,
-			Name:        "skill_read",
-			Description: "Reads a skill (/skills/{name}).",
-			Parameters: map[string]any{
-				"type":     "object",
-				"required": []string{"name"},
-				"properties": map[string]any{
-					"name": map[string]any{"type": "string", "description": "Name of the skill to read"},
-				},
-			},
-		})
-	}
-	if derived.Allowed("list") {
-		tools = append(tools, Tool{
-			Kind:        ToolKindKnowledge,
-			Name:        "skill_list",
-			Description: "Lists the available skills (/skills).",
-			Parameters: map[string]any{
-				"type":       "object",
-				"properties": map[string]any{},
-			},
-		})
-	}
+	tools = append(tools, readOnlySkillTools(derived.Allowed("read"), derived.Allowed("list"))...)
 	if derived.Allowed("write") && def.CanWriteSkills {
 		tools = append(tools, Tool{
 			Kind:        ToolKindKnowledge,
@@ -306,20 +287,15 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 			Parameters:  convertUnitsToolParams,
 		})
 	}
-	// Client tools are appended after every built-in/server tool, in the
-	// external_tools_enabled order (the resolver already intersected the
-	// authorized names with the user registry and kept that order).
+	if derived.Allowed(cronToolName) && nativeToolEnabled(def) {
+		tools = append(tools, CronTool())
+	}
 	for _, def := range clientTools {
 		tools = append(tools, clientToolToTool(def))
 	}
 	return tools
 }
 
-// clientToolToTool converts a user client tool definition into the
-// provider tool shape the LLM sees: kind client, the registry description
-// and the JSON Schema parameters (DRC client tools §runtime resolution step
-// 3). Parameters is raw JSON in the registry and must become the provider's
-// map shape; invalid schema degrades to an empty object.
 func clientToolToTool(def clienttools.Definition) Tool {
 	var params map[string]any
 	if len(def.Parameters) > 0 {
@@ -447,7 +423,7 @@ func (rt *Runtime) executeSubagentTool(ctx context.Context, fs fakesystem.Filesy
 			return writeFileError(pagePath, err), kind, true, nil
 		}
 		return "", kind, false, nil
-	case "skill_read":
+	case skillReadToolName:
 		name, ok := stringArg(args, "name")
 		if !ok || name == "" {
 			return StructuredToolError("invalid_args", "name is required"), kind, true, nil
@@ -467,7 +443,7 @@ func (rt *Runtime) executeSubagentTool(ctx context.Context, fs fakesystem.Filesy
 			return StructuredToolError(mapFsError(err), err.Error()), kind, true, nil
 		}
 		return string(data), kind, false, nil
-	case "skill_list":
+	case skillListToolName:
 		// Hardcoded skills first: they are readonly, defined in code and
 		// always present, so the listing is never empty. Workspace skills
 		// follow when the fake filesystem is configured; a missing skills
@@ -482,6 +458,10 @@ func (rt *Runtime) executeSubagentTool(ctx context.Context, fs fakesystem.Filesy
 				return StructuredToolError(mapFsError(err), err.Error()), kind, true, nil
 			}
 			for _, e := range entries {
+				if source, ok := fs.(interface{ IsProjectSkill(string) bool }); ok && source.IsProjectSkill(e.Name) {
+					lines = append(lines, e.Name+" (readonly, project)")
+					continue
+				}
 				lines = append(lines, e.Name)
 			}
 		}
@@ -522,28 +502,34 @@ func (rt *Runtime) executeSubagentTool(ctx context.Context, fs fakesystem.Filesy
 		if ce == nil {
 			return StructuredToolError("code_error", "code executor not configured"), kind, true, nil
 		}
-		result, err := ce.Exec(ctx, sprites.ExecRequest{
-			Code:     code,
-			Language: language,
-			Timeout:  execTimeout(args),
-		})
-		if err != nil {
-			return StructuredToolError("exec_failed", err.Error()), ToolKindCode, true, nil
+		if _, isSession := ce.(CodeSession); isSession {
+			result, err := ce.Exec(ctx, sprites.ExecRequest{
+				Code:     code,
+				Language: language,
+				Timeout:  execTimeout(args),
+			})
+			return finishExecuteTool(result, err)
 		}
-		out, _ := json.Marshal(map[string]any{
-			"stdout":    result.Stdout,
-			"stderr":    result.Stderr,
-			"exit_code": result.ExitCode,
+		result, err := rt.meterSpriteExec(ctx, ce, func(opCtx context.Context) (sprites.ExecResult, error) {
+			return ce.Exec(opCtx, sprites.ExecRequest{
+				Code:     code,
+				Language: language,
+				Timeout:  execTimeout(args),
+			})
 		})
-		return string(out), ToolKindCode, false, map[string]any{"sprite_ms": result.CPUMs, "sprite_ram_gb_ms": result.RAMGBMs}
+		return finishExecuteTool(result, err)
 	case "exa_search":
-		content, err := executeExaSearch(ctx, args)
+		content, err := rt.meterExa(ctx, "exa_search", func(opCtx context.Context) (string, error) {
+			return executeExaSearch(opCtx, args)
+		})
 		if err != nil {
 			return StructuredToolError(toolErrCode(err, "exa_error"), err.Error()), kind, true, nil
 		}
 		return content, kind, false, nil
 	case "exa_contents":
-		content, err := executeExaContents(ctx, args)
+		content, err := rt.meterExa(ctx, "exa_contents", func(opCtx context.Context) (string, error) {
+			return executeExaContents(opCtx, args)
+		})
 		if err != nil {
 			return StructuredToolError(toolErrCode(err, "exa_error"), err.Error()), kind, true, nil
 		}
@@ -563,6 +549,28 @@ func (rt *Runtime) executeSubagentTool(ctx context.Context, fs fakesystem.Filesy
 	default:
 		return StructuredToolError("unknown_tool", "unknown tool: "+tc.Name), ToolKindServer, true, nil
 	}
+}
+
+func finishExecuteTool(result sprites.ExecResult, err error) (string, string, bool, map[string]any) {
+	if err != nil {
+		return StructuredToolError(execToolErrorCode(err), err.Error()), ToolKindCode, true, nil
+	}
+	out, _ := json.Marshal(map[string]any{
+		"stdout":    result.Stdout,
+		"stderr":    result.Stderr,
+		"exit_code": result.ExitCode,
+	})
+	return string(out), ToolKindCode, false, map[string]any{"sprite_ms": result.CPUMs, "sprite_ram_gb_ms": result.RAMGBMs}
+}
+
+func execToolErrorCode(err error) string {
+	if code := toolErrCode(err, ""); code != "" {
+		return code
+	}
+	if errors.Is(err, sprites.ErrNotConfigured) {
+		return BillingCodeSpriteUnconfigured
+	}
+	return "exec_failed"
 }
 
 // mapFsError maps a fakesystem sentinel error to the compact ATP error code

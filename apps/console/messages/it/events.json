@@ -1,0 +1,21 @@
+{
+  "title": "Eventi",
+  "subtitle": "Esplora i metadati degli eventi del progetto con filtri e dettagli dedicati.",
+  "backToActivity": "Torna all’attività",
+  "invalidPeriod": "Periodo nell’indirizzo non valido",
+  "invalidPage": "Pagina nell’indirizzo non valida",
+  "resetPeriod": "Ripristina ultimi 30 giorni",
+  "resetPage": "Torna alla prima pagina",
+  "keyIdOnly": "Inserisci l’ID della chiave API, non il token segreto.",
+  "resetKey": "Rimuovi il filtro chiave",
+  "agentModel": "Modello / ruolo",
+  "notRecorded": "Non registrato",
+  "tableHint": "Seleziona una riga per aprire i dettagli",
+  "openDetails": "Apri dettagli {type} · {id}",
+  "closeDetails": "Chiudi dettagli evento",
+  "overview": "Panoramica",
+  "identifiers": "Contesto e identificativi",
+  "eventPosition": "Evento {current} di {total} in questa pagina",
+  "previousEvent": "Evento precedente",
+  "nextEvent": "Evento successivo"
+}

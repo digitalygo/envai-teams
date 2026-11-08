@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 use App\Jobs\AI\PollImageGenerationRequest;
 use App\Jobs\AI\SubmitSynchronousImageGeneration;
+use App\Models\ApiKey;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
+use App\Models\Project;
 use App\Services\AI\Enums\GenerationStatus;
 use Illuminate\Support\Facades\Bus;
 
@@ -13,8 +15,17 @@ beforeEach(function (): void {
     Bus::fake();
 });
 
+function scopePollingRequest(ImageGenerationRequestRecord $record): void
+{
+    $project = Project::factory()->create();
+    $apiKey = ApiKey::factory()->for($project)->create();
+    $record->project_id = (string) $project->getKey();
+    $record->api_key_id = (string) $apiKey->getKey();
+}
+
 it('dispatches SubmitSynchronousImageGeneration for due accepted attempts with next_poll_at', function (): void {
     $record = new ImageGenerationRequestRecord;
+    scopePollingRequest($record);
     $record->model = 'vertex/google/nano-banana-2';
     $record->webhook_url = 'https://example.com/webhook';
     $record->provider = 'vertex';
@@ -51,6 +62,7 @@ it('dispatches SubmitSynchronousImageGeneration for due accepted attempts with n
 
 it('dispatches PollImageGenerationRequest for submitted upstream-async attempts', function (): void {
     $record = new ImageGenerationRequestRecord;
+    scopePollingRequest($record);
     $record->model = 'replicate/nano-banana';
     $record->webhook_url = 'https://example.com/webhook';
     $record->provider = 'replicate';
@@ -86,6 +98,7 @@ it('dispatches PollImageGenerationRequest for submitted upstream-async attempts'
 
 it('ignores accepted attempts with future next_poll_at', function (): void {
     $record = new ImageGenerationRequestRecord;
+    scopePollingRequest($record);
     $record->model = 'vertex/google/nano-banana-2';
     $record->webhook_url = 'https://example.com/webhook';
     $record->provider = 'vertex';
@@ -120,6 +133,7 @@ it('ignores accepted attempts with future next_poll_at', function (): void {
 
 it('ignores accepted attempts without next_poll_at', function (): void {
     $record = new ImageGenerationRequestRecord;
+    scopePollingRequest($record);
     $record->model = 'vertex/google/nano-banana-2';
     $record->webhook_url = 'https://example.com/webhook';
     $record->provider = 'vertex';
@@ -153,6 +167,7 @@ it('ignores accepted attempts without next_poll_at', function (): void {
 
 it('ignores superseded accepted attempts', function (): void {
     $record = new ImageGenerationRequestRecord;
+    scopePollingRequest($record);
     $record->model = 'vertex/google/nano-banana-2';
     $record->webhook_url = 'https://example.com/webhook';
     $record->provider = 'vertex';

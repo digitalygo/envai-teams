@@ -121,7 +121,7 @@ func TestLegacySnapshotNeverSubscribesDuringNewTurn(t *testing.T) {
 		t.Fatal(snapshot, subscriber, err)
 	}
 	cancel()
-	if err := c.StartTurn(context.Background(), "new work"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "new work"); err != nil {
 		t.Fatal(err)
 	}
 	close(provider.release)
@@ -159,7 +159,7 @@ func TestCurrentStreamAcksVersionAndKeepsWirePingCurrent(t *testing.T) {
 
 func protocolTestChat(t *testing.T, manager *Manager) *Chat {
 	t.Helper()
-	c, err := manager.GetOrCreate(context.Background(), testUserID, testWSPID, "cht_01J5ABCDEFGHJKMNPQRSTVWXYZ")
+	c, err := manager.GetOrCreate(context.Background(), testProjectID, testWSPID, "cht_01J5ABCDEFGHJKMNPQRSTVWXYZ")
 	if err != nil {
 		t.Fatal(err)
 	}

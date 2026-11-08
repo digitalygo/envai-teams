@@ -346,7 +346,8 @@ func TestManagedInboxProviderTracksConfiguredRequestAndServedModelSeparately(t *
 	provider := NewOpenRouterClient("test-key", server.URL)
 	provider.SetUsageRecorder(recorder, "managed-inbox-test")
 	ctx := usage.WithScope(context.Background(), usage.Scope{
-		UserID:      "user",
+		ProjectID:   "project",
+		APIKeyID:    "key",
 		WorkspaceID: "workspace",
 		OriginType:  "wiki_operation",
 		OriginID:    "operation",

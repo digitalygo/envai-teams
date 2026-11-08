@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
@@ -21,21 +22,25 @@ type TaskSnapshot struct {
 }
 
 type taskRecord struct {
+	executionCtx         context.Context
+	actorAPIKeyID        string
+	pendingActorAPIKeyID string
 	suppressNotification bool
 	description          string
 	agentName            string
 	job                  *delegatedJob
 	settled              bool
 	TaskSnapshot
-	broker *clienttools.Broker
-	cancel context.CancelFunc
+	broker          *clienttools.Broker
+	cancel          context.CancelFunc
+	cancelWithActor func(string)
 }
 
 func (c *Chat) startDetached(ctx context.Context, task orchestrator.DetachedTask) (orchestrator.DetachedExecution, error) {
 	if err := ctx.Err(); err != nil {
 		return orchestrator.DetachedExecution{}, err
 	}
-	taskCtx, cancel := context.WithCancel(context.Background())
+	taskCtx, cancel := context.WithCancel(auth.CopyReauthorization(ctx, c.lifecycleCtx))
 	broker := clienttools.NewBroker(c.signer, task.TaskID)
 	c.mu.Lock()
 	job := c.turnJobs[task.OriginTurnID]
@@ -49,7 +54,7 @@ func (c *Chat) startDetached(ctx context.Context, task orchestrator.DetachedTask
 		cancel()
 		return orchestrator.DetachedExecution{}, ErrDeliveryFull
 	}
-	if c.manager.isDraining() {
+	if c.manager.isDraining() || c.invalidated {
 		c.mu.Unlock()
 		cancel()
 		return orchestrator.DetachedExecution{}, ErrDraining
@@ -57,7 +62,7 @@ func (c *Chat) startDetached(ctx context.Context, task orchestrator.DetachedTask
 	if c.tasks == nil {
 		c.tasks = make(map[string]*taskRecord)
 	}
-	c.tasks[task.TaskID] = &taskRecord{TaskSnapshot: TaskSnapshot{TaskID: task.TaskID, OriginTurnID: task.OriginTurnID, ParentTaskID: task.ParentTaskID, Status: "running"}, broker: broker, cancel: cancel, job: job, description: task.Description, agentName: task.AgentName}
+	c.tasks[task.TaskID] = &taskRecord{executionCtx: auth.CopyReauthorization(ctx, c.lifecycleCtx), TaskSnapshot: TaskSnapshot{TaskID: task.TaskID, OriginTurnID: task.OriginTurnID, ParentTaskID: task.ParentTaskID, Status: "running"}, broker: broker, cancel: cancel, job: job, description: task.Description, agentName: task.AgentName}
 	if job != nil {
 		job.pending[task.TaskID] = true
 	}
@@ -139,23 +144,31 @@ func (c *Chat) Task(taskID string) (TaskSnapshot, bool) {
 }
 
 func (c *Chat) CancelTask(taskID string, subtree bool) bool {
+	ok, _ := c.CancelTaskWithActor(taskID, subtree, "")
+	return ok
+}
+func (c *Chat) CancelTaskWithActor(taskID string, subtree bool, actorAPIKeyID string) (bool, error) {
 	c.deliveryMu.Lock()
 	c.mu.Lock()
 	task, ok := c.tasks[taskID]
 	if !ok {
 		c.mu.Unlock()
 		c.deliveryMu.Unlock()
-		return false
+		return false, nil
 	}
 	var cancels []context.CancelFunc
 	var descendants []TaskSnapshot
 	for id, candidate := range c.tasks {
 		if id == taskID || (subtree && candidate.ParentTaskID == taskID) {
 			descendants = append(descendants, candidate.TaskSnapshot)
+			candidate.actorAPIKeyID = actorAPIKeyID
 			previousStatus := candidate.Status
 			candidate.Status = "cancelled"
 			if previousStatus == "running" {
-				if candidate.cancel != nil {
+				if candidate.cancelWithActor != nil {
+					taskCancel := candidate.cancelWithActor
+					cancels = append(cancels, func() { taskCancel(actorAPIKeyID) })
+				} else if candidate.cancel != nil {
 					cancels = append(cancels, candidate.cancel)
 				}
 			}
@@ -203,11 +216,11 @@ func (c *Chat) CancelTask(taskID string, subtree bool) bool {
 			}
 			target.mu.Unlock()
 			for _, id := range ids {
-				target.CancelTask(id, true)
+				_, _ = target.CancelTaskWithActor(id, true, actorAPIKeyID)
 			}
 		}
 	}
-	return true
+	return true, nil
 }
 
 func (c *Chat) interruptDetachedTasks() {

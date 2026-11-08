@@ -167,12 +167,12 @@ func TestDetachedExplicitCancellationAndAdmissionFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 			if admissionError {
-				if rt.CancelDetached(task.UserID, task.WorkspaceID, task.ChatID, task.TaskID) {
+				if rt.CancelDetached(task.ProjectID, task.WorkspaceID, task.ChatID, task.TaskID) {
 					t.Fatal("failed admission retained")
 				}
 				return
 			}
-			if !rt.CancelDetached(task.UserID, task.WorkspaceID, task.ChatID, task.TaskID) {
+			if !rt.CancelDetached(task.ProjectID, task.WorkspaceID, task.ChatID, task.TaskID) {
 				t.Fatal("task unavailable after parent terminal")
 			}
 			select {
@@ -217,7 +217,7 @@ func TestDetachedAccountingScopeAndErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			reporter := &detachedReporter{closeErr: tc.closeErr, summaryErr: tc.errorSummary, summary: usage.Summary{Status: tc.status}}
 			rt := &Runtime{usageReporter: reporter}
-			scope := usage.Scope{UserID: "u", WorkspaceID: "w", ChatID: "c", OriginType: "turn", OriginID: "child"}
+			scope := usage.Scope{ProjectID: "u", WorkspaceID: "w", ChatID: "c", OriginType: "turn", OriginID: "child"}
 			completion := Completion{}
 			rt.finishDetachedUsage(usage.WithScope(context.Background(), scope), &completion)
 			if completion.CostUnknown != tc.unknown || len(reporter.scopes) != 1 || reporter.scopes[0].OriginID != "child" {
@@ -320,7 +320,7 @@ func TestDetachedCapacityAndQueuedCancellation(t *testing.T) {
 	default:
 	}
 	for _, task := range tasks {
-		if !rt.CancelDetached(task.UserID, task.WorkspaceID, task.ChatID, task.TaskID) {
+		if !rt.CancelDetached(task.ProjectID, task.WorkspaceID, task.ChatID, task.TaskID) {
 			t.Fatal("cancel missing task")
 		}
 	}

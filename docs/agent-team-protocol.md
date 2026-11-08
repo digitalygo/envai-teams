@@ -32,10 +32,10 @@ These invariants hold across the whole protocol.
 - **Per-branch suspension.** A tool or approval suspends only the agent that
   raised it. Sibling agents keep streaming.
 - **The event stream is the source of truth for turn activity.** Messages,
-  cancel, steer and client-tool resolutions are reflected as events. Restore
-  and fork are HTTP-only context mutations in the current contract and emit no
-  dedicated event. Long-term recovery depends on persisted context because
-  replay retention is bounded.
+  cancel, steer, client-tool resolutions and scheduled wakeups are reflected
+  as events. Restore and fork are HTTP-only context mutations in the current
+  contract and emit no dedicated event. Long-term recovery depends on persisted
+  context because replay retention is bounded.
 - **A single monotonic sequence per resident runtime.** Positive `seq` values
   are the ordering authority for replayable events and are continuous across
   turns while the chat stays resident. Wire-only `ping` uses `seq: 0`. The
@@ -94,8 +94,8 @@ Every event uses one envelope.
 - `turn_id`: the orchestrator completion id of the turn; null for `ping`.
 - `agent`: the agent that produced the event. Null for `turn.*` events, `ping`,
   `approval.response` (which echoes the user, not an agent), and the chat-level
-  `chat.title.updated` event.
-- `type`: dotted namespace, see section 7.
+  `chat.title.updated` and `chat.cron.wakeup` events.
+- `type`: dotted namespace of lowercase segments that may contain underscores, see section 7.
 - `data`: payload specific to the `type`.
 
 ## 5. Chat and turn lifecycle
@@ -110,7 +110,15 @@ chat created (control plane) ──message──▶ turn in progress ──turn.
 ```
 
 - At most one active turn per chat. A message arriving while a turn is active
-  is rejected with `409 turn_in_progress`.
+  is rejected with `409 turn_in_progress`; an internal `same_chat` scheduled
+  wakeup is the one accepted alternative and joins the active turn instead of
+  opening a second one.
+- A turn can also be opened internally by a scheduled wakeup. The native `cron`
+  server tool creates schedules from inside a turn, the control plane owns and
+  delivers them, and the public messages API can neither create nor set the
+  source of a wakeup. `turn.started.source` is `cron` only when a wakeup opens
+  the turn; absence means a user message. Deployment, permissions and
+  reliability limits live in `docs/envai-aaas-cron.md`.
 - A turn opens when the gateway accepts a message and starts the orchestrator
   loop. It ends when the gateway emits exactly one terminal event after the
   orchestrator reaches its final state: `turn.completed`, `turn.cancelled`, or
@@ -175,7 +183,54 @@ POST /api/v1/atp/v3/chats/{chat_id}/messages
 The server emits `turn.started` with the message as the turn's input.
 Rejected with `409 turn_in_progress` when a turn is already in progress, and
 with `503 server_error` (code `gateway_draining`) while the gateway is
-draining for shutdown, in which case no turn starts.
+draining for shutdown, in which case no turn starts. When billing is enabled
+and the company wallet or a project or API key cap refuses the message, the
+response is a typed `402` with `{ "error": { "type": "billing_error",
+"code": ..., "details": { "notice": ... } } }`: distinct from `401`/`403`, it
+does not revoke the key, it never retries the message, and reads, SSE and
+Stop stay available. The refusal is also emitted as `billing.limit_reached`
+or `billing.credit_exhausted` with a null `turn_id` and the durable notice id
+as the event id, which callers must use for deduplication.
+
+### Scheduled wakeups
+
+Scheduled wakeups are internal and add no public message path and no public
+create endpoint. The control plane owns the finite schedule and the occurrence
+ledger, the gateway exposes the native `cron` server tool (`create`, `list`,
+`cancel`) to enabled agents, and each occurrence is delivered through an
+HMAC-signed private HTTP call under `/internal/v1/crons/*` that the edge blocks
+with `404` and that is absent from `openapi.yaml`. The wakeup is never
+addressable through `POST /api/v1/atp/v3/chats/{chat_id}/messages` or any other
+public endpoint, and its internal admission is idempotent per occurrence.
+
+- `same_chat` delivers into the origin chat. When a turn is active the wakeup
+  is injected into it and emits only `chat.cron.wakeup` with
+  `dispatch_mode: "turn_injected"`, never a second `turn.started`; otherwise it
+  opens a new turn with `turn.started.source: "cron"`.
+- `new_chat` creates one fresh chat per occurrence in the same workspace, bound
+  to the team explicitly inherited from the origin chat, with empty history and
+  never a fork.
+- The prompt reaches the orchestrator as the turn input or as a synthetic
+  message at the next safe point. The `input` and `source` of an already active
+  turn are never rewritten. When a wakeup opens a new idle turn
+  (`turn_started`), the schedule's origin project API key must still be active
+  and is recorded as the immutable turn payer; when a `same_chat` wakeup joins
+  an active turn (`turn_injected`) started by another key of the same project,
+  the active turn keeps its existing payer, `input`, and `source` while the
+  schedule's origin key is recorded separately as the wakeup action actor, and
+  both keys must be active at admission.
+- A human message during an active turn still answers `409 turn_in_progress`.
+- Usage and cost of a cron turn follow section 8: an unknown provider cost
+  stays `null` and is never defaulted to zero or presented as billing.
+
+Each accepted occurrence emits one `chat.cron.wakeup` event (section 7); the
+turn still opens or joins the usual lifecycle and ends with the usual terminal
+event. Both `chat.cron.wakeup` and `turn.started.source` are optional additive
+`v: 3` surface: clients that do not know them ignore them. Manual management is
+limited to control-plane list, detail, update and delete under
+`/api/v1/workspaces/{workspace_id}/crons`. The deployment steps, the finite
+limits and the explicit reliability limits are documented in
+`docs/envai-aaas-cron.md`.
 
 ### Stream events
 
@@ -282,7 +337,7 @@ Copies conversation context from the source chat into the destination chat.
 The client creates the destination chat first through the control plane
 (`POST /api/v1/workspaces/{workspace_id}/chats`), choosing the team there. The
 gateway validates that the destination chat exists, belongs to the same
-workspace and user, and has no history and no active turn. The source must also
+workspace and project, and has no history and no active turn. The source must also
 be idle; an active source turn answers `409`, while destination validation
 violations answer `422`.
 
@@ -293,15 +348,17 @@ The two chats evolve independently afterwards.
 ### Capabilities
 
 Returns protocol metadata and positive feature discovery. The current Envai
-`alpha` response advertises exactly the 18 event types the gateway emits:
-`ping`, `turn.started`, `chat.title.updated`, `turn.completed`, `turn.cancelled`,
+`alpha` response advertises exactly the 21 event types the gateway emits:
+`ping`, `turn.started`, `chat.title.updated`, `chat.cron.wakeup`,
+`billing.limit_reached`, `billing.credit_exhausted`,
+`turn.completed`, `turn.cancelled`,
 `turn.failed`, `turn.steered`, `agent.started`, `agent.text.delta`,
 `agent.text.done`, `agent.delegated`, `agent.tool.start`, `agent.tool.complete`,
 `agent.tool.request`, `agent.tool.result`, `agent.context.compacting`,
 `agent.context.compacted` and `agent.done`. `families` contains `turn`, `agent`
 and `chat`, and `features` lists `replay`, `fork`, `restore`, `ping`,
-`background_delegation`, `client_tools` and `chat_title`, plus the enabled
-attachment and original-source features; `steer` and `approval`
+`background_delegation`, `client_tools`, `chat_title` and `cron`, plus the
+enabled attachment and original-source features; `steer` and `approval`
 are notably absent even though `turn.steered` and the `approval.*` shapes exist
 in the schema. Clients must use `features` to enable optional behavior, treat
 `event_types` as the current emitted union rather than a parser allowlist, and
@@ -309,13 +366,16 @@ never infer approval support from event names alone.
 
 ## 7. Events
 
-`events.json` declares 29 event types. The current gateway emits and advertises
-18 of them; the other declared types are reserved and schema-valid but not
+`events.json` declares 32 event types. The current gateway emits and advertises
+21 of them; the other declared types are reserved and schema-valid but not
 emitted. The sections below describe the full taxonomy.
 
 ### Chat and turn
 
-- `turn.started`: `{ turn_id, input }`. The user message is the turn trigger.
+- `turn.started`: `{ turn_id, input, source? }`. The message that triggered the
+  turn is the `input`. `source` is `cron` only when a scheduled wakeup opened
+  the turn; absence means a user message, and the public messages API cannot
+  set the field. An injected wakeup emits no second `turn.started`.
 - `turn.completed`: `{ turn_id, usage, cost, chat_usage, chat_cost, finish_reason }`
 - `turn.cancelled`: `{ turn_id, reason, usage, cost, chat_usage, chat_cost }`
 - `turn.failed`: `{ turn_id, code, message, usage, cost, chat_usage, chat_cost }`
@@ -324,7 +384,28 @@ emitted. The sections below describe the full taxonomy.
   is null, `turn_id` is the current turn, and `title` is a nonblank single-line
   string of at most 255 Unicode code points. The event is emitted during the
   turn after the write succeeds and never for an unchanged title.
+- `chat.cron.wakeup`: `{ cron_id, occurrence_id, scheduled_at, delivered_at,
+  prompt, target_mode, dispatch_mode }`. A scheduled occurrence was accepted.
+  `agent` is null, `seq` is positive and `turn_id` is the real target turn.
+  `target_mode` is `same_chat` or `new_chat`; `dispatch_mode` is `turn_started`
+  when the wakeup opened the new turn and `turn_injected` when it joined the
+  active one. The prompt is a stream field only: the durable trace keeps the
+  identifiers and times without it.
 - `ping`: `{}`
+- `billing.limit_reached`: `{ reason, scope, currency, reset_at?, amount?,
+  remaining? }`. A project or API key spend cap refused paid work. `agent` is
+  null; `turn_id` is null when the refusal happened before the turn was
+  admitted and the real turn id when the refusal hit a running turn. `amount`
+  and `remaining` describe the refusal's own scope only; `reset_at` is null for
+  a lifetime cap. The event never replaces the single terminal event of an
+  admitted turn. `reason` is `limit_reached`, `limit_insufficient` or
+  `limit_reserved`.
+- `billing.credit_exhausted`: `{ reason, scope, currency }`. Company credit
+  refused paid work. Carries no amounts: the company balance and sibling
+  consumption are never exposed on the stream. `agent` is null and `turn_id`
+  follows the same pre-turn and mid-turn rule as `billing.limit_reached`.
+  `reason` is `financial_review_required`, `credit_exhausted`,
+  `credit_reserved`, `credit_insufficient` or `credit_unavailable`.
 
 Known payloads validate strictly; an unknown `type` still validates as a plain
 envelope. `Usage` is mandatory on every event that carries it; its provider cost may be unknown,
@@ -476,9 +557,9 @@ strings). The client verifies with the public key from
 
 ### Client tool registration and permissions
 
-Client tools are **user-scoped resources** registered by the caller on the
+Client tools are **project-scoped resources** registered by the caller on the
 control plane (`POST /api/v1/tools`) and shared across every workspace of the
-owner. A tool carries a name, JSON Schema parameters, description, and an
+project. A tool carries a name, JSON Schema parameters, description, and an
 optional timeout (default 120s). Once registered, the tool is assigned to
 agents through `agent_definition.external_tools_enabled`, an array of
 `AgentTool` objects. Each object requires at least
@@ -487,7 +568,7 @@ agents through `agent_definition.external_tools_enabled`, an array of
 An agent sees a client tool only when:
 
 1. An object in `agent_definition.external_tools_enabled` has the tool name, and
-2. The owning user has registered that tool in their `user_tools` registry.
+2. The owning project has registered that tool in its `project_tools` registry.
 
 The external tools list is the sole authorization mechanism for client tools:
 if `coder` has `send_email`, instances of that agent definition can call it.
@@ -600,7 +681,7 @@ POST /api/v1/atp/v3/chats/{chat_id}/fork
 
 The gateway validates:
 
-- The destination chat exists, belongs to the same workspace and user.
+- The destination chat exists, belongs to the same workspace and project.
 - The destination chat has no history and no active turn.
 
 After a successful fork, sending the first message to the destination starts
@@ -618,9 +699,11 @@ Three rules keep the protocol evolvable.
    deprecation window.
 
 `GET /api/v1/atp/v3/capabilities` tells a client which families and features a server
-emits, so it adapts without guessing. The base response lists 18 turn, agent and chat
-event types and the features `replay`, `fork`, `restore`, `ping`,
-`background_delegation`, `client_tools` and `chat_title`. Contract 3 adds the seven native task and delivery events and six features documented below. When the corresponding
+emits, so it adapts without guessing. The base response lists the current turn,
+agent, chat and billing events, including cron wakeups, and features `replay`,
+`fork`, `restore`, `ping`, `background_delegation`, `client_tools`, `chat_title`
+and `cron`. Native task opt-in adds the task and delivery events and features
+listed below. When the corresponding
 pipelines are enabled it also lists `chat_attachments`,
 `chat_attachment_originals` and `wiki_original_sources`; declaration-only types
 in `events.json` are valid but not advertised.
@@ -628,7 +711,7 @@ in `events.json` are valid but not advertised.
 ## 17. Sequence examples
 
 The sequences below are normative protocol examples. The current gateway emits
-only the 18 types listed in section 7; for example it does not emit
+only the 19 types listed in section 7; for example it does not emit
 `agent.plan` or the approval family. The blocks omit `ping` and the first-turn
 `chat.title.updated` unless they are the subject.
 
@@ -640,6 +723,22 @@ agent.started { role: "orchestrator" }
 agent.plan { plan: "..." }
 agent.text.delta { delta: "..." }
 agent.text.delta { delta: "..." }
+agent.text.done { text: "..." }
+agent.done { status: "completed", usage: {...} }
+turn.completed { usage: {...} }
+```
+
+### Scheduled wakeup
+
+A scheduled wakeup opened by the native `cron` server tool. The wakeup event
+follows `turn.started` and carries the real target ids. When a `same_chat`
+wakeup joins an active turn instead, only the wakeup event is emitted, with
+`dispatch_mode: "turn_injected"`, and there is no second `turn.started`.
+
+```text
+turn.started { turn_id: "cmpl_...", input: "...", source: "cron" }
+chat.cron.wakeup { cron_id: "cron_...", occurrence_id: "occ_...", scheduled_at: "...", delivered_at: "...", prompt: "...", target_mode: "same_chat", dispatch_mode: "turn_started" }
+agent.started { role: "orchestrator" }
 agent.text.done { text: "..." }
 agent.done { status: "completed", usage: {...} }
 turn.completed { usage: {...} }
@@ -676,7 +775,7 @@ agent.tool.request { call_id: "...", tool_name: "lookup_order", kind: "client", 
 agent.tool.result { call_id: "...", output: "..." }   // echoed from tool-output
 ```
 
-### Fork
+### Fork sequence
 
 ```text
 POST /api/v1/atp/v3/chats/cht_src/fork { "destination_chat_id": "cht_dst" }
@@ -690,7 +789,7 @@ agent.started { role: "orchestrator" }
 
 ## Durable terminal metadata on completion GET
 
-The existing owner/workspace/chat-scoped completion GET may include `terminal_snapshot`: an immutable object with `event_id`, `occurred_at`, `event_type` (`turn.completed`, `turn.cancelled` or `turn.failed`) and `data`. Legacy records may omit it or return null. The data is terminal metadata only: `turn_id`, usage/cost, optional chat lifetime totals (`chat_usage`, `chat_cost`) and the applicable finish reason, cancellation reason or sanitized failure code/message. The chat totals use ATP usage fields with nullable USD costs and are frozen before the journal write, like the rest of the terminal data. Older crash-recovered snapshots may omit chat totals or have a smaller metadata set. The snapshot is not an ATP replay envelope and does not contain or recover assistant response text, input text or streamed deltas.
+The existing project/workspace/chat-scoped completion GET may include `terminal_snapshot`: an immutable object with `event_id`, `occurred_at`, `event_type` (`turn.completed`, `turn.cancelled` or `turn.failed`) and `data`. Legacy records may omit it or return null. The data is terminal metadata only: `turn_id`, usage/cost, optional chat lifetime totals (`chat_usage`, `chat_cost`) and the applicable finish reason, cancellation reason or sanitized failure code/message. The chat totals use ATP usage fields with nullable USD costs and are frozen before the journal write, like the rest of the terminal data. Older crash-recovered snapshots may omit chat totals or have a smaller metadata set. The snapshot is not an ATP replay envelope and does not contain or recover assistant response text, input text or streamed deltas.
 
 Late provider-cost reconciliation can advance the completion's current `usage_cost.revision` and `cost_usd` without altering snapshot identity, occurrence time or data. Read current costs from the completion, not from the immutable historical snapshot. For a tracked scope, legacy `cost_usd` is populated only for a complete USD-only total, or zero for a closed scope with no invocations; pending and non-USD/mixed-currency totals remain null. Historical records without a tracked scope preserve their existing legacy value. No currency conversion or customer charge is implied.
 
@@ -710,7 +809,7 @@ and response schemas remain in [OpenAPI](../packages/contracts/openapi.yaml).
 client-tool broker and accounting scope. The parent turn can finish while that task
 continues. Foreground delegation still waits. Whether the caller waits is separate
 from scheduler concurrency. The optional `scheduling` value is `parallel` (default)
-or `sequential`. Sequential detached tasks serialize within the same user/chat;
+or `sequential`. Sequential detached tasks serialize within the same project/chat;
 parallel tasks can coexist. The shared limits are eight running and forty admitted
 tasks. This is not a FIFO workflow phase scheduler. Cancel of a turn affects its foreground work; use
 `POST /chats/{chat_id}/tasks/{task_id}/cancel` with `{"subtree": true}` to cancel a
@@ -727,7 +826,7 @@ available after the parent terminal. A final `task.completed`, `task.failed` or
 appended to the old terminal turn, and task usage is accounted separately.
 
 `POST /chats/{chat_id}/delegations` invokes the team bound to an existing target
-chat in the same owner and workspace scope. It takes `workspace_id`, `event_id`,
+chat in the same project and workspace scope. It takes `workspace_id`, `event_id`,
 `origin_turn_id`, `target_chat_id` and `prompt`, and returns the task and target turn
 IDs. The returned `task_id` identifies the entire delegated job, while `turn_id`
 identifies only the initial target coordinator turn. An active target returns 409;
@@ -770,7 +869,7 @@ effective boolean for an existing event ID returns 409.
 `POST /chats/{chat_id}/deliveries` accepts external workflow results with
 `workspace_id`, `event_id`, `task_id`, `status` and `output`, with optional
 `origin_turn_id` and `strict_model`. With `originless_deliveries`, omission of the
-origin permits the first notification in a newly created owned chat. When supplied,
+origin permits the first notification in a newly created project chat. When supplied,
 the origin must be known to this resident chat. Strict model true requires the
 configured root model when the delivery is admitted; a referenced strict origin
 cannot be downgraded by false or omission. An unavailable model fails the receipt

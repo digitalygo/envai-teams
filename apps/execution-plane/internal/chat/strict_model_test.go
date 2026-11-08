@@ -71,9 +71,9 @@ func TestStrictModelRejectsUnavailableBeforeChatAdmission(t *testing.T) {
 	for _, prepared := range []bool{false, true} {
 		var err error
 		if prepared {
-			err = c.StartPreparedTurnWithModelPolicy(context.Background(), attachments.Prepared{Input: "prepared request", TurnID: "prepared_turn"}, true)
+			err = c.StartPreparedTurnWithModelPolicy(testAuthContext(), attachments.Prepared{ProjectID: testProjectID, APIKeyID: testAPIKeyID, Input: "prepared request", TurnID: "prepared_turn"}, true)
 		} else {
-			err = c.StartTurnWithModelPolicy(context.Background(), "strict request", true)
+			err = c.StartTurnWithModelPolicy(testAuthContext(), "strict request", true)
 		}
 		if !errors.Is(err, orchestrator.ErrStrictModelUnavailable) {
 			t.Fatalf("prepared=%v error=%v", prepared, err)
@@ -85,7 +85,7 @@ func TestStrictModelRejectsUnavailableBeforeChatAdmission(t *testing.T) {
 	if history != 0 || turns != 0 || c.TurnInProgress() || len(c.Replay(0)) != 0 || len(recording.models()) != 0 {
 		t.Fatalf("strict rejection admitted work: history=%d turns=%d provider=%v", history, turns, recording.models())
 	}
-	if err := c.StartTurn(context.Background(), "legacy request"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "legacy request"); err != nil {
 		t.Fatal(err)
 	}
 	waitNative(t, func() bool { return !c.TurnInProgress() })
@@ -102,7 +102,7 @@ func TestStrictModelSelectsConfiguredModelInsteadOfCachedFallback(t *testing.T) 
 	if c.model != "legacy-fallback" {
 		t.Fatalf("fixture does not exercise cached fallback: %q", c.model)
 	}
-	if err := c.StartPreparedTurnWithModelPolicy(context.Background(), attachments.Prepared{Input: "prepared strict request", TurnID: "prepared_turn"}, true); err != nil {
+	if err := c.StartPreparedTurnWithModelPolicy(testAuthContext(), attachments.Prepared{ProjectID: testProjectID, APIKeyID: testAPIKeyID, Input: "prepared strict request", TurnID: "prepared_turn"}, true); err != nil {
 		t.Fatal(err)
 	}
 	waitNative(t, func() bool { return !c.TurnInProgress() })
@@ -118,12 +118,12 @@ func TestStrictModelNativeWakeRetainsOlderOriginPolicy(t *testing.T) {
 			p := newOKProvider()
 			m, resolver, recording := newStrictChatManager(t, p, true)
 			c := getTestChat(t, m)
-			if err := c.StartTurnWithModelPolicy(context.Background(), "strict origin", true); err != nil {
+			if err := c.StartTurnWithModelPolicy(testAuthContext(), "strict origin", true); err != nil {
 				t.Fatal(err)
 			}
 			origin := c.TurnID()
 			waitNative(t, func() bool { return !c.TurnInProgress() })
-			if err := c.StartTurnWithModelPolicy(context.Background(), "unrelated legacy", false); err != nil {
+			if err := c.StartTurnWithModelPolicy(testAuthContext(), "unrelated legacy", false); err != nil {
 				t.Fatal(err)
 			}
 			waitNative(t, func() bool { return !c.TurnInProgress() })
@@ -132,7 +132,7 @@ func TestStrictModelNativeWakeRetainsOlderOriginPolicy(t *testing.T) {
 			beforeHistory := len(c.history)
 			c.mu.Unlock()
 			d := Delivery{EventID: "strict_wake", OriginTurnID: origin, TaskID: "workflow", Status: "completed", Output: "full result"}
-			if _, err := c.Deliver(context.Background(), d); err != nil {
+			if _, err := c.Deliver(testAuthContext(), d); err != nil {
 				t.Fatal(err)
 			}
 			waitNative(t, func() bool {
@@ -165,7 +165,7 @@ func TestStrictModelDelegationPreflightRollsBackAndDeduplicatesPolicy(t *testing
 	originTurn := nativeOrigin(t, origin)
 	notify := false
 	d := Delegation{EventID: "strict_delegation", OriginTurnID: originTurn, TargetChatID: "strict_target", Prompt: "target request", StrictModel: true, NotifyOrigin: &notify}
-	if _, err := m.Delegate(context.Background(), testUserID, testWSPID, testChatID, d); !errors.Is(err, orchestrator.ErrStrictModelUnavailable) {
+	if _, err := m.Delegate(testAuthContext(), testProjectID, testWSPID, testChatID, d); !errors.Is(err, orchestrator.ErrStrictModelUnavailable) {
 		t.Fatalf("preflight=%v", err)
 	}
 	target, _ := m.Get(d.TargetChatID)
@@ -179,17 +179,17 @@ func TestStrictModelDelegationPreflightRollsBackAndDeduplicatesPolicy(t *testing
 		t.Fatalf("strict rejection leaked admission: tasks=%d history=%d jobs=%d models=%v", tasks, history, jobs, recording.models())
 	}
 	resolver.setAvailable(true)
-	receipt, err := m.Delegate(context.Background(), testUserID, testWSPID, testChatID, d)
+	receipt, err := m.Delegate(testAuthContext(), testProjectID, testWSPID, testChatID, d)
 	if err != nil {
 		t.Fatal(err)
 	}
 	waitNative(t, func() bool { task, _ := origin.Task(receipt.TaskID); return task.Status == "completed" })
-	duplicate, err := m.Delegate(context.Background(), testUserID, testWSPID, testChatID, d)
+	duplicate, err := m.Delegate(testAuthContext(), testProjectID, testWSPID, testChatID, d)
 	if err != nil || duplicate != receipt {
 		t.Fatalf("duplicate=%+v %v", duplicate, err)
 	}
 	d.StrictModel = false
-	if _, err := m.Delegate(context.Background(), testUserID, testWSPID, testChatID, d); !errors.Is(err, ErrDeliveryConflict) {
+	if _, err := m.Delegate(testAuthContext(), testProjectID, testWSPID, testChatID, d); !errors.Is(err, ErrDeliveryConflict) {
 		t.Fatalf("strict policy change accepted as retry: %v", err)
 	}
 	models := recording.models()
@@ -207,7 +207,7 @@ func TestStrictModelDelegationSynthesisKeepsPolicy(t *testing.T) {
 			origin := getTestChat(t, m)
 			originTurn := nativeOrigin(t, origin)
 			notify := false
-			receipt, err := m.Delegate(context.Background(), testUserID, testWSPID, testChatID, Delegation{EventID: "strict_job", OriginTurnID: originTurn, TargetChatID: "job_target", Prompt: "job request", StrictModel: true, NotifyOrigin: &notify})
+			receipt, err := m.Delegate(testAuthContext(), testProjectID, testWSPID, testChatID, Delegation{EventID: "strict_job", OriginTurnID: originTurn, TargetChatID: "job_target", Prompt: "job request", StrictModel: true, NotifyOrigin: &notify})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -239,15 +239,15 @@ func TestStrictModelPreparedReplayRejectsChangedPolicy(t *testing.T) {
 			m, _, recording := newStrictChatManager(t, p, true)
 			c := getTestChat(t, m)
 			defer close(p.release)
-			input := attachments.Prepared{Input: "prepared request", TurnID: "same_prepared_turn"}
-			if err := c.StartPreparedTurnWithModelPolicy(context.Background(), input, initialStrict); err != nil {
+			input := attachments.Prepared{ProjectID: testProjectID, APIKeyID: testAPIKeyID, Input: "prepared request", TurnID: "same_prepared_turn"}
+			if err := c.StartPreparedTurnWithModelPolicy(testAuthContext(), input, initialStrict); err != nil {
 				t.Fatal(err)
 			}
 			waitForCall(t, p, 1)
-			if err := c.StartPreparedTurnWithModelPolicy(context.Background(), input, initialStrict); err != nil {
+			if err := c.StartPreparedTurnWithModelPolicy(testAuthContext(), input, initialStrict); err != nil {
 				t.Fatalf("same policy replay=%v", err)
 			}
-			if err := c.StartPreparedTurnWithModelPolicy(context.Background(), input, !initialStrict); !errors.Is(err, ErrModelPolicyConflict) {
+			if err := c.StartPreparedTurnWithModelPolicy(testAuthContext(), input, !initialStrict); !errors.Is(err, ErrModelPolicyConflict) {
 				t.Fatalf("changed policy replay=%v", err)
 			}
 			if len(recording.models()) != 1 {
@@ -264,15 +264,15 @@ func TestExecutionPolicyPreparedReplayRejectsModeChange(t *testing.T) {
 			m, _, recording := newStrictChatManager(t, p, true)
 			c := getTestChat(t, m)
 			defer close(p.release)
-			input := attachments.Prepared{Input: "prepared request", TurnID: "same_prepared_turn"}
-			if err := c.StartPreparedTurnWithExecutionPolicy(context.Background(), input, true, native); err != nil {
+			input := attachments.Prepared{ProjectID: testProjectID, APIKeyID: testAPIKeyID, Input: "prepared request", TurnID: "same_prepared_turn"}
+			if err := c.StartPreparedTurnWithExecutionPolicy(testAuthContext(), input, true, native); err != nil {
 				t.Fatal(err)
 			}
 			waitForCall(t, p, 1)
-			if err := c.StartPreparedTurnWithExecutionPolicy(context.Background(), input, true, native); err != nil {
+			if err := c.StartPreparedTurnWithExecutionPolicy(testAuthContext(), input, true, native); err != nil {
 				t.Fatalf("same policy replay=%v", err)
 			}
-			if err := c.StartPreparedTurnWithExecutionPolicy(context.Background(), input, true, !native); !errors.Is(err, ErrExecutionPolicyConflict) {
+			if err := c.StartPreparedTurnWithExecutionPolicy(testAuthContext(), input, true, !native); !errors.Is(err, ErrExecutionPolicyConflict) {
 				t.Fatalf("changed execution replay=%v", err)
 			}
 			if len(recording.models()) != 1 {
@@ -287,7 +287,7 @@ func TestExecutionPolicyStartTurnPreservesStrictModel(t *testing.T) {
 		p := newOKProvider()
 		m, _, recording := newStrictChatManager(t, p, true)
 		c := getTestChat(t, m)
-		if err := c.StartTurnWithExecutionPolicy(context.Background(), "strict request", true, native); err != nil {
+		if err := c.StartTurnWithExecutionPolicy(testAuthContext(), "strict request", true, native); err != nil {
 			t.Fatal(err)
 		}
 		turnID := c.TurnID()

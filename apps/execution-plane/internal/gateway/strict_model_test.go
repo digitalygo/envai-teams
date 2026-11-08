@@ -40,7 +40,7 @@ func strictMessage(a *api, body, idempotencyKey string) *httptest.ResponseRecord
 	router := chi.NewRouter()
 	router.Post("/api/v1/atp/v3/chats/{chat_id}/messages", a.messagesChat)
 	req := v3TestRequest("POST", "/api/v1/atp/v3/chats/cht_1/messages", strings.NewReader(body))
-	req = req.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+	req = req.WithContext(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
 	if idempotencyKey != "" {
 		req.Header.Set("Idempotency-Key", idempotencyKey)
 	}
@@ -56,7 +56,7 @@ func TestStrictMessagesRejectUnavailableModelBeforeInference(t *testing.T) {
 		if prepared {
 			key = "stable"
 			a.messageInputs = attachmentPrepareFunc(func(_ context.Context, r attachments.Request) (attachments.Prepared, error) {
-				return attachments.Prepared{StrictModel: r.StrictModel, InputID: "input", TurnID: "cmpl_prepared", Message: r.Message, Input: r.Message}, nil
+				return attachments.Prepared{ProjectID: "prj_test", APIKeyID: "key_test", StrictModel: r.StrictModel, InputID: "input", TurnID: "cmpl_prepared", Message: r.Message, Input: r.Message}, nil
 			})
 		}
 		rec := strictMessage(a, `{"message":"must stay configured","strict_model":true}`, key)
@@ -96,16 +96,16 @@ func TestStrictModelOptInAndObservableSelection(t *testing.T) {
 
 func TestStrictDelegationRejectsUnavailableTargetBeforeInference(t *testing.T) {
 	a, manager, provider := newStrictAPI(t, false)
-	origin, err := manager.GetOrCreate(context.Background(), "usr_1", "wsp_1", "cht_1")
+	origin, err := manager.GetOrCreate(context.Background(), "prj_test", "wsp_1", "cht_1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := origin.StartTurn(context.Background(), "origin"); err != nil {
+	if err := origin.StartTurn(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}), "origin"); err != nil {
 		t.Fatal(err)
 	}
 	waitForGatewayEvent(t, manager, orchestrator.EventTurnCompleted)
 	body, _ := json.Marshal(map[string]any{"workspace_id": "wsp_1", "event_id": "strict_job", "origin_turn_id": origin.TurnID(), "target_chat_id": "cht_2", "prompt": "exact model", "strict_model": true, "notify_origin": false})
-	rec := nativeRequest(a, "POST", "/api/v1/atp/v3/chats/cht_1/delegations", string(body), "usr_1")
+	rec := nativeRequest(a, "POST", "/api/v1/atp/v3/chats/cht_1/delegations", string(body), "prj_test")
 	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "strict_model_unavailable") {
 		t.Fatalf("delegation=%d %s", rec.Code, rec.Body.String())
 	}
@@ -121,7 +121,7 @@ func TestStrictDelegationRejectsUnavailableTargetBeforeInference(t *testing.T) {
 func TestStrictModelReplaysMatchingAcceptedMessagePolicy(t *testing.T) {
 	a, _, provider := newStrictAPI(t, false)
 	a.messageInputs = attachmentPrepareFunc(func(_ context.Context, r attachments.Request) (attachments.Prepared, error) {
-		return attachments.Prepared{StrictModel: r.StrictModel, InputID: "input", TurnID: "cmpl_previous", Message: r.Message, Input: r.Message, Accepted: true}, nil
+		return attachments.Prepared{ProjectID: "prj_test", APIKeyID: "key_test", StrictModel: r.StrictModel, InputID: "input", TurnID: "cmpl_previous", Message: r.Message, Input: r.Message, Accepted: true}, nil
 	})
 	rec := strictMessage(a, `{"message":"already admitted","strict_model":true}`, "stable")
 	if rec.Code != 202 || !strings.Contains(rec.Body.String(), "cmpl_previous") || provider.count.Load() != 0 {
@@ -148,7 +148,7 @@ func TestStrictModelRejectsMalformedBoolean(t *testing.T) {
 	if rec := strictMessage(a, `{"message":"run","strict_model":"yes"}`, ""); rec.Code != 400 {
 		t.Fatalf("malformed strict flag=%d %s", rec.Code, rec.Body.String())
 	}
-	if rec := nativeRequest(a, "POST", "/api/v1/atp/v3/chats/cht_1/delegations", `{"strict_model":"yes"}`, "usr_1"); rec.Code != 400 {
+	if rec := nativeRequest(a, "POST", "/api/v1/atp/v3/chats/cht_1/delegations", `{"strict_model":"yes"}`, "prj_test"); rec.Code != 400 {
 		t.Fatalf("malformed delegation strict flag=%d %s", rec.Code, rec.Body.String())
 	}
 }

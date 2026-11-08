@@ -20,7 +20,21 @@ final class PreserveWikiRawDescriptionWhitespace
 
     public function handle(Request $request, Closure $next): Response
     {
-        if (! $request->isMethod('POST') || ! $request->is(self::PATH) || ! $request->isJson()) {
+        if (! $request->isJson()) {
+            return $next($request);
+        }
+
+        if ($this->isProjectSkillRequest($request)) {
+            $payload = json_decode($request->getContent(), true);
+
+            if (is_array($payload) && array_key_exists('content', $payload)) {
+                $request->merge(['content' => $payload['content']]);
+            }
+
+            return $next($request);
+        }
+
+        if (! $request->isMethod('POST') || ! $request->is(self::PATH)) {
             return $next($request);
         }
 
@@ -42,5 +56,11 @@ final class PreserveWikiRawDescriptionWhitespace
         $request->merge(['arguments' => $arguments]);
 
         return $next($request);
+    }
+
+    private function isProjectSkillRequest(Request $request): bool
+    {
+        return in_array($request->method(), ['POST', 'PUT'], true)
+            && preg_match('/\Aapi\/v1\/projects\/[^\/]+\/skills(?:\/[^\/]+)?\z/D', $request->path()) === 1;
     }
 }

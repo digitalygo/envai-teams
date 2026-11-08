@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/billing"
 )
 
 type Message struct {
@@ -63,6 +64,7 @@ type ProviderResponse struct {
 	InvocationID         string
 	InputTokensObserved  *int
 	OutputTokensObserved *int
+	SettlementNotices    []billing.Notice
 }
 
 // Provider is the LLM contract consumed by the runtime loop.

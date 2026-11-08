@@ -3,10 +3,9 @@
 declare(strict_types=1);
 
 use App\Models\User;
-use App\Models\Workspace;
-use App\Services\Auth\ApiKeyService;
 use Illuminate\Support\Str;
 use Tests\Support\FakeFilesystemHttpFake;
+use Tests\Support\WikiFixtures;
 
 beforeEach(function (): void {
     config()->set('envai.fake_filesystem.api_url', 'http://vfs.test');
@@ -16,8 +15,7 @@ beforeEach(function (): void {
 
 describe('Convert workspace file to pdf endpoint', function (): void {
     it('converts supported extensions through the fake filesystem service', function (string $path, string $expectedFilename): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         $fake = new FakeFilesystemHttpFake(
             [$prefix.$path => "# Guide\n\nBody."],
@@ -25,7 +23,7 @@ describe('Convert workspace file to pdf endpoint', function (): void {
         );
         $fake->pdfFixture = $this->pdfFixture;
 
-        $response = $this->actingAs($user)->postJson(
+        $response = $this->withToken($token)->postJson(
             "/api/v1/workspaces/{$workspace->getKey()}/files/convert-to-pdf",
             ['path' => $path],
         );
@@ -62,13 +60,12 @@ describe('Convert workspace file to pdf endpoint', function (): void {
     ]);
 
     it('sanitizes unsafe characters from the pdf attachment filename', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         $fake = new FakeFilesystemHttpFake([$prefix.'/wiki/we"ird.md' => '# Weird'], [$prefix, $prefix.'/wiki']);
         $fake->pdfFixture = $this->pdfFixture;
 
-        $this->actingAs($user)->postJson(
+        $this->withToken($token)->postJson(
             "/api/v1/workspaces/{$workspace->getKey()}/files/convert-to-pdf",
             ['path' => '/wiki/we"ird.md'],
         )
@@ -77,13 +74,12 @@ describe('Convert workspace file to pdf endpoint', function (): void {
     });
 
     it('accepts uppercase source extensions', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         $fake = new FakeFilesystemHttpFake([$prefix.'/README.MD' => '# Readme'], [$prefix]);
         $fake->pdfFixture = $this->pdfFixture;
 
-        $this->actingAs($user)->postJson(
+        $this->withToken($token)->postJson(
             "/api/v1/workspaces/{$workspace->getKey()}/files/convert-to-pdf",
             ['path' => '/README.MD'],
         )
@@ -92,11 +88,10 @@ describe('Convert workspace file to pdf endpoint', function (): void {
     });
 
     it('rejects unsupported extensions without vfs calls', function (string $path): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $fake = new FakeFilesystemHttpFake;
 
-        $this->actingAs($user)->postJson(
+        $this->withToken($token)->postJson(
             "/api/v1/workspaces/{$workspace->getKey()}/files/convert-to-pdf",
             ['path' => $path],
         )
@@ -108,12 +103,11 @@ describe('Convert workspace file to pdf endpoint', function (): void {
     })->with(['/image.png', '/page.html', '/doc.docx']);
 
     it('maps a missing file to 404 without a convert call', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         $fake = new FakeFilesystemHttpFake([], [$prefix]);
 
-        $this->actingAs($user)->postJson(
+        $this->withToken($token)->postJson(
             "/api/v1/workspaces/{$workspace->getKey()}/files/convert-to-pdf",
             ['path' => '/absent.md'],
         )
@@ -125,12 +119,11 @@ describe('Convert workspace file to pdf endpoint', function (): void {
     });
 
     it('maps a directory to 409 without a convert call', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         $fake = new FakeFilesystemHttpFake([], [$prefix, $prefix.'/docs.md']);
 
-        $this->actingAs($user)->postJson(
+        $this->withToken($token)->postJson(
             "/api/v1/workspaces/{$workspace->getKey()}/files/convert-to-pdf",
             ['path' => '/docs.md'],
         )
@@ -142,13 +135,12 @@ describe('Convert workspace file to pdf endpoint', function (): void {
     });
 
     it('maps a converter-side validation error to 503', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         $fake = new FakeFilesystemHttpFake([$prefix.'/wiki/page.md' => '# Guide'], [$prefix, $prefix.'/wiki']);
         $fake->conversionError = 'unsupported format pair';
 
-        $this->actingAs($user)->postJson(
+        $this->withToken($token)->postJson(
             "/api/v1/workspaces/{$workspace->getKey()}/files/convert-to-pdf",
             ['path' => '/wiki/page.md'],
         )
@@ -159,13 +151,12 @@ describe('Convert workspace file to pdf endpoint', function (): void {
     it('rejects an oversized pdf output', function (): void {
         config()->set('envai.fake_filesystem.limits.max_binary_bytes', 32);
 
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         $fake = new FakeFilesystemHttpFake([$prefix.'/wiki/page.md' => '# Guide'], [$prefix, $prefix.'/wiki']);
         $fake->pdfFixture = str_repeat('%PDF-1.7', 40);
 
-        $this->actingAs($user)->postJson(
+        $this->withToken($token)->postJson(
             "/api/v1/workspaces/{$workspace->getKey()}/files/convert-to-pdf",
             ['path' => '/wiki/page.md'],
         )
@@ -174,13 +165,12 @@ describe('Convert workspace file to pdf endpoint', function (): void {
     });
 
     it('cleans up the temporary destination even when the converter fails', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         $fake = new FakeFilesystemHttpFake([$prefix.'/wiki/page.md' => '# Guide'], [$prefix, $prefix.'/wiki']);
         $fake->conversionError = 'unsupported format pair';
 
-        $this->actingAs($user)->postJson(
+        $this->withToken($token)->postJson(
             "/api/v1/workspaces/{$workspace->getKey()}/files/convert-to-pdf",
             ['path' => '/wiki/page.md'],
         )
@@ -191,11 +181,10 @@ describe('Convert workspace file to pdf endpoint', function (): void {
     });
 
     it('rejects traversal, malformed and root paths', function (string $path): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         new FakeFilesystemHttpFake([], ['/workspaces/'.$workspace->getKey()]);
 
-        $this->actingAs($user)->postJson(
+        $this->withToken($token)->postJson(
             "/api/v1/workspaces/{$workspace->getKey()}/files/convert-to-pdf",
             ['path' => $path],
         )
@@ -204,11 +193,10 @@ describe('Convert workspace file to pdf endpoint', function (): void {
     })->with(['../wiki', '/wiki/../a.md', '/wiki/', '/wiki//a.md', 'wiki', '/']);
 
     it('requires the path field', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         new FakeFilesystemHttpFake([], ['/workspaces/'.$workspace->getKey()]);
 
-        $this->actingAs($user)->postJson("/api/v1/workspaces/{$workspace->getKey()}/files/convert-to-pdf")
+        $this->withToken($token)->postJson("/api/v1/workspaces/{$workspace->getKey()}/files/convert-to-pdf")
             ->assertStatus(422)
             ->assertJsonPath('error.type', 'validation_error');
     });
@@ -222,12 +210,10 @@ describe('Convert workspace file to pdf endpoint', function (): void {
     });
 
     it('is accessible with a bearer api key', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         $fake = new FakeFilesystemHttpFake([$prefix.'/wiki/page.md' => '# Guide'], [$prefix, $prefix.'/wiki']);
         $fake->pdfFixture = $this->pdfFixture;
-        [, $token] = app(ApiKeyService::class)->create($user, 'CI token');
 
         $response = $this->withToken($token)->postJson(
             "/api/v1/workspaces/{$workspace->getKey()}/files/convert-to-pdf",
@@ -243,16 +229,16 @@ describe('Convert workspace file to pdf endpoint', function (): void {
 
     it('returns 403 for a foreign workspace without vfs calls', function (): void {
         $owner = User::factory()->create();
+        $workspace = WikiFixtures::humanTenant($owner)[1];
         $intruder = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $owner->getKey()]);
         $fake = new FakeFilesystemHttpFake;
 
         $this->actingAs($intruder)->postJson(
             "/api/v1/workspaces/{$workspace->getKey()}/files/convert-to-pdf",
             ['path' => '/wiki/page.md'],
         )
-            ->assertForbidden()
-            ->assertJsonPath('error.type', 'access_denied');
+            ->assertNotFound()
+            ->assertJsonPath('error.type', 'not_found');
 
         expect($fake->payloads('convert_file'))->toBeEmpty();
         expect($fake->payloads('get_file_metadata'))->toBeEmpty();
@@ -275,14 +261,13 @@ describe('Convert workspace file to pdf endpoint', function (): void {
 
 describe('Convert to pdf rate limiting', function (): void {
     it('returns 429 after the convert-to-pdf rate limit is exhausted', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         $fake = new FakeFilesystemHttpFake([$prefix.'/wiki/page.md' => '# Guide'], [$prefix, $prefix.'/wiki']);
         $fake->pdfFixture = $this->pdfFixture;
 
         for ($i = 0; $i < 10; $i++) {
-            $response = $this->actingAs($user)->postJson(
+            $response = $this->withToken($token)->postJson(
                 "/api/v1/workspaces/{$workspace->getKey()}/files/convert-to-pdf",
                 ['path' => '/wiki/page.md'],
             );
@@ -290,7 +275,7 @@ describe('Convert to pdf rate limiting', function (): void {
 
         $response->assertOk();
 
-        $limited = $this->actingAs($user)->postJson(
+        $limited = $this->withToken($token)->postJson(
             "/api/v1/workspaces/{$workspace->getKey()}/files/convert-to-pdf",
             ['path' => '/wiki/page.md'],
         );

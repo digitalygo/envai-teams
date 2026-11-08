@@ -16,6 +16,7 @@ type jobChildResult struct {
 }
 
 type delegatedJob struct {
+	executionCtx   context.Context
 	strictModel    bool
 	id             string
 	origin         *Chat
@@ -98,6 +99,9 @@ func (c *Chat) completeJob(job *delegatedJob, status, output, message, turnID st
 }
 
 func (c *Chat) cancelDelegatedJob(taskID string, subtree bool) bool {
+	return c.cancelDelegatedJobWithActor(taskID, subtree, "")
+}
+func (c *Chat) cancelDelegatedJobWithActor(taskID string, subtree bool, actorAPIKeyID string) bool {
 	c.deliveryMu.Lock()
 	c.mu.Lock()
 	job := c.jobs[taskID]
@@ -112,6 +116,9 @@ func (c *Chat) cancelDelegatedJob(taskID string, subtree bool) bool {
 	var cancel context.CancelFunc
 	if job.running && c.currentTurnID == turnID {
 		cancel = c.turnCancel
+		if actorAPIKeyID != "" {
+			c.controlActorAPIKeyID = actorAPIKeyID
+		}
 	}
 	queued := c.deliveryQueue[:0]
 	for _, id := range c.deliveryQueue {
@@ -138,7 +145,7 @@ func (c *Chat) cancelDelegatedJob(taskID string, subtree bool) bool {
 	}
 	job.origin.finishTaskResult(job.id, "cancelled", "", "", turnID)
 	for _, id := range children {
-		c.CancelTask(id, true)
+		_, _ = c.CancelTaskWithActor(id, true, actorAPIKeyID)
 	}
 	return true
 }

@@ -13,7 +13,7 @@ use Illuminate\Support\Facades\Queue;
 
 function makeFallbackRequest(): ImageGenerationRequestRecord
 {
-    $record = new ImageGenerationRequestRecord;
+    $record = ImageGenerationRequestRecord::factory()->make();
     $record->model = 'google/nano-banana-2';
     $record->webhook_url = 'https://example.com/webhook';
     $record->provider = 'replicate';

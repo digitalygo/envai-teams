@@ -140,20 +140,20 @@ The command prints how many models were created, updated, or marked upstream-una
 
 ## Issue a local API key and export client variables
 
-The CRUD and execution endpoints require a bearer token (public health checks, the JWKS documents, provider callbacks, and browser-session routes are exceptions), and `POST /api/v1/api-keys` itself requires an authenticated caller. For local development (`APP_ENV=local`), bootstrap a test user and a 30-day Ed25519-signed API key with `dev:api-key`:
+Project CRUD and execution endpoints accept a project bearer token (`Authorization: Bearer envai_sk_...`), and `POST /api/v1/api-keys` itself requires a verified human session with `X-Envai-Project-Id`. For local development (`APP_ENV=local`), bootstrap a test user, company (`Dev workspace`), project (`Dev project`), and 30-day Ed25519-signed project API key in one step with `dev:api-key`:
 
 ```bash
 make COMPOSE="podman compose" DC="podman compose exec" artisan ARGS="dev:api-key"
 ```
 
-`dev:api-key` creates a local user (`dev+<ulid>@example.com`), prints a metadata table (`user id`, `email`, `password`, `api key id`, `key name`, and `expires_at`), and prints a sample `curl` command containing the one-time bearer token (`envai_sk_<ulid><jwt>`).
+`dev:api-key` creates a local user (`dev+<ulid>@example.com`), a company, and a project (`prj_<ulid>`), prints a metadata table (`user id`, `email`, `project id`, `password`, `api key id`, `key name`, and `expires_at`), and prints a sample `curl` command containing the one-time bearer token (`envai_sk_<ulid><jwt>`).
 
 > [!warning]
 > The `envai_sk_...` value printed by `dev:api-key` is a live credential displayed only once. Do not paste the command output into issues, commits, or shared terminal logs.
 
-Running `dev:api-key` again without `--email` creates a brand-new user account. Because agents, teams, workspaces, and chats are strictly scoped to their owner user, resources created under one user's key are not accessible to a different user's key. Depending on the route, the response is `403`, `422`, or `404`; see [Errors reference](../reference/errors.md). To issue an additional key for the same local user later, pass `--email=<printed-email>` inside `ARGS`.
+Running `dev:api-key` again without `--email` creates a brand-new user account, company, and project. Because agents, teams, workspaces, client tools, and chats are strictly scoped to their owning project (`project_id`), resources created under one project's key are not accessible to a different project's key (`404 Not Found` on route lookups or `422 Unprocessable Entity` on body references; see [Errors reference](../reference/errors.md)). To issue an additional key for the same local project later, pass `--email=<printed-email>` inside `ARGS`.
 
-You can also provision a local user interactively for the bundled Filament admin panel (`make COMPOSE="podman compose" DC="podman compose exec" artisan ARGS="make:filament-user --panel=admin"`), sign in at `http://localhost:8111/admin/login`, and create a key at `/admin/api-keys`. See [Production deployment](../self-hosting/deployment.md) and [Authentication reference](../reference/authentication.md) for panel details.
+In non-local environments, `dev:api-key` is disabled; create a user and company via `POST /api/v1/auth/register`, verify the email address, sign in via `POST /api/v1/auth/login`, create a project via `POST /api/v1/companies/{company}/projects`, and mint keys via `POST /api/v1/api-keys` with `X-Envai-Project-Id` (see [Authentication reference](../reference/authentication.md) and [Production deployment](../self-hosting/deployment.md)).
 
 Export `BASE_URL` (the full origin without `/api/v1`, matching `EDGE_PORT` if you changed it) and store your `envai_sk_...` token (without the `Bearer` word or quotes) in `ENVAI_API_KEY`:
 

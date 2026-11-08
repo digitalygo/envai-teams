@@ -1,0 +1,29 @@
+{
+	admin off
+	auto_https off
+	persist_config off
+	http_port 8080
+}
+
+:8080 {
+	header {
+		Referrer-Policy no-referrer
+		X-Content-Type-Options nosniff
+	}
+
+	@health {
+		method GET
+		path /health
+	}
+
+	handle @health {
+		respond 200
+	}
+
+	handle {
+		basic_auth {
+			admin {$RESENDBOX_ADMIN_PASSWORD_HASH}
+		}
+		reverse_proxy resendbox:4657
+	}
+}

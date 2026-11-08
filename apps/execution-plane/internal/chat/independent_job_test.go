@@ -1,7 +1,6 @@
 package chat
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -14,18 +13,18 @@ func TestIndependentJobFinalSynthesisWithoutParent(t *testing.T) {
 	r.team.Members = []orchestrator.Member{{Agent: orchestrator.AgentDefinition{ID: "researcher", Name: "researcher", Mode: orchestrator.ModeSubagent}, Role: "leaf"}}
 	c := getTestChat(t, m)
 	input := JobInput{RequestID: "automatic_workflow", Prompt: "job request"}
-	receipt, err := c.StartJob(context.Background(), input)
+	receipt, err := c.StartJob(testAuthContext(), input)
 	if err != nil {
 		t.Fatal(err)
 	}
 	waitNative(t, func() bool { c.mu.Lock(); defer c.mu.Unlock(); return len(c.tasks) == 3 && !c.turnInProgress })
-	again, err := c.StartJob(context.Background(), input)
+	again, err := c.StartJob(testAuthContext(), input)
 	if err != nil || again != receipt {
 		t.Fatalf("duplicate=%+v err=%v", again, err)
 	}
 	changed := input
 	changed.StrictModel = true
-	if _, err = c.StartJob(context.Background(), changed); !errors.Is(err, ErrDeliveryConflict) {
+	if _, err = c.StartJob(testAuthContext(), changed); !errors.Is(err, ErrDeliveryConflict) {
 		t.Fatalf("policy conflict=%v", err)
 	}
 	close(p.release[0])
@@ -54,7 +53,7 @@ func TestIndependentJobCancelledSuppressesLateSynthesis(t *testing.T) {
 	m, r := newTestManager(t, p, Config{})
 	r.team.Members = []orchestrator.Member{{Agent: orchestrator.AgentDefinition{ID: "researcher", Name: "researcher", Mode: orchestrator.ModeSubagent}, Role: "leaf"}}
 	c := getTestChat(t, m)
-	receipt, err := c.StartJob(context.Background(), JobInput{RequestID: "cancel", Prompt: "job request"})
+	receipt, err := c.StartJob(testAuthContext(), JobInput{RequestID: "cancel", Prompt: "job request"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +73,7 @@ func TestIndependentJobStrictAdmissionRollback(t *testing.T) {
 	m, r, p := newStrictChatManager(t, newOKProvider(), false)
 	c := getTestChat(t, m)
 	input := JobInput{RequestID: "strict_job", Prompt: "work", StrictModel: true}
-	if _, err := c.StartJob(context.Background(), input); !errors.Is(err, orchestrator.ErrStrictModelUnavailable) {
+	if _, err := c.StartJob(testAuthContext(), input); !errors.Is(err, orchestrator.ErrStrictModelUnavailable) {
 		t.Fatalf("strict error=%v", err)
 	}
 	c.mu.Lock()
@@ -84,13 +83,13 @@ func TestIndependentJobStrictAdmissionRollback(t *testing.T) {
 		t.Fatal("rejected admission left effects")
 	}
 	r.setAvailable(true)
-	receipt, err := c.StartJob(context.Background(), input)
+	receipt, err := c.StartJob(testAuthContext(), input)
 	if err != nil {
 		t.Fatal(err)
 	}
 	waitNative(t, func() bool { task, _ := c.Task(receipt.TaskID); return task.Status == "completed" })
 	for _, input := range []JobInput{{Prompt: "work"}, {RequestID: "id"}} {
-		if _, err := c.StartJob(context.Background(), input); !errors.Is(err, ErrInvalidDelegation) {
+		if _, err := c.StartJob(testAuthContext(), input); !errors.Is(err, ErrInvalidDelegation) {
 			t.Fatalf("invalid input=%v", err)
 		}
 	}
@@ -102,7 +101,7 @@ func TestOriginlessDeliveryStrictModelAndDedup(t *testing.T) {
 			m, _, p := newStrictChatManager(t, newOKProvider(), available)
 			c := getTestChat(t, m)
 			d := Delivery{EventID: "workflow_result", TaskID: "external_task", Status: "completed", Output: "full automatic workflow output", StrictModel: true}
-			if _, err := c.Deliver(context.Background(), d); err != nil {
+			if _, err := c.Deliver(testAuthContext(), d); err != nil {
 				t.Fatal(err)
 			}
 			waitNative(t, func() bool {
@@ -110,7 +109,7 @@ func TestOriginlessDeliveryStrictModelAndDedup(t *testing.T) {
 				defer c.mu.Unlock()
 				return c.deliveries[d.EventID].receipt.Status != "queued"
 			})
-			again, err := c.Deliver(context.Background(), d)
+			again, err := c.Deliver(testAuthContext(), d)
 			if err != nil || !again.Duplicate {
 				t.Fatalf("duplicate=%+v %v", again, err)
 			}
@@ -125,7 +124,7 @@ func TestOriginlessDeliveryStrictModelAndDedup(t *testing.T) {
 				}
 			}
 			d.StrictModel = false
-			if _, err := c.Deliver(context.Background(), d); !errors.Is(err, ErrDeliveryConflict) {
+			if _, err := c.Deliver(testAuthContext(), d); !errors.Is(err, ErrDeliveryConflict) {
 				t.Fatalf("changed policy=%v", err)
 			}
 		})

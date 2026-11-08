@@ -32,7 +32,7 @@ func (r *memoryRecorder) Finish(_ context.Context, _ Intent, observation Observa
 	return nil
 }
 func testScope() Scope {
-	return Scope{UserID: "user", WorkspaceID: "workspace", OriginType: "turn", OriginID: "turn", Purpose: "orchestrator", ChatID: "chat"}
+	return Scope{ProjectID: "prj_test", APIKeyID: "key_test", WorkspaceID: "workspace", OriginType: "turn", OriginID: "turn", Purpose: "orchestrator", ChatID: "chat"}
 }
 func TestPrepareAndComplete(t *testing.T) {
 	ctx := WithScope(context.Background(), testScope())
@@ -60,7 +60,7 @@ func TestPrepareAndComplete(t *testing.T) {
 	}
 }
 func TestPrepareFailsClosed(t *testing.T) {
-	for _, scope := range []Scope{{}, {UserID: "a", WorkspaceID: "b", OriginType: "arbitrary", OriginID: "c", Purpose: "d"}} {
+	for _, scope := range []Scope{{}, {ProjectID: "a", WorkspaceID: "b", OriginType: "arbitrary", OriginID: "c", Purpose: "d"}} {
 		if _, err := Prepare(WithScope(context.Background(), scope), &memoryRecorder{}, "p", "a", "m", ""); !errors.Is(err, ErrUntracked) {
 			t.Fatal(err)
 		}

@@ -265,7 +265,7 @@ func TestScenarioRouterValidatesJWKSAndRedisRevocation(t *testing.T) {
 		jwksRequests.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(map[string]any{"keys": []any{map[string]string{
-			"kty": "OKP", "crv": "Ed25519", "kid": "fixture-kid", "alg": "EdDSA", "use": "sig", "x": base64.RawURLEncoding.EncodeToString(publicKey),
+			"kty": "OKP", "crv": "Ed25519", "kid": "sig_01ARZ3NDEKTSV4RRFFQ69G5FAV", "alg": "EdDSA", "use": "sig", "x": base64.RawURLEncoding.EncodeToString(publicKey),
 		}}}); err != nil {
 			t.Error(err)
 		}
@@ -280,7 +280,7 @@ func TestScenarioRouterValidatesJWKSAndRedisRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(manager.Close)
-	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"EdDSA","kid":"fixture-kid"}`))
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"EdDSA","kid":"sig_01ARZ3NDEKTSV4RRFFQ69G5FAV"}`))
 	_, foreignPrivateKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -294,15 +294,15 @@ func TestScenarioRouterValidatesJWKSAndRedisRevocation(t *testing.T) {
 	}{
 		{"revoked token", keyID, privateKey, http.StatusUnauthorized, "token revoked"},
 		{"invalid signature", keyID, foreignPrivateKey, http.StatusUnauthorized, "invalid token signature"},
-		{"database authorization unavailable", "key_unknown", privateKey, http.StatusServiceUnavailable, "authorization service unavailable"},
+		{"database authorization unavailable", "key_01ARZ3NDEKTSV4RRFFQ69G5FAW", privateKey, http.StatusServiceUnavailable, "authorization service unavailable"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			claims, err := json.Marshal(auth.Claims{Subject: "usr_fixture", JTI: test.keyID, Scopes: []string{auth.RequiredScope}, IssuedAt: time.Now().Unix()})
+			claims, err := json.Marshal(auth.Claims{Subject: "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV", JTI: test.keyID, TokenUse: "project_api_key", Issuer: "envai-teams", Audience: "envai-project-api", Scopes: []string{auth.RequiredScope}, IssuedAt: time.Now().Unix()})
 			if err != nil {
 				t.Fatal(err)
 			}
 			input := header + "." + base64.RawURLEncoding.EncodeToString(claims)
-			token := auth.TokenPrefix + "01ARZ3NDEKTSV4RRFFQ69G5FAV" + input + "." + base64.RawURLEncoding.EncodeToString(ed25519.Sign(test.privateKey, []byte(input)))
+			token := auth.TokenPrefix + strings.TrimPrefix(test.keyID, "key_") + input + "." + base64.RawURLEncoding.EncodeToString(ed25519.Sign(test.privateKey, []byte(input)))
 			request := httptest.NewRequest(http.MethodPost, "/api/v1/atp/v3/chats/cht_fixture/messages", strings.NewReader(`{"message":"hello"}`))
 			request.Header.Set("Authorization", "Bearer "+token)
 			response := httptest.NewRecorder()

@@ -35,7 +35,7 @@ After the returned attachment is ready, post this JSON with `Content-Type: appli
 
 ## Native delivery
 
-The gateway resolves each selected original through the authenticated internal control-plane resolver. The resolver checks the owning user, workspace, chat, accepted input record, revision, byte length and SHA-256 before returning bytes. The gateway verifies the same hash again and the provider client verifies it once more before serialization. No client URL, storage key or public object URL is ever trusted or serialized.
+The gateway resolves each selected original through the authenticated internal control-plane resolver. The resolver checks the owning project, workspace, chat, accepted input record, revision, byte length and SHA-256 before returning bytes. The gateway verifies the same hash again and the provider client verifies it once more before serialization. No client URL, storage key or public object URL is ever trusted or serialized.
 
 A native user message becomes an ordered content-part array:
 
@@ -80,7 +80,7 @@ Message idempotency fixes the original text, ordered IDs, revisions and checksum
 
 Preparing a native message first commits a durable pending input intent with every planned private target key, then copies each original outside the SQL transaction and finalizes the input only after checksum verification. A replay resumes a pending snapshot or returns `503 attachment_input_preparation_pending`; an unfinished snapshot is never accepted. The public manifest contains only the attachment ID, original name, MIME type, revision, byte length, SHA-256, native mode and `not_required` conversion state. Storage keys, data URLs and bytes never appear in SSE events, public snapshots, restore bodies, traces, completions, journals or provider error logs.
 
-The private snapshot is what later turns, hydration, compaction and authorized forks resolve. Withdrawing the original removes public download access and the source object, but an already accepted message keeps its private snapshot until the configured retention ends. Expired, missing, tampered or forged references fail closed before provider transport. A fork can reuse accepted private content in the same user and workspace, but it gains no authority over source-chat download endpoints.
+The private snapshot is what later turns, hydration, compaction and authorized forks resolve. Withdrawing the original removes public download access and the source object, but an already accepted message keeps its private snapshot until the configured retention ends. Expired, missing, tampered or forged references fail closed before provider transport. A fork can reuse accepted private content in the same project and workspace, but it gains no authority over source-chat download endpoints.
 
 ## Compaction, delegation and restore
 
@@ -90,7 +90,9 @@ Public restore accepts conversation text only. It cannot create file authority o
 
 ## Isolation, retention and cost
 
-An ID alone grants no access. Upload, status, retry, download and preparation verify the owning user, workspace and chat. A different chat in the same workspace cannot attach the ID directly.
+An ID alone grants no access. Upload, status, retry, download and preparation verify the owning project, workspace and chat (`UploadChatAttachment` and `RetryChatAttachment` require a project API key). A different chat in the same workspace cannot attach the ID directly. Authorized forks can inherit conversation text but gain no authority over source-chat originals; restore text also grants no file access.
+
+Accepted history is authorized by the current request, not by the credential that created it. Each private native file reference in the persisted context carries `origin_api_key_id`, the project API key that accepted the message, as provenance only. It never authorizes anything: every content resolution request carries `api_key_id` of the key authenticated for the current turn, and the resolver checks it against the project. A current valid key of the same project can therefore read the accepted history of that project's chat. A key of a foreign project cannot, and the creating key being revoked or rotated does not remove access for other valid keys of the same project. Verified human sessions can read metadata and manage drafts only where project authorization allows. They do not authorize paid upload or retry: `UploadChatAttachment` and `RetryChatAttachment` still require a project API key.
 
 `GET .../attachments` recovers attachment metadata. `GET .../{attachment_id}/download?kind=original` downloads the original; `kind=derived` is available only for legacy converted records. `DELETE .../{attachment_id}` withdraws access immediately and retries physical cleanup. Removal does not erase an accepted private snapshot before its retention expires, and it never erases information already present in compaction summaries or authorized forks.
 

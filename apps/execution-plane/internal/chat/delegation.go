@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"strings"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
@@ -23,21 +24,22 @@ type DelegationReceipt struct {
 }
 
 type delegationRecord struct {
-	input   Delegation
-	receipt DelegationReceipt
+	executionCtx context.Context
+	input        Delegation
+	receipt      DelegationReceipt
 }
 
-func (m *Manager) Delegate(ctx context.Context, userID, workspaceID, originChatID string, d Delegation) (DelegationReceipt, error) {
+func (m *Manager) Delegate(ctx context.Context, projectID, workspaceID, originChatID string, d Delegation) (DelegationReceipt, error) {
 	if d.EventID == "" || d.OriginTurnID == "" || d.TargetChatID == originChatID || strings.TrimSpace(d.Prompt) == "" {
 		return DelegationReceipt{}, ErrInvalidDelegation
 	}
 	notify := d.NotifyOrigin == nil || *d.NotifyOrigin
 	d.NotifyOrigin = &notify
-	origin, err := m.GetOrCreate(ctx, userID, workspaceID, originChatID)
+	origin, err := m.GetOrCreate(ctx, projectID, workspaceID, originChatID)
 	if err != nil {
 		return DelegationReceipt{}, err
 	}
-	target, err := m.GetOrCreate(ctx, userID, workspaceID, d.TargetChatID)
+	target, err := m.GetOrCreate(ctx, projectID, workspaceID, d.TargetChatID)
 	if err != nil {
 		return DelegationReceipt{}, err
 	}
@@ -65,12 +67,12 @@ func (m *Manager) Delegate(ctx context.Context, userID, workspaceID, originChatI
 		return DelegationReceipt{}, ErrInvalidDelegation
 	}
 	taskID := orchestrator.NewCompletionID()
-	job := &delegatedJob{strictModel: d.StrictModel, id: taskID, origin: origin, initialTurnID: taskID, prompt: d.Prompt, running: true, pending: make(map[string]bool)}
+	job := &delegatedJob{executionCtx: auth.CopyReauthorization(ctx, context.WithoutCancel(ctx)), strictModel: d.StrictModel, id: taskID, origin: origin, initialTurnID: taskID, prompt: d.Prompt, running: true, pending: make(map[string]bool)}
 	receipt := DelegationReceipt{TaskID: taskID, TargetChatID: d.TargetChatID, TurnID: taskID}
 	if origin.tasks == nil {
 		origin.tasks = make(map[string]*taskRecord)
 	}
-	origin.tasks[taskID] = &taskRecord{TaskSnapshot: TaskSnapshot{TaskID: taskID, OriginTurnID: d.OriginTurnID, TargetChatID: d.TargetChatID, Status: "running"}, job: parentJob, description: d.Prompt, suppressNotification: !notify, cancel: func() { target.cancelDelegatedJob(taskID, false) }}
+	origin.tasks[taskID] = &taskRecord{executionCtx: auth.CopyReauthorization(ctx, context.WithoutCancel(ctx)), TaskSnapshot: TaskSnapshot{TaskID: taskID, OriginTurnID: d.OriginTurnID, TargetChatID: d.TargetChatID, Status: "running"}, job: parentJob, description: d.Prompt, suppressNotification: !notify, cancelWithActor: func(actor string) { target.cancelDelegatedJobWithActor(taskID, false, actor) }, cancel: func() { target.cancelDelegatedJob(taskID, false) }}
 	if parentJob != nil {
 		parentJob.pending[taskID] = true
 	}
@@ -85,8 +87,11 @@ func (m *Manager) Delegate(ctx context.Context, userID, workspaceID, originChatI
 		target.jobs[taskID] = job
 	}
 	target.mu.Unlock()
-	if err == nil {
+	if err == nil && !target.deliveryMu.TryLock() {
+		err = ErrTurnInProgress
+	} else if err == nil {
 		err = target.startTurnWithOptions(ctx, d.Prompt, nil, turnOptions{strictModel: d.StrictModel, turnID: taskID, role: "system", job: job, finish: func(turnID, output, eventType string) { target.finishJobTurn(job, turnID, output, eventType) }})
+		target.deliveryMu.Unlock()
 	}
 	origin.mu.Lock()
 	if err != nil {
@@ -106,7 +111,7 @@ func (m *Manager) Delegate(ctx context.Context, userID, workspaceID, originChatI
 	if origin.delegations == nil {
 		origin.delegations = make(map[string]delegationRecord)
 	}
-	origin.delegations[d.EventID] = delegationRecord{input: d, receipt: receipt}
+	origin.delegations[d.EventID] = delegationRecord{executionCtx: ctx, input: d, receipt: receipt}
 	origin.mu.Unlock()
 	return receipt, nil
 }

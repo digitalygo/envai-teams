@@ -1,0 +1,63 @@
+---
+type: feature
+priority: critical
+area: billing
+---
+
+# Company credit and spend limits
+
+## Purpose & value
+
+A company needs to pay for AI work in advance, see what it has left, and keep any project or integration from spending more than intended. One prepaid balance per company, with clear caps and honest warnings, avoids surprise bills and unexplained stops.
+
+## Expected outcomes
+
+### Primary outcome
+
+The company holds one euro credit balance. Work consumes it at the provider's real cost with no markup, and the company decides how it is topped up and how much each project and each API key may spend.
+
+### Key behaviors
+
+- **One balance per company**: projects and keys never get their own balance. A cap limits spending, it does not move money.
+- **Simple pricing**: a provider cost of 0.003 in dollars is charged as 0.003 in euros. There is no exchange rate and no margin on consumption.
+- **Estimated holds and real final charges**: starting a model call places a temporary hold on the company balance and active caps using the median real cost observed for that model, or 1 euro when the model has no cost history yet, instead of locking the model's full theoretical window. If 1 euro is available and a model's median hold is 0.70 euros, one call starts and concurrent calls needing 0.70 euros are refused while only 0.30 euros remain free. When the call finishes, the real provider cost replaces the hold (an unknown outcome keeps the hold open and never bills the estimate). If the real cost exceeds the hold, for example 0.70 euros held and 50 euros actually spent, the full 50 euros are charged and the resulting negative balance blocks new paid work until available credit and the applicable caps can cover the next estimated hold.
+- **Model calls with missing prices still run**: when a model's price data is missing or unusable, the same median or 1 euro hold applies and the call is not blocked for that reason alone. The real provider cost is still what is charged.
+- **Sprites are approximate for now**: until the code execution provider is replaced, a Sprite run is charged as an approximation based on wall time, not as the provider's reported cost, and storage is not included. Costs reported by other providers remain real costs. Unknown outcomes are never treated as free.
+- **Top-up fee**: a top-up adds a 5.5 percent fee on the credit requested, on top-ups only. Asking for 100 euros of credit costs 105.50 euros plus VAT, and 10 euros of credit costs 10.55 euros plus VAT. Only the requested credit is spendable, never the fee or the VAT.
+- **Automatic top-up is a choice**: it is off until the company turns it on. It needs at least 10 euros per top-up and a threshold of at least 5 euros, and it acts once when the balance falls below the threshold, not repeatedly. If it is turned off, a payment already sent still counts, once. If the bank asks for extra confirmation or the result is unclear, no credit is added in advance and the company is told.
+- **Caps with or without reset**: each project and each key can have a spending cap that renews on a calendar or never renews. A cap of zero blocks spending, which is different from no cap. A renewal never refills the company balance, and a top-up never renews a cap.
+- **Only admins manage money**: company admins and platform super admins top up and set caps. Assigned users see the limits that apply to them but cannot raise them. API keys cannot manage money.
+- **Opening a screen never spends**: a person signed in can add funds, but only an explicit message sent with a project key starts paid AI work.
+- **Honest warnings in the chat**: when a cap is reached or company credit runs out, the chat shows one of two distinct notices. Reading the chat, following live events, and stopping work still work. The refused message is not resent after a top-up.
+- **No hidden internals**: customers see final prices, credit, and VAT, not provider costs or fee breakdowns.
+- **Off until enabled**: nothing changes for existing setups until the feature is explicitly turned on, and enabling it on the demo or another environment never resets existing data or grants free credit.
+
+### User segments
+
+- **Company admins and super admins**: fund the balance, choose automatic top-up, and set caps.
+- **Assigned users**: see their project limits and understand why work stopped.
+- **API integrators**: receive a clear, distinct refusal and event, and keep reading and stopping work.
+
+## Success criteria
+
+- [ ] A company sees one euro balance, and projects and keys only show caps and what remains.
+- [ ] A provider cost of 0.003 in dollars appears as 0.003 in euros, with no exchange rate and no margin.
+- [ ] Model calls hold the model's median observed cost (or 1 euro when no history exists) against the balance and caps, reject parallel calls that do not fit the remaining unreserved amount, and settle at the real cost even when it exceeds the hold, blocking new work if the balance turns negative.
+- [ ] A model call with missing or unusable price data still gets the median or 1 euro hold, and is charged its real provider cost.
+- [ ] A Sprite run is charged as a wall time approximation without storage, clearly not as a provider reported cost, while other providers keep their real or published costs, and an unknown outcome is never free.
+- [ ] A 100 euro credit top-up costs 105.50 euros plus VAT and adds exactly 100 euros of spendable credit, and a 10 euro top-up costs 10.55 euros plus VAT.
+- [ ] Automatic top-up stays off until chosen, respects the 10 euro and 5 euro minimums, and does not charge repeatedly or in a chain.
+- [ ] A cap can renew on a calendar or never renew, zero blocks spending, and neither renewals nor top-ups change the other.
+- [ ] Users and API keys cannot raise their own limits or manage the balance.
+- [ ] A cap reached and a company credit shortfall produce two different notices in the same chat, and reading, live events, and stop keep working.
+- [ ] A top-up never resends a message that was refused for lack of funds.
+- [ ] Customers never see provider costs, fee breakdowns, or other projects' balances.
+- [ ] Nothing changes for existing setups until the feature is explicitly enabled.
+
+## Out of scope
+
+- Subscriptions, free credit, or a markup on consumption.
+- Separate balances for projects or keys, and a total budget for a single chat.
+- Exchange rates or automatic equivalence for other currencies.
+- Refund and dispute policy details beyond keeping the history intact.
+- Resetting or seeding demo data with free credit, or making real payments as part of this expectation (explicitly requested test-mode activation on the local demo is allowed and preserves existing accounts, projects, keys, and zero starting balances).

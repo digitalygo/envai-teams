@@ -69,7 +69,8 @@ describe('chats title schema', function (): void {
 
         expect($row)->not->toBeNull();
         expect($row->workspace_id)->toBe($chat->workspace_id);
-        expect($row->user_id)->toBe($chat->user_id);
+        expect($row->project_id)->toBe($chat->project_id);
+        expect($row->created_by_user_id)->toBe($chat->created_by_user_id);
         expect($row->team_id)->toBe($chat->team_id);
 
         $migration->up();

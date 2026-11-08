@@ -1,15 +1,27 @@
 package openrouter
 
-import "slices"
+import (
+	"encoding/json"
+	"slices"
+)
 
 const DefaultAllowFallbacks = true
 
 const ScaleDownSummaryModel = "scaledown/summarize"
 
 type ProviderRouting struct {
-	Order          []string `json:"order,omitempty"`
-	Only           []string `json:"only"`
-	AllowFallbacks *bool    `json:"allow_fallbacks"`
+	Order             []string          `json:"order,omitempty"`
+	Only              []string          `json:"only"`
+	AllowFallbacks    *bool             `json:"allow_fallbacks"`
+	MaxPrice          *ProviderMaxPrice `json:"max_price,omitempty"`
+	RequireParameters *bool             `json:"require_parameters,omitempty"`
+}
+
+type ProviderMaxPrice struct {
+	Prompt     json.Number `json:"prompt,omitempty"`
+	Completion json.Number `json:"completion,omitempty"`
+	Request    json.Number `json:"request,omitempty"`
+	Image      json.Number `json:"image,omitempty"`
 }
 
 var trustedProviderSlugs = [37]string{

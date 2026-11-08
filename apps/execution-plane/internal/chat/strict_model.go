@@ -10,9 +10,10 @@ import (
 var ErrModelPolicyConflict = errors.New("chat: input already accepted with a different model policy")
 
 func (c *Chat) StartTurnWithModelPolicy(ctx context.Context, message string, strictModel bool) error {
-	return c.startTurnWithOptions(ctx, message, nil, turnOptions{strictModel: strictModel})
+	return c.startUserTurnOptions(ctx, message, nil, turnOptions{strictModel: strictModel})
 }
 
 func (c *Chat) StartPreparedTurnWithModelPolicy(ctx context.Context, input attachments.Prepared, strictModel bool) error {
-	return c.startTurnWithOptions(ctx, input.Input, &input, turnOptions{strictModel: strictModel})
+	input = clonePrepared(input)
+	return c.startUserTurnOptions(ctx, input.Input, &input, turnOptions{strictModel: strictModel})
 }

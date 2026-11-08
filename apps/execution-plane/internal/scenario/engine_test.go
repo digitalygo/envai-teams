@@ -16,7 +16,7 @@ import (
 )
 
 func engineFixture(steps ...Step) Binding {
-	return Binding{RunID: "run", UserID: "user", WorkspaceID: "workspace", ChatID: "chat", Scenario: Scenario{Version: 1, Name: "example", Turns: []Turn{{Message: "hello", Lanes: []Lane{{ID: "root", Purpose: PurposeOrchestrator, Steps: steps}}}}}}
+	return Binding{RunID: "run", ProjectID: "prj_test", APIKeyID: "key_test", WorkspaceID: "workspace", ChatID: "chat", Scenario: Scenario{Version: 1, Name: "example", Turns: []Turn{{Message: "hello", Lanes: []Lane{{ID: "root", Purpose: PurposeOrchestrator, Steps: steps}}}}}}
 }
 
 func registerEngine(t *testing.T, binding Binding) *Engine {
@@ -29,7 +29,7 @@ func registerEngine(t *testing.T, binding Binding) *Engine {
 }
 
 func invocationContext(binding Binding, origin, purpose, instance, agent, prompt string) context.Context {
-	ctx := usage.WithScope(context.Background(), usage.Scope{UserID: binding.UserID, WorkspaceID: binding.WorkspaceID, ChatID: binding.ChatID, OriginType: "turn", OriginID: origin, Purpose: purpose})
+	ctx := usage.WithScope(context.Background(), usage.Scope{ProjectID: binding.ProjectID, APIKeyID: binding.APIKeyID, WorkspaceID: binding.WorkspaceID, ChatID: binding.ChatID, OriginType: "turn", OriginID: origin, Purpose: purpose})
 	return orchestrator.WithProviderIdentity(ctx, orchestrator.ProviderIdentity{AgentName: agent, InstanceID: instance, TaskPrompt: prompt})
 }
 
@@ -97,14 +97,16 @@ func TestEngineStreamReportsAndIsolatesCopies(t *testing.T) {
 
 func TestEngineRegistrationBoundsAndConflicts(t *testing.T) {
 	t.Parallel()
-	for _, key := range []string{"run", "user", "workspace", "chat"} {
+	for _, key := range []string{"run", "project", "api_key", "workspace", "chat"} {
 		t.Run(key, func(t *testing.T) {
 			binding := engineFixture(Step{})
 			switch key {
 			case "run":
 				binding.RunID = ""
-			case "user":
-				binding.UserID = "has space"
+			case "project":
+				binding.ProjectID = "has space"
+			case "api_key":
+				binding.APIKeyID = ""
 			case "workspace":
 				binding.WorkspaceID = "\x00"
 			case "chat":

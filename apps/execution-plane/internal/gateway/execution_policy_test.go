@@ -64,7 +64,7 @@ func (p *executionPolicyProvider) Chat(ctx context.Context, model string, _ []or
 
 func executionMessage(a *api, native bool, key string) *httptest.ResponseRecorder {
 	request := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/cht_1/messages", strings.NewReader(`{"message":"work"}`))
-	request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+	request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
 	if native {
 		request.Header.Set(protocol.ExtensionsHeader, protocol.NativeTasksExtension)
 	}
@@ -188,7 +188,7 @@ func TestMessageNativeTasksPreparedReplayRequiresSameExecutionPolicy(t *testing.
 					if request.NativeTasks != requestedNative {
 						t.Fatalf("mode not passed to preparation: %+v", request)
 					}
-					return attachments.Prepared{NativeTasks: storedNative, InputID: "prepared", TurnID: "cmpl_prepared", Accepted: true}, nil
+					return attachments.Prepared{ProjectID: "prj_test", APIKeyID: "key_test", NativeTasks: storedNative, InputID: "prepared", TurnID: "cmpl_prepared", Accepted: true}, nil
 				})
 				response := executionMessage(a, requestedNative, "stable")
 				expected := 202

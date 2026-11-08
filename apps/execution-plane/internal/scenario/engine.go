@@ -24,7 +24,8 @@ var (
 
 type Binding struct {
 	RunID       string   `json:"run_id"`
-	UserID      string   `json:"user_id"`
+	ProjectID   string   `json:"project_id"`
+	APIKeyID    string   `json:"api_key_id"`
 	WorkspaceID string   `json:"workspace_id"`
 	ChatID      string   `json:"chat_id"`
 	Scenario    Scenario `json:"scenario"`
@@ -46,7 +47,8 @@ func (f *Failure) Unwrap() error { return ErrFailed }
 
 type Report struct {
 	RunID            string       `json:"run_id"`
-	UserID           string       `json:"user_id"`
+	ProjectID        string       `json:"project_id"`
+	APIKeyID         string       `json:"api_key_id"`
 	WorkspaceID      string       `json:"workspace_id"`
 	ChatID           string       `json:"chat_id"`
 	ScenarioName     string       `json:"scenario_name,omitempty"`
@@ -83,7 +85,7 @@ type StepReport struct {
 	Outcome string `json:"outcome,omitempty"`
 }
 
-type owner struct{ user, workspace, chat string }
+type owner struct{ project, workspace, chat string }
 
 type Engine struct {
 	mu       sync.Mutex
@@ -133,7 +135,7 @@ func (e *Engine) SetUsageRecorder(recorder usage.Recorder, account string) {
 }
 
 func (e *Engine) Register(binding Binding) (Report, error) {
-	for name, value := range map[string]string{"run_id": binding.RunID, "user_id": binding.UserID, "workspace_id": binding.WorkspaceID, "chat_id": binding.ChatID} {
+	for name, value := range map[string]string{"run_id": binding.RunID, "project_id": binding.ProjectID, "api_key_id": binding.APIKeyID, "workspace_id": binding.WorkspaceID, "chat_id": binding.ChatID} {
 		if !validBindingID(value) {
 			return Report{}, fmt.Errorf("%w: invalid %s", ErrInvalid, name)
 		}
@@ -164,7 +166,7 @@ func (e *Engine) Register(binding Binding) (Report, error) {
 	binding.Scenario = copied
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	key := owner{binding.UserID, binding.WorkspaceID, binding.ChatID}
+	key := owner{binding.ProjectID, binding.WorkspaceID, binding.ChatID}
 	if e.runs[binding.RunID] != nil || e.owners[key] != nil {
 		return Report{}, fmt.Errorf("%w: run or chat already registered", ErrConflict)
 	}
@@ -213,7 +215,7 @@ func (e *Engine) Delete(runID string) error {
 	if run.inFlight > 0 {
 		return fmt.Errorf("%w: run has calls in flight", ErrConflict)
 	}
-	delete(e.owners, owner{run.binding.UserID, run.binding.WorkspaceID, run.binding.ChatID})
+	delete(e.owners, owner{run.binding.ProjectID, run.binding.WorkspaceID, run.binding.ChatID})
 	delete(e.runs, runID)
 	return nil
 }
@@ -234,7 +236,7 @@ func (e *Engine) Release(runID, name string) error {
 }
 
 func report(run *runState) Report {
-	out := Report{RunID: run.binding.RunID, UserID: run.binding.UserID, WorkspaceID: run.binding.WorkspaceID, ChatID: run.binding.ChatID, ScenarioName: run.binding.Scenario.Name, Status: "pending", InFlight: run.inFlight, Turns: make([]TurnReport, len(run.turns)), ReleasedBarriers: []string{}}
+	out := Report{RunID: run.binding.RunID, ProjectID: run.binding.ProjectID, APIKeyID: run.binding.APIKeyID, WorkspaceID: run.binding.WorkspaceID, ChatID: run.binding.ChatID, ScenarioName: run.binding.Scenario.Name, Status: "pending", InFlight: run.inFlight, Turns: make([]TurnReport, len(run.turns)), ReleasedBarriers: []string{}}
 	if run.failure != nil {
 		failure := *run.failure
 		out.Failure = &failure

@@ -13,6 +13,7 @@ function createPrunableChatContext(Chat $chat, array $overrides = []): void
 {
     DB::table('chat_contexts')->insert([
         'chat_id' => $chat->getKey(),
+        'project_id' => $chat->project_id,
         'workspace_id' => $chat->workspace_id,
         'context' => json_encode(['compact' => [], 'messages' => []], JSON_THROW_ON_ERROR),
         'compact_at_seq' => null,

@@ -30,7 +30,7 @@ func (rt *Runtime) AcceptTurn(ctx context.Context, req CompletionRequest) (*comp
 		}
 		return nil, nil
 	}
-	record := completions.Record{ProtocolVersion: req.ProtocolVersion, ID: req.CompletionID, UserID: req.UserID, WorkspaceID: req.WorkspaceID, ChatID: req.ChatID, TeamID: req.TeamID, StartedAt: time.Now().UTC(), Status: StatusRunning, CostUnknown: true}
+	record := completions.Record{ProtocolVersion: req.ProtocolVersion, ID: req.CompletionID, ProjectID: req.ProjectID, APIKeyID: req.APIKeyID, WorkspaceID: req.WorkspaceID, ChatID: req.ChatID, TeamID: req.TeamID, StartedAt: time.Now().UTC(), Status: StatusRunning, CostUnknown: true}
 	var claim completions.Claim
 	var err error
 	if req.InputID != "" {
@@ -48,7 +48,7 @@ func (rt *Runtime) prepareJournal(ctx context.Context, req *CompletionRequest, p
 		if opener, ok := rt.usageReporter.(interface {
 			OpenScope(context.Context, usage.Scope) error
 		}); ok {
-			return opener.OpenScope(ctx, usage.Scope{UserID: req.UserID, WorkspaceID: req.WorkspaceID, ChatID: req.ChatID, OriginType: "turn", OriginID: parent.ID})
+			return opener.OpenScope(ctx, usage.Scope{ProjectID: req.ProjectID, APIKeyID: req.APIKeyID, WorkspaceID: req.WorkspaceID, ChatID: req.ChatID, OriginType: "turn", OriginID: parent.ID})
 		}
 		return nil
 	}
@@ -78,7 +78,7 @@ func (rt *Runtime) journalLifecycle(st *turnState, claim *completions.Claim) {
 		code, _ := event.Payload["code"].(string)
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(st.ctx), 10*time.Second)
 		defer cancel()
-		return rt.journal.Finish(ctx, completions.Terminal{Claim: *claim, Record: RecordFromCompletion(*parent, st.req.UserID), EventType: event.Type, Payload: payload, ErrorCode: code})
+		return rt.journal.Finish(ctx, completions.Terminal{Claim: *claim, Record: RecordFromCompletion(*parent), EventType: event.Type, Payload: payload, ErrorCode: code})
 	}
 	go func() {
 		interval := rt.journalInterval
@@ -108,7 +108,7 @@ func (rt *Runtime) journalLifecycle(st *turnState, claim *completions.Claim) {
 func (rt *Runtime) HasJournal() bool { return rt.journal != nil }
 func (rt *Runtime) RecoverTerminal(ctx context.Context, req CompletionRequest) (Event, error) {
 	_ = rt.journal.Recover(ctx)
-	raw, err := rt.journal.TerminalSnapshot(ctx, req.CompletionID, req.UserID, req.WorkspaceID, req.ChatID, req.TeamID)
+	raw, err := rt.journal.TerminalSnapshot(ctx, req.CompletionID, req.ProjectID, req.APIKeyID, req.WorkspaceID, req.ChatID, req.TeamID)
 	if err != nil {
 		return Event{}, err
 	}

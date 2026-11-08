@@ -2,7 +2,10 @@ package gateway
 
 import (
 	"context"
+	"github.com/go-chi/chi/v5"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
@@ -45,38 +48,59 @@ func TestPGPhaseClassificationSchemaAdmissionAndDeduplication(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	userID, workspaceID := usage.ID("usr_"), usage.ID("wsp_")
-	if _, err = pool.Exec(ctx, `INSERT INTO users(id,name,email,password) VALUES($1,'fixture',$2,'fixture-not-a-login')`, userID, userID+"@example.test"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = pool.Exec(ctx, `INSERT INTO workspaces(id,user_id,name) VALUES($1,$2,'fixture')`, workspaceID, userID); err != nil {
-		t.Fatal(err)
+	projectID, workspaceID := usage.ID("prj_"), usage.ID("wsp_")
+	companyID := usage.ID("com_")
+	keyID, chatID, agentID, teamID := usage.ID("key_"), usage.ID("cht_"), usage.ID("agt_"), usage.ID("team_")
+	for _, query := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO companies(id,name,created_at,updated_at) VALUES($1,'fixture',clock_timestamp(),clock_timestamp())`, []any{companyID}},
+		{`INSERT INTO projects(id,company_id,name,created_at,updated_at) VALUES($1,$2,'fixture',clock_timestamp(),clock_timestamp())`, []any{projectID, companyID}},
+		{`INSERT INTO workspaces(id,project_id,name) VALUES($1,$2,'fixture')`, []any{workspaceID, projectID}},
+		{`INSERT INTO api_keys(id,project_id,name,token_hash,kid,created_at,updated_at) VALUES($1,$2,'fixture',repeat('a',64),$3,clock_timestamp(),clock_timestamp())`, []any{keyID, projectID, usage.ID("sig_")}},
+		{`INSERT INTO agent_definitions(id,project_id,name,system_prompt,mode,created_at,updated_at) VALUES($1,$2,'fixture','fixture','orchestrator',clock_timestamp(),clock_timestamp())`, []any{agentID, projectID}},
+		{`INSERT INTO teams(id,project_id,name,orchestrator_id,created_at,updated_at) VALUES($1,$2,'fixture',$3,clock_timestamp(),clock_timestamp())`, []any{teamID, projectID, agentID}},
+		{`INSERT INTO chats(id,workspace_id,project_id,team_id,created_at,updated_at) VALUES($1,$2,$3,$4,clock_timestamp(),clock_timestamp())`, []any{chatID, workspaceID, projectID, teamID}},
+	} {
+		if _, err = pool.Exec(ctx, query.sql, query.args...); err != nil {
+			t.Fatal(err)
+		}
 	}
 	recorder := &usage.PGRecorder{DB: pool}
 	provider := &classificationPGProvider{recorder: recorder}
 	api := &api{authDB: classificationPGTarget{workspaceID}, classifier: &phaseClassifier{db: pool, reporter: recorder, provider: provider}}
-	response := serveClassification(api, classificationBody, userID)
+	serve := func() *httptest.ResponseRecorder {
+		router := chi.NewRouter()
+		router.Post("/api/v1/atp/v3/chats/{chat_id}/classify-phase", api.classifyPhase)
+		req := v3TestRequest("POST", "/api/v1/atp/v3/chats/"+chatID+"/classify-phase", strings.NewReader(classificationBody))
+		req = req.WithContext(auth.WithIdentity(req.Context(), auth.Identity{ProjectID: projectID, KeyID: keyID}))
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, req)
+		return response
+	}
+	response := serve()
 	if response.Code != 200 {
 		t.Fatal(response.Code, response.Body.String())
 	}
-	if repeated := serveClassification(api, classificationBody, userID); repeated.Code != 409 {
+	if repeated := serve(); repeated.Code != 409 {
 		t.Fatal(repeated.Code, repeated.Body.String())
 	}
 	if provider.calls != 1 {
 		t.Fatal(provider.calls)
 	}
-	var scopeID, invocationID string
+	var scopeID, invocationID, storedKey string
 	var count int
-	if err = pool.QueryRow(ctx, `SELECT origin_id FROM ai_usage_scopes WHERE user_id=$1 AND origin_type='classification'`, userID).Scan(&scopeID); err != nil {
+	if err = pool.QueryRow(ctx, `SELECT origin_id,api_key_id FROM ai_usage_scopes WHERE project_id=$1 AND origin_type='classification'`, projectID).Scan(&scopeID, &storedKey); err != nil {
 		t.Fatal(err)
 	}
-	if err = pool.QueryRow(ctx, `SELECT origin_id FROM ai_invocations WHERE user_id=$1 AND origin_type='classification'`, userID).Scan(&invocationID); err != nil {
+	if err = pool.QueryRow(ctx, `SELECT origin_id FROM ai_invocations WHERE project_id=$1 AND origin_type='classification'`, projectID).Scan(&invocationID); err != nil {
 		t.Fatal(err)
 	}
-	if scopeID != invocationID || len(scopeID) != 40 {
+	if scopeID != invocationID || len(scopeID) != 40 || storedKey != keyID {
 		t.Fatal(scopeID, invocationID)
 	}
-	if err = pool.QueryRow(ctx, `SELECT count(*) FROM ai_invocations WHERE user_id=$1`, userID).Scan(&count); err != nil || count != 1 {
+	if err = pool.QueryRow(ctx, `SELECT count(*) FROM ai_invocations WHERE project_id=$1`, projectID).Scan(&count); err != nil || count != 1 {
 		t.Fatal(count, err)
 	}
 }

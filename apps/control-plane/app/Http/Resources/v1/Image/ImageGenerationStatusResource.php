@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Resources\v1\Image;
 
+use App\Services\Media\MediaBillingAggregateService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -44,9 +45,24 @@ final class ImageGenerationStatusResource extends JsonResource
             ], fn ($value): bool => $value !== null), $this->resource->result_files));
         }
 
+        if ($this->resource->billing_contribution_provenance !== null) {
+            $currency = $this->resource->billing_contribution_currency;
+            $data['billing'] = [
+                'observation_unit' => 'generation',
+                'provenance' => $this->resource->billing_contribution_provenance,
+                'amount' => $this->resource->billing_contribution_amount,
+                'currency' => $currency,
+                'currency_kind' => $currency === MediaBillingAggregateService::UNKNOWN_CURRENCY
+                    ? 'non_currency_unknown_bucket'
+                    : 'currency',
+                'cost_category' => $this->resource->billing_contribution_category,
+            ];
+        }
+
         if ($this->resource->price_amount_micros !== null) {
+            $amount = MediaBillingAggregateService::decimalFromMicros((int) $this->resource->price_amount_micros);
             $data['price'] = [
-                'amount' => number_format((int) $this->resource->price_amount_micros / 1_000_000, 6, '.', ''),
+                'amount' => $amount === null ? null : substr($amount, 0, -6),
                 'currency' => $this->resource->price_currency,
                 'source' => $this->resource->price_source,
             ];
@@ -57,7 +73,7 @@ final class ImageGenerationStatusResource extends JsonResource
         }
 
         if ($this->resource->cost_usd !== null) {
-            $data['cost_usd'] = (float) round((float) $this->resource->cost_usd, 8);
+            $data['cost_usd'] = $this->resource->cost_usd;
         }
 
         if ($this->resource->duration_ms !== null) {

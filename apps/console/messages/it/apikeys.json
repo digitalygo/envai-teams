@@ -1,0 +1,102 @@
+{
+  "title": "Chiavi API",
+  "subtitle": "Credenziali del progetto per chiamare le API da sistemi esterni. Ogni persona autorizzata sul progetto può gestirle.",
+  "cancel": "Annulla",
+  "dismiss": "Chiudi",
+  "states": {
+    "loading": "Caricamento delle chiavi in corso…"
+  },
+  "create": {
+    "title": "Crea una nuova chiave",
+    "confirm": "Crea e mostra il token",
+    "name": "Nome della chiave",
+    "nameHint": "Obbligatorio, fino a 255 caratteri.",
+    "namePlaceholder": "per esempio ci-deploy",
+    "expiration": "Scadenza",
+    "expirationHint": "Dopo la scadenza la chiave smette di funzionare.",
+    "expirationOptions": {
+      "1h": "1 ora",
+      "30d": "30 giorni",
+      "90d": "90 giorni",
+      "1y": "1 anno",
+      "never": "Nessuna scadenza"
+    },
+    "scopeHint": "Ambito supportato: completions:write. La chiave è limitata a questo progetto e non può gestire altre chiavi API.",
+    "limit": {
+      "title": "Limite della chiave",
+      "amount": "Tetto di spesa (EUR)",
+      "amountHint": "In euro. Lascia vuoto per nessun limite: zero blocca la spesa.",
+      "amountPlaceholder": "per esempio 25,00",
+      "resetMode": "Reset del limite",
+      "resetModeNone": "Nessun reset",
+      "resetModeCalendar": "A scadenza",
+      "unit": "Unità",
+      "resetUnit": {
+        "hour": "ora",
+        "day": "giorno",
+        "week": "settimana",
+        "month": "mese"
+      },
+      "every": "Frequenza",
+      "everyHint": "Numero di unità per ogni ciclo, minimo 1.",
+      "anchor": "Inizio scansione (UTC)",
+      "timezone": "Fuso orario",
+      "errors": {
+        "limitAmountInvalid": "Il tetto di spesa non è valido.",
+        "limitAmountNegative": "Il tetto di spesa non può essere negativo.",
+        "limitEveryInvalid": "La frequenza deve essere un numero intero maggiore di zero.",
+        "limitAnchorRequired": "Inserisci l'inizio della scansione.",
+        "limitTimezoneInvalid": "Seleziona un fuso orario valido."
+      }
+    },
+    "submit": "Crea chiave",
+    "pending": "Creazione in corso…",
+    "leaveWarning": "La chiave non è stata creata e i dati inseriti andranno persi. Vuoi lasciare la pagina?",
+    "errors": {
+      "nameRequired": "Inserisci un nome per la chiave.",
+      "nameTooLong": "Il nome non può superare i 255 caratteri.",
+      "summary": "Correggi i campi evidenziati prima di salvare."
+    }
+  },
+  "list": {
+    "tableLabel": "Chiavi API del progetto",
+    "nameColumn": "Nome",
+    "idColumn": "ID",
+    "scopeColumn": "Ambito",
+    "createdColumn": "Creata",
+    "expiresColumn": "Scadenza",
+    "stateColumn": "Stato",
+    "actionsColumn": "Azioni",
+    "expiresNever": "Mai",
+    "state": {
+      "active": "Attiva",
+      "expired": "Scaduta",
+      "revoked": "Revocata"
+    },
+    "count": "{count, plural, =0 {Nessuna chiave} one {# chiave} other {# chiavi}}",
+    "limitAction": "Limite di spesa",
+    "limitActionKey": "Limite di spesa della chiave {name}",
+    "limitDialogTitle": "Limite di spesa",
+    "emptyTitle": "Nessuna chiave API nel progetto",
+    "emptyBody": "Usa il modulo per creare la prima chiave e chiamare le API del progetto da un sistema esterno.",
+    "revoke": "Revoca",
+    "revokeKey": "Revoca la chiave {name}",
+    "revokeTitle": "Revocare la chiave?",
+    "revokeBody": "La chiave \"{name}\" smetterà di funzionare subito. La revoca è definitiva: i sistemi che la usano perderanno l'accesso.",
+    "revokeConfirm": "Revoca chiave",
+    "revokePending": "Revoca in corso…",
+    "revokeLeaveWarning": "Una revoca è in corso. Attendi il completamento prima di lasciare la pagina.",
+    "revokeErrorDismiss": "Chiudi"
+  },
+  "reveal": {
+    "title": "Chiave creata",
+    "body": "Copia il token adesso: viene mostrato solo questa volta e non sarà possibile recuperarlo.",
+    "tokenLabel": "Token della chiave",
+    "copy": "Copia il token",
+    "copied": "Token copiato negli appunti.",
+    "copyUnavailable": "La copia automatica non è disponibile su questa connessione. Seleziona il token qui sotto e copialo a mano.",
+    "copyFailed": "La copia automatica non è riuscita. Seleziona il token qui sotto e copialo a mano.",
+    "dismiss": "Ho copiato il token",
+    "warning": "Conserva il token in un gestore di segreti. Non inserirlo nel codice o nei repository: chi lo possiede può usare il progetto."
+  }
+}

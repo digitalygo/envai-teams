@@ -11,6 +11,7 @@ import (
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/vfsguard"
 )
 
 type ManagedFS interface {
@@ -26,6 +27,7 @@ type ManagedFS interface {
 type Service struct {
 	Domain         Domain
 	Filesystem     func(Actor) (ManagedFS, error)
+	Guard          vfsguard.Locker
 	Classifier     *Classifier
 	QueryThreshold float64
 }
@@ -376,10 +378,23 @@ func (s *Service) MutateArtifact(ctx context.Context, actor Actor, operation str
 		defer cancel()
 		_ = fs.Release(releaseCtx, mutation.Grant)
 	}()
-	if _, err = fs.Mutate(ctx, mutation); err != nil {
+	if _, err = s.mutateContent(ctx, actor, fs, mutation); err != nil {
 		return nil, err
 	}
 	return project()
+}
+
+func (s *Service) mutateContent(ctx context.Context, actor Actor, fs ManagedFS, mutation fakesystem.Mutation) (fakesystem.Receipt, error) {
+	if s.Guard == nil {
+		return fs.Mutate(ctx, mutation)
+	}
+	var receipt fakesystem.Receipt
+	err := s.Guard.Shared(ctx, actor.ProjectID, actor.WorkspaceID, func(ctx context.Context) error {
+		var inner error
+		receipt, inner = fs.Mutate(ctx, mutation)
+		return inner
+	})
+	return receipt, err
 }
 
 func integer(value any) (int64, bool) {

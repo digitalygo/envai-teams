@@ -35,10 +35,10 @@ func (r *PGRecorder) CloseScope(ctx context.Context, scope Scope) error {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var locked string
-	if err = tx.QueryRow(ctx, `SELECT id FROM ai_usage_scopes WHERE origin_type=$1 AND origin_id=$2 AND user_id=$3 AND workspace_id=$4 AND chat_id IS NOT DISTINCT FROM NULLIF($5,'') FOR UPDATE`, scope.OriginType, scope.OriginID, scope.UserID, scope.WorkspaceID, scope.ChatID).Scan(&locked); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT id FROM ai_usage_scopes WHERE origin_type=$1 AND origin_id=$2 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5 AND chat_id IS NOT DISTINCT FROM NULLIF($6,'') FOR UPDATE`, scope.OriginType, scope.OriginID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID, scope.ChatID).Scan(&locked); err != nil {
 		return err
 	}
-	tag, err := tx.Exec(ctx, `UPDATE ai_usage_scopes SET revision=revision+CASE WHEN close_requested_at IS NULL THEN 1 ELSE 0 END,close_requested_at=COALESCE(close_requested_at,clock_timestamp()),status=CASE WHEN EXISTS(SELECT 1 FROM ai_invocations i WHERE i.origin_type=$1 AND i.origin_id=$2 AND i.status IN ('prepared','submitting','running')) THEN 'open' ELSE 'closed' END,updated_at=clock_timestamp() WHERE origin_type=$1 AND origin_id=$2 AND user_id=$3 AND workspace_id=$4`, scope.OriginType, scope.OriginID, scope.UserID, scope.WorkspaceID)
+	tag, err := tx.Exec(ctx, `UPDATE ai_usage_scopes SET revision=revision+CASE WHEN close_requested_at IS NULL THEN 1 ELSE 0 END,close_requested_at=COALESCE(close_requested_at,clock_timestamp()),status=CASE WHEN EXISTS(SELECT 1 FROM ai_invocations i WHERE i.origin_type=$1 AND i.origin_id=$2 AND i.status IN ('prepared','submitting','running')) THEN 'open' ELSE 'closed' END,updated_at=clock_timestamp() WHERE origin_type=$1 AND origin_id=$2 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5`, scope.OriginType, scope.OriginID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID)
 	if err != nil {
 		return err
 	}
@@ -67,11 +67,11 @@ func (r *PGRecorder) Summary(ctx context.Context, scope Scope) (Summary, error) 
 func ReadSummary(ctx context.Context, tx pgx.Tx, scope Scope) (Summary, error) {
 	result := Summary{Status: "pending", Basis: "none", ScopeStatus: "unknown", AsOf: time.Now().UTC(), PricedSubtotals: []Money{}}
 	var err error
-	err = tx.QueryRow(ctx, `SELECT status,revision,clock_timestamp() FROM ai_usage_scopes WHERE origin_type=$1 AND origin_id=$2 AND user_id=$3 AND workspace_id=$4 AND chat_id IS NOT DISTINCT FROM NULLIF($5,'')`, scope.OriginType, scope.OriginID, scope.UserID, scope.WorkspaceID, scope.ChatID).Scan(&result.ScopeStatus, &result.Revision, &result.AsOf)
+	err = tx.QueryRow(ctx, `SELECT status,revision,clock_timestamp() FROM ai_usage_scopes WHERE origin_type=$1 AND origin_id=$2 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5 AND chat_id IS NOT DISTINCT FROM NULLIF($6,'')`, scope.OriginType, scope.OriginID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID, scope.ChatID).Scan(&result.ScopeStatus, &result.Revision, &result.AsOf)
 	if err != nil {
 		return result, err
 	}
-	rows, err := tx.Query(ctx, `SELECT o.currency,o.amount::text,o.provenance FROM ai_invocations i LEFT JOIN LATERAL (SELECT currency,amount,provenance FROM usage_cost_observations WHERE invocation_id=i.id ORDER BY CASE provenance WHEN 'provider_reported' THEN 0 WHEN 'tariff_calculated' THEN 1 ELSE 2 END,observed_at DESC,id DESC LIMIT 1) o ON true WHERE i.origin_type=$1 AND i.origin_id=$2 AND i.user_id=$3 AND i.workspace_id=$4 AND NOT (i.status='cancelled' AND i.error_code IS NOT DISTINCT FROM 'provider_not_submitted' AND NOT EXISTS(SELECT 1 FROM usage_cost_observations proof WHERE proof.invocation_id=i.id))`, scope.OriginType, scope.OriginID, scope.UserID, scope.WorkspaceID)
+	rows, err := tx.Query(ctx, `SELECT o.currency,o.amount::text,o.provenance FROM ai_invocations i LEFT JOIN LATERAL (SELECT currency,amount,provenance FROM usage_cost_observations WHERE invocation_id=i.id ORDER BY CASE provenance WHEN 'provider_reported' THEN 0 WHEN 'tariff_calculated' THEN 1 ELSE 2 END,observed_at DESC,id DESC LIMIT 1) o ON true WHERE i.origin_type=$1 AND i.origin_id=$2 AND i.project_id=$3 AND i.api_key_id=$4 AND i.workspace_id=$5 AND NOT (i.status='cancelled' AND i.error_code IS NOT DISTINCT FROM 'provider_not_submitted' AND NOT EXISTS(SELECT 1 FROM usage_cost_observations proof WHERE proof.invocation_id=i.id))`, scope.OriginType, scope.OriginID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID)
 	if err != nil {
 		return result, err
 	}

@@ -1,7 +1,6 @@
 package chat
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -50,7 +49,7 @@ func TestNativeDeliveryContinuousSSEHandlesRootToolWithoutHTTPDeliveryTurnID(t *
 		}
 	}()
 	waitNative(t, func() bool { chat.mu.Lock(); defer chat.mu.Unlock(); return len(chat.subscribers) == 1 })
-	if err := chat.StartTurn(context.Background(), "original user request"); err != nil {
+	if err := chat.StartTurn(testAuthContext(), "original user request"); err != nil {
 		t.Fatal(err)
 	}
 	originTurnID := chat.TurnID()
@@ -68,7 +67,7 @@ func TestNativeDeliveryContinuousSSEHandlesRootToolWithoutHTTPDeliveryTurnID(t *
 	default:
 	}
 	delivery := Delivery{EventID: "workflow_completion_event", OriginTurnID: originTurnID, TaskID: "workflow_task", Status: "completed", Output: "full workflow result"}
-	receipt, err := chat.Deliver(context.Background(), delivery)
+	receipt, err := chat.Deliver(testAuthContext(), delivery)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +91,7 @@ func TestNativeDeliveryContinuousSSEHandlesRootToolWithoutHTTPDeliveryTurnID(t *
 	if deliveryTurnID == originTurnID {
 		t.Fatal("root tool request belongs to terminal origin turn")
 	}
-	if err := chat.ResolveClientTool(callID, `{"sent":true}`, false); err != nil {
+	if err := chat.ResolveClientTool(callID, `{"sent":true}`, false, testAPIKeyID); err != nil {
 		t.Fatal(err)
 	}
 	waitNative(t, func() bool {

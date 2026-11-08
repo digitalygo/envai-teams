@@ -19,9 +19,9 @@ function detachedWikiActor(WikiActor $parent, string $kind = 'task'): WikiActor
     $row['execution_kind'] = $kind;
     $row['status'] = 'running';
     DB::table('execution_turn_journal')->insert($row);
-    AiUsageScope::query()->create(['user_id' => $parent->userId, 'workspace_id' => $parent->workspaceId, 'chat_id' => $row['chat_id'], 'origin_type' => 'turn', 'origin_id' => $row['turn_id']]);
+    AiUsageScope::query()->create(['project_id' => $parent->projectId, 'api_key_id' => $parent->apiKeyId, 'actor_user_id' => null, 'workspace_id' => $parent->workspaceId, 'chat_id' => $row['chat_id'], 'origin_type' => 'turn', 'origin_id' => $row['turn_id']]);
 
-    return new WikiActor($parent->userId, $parent->workspaceId, ['chat_id' => $row['chat_id'], 'turn_id' => $row['turn_id'], 'claim_token' => $row['claim_token'], 'fence' => 1]);
+    return new WikiActor($parent->projectId, $parent->apiKeyId, null, $parent->workspaceId, ['chat_id' => $row['chat_id'], 'turn_id' => $row['turn_id'], 'claim_token' => $row['claim_token'], 'fence' => 1]);
 }
 
 it('keeps detached wiki authority independent of parent terminal and next foreground turn', function (): void {
@@ -54,12 +54,22 @@ it('rejects terminal expired forged and foreign detached authority', function (s
     } elseif ($failure === 'expired') {
         DB::table('execution_turn_journal')->where('turn_id', $task->proof['turn_id'])->update(['lease_expires_at' => now()->subMinute()]);
     } elseif ($failure === 'foreign') {
-        $task = new WikiActor('foreign-user', $task->workspaceId, $task->proof);
+        $task = new WikiActor('foreign-project', $task->apiKeyId, null, $task->workspaceId, $task->proof);
     } else {
         $proof = $task->proof;
         $proof[$failure] = $failure === 'fence' ? 2 : 'forged';
-        $task = new WikiActor($task->userId, $task->workspaceId, $proof);
+        $task = new WikiActor($task->projectId, $task->apiKeyId, null, $task->workspaceId, $proof);
     }
-    expect(fn () => $task->operation())->toThrow(WikiException::class, 'invalid retrieval actor');
+    expect(fn () => $task->operation())->toThrow(WikiException::class, $failure === 'foreign' ? 'forbidden scope' : 'invalid retrieval actor');
     expect($parent->operation())->toBeNull();
 })->with(['terminal', 'expired', 'claim_token', 'fence', 'foreign']);
+
+it('refuses journal rollback before changing indexes when task and parent are both running', function (): void {
+    $parent = WikiFixtures::retrieval(Workspace::factory()->create());
+    $task = detachedWikiActor($parent);
+    $migration = require database_path('migrations/2026_10_31_100001_add_detached_task_journal_kind.php');
+    expect(fn () => $migration->down())->toThrow(RuntimeException::class, 'Drain tasks first');
+    expect(DB::table('execution_turn_journal')->where('chat_id', $parent->proof['chat_id'])->count())->toBe(2);
+    expect($task->operation())->toBeNull();
+    expect(fn () => DB::transaction(fn () => detachedWikiActor($parent, 'turn')))->toThrow(QueryException::class);
+});

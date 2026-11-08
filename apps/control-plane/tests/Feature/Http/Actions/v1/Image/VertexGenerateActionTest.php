@@ -15,6 +15,9 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use Tests\Support\InteractsWithMediaTenancy;
+
+uses(InteractsWithMediaTenancy::class);
 
 beforeEach(function (): void {
     Event::fake();
@@ -22,7 +25,7 @@ beforeEach(function (): void {
     Storage::fake('local');
     Config::set('services.vertex.api_key', 'test-vertex-key');
     $this->user = User::factory()->create();
-    $this->actingAs($this->user);
+    $this->prepareMediaProject($this->user);
 });
 
 describe('Vertex generate endpoint', function (): void {
@@ -223,8 +226,10 @@ describe('Vertex generate endpoint', function (): void {
         $fakeImageBytes = base64_decode(validPngBase64(), true);
         Storage::disk('local')->put('uploads/vertex-test.png', $fakeImageBytes);
 
-        $upload = ImageUploadRecord::query()->create([
-            'user_id' => $this->user->getKey(),
+        $upload = ImageUploadRecord::factory()->create([
+            'project_id' => (string) $this->mediaProject->getKey(),
+            'api_key_id' => (string) $this->mediaApiKey->getKey(),
+            'created_by_user_id' => (string) $this->user->getKey(),
             'disk' => 'local',
             'file_path' => 'uploads/vertex-test.png',
             'mime_type' => 'image/png',
@@ -283,8 +288,10 @@ describe('Vertex generate endpoint', function (): void {
         $fakeImageBytes = base64_decode(validPngBase64(), true);
         Storage::disk('local')->put('uploads/vertex-job-upload.png', $fakeImageBytes);
 
-        $upload = ImageUploadRecord::query()->create([
-            'user_id' => $this->user->getKey(),
+        $upload = ImageUploadRecord::factory()->create([
+            'project_id' => (string) $this->mediaProject->getKey(),
+            'api_key_id' => (string) $this->mediaApiKey->getKey(),
+            'created_by_user_id' => (string) $this->user->getKey(),
             'disk' => 'local',
             'file_path' => 'uploads/vertex-job-upload.png',
             'mime_type' => 'image/png',

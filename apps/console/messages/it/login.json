@@ -1,0 +1,42 @@
+{
+  "brandPanel": {
+    "headline": "La console della tua organizzazione",
+    "body": "Accedi per visualizzare il tuo profilo account, la verifica dell'email e lo stato della sessione.",
+    "note": "L'accesso usa le credenziali del tuo account Envai Teams."
+  },
+  "title": "Accedi",
+  "subtitle": "Inserisci le credenziali del tuo account per continuare.",
+  "email": {
+    "label": "Indirizzo email",
+    "placeholder": "nome@esempio.com"
+  },
+  "password": {
+    "label": "Password",
+    "show": "Mostra password",
+    "hide": "Nascondi password"
+  },
+  "submit": "Accedi",
+  "submitting": "Accesso in corso",
+  "registered": {
+    "notice": "Registrazione completata. Controlla la tua casella di posta e conferma il tuo indirizzo email per poter accedere."
+  },
+  "invitationRegistered": {
+    "notice": "Profilo creato e invito accettato. Accedi per continuare."
+  },
+  "register": {
+    "prompt": "Non hai un account?",
+    "link": "Registrati"
+  },
+  "errors": {
+    "emailRequired": "Inserisci il tuo indirizzo email.",
+    "emailInvalid": "Inserisci un indirizzo email valido.",
+    "passwordRequired": "Inserisci la tua password.",
+    "credentials": "Email o password non validi.",
+    "csrf": "Errore di sicurezza temporaneo. Riprova.",
+    "invalidData": "I dati inseriti non sono validi.",
+    "fieldInvalid": "Valore non valido.",
+    "rateLimit": "Troppi tentativi di accesso. Attendi qualche minuto e riprova.",
+    "server": "Accesso non riuscito per un problema del server. Riprova tra qualche istante.",
+    "network": "Impossibile contattare il server. Controlla la connessione e riprova."
+  }
+}

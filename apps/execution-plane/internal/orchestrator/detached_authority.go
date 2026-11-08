@@ -22,7 +22,6 @@ type detachedJournal interface {
 type detachedAuthority struct {
 	journal    detachedJournal
 	claim      completions.Claim
-	userID     string
 	once       sync.Once
 	revokeOnce sync.Once
 	revokeErr  error
@@ -38,14 +37,14 @@ func (rt *Runtime) prepareDetachedAuthority(st *turnState, child *childTask) (*d
 		return nil, nil
 	}
 	child.completion.ProtocolVersion = st.req.ProtocolVersion
-	claim, err := rt.taskJournal.AcceptTask(st.ctx, RecordFromCompletion(*child.completion, st.req.UserID))
+	claim, err := rt.taskJournal.AcceptTask(st.ctx, RecordFromCompletion(*child.completion))
 	if err != nil {
 		return nil, err
 	}
 	st.req.Claim = &claim
 	st.req.InputID = ""
 	st.req.ContextSnapshot = nil
-	authority := &detachedAuthority{journal: rt.taskJournal, claim: claim, userID: st.req.UserID, done: make(chan struct{})}
+	authority := &detachedAuthority{journal: rt.taskJournal, claim: claim, done: make(chan struct{})}
 	scope, _ := usage.FromContext(st.ctx)
 	scope.ClaimToken, scope.ClaimFence = claim.Token, claim.Fence
 	st.ctx = usage.WithScope(st.ctx, scope)
@@ -70,7 +69,7 @@ func (a *detachedAuthority) finish(ctx context.Context, completion Completion) e
 		payload, _ := json.Marshal(map[string]any{"v": event.V, "accepted_protocol_version": completion.ProtocolVersion, "event_id": event.ID, "event_type": kind, "occurred_at": event.Timestamp, "data": event.Payload})
 		commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		a.err = a.journal.Finish(commitCtx, completions.Terminal{Claim: a.claim, Record: RecordFromCompletion(completion, a.userID), EventType: kind, Payload: payload})
+		a.err = a.journal.Finish(commitCtx, completions.Terminal{Claim: a.claim, Record: RecordFromCompletion(completion), EventType: kind, Payload: payload})
 	})
 	<-a.done
 	return a.err

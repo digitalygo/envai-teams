@@ -27,17 +27,20 @@ func journalRuntimeFixture(t *testing.T) (*pgxpool.Pool, *Runtime, CompletionReq
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	req := CompletionRequest{UserID: usage.ID("usr_"), WorkspaceID: usage.ID("wsp_"), ChatID: usage.ID("cht_"), TeamID: usage.ID("team_"), CompletionID: usage.ID("cmpl_"), Messages: []Message{testUser("private prompt must never enter usage metadata")}}
+	req := CompletionRequest{ProjectID: usage.ID("prj_"), APIKeyID: usage.ID("key_"), WorkspaceID: usage.ID("wsp_"), ChatID: usage.ID("cht_"), TeamID: usage.ID("team_"), CompletionID: usage.ID("cmpl_"), Messages: []Message{testUser("private prompt must never enter usage metadata")}}
+	companyID, signingKeyID := usage.ID("com_"), usage.ID("sig_")
 	agent := usage.ID("agt_")
 	for _, q := range []struct {
 		sql  string
 		args []any
 	}{
-		{`INSERT INTO users(id,name,email,password)VALUES($1,'test',$2,'not-a-login')`, []any{req.UserID, req.UserID + "@example.test"}},
-		{`INSERT INTO workspaces(id,user_id,name)VALUES($1,$2,'test')`, []any{req.WorkspaceID, req.UserID}},
-		{`INSERT INTO agent_definitions(id,user_id,name,system_prompt,mode)VALUES($1,$2,'test','private system content','orchestrator')`, []any{agent, req.UserID}},
-		{`INSERT INTO teams(id,user_id,name,orchestrator_id)VALUES($1,$2,'test',$3)`, []any{req.TeamID, req.UserID, agent}},
-		{`INSERT INTO chats(id,workspace_id,user_id,team_id)VALUES($1,$2,$3,$4)`, []any{req.ChatID, req.WorkspaceID, req.UserID, req.TeamID}},
+		{`INSERT INTO companies(id,name,created_at,updated_at)VALUES($1,'fixture',clock_timestamp(),clock_timestamp())`, []any{companyID}},
+		{`INSERT INTO projects(id,company_id,name,created_at,updated_at)VALUES($1,$2,'fixture',clock_timestamp(),clock_timestamp())`, []any{req.ProjectID, companyID}},
+		{`INSERT INTO api_keys(id,project_id,name,token_hash,kid,created_at,updated_at)VALUES($1,$2,'fixture',repeat('a',64),$3,clock_timestamp(),clock_timestamp())`, []any{req.APIKeyID, req.ProjectID, signingKeyID}},
+		{`INSERT INTO workspaces(id,project_id,name)VALUES($1,$2,'test')`, []any{req.WorkspaceID, req.ProjectID}},
+		{`INSERT INTO agent_definitions(id,project_id,name,system_prompt,mode)VALUES($1,$2,'test','private system content','orchestrator')`, []any{agent, req.ProjectID}},
+		{`INSERT INTO teams(id,project_id,name,orchestrator_id)VALUES($1,$2,'test',$3)`, []any{req.TeamID, req.ProjectID, agent}},
+		{`INSERT INTO chats(id,workspace_id,project_id,team_id)VALUES($1,$2,$3,$4)`, []any{req.ChatID, req.WorkspaceID, req.ProjectID, req.TeamID}},
 	} {
 		if _, err = pool.Exec(ctx, q.sql, q.args...); err != nil {
 			t.Fatal(err)
@@ -105,7 +108,7 @@ func TestRuntimeAcceptFailsClosedAndRejectsMismatchedClaim(t *testing.T) {
 	_, rt, req := journalRuntimeFixture(t)
 	ctx := context.Background()
 	foreign := req
-	foreign.UserID = "foreign"
+	foreign.ProjectID = "prj_foreign"
 	if _, err := rt.ExecuteTurn(ctx, foreign, &EventBuffer{}); !errors.Is(err, completions.ErrTurnClaim) {
 		t.Fatal(err)
 	}

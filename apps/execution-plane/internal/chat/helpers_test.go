@@ -6,29 +6,40 @@ import (
 	"testing"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 )
 
 const (
-	testUserID = "user_1"
-	testWSPID  = "wsp_1"
-	testChatID = "cht_1"
-	testTeamID = "team_test"
-	testModel  = "model_test"
+	testProjectID = "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	testAPIKeyID  = "key_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	testWSPID     = "wsp_1"
+	testChatID    = "cht_1"
+	testTeamID    = "team_test"
+	testModel     = "model_test"
 )
 
 // fakeProvider is a scripted orchestrator.Provider for chat tests: it either
 // returns the canned response immediately or blocks until released or ctx
 // cancelled (for the cancellation test).
 type fakeProvider struct {
-	mu      sync.Mutex
-	calls   int
-	resp    orchestrator.ProviderResponse
-	err     error
-	block   bool
-	called  chan struct{}
-	release chan struct{}
+	mu       sync.Mutex
+	calls    int
+	messages [][]orchestrator.Message
+	resp     orchestrator.ProviderResponse
+	err      error
+	block    bool
+	called   chan struct{}
+	release  chan struct{}
+}
+
+func testAuthContext() context.Context {
+	return testAuthContextForKey(testAPIKeyID)
+}
+
+func testAuthContextForKey(keyID string) context.Context {
+	return auth.WithIdentity(context.Background(), auth.Identity{ProjectID: testProjectID, KeyID: keyID})
 }
 
 func newOKProvider() *fakeProvider {
@@ -54,6 +65,7 @@ func newBlockingProvider() *fakeProvider {
 func (f *fakeProvider) Chat(ctx context.Context, model string, messages []orchestrator.Message, tools []orchestrator.Tool) (orchestrator.ProviderResponse, error) {
 	f.mu.Lock()
 	f.calls++
+	f.messages = append(f.messages, cloneMessages(messages))
 	f.mu.Unlock()
 	select {
 	case f.called <- struct{}{}:
@@ -74,6 +86,16 @@ func (f *fakeProvider) CallCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.calls
+}
+
+func (f *fakeProvider) RecordedMessages() [][]orchestrator.Message {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([][]orchestrator.Message, len(f.messages))
+	for i, messages := range f.messages {
+		out[i] = cloneMessages(messages)
+	}
+	return out
 }
 
 // waitForCall blocks until at least n provider calls happened or the test
@@ -137,7 +159,7 @@ func newTestManager(t *testing.T, p orchestrator.Provider, cfg Config) (*Manager
 // getTestChat resolves and creates the canonical test chat once.
 func getTestChat(t *testing.T, mgr *Manager) *Chat {
 	t.Helper()
-	c, err := mgr.GetOrCreate(context.Background(), testUserID, testWSPID, testChatID)
+	c, err := mgr.GetOrCreate(context.Background(), testProjectID, testWSPID, testChatID)
 	if err != nil {
 		t.Fatalf("GetOrCreate() error = %v", err)
 	}
@@ -169,14 +191,19 @@ func (c *Chat) appendTestEvent(e orchestrator.Event) {
 // messagesEqual compares two orchestrator messages field by field
 // (Message now carries slices, so == is unavailable).
 func messagesEqual(a, b orchestrator.Message) bool {
-	if a.Role != b.Role || a.Content != b.Content || a.Compact != b.Compact || a.ToolCallID != b.ToolCallID {
+	if a.Role != b.Role || a.Content != b.Content || a.Compact != b.Compact || a.Attachment != b.Attachment || a.ToolCallID != b.ToolCallID {
 		return false
 	}
-	if len(a.ToolCalls) != len(b.ToolCalls) {
+	if len(a.ToolCalls) != len(b.ToolCalls) || len(a.Files) != len(b.Files) {
 		return false
 	}
 	for i := range a.ToolCalls {
 		if a.ToolCalls[i] != b.ToolCalls[i] {
+			return false
+		}
+	}
+	for i := range a.Files {
+		if a.Files[i] != b.Files[i] {
 			return false
 		}
 	}

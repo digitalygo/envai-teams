@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+require_once __DIR__.'/../../../Support/ConversionFixtures.php';
+
 use App\Jobs\Wiki\ConvertWikiSource;
 use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Support\Facades\Queue;

@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Database\Factories;
 
 use App\Models\ApiKey;
-use App\Models\User;
+use App\Models\Project;
 use Illuminate\Database\Eloquent\Factories\Factory;
 use Illuminate\Support\Str;
 
@@ -20,7 +20,8 @@ class ApiKeyFactory extends Factory
     public function definition(): array
     {
         return [
-            'user_id' => User::factory(),
+            'project_id' => Project::factory(),
+            'created_by_user_id' => null,
             'name' => fake()->word(),
             'scopes' => ['completions:write'],
             'token_hash' => hash('sha256', (string) Str::uuid()),

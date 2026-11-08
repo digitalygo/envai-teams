@@ -122,6 +122,27 @@ func TestRouterUnauthenticatedBody(t *testing.T) {
 	}
 }
 
+func TestCronDeliveryRouteIsPrivateAndHMACOnly(t *testing.T) {
+	t.Setenv("CRON_CONTROL_PLANE_URL", "http://control-plane")
+	t.Setenv("ENVAI_CRON_SERVICE_SECRET", "")
+	h, _, err := NewRouter(context.Background())
+	if err != nil {
+		t.Fatalf("NewRouter() error = %v", err)
+	}
+	private := httptest.NewRequest(http.MethodPost, "/internal/v1/crons/occurrences/occ_01J5ABCDEFGHJKMNPQRSTVWXYZ/deliver", strings.NewReader(`{"lease_token":"0123456789abcdef0123456789abcdef"}`))
+	privateResponse := httptest.NewRecorder()
+	h.ServeHTTP(privateResponse, private)
+	if privateResponse.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unsigned private delivery status = %d, want 503 when signing is disabled", privateResponse.Code)
+	}
+	public := httptest.NewRequest(http.MethodPost, "/api/v1/crons/occurrences/occ_01J5ABCDEFGHJKMNPQRSTVWXYZ/deliver", strings.NewReader(`{"lease_token":"0123456789abcdef0123456789abcdef"}`))
+	publicResponse := httptest.NewRecorder()
+	h.ServeHTTP(publicResponse, public)
+	if publicResponse.Code != http.StatusNotFound {
+		t.Fatalf("public delivery alias status = %d, want 404", publicResponse.Code)
+	}
+}
+
 func TestHealthPayload(t *testing.T) {
 	t.Parallel()
 

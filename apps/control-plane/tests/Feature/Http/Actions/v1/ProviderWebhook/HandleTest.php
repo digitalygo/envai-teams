@@ -2,9 +2,12 @@
 
 declare(strict_types=1);
 
+use App\Models\ApiKey;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationProviderEvent;
 use App\Models\ImageGenerationRequestRecord;
+use App\Models\MediaBillingAggregate;
+use App\Models\Project;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Enums\ProviderEventStatus;
 use App\Services\Media\Contracts\MediaKeyStore;
@@ -20,7 +23,11 @@ beforeEach(function (): void {
 
 function makeTestRecordAndAttempt(string $callbackToken, string $providerJobId, bool $withProviderIds = true, ?DateTimeInterface $expiresAt = null): array
 {
+    $project = Project::factory()->create();
+    $apiKey = ApiKey::factory()->for($project)->create();
     $record = new ImageGenerationRequestRecord;
+    $record->project_id = (string) $project->getKey();
+    $record->api_key_id = (string) $apiKey->getKey();
     $record->model = 'google/nano-banana-2';
     $record->webhook_url = 'https://example.com/webhook';
     $record->provider = 'replicate';
@@ -171,8 +178,56 @@ describe('ProviderWebhook Handle action', function (): void {
         expect(ImageGenerationProviderEvent::query()->count())->toBe(1);
     });
 
+    it('does not double count a duplicate terminal callback', function (): void {
+        $setup = makeTestRecordAndAttempt('tok-duplicate-terminal', 'job-duplicate-terminal');
+        $url = '/api/v1/webhooks/providers/replicate?callback_token=tok-duplicate-terminal';
+        $payload = ['id' => 'job-duplicate-terminal', 'status' => 'failed', 'error' => 'provider failure'];
+
+        $this->postJson($url, $payload)->assertOk();
+        $aggregate = MediaBillingAggregate::query()
+            ->where('project_id', $setup['record']->project_id)
+            ->where('api_key_id', $setup['record']->api_key_id)
+            ->where('cost_category', 'image_generation')
+            ->firstOrFail();
+
+        $this->postJson($url, $payload)->assertOk();
+        $aggregate->refresh();
+
+        expect($aggregate->unknown_observations)->toBe(1)
+            ->and($aggregate->priced_observations)->toBe(0)
+            ->and($aggregate->priced_total)->toBe('0.000000000000')
+            ->and(array_keys($aggregate->getAttributes()))->toContain('project_id', 'api_key_id', 'admission_day', 'currency', 'cost_category')
+            ->and(array_keys($aggregate->getAttributes()))->not->toContain('generation_id', 'request_id', 'attempt_id', 'provider_id');
+    });
+
+    it('reconciles an already-paid success after key revocation and keeps duplicate callback accounting stable', function (): void {
+        $setup = makeTestRecordAndAttempt('tok-revoked-success', 'job-revoked-success');
+        ApiKey::query()->whereKey($setup['record']->api_key_id)->update(['revoked_at' => now()]);
+        $url = '/api/v1/webhooks/providers/replicate?callback_token=tok-revoked-success';
+        $payload = ['id' => 'job-revoked-success', 'status' => 'succeeded', 'output' => []];
+
+        $this->postJson($url, $payload)->assertOk();
+        expect($setup['record']->fresh()->status)->toBe(GenerationStatus::Succeeded);
+
+        $aggregate = MediaBillingAggregate::query()
+            ->where('project_id', $setup['record']->project_id)
+            ->where('api_key_id', $setup['record']->api_key_id)
+            ->where('cost_category', 'image_generation')
+            ->firstOrFail();
+        $before = $aggregate->getAttributes();
+
+        $this->postJson($url, $payload)->assertOk();
+
+        expect($aggregate->fresh()->getAttributes())->toBe($before)
+            ->and($aggregate->priced_observations + $aggregate->unknown_observations)->toBe(1);
+    });
+
     it('falls back to provider job ID lookup on attempt row', function (): void {
+        $project = Project::factory()->create();
+        $apiKey = ApiKey::factory()->for($project)->create();
         $record = new ImageGenerationRequestRecord;
+        $record->project_id = (string) $project->getKey();
+        $record->api_key_id = (string) $apiKey->getKey();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = '';
@@ -181,6 +236,7 @@ describe('ProviderWebhook Handle action', function (): void {
         $record->model_driver = 'App\\Services\\AI\\Providers\\Replicate\\Images\\NanoBanana2';
         $record->status = GenerationStatus::Processing;
         $record->submitted_at = now();
+        assignGenerationDeadline($record);
         $record->save();
 
         $attempt = new ImageGenerationAttemptRecord;

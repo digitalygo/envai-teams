@@ -1,10 +1,10 @@
 package chat
 
 import (
-	"context"
 	"errors"
 	"testing"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 )
 
@@ -71,7 +71,7 @@ func TestRestoreReplacesHistory(t *testing.T) {
 	}
 
 	// The next turn sends the restored context to the model.
-	if err := c.StartTurn(context.Background(), "continue"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "continue"); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForEventType(t, c, orchestrator.EventTurnCompleted)
@@ -136,7 +136,7 @@ func TestRestoreRejectsActiveTurn(t *testing.T) {
 	provider := newBlockingProvider()
 	mgr, _ := newTestManager(t, provider, DefaultConfig())
 	c := getTestChat(t, mgr)
-	if err := c.StartTurn(context.Background(), "running"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "running"); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForCall(t, provider, 1)
@@ -155,6 +155,36 @@ func TestRestoreRejectsActiveTurn(t *testing.T) {
 
 // TestMapRestoreEntries verifies the pure mapping function: compacted first,
 // assistants after, everything preserved.
+func TestRestoreDeepCopiesRichMessageFields(t *testing.T) {
+	entries := []RestoreEntry{
+		{Kind: "compacted", Content: "summary"},
+		{
+			Kind:       "assistant",
+			Content:    "answer",
+			Files:      []attachments.NativeFile{{AttachmentID: "file_1", Name: "source.txt"}},
+			ToolCalls:  []orchestrator.ToolCall{{ID: "call_1", Name: "read", Arguments: `{}`}},
+			ToolCallID: "call_1",
+		},
+	}
+	mapped, err := mapRestoreEntries(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, _ := newPersistTestManager(t, newFakeContextStore(), nil)
+	c := getTestChat(t, manager)
+	if err = c.Restore(entries); err != nil {
+		t.Fatal(err)
+	}
+	entries[1].Files[0].Name = "mutated.txt"
+	entries[1].ToolCalls[0].Name = "mutated"
+	c.mu.Lock()
+	history := cloneMessages(c.history)
+	c.mu.Unlock()
+	if history[1].Files[0].Name != "source.txt" || history[1].ToolCalls[0].Name != "read" || history[1].ToolCallID != "call_1" || mapped[1].Files[0].Name != "source.txt" {
+		t.Fatalf("restore changed rich message fields: %+v", history[1])
+	}
+}
+
 func TestMapRestoreEntries(t *testing.T) {
 	t.Parallel()
 

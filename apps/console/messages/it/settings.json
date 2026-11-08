@@ -1,0 +1,177 @@
+{
+  "breadcrumb": {
+    "label": "Percorso",
+    "settings": "Impostazioni",
+    "project": "Progetto",
+    "company": "Azienda",
+    "billing": "Fatturazione"
+  },
+  "project": {
+    "title": "Impostazioni del progetto",
+    "description": "Gestisci le impostazioni di {name}.",
+    "limitTitle": "Limite di spesa del progetto",
+    "metadata": {
+      "title": "Dati generali",
+      "loading": "Caricamento dei dati generali in corso…",
+      "nameLabel": "Nome del progetto",
+      "descriptionLabel": "Descrizione",
+      "descriptionHint": "Facoltativa.",
+      "descriptionEmpty": "Nessuna descrizione",
+      "saveAction": "Salva",
+      "cancelAction": "Annulla modifiche",
+      "savePending": "Salvataggio in corso…",
+      "saved": "Dati generali aggiornati.",
+      "readOnlyNote": "Puoi visualizzare i dati generali, ma solo gli amministratori aziendali e i super amministratori possono modificarli.",
+      "leaveWarning": "Le modifiche in corso andranno perse se lasci la pagina. Vuoi continuare?",
+      "errors": {
+        "summary": "Controlla i campi evidenziati e riprova.",
+        "nameRequired": "Inserisci un nome per il progetto.",
+        "nameTooLong": "Il nome può contenere al massimo 255 caratteri.",
+        "descriptionTooLong": "La descrizione può contenere al massimo 5000 caratteri.",
+        "forbidden": "Non hai i permessi per modificare questo progetto.",
+        "serverValidation": "Controlla i dati inseriti e riprova."
+      }
+    },
+    "deletion": {
+      "title": "Elimina progetto",
+      "description": "Elimina definitivamente questo progetto e tutto ciò che contiene.",
+      "action": "Elimina progetto",
+      "confirmTitle": "Eliminare il progetto?",
+      "confirmBody": "L'eliminazione è irreversibile.",
+      "confirmWarning": "I contenuti del progetto, incluse chat, file e configurazioni, verranno rimossi in modo definitivo e le chiavi API del progetto verranno revocate immediatamente. L'azienda, gli account utente e gli altri progetti non saranno interessati.",
+      "confirmNameLabel": "Nome del progetto",
+      "confirmNameHint": "Digita {name} per confermare.",
+      "confirmAction": "Elimina progetto",
+      "cancelAction": "Annulla",
+      "pending": "Eliminazione in corso…",
+      "pendingLeaveWarning": "L'eliminazione del progetto è in corso. Se lasci la pagina, potresti non vederne l'esito.",
+      "conflictTitle": "Eliminazione non possibile",
+      "conflictBody": "Su questo progetto sono attive esecuzioni pianificate o protette. Risolvi o interrompi quelle attività e riprova: nessuna attività verrà sospesa automaticamente.",
+      "notAccessibleTitle": "Progetto non accessibile",
+      "notAccessibleBody": "Il progetto non è più accessibile. Questo non conferma l'eliminazione: potresti semplicemente aver perso l'accesso. Verifica lo stato prima di procedere.",
+      "unknownTitle": "Esito non confermato",
+      "unknownBody": "Non è possibile confermare l'eliminazione. Non sarà effettuato alcun tentativo automatico. Verifica lo stato del progetto prima di riprovare.",
+      "forbiddenBody": "Non hai i permessi per eliminare questo progetto.",
+      "verifyAction": "Verifica stato",
+      "verifyPending": "Verifica in corso…",
+      "verifyStillExists": "Il progetto è ancora esistente. Puoi riprovare l'eliminazione.",
+      "verifyNotAccessible": "Il progetto non è più accessibile, ma questo non conferma che l'eliminazione sia stata completata."
+    },
+    "feedback": {
+      "label": "Esito dell'eliminazione del progetto",
+      "title": "Progetto eliminato",
+      "completedBody": "{name} è stato eliminato. La pulizia dei contenuti è completata.",
+      "pendingBody": "{name} è stato eliminato. La pulizia dei contenuti non è ancora completata e proseguirà in background.",
+      "dismiss": "Chiudi"
+    }
+  },
+  "company": {
+    "title": "Impostazioni aziendali",
+    "description": "Gestisci membri e inviti per {name}.",
+    "loading": "Caricamento delle impostazioni aziendali in corso…",
+    "accessRevalidating": "Verifica dei permessi aziendali in corso…",
+    "accessDeniedTitle": "Accesso non disponibile",
+    "accessDeniedBody": "La gestione di membri e inviti è riservata agli amministratori aziendali e ai super amministratori.",
+    "members": {
+      "title": "Membri aziendali",
+      "description": "Gestisci il ruolo dei membri dell'azienda oppure rimuovili.",
+      "listLabel": "Membri aziendali",
+      "loading": "Caricamento dei membri in corso…",
+      "selfBadge": "Tu",
+      "nameUnknown": "Nome non disponibile",
+      "emailUnknown": "Email non disponibile",
+      "columns": {
+        "name": "Nome",
+        "email": "Indirizzo email",
+        "role": "Ruolo",
+        "actions": "Azioni"
+      },
+      "roles": {
+        "user": "Utente",
+        "admin": "Amministratore"
+      },
+      "roleSelectLabel": "Ruolo di {email}",
+      "removeAction": "Rimuovi",
+      "removeActionFor": "Rimuovi {email} dall'azienda",
+      "removePending": "Rimozione in corso…",
+      "roleTitle": "Cambiare il ruolo?",
+      "roleDescription": "Il ruolo di {email} diventerà {role}.",
+      "roleSelfWarning": "Stai cambiando il tuo ruolo. Senza il ruolo di amministratore perderai l'accesso alla gestione aziendale.",
+      "roleConfirm": "Cambia ruolo",
+      "rolePending": "Salvataggio in corso…",
+      "removeTitle": "Rimuovere il membro?",
+      "removeDescription": "{email} verrà rimosso dall'azienda e perderà le assegnazioni ai progetti. L'account personale non verrà eliminato.",
+      "removeSelfWarning": "Stai rimuovendo te stesso dall'azienda. Perderai l'accesso alla gestione aziendale.",
+      "removeConfirm": "Rimuovi dall'azienda",
+      "cancel": "Annulla",
+      "roleUpdated": "Ruolo aggiornato.",
+      "removed": "Membro rimosso.",
+      "lastAdminError": "L'azienda deve mantenere almeno un amministratore. Assegna il ruolo di amministratore a un'altra persona e riprova.",
+      "leaveWarning": "Le modifiche in corso andranno perse se lasci la pagina. Vuoi continuare?",
+      "pagination": {
+        "label": "Paginazione dei membri",
+        "page": "Pagina {current} di {total}",
+        "previous": "Precedente",
+        "next": "Successiva"
+      }
+    },
+    "invitations": {
+      "title": "Inviti aziendali",
+      "description": "Invita persone nell'azienda e gestisci gli inviti in attesa.",
+      "listLabel": "Inviti aziendali",
+      "loading": "Caricamento degli inviti in corso…",
+      "createAction": "Invita",
+      "createTitle": "Invita una persona",
+      "createPending": "Creazione in corso…",
+      "emailLabel": "Indirizzo email",
+      "roleLabel": "Ruolo",
+      "roles": {
+        "user": "Utente",
+        "admin": "Amministratore"
+      },
+      "statuses": {
+        "pending": "In attesa",
+        "accepted": "Accettato",
+        "expired": "Scaduto",
+        "revoked": "Revocato"
+      },
+      "columns": {
+        "email": "Indirizzo email",
+        "role": "Ruolo",
+        "status": "Stato",
+        "expires": "Scadenza",
+        "actions": "Azioni"
+      },
+      "expiresLabel": "Scadenza",
+      "expiresUnknown": "Data non disponibile",
+      "actions": {
+        "resend": "Invia di nuovo",
+        "resendPending": "Invio in corso…",
+        "resendFor": "Invia di nuovo l'invito per {email}",
+        "revoke": "Revoca",
+        "revokeFor": "Revoca l'invito per {email}"
+      },
+      "pagination": {
+        "label": "Paginazione degli inviti",
+        "page": "Pagina {current} di {total}",
+        "previous": "Precedente",
+        "next": "Successiva"
+      },
+      "cancel": "Annulla",
+      "serverValidation": "Controlla i dati dell'invito e riprova.",
+      "created": "Invito creato. La consegna dell'email non è confermata.",
+      "resent": "Invito aggiornato. Il link precedente non è più valido; la consegna dell'email non è confermata.",
+      "revoked": "Invito revocato.",
+      "leaveWarning": "La bozza dell'invito andrà persa se lasci la pagina. Vuoi continuare?",
+      "discardWarning": "L'invito non è stato creato. Vuoi chiudere e scartare le modifiche?",
+      "revokeTitle": "Revocare l'invito?",
+      "revokeDescription": "La persona all'indirizzo {email} non potrà più usare questo invito.",
+      "revokeConfirm": "Revoca invito",
+      "revokePending": "Revoca in corso…",
+      "errors": {
+        "emailRequired": "Inserisci un indirizzo email.",
+        "emailInvalid": "Inserisci un indirizzo email valido."
+      }
+    }
+  }
+}

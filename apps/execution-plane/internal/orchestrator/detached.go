@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"strconv"
 	"time"
 
@@ -12,7 +13,8 @@ import (
 
 type DetachedTask struct {
 	TaskID       string `json:"task_id"`
-	UserID       string `json:"-"`
+	ProjectID    string `json:"-"`
+	APIKeyID     string `json:"-"`
 	WorkspaceID  string `json:"workspace_id"`
 	ChatID       string `json:"chat_id"`
 	OriginTurnID string `json:"origin_turn_id"`
@@ -59,16 +61,19 @@ func (rt *Runtime) startDetachedDelegate(st *turnState, a delegateArgs) toolResu
 		return toolResult{content: StructuredToolError("model_resolution_failed", sanitizeError(err)), isError: true}
 	}
 	child := rt.newChildTask(st, member, st.derivePermissions(member), a, model)
-	task := DetachedTask{TaskID: child.id, UserID: st.req.UserID, WorkspaceID: st.req.WorkspaceID, ChatID: st.req.ChatID, OriginTurnID: st.turnID, Description: a.Description, AgentName: member.Agent.Name, Scheduling: a.Scheduling}
+	task := DetachedTask{TaskID: child.id, ProjectID: st.req.ProjectID, APIKeyID: st.req.APIKeyID, WorkspaceID: st.req.WorkspaceID, ChatID: st.req.ChatID, OriginTurnID: st.turnID, Description: a.Description, AgentName: member.Agent.Name, Scheduling: a.Scheduling}
 	state := &turnState{rt: rt, req: st.req, team: st.team, parent: child.completion, turnID: child.id, parentInstanceID: child.completion.InstanceID, model: st.model, perms: st.perms, fs: st.fs, depth: st.depth + 1, clientDefs: st.clientDefs}
 	state.req.CompletionID = child.id
 	state.req.Claim = nil
 	state.req.PrepareTerminal = nil
+	state.req.HistoryAppend = nil
+	state.req.ContextChanged = nil
+	state.req.DeliveryInbox = nil
 	child.st = state
 	rt.mu.Lock()
 	count := 0
 	for _, active := range rt.children {
-		if active.detached != nil && active.detached.ChatID == task.ChatID && active.detached.UserID == task.UserID {
+		if active.detached != nil && active.detached.ChatID == task.ChatID && active.detached.ProjectID == task.ProjectID {
 			count++
 		}
 	}
@@ -79,7 +84,7 @@ func (rt *Runtime) startDetachedDelegate(st *turnState, a delegateArgs) toolResu
 	if rt.detachedSlots == nil {
 		rt.detachedSlots = make(map[string]chan struct{})
 	}
-	slotKey := task.UserID + "/" + task.ChatID
+	slotKey := task.ProjectID + "/" + task.ChatID
 	slots := rt.detachedSlots[slotKey]
 	if slots == nil {
 		slots = make(chan struct{}, maxRunningBackground)
@@ -106,9 +111,9 @@ func (rt *Runtime) startDetachedDelegate(st *turnState, a delegateArgs) toolResu
 	if execution.Context == nil {
 		execution.Context = context.WithoutCancel(st.ctx)
 	}
-	taskCtx, taskCancel := context.WithCancel(execution.Context)
+	taskCtx, taskCancel := context.WithCancel(auth.CopyReauthorization(st.ctx, execution.Context))
 	stop := context.AfterFunc(admissionCtx, taskCancel)
-	scope := usage.Scope{UserID: task.UserID, WorkspaceID: task.WorkspaceID, ChatID: task.ChatID, OriginType: "turn", OriginID: task.TaskID, Purpose: "subagent"}
+	scope := usage.Scope{ProjectID: task.ProjectID, APIKeyID: task.APIKeyID, WorkspaceID: task.WorkspaceID, ChatID: task.ChatID, OriginType: "turn", OriginID: task.TaskID, Purpose: "subagent"}
 	taskCtx = usage.WithScope(taskCtx, scope)
 	state.ctx, state.sink, state.clientTools = taskCtx, execution.Sink, execution.Broker
 	if execution.Sink == nil {
@@ -151,6 +156,9 @@ func (rt *Runtime) executeDetached(child *childTask, st *turnState, execution De
 	taskErr := authorityErr
 	if taskErr == nil {
 		taskErr = st.ctx.Err()
+		if taskErr == nil {
+			taskErr = st.reauthorizeAdmission()
+		}
 	}
 	if taskErr == nil {
 		_, taskErr = st.lifecycle.startChild(child, map[string]any{"name": child.agent.Name, "role": child.agent.Role, "model": child.completion.Model, "parent_id": child.agent.ParentID})
@@ -192,7 +200,7 @@ func (rt *Runtime) executeDetached(child *childTask, st *turnState, execution De
 		}
 	} else if writer != nil {
 		recordCtx, cancel := context.WithTimeout(context.WithoutCancel(st.ctx), FinalizationGrace)
-		_ = writer.Write(recordCtx, RecordFromCompletion(completion, st.req.UserID))
+		_ = writer.Write(recordCtx, RecordFromCompletion(completion))
 		cancel()
 	}
 	if execution.Finish != nil {
@@ -232,10 +240,10 @@ func (rt *Runtime) finishDetachedUsage(ctx context.Context, completion *Completi
 	}
 }
 
-func (rt *Runtime) CancelDetached(userID, workspaceID, chatID, taskID string) bool {
+func (rt *Runtime) CancelDetached(projectID, workspaceID, chatID, taskID string) bool {
 	rt.mu.Lock()
 	child, ok := rt.children[taskID]
-	if !ok || child.detached == nil || child.detached.UserID != userID || child.detached.WorkspaceID != workspaceID || child.detached.ChatID != chatID {
+	if !ok || child.detached == nil || child.detached.ProjectID != projectID || child.detached.WorkspaceID != workspaceID || child.detached.ChatID != chatID {
 		rt.mu.Unlock()
 		return false
 	}

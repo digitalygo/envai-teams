@@ -34,8 +34,8 @@ func ResolveStrictOrchestratorModel(ctx context.Context, resolver TeamResolver, 
 	return model, nil
 }
 
-func (rt *Runtime) ValidateStrictOrchestratorModel(ctx context.Context, userID, workspaceID, chatID, requested string) (string, error) {
-	team, err := rt.resolver.ResolveTeam(ctx, userID, workspaceID, chatID)
+func (rt *Runtime) ValidateStrictOrchestratorModel(ctx context.Context, projectID, workspaceID, chatID, requested string) (string, error) {
+	team, err := rt.resolver.ResolveTeam(ctx, projectID, workspaceID, chatID)
 	if err != nil {
 		return "", err
 	}

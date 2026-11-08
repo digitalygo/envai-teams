@@ -217,7 +217,7 @@ func TestDetachedAuthorityCancellationRevokesBeforeProviderReturns(t *testing.T)
 				journal.mu.Lock()
 				journal.renewErr = completions.ErrTurnClaim
 				journal.mu.Unlock()
-			} else if !rt.CancelDetached(task.UserID, task.WorkspaceID, task.ChatID, task.TaskID) {
+			} else if !rt.CancelDetached(task.ProjectID, task.WorkspaceID, task.ChatID, task.TaskID) {
 				t.Fatal("cancel rejected")
 			}
 			deadline := time.Now().Add(3 * time.Second)
@@ -330,7 +330,7 @@ func TestDetachedAuthorityCancellationPersistsConsumedUsage(t *testing.T) {
 				journal.renewErr = completions.ErrTurnClaim
 				journal.mu.Unlock()
 			} else {
-				rt.CancelDetached(task.UserID, task.WorkspaceID, task.ChatID, task.TaskID)
+				rt.CancelDetached(task.ProjectID, task.WorkspaceID, task.ChatID, task.TaskID)
 			}
 			deadline := time.Now().Add(3 * time.Second)
 			for {

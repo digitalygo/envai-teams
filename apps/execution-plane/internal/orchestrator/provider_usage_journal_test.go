@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/billing"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
@@ -30,14 +31,14 @@ func (r *captureUsageRecorder) Finish(_ context.Context, _ usage.Intent, o usage
 	return r.finishErr
 }
 func TestProviderUsageRecorderPreservesKnownUnknownAndErrorEvidence(t *testing.T) {
-	ctx := usage.WithScope(context.Background(), usage.Scope{UserID: "u", WorkspaceID: "w", ChatID: "c", OriginType: "turn", OriginID: "turn", Purpose: "title"})
+	ctx := usage.WithScope(context.Background(), usage.Scope{ProjectID: "prj_test", APIKeyID: "key_test", WorkspaceID: "w", ChatID: "c", OriginType: "turn", OriginID: "turn", Purpose: "title"})
 	client := NewOpenRouterClient("fixture", "")
 	if i, err := client.beginUsage(ctx, "m"); err != nil || i.ID != "" {
 		t.Fatal(i, err)
 	}
 	var callErr error
 	response := ProviderResponse{}
-	client.finishUsage(ctx, usage.Intent{}, &response, &callErr)
+	client.finishUsage(ctx, usage.Intent{}, billing.Reservation{}, &response, &callErr)
 	recorder := &captureUsageRecorder{}
 	client.SetUsageRecorder(recorder, "account")
 	intent, err := client.beginUsage(ctx, "model")
@@ -47,7 +48,7 @@ func TestProviderUsageRecorderPreservesKnownUnknownAndErrorEvidence(t *testing.T
 	amount := "0.000000000000"
 	input, output := 3, 4
 	response = ProviderResponse{RequestID: "request", Model: "resolved", ProviderCost: &amount, InputTokensObserved: &input, OutputTokensObserved: &output}
-	client.finishUsage(ctx, intent, &response, &callErr)
+	client.finishUsage(ctx, intent, billing.Reservation{}, &response, &callErr)
 	if callErr != nil || recorder.observed.Currency != "USD" || recorder.observed.Cost == nil || recorder.observed.RequestID != "request" || response.InvocationID != intent.ID {
 		t.Fatal(recorder, callErr)
 	}
@@ -57,14 +58,14 @@ func TestProviderUsageRecorderPreservesKnownUnknownAndErrorEvidence(t *testing.T
 	}{{errors.New("private transport details"), "outcome_unknown", "provider_outcome_unknown"}, {&ProviderError{StatusCode: 429}, "failed", "http_429"}, {&ProviderError{StatusCode: 503}, "outcome_unknown", "http_503"}} {
 		callErr = test.err
 		response = ProviderResponse{}
-		client.finishUsage(ctx, intent, &response, &callErr)
+		client.finishUsage(ctx, intent, billing.Reservation{}, &response, &callErr)
 		if recorder.observed.Status != test.status || recorder.observed.ErrorCode != test.code || recorder.observed.Cost != nil {
 			t.Fatal(recorder.observed)
 		}
 	}
 	recorder.finishErr = errors.New("database offline")
 	callErr = nil
-	client.finishUsage(ctx, intent, &response, &callErr)
+	client.finishUsage(ctx, intent, billing.Reservation{}, &response, &callErr)
 	if !errors.Is(callErr, usage.ErrPending) {
 		t.Fatal(callErr)
 	}
@@ -72,7 +73,7 @@ func TestProviderUsageRecorderPreservesKnownUnknownAndErrorEvidence(t *testing.T
 	if _, err = client.beginUsage(ctx, "model"); !errors.Is(err, usage.ErrUntracked) {
 		t.Fatal(err)
 	}
-	client.finishUsage(ctx, usage.Intent{}, &response, &callErr)
+	client.finishUsage(ctx, usage.Intent{}, billing.Reservation{}, &response, &callErr)
 }
 func TestProviderUsageWirePresenceAndInvalidNumbers(t *testing.T) {
 	for _, raw := range []string{`{"prompt_tokens":"wrong"}`, `{"cost":"invalid"}`} {
@@ -126,7 +127,7 @@ func TestOpenRouterTrackedAdmissionBlocksRequestsAndCapturesChatAndStream(t *tes
 	client := NewOpenRouterClient("fixture-not-a-secret", server.URL)
 	recorder := &captureUsageRecorder{beginErr: errors.New("intent unavailable")}
 	client.SetUsageRecorder(recorder, "fixture")
-	ctx := usage.WithScope(context.Background(), usage.Scope{UserID: "u", WorkspaceID: "w", OriginType: "turn", OriginID: "turn", Purpose: "orchestrator"})
+	ctx := usage.WithScope(context.Background(), usage.Scope{ProjectID: "prj_test", APIKeyID: "key_test", WorkspaceID: "w", OriginType: "turn", OriginID: "turn", Purpose: "orchestrator"})
 	if _, err := client.Chat(ctx, "m", nil, nil); !errors.Is(err, usage.ErrUntracked) {
 		t.Fatal(err)
 	}

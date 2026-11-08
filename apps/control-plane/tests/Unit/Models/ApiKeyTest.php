@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Models\ApiKey;
+use App\Models\Project;
 use App\Models\User;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
@@ -25,15 +26,20 @@ describe('ApiKey', function (): void {
         expect(Str::isUlid(substr($id, 4)))->toBeTrue();
     });
 
-    it('does not mass assign user_id', function (): void {
+    it('does not mass assign project_id, created_by_user_id or user_id', function (): void {
+        $project = Project::factory()->create();
         $user = User::factory()->create();
 
         $apiKey = new ApiKey([
             'name' => 'Test key',
+            'project_id' => $project->getKey(),
+            'created_by_user_id' => $user->getKey(),
             'user_id' => $user->getKey(),
         ]);
 
-        expect($apiKey->user_id)->toBeNull();
+        expect($apiKey->project_id)->toBeNull();
+        expect($apiKey->created_by_user_id)->toBeNull();
+        expect($apiKey->getAttributes())->not->toHaveKey('user_id');
     });
 
     it('mass assigns fillable attributes', function (): void {
@@ -61,12 +67,12 @@ describe('ApiKey', function (): void {
     });
 
     it('defaults scopes to completions:write at the database level', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
         $id = ApiKey::prefix().'_'.(string) Str::ulid();
 
         DB::table('api_keys')->insert([
             'id' => $id,
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'name' => 'Test key',
             'token_hash' => str_repeat('a', 64),
             'kid' => 'sig_'.(string) Str::ulid(),
@@ -105,19 +111,38 @@ describe('ApiKey', function (): void {
         expect($apiKey->toArray())->toHaveKey('name');
     });
 
-    it('returns the owner user', function (): void {
+    it('returns the project and creator audit', function (): void {
+        $project = Project::factory()->create();
         $user = User::factory()->create();
-        $apiKey = ApiKey::factory()->create(['user_id' => $user->getKey()]);
+        $apiKey = ApiKey::factory()->create([
+            'project_id' => $project->getKey(),
+            'created_by_user_id' => $user->getKey(),
+        ]);
 
-        expect($apiKey->owner->getKey())->toBe($user->getKey());
-        expect($apiKey->owner)->toBeInstanceOf(User::class);
+        expect($apiKey->project->getKey())->toBe($project->getKey());
+        expect($apiKey->creator->getKey())->toBe($user->getKey());
+        expect($apiKey->creator)->toBeInstanceOf(User::class);
     });
 
-    it('defines a unique index on id and user_id', function (): void {
+    it('keeps the key valid when the creator is deleted', function (): void {
+        $project = Project::factory()->create();
+        $user = User::factory()->create();
+        $apiKey = ApiKey::factory()->create([
+            'project_id' => $project->getKey(),
+            'created_by_user_id' => $user->getKey(),
+        ]);
+
+        $user->delete();
+
+        expect($apiKey->fresh())->not->toBeNull();
+        expect($apiKey->fresh()->created_by_user_id)->toBeNull();
+    });
+
+    it('defines a unique index on id and project_id', function (): void {
         $indexes = collect(Schema::getIndexes('api_keys'))->keyBy('name');
 
-        expect($indexes->has('api_keys_id_user_id_unique'))->toBeTrue();
-        expect($indexes->get('api_keys_id_user_id_unique')['unique'])->toBeTrue();
+        expect($indexes->has('api_keys_id_project_id_unique'))->toBeTrue();
+        expect($indexes->get('api_keys_id_project_id_unique')['unique'])->toBeTrue();
     });
 
     it('defines the expected columns with jsonb scopes and nullable timestamps', function (): void {
@@ -125,7 +150,7 @@ describe('ApiKey', function (): void {
 
         expect($columns->keys()->all())->toBe([
             'id',
-            'user_id',
+            'created_by_user_id',
             'name',
             'scopes',
             'token_hash',
@@ -134,6 +159,7 @@ describe('ApiKey', function (): void {
             'revoked_at',
             'created_at',
             'updated_at',
+            'project_id',
         ]);
         expect($columns->get('scopes')['type'])->toBe('jsonb');
         expect($columns->get('scopes')['nullable'])->toBeFalse();
@@ -141,24 +167,30 @@ describe('ApiKey', function (): void {
         expect($columns->get('expires_at')['nullable'])->toBeTrue();
         expect($columns->get('revoked_at')['type'])->toBe('timestamp(0) with time zone');
         expect($columns->get('revoked_at')['nullable'])->toBeTrue();
+        expect($columns->get('project_id')['nullable'])->toBeFalse();
+        expect($columns->get('created_by_user_id')['nullable'])->toBeTrue();
     });
 
-    it('defines a foreign key to users with cascade delete', function (): void {
+    it('defines a project foreign key with restrict delete and a creator audit key with set null', function (): void {
         $foreignKeys = collect(Schema::getForeignKeys('api_keys'))->keyBy('name');
 
-        expect($foreignKeys->has('api_keys_user_id_foreign'))->toBeTrue();
-        $foreignKey = $foreignKeys->get('api_keys_user_id_foreign');
-        expect($foreignKey['columns'])->toBe(['user_id']);
-        expect($foreignKey['foreign_table'])->toBe('users');
-        expect($foreignKey['foreign_columns'])->toBe(['id']);
-        expect($foreignKey['on_delete'])->toBe('cascade');
+        $project = $foreignKeys->get('api_keys_project_id_foreign');
+        expect($project['columns'])->toBe(['project_id']);
+        expect($project['foreign_table'])->toBe('projects');
+        expect($project['on_delete'])->toBe('restrict');
+
+        $creator = $foreignKeys->get('api_keys_created_by_user_id_foreign');
+        expect($creator['columns'])->toBe(['created_by_user_id']);
+        expect($creator['foreign_table'])->toBe('users');
+        expect($creator['on_delete'])->toBe('set null');
+        expect($foreignKeys->has('api_keys_user_id_foreign'))->toBeFalse();
     });
 
-    it('defines an index on user_id created_at and id', function (): void {
+    it('defines an index on project_id created_at and id', function (): void {
         $indexes = collect(Schema::getIndexes('api_keys'))->keyBy('name');
 
-        expect($indexes->has('api_keys_user_id_created_at_id_index'))->toBeTrue();
-        expect($indexes->get('api_keys_user_id_created_at_id_index')['columns'])->toBe(['user_id', 'created_at', 'id']);
+        expect($indexes->has('api_keys_project_id_created_at_id_index'))->toBeTrue();
+        expect($indexes->get('api_keys_project_id_created_at_id_index')['columns'])->toBe(['project_id', 'created_at', 'id']);
     });
 
     it('defines an index on revoked_at', function (): void {
@@ -168,12 +200,12 @@ describe('ApiKey', function (): void {
         expect($indexes->get('api_keys_revoked_at_index')['columns'])->toBe(['revoked_at']);
     });
 
-    it('rejects a second row with the same id and user_id', function (): void {
+    it('rejects a second row with the same id and project_id', function (): void {
         $apiKey = ApiKey::factory()->create();
 
         expect(fn () => DB::table('api_keys')->insert([
             'id' => $apiKey->getKey(),
-            'user_id' => $apiKey->user_id,
+            'project_id' => $apiKey->project_id,
             'name' => 'Duplicate key',
             'token_hash' => str_repeat('b', 64),
             'kid' => 'sig_'.(string) Str::ulid(),

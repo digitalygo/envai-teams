@@ -21,11 +21,11 @@ func TestTaskAuthorityRevocationReturnsDatabaseFailure(t *testing.T) {
 				db.ExpectBegin().WillReturnError(failure)
 			} else {
 				db.ExpectBegin()
-				db.ExpectQuery("SELECT user_id,workspace_id,chat_id FROM execution_turn_journal").WithArgs("task", "token", int64(1)).WillReturnError(failure)
+				db.ExpectQuery("SELECT workspace_id,chat_id FROM execution_turn_journal").WithArgs("task", "token", int64(1), "project", "key").WillReturnError(failure)
 				db.ExpectRollback()
 			}
 			journal := &Journal{DB: db}
-			if err = journal.RevokeTaskAuthority(context.Background(), Claim{TurnID: "task", Token: "token", Fence: 1}); !errors.Is(err, failure) {
+			if err = journal.RevokeTaskAuthority(context.Background(), Claim{ExecutionKind: "task", ProjectID: "project", APIKeyID: "key", TurnID: "task", Token: "token", Fence: 1}); !errors.Is(err, failure) {
 				t.Fatal(err)
 			}
 			if err = db.ExpectationsWereMet(); err != nil {

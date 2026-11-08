@@ -159,7 +159,7 @@ func startDelegationJobWithNotify(t *testing.T, p *delegationJobProvider, notify
 	resolver.team.Members = []orchestrator.Member{{Agent: orchestrator.AgentDefinition{ID: "researcher", Name: "researcher", Mode: orchestrator.ModeSubagent}, Role: "leaf"}}
 	origin := getTestChat(t, m)
 	originID := nativeOrigin(t, origin)
-	receipt, err := m.Delegate(context.Background(), testUserID, testWSPID, testChatID, Delegation{EventID: "job_event", OriginTurnID: originID, TargetChatID: "job_target", Prompt: "job request", NotifyOrigin: notify})
+	receipt, err := m.Delegate(testAuthContext(), testProjectID, testWSPID, testChatID, Delegation{EventID: "job_event", OriginTurnID: originID, TargetChatID: "job_target", Prompt: "job request", NotifyOrigin: notify})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,10 +256,10 @@ func TestDelegationJobWaitsForBothChildrenAndAllowsUnrelatedTurns(t *testing.T) 
 	if task.Status != "running" {
 		t.Fatalf("acknowledgement completed whole job: %+v", task)
 	}
-	if err := target.StartTurn(context.Background(), "unrelated target request"); err != nil {
+	if err := target.StartTurn(testAuthContext(), "unrelated target request"); err != nil {
 		t.Fatal(err)
 	}
-	if err := origin.StartTurn(context.Background(), "unrelated origin request"); err != nil {
+	if err := origin.StartTurn(testAuthContext(), "unrelated origin request"); err != nil {
 		t.Fatal(err)
 	}
 	waitNative(t, func() bool { return !target.TurnInProgress() && !origin.TurnInProgress() })
@@ -379,7 +379,7 @@ func TestDelegationJobRootFailureAndCancellationRemainDistinct(t *testing.T) {
 			m, origin, target, receipt := startDelegationJob(t, p)
 			defer func() { m.BeginDrain(); m.InterruptActiveTurns() }()
 			if status == "cancelled" {
-				if err := target.CancelTurn(); err != nil {
+				if err := target.CancelTurn(testAPIKeyID); err != nil {
 					t.Fatal(err)
 				}
 			} else {
@@ -402,7 +402,7 @@ func TestDelegationJobBatchesPartialFailureOutputAndErrorWithoutChildWake(t *tes
 	p.ackRelease = make(chan struct{})
 	m, origin, target, receipt := startDelegationJob(t, p)
 	defer func() { m.BeginDrain(); m.InterruptActiveTurns() }()
-	partial, err := target.startDetached(context.Background(), orchestrator.DetachedTask{TaskID: "partial", OriginTurnID: receipt.TurnID, Description: "partial child", AgentName: "partial specialist"})
+	partial, err := target.startDetached(testAuthContext(), orchestrator.DetachedTask{TaskID: "partial", OriginTurnID: receipt.TurnID, Description: "partial child", AgentName: "partial specialist"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -453,7 +453,7 @@ func TestDelegationJobExcludesUnrelatedTurnDetachedChild(t *testing.T) {
 	m, origin, target, receipt := startDelegationJob(t, p)
 	defer func() { m.BeginDrain(); m.InterruptActiveTurns() }()
 	waitNative(t, func() bool { return !target.TurnInProgress() })
-	if err := target.StartTurn(context.Background(), "unrelated spawn request"); err != nil {
+	if err := target.StartTurn(testAuthContext(), "unrelated spawn request"); err != nil {
 		t.Fatal(err)
 	}
 	unrelatedTurn := target.TurnID()
@@ -504,7 +504,7 @@ func TestDelegationJobNestedCycleAndLateOriginRejection(t *testing.T) {
 	m, origin, target, receipt := startDelegationJob(t, p)
 	defer func() { m.BeginDrain(); m.InterruptActiveTurns() }()
 	nestedInput := Delegation{EventID: "nested_event", OriginTurnID: receipt.TurnID, TargetChatID: testChatID, Prompt: "nested request"}
-	nested, err := m.Delegate(context.Background(), testUserID, testWSPID, target.ChatID(), nestedInput)
+	nested, err := m.Delegate(testAuthContext(), testProjectID, testWSPID, target.ChatID(), nestedInput)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -529,12 +529,12 @@ func TestDelegationJobNestedCycleAndLateOriginRejection(t *testing.T) {
 	if !found {
 		t.Fatal("nested cross-team result missing from parent cohort")
 	}
-	duplicate, err := m.Delegate(context.Background(), testUserID, testWSPID, target.ChatID(), nestedInput)
+	duplicate, err := m.Delegate(testAuthContext(), testProjectID, testWSPID, target.ChatID(), nestedInput)
 	if err != nil || duplicate != nested {
 		t.Fatalf("exact retry rejected: %+v %v", duplicate, err)
 	}
 	nestedInput.EventID = "late_new_event"
-	if _, err := m.Delegate(context.Background(), testUserID, testWSPID, target.ChatID(), nestedInput); !errors.Is(err, ErrInvalidDelegation) {
+	if _, err := m.Delegate(testAuthContext(), testProjectID, testWSPID, target.ChatID(), nestedInput); !errors.Is(err, ErrInvalidDelegation) {
 		t.Fatalf("completed coordinator accepted new delegation: %v", err)
 	}
 }
@@ -583,14 +583,14 @@ func TestDelegationJobNotifyOriginFalsePreservesFinalResultWithoutWake(t *testin
 		t.Fatal("duplicate test must use distinct decoded pointers")
 	}
 	for _, input := range []Delegation{first, second} {
-		duplicate, err := m.Delegate(context.Background(), testUserID, testWSPID, testChatID, input)
+		duplicate, err := m.Delegate(testAuthContext(), testProjectID, testWSPID, testChatID, input)
 		if err != nil || duplicate != receipt {
 			t.Fatalf("same notify value not idempotent: %+v %v", duplicate, err)
 		}
 	}
 	changed := true
 	second.NotifyOrigin = &changed
-	if _, err := m.Delegate(context.Background(), testUserID, testWSPID, testChatID, second); !errors.Is(err, ErrDeliveryConflict) {
+	if _, err := m.Delegate(testAuthContext(), testProjectID, testWSPID, testChatID, second); !errors.Is(err, ErrDeliveryConflict) {
 		t.Fatalf("changed notify flag error=%v", err)
 	}
 	select {

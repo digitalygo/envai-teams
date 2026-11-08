@@ -1,0 +1,106 @@
+ARG NODE_IMAGE=node:24.22.1-bookworm-slim@sha256:1681862882da07ee5476fee047bcf34138833f1df42633bb25bcb0f438d5bf3d
+ARG BUN_VERSION=1.4.3
+
+FROM ${NODE_IMAGE} AS console-tooling
+
+ARG BUN_VERSION
+
+WORKDIR /workspace
+
+RUN test "$(node --version)" = "v24.22.1" \
+    && npm install --global "bun@${BUN_VERSION}" \
+    && npm cache clean --force \
+    && test "$(bun --version)" = "${BUN_VERSION}"
+
+ENV BUN_INSTALL_CACHE_DIR=/bun-cache \
+    HOME=/tmp \
+    NEXT_TELEMETRY_DISABLED=1
+
+FROM console-tooling AS console-e2e-tooling
+
+WORKDIR /workspace
+
+COPY package.json bun.lock ./
+
+RUN bun install --frozen-lockfile \
+    && PLAYWRIGHT_BROWSERS_PATH=/ms-playwright bunx playwright install --with-deps chromium \
+    && chmod -R a+rX /ms-playwright
+
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+
+FROM console-tooling AS console-build
+
+COPY package.json bun.lock ./
+
+RUN bun install --frozen-lockfile
+
+COPY . .
+
+RUN bun run build \
+    && test -f out/index.html \
+    && test -d out/_next/static
+
+FROM caddy:2.11.7-alpine@sha256:d8542f48d34a9cf4e4c11a478865229840e87e4c96ea3f439101f31a5d35f75f AS console-runtime-base
+
+LABEL org.opencontainers.image.source="https://github.com/digitalygo/envai-teams" \
+    org.opencontainers.image.title="Envai Teams console" \
+    org.opencontainers.image.description="Static Next.js console served by Caddy"
+
+USER 0:0
+
+RUN apk add --no-cache libcap-utils \
+    && setcap -r /usr/bin/caddy \
+    && ! getcap /usr/bin/caddy | grep -q cap_net_bind_service \
+    && apk del libcap-utils \
+    && mkdir -p /srv \
+    && printf '%s\n' \
+        '{' \
+        '    admin off' \
+        '    auto_https off' \
+        '}' \
+        ':8080 {' \
+        '    root * /srv' \
+        '    header X-Content-Type-Options nosniff' \
+        '    @console_root path_regexp console_root_path ^/console$' \
+        '    redir @console_root /console/ 308' \
+        '    handle_path /console/* {' \
+        '        try_files {path} {path}index.html' \
+        '        file_server' \
+        '    }' \
+        '    handle {' \
+        '        respond "Not Found" 404' \
+        '    }' \
+        '}' > /etc/caddy/Caddyfile \
+    && caddy fmt --overwrite /etc/caddy/Caddyfile \
+    && chown 0:0 /etc/caddy/Caddyfile \
+    && chmod 0444 /etc/caddy/Caddyfile
+
+ENV HOME=/tmp \
+    XDG_CONFIG_HOME=/tmp/config \
+    XDG_DATA_HOME=/tmp/data
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD wget -q -O /dev/null "http://127.0.0.1:8080/console/" || exit 1
+
+ENTRYPOINT ["caddy"]
+
+CMD ["run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
+
+FROM console-runtime-base AS console-runtime-prebuilt
+
+COPY --from=console-export --chown=0:0 / /srv/
+
+RUN chmod -R a+rX /srv \
+    && chmod -R a-w /srv
+
+USER 65534:65534
+
+FROM console-runtime-base AS console-runtime
+
+COPY --from=console-build --chown=0:0 /workspace/out/ /srv/
+
+RUN chmod -R a+rX /srv \
+    && chmod -R a-w /srv
+
+USER 65534:65534
