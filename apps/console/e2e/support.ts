@@ -542,6 +542,14 @@ export async function mockManagementApi(
     if (requests !== undefined) {
       logRequest(route.request(), requests);
     }
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('view') === 'filters') {
+      await fulfill(route, {
+        status: 200,
+        body: { data: { types: ['turn.completed', 'turn.control'] } },
+      });
+      return;
+    }
     await fulfill(route, {
       status: 200,
       body: reportEnvelope([

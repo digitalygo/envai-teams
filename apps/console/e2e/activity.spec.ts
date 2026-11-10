@@ -26,6 +26,11 @@ for (const width of [320, 1440]) {
     });
     await page.route(/\/api\/v1\/projects\/[^/]+\/logs(\?.*)?$/, async (route) => {
       const params = new URL(route.request().url()).searchParams;
+      if (params.get('view') === 'filters') {
+        expect(route.request().headers()['x-envai-project-id']).toBe(demoProject.id);
+        await route.fulfill({ json: { data: { types: ['turn.completed', 'agent.done'] } } });
+        return;
+      }
       if (params.get('view') === 'analytics') {
         expect(route.request().headers()['x-envai-project-id']).toBe(demoProject.id);
         await route.fulfill({
@@ -39,9 +44,11 @@ for (const width of [320, 1440]) {
         return;
       }
       const current = Number(params.get('page') ?? 1);
-      const type = params.get('type');
+      const selectedTypes = [...params.entries()]
+        .filter(([key]) => key === 'type' || key.startsWith('types['))
+        .map(([, value]) => value);
       const rows =
-        type === 'missing'
+        selectedTypes.length > 0 && !selectedTypes.includes('turn.completed')
           ? []
           : [
               demoLogEntry({
@@ -134,15 +141,22 @@ for (const width of [320, 1440]) {
     await expect(eventRow).toBeFocused();
     await page.getByRole('button', { name: 'Successiva' }).click();
     await expect(page.getByText('Pagina 2 di 2 · 21 eventi')).toBeVisible();
-    await page.getByLabel('Tipo esatto').fill('missing');
+    await page.locator('#activity-filter-types').click();
+    const tipoPanel = page.getByRole('dialog', { name: 'Tipo' });
+    await tipoPanel.getByRole('checkbox', { name: /Agente completato/ }).check();
+    await expect(tipoPanel).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#activity-filter-types')).toBeFocused();
     await page.getByRole('button', { name: 'Applica filtri' }).click();
     await expect(page.getByText('Nessun evento corrisponde ai filtri e al periodo.')).toBeVisible();
     await page.getByRole('button', { name: 'Azzera filtri' }).click();
     await expect(page.getByText('Pagina 1 di 2 · 21 eventi')).toBeVisible();
     await page.goBack();
-    await expect(page.getByLabel('Tipo esatto')).toHaveValue('missing');
+    await expect(page.locator('#activity-filter-types')).toHaveText(
+      'Agente completato · agent.done',
+    );
     await page.goForward();
-    await expect(page.getByLabel('Tipo esatto')).toHaveValue('');
+    await expect(page.locator('#activity-filter-types')).toHaveText('Nessun filtro');
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
       width,
     );

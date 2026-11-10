@@ -8,7 +8,6 @@ import {
   Activity,
   ArrowUpRight,
   Bot,
-  CalendarDays,
   Coins,
   FolderOpen,
   Layers3,
@@ -405,21 +404,11 @@ export function ProjectOverview() {
             <li className="min-w-0 font-medium break-all text-ink">{project.name}</li>
           </ol>
         </nav>
-        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-          <h1 className="text-[1.75rem] leading-tight font-semibold tracking-tight text-balance">
-            {t('title')}
-          </h1>
-          <p className="flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-xs font-medium text-ink-muted">
-            <CalendarDays aria-hidden="true" className="size-4" />
-            {t('todayHint')}
-          </p>
-        </div>
+        <h1 className="text-[1.75rem] leading-tight font-semibold tracking-tight text-balance">
+          {t('title')}
+        </h1>
         <p className="text-sm leading-relaxed break-words text-ink-muted">
           {project.description ?? t('project.noDescription')}
-        </p>
-        <p className="text-xs text-ink-muted">
-          <span>{t('project.idLabel')}: </span>
-          <code className="font-mono break-all">{project.id}</code>
         </p>
       </header>
 

@@ -11,10 +11,13 @@ import {
   renderAgentsView,
   renderAgentsScoped,
   requestsToUrl,
+  testAgentDuplicateTools,
   testAgentEmptyLists,
+  testAgentForbiddenConfig,
   testAgentPrimary,
   testAgentStringPermissions,
 } from './agents-fixtures';
+import type { Agent } from '@/lib/agents/schemas';
 import type { ProjectContextValue } from '@/lib/tenancy/project-context';
 import { useProjectContext } from '@/lib/tenancy/project-context';
 import type { MockRoute } from './mock-api';
@@ -69,10 +72,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function putAgentRoute(body: unknown): MockRoute {
+function putAgentRoute(agent: Agent, body: unknown): MockRoute {
   return {
     method: 'put',
-    url: `/agents/${testAgentPrimary.id}`,
+    url: `/agents/${agent.id}`,
     status: 200,
     data: { data: body },
   };
@@ -94,11 +97,28 @@ function editorRoutes(extra: MockRoute[] = []): MockRoute[] {
 function toolNameValues(): string[] {
   return screen
     .getAllByLabelText('Nome strumento')
-    .map((input) => (input as HTMLInputElement).value);
+    .map((input) => (input as HTMLInputElement).value)
+    .filter((value) => value !== '');
+}
+
+function promptField(): HTMLElement {
+  return screen.getByLabelText('Prompt di sistema');
+}
+
+function modelField(): HTMLInputElement {
+  return screen.getByRole('combobox', { name: 'Modello' }) as HTMLInputElement;
+}
+
+function toolsTrigger(): HTMLElement {
+  return screen.getByLabelText('Strumenti integrati', { selector: 'button' });
+}
+
+function toolsPanel(): HTMLElement {
+  return screen.getByRole('dialog', { name: 'Strumenti integrati' });
 }
 
 describe('AgentEditorPage edit mode', () => {
-  it('loads the agent and prefills every tab', async () => {
+  it('loads the agent and prefills every visible tab without the config tab', async () => {
     const user = userEvent.setup();
     renderAgentsView(<AgentsView />, { routes: editorRoutes() });
     await screen.findByText('Modifica agente');
@@ -108,43 +128,44 @@ describe('AgentEditorPage edit mode', () => {
       'Agente orchestratore della ricerca.',
     );
     expect(screen.getByRole('combobox', { name: 'Modalità' })).toHaveValue('primary');
-    expect(screen.queryByRole('tabpanel', { name: 'Strumenti' })).not.toBeInTheDocument();
+    expect(
+      within(screen.getByRole('combobox', { name: 'Modalità' })).getByRole('option', {
+        name: 'Orchestratore',
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByRole('combobox', { name: 'Modalità' })).getByRole('option', {
+        name: 'Sottoagente',
+      }),
+    ).toBeInTheDocument();
+    expect(modelField()).toHaveValue('GPT-5 · openai/gpt-5');
+    expect(screen.queryByRole('tab', { name: 'Configurazione' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Configurazione' })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('tab', { name: 'Istruzioni' }));
-    expect(screen.getByRole('textbox', { name: 'Prompt di sistema' })).toHaveValue(
-      testAgentPrimary.system_prompt,
-    );
-
-    await user.click(screen.getByRole('tab', { name: 'Configurazione' }));
-    expect(screen.getByRole('textbox', { name: 'Configurazione' })).toHaveValue(
-      '{\n  "style": "conciso"\n}',
-    );
+    expect(promptField()).toHaveValue(testAgentPrimary.system_prompt);
 
     await user.click(screen.getByRole('tab', { name: 'Strumenti' }));
     expect(screen.getByRole('tabpanel', { name: 'Strumenti' })).toBeInTheDocument();
     expect(screen.queryByRole('tabpanel', { name: 'Generale' })).not.toBeInTheDocument();
-    expect(toolNameValues()).toEqual(expect.arrayContaining(['read', 'wiki_search', 'send_email']));
+    expect(toolsTrigger()).toHaveTextContent('2 selezionati');
+    await user.click(toolsTrigger());
+    expect(within(toolsPanel()).getByRole('checkbox', { name: 'read' })).toBeChecked();
+    expect(within(toolsPanel()).getByRole('checkbox', { name: 'wiki_search' })).toBeChecked();
+    expect(
+      within(toolsPanel()).queryByRole('checkbox', { name: 'send_email' }),
+    ).not.toBeInTheDocument();
   });
 
-  it('keeps the prompt, json and tool name fields at a 16px base font for mobile zoom safety', async () => {
+  it('keeps the json and client tool name fields at a 16px base font for mobile zoom safety', async () => {
     const user = userEvent.setup();
     renderAgentsView(<AgentsView />, { routes: editorRoutes() });
     await screen.findByText('Modifica agente');
-
-    await user.click(screen.getByRole('tab', { name: 'Istruzioni' }));
-    const prompt = screen.getByRole('textbox', { name: 'Prompt di sistema' });
-    expect(prompt.className).toMatch(/(?:^|\s)text-base(?:\s|$)/);
-    expect(prompt.className).toContain('sm:text-sm');
 
     await user.click(screen.getByRole('tab', { name: 'Permessi' }));
     const permissions = screen.getByRole('textbox', { name: 'Permessi' });
     expect(permissions.className).toMatch(/(?:^|\s)text-base(?:\s|$)/);
     expect(permissions.className).toContain('sm:text-sm');
-
-    await user.click(screen.getByRole('tab', { name: 'Configurazione' }));
-    const config = screen.getByRole('textbox', { name: 'Configurazione' });
-    expect(config.className).toMatch(/(?:^|\s)text-base(?:\s|$)/);
-    expect(config.className).toContain('sm:text-sm');
 
     await user.click(screen.getByRole('tab', { name: 'Strumenti' }));
     for (const toolName of screen.getAllByLabelText('Nome strumento')) {
@@ -170,13 +191,14 @@ describe('AgentEditorPage edit mode', () => {
     expect(screen.getByRole('tab', { name: 'Generale' })).toHaveFocus();
 
     fireEvent.keyDown(tablist, { key: 'End' });
-    expect(screen.getByRole('tab', { name: 'Configurazione' })).toHaveFocus();
+    expect(screen.getByRole('tab', { name: 'Permessi' })).toHaveFocus();
 
     fireEvent.keyDown(tablist, { key: 'Home' });
     expect(screen.getByRole('tab', { name: 'Generale' })).toHaveFocus();
   });
 
-  it('offers catalog llm models without team entries and keeps the out-of-catalog model', async () => {
+  it('offers llm models with name and id, keeps the out-of-catalog model and excludes team entries', async () => {
+    const user = userEvent.setup();
     renderAgentsView(<AgentsView />, {
       routes: [
         ...agentsRoutes().map((route) =>
@@ -196,26 +218,40 @@ describe('AgentEditorPage edit mode', () => {
     });
     await screen.findByText('Modifica agente');
 
-    const select = screen.getByRole('combobox', { name: 'Modello' }) as HTMLSelectElement;
-    const values = Array.from(select.options).map((option) => option.value);
-    expect(values).toEqual(['', 'openai/gpt-5', 'other/model']);
-    expect(select.options[2]?.textContent).toContain('deprecato');
-    expect(select).toHaveValue('openai/gpt-5');
+    expect(modelField()).toHaveValue('openai/gpt-5 (fuori catalogo)');
+    await user.click(modelField());
+    const options = within(screen.getByRole('listbox', { name: 'Modello' })).getAllByRole('option');
+    expect(options.map((option) => option.textContent)).toEqual([
+      'Predefinito (assegnato dal sistema)',
+      'openai/gpt-5 (fuori catalogo)',
+      'other/model (deprecato)',
+    ]);
+
+    await user.click(
+      within(screen.getByRole('listbox', { name: 'Modello' })).getByRole('option', {
+        name: 'other/model (deprecato)',
+      }),
+    );
+    await user.click(modelField());
+    expect(
+      within(screen.getByRole('listbox', { name: 'Modello' })).getByRole('option', {
+        name: 'openai/gpt-5 (fuori catalogo)',
+      }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /team_crm/ })).not.toBeInTheDocument();
   });
 
-  it('saves only the changed prompt without touching the model', async () => {
+  it('saves only the changed prompt without touching the model or the config', async () => {
     const user = userEvent.setup();
     const { requests } = renderAgentsView(<AgentsView />, {
       routes: editorRoutes([
-        putAgentRoute({ ...testAgentPrimary, system_prompt: 'Prompt nuovo.' }),
+        putAgentRoute(testAgentPrimary, { ...testAgentPrimary, system_prompt: 'Prompt nuovo.' }),
       ]),
     });
     await screen.findByText('Modifica agente');
 
     await user.click(screen.getByRole('tab', { name: 'Istruzioni' }));
-    fireEvent.change(screen.getByRole('textbox', { name: 'Prompt di sistema' }), {
-      target: { value: 'Prompt nuovo.' },
-    });
+    fireEvent.change(promptField(), { target: { value: 'Prompt nuovo.' } });
     await user.click(screen.getByRole('button', { name: 'Salva modifiche' }));
 
     await waitFor(() => {
@@ -225,12 +261,14 @@ describe('AgentEditorPage edit mode', () => {
       (request) => request.method === 'put',
     );
     expect(put?.data).toEqual({ system_prompt: 'Prompt nuovo.' });
+    expect(put?.data).not.toHaveProperty('config');
     expect(headerValue(put?.headers ?? {}, 'X-Envai-Project-Id')).toBe(
       'prj_01j5abcdefghjkmnpqrstvwxyz',
     );
   });
 
   it('keeps the editor usable when the model catalog is unavailable', async () => {
+    const user = userEvent.setup();
     renderAgentsView(<AgentsView />, {
       routes: agentsRoutes()
         .map((route) => (route.url === '/models' ? { ...route, status: 503 } : route))
@@ -243,8 +281,16 @@ describe('AgentEditorPage edit mode', () => {
         'Catalogo modelli non disponibile. Puoi comunque modificare gli altri campi.',
       ),
     ).toBeInTheDocument();
-    const select = screen.getByRole('combobox', { name: 'Modello' }) as HTMLSelectElement;
-    expect(Array.from(select.options).map((option) => option.value)).toEqual(['', 'openai/gpt-5']);
+    expect(modelField()).toHaveValue('openai/gpt-5 (fuori catalogo)');
+    await user.click(modelField());
+    expect(
+      within(screen.getByRole('listbox', { name: 'Modello' })).getAllByRole('option'),
+    ).toHaveLength(2);
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Nome' }), {
+      target: { value: 'ancora-modificabile' },
+    });
+    expect(screen.getByRole('textbox', { name: 'Nome' })).toHaveValue('ancora-modificabile');
   });
 
   it('ignores extra saves while a save request is pending', async () => {
@@ -263,9 +309,7 @@ describe('AgentEditorPage edit mode', () => {
     await screen.findByText('Modifica agente');
 
     await user.click(screen.getByRole('tab', { name: 'Istruzioni' }));
-    fireEvent.change(screen.getByRole('textbox', { name: 'Prompt di sistema' }), {
-      target: { value: 'Prompt nuovo.' },
-    });
+    fireEvent.change(promptField(), { target: { value: 'Prompt nuovo.' } });
     const save = screen.getByRole('button', { name: 'Salva modifiche' });
     await user.click(save);
     await user.click(save);
@@ -284,7 +328,9 @@ describe('AgentEditorPage edit mode', () => {
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
     const user = userEvent.setup();
     renderAgentsView(<AgentsView />, {
-      routes: editorRoutes([putAgentRoute({ ...testAgentPrimary, name: 'ricerca-mercato-2' })]),
+      routes: editorRoutes([
+        putAgentRoute(testAgentPrimary, { ...testAgentPrimary, name: 'ricerca-mercato-2' }),
+      ]),
     });
     await screen.findByText('Modifica agente');
 
@@ -324,32 +370,39 @@ describe('AgentEditorPage edit mode', () => {
     ).toBe(false);
   });
 
-  it('rejects nested case-insensitive max_tokens locally without a request', async () => {
+  it('blocks a loaded agent whose config contains the forbidden max_tokens key without a request', async () => {
     const user = userEvent.setup();
-    const { requests } = renderAgentsView(<AgentsView />, { routes: editorRoutes() });
+    navigation.searchParams = new URLSearchParams(`agent=${testAgentForbiddenConfig.id}`);
+    const { requests } = renderAgentsView(<AgentsView />, {
+      routes: [
+        ...agentsRoutes({ agents: [testAgentForbiddenConfig] }),
+        agentDetailRoute(testAgentForbiddenConfig),
+      ],
+    });
     await screen.findByText('Modifica agente');
 
-    await user.click(screen.getByRole('tab', { name: 'Configurazione' }));
-    fireEvent.change(screen.getByRole('textbox', { name: 'Configurazione' }), {
-      target: { value: '{"limits":{"Max_Tokens":42}}' },
-    });
     await user.click(screen.getByRole('button', { name: 'Salva modifiche' }));
 
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Correggi i campi evidenziati prima di salvare.',
+    );
     expect(
       screen.getByText('La configurazione non può contenere la chiave max_tokens.'),
     ).toBeInTheDocument();
+    expect(screen.getByRole('tabpanel', { name: 'Generale' })).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Configurazione' })).not.toBeInTheDocument();
     expect(
-      requestsToUrl(requests, `/agents/${testAgentPrimary.id}`).some(
+      requestsToUrl(requests, `/agents/${testAgentForbiddenConfig.id}`).some(
         (request) => request.method === 'put',
       ),
     ).toBe(false);
   });
 
-  it('sends permission flips from the checkboxes in the update body', async () => {
+  it('sends permission flips from the switches in the update body', async () => {
     const user = userEvent.setup();
     const { requests } = renderAgentsView(<AgentsView />, {
       routes: editorRoutes([
-        putAgentRoute({
+        putAgentRoute(testAgentPrimary, {
           ...testAgentPrimary,
           can_write_knowledge: false,
           can_write_skills: true,
@@ -359,8 +412,8 @@ describe('AgentEditorPage edit mode', () => {
     await screen.findByText('Modifica agente');
 
     await user.click(screen.getByRole('tab', { name: 'Permessi' }));
-    await user.click(screen.getByRole('checkbox', { name: 'Può scrivere la wiki' }));
-    await user.click(screen.getByRole('checkbox', { name: 'Può scrivere le skill' }));
+    await user.click(screen.getByRole('switch', { name: 'Può scrivere la wiki' }));
+    await user.click(screen.getByRole('switch', { name: 'Può scrivere le skill' }));
     await user.click(screen.getByRole('button', { name: 'Salva modifiche' }));
 
     await waitFor(() => {
@@ -490,6 +543,60 @@ describe('AgentEditorPage edit mode', () => {
   });
 });
 
+describe('AgentEditorPage general section', () => {
+  it('orders name, mode, model and description without general helper hints', async () => {
+    renderAgentsView(<AgentsView />, { routes: editorRoutes() });
+    await screen.findByText('Modifica agente');
+
+    const nameField = screen.getByRole('textbox', { name: 'Nome' });
+    const modeField = screen.getByRole('combobox', { name: 'Modalità' });
+    const model = modelField();
+    const descriptionField = screen.getByRole('textbox', { name: 'Descrizione' });
+
+    expect(
+      nameField.compareDocumentPosition(modeField) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      modeField.compareDocumentPosition(model) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      model.compareDocumentPosition(descriptionField) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    expect(
+      screen.queryByText('Obbligatorio. Nome univoco nel progetto, fino a 255 caratteri.'),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText('Facoltativa, fino a 65535 caratteri.')).not.toBeInTheDocument();
+    expect(
+      screen.queryByText('I team richiedono un orchestratore con modalità principale.'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('does not send the stored config on an unrelated edit', async () => {
+    const user = userEvent.setup();
+    const { requests } = renderAgentsView(<AgentsView />, {
+      routes: editorRoutes([
+        putAgentRoute(testAgentPrimary, { ...testAgentPrimary, name: 'rinominato' }),
+      ]),
+    });
+    await screen.findByText('Modifica agente');
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Nome' }), {
+      target: { value: 'rinominato' },
+    });
+    await user.click(screen.getByRole('button', { name: 'Salva modifiche' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Salva modifiche' })).toBeEnabled();
+    });
+    const put = requestsToUrl(requests, `/agents/${testAgentPrimary.id}`).find(
+      (request) => request.method === 'put',
+    );
+    expect(put?.data).toEqual({ name: 'rinominato' });
+    expect(put?.data).not.toHaveProperty('config');
+  });
+});
+
 describe('AgentEditorPage create mode', () => {
   function createView() {
     navigation.searchParams = new URLSearchParams('agent=new');
@@ -508,10 +615,7 @@ describe('AgentEditorPage create mode', () => {
 
     await user.type(screen.getByRole('textbox', { name: 'Nome' }), 'nuovo-agente');
     await user.click(screen.getByRole('tab', { name: 'Istruzioni' }));
-    await user.type(
-      screen.getByRole('textbox', { name: 'Prompt di sistema' }),
-      'Prompt del nuovo agente.',
-    );
+    fireEvent.change(promptField(), { target: { value: 'Prompt del nuovo agente.' } });
     await user.click(screen.getByRole('button', { name: 'Crea agente' }));
 
     await waitFor(() => {
@@ -554,11 +658,11 @@ describe('AgentEditorPage create mode', () => {
 });
 
 describe('AgentEditorPage tools', () => {
-  it('assigns the native cron server tool only after explicit selection', async () => {
+  it('selects builtin tools from the multi checkbox dropdown without server suggestion cards', async () => {
     const user = userEvent.setup();
     const { requests } = renderAgentsView(<AgentsView />, {
       routes: editorRoutes([
-        putAgentRoute({
+        putAgentRoute(testAgentPrimary, {
           ...testAgentPrimary,
           tools_enabled: [...testAgentPrimary.tools_enabled, { name: 'cron' }],
         }),
@@ -567,18 +671,24 @@ describe('AgentEditorPage tools', () => {
     await screen.findByText('Modifica agente');
     await user.click(screen.getByRole('tab', { name: 'Strumenti' }));
 
-    const serverTools = within(screen.getByRole('region', { name: 'Strumenti integrati' }));
-    const clientTools = within(screen.getByRole('region', { name: 'Strumenti client' }));
+    expect(screen.queryByText('Strumenti server disponibili')).not.toBeInTheDocument();
     expect(
-      serverTools.getAllByLabelText<HTMLInputElement>('Nome strumento').map((input) => input.value),
-    ).not.toContain('cron');
-    expect(serverTools.getByText('Strumenti server disponibili')).toBeInTheDocument();
-    expect(clientTools.queryByRole('button', { name: 'Aggiungi lo strumento cron' })).toBeNull();
+      screen.getByText(
+        "Strumenti della piattaforma selezionati per l'agente. La selezione non sostituisce i permessi e la modalità dell'agente: le capacità effettive dipendono da quelli.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Aggiungi lo strumento cron' }),
+    ).not.toBeInTheDocument();
 
-    await user.click(serverTools.getByRole('button', { name: 'Aggiungi lo strumento cron' }));
-    expect(
-      serverTools.getAllByLabelText<HTMLInputElement>('Nome strumento').map((input) => input.value),
-    ).toContain('cron');
+    await user.click(toolsTrigger());
+    expect(within(toolsPanel()).getAllByRole('checkbox').length).toBeGreaterThanOrEqual(2);
+    expect(within(toolsPanel()).getByRole('checkbox', { name: 'cron' })).not.toBeChecked();
+    await user.click(within(toolsPanel()).getByRole('checkbox', { name: 'cron' }));
+    expect(toolsPanel()).toBeVisible();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Strumenti integrati' })).toBeNull();
+
     await user.click(screen.getByRole('button', { name: 'Salva modifiche' }));
 
     await waitFor(() =>
@@ -595,13 +705,81 @@ describe('AgentEditorPage tools', () => {
     );
   });
 
+  it('round-trips duplicated tool entries with their metadata without a dirty save', async () => {
+    const user = userEvent.setup();
+    navigation.searchParams = new URLSearchParams(`agent=${testAgentDuplicateTools.id}`);
+    const { requests } = renderAgentsView(<AgentsView />, {
+      routes: [
+        ...agentsRoutes({ agents: [testAgentDuplicateTools] }),
+        agentDetailRoute(testAgentDuplicateTools),
+      ],
+    });
+    await screen.findByText('Modifica agente');
+    await user.click(screen.getByRole('tab', { name: 'Strumenti' }));
+
+    await user.click(toolsTrigger());
+    await user.click(within(toolsPanel()).getByRole('checkbox', { name: 'read' }));
+    await user.click(within(toolsPanel()).getByRole('checkbox', { name: 'read' }));
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('button', { name: 'Salva modifiche' }));
+
+    expect(await screen.findByText('Nessuna modifica da salvare.')).toBeInTheDocument();
+    expect(
+      requestsToUrl(requests, `/agents/${testAgentDuplicateTools.id}`).some(
+        (request) => request.method === 'put',
+      ),
+    ).toBe(false);
+  });
+
+  it('keeps unknown saved tool names removable while preserving the other entries', async () => {
+    const user = userEvent.setup();
+    navigation.searchParams = new URLSearchParams(`agent=${testAgentDuplicateTools.id}`);
+    const { requests } = renderAgentsView(<AgentsView />, {
+      routes: [
+        ...agentsRoutes({ agents: [testAgentDuplicateTools] }),
+        agentDetailRoute(testAgentDuplicateTools),
+        putAgentRoute(testAgentDuplicateTools, {
+          ...testAgentDuplicateTools,
+          tools_enabled: [
+            { name: 'read' },
+            { name: 'read', extra: 1 },
+            { name: 'legacy_tool', source: 'legacy' },
+          ],
+        }),
+      ],
+    });
+    await screen.findByText('Modifica agente');
+    await user.click(screen.getByRole('tab', { name: 'Strumenti' }));
+
+    await user.click(toolsTrigger());
+    expect(within(toolsPanel()).getByRole('checkbox', { name: 'legacy_tool' })).toBeChecked();
+    await user.click(within(toolsPanel()).getByRole('checkbox', { name: 'wiki_search' }));
+    expect(within(toolsPanel()).getByRole('checkbox', { name: 'wiki_search' })).not.toBeChecked();
+    await user.keyboard('{Escape}');
+
+    await user.click(screen.getByRole('button', { name: 'Salva modifiche' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Salva modifiche' })).toBeEnabled(),
+    );
+    const update = requestsToUrl(requests, `/agents/${testAgentDuplicateTools.id}`).find(
+      (request) => request.method === 'put',
+    );
+    expect(update?.data).toEqual({
+      tools_enabled: [
+        { name: 'read' },
+        { name: 'read', extra: 1 },
+        { name: 'legacy_tool', source: 'legacy' },
+      ],
+    });
+  });
+
   it('adds suggested client tools and manual entries, and removes entries', async () => {
     const user = userEvent.setup();
     renderAgentsView(<AgentsView />, { routes: editorRoutes() });
     await screen.findByText('Modifica agente');
 
     await user.click(screen.getByRole('tab', { name: 'Strumenti' }));
-    expect(toolNameValues()).toEqual(expect.arrayContaining(['read', 'wiki_search', 'send_email']));
+    expect(toolNameValues()).toEqual(['send_email']);
     expect(toolNameValues()).not.toContain('lookup_order');
 
     await user.click(screen.getByRole('button', { name: 'Aggiungi lo strumento lookup_order' }));
@@ -610,15 +788,14 @@ describe('AgentEditorPage tools', () => {
       screen.queryByRole('button', { name: 'Aggiungi lo strumento send_email' }),
     ).not.toBeInTheDocument();
 
-    const firstAddInput = screen.getAllByPlaceholderText('Nome del nuovo strumento')[0];
-    expect(firstAddInput).toBeDefined();
-    const firstForm = firstAddInput?.closest('form');
-    await user.type(firstAddInput as HTMLInputElement, 'execute');
-    await user.click(within(firstForm as HTMLElement).getByRole('button', { name: 'Aggiungi' }));
+    const addInput = screen.getByPlaceholderText('Nome del nuovo strumento');
+    const addForm = addInput.closest('form');
+    await user.type(addInput, 'execute');
+    await user.click(within(addForm as HTMLElement).getByRole('button', { name: 'Aggiungi' }));
     expect(toolNameValues()).toContain('execute');
 
-    await user.click(screen.getByRole('button', { name: 'Rimuovi lo strumento read' }));
-    expect(toolNameValues()).not.toContain('read');
+    await user.click(screen.getByRole('button', { name: 'Rimuovi lo strumento send_email' }));
+    expect(toolNameValues()).not.toContain('send_email');
   });
 });
 
@@ -642,13 +819,9 @@ describe('AgentEditorPage real api json containers', () => {
 
     await user.click(screen.getByRole('tab', { name: 'Permessi' }));
     expect(screen.getByRole('textbox', { name: 'Permessi' })).toHaveValue('[]');
-    await user.click(screen.getByRole('tab', { name: 'Configurazione' }));
-    expect(screen.getByRole('textbox', { name: 'Configurazione' })).toHaveValue('[]');
 
     await user.click(screen.getByRole('tab', { name: 'Istruzioni' }));
-    fireEvent.change(screen.getByRole('textbox', { name: 'Prompt di sistema' }), {
-      target: { value: 'Prompt nuovo.' },
-    });
+    fireEvent.change(promptField(), { target: { value: 'Prompt nuovo.' } });
     await user.click(screen.getByRole('button', { name: 'Salva modifiche' }));
 
     await waitFor(() => {
@@ -658,6 +831,7 @@ describe('AgentEditorPage real api json containers', () => {
       (request) => request.method === 'put',
     );
     expect(put?.data).toEqual({ system_prompt: 'Prompt nuovo.' });
+    expect(put?.data).not.toHaveProperty('config');
   });
 
   it('reports no changes for a string list permissions agent without sending a put', async () => {
@@ -799,6 +973,7 @@ describe('AgentEditorPage leave and pending guards', () => {
 
     const nameBox = screen.getByRole('textbox', { name: 'Nome' }) as HTMLInputElement;
     expect(nameBox).toBeDisabled();
+    expect(modelField()).toBeDisabled();
     await user.type(nameBox, 'x');
     expect(nameBox).toHaveValue('nuovo-nome');
 
@@ -844,7 +1019,7 @@ describe('AgentEditorPage leave and pending guards', () => {
     const user = userEvent.setup();
     const { requests } = renderAgentsView(<AgentsView />, {
       routes: editorRoutes([
-        putAgentRoute({
+        putAgentRoute(testAgentPrimary, {
           ...testAgentPrimary,
           description: 'Descrizione rinnovata.',
           mode: 'subagent',
@@ -858,10 +1033,9 @@ describe('AgentEditorPage leave and pending guards', () => {
       target: { value: 'Descrizione rinnovata.' },
     });
     await user.selectOptions(screen.getByRole('combobox', { name: 'Modalità' }), 'subagent');
-    await user.selectOptions(
-      screen.getByRole('combobox', { name: 'Modello' }),
-      'anthropic/claude-4',
-    );
+    await user.click(modelField());
+    await user.type(modelField(), 'claude');
+    await user.click(screen.getByRole('option', { name: 'anthropic/claude-4 (deprecato)' }));
     await user.click(screen.getByRole('button', { name: 'Salva modifiche' }));
 
     await waitFor(() => {

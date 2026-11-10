@@ -3,7 +3,10 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActivityEvents } from '@/components/activity/activity-events';
 import { ActivityEventsTable } from '@/components/activity/activity-events-table';
+import { getActivityEventTypes } from '@/lib/activity/events-catalog';
 import { getActivityLogs } from '@/lib/activity/service';
+import { listApiKeys } from '@/lib/apikeys/service';
+import { listWorkspaces } from '@/lib/workspaces/service';
 import type { ProjectLogEntry } from '@/lib/overview/schemas';
 import { renderWithProviders, testCompany, testProject } from './helpers';
 import { logEntry } from './overview-fixtures';
@@ -12,8 +15,23 @@ vi.mock('@/lib/activity/service', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/activity/service')>()),
   getActivityLogs: vi.fn(),
 }));
+vi.mock('@/lib/activity/events-catalog', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/activity/events-catalog')>()),
+  getActivityEventTypes: vi.fn(),
+}));
+vi.mock('@/lib/workspaces/service', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/workspaces/service')>()),
+  listWorkspaces: vi.fn(),
+}));
+vi.mock('@/lib/apikeys/service', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/apikeys/service')>()),
+  listApiKeys: vi.fn(),
+}));
 
 const logsMock = vi.mocked(getActivityLogs);
+const typesMock = vi.mocked(getActivityEventTypes);
+const workspacesMock = vi.mocked(listWorkspaces);
+const keysMock = vi.mocked(listApiKeys);
 const entries = [
   logEntry({
     id: 'event-1',
@@ -34,7 +52,7 @@ const entries = [
 const reportProps = {
   scope: { companyId: testCompany.id, projectId: testProject.id },
   window: { from: '2026-10-01', to: '2026-10-07' },
-  filters: { type: '', apiKeyId: '', chatId: '' },
+  filters: { types: [], workspaceIds: [], apiKeyIds: [], chatId: '' },
   page: 1,
   onChange: vi.fn(),
 };
@@ -63,6 +81,9 @@ beforeEach(() => {
     data: entries,
     meta: { current_page: 1, last_page: 2, per_page: 20, total: 21 },
   });
+  typesMock.mockResolvedValue(['turn.completed', 'agent.done']);
+  workspacesMock.mockResolvedValue([]);
+  keysMock.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -221,13 +242,18 @@ describe('event table and right-side sheet', () => {
     async (change) => {
       const { rerender } = renderWithProviders(<ActivityEvents {...reportProps} />);
       await screen.findByRole('table');
-      await userEvent.type(screen.getByLabelText('ID chat'), 'unapplied');
+      await userEvent.click(screen.getByLabelText('Tipo', { selector: 'button' }));
+      const panel = screen.getByRole('dialog', { name: 'Tipo' });
+      await userEvent.click(within(panel).getByRole('checkbox', { name: /Turno completato/ }));
+      await userEvent.keyboard('{Escape}');
       await userEvent.click(eventRow());
       const nextProps = {
         ...reportProps,
         ...(change === 'page' ? { page: 2 } : {}),
         ...(change === 'period' ? { window: { from: '2026-10-02', to: '2026-10-07' } } : {}),
-        ...(change === 'filter' ? { filters: { ...reportProps.filters, type: 'agent.done' } } : {}),
+        ...(change === 'filter'
+          ? { filters: { ...reportProps.filters, types: ['agent.done'] } }
+          : {}),
         ...(change === 'project'
           ? { scope: { ...reportProps.scope, projectId: 'project-b' } }
           : {}),
@@ -237,7 +263,9 @@ describe('event table and right-side sheet', () => {
       };
       rerender(<ActivityEvents {...nextProps} />);
       expect(screen.queryByRole('dialog')).toBeNull();
-      expect(screen.getByLabelText('ID chat')).toHaveValue('');
+      expect(screen.getByLabelText('Tipo', { selector: 'button' })).not.toHaveTextContent(
+        'Turno completato',
+      );
       await screen.findByRole('table');
       expect(screen.queryByRole('dialog')).toBeNull();
       expect(logsMock).toHaveBeenCalledTimes(2);
