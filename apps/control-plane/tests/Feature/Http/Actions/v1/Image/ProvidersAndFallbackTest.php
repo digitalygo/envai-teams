@@ -40,6 +40,38 @@ beforeEach(function (): void {
     $this->prepareMediaProject(User::factory()->create());
 });
 
+describe('generation fixture retention scope', function (): void {
+    it('persists the helper creation and deadline when fixture setup crosses a second boundary', function (int $elapsedSeconds): void {
+        $acceptedAt = now()->startOfSecond();
+        $this->travelTo($acceptedAt->copy());
+
+        try {
+            $record = $this->newMediaGenerationRecord();
+            $expectedExpiresAt = $acceptedAt->copy()->addHours(2);
+
+            $this->travelTo($acceptedAt->copy()->addSeconds($elapsedSeconds));
+
+            $record->model = 'google/nano-banana-2';
+            $record->webhook_url = 'https://example.com/webhook';
+            $record->status = GenerationStatus::Submitted;
+            $record->submitted_at = now();
+            $record->save();
+
+            $persisted = ImageGenerationRequestRecord::query()->findOrFail($record->getKey());
+
+            expect($persisted->created_at->getTimestamp())->toBe($acceptedAt->getTimestamp())
+                ->and($persisted->expires_at->getTimestamp())->toBe($expectedExpiresAt->getTimestamp())
+                ->and($persisted->expires_at->getTimestamp() - $persisted->created_at->getTimestamp())->toBe(7200)
+                ->and($persisted->expires_at->getTimestamp())->not->toBe(now()->addHours(2)->getTimestamp());
+        } finally {
+            $this->travelBack();
+        }
+    })->with([
+        'one second later' => 1,
+        'two seconds later' => 2,
+    ]);
+});
+
 describe('providers validation', function (): void {
     it('accepts request with valid providers array', function (): void {
         Http::fake([
@@ -115,7 +147,6 @@ describe('provider subset fallback boundary', function (): void {
         $record->allowed_providers = ['replicate', 'vertex'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -197,7 +228,6 @@ describe('snapshot includes historical-only providers', function (): void {
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Failed;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $oldAttempt = new ImageGenerationAttemptRecord;
@@ -235,7 +265,6 @@ describe('fallback callback token isolation', function (): void {
         $record->allowed_providers = ['replicate', 'fal'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -290,7 +319,6 @@ describe('fallback preserves input images', function (): void {
         $record->allowed_providers = ['replicate', 'vertex'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -342,7 +370,6 @@ describe('exhausted fallback finalizes parent request', function (): void {
         $record->allowed_providers = ['fal'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -400,7 +427,6 @@ describe('failed request finalization regression', function (): void {
         $record->allowed_providers = ['fal'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -444,7 +470,6 @@ describe('stale worker projection rejection', function (): void {
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $supersededAttempt = new ImageGenerationAttemptRecord;
@@ -480,7 +505,6 @@ describe('stale worker projection rejection', function (): void {
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $staleAttempt = new ImageGenerationAttemptRecord;
@@ -530,7 +554,6 @@ describe('fallback retryability classification', function (): void {
         $record->provider = 'vertex';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -561,7 +584,6 @@ describe('fallback retryability classification', function (): void {
         $record->provider = 'fal';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -592,7 +614,6 @@ describe('fallback retryability classification', function (): void {
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -625,7 +646,6 @@ describe('fallback retryability classification', function (): void {
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -658,7 +678,6 @@ describe('fallback retryability classification', function (): void {
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -691,7 +710,6 @@ describe('fallback retryability classification', function (): void {
         $record->provider = 'fal';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -722,7 +740,6 @@ describe('fallback retryability classification', function (): void {
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -753,7 +770,6 @@ describe('fallback retryability classification', function (): void {
         $record->provider = 'fal';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -784,7 +800,6 @@ describe('fallback retryability classification', function (): void {
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -814,7 +829,6 @@ describe('fallback retryability classification', function (): void {
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -851,7 +865,6 @@ describe('fallback failed-submission regression', function (): void {
         $record->callback_token = 'no-code-cb';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $fallbackAttempt = new ImageGenerationAttemptRecord;
@@ -893,7 +906,6 @@ describe('fallback failed-submission regression', function (): void {
         $record->callback_token = 'retry-code-cb';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $fallbackAttempt2 = new ImageGenerationAttemptRecord;
@@ -933,7 +945,6 @@ describe('atomic fallback creation', function (): void {
         $record->allowed_providers = ['replicate', 'fal'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $alreadySuperseded = new ImageGenerationAttemptRecord;
@@ -972,7 +983,6 @@ describe('stale attempt projection race', function (): void {
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $supersededAttempt = new ImageGenerationAttemptRecord;
@@ -1009,7 +1019,6 @@ describe('stale attempt projection race', function (): void {
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $oldAttempt = new ImageGenerationAttemptRecord;
@@ -1066,7 +1075,6 @@ describe('fallback submission exception classification', function (): void {
         $record->allowed_providers = ['replicate', 'fal'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $fallbackAttempt = new ImageGenerationAttemptRecord;
@@ -1246,7 +1254,6 @@ describe('fallback pre-normalization safety', function (): void {
         $record->allowed_providers = ['replicate', 'vertex'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -1316,7 +1323,6 @@ describe('fallback pre-normalization safety', function (): void {
         $record->allowed_providers = ['replicate', 'vertex'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -1380,7 +1386,6 @@ describe('terminal-idempotent request finalization', function (): void {
         $record->result_payload = ['model' => 'google/nano-banana-2', 'images' => []];
         $record->completed_at = now();
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -1415,7 +1420,6 @@ describe('terminal-idempotent request finalization', function (): void {
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -1455,7 +1459,6 @@ describe('terminal-idempotent request finalization', function (): void {
         $record->provider_driver = 'App\\Services\\AI\\Providers\\Replicate\\ReplicateProviderDriver';
         $record->model_driver = 'App\\Services\\AI\\Providers\\Replicate\\Images\\NanoBanana2';
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $attempt1 = new ImageGenerationAttemptRecord;
@@ -1504,7 +1507,6 @@ describe('snapshot health-failure filtering', function (): void {
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Failed;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $badAttempt = new ImageGenerationAttemptRecord;
@@ -1540,7 +1542,6 @@ describe('snapshot health-failure filtering', function (): void {
         $record->provider = 'vertex';
         $record->status = GenerationStatus::Failed;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $safetyAttempt = new ImageGenerationAttemptRecord;
@@ -1575,7 +1576,6 @@ describe('snapshot health-failure filtering', function (): void {
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Failed;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $badAttempt = new ImageGenerationAttemptRecord;
@@ -1611,7 +1611,6 @@ describe('snapshot health-failure filtering', function (): void {
         $record->provider = 'fal';
         $record->status = GenerationStatus::Failed;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $timeoutAttempt = new ImageGenerationAttemptRecord;
@@ -1646,7 +1645,6 @@ describe('snapshot health-failure filtering', function (): void {
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Failed;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $safetyAttempt = new ImageGenerationAttemptRecord;
@@ -1697,7 +1695,6 @@ describe('snapshot health-failure filtering', function (): void {
         $record->provider = 'vertex';
         $record->status = GenerationStatus::Succeeded;
         $record->submitted_at = now()->subHours(5);
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $oldAttempt = new ImageGenerationAttemptRecord;
@@ -1734,7 +1731,6 @@ describe('snapshot health-failure filtering', function (): void {
             $record->provider = 'fal';
             $record->status = GenerationStatus::Failed;
             $record->submitted_at = now();
-            $record->expires_at = now()->addHours(2);
             $record->save();
 
             $attempt = new ImageGenerationAttemptRecord;
@@ -1782,7 +1778,6 @@ describe('snapshot health-failure filtering', function (): void {
             $record->provider = 'fal';
             $record->status = GenerationStatus::Failed;
             $record->submitted_at = now();
-            $record->expires_at = now()->addHours(2);
             $record->save();
 
             $attempt = new ImageGenerationAttemptRecord;
@@ -1825,7 +1820,6 @@ describe('snapshot health-failure filtering', function (): void {
         $record->provider = 'fal';
         $record->status = GenerationStatus::Failed;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $healthFail = new ImageGenerationAttemptRecord;
@@ -1875,7 +1869,6 @@ describe('snapshot health-failure filtering', function (): void {
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Failed;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $nonHealth = new ImageGenerationAttemptRecord;
@@ -1911,7 +1904,6 @@ describe('snapshot health-failure filtering', function (): void {
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Failed;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $fourXx = new ImageGenerationAttemptRecord;
@@ -1963,7 +1955,6 @@ describe('snapshot health-failure filtering', function (): void {
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Failed;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         for ($i = 0; $i < 3; $i++) {
@@ -2018,7 +2009,6 @@ describe('snapshot health-failure filtering', function (): void {
             $record->provider = 'fal';
             $record->status = GenerationStatus::Failed;
             $record->submitted_at = now();
-            $record->expires_at = now()->addHours(2);
             $record->save();
 
             $fourXx = new ImageGenerationAttemptRecord;
@@ -2045,7 +2035,6 @@ describe('snapshot health-failure filtering', function (): void {
         $record->provider = 'fal';
         $record->status = GenerationStatus::Succeeded;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $recentSuccess = new ImageGenerationAttemptRecord;
@@ -2080,7 +2069,6 @@ describe('snapshot health-failure filtering', function (): void {
         $record->provider = 'fal';
         $record->status = GenerationStatus::Failed;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $badAttempt = new ImageGenerationAttemptRecord;
@@ -2115,7 +2103,6 @@ describe('snapshot health-failure filtering', function (): void {
             $record->provider = 'vertex';
             $record->status = GenerationStatus::Failed;
             $record->submitted_at = now();
-            $record->expires_at = now()->addHours(2);
             $record->save();
 
             $safetyAttempt = new ImageGenerationAttemptRecord;
@@ -2152,7 +2139,6 @@ describe('snapshot health-failure filtering', function (): void {
             $record->provider = 'fal';
             $record->status = GenerationStatus::Failed;
             $record->submitted_at = now();
-            $record->expires_at = now()->addHours(2);
             $record->save();
 
             $fourXx = new ImageGenerationAttemptRecord;
@@ -2188,7 +2174,6 @@ describe('snapshot health-failure filtering', function (): void {
             $record->provider = 'fal';
             $record->status = GenerationStatus::Failed;
             $record->submitted_at = now();
-            $record->expires_at = now()->addHours(2);
             $record->save();
 
             $fourXx = new ImageGenerationAttemptRecord;
@@ -2406,7 +2391,6 @@ describe('granular provider failure fallback', function (): void {
         $record->allowed_providers = ['replicate', 'fal'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -2443,7 +2427,6 @@ describe('granular provider failure fallback', function (): void {
         $record->allowed_providers = ['replicate', 'fal'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -2477,7 +2460,6 @@ describe('granular provider failure fallback', function (): void {
         $record->model_driver = 'App\\Services\\AI\\Providers\\Fal\\Images\\NanoBanana2';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -2509,7 +2491,6 @@ describe('granular provider failure fallback', function (): void {
         $record->provider = 'fal';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -2539,7 +2520,6 @@ describe('granular provider failure fallback', function (): void {
         $record->provider = 'fal';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -2600,7 +2580,6 @@ describe('provider subset constrains fallback', function (): void {
         $record->allowed_providers = ['replicate'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -2809,7 +2788,6 @@ describe('provider history isolation from public API', function (): void {
         $record->error_code = 'provider_5xx';
         $record->error_payload = ['code' => 'provider_5xx', 'message' => 'Server error'];
         $record->request_payload = ['model' => 'google/nano-banana-2', 'prompt' => 'test', 'webhook_url' => 'https://example.com/webhook'];
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $factory = app(OutboundWebhookPayloadFactory::class);
@@ -2832,7 +2810,6 @@ describe('max attempts enforcement', function (): void {
         $record->allowed_providers = ['replicate', 'fal'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $firstAttempt = new ImageGenerationAttemptRecord;
@@ -2884,7 +2861,6 @@ describe('max attempts enforcement', function (): void {
         $record->allowed_providers = ['replicate', 'fal'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
