@@ -4,7 +4,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActivityPeriod } from '@/components/activity/activity-period';
 import { EventsView } from '@/components/activity/events-view';
 import { getActivityLogs, getActivityUsage } from '@/lib/activity/service';
-import { getActivityEventTypes, knownEventTypes } from '@/lib/activity/events-catalog';
+import {
+  eventTypeLabel,
+  eventTypeOptionLabel,
+  getActivityEventTypes,
+  knownEventTypes,
+} from '@/lib/activity/events-catalog';
 import {
   activityReportParams,
   isSafeReportKeyId,
@@ -252,7 +257,7 @@ describe('events route scope and URL state', () => {
     expect(picker('Chiave API')).toHaveTextContent('Chiave web');
     expect(picker('Tipo')).toHaveTextContent('Agente completato');
     expect(picker('Chiave API')).not.toHaveTextContent('key_web');
-    expect(picker('Tipo')).not.toHaveTextContent('agent.done');
+    expect(picker('Tipo')).toHaveTextContent('Agente completato · agent.done');
     expect(logsMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
         projectId: testProject.id,
@@ -547,6 +552,7 @@ describe('events filter dropdowns and draft application', () => {
     await screen.findByText('turn.completed');
     await openPicker('Tipo');
     const panel = screen.getByRole('dialog', { name: 'Tipo' });
+    expect(within(panel).getAllByText('future.event')).toHaveLength(1);
     const row = within(panel).getByText('future.event').closest('label') as HTMLElement;
     expect(within(row).getByRole('checkbox')).toBeChecked();
     await userEvent.click(within(row).getByRole('checkbox'));
@@ -648,6 +654,58 @@ describe('events known type catalog', () => {
     expect(panel).not.toHaveTextContent('Nome non disponibile');
   });
 
+  it('shows every known option as friendly name plus raw code', async () => {
+    typesMock.mockResolvedValue([]);
+    renderWithProviders(<EventsView />);
+    await screen.findByText('turn.completed');
+    await openPicker('Tipo');
+    const panel = screen.getByRole('dialog', { name: 'Tipo' });
+    const boxes = within(panel).getAllByRole('checkbox');
+    expect(boxes).toHaveLength(32);
+    const labels = boxes.map((box) => box.closest('label')?.textContent ?? '');
+    expect(labels).toEqual([...knownEventTypes].map((type) => eventTypeOptionLabel(type)));
+    [...knownEventTypes].forEach((type, index) => {
+      expect(labels[index]).toContain(type);
+      expect(labels[index]).toContain(eventTypeLabel(type));
+    });
+  });
+
+  it('renders literal composite option names independent of catalog helpers', async () => {
+    typesMock.mockResolvedValue([]);
+    renderWithProviders(<EventsView />);
+    await screen.findByText('turn.completed');
+    await openPicker('Tipo');
+    const panel = screen.getByRole('dialog', { name: 'Tipo' });
+    expect(
+      within(panel).getByRole('checkbox', { name: 'Turno completato · turn.completed' }),
+    ).toBeVisible();
+    expect(
+      within(panel).getByRole('checkbox', { name: 'Avvio strumento · agent.tool.start' }),
+    ).toBeVisible();
+  });
+
+  it('filters type options by friendly name and by raw code', async () => {
+    typesMock.mockResolvedValue([]);
+    renderWithProviders(<EventsView />);
+    await screen.findByText('turn.completed');
+    await openPicker('Tipo');
+    const panel = screen.getByRole('dialog', { name: 'Tipo' });
+    const search = within(panel).getByRole('searchbox');
+    await userEvent.type(search, 'turno completato');
+    expect(within(panel).getAllByRole('checkbox')).toHaveLength(1);
+    expect(
+      within(panel).getByRole('checkbox', { name: 'Turno completato · turn.completed' }),
+    ).toBeVisible();
+    await userEvent.clear(search);
+    await userEvent.type(search, 'AGENT.TOOL.START');
+    expect(within(panel).getAllByRole('checkbox')).toHaveLength(1);
+    expect(
+      within(panel).getByRole('checkbox', { name: 'Avvio strumento · agent.tool.start' }),
+    ).toBeVisible();
+    await userEvent.clear(search);
+    expect(within(panel).getAllByRole('checkbox')).toHaveLength(knownEventTypes.length);
+  });
+
   it('offers observed future types after the known catalog and sends the raw selected value', async () => {
     typesMock.mockResolvedValue(['turn.control']);
     renderWithProviders(<EventsView />);
@@ -660,7 +718,9 @@ describe('events known type catalog', () => {
     expect(labels).toHaveLength(knownEventTypes.length + 1);
     expect(labels.at(-1)).toBe('turn.control');
     const row = within(panel).getByText('turn.control').closest('label') as HTMLElement;
-    await userEvent.click(within(row).getByRole('checkbox'));
+    await userEvent.click(row);
+    expect(within(row).getByRole('checkbox')).toBeChecked();
+    expect(panel).toBeVisible();
     await userEvent.keyboard('{Escape}');
     await userEvent.click(screen.getByRole('button', { name: 'Applica filtri' }));
     await waitFor(() =>

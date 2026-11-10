@@ -130,12 +130,23 @@ for (const width of [320, 1440]) {
     const tipoPanel = page.getByRole('dialog', { name: 'Tipo' });
     await expect(tipoPanel).toBeVisible();
     await expect(tipoPanel.getByRole('group', { name: 'Tipo' })).toBeVisible();
-    await optionRow(tipoPanel, 'Turno completato').click();
+    await expect(optionCheckbox(tipoPanel, 'Turno completato · turn.completed')).toBeVisible();
+    await expect(optionCheckbox(tipoPanel, 'Avvio strumento · agent.tool.start')).toBeVisible();
+    const typeSearch = tipoPanel.getByRole('searchbox');
+    await typeSearch.fill('turn.completed');
+    await expect(tipoPanel.getByRole('checkbox')).toHaveCount(1);
+    await expect(optionCheckbox(tipoPanel, 'Turno completato · turn.completed')).toBeVisible();
+    await typeSearch.fill('avvio strumento');
+    await expect(tipoPanel.getByRole('checkbox')).toHaveCount(1);
+    await expect(optionCheckbox(tipoPanel, 'Avvio strumento · agent.tool.start')).toBeVisible();
+    await typeSearch.fill('');
+    await expect(tipoPanel.getByRole('checkbox')).toHaveCount(32);
+    await optionRow(tipoPanel, 'Turno completato · turn.completed').click();
     await expect(tipoPanel).toBeVisible();
-    await optionRow(tipoPanel, 'Agente completato').click();
+    await optionRow(tipoPanel, 'Agente completato · agent.done').click();
     await expect(tipoPanel).toBeVisible();
-    await expect(optionCheckbox(tipoPanel, 'Turno completato')).toBeChecked();
-    await expect(optionCheckbox(tipoPanel, 'Agente completato')).toBeChecked();
+    await expect(optionCheckbox(tipoPanel, 'Turno completato · turn.completed')).toBeChecked();
+    await expect(optionCheckbox(tipoPanel, 'Agente completato · agent.done')).toBeChecked();
     await page.keyboard.press('Escape');
     await expect(tipoPanel).toHaveCount(0);
     await expect(page.locator('#activity-filter-types')).toBeFocused();
@@ -182,9 +193,9 @@ for (const width of [320, 1440]) {
     await expect(page.locator('#activity-filter-keys')).toHaveText('2 selezionati');
 
     await page.locator('#activity-filter-types').click();
-    await optionRow(tipoPanel, 'Agente completato').click();
+    await optionRow(tipoPanel, 'Agente completato · agent.done').click();
     await expect(tipoPanel).toBeVisible();
-    await expect(optionCheckbox(tipoPanel, 'Agente completato')).not.toBeChecked();
+    await expect(optionCheckbox(tipoPanel, 'Agente completato · agent.done')).not.toBeChecked();
     await page.keyboard.press('Escape');
 
     await page.getByRole('button', { name: 'Azzera filtri' }).click();
@@ -297,11 +308,14 @@ test('legacy singleton links filter by name and the chat context is removable', 
   await page.goto(
     `/console/events/?${scopeQuery}&${windowQuery}&type=agent.done&api_key_id=${demoApiKey.id}`,
   );
-  await expect(page.locator('#activity-filter-types')).toHaveText('Agente completato');
+  await expect(page.locator('#activity-filter-types')).toHaveText('Agente completato · agent.done');
   await expect(page.locator('#activity-filter-keys')).toHaveText('chiave-demo');
   const request = eventRequests(logRequests).at(-1)!;
   expect(request.searchParams.get('types[0]')).toBe('agent.done');
   expect(request.searchParams.get('api_key_ids[0]')).toBe(demoApiKey.id);
+
+  await page.goto(`/console/events/?${scopeQuery}&${windowQuery}&types[0]=turn.unknown`);
+  await expect(page.locator('#activity-filter-types')).toHaveText('turn.unknown');
 
   await page.goto(
     `/console/events/?${scopeQuery}&${windowQuery}&types[0]=turn.completed&chat_id=${chatId}`,
@@ -327,21 +341,21 @@ test('event type picker keeps known types selectable while additional types load
   await page.locator('#activity-filter-types').click();
   const tipoPanel = page.getByRole('dialog', { name: 'Tipo' });
   await expect(tipoPanel.getByText('Caricamento dei tipi aggiuntivi…')).toBeVisible();
-  await expect(optionCheckbox(tipoPanel, 'Turno completato')).toBeVisible();
-  await optionRow(tipoPanel, 'Turno completato').click();
-  await expect(optionCheckbox(tipoPanel, 'Turno completato')).toBeChecked();
+  await expect(optionCheckbox(tipoPanel, 'Turno completato · turn.completed')).toBeVisible();
+  await optionRow(tipoPanel, 'Turno completato · turn.completed').click();
+  await expect(optionCheckbox(tipoPanel, 'Turno completato · turn.completed')).toBeChecked();
   await expect(tipoPanel).toBeVisible();
   await page.keyboard.press('Escape');
 
   await page.reload();
   await page.locator('#activity-filter-types').click();
   await expect(tipoPanel.getByRole('alert')).toHaveText('Impossibile caricare i tipi aggiuntivi.');
-  await expect(optionCheckbox(tipoPanel, 'Agente completato')).toBeVisible();
-  await optionRow(tipoPanel, 'Agente completato').click();
-  await expect(optionCheckbox(tipoPanel, 'Agente completato')).toBeChecked();
+  await expect(optionCheckbox(tipoPanel, 'Agente completato · agent.done')).toBeVisible();
+  await optionRow(tipoPanel, 'Agente completato · agent.done').click();
+  await expect(optionCheckbox(tipoPanel, 'Agente completato · agent.done')).toBeChecked();
   await tipoPanel.getByRole('button', { name: 'Riprova' }).click();
   await expect(tipoPanel.getByRole('alert')).toHaveCount(0);
-  await expect(optionCheckbox(tipoPanel, 'Turno completato')).toBeVisible();
+  await expect(optionCheckbox(tipoPanel, 'Turno completato · turn.completed')).toBeVisible();
   await page.keyboard.press('Escape');
 });
 
@@ -351,7 +365,9 @@ test('period changes keep applied filters and isolate them from other windows', 
   await page.setViewportSize({ width: 1440, height: 900 });
   const logRequests = await stubEventsPage(page);
   await page.goto(`/console/events/?${scopeQuery}&${windowQuery}&types[0]=turn.completed`);
-  await expect(page.locator('#activity-filter-types')).toHaveText('Turno completato');
+  await expect(page.locator('#activity-filter-types')).toHaveText(
+    'Turno completato · turn.completed',
+  );
   await page.getByRole('button', { name: /^Periodo:/ }).click();
   await page.getByRole('button', { name: 'Ultimi 7 giorni' }).click();
   await expect(page).toHaveURL(urlParamIs('types[0]', 'turn.completed'));
@@ -359,7 +375,9 @@ test('period changes keep applied filters and isolate them from other windows', 
     const from = url.searchParams.get('from');
     return from !== null && /^\d{4}-\d{2}-\d{2}$/.test(from);
   });
-  await expect(page.locator('#activity-filter-types')).toHaveText('Turno completato');
+  await expect(page.locator('#activity-filter-types')).toHaveText(
+    'Turno completato · turn.completed',
+  );
   await expect
     .poll(
       () =>

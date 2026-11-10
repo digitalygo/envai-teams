@@ -11,7 +11,7 @@ import { Button } from '@/components/ui/button';
 import {
   activityEventTypesQueryKey,
   eventTypeFilterValues,
-  eventTypeLabel,
+  eventTypeOptionLabel,
   getActivityEventTypes,
 } from '@/lib/activity/events-catalog';
 import {
@@ -136,7 +136,7 @@ function ActivityEventsReport({ scope, window, filters, page, onChange }: Activi
   const typeOptions: MultiSelectOption[] = eventTypeFilterValues({
     observed: typeCatalog.data ?? [],
     selected: draft.types,
-  }).map((type) => ({ value: type, label: eventTypeLabel(type) }));
+  }).map((type) => ({ value: type, label: eventTypeOptionLabel(type) }));
   const workspaceOptions = multiSelectOptions({
     entries: (workspaces.data ?? []).map(workspaceEntry),
     selected: draft.workspaceIds,

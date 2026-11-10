@@ -5,6 +5,7 @@ import {
   eventTypeCatalogLimit,
   eventTypeFilterValues,
   eventTypeLabel,
+  eventTypeOptionLabel,
   getActivityEventTypes,
   knownEventTypes,
 } from '@/lib/activity/events-catalog';
@@ -227,5 +228,21 @@ describe('event type labels', () => {
   it('falls back to the readable canonical value for unknown future types', () => {
     expect(eventTypeLabel('future.event')).toBe('future.event');
     expect(eventTypeLabel('agent.tool.unknown')).toBe('agent.tool.unknown');
+  });
+});
+
+describe('event type option labels', () => {
+  it('appends the raw code to the friendly name for known types', () => {
+    expect(eventTypeOptionLabel('turn.completed')).toBe('Turno completato · turn.completed');
+    expect(eventTypeOptionLabel('agent.tool.start')).toBe('Avvio strumento · agent.tool.start');
+    for (const type of knownTypes) {
+      expect(eventTypeOptionLabel(type)).toBe(`${eventTypeLabel(type)} · ${type}`);
+    }
+  });
+
+  it('keeps unknown future values as the unchanged raw fallback exactly once', () => {
+    expect(eventTypeOptionLabel('future.event')).toBe('future.event');
+    expect(eventTypeOptionLabel('future.event')).toBe(eventTypeLabel('future.event'));
+    expect(eventTypeOptionLabel('agent.tool.unknown')).toBe('agent.tool.unknown');
   });
 });

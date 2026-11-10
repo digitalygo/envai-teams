@@ -149,6 +149,7 @@ rationale:
   - Sostituire i filtri testuali degli eventi con selezioni multiple nominative e filtraggio completo lato server.
   - Semplificare la creazione degli agenti mantenendo payload e permessi e rendendo esplicito il limite del runtime sugli strumenti.
   - Rendere attiva tutta la riga nelle multiselezioni e disponibili i tipi di protocollo anche senza log osservati.
+  - Mostrare nome e codice canonico dei tipi nelle opzioni, ricercabili senza cambiare i valori dei filtri.
 supporting_docs:
   - ../plans/2026-11-06-console-navigation-theme.md
   - 2026-10-24-console-team-test-chat.md
@@ -735,3 +736,18 @@ Promosso esclusivamente il servizio console tramite root Make `console-image` e 
 Gli asset serviti coincidono con quelli dell'immagine: 17 riferimenti Eventi e 18 script Agenti verificati. Il leader ha riconfermato il chunk `10pk6j2cgaoe8.js`, SHA-256 `275ce19dab4ad6761b9d93cbff869d34727fb79ffd721f7af5b69bdef8add4d9`, con hit target nativo, opzioni disponibili durante gli stati del catalogo e assenza di `eventsHint`.
 
 Browser Use ha aperto prima `about:blank`, installato le fixture nel solo browser e poi navigato alla console: nessun bootstrap API reale, mutazione o chiamata esterna. Con catalogo osservato vuoto sono visibili 32 tipi; anche l'errore simulato conserva le opzioni note. Clic su testo e zona spunta selezionano e deselezionano una sola voce lasciando il pannello aperto; Escape restituisce il focus. Verificati anche Workspace, Chiave API e strumenti agente a 1440 e 320 px, senza overflow orizzontale e con popup nel viewport. Gli screenshot desktop Eventi e mobile agente sono stati letti dal leader. Evidenze, manifest, log, coverage e immagini: `/tmp/envai-events-picker-20261110/`. Tab e risorse di verifica effimere chiusi; nessun server di test del repository rimasto attivo, stack utente lasciato acceso. Nessun commit, push o deploy di produzione.
+
+## Aggiornamento 2026-11-10: codici visibili nel dropdown Tipo
+
+### Presentazione e ambito
+
+Dopo la pubblicazione precedente, baseline `fffb36240625fc5629b94508c12e30acfd7a174b`, l'utente ha chiesto nome e codice nelle opzioni come nella selezione dei modelli. `eventTypeOptionLabel` compone ora, per esempio, `Turno completato · turn.completed`; un tipo futuro senza traduzione mostra il proprio codice una sola volta. La ricerca preesistente sull'etichetta trova sia il nome italiano sia il codice, senza distinguere maiuscole e minuscole. Anche il riepilogo della singola selezione usa l'etichetta completa.
+
+Valore dell'opzione, URL e parametri API rimangono i codici canonici. La funzione originale `eventTypeLabel`, tabella, dettagli, catalogo di 32 tipi, errori, interazioni della multiselezione e altri picker sono invariati. Aggiornati soltanto due sorgenti frontend, relativi test unitari, i due file browser con attese del testo intenzionalmente modificato e una frase della guida. Il lavoro concorrente sugli inviti, i relativi due record, il Dockerfile e il record dello stack restano intatti; snapshot e hash iniziali sono nel record status ignorato di questo follow-up. Nessuna nuova modifica a backend, autorizzazioni, contratti o runtime strumenti, nessun commit o push di questo delta.
+
+### Verifica e versione locale
+
+- Target root Make indipendenti: lint, formatcheck con E2E realmente montati, typecheck, 2272 test unitari in 122 file, build statica e 226/226 scenari Playwright con due worker PASS. La sola correzione successiva all'implementazione avvolge un'asserzione secondo Prettier, mantenendo il testo atteso; tutti i controlli sono poi rieseguiti. Nessun test rimosso o saltato.
+- Nuove linee eseguibili del delta: 3/3 coperte, 100%; coverage complessiva delle linee 97,05%. Prove su nomi e codici letterali, ricerca nei due formati, fallback senza duplicazione e payload canonici; i test browser esercitano anche 320 e 1440 px. `quality-gate-a` PASS sul delta corrente; security automatica N/A, esclusivamente frontend senza nuove superfici fondamentali. Markdownlint della guida e `git diff --check` PASS.
+- Aggiornato soltanto il servizio console con i target esistenti `console-image` e `console-apply`. Immagine `sha256:0983c5d062a3d884c70d273ad6b9456c86441bebdaf69b61c20a891582755b7b`, container `09d53050a564`, healthy; Eventi risponde HTTP 200. Rollback `envai-console:pre-event-type-codes-20261110` conserva la versione precedente. Gli altri servizi Envai non cambiano identificatore o immagine; nessuna modifica a configurazioni, database, utenti o chiavi.
+- Il leader ha verificato il chunk HTTP `3cssef9ynxb0l.js`, SHA-256 `2bc5f3a81dee46b14e4fda734d5c42507609b199ea0ff4885fb6d167c5e86625`, con la composizione nome-codice e valore grezzo invariato. Asset HTTP e immagine coincidono. Browser Use, con fixture installate prima della navigazione da `about:blank`, conferma le etichette, ricerca su entrambe le parti, codici sconosciuti non ripetuti, spunta su tutta la riga, Escape e assenza di overflow mobile. Screenshot mobile letto dal leader; sette richieste API simulate, nessuna richiesta reale, mutazione o chiamata esterna. Tab chiusi e nessun server di prova avviato. Evidenze in `/tmp/envai-event-type-codes-20261110/`; nessuna verifica o pubblicazione di produzione rivendicata.

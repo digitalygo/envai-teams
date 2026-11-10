@@ -152,7 +152,9 @@ for (const width of [320, 1440]) {
     await page.getByRole('button', { name: 'Azzera filtri' }).click();
     await expect(page.getByText('Pagina 1 di 2 · 21 eventi')).toBeVisible();
     await page.goBack();
-    await expect(page.locator('#activity-filter-types')).toHaveText('Agente completato');
+    await expect(page.locator('#activity-filter-types')).toHaveText(
+      'Agente completato · agent.done',
+    );
     await page.goForward();
     await expect(page.locator('#activity-filter-types')).toHaveText('Nessun filtro');
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(

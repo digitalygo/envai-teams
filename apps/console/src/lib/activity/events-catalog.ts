@@ -52,6 +52,11 @@ export function eventTypeLabel(type: string): string {
   return key === undefined ? type : eventsMessages[key];
 }
 
+export function eventTypeOptionLabel(type: string): string {
+  const name = eventTypeLabel(type);
+  return name === type ? type : `${name} · ${type}`;
+}
+
 export const knownEventTypes: readonly string[] = Object.keys(eventTypeLabelKeys);
 
 export function eventTypeFilterValues(args: {
