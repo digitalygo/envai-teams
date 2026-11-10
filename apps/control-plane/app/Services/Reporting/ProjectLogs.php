@@ -19,8 +19,9 @@ final class ProjectLogs
         CarbonImmutable $from,
         CarbonImmutable $to,
         ?string $chatId,
-        ?string $apiKeyId,
-        ?string $type,
+        array $apiKeyIds,
+        array $workspaceIds,
+        array $types,
         int $page,
         int $perPage,
     ): LengthAwarePaginator {
@@ -35,14 +36,18 @@ final class ProjectLogs
             $query->where('chat_id', $chatId);
         }
 
-        if ($apiKeyId !== null) {
-            $query->where(function ($scoped) use ($apiKeyId): void {
-                $scoped->where('api_key_id', $apiKeyId)->orWhere('actor_api_key_id', $apiKeyId);
+        if ($apiKeyIds !== []) {
+            $query->where(function ($scoped) use ($apiKeyIds): void {
+                $scoped->whereIn('api_key_id', $apiKeyIds)->orWhereIn('actor_api_key_id', $apiKeyIds);
             });
         }
 
-        if ($type !== null) {
-            $query->where('type', $type);
+        if ($workspaceIds !== []) {
+            $query->whereIn('workspace_id', $workspaceIds);
+        }
+
+        if ($types !== []) {
+            $query->whereIn('type', $types);
         }
 
         $paginator = $query->paginate($perPage, [
