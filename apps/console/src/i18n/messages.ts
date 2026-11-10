@@ -7,6 +7,7 @@ import dashboard from '../../messages/it/dashboard.json';
 import events from '../../messages/it/events.json';
 import filesystem from '../../messages/it/filesystem.json';
 import login from '../../messages/it/login.json';
+import markdownEditor from '../../messages/it/markdown-editor.json';
 import overview from '../../messages/it/overview.json';
 import projectMembers from '../../messages/it/project-members.json';
 import registration from '../../messages/it/registration.json';
@@ -41,6 +42,7 @@ export const messages = {
   filesystem,
   apikeys,
   billing,
+  markdownEditor,
   verifyEmail,
 };
 

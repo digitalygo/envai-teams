@@ -4,7 +4,9 @@ import { render, type RenderResult } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
 import agentsMessages from '../messages/it/agents.json';
+import activityMessages from '../messages/it/activity.json';
 import commonMessages from '../messages/it/common.json';
+import markdownEditorMessages from '../messages/it/markdown-editor.json';
 import shellMessages from '../messages/it/shell.json';
 import tenancyMessages from '../messages/it/tenancy.json';
 import { apiClient } from '@/lib/api/client';
@@ -18,6 +20,8 @@ export const featureMessages = {
   shell: shellMessages,
   tenancy: tenancyMessages,
   agents: agentsMessages,
+  activity: activityMessages,
+  markdownEditor: markdownEditorMessages,
 } as never;
 
 export const csrfRoute: MockRoute = {
@@ -123,6 +127,29 @@ export const testAgentSecondPrimary: Agent = {
   description: 'Secondo orchestratore primario.',
   system_prompt: 'Sei il secondo orchestratore.',
   updated_at: '2026-03-09T09:00:00.000000Z',
+};
+
+export const testAgentForbiddenConfig: Agent = {
+  ...testAgentSubagent,
+  id: 'agt_01j5agentforbiddenconfig0h',
+  name: 'agente-config-vietata',
+  description: null,
+  config: { limits: { Max_Tokens: 42 } },
+  updated_at: '2026-03-10T09:00:00.000000Z',
+};
+
+export const testAgentDuplicateTools: Agent = {
+  ...testAgentSubagent,
+  id: 'agt_01j5agentduplicatetools00i',
+  name: 'agente-strumenti-duplicati',
+  description: null,
+  tools_enabled: [
+    { name: 'read' },
+    { name: 'wiki_search', source: 'kept' },
+    { name: 'read', extra: 1 },
+    { name: 'legacy_tool', source: 'legacy' },
+  ],
+  updated_at: '2026-03-11T09:00:00.000000Z',
 };
 
 export const modelCatalogFixture = {

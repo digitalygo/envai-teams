@@ -1,0 +1,18 @@
+{
+  "toolbarLabel": "Strumenti Markdown",
+  "toolbarHeading": "Titolo di sezione",
+  "toolbarBold": "Grassetto",
+  "toolbarItalic": "Corsivo",
+  "toolbarBulletedList": "Elenco puntato",
+  "toolbarNumberedList": "Elenco numerato",
+  "toolbarQuote": "Citazione",
+  "toolbarInlineCode": "Codice inline",
+  "toolbarCodeBlock": "Blocco di codice",
+  "toolbarLink": "Collegamento",
+  "toolbarLinkPlaceholder": "testo del collegamento",
+  "modeLabel": "Modalità dell'editor",
+  "writeMode": "Scrivi",
+  "previewMode": "Anteprima",
+  "previewLabel": "Anteprima del prompt",
+  "previewEmpty": "Nessun contenuto da mostrare in anteprima."
+}

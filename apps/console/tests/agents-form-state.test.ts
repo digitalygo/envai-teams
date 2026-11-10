@@ -14,7 +14,9 @@ import {
 } from '@/lib/agents/agent-form-state';
 import { setTenancyMock } from './helpers';
 import {
+  testAgentDuplicateTools,
   testAgentEmptyLists,
+  testAgentForbiddenConfig,
   testAgentPrimary,
   testAgentStringPermissions,
 } from './agents-fixtures';
@@ -237,6 +239,27 @@ describe('tool entry helpers', () => {
 });
 
 describe('real api json containers', () => {
+  it('keeps a loaded forbidden config intact and flags it as a blocking issue', () => {
+    const state = agentFormStateFromAgent(testAgentForbiddenConfig);
+    expect(state.configText).toBe(stableJsonText(testAgentForbiddenConfig.config));
+    expect(agentFormIssues(state)).toEqual(['configForbiddenKey']);
+    const promptOnly = { ...state, systemPrompt: 'altro prompt' };
+    expect(agentUpdatePayload(testAgentForbiddenConfig, promptOnly)).toEqual({
+      system_prompt: 'altro prompt',
+    });
+    expect(agentUpdatePayload(testAgentForbiddenConfig, promptOnly)).not.toHaveProperty('config');
+  });
+
+  it('round-trips duplicated tool entries with their metadata in the dirty check', () => {
+    const state = agentFormStateFromAgent(testAgentDuplicateTools);
+    expect(isAgentFormDirty(state, state)).toBe(false);
+    const withoutRead = {
+      ...state,
+      toolsEnabled: state.toolsEnabled.filter((entry) => entry.name !== 'read'),
+    };
+    expect(isAgentFormDirty(withoutRead, state)).toBe(true);
+  });
+
   it('maps empty list permissions and config from the real api without changes', () => {
     const state = agentFormStateFromAgent(testAgentEmptyLists);
     expect(state.permissionsText).toBe('[]');

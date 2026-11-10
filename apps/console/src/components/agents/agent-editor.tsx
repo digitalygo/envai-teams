@@ -16,6 +16,12 @@ import {
   type AgentFormIssue,
   type AgentFormState,
 } from '@/lib/agents/agent-form-state';
+import { modelSelectOptions } from '@/lib/agents/model-catalog';
+import {
+  reconcileToolEntries,
+  selectedToolNames,
+  toolSelectOptions,
+} from '@/lib/agents/tool-catalog';
 import {
   agentModelsQueryKey,
   agentQueryKey,
@@ -28,11 +34,22 @@ import {
   listLlmModels,
   updateAgent,
 } from '@/lib/agents/service';
-import type { Agent, ModelCatalog, ModelCatalogEntry, ProjectTool } from '@/lib/agents/schemas';
+import {
+  clientToolNames,
+  llmModelOptions,
+  type Agent,
+  type ModelCatalog,
+  type ModelCatalogEntry,
+  type ProjectTool,
+} from '@/lib/agents/schemas';
 import { ApiError } from '@/lib/api/errors';
 import { JsonField } from '@/components/agents/json-field';
+import { AgentSwitch } from '@/components/agents/agent-switch';
 import { AgentToolList } from '@/components/agents/agent-tool-list';
 import { FeatureTabs } from '@/components/agents/feature-tabs';
+import { ModelSelect } from '@/components/agents/model-select';
+import { MarkdownEditor } from '@/components/markdown-editor';
+import { MultiSelect } from '@/components/multi-select';
 import { ResourceErrorState, ResourceState, useApiErrorCopy } from '@/components/resource-state';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/dialog';
@@ -43,9 +60,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { useProjectContext, useDraftGuard } from '@/lib/tenancy/project-context';
 import { guardNavigationClick } from '@/lib/tenancy/navigation-guard';
 
-type AgentEditorTab = 'general' | 'instructions' | 'tools' | 'permissions' | 'config';
-
-const nativeServerToolNames = ['cron'];
+type AgentEditorTab = 'general' | 'instructions' | 'tools' | 'permissions';
 
 function issueTab(issue: AgentFormIssue): AgentEditorTab {
   switch (issue) {
@@ -57,7 +72,7 @@ function issueTab(issue: AgentFormIssue): AgentEditorTab {
       return 'permissions';
     case 'configInvalid':
     case 'configForbiddenKey':
-      return 'config';
+      return 'general';
   }
 }
 
@@ -140,7 +155,7 @@ export function AgentEditorPage({ mode, agentId }: AgentEditorPageProps) {
       agent={agent}
       models={modelsQuery.data === undefined ? [] : modelsQuery.data.data}
       modelCatalogUnavailable={modelsQuery.isError}
-      clientToolNames={(toolsQuery.data ?? []).map((tool) => tool.name)}
+      projectTools={toolsQuery.data ?? []}
     />
   );
 }
@@ -164,7 +179,7 @@ type AgentEditorFormProps = {
   agent: Agent | undefined;
   models: readonly ModelCatalogEntry[];
   modelCatalogUnavailable: boolean;
-  clientToolNames: readonly string[];
+  projectTools: readonly ProjectTool[];
 };
 
 function AgentEditorForm({
@@ -172,7 +187,7 @@ function AgentEditorForm({
   agent,
   models,
   modelCatalogUnavailable,
-  clientToolNames,
+  projectTools,
 }: AgentEditorFormProps) {
   const t = useTranslations('agents');
   const router = useRouter();
@@ -315,17 +330,36 @@ function AgentEditorForm({
     deleteMutation.mutate();
   };
 
-  const modelOutOfCatalog =
-    !isCreate &&
+  const legacyModel =
     agent !== undefined &&
-    agent.model !== null &&
-    state.model === agent.model &&
-    !models.some((model) => model.id === state.model);
+    typeof agent.model === 'string' &&
+    !llmModelOptions(models).some((model) => model.id === agent.model)
+      ? agent.model
+      : null;
+
+  const modelOptions = modelSelectOptions({
+    entries: models,
+    legacyModel,
+    labels: {
+      defaultLabel: t('editor.modelDefault'),
+      outOfCatalogLabel: (model) => t('editor.modelOutOfCatalog', { model }),
+      deprecatedSuffix: t('editor.modelDeprecated'),
+    },
+  });
+
+  const toolOptions = toolSelectOptions({
+    projectTools,
+    storedEntries: initialState.toolsEnabled,
+  });
 
   const permissionsInvalid = submitted && !parseJsonContainer(state.permissionsText).ok;
-  const parsedConfig = parseJsonContainer(state.configText);
-  const configInvalid = submitted && !parsedConfig.ok;
-  const configForbidden = submitted && parsedConfig.ok && issues.includes('configForbiddenKey');
+  const configIssue = !submitted
+    ? undefined
+    : issues.includes('configInvalid')
+      ? 'configInvalid'
+      : issues.includes('configForbiddenKey')
+        ? 'configForbiddenKey'
+        : undefined;
 
   const patch = (changes: Partial<AgentFormState>) => {
     setState((current) => ({ ...current, ...changes }));
@@ -360,9 +394,12 @@ function AgentEditorForm({
       )}
 
       {submitted && issues.length > 0 && (
-        <p role="alert" className="text-sm font-medium text-danger">
-          {t('editor.errors.summary')}
-        </p>
+        <div role="alert" className="flex flex-col gap-1">
+          <p className="text-sm font-medium text-danger">{t('editor.errors.summary')}</p>
+          {configIssue !== undefined && (
+            <p className="text-sm font-medium text-danger">{issueMessage(configIssue)}</p>
+          )}
+        </div>
       )}
 
       {noChangesNotice && (
@@ -384,7 +421,6 @@ function AgentEditorForm({
                 <Field
                   id="agent-name"
                   label={t('editor.name')}
-                  hint={t('editor.nameHint')}
                   error={errorMessage('nameRequired')}
                 >
                   {(control) => (
@@ -396,21 +432,7 @@ function AgentEditorForm({
                     />
                   )}
                 </Field>
-                <Field
-                  id="agent-description"
-                  label={t('editor.description')}
-                  hint={t('editor.descriptionHint')}
-                >
-                  {(control) => (
-                    <Textarea
-                      {...control}
-                      rows={3}
-                      value={state.description}
-                      onChange={(event) => patch({ description: event.target.value })}
-                    />
-                  )}
-                </Field>
-                <Field id="agent-mode" label={t('editor.mode')} hint={t('editor.modeHint')}>
+                <Field id="agent-mode" label={t('editor.mode')}>
                   {(control) => (
                     <Select
                       {...control}
@@ -424,32 +446,24 @@ function AgentEditorForm({
                     </Select>
                   )}
                 </Field>
-                <Field
+                <ModelSelect
                   id="agent-model"
                   label={t('editor.model')}
                   hint={modelCatalogUnavailable ? t('editor.modelUnavailable') : undefined}
-                >
+                  value={state.model}
+                  options={modelOptions}
+                  searchPlaceholder={t('editor.modelSearch')}
+                  emptyLabel={t('editor.modelEmpty')}
+                  onChange={(model) => patch({ model })}
+                />
+                <Field id="agent-description" label={t('editor.description')}>
                   {(control) => (
-                    <Select
+                    <Textarea
                       {...control}
-                      value={state.model}
-                      onChange={(event) => patch({ model: event.target.value })}
-                    >
-                      <option value="">{t('editor.modelDefault')}</option>
-                      {modelOutOfCatalog &&
-                        agent !== undefined &&
-                        typeof agent.model === 'string' && (
-                          <option value={agent.model}>
-                            {t('editor.modelOutOfCatalog', { model: agent.model })}
-                          </option>
-                        )}
-                      {models.map((model) => (
-                        <option key={model.id} value={model.id}>
-                          {model.display_name ?? model.id}
-                          {model.deprecated === true ? ` ${t('editor.modelDeprecated')}` : ''}
-                        </option>
-                      ))}
-                    </Select>
+                      rows={3}
+                      value={state.description}
+                      onChange={(event) => patch({ description: event.target.value })}
+                    />
                   )}
                 </Field>
               </fieldset>
@@ -460,23 +474,13 @@ function AgentEditorForm({
             label: t('editor.tabInstructions'),
             content: (
               <fieldset disabled={busy} className="contents">
-                <Field
+                <MarkdownEditor
                   id="agent-prompt"
                   label={t('editor.prompt')}
-                  hint={t('editor.promptHint')}
+                  value={state.systemPrompt}
+                  onChange={(value) => patch({ systemPrompt: value })}
                   error={errorMessage('promptRequired')}
-                >
-                  {(control) => (
-                    <Textarea
-                      {...control}
-                      rows={14}
-                      spellCheck={false}
-                      className="font-mono text-base leading-relaxed sm:text-sm"
-                      value={state.systemPrompt}
-                      onChange={(event) => patch({ systemPrompt: event.target.value })}
-                    />
-                  )}
-                </Field>
+                />
               </fieldset>
             ),
           },
@@ -485,16 +489,21 @@ function AgentEditorForm({
             label: t('editor.tabTools'),
             content: (
               <fieldset disabled={busy} className="contents">
-                <AgentToolList
-                  idPrefix="agent-tools"
-                  title={t('editor.toolsTitle')}
-                  hint={t('editor.toolsHint')}
-                  emptyText={t('editor.toolEmpty')}
-                  suggestionsLabel={t('editor.serverToolSuggestionsLabel')}
-                  entries={state.toolsEnabled}
-                  suggestions={nativeServerToolNames}
-                  onChange={(entries) => patch({ toolsEnabled: entries })}
-                />
+                <div className="flex flex-col gap-4">
+                  <MultiSelect
+                    id="agent-tools"
+                    label={t('editor.toolsTitle')}
+                    emptySelectionLabel={t('editor.toolEmpty')}
+                    options={toolOptions}
+                    selected={selectedToolNames(state.toolsEnabled)}
+                    onChange={(names) =>
+                      patch({
+                        toolsEnabled: reconcileToolEntries(initialState.toolsEnabled, names),
+                      })
+                    }
+                  />
+                  <p className="text-sm leading-relaxed text-ink-muted">{t('editor.toolsHint')}</p>
+                </div>
                 <AgentToolList
                   idPrefix="agent-external-tools"
                   title={t('editor.externalToolsTitle')}
@@ -502,7 +511,7 @@ function AgentEditorForm({
                   emptyText={t('editor.toolEmpty')}
                   suggestionsLabel={t('editor.suggestionsLabel')}
                   entries={state.externalToolsEnabled}
-                  suggestions={clientToolNames}
+                  suggestions={clientToolNames(projectTools)}
                   onChange={(entries) => patch({ externalToolsEnabled: entries })}
                 />
               </fieldset>
@@ -517,32 +526,18 @@ function AgentEditorForm({
                   <legend className="text-sm font-medium text-ink">
                     {t('editor.permissions')}
                   </legend>
-                  <label
-                    htmlFor="agent-write-knowledge"
-                    className="flex items-center gap-3 text-sm font-medium text-ink"
-                  >
-                    <input
-                      id="agent-write-knowledge"
-                      type="checkbox"
-                      className="size-4 accent-accent"
-                      checked={state.canWriteKnowledge}
-                      onChange={(event) => patch({ canWriteKnowledge: event.target.checked })}
-                    />
-                    {t('editor.canWriteKnowledge')}
-                  </label>
-                  <label
-                    htmlFor="agent-write-skills"
-                    className="flex items-center gap-3 text-sm font-medium text-ink"
-                  >
-                    <input
-                      id="agent-write-skills"
-                      type="checkbox"
-                      className="size-4 accent-accent"
-                      checked={state.canWriteSkills}
-                      onChange={(event) => patch({ canWriteSkills: event.target.checked })}
-                    />
-                    {t('editor.canWriteSkills')}
-                  </label>
+                  <AgentSwitch
+                    id="agent-write-knowledge"
+                    label={t('editor.canWriteKnowledge')}
+                    checked={state.canWriteKnowledge}
+                    onCheckedChange={(canWriteKnowledge) => patch({ canWriteKnowledge })}
+                  />
+                  <AgentSwitch
+                    id="agent-write-skills"
+                    label={t('editor.canWriteSkills')}
+                    checked={state.canWriteSkills}
+                    onCheckedChange={(canWriteSkills) => patch({ canWriteSkills })}
+                  />
                 </fieldset>
                 <JsonField
                   id="agent-permissions"
@@ -551,28 +546,6 @@ function AgentEditorForm({
                   error={permissionsInvalid ? issueMessage('permissionsInvalid') : undefined}
                   value={state.permissionsText}
                   onChange={(value) => patch({ permissionsText: value })}
-                />
-              </fieldset>
-            ),
-          },
-          {
-            id: 'config',
-            label: t('editor.tabConfig'),
-            content: (
-              <fieldset disabled={busy} className="contents">
-                <JsonField
-                  id="agent-config"
-                  label={t('editor.config')}
-                  hint={t('editor.configHint')}
-                  error={
-                    configInvalid
-                      ? issueMessage('configInvalid')
-                      : configForbidden
-                        ? issueMessage('configForbiddenKey')
-                        : undefined
-                  }
-                  value={state.configText}
-                  onChange={(value) => patch({ configText: value })}
                 />
               </fieldset>
             ),

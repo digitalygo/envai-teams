@@ -1,10 +1,43 @@
 ---
 status: completed
 created_at: 2026-10-23
-updated_at: 2026-11-06
+updated_at: 2026-11-10
 baseline_commit: d9c1b7971d8c0e4aa47f8422bc6f6059681022c3
 working_branch: feature/user-company-projects
 files_edited:
+  - apps/console/e2e/agent-editor.spec.ts
+  - apps/console/e2e/agent-prompt-editor.spec.ts
+  - apps/console/src/components/agents/agent-editor.tsx
+  - apps/console/src/components/agents/agent-switch.tsx
+  - apps/console/src/components/agents/model-select.tsx
+  - apps/console/src/components/markdown-editor.tsx
+  - apps/console/src/lib/agents/model-catalog.ts
+  - apps/console/src/lib/agents/tool-catalog.ts
+  - apps/console/src/lib/markdown/toolbar.ts
+  - apps/console/src/lib/markdown/safe-link.ts
+  - apps/console/messages/it/agents.json
+  - apps/console/messages/it/markdown-editor.json
+  - apps/console/tests/agents-editor.test.tsx
+  - apps/console/tests/agents-fixtures.tsx
+  - apps/console/tests/agents-form-state.test.ts
+  - apps/console/tests/agents-view.test.tsx
+  - apps/console/tests/agents-model-select.test.tsx
+  - apps/console/tests/agents-switch.test.tsx
+  - apps/console/tests/agents-tool-select.test.tsx
+  - apps/console/tests/markdown-editor.test.tsx
+  - apps/console/tests/markdown-editor-toolbar.test.ts
+  - apps/console/e2e/events-filters.spec.ts
+  - apps/console/e2e/support.ts
+  - apps/console/src/components/multi-select.tsx
+  - apps/console/src/lib/activity/events-url.ts
+  - apps/console/src/lib/activity/events-catalog.ts
+  - apps/console/tests/events-catalog.test.ts
+  - apps/console/tests/events-filters-url.test.ts
+  - apps/console/tests/multi-select.test.tsx
+  - apps/control-plane/app/Http/Resources/v1/Project/LogFiltersResource.php
+  - apps/control-plane/app/Services/Reporting/ProjectEventTypes.php
+  - apps/control-plane/app/Services/Reporting/ProjectLogs.php
+  - apps/control-plane/tests/Feature/Http/Actions/v1/Project/LogsProjectMultiselectTest.php
   - apps/console/e2e/activity.spec.ts
   - apps/console/e2e/dashboard.spec.ts
   - apps/console/e2e/mobile.spec.ts
@@ -113,6 +146,9 @@ files_edited:
 rationale:
   - Migliorare gerarchia, navigazione e leggibilità del pannello senza cambiare API, autorizzazioni o flussi gestionali.
   - Rendere il contesto accessibile sul mobile senza occupare stabilmente la prima schermata.
+  - Sostituire i filtri testuali degli eventi con selezioni multiple nominative e filtraggio completo lato server.
+  - Semplificare la creazione degli agenti mantenendo payload e permessi e rendendo esplicito il limite del runtime sugli strumenti.
+  - Rendere attiva tutta la riga nelle multiselezioni e disponibili i tipi di protocollo anche senza log osservati.
 supporting_docs:
   - ../plans/2026-11-06-console-navigation-theme.md
   - 2026-10-24-console-team-test-chat.md
@@ -120,6 +156,11 @@ supporting_docs:
   - ../research/2026-10-22-console-design-competitors.md
   - ../plans/2026-10-22-console-management.md
   - ../../../docs/contributing/console.md
+  - ../../../apps/control-plane/substrate/directives/orchestration/DRC-envai-aaas-team-orchestration.md
+  - ../../../apps/control-plane/substrate/directives/streaming/DRC-envai-aaas-client-tools.md
+  - ../../../apps/control-plane/substrate/directives/streaming/DRC-envai-aaas-streaming-interface.md
+  - ../../../packages/contracts/events.json
+  - ../../../apps/control-plane/substrate/expectations/auth/EXP-company-project-access-and-accountability.md
 ---
 
 # Revisione visiva e di usabilità della console
@@ -603,3 +644,94 @@ Applicata esclusivamente la formattazione Prettier 3.9.10 al test indicato: inde
 Il comando root `make 'CONSOLE_RUN=$(COMPOSE) --profile console-dev run --build --rm --no-deps console-e2e' console-lint console-formatcheck console-typecheck` supera i tre controlli vedendo effettivamente i file E2E. Rimangono soltanto due warning lint preesistenti in altri file. Rieseguiti `make test-console-make console-e2e`: wiring e tutti i 193 scenari browser PASS. `git diff --check` PASS; log in `/tmp/envai-console-ci-format/verification.log`.
 
 Nessuna modifica al codice applicativo, ai test comportamentali o ai diritti. Coverage e nuova review automatica di comportamento/security N/A per il delta di sola formattazione con AST invariato. Nessun refresh runtime necessario: nessun artefatto applicativo cambia. Le due modifiche estranee preesistenti rimangono escluse. Il nuovo esito GitHub va verificato sulla PR dopo il push, senza dedurlo dai controlli locali.
+
+## Aggiornamento 2026-11-09: filtri eventi multiselezione
+
+### Scelta e implementazione
+
+L'utente ha richiesto tre dropdown multivalore `Tipo`, `Workspace` e `Chiave API` al posto dei campi testuali per tipo esatto, ID chiave e ID chat. Il branch già approvato resta `feature/user-company-projects`, baseline `d0fce9eaa950dca209d23963590321d2dbb6e0a1`, sincronizzato senza aggiornamenti. Lo snapshot iniziale è nella directory status ignorata. La precedente pulizia della panoramica, il pin MongoDB e il record locale di avvio sono preservati; nessun commit o push.
+
+- Dropdown con checkbox native, spunta laterale, nomi reali delle risorse, denominazioni italiane dei tipi noti e fallback per tipi futuri. Selezionare o deselezionare non chiude il menu; Escape restituisce il focus, click esterno e Tab fuori chiudono senza sottrarre il focus. Le bozze si applicano con `Applica filtri`; `Azzera filtri` rimuove tutte le restrizioni.
+- I nomi provengono dalle liste progetto esistenti di workspace attivi e chiavi API, incluse le chiavi revocate. I controlli non mostrano identificatori grezzi; le selezioni non risolvibili hanno un'etichetta generica rimovibile. Errori di caricamento restano errori con riprova, non elenchi vuoti inventati.
+- L'endpoint logs esistente accetta `types[]`, `workspace_ids[]` e `api_key_ids[]`, massimo 50 valori distinti per dimensione. OR nella stessa dimensione, AND fra dimensioni, chiave di origine oppure attore nello stesso predicato raggruppato. Filtraggio prima della paginazione, verifica di appartenenza al progetto per ogni risorsa, workspace eliminati non selezionabili. Nessuna nuova route, migrazione, raccolta di dati o autorizzazione.
+- `view=filters` restituisce esclusivamente i tipi distinti del progetto nella finestra UTC: massimo 90 giorni, massimo 1000 tipi con errore esplicito anziché troncamento, query con timeout locale alla transazione. Non espone nomi di chiavi o workspace ai principal bearer. I due contratti OpenAPI restano identici.
+- URL indicizzati e canonicalizzati conservano scope, periodo e selezioni con Back/Forward; la pagina torna a 1 quando cambiano i filtri. I vecchi link singoli restano validi, mentre combinare la stessa dimensione scalare e plurale restituisce 422. Un vecchio `chat_id` rimane esplicitamente segnalato e rimovibile, senza un quarto campo editabile. Valori che sembrano token nelle selezioni chiave vengono rifiutati prima delle richieste.
+
+### Controlli indipendenti dei filtri
+
+- Preflight PostgreSQL: `db:show` risolve `testing`, database dedicato presente, `DB_URL` assente e nessuna cache di configurazione. Il leader ha eseguito tramite root Make con `DB_DATABASE=testing` i test logs esistenti, multiselezione, autorizzazione reporting e contratti: 96 test, 1524 asserzioni PASS. Clover copre il 100% delle linee eseguibili di tutte e cinque le classi backend interessate. Pint esplicito sui sette file PHP PASS; il solo target `--dirty` riportava zero file e non viene usato come prova sufficiente.
+- Dopo l'ultima correzione il leader ha rieseguito lint e formatcheck usando il runner `console-e2e` anche per questi controlli, così i file E2E sono realmente montati: PASS. Typecheck, 2112 test unitari in 117 file e build statica PASS. Coverage frontend complessiva 97,09%; delta eseguibile delle sei classi/helper interessati 203/206 linee, 98,54%, intersezione fra diff e report HTML. Markup e CSS non sono dichiarati coperti come codice eseguibile.
+- Suite Playwright completa finale eseguita dal leader con due worker: 210/210 PASS, nessuno skip. Comprende selezioni multiple, nomi, rimozione, applicazione e azzeramento, scope, storico URL, link precedenti, caricamento/errori/riprova, tastiera e geometria a 320 e 1440 px. I precedenti segnali intermittenti fuori scope su inviti e clock di verifica email non hanno richiesto modifiche ai loro sorgenti e passano nel run finale.
+- Le prime regressioni E2E nuove avevano nomi fixture errati, URL senza entrambi gli identificatori di scope, assert sui bracket codificati e una sequenza di caricamento incoerente. Corrette le fixture e le attese senza cambiare la canonicalizzazione del prodotto o indebolire i test. La verifica visiva ha poi rilevato il bordo del popup Workspace 4 px oltre il viewport mobile: apertura con `scrollIntoView` nel contenitore più vicino, test unitario e regressione browser su tutti e tre i popup.
+- Quality gate corrente `quality-gate-a`: PASS prima e dopo la correzione geometrica. Security focalizzata `security-review-specialist-a`: PASS; il backend e i confini di autenticazione restano invariati nella successiva correzione esclusivamente frontend. Questi verdict appartengono al task corrente, non agli hash di gate storici nelle sezioni precedenti.
+- Guida console verificata con Markdownlint escludendo MD013, contratti byte-identici e `git diff --check` PASS. La cronologia di questo record non viene riscritta per correggere i finding documentali preesistenti.
+
+### Runtime locale e limiti del collaudo
+
+Aggiornata soltanto la console con `make -f Makefile -f /var/home/cristian/.cache/envai-teams-local/runtime.mk console-image` seguito da `console-apply`. Docker conserva lo stack esistente; nessuna migrazione a Podman, modifica al profilo privato o riavvio degli altri servizi. Immagine finale `sha256:d8bc3f528dd388b76d19fbf2adc4f78fcc8ec6e79dbd21768d54c3d1f36391be`, container `d89a57ebe9d1`, healthy. Il rollback prima della funzionalità resta `envai-console:pre-events-multiselect-20261109`; anche l'immagine intermedia precedente alla correzione geometrica è conservata separatamente.
+
+Il leader ha riconfermato HTTP 200 da console, Eventi e health edge, immagine effettiva e chunk servito con supporto a catalogo, multiselezione e scorrimento del popup. SHA-256 del chunk `0wpsj6_3h4no6.js`: `e6c29586df0913debbbddc305dca5a36632deff59cac3cd0d6b553c1ce3367d6`. L'impronta del diff dei cinque file della panoramica precedente è invariata.
+
+Browser Use ha esercitato le selezioni a 1280 e 320 px con fixture isolate nel solo browser: 17 richieste simulate, nessuna richiesta non gestita o provider, nessun login reale, account o chiave creati. Gli screenshot sono stati letti dal leader; non rappresentano dati reali dell'utente. Il backend è invece verificato dai test HTTP con PostgreSQL dedicato. Nessuna prova sintetica è stata inserita nel database applicativo. Log, coverage, screenshot e manifest sono in `/tmp/envai-events-multiselect-20261109/`; container di verifica e tab effimeri rimossi, stack utente lasciato acceso. Nessun deploy di produzione.
+
+## Aggiornamento 2026-11-10: creazione e modifica degli agenti
+
+### Interfaccia agente aggiornata
+
+L'utente ha richiesto la revisione delle cinque sezioni dell'editor sul branch già approvato `feature/user-company-projects`. HEAD resta `d0fce9eaa950dca209d23963590321d2dbb6e0a1`, sincronizzato senza aggiornamenti. La panoramica, i filtri Eventi, il relativo backend, il pin MongoDB e i record locali preesistenti sono preservati. Lo snapshot iniziale e le decisioni sono in `../status/2026-11-10-agent-editor-workspace-state.md`, ignorato da Git.
+
+- Generale ordina Nome, Modalità, Modello e Descrizione, senza le precedenti indicazioni sotto le label. Le modalità si chiamano `Orchestratore` e `Sottoagente`; i valori API restano `primary` e `subagent`.
+- Il modello usa un combobox ricercabile per denominazione e identificatore completo, entrambi visibili nelle opzioni. Solo le voci LLM sono selezionabili; default nullo, modelli deprecati disponibili e modelli salvati fuori catalogo mantengono la semantica precedente. Scrivere una ricerca non modifica il modello né il payload finché non si sceglie una voce.
+- Il prompt di sistema ha toolbar Markdown e anteprima sanificata. Il valore rimane la stringa originale; anteprima e ritorno alla scrittura non salvano, normalizzano o rendono sporca la bozza. HTML, media remoti e protocolli pericolosi non vengono renderizzati. Gli editor di file e skill restano invariati.
+- La multiselezione degli strumenti integrati comprende i 18 nomi nativi e server attuali, eventuali nomi server del progetto e voci salvate sconosciute. Il dropdown rimane aperto durante selezione e deselezione; il pannello separato per aggiungere cron è rimosso. Metadati per voce, duplicati e ordine delle voci conservate non si perdono, anche dopo deselezione e ripristino. Gli strumenti client conservano la propria interfaccia e autorizzazione separata.
+- I due permessi di scrittura hanno switch visivi accessibili e mantengono `can_write_knowledge` e `can_write_skills`; il JSON `permissions` resta intatto. Configurazione non è più una tab visibile, ma `configText`, validazione, default `[]` e patch differenziali sono conservati. Una configurazione vietata produce un errore visibile senza aprire una tab inesistente o inviare una richiesta.
+
+### Limite del runtime da riesaminare
+
+L'utente ha chiesto che la multiselezione includa tutti gli strumenti e un promemoria finale sul problema già individuato. La conferma operativa mantiene in questa iterazione le regole di esecuzione esistenti: non è stata modificata alcuna sorgente Go, API, autorizzazione o schema.
+
+Il runtime legge attualmente `tools_enabled` per il solo `cron`; l'esposizione delle altre capacità dipende da `permissions`, modalità e flag di scrittura. La select registra tutte le dichiarazioni, ma non sostituisce quei controlli e non è ancora una whitelist effettiva di tutti i tool. Il testo UI e la guida lo dichiarano. Il promemoria finale è obbligatorio; prima di un futuro allineamento occorre riesaminare definizioni esistenti, selezione vuota, tool obbligatori dell'orchestratore e permessi derivati, senza introdurre ampliamenti impliciti.
+
+### Verifiche indipendenti dell’editor
+
+- Il leader ha eseguito tramite root Make e il profilo locale lint e formatcheck con il runner `console-e2e`, includendo realmente gli E2E: PASS. Typecheck, build statica e tutti i 2240 test unitari in 122 file PASS. Nessun test saltato; le aspettative dei campi intenzionalmente rimossi sono sostituite da prove di configurazione conservata, errori visibili e controlli nuovi.
+- Coverage frontend complessiva 97,04%; delta eseguibile del task 246/256 linee, 96,09%, da diff e report HTML. I helper di catalogo, riconciliazione, trasformazione Markdown e URL sicuri sono al 100% delle linee; il combobox è al 91,76%, l'editor Markdown al 94%. Il markup non viene dichiarato coverage CSS. La piccola estensione opzionale di `MultiSelect` conserva il testo predefinito di Eventi ed è coperta da regressioni.
+- La suite browser finale ha eseguito 221 scenari con due worker: 220 PASS, un FAIL fuori ambito. Tutti i 15 scenari agente pertinenti passano, inclusa la nuova regressione a 320×720 con 12 modelli, identificatori lunghi, scorrimento da tastiera e restringimento e riapertura dell'elenco. Il failure estraneo è `e2e/invitations.spec.ts:218`, asserzione a riga 252: `loginRequest` risulta assente. Quel file non è modificato e non viene corretto dentro una revisione dell'editor agente.
+- Le prove indipendenti hanno corretto bug reali di caret, rinumerazione e intervalli semiaperti della toolbar. I nuovi test con conteggi di caratteri errati, riclick del textarea e SVG legittimi della toolbar sono stati resi coerenti con il comportamento verificato, mantenendo le asserzioni di conservazione e sicurezza. L'asserzione mobile `text-base` è stata ripristinata nel test del componente e il catalogo tool ora ha anche un'attesa letterale indipendente dalla costante di produzione.
+- Browser Use ha rilevato 27 px di sforamento verticale dell'elenco modelli a 320×720. Il combobox ora porta l'intero elenco nel contenitore visibile all'apertura e quando varia il numero di risultati, senza interferire con lo scorrimento dell'opzione attiva. Test unitari e browser passano; il ricontrollo sulla versione promossa misura il pannello da y=432 a y=720, anche dopo dieci frecce e ricrescita dell'elenco.
+- `quality-gate-a` PASS sul delta completo e sulle successive correzioni e integrazioni dei test. Nessuna review security automatica, perché il nuovo delta è esclusivamente frontend e non modifica i confini applicativi. Le precedenti review del backend Eventi non sono attribuite a questo task. Test backend e relativa coverage N/A per assenza di nuove modifiche backend.
+
+### Console locale promossa e limiti delle prove
+
+Ricostruito e ricreato solo il servizio console tramite `console-image` e `console-apply` del root Makefile con il profilo privato esistente. Gli altri container, il database e le configurazioni restano invariati; nessun seed, login con credenziali reali, account o chiave creati, chiamata provider, commit, push o deploy di produzione. Immagine finale `sha256:6004f36a6bf7511dffa65c40384af99237f4afb9c566881196e153a65a3afe02`, container `085bc0e92527`, healthy. Rollback originale conservato in `envai-console:pre-agent-editor-20261110`; l'immagine precedente alla correzione mobile è conservata separatamente.
+
+Il leader ha riconfermato immagine effettiva, HTTP 200 da console, Agenti, Eventi e health edge, e il chunk servito `3-6nf9bk4whil.js`, SHA-256 `9f7256f8dc20da9e9a3e44b56471ab223bb7daf4084f921070dc592255b660e9`, con la correzione di scorrimento. Il chunk dei testi conserva nomi, identificatori, toolbar e switch verificati.
+
+Screenshot desktop e mobile sono stati letti dal leader. Le interazioni Browser Use usano fixture nel solo browser, con richieste API simulate e nessun inserimento di dati sintetici nel backend. Una PUT di sola descrizione è stata simulata nella prima prova per verificare l'omissione della configurazione; il ricontrollo finale non esegue mutazioni. Il primo accesso del browser senza autenticazione, prima dell'iniezione delle fixture, può aver eseguito normali GET di bootstrap CSRF o identità con esito anonimo: non viene dichiarata assenza assoluta di sessioni anonime generate. Nessuna autenticazione reale o esecuzione AI è stata verificata o rivendicata. Evidenze in `/tmp/envai-agent-editor-20261110/`, tab e container di prova effimeri chiusi, stack locale lasciato acceso.
+
+## Aggiornamento 2026-11-10: attivazione delle opzioni e catalogo tipi Eventi
+
+### Correzioni e motivazione
+
+Prima dell'implementazione è stato spiegato che il dropdown Tipo usava soltanto i tipi distinti dei log del progetto nel periodo scelto; la mappa statica forniva esclusivamente le etichette. Il catalogo poteva quindi essere vuoto senza che mancassero definizioni nel codice. Lo snapshot di questo follow-up è `../status/2026-11-10-events-picker-corrections-workspace-state.md`, ignorato da Git; i 57 file preesistenti hanno un manifest privato iniziale. Branch e HEAD restano quelli già approvati.
+
+- Il checkbox nativo copre tutta la riga nei dropdown di agenti ed eventi. Testo, spazio, padding e spunta producono una sola variazione, senza chiudere il menu. Conservati focus visibile, Space, Escape, click esterno, chiusura con Tab e disabilitazione nel fieldset durante il salvataggio. Una pressione interna non smonta il pannello prima dell'attivazione della label.
+- Tipo offre sempre i 32 tipi noti del protocollo, uniti ai tipi aggiuntivi osservati e alle selezioni sconosciute dei link. La corrispondenza con `packages/contracts/events.json` e con la fixture letterale indipendente è verificata. Nessun evento o conteggio viene inventato. Il caricamento o errore dei soli tipi aggiuntivi rimane esplicito e riprovabile, senza nascondere le opzioni note; i caricamenti e gli errori dei cataloghi Workspace e Chiave API mantengono il comportamento precedente.
+- Rimossi il badge UTC nell'header Eventi e la lunga frase conclusiva. Il collegamento esistente `Torna all’attività` occupa l'azione dell'header e conserva scope, periodo, singola chiave e guardia di navigazione. La semantica UTC e la riga del periodo non cambiano.
+- Nessuna nuova modifica a backend, API, contratti, database, permessi o runtime strumenti. Il limite precedente di `tools_enabled`, consultato soltanto per cron, resta invariato e documentato. La guida console distingue il catalogo UI dal catalogo dei soli tipi osservati restituito da `view=filters`.
+
+### Verifiche indipendenti del follow-up
+
+- Il leader ha eseguito i target root Make con il profilo privato esistente: lint, formatcheck e typecheck PASS, usando il runner `console-e2e` affinché i file browser siano effettivamente controllati; build statica PASS; suite unitaria completa 2267 test in 122 file PASS.
+- Coverage complessiva 97,05% delle linee. Intersezione fra diff del follow-up e report HTML V8: 16/16 linee eseguibili nuove o modificate, 100%. Questa misura non viene presentata come coverage CSS: geometria, hit target e markup sono verificati dai test browser e dalle immagini.
+- Suite Playwright finale indipendente completa, due worker: 226/226 PASS, nessuno skip. Include 21 scenari dei due file direttamente interessati, clic nelle diverse regioni delle righe, selezione multipla e rimozione, fieldset disabilitato, catalogo noto durante caricamento o errore, tastiera e header su desktop e mobile. I precedenti segnali fuori ambito della suite completa passano nel run finale senza modificare quei file.
+- Le correzioni ai nuovi test mantengono le asserzioni: nomi esatti per distinguere `Agente completato` da altre etichette, riga opzione invece della label nascosta della ricerca, header pagina invece di quello globale, percorso canonico con slash finale, mock PUT e GET coerenti e barriera deterministica per il clic durante il salvataggio. Nessun aumento dei timeout o rimozione di casi.
+- `quality-gate-a`: PASS sul delta verificato. Security automatica N/A per questo follow-up esclusivamente frontend, senza nuove superfici applicative fondamentali. Markdownlint della guida escludendo MD013 e `git diff --check` PASS. Tutti i file preesistenti fuori dalle 14 destinazioni autorizzate, incluso questo record, restano identici al manifest iniziale.
+
+### Versione locale e collaudo visivo
+
+Promosso esclusivamente il servizio console tramite root Make `console-image` e `console-apply` del profilo locale esistente, senza modificarlo. Immagine `sha256:b62e300c46396ecbb4c76cb34ff4d9125c266d53d7f92215ec09322760e694f5`, container `629ef436a79b`, healthy; Agenti, Eventi e health edge rispondono HTTP 200. Il rollback `envai-console:pre-picker-row-fix-20261110` conserva l'immagine precedente `sha256:6004f36a6bf7511dffa65c40384af99237f4afb9c566881196e153a65a3afe02`. Gli altri servizi Envai conservano identificatori e immagini; nessuna modifica a database, configurazioni, utenti, chiavi o provider.
+
+Gli asset serviti coincidono con quelli dell'immagine: 17 riferimenti Eventi e 18 script Agenti verificati. Il leader ha riconfermato il chunk `10pk6j2cgaoe8.js`, SHA-256 `275ce19dab4ad6761b9d93cbff869d34727fb79ffd721f7af5b69bdef8add4d9`, con hit target nativo, opzioni disponibili durante gli stati del catalogo e assenza di `eventsHint`.
+
+Browser Use ha aperto prima `about:blank`, installato le fixture nel solo browser e poi navigato alla console: nessun bootstrap API reale, mutazione o chiamata esterna. Con catalogo osservato vuoto sono visibili 32 tipi; anche l'errore simulato conserva le opzioni note. Clic su testo e zona spunta selezionano e deselezionano una sola voce lasciando il pannello aperto; Escape restituisce il focus. Verificati anche Workspace, Chiave API e strumenti agente a 1440 e 320 px, senza overflow orizzontale e con popup nel viewport. Gli screenshot desktop Eventi e mobile agente sono stati letti dal leader. Evidenze, manifest, log, coverage e immagini: `/tmp/envai-events-picker-20261110/`. Tab e risorse di verifica effimere chiusi; nessun server di test del repository rimasto attivo, stack utente lasciato acceso. Nessun commit, push o deploy di produzione.

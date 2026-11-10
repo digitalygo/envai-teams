@@ -42,7 +42,7 @@ describe('AgentsView list', () => {
 
     const row = await screen.findByText('ricerca-mercato').then((cell) => cell.closest('tr'));
     expect(row).not.toBeNull();
-    expect(row).toHaveTextContent('Principale');
+    expect(row).toHaveTextContent('Orchestratore');
     expect(row).toHaveTextContent('openai/gpt-5');
     expect(screen.getByText('bozze-testo')).toBeInTheDocument();
     expect(screen.getByText('revisione-legale')).toBeInTheDocument();
