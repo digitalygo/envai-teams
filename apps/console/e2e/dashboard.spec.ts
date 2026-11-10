@@ -63,7 +63,10 @@ test.describe('management shell', () => {
 
     await expect(page.getByRole('heading', { level: 1, name: 'Panoramica' })).toBeVisible();
     await expect(page.getByText(demoProject.description ?? '')).toBeVisible();
-    await expect(page.getByText(demoProject.id)).toBeVisible();
+    await expect(page.getByText('ID progetto')).toHaveCount(0);
+    await expect(page.getByText(demoProject.id)).toHaveCount(0);
+    await expect(page.getByText('Oggi · UTC', { exact: true })).toHaveCount(0);
+    await expect(page.locator('.lucide-calendar-days')).toHaveCount(0);
     const breadcrumb = page.getByRole('navigation', { name: 'Contesto attivo' });
     await expect(breadcrumb.getByText(demoCompany.name)).toBeVisible();
     await expect(breadcrumb.getByText(demoProject.name)).toBeVisible();

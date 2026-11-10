@@ -1,9 +1,7 @@
 {
   "title": "Panoramica",
-  "todayHint": "Oggi · UTC",
   "breadcrumbLabel": "Contesto attivo",
   "project": {
-    "idLabel": "ID progetto",
     "noDescription": "Nessuna descrizione."
   },
   "activity": {

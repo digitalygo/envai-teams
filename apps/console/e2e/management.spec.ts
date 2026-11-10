@@ -182,7 +182,8 @@ test.describe('project overview reports', () => {
     await page.goto('/console/dashboard/');
 
     await expect(page.getByText('Spesa osservata', { exact: true })).toBeVisible();
-    await expect(page.getByText('Oggi · UTC', { exact: true })).toBeVisible();
+    await expect(page.getByText('Oggi · UTC', { exact: true })).toHaveCount(0);
+    await expect(page.locator('.lucide-calendar-days')).toHaveCount(0);
     await expect(page.getByText('0.100000000000')).toBeVisible();
     await expect(page.getByText('1.250000000000')).toBeVisible();
     await expect(page.getByText('2.500000000000')).toBeVisible();
