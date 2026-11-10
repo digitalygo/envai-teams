@@ -601,10 +601,6 @@ func TestNewCronTurnReauthorizationOutlivesDeliveryRequest(t *testing.T) {
 	waitForCronChatEvent(t, live, orchestrator.EventTurnCompleted)
 }
 
-func stringPointer(value string) *string {
-	return &value
-}
-
 func TestCronNewChatUsesControlPlaneDestinationWithoutCopyingHistory(t *testing.T) {
 	occurrence := cronOccurrence("dispatching", cronGWChatID, "2030-01-01T00:00:00Z")
 	occurrence.TargetMode = "new_chat"
