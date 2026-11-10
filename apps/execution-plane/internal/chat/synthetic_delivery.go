@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 )
 
@@ -126,14 +125,7 @@ func (c *Chat) DeliverSynthetic(ctx context.Context, message string, options Del
 			turnID := orchestrator.NewCompletionID()
 			c.lastActivity = time.Now()
 			c.mu.Unlock()
-			if options.Admission != nil {
-				identity, _ := auth.IdentityFromContext(ctx)
-				admissionCtx := withDeliveryAdmission(ctx, DeliveryAdmission{ProjectID: c.projectID, ExecutionAPIKeyID: identity.KeyID})
-				if err := options.Admission(admissionCtx, turnID, DeliveryModeNewTurn, options.Event); err != nil {
-					return "", false, err
-				}
-			}
-			if err := c.startAcceptedTurn(ctx, message, turnStartOptions{initialEvent: options.Event, turnID: turnID, admitted: true, source: options.Source}); err != nil {
+			if err := c.startAcceptedTurn(ctx, message, turnStartOptions{admission: options.Admission, initialEvent: options.Event, turnID: turnID, admitted: true, source: options.Source}); err != nil {
 				return "", false, err
 			}
 			if c.manager.isDraining() {
@@ -212,4 +204,30 @@ func (c *Chat) DeliverSynthetic(ctx context.Context, message string, options Del
 			return "", false, ctx.Err()
 		}
 	}
+}
+
+func (c *Chat) HasAcceptedCronDelivery(occurrenceID, turnID, dispatchMode string) bool {
+	c.deliveryMu.Lock()
+	defer c.deliveryMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.invalidated {
+		return false
+	}
+	matches := func(event orchestrator.Event) bool {
+		return event.Type == orchestrator.EventChatCronWakeup && event.Payload["occurrence_id"] == occurrenceID && event.Payload["dispatch_mode"] == dispatchMode
+	}
+	for _, event := range c.events {
+		if event.TurnID != nil && *event.TurnID == turnID && matches(event) {
+			return true
+		}
+	}
+	if c.currentTurnID == turnID && c.knownTurns[turnID] {
+		for _, event := range c.pendingDeliveryEvents {
+			if matches(event) {
+				return true
+			}
+		}
+	}
+	return false
 }

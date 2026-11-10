@@ -513,7 +513,7 @@ func TestCronDeliveryRejectsRevokedOriginAndExecutionKeys(t *testing.T) {
 	waitForCronChatEvent(t, live, orchestrator.EventTurnCompleted)
 }
 
-func TestRevokedCronOriginKeepsOriginalAdmissionReceiptAndActiveTurn(t *testing.T) {
+func TestRevokedCronOriginKeepsConfirmedAdmissionReceiptAndActiveTurn(t *testing.T) {
 	provider := &cronBlockingProvider{started: make(chan struct{}), release: make(chan struct{})}
 	var releaseOnce sync.Once
 	releaseProvider := func() { releaseOnce.Do(func() { close(provider.release) }) }
@@ -534,13 +534,10 @@ func TestRevokedCronOriginKeepsOriginalAdmissionReceiptAndActiveTurn(t *testing.
 	case <-time.After(5 * time.Second):
 		t.Fatal("provider did not start")
 	}
-	stub := server.Config.Handler.(*cronControlPlaneStub)
-	stub.mu.Lock()
-	stub.occurrence.Status = "admitted"
-	stub.occurrence.ExecutionAPIKeyID = stringPointer(cronGWExecutionAPIKeyID)
-	stub.occurrence.TurnID = live.TurnID()
-	stub.occurrence.DispatchMode = "turn_injected"
-	stub.mu.Unlock()
+	first := serveCronDelivery(t, api, server.URL, cronGWOccurrence, cronGWLease, nil)
+	if first.Code != http.StatusAccepted {
+		t.Fatalf("initial delivery = %d %s", first.Code, first.Body.String())
+	}
 	api.authDB = cronGatewayTargets{teamID: cronGWTeamID, keyErrors: map[string]error{cronGWOriginAPIKeyID: auth.ErrKeyRevoked}}
 	response := serveCronDelivery(t, api, server.URL, cronGWOccurrence, cronGWLease, nil)
 	if response.Code != http.StatusAccepted || !strings.Contains(response.Body.String(), `"turn_id":"`+live.TurnID()+`"`) {
@@ -549,10 +546,14 @@ func TestRevokedCronOriginKeepsOriginalAdmissionReceiptAndActiveTurn(t *testing.
 	if !live.TurnInProgress() {
 		t.Fatal("revoking the origin key cancelled the active execution-key turn")
 	}
+	wakeups := 0
 	for _, event := range live.Replay(0) {
 		if event.Type == orchestrator.EventChatCronWakeup {
-			t.Fatal("duplicate admitted occurrence replayed the provider input")
+			wakeups++
 		}
+	}
+	if wakeups != 1 {
+		t.Fatalf("duplicate admission changed wakeup count: %d", wakeups)
 	}
 	releaseProvider()
 	waitForCronChatEvent(t, live, orchestrator.EventTurnCompleted)
@@ -645,22 +646,15 @@ func TestCronNewChatUsesControlPlaneDestinationWithoutCopyingHistory(t *testing.
 	}
 }
 
-func TestCronDeliveryReturnsPriorReceiptWithoutLocalReplay(t *testing.T) {
+func TestCronDeliveryRejectsUnconfirmedReservationWithoutLocalReplay(t *testing.T) {
 	occurrence := cronOccurrence("admitted", cronGWOriginChat, "2030-01-01T00:00:00Z")
 	occurrence.TurnID = "cmpl_01J5ZYXWVTSRQPNMKJHGFEDCBA"
 	occurrence.DispatchMode = "turn_started"
 	api, manager, server := newCronDeliveryAPI(t, occurrence, &cronGatewayProvider{})
 	defer server.Close()
 	recorder := serveCronDelivery(t, api, server.URL, cronGWOccurrence, cronGWLease, nil)
-	if recorder.Code != http.StatusAccepted {
-		t.Fatalf("duplicate status = %d, want 202: %s", recorder.Code, recorder.Body.String())
-	}
-	var receipt cron.DeliveryReceipt
-	if err := json.Unmarshal(recorder.Body.Bytes(), &receipt); err != nil {
-		t.Fatalf("decode receipt: %v", err)
-	}
-	if receipt.TurnID != occurrence.TurnID || receipt.DispatchMode != occurrence.DispatchMode {
-		t.Fatalf("duplicate receipt = %+v, want prior turn %s", receipt, occurrence.TurnID)
+	if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), "admission_unconfirmed") {
+		t.Fatalf("unconfirmed reservation status = %d: %s", recorder.Code, recorder.Body.String())
 	}
 	if _, ok := manager.Get(cronGWOriginChat); ok {
 		t.Fatal("already-admitted receipt created a local chat")

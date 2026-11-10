@@ -53,6 +53,7 @@ type DeliveryRequest struct {
 }
 
 type DeliveryReceipt struct {
+	OccurrenceID string `json:"occurrence_id"`
 	Status       string `json:"status"`
 	ChatID       string `json:"chat_id"`
 	TurnID       string `json:"turn_id"`

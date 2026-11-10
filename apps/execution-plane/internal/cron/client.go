@@ -239,7 +239,7 @@ func remoteError(status int, body []byte) error {
 }
 
 func ValidateDeliveryReceipt(receipt DeliveryReceipt) error {
-	if receipt.Status != "accepted" || !ValidID(receipt.ChatID, "cht") || !ValidID(receipt.TurnID, "cmpl") || (receipt.DispatchMode != "turn_started" && receipt.DispatchMode != "turn_injected") {
+	if receipt.Status != "accepted" || !ValidID(receipt.OccurrenceID, "occ") || !ValidID(receipt.ChatID, "cht") || !ValidID(receipt.TurnID, "cmpl") || (receipt.DispatchMode != "turn_started" && receipt.DispatchMode != "turn_injected") {
 		return fmt.Errorf("invalid cron delivery receipt")
 	}
 	return nil

@@ -360,6 +360,13 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		c.mu.Unlock()
 		return err
 	}
+	if options.admission != nil {
+		admissionCtx := withDeliveryAdmission(ctx, DeliveryAdmission{ProjectID: c.projectID, ExecutionAPIKeyID: identity.KeyID})
+		if err := options.admission(admissionCtx, turnID, DeliveryModeNewTurn, options.initialEvent); err != nil {
+			c.mu.Unlock()
+			return err
+		}
+	}
 	claim, err := c.manager.rt.AcceptTurn(ctx, orchestrator.CompletionRequest{ProtocolVersion: 3, ProjectID: c.projectID, APIKeyID: identity.KeyID, WorkspaceID: c.workspaceID, ChatID: c.chatID, TeamID: c.teamID, CompletionID: turnID, InputID: inputID, ContextSnapshot: snapshot})
 	if err != nil {
 		c.mu.Unlock()

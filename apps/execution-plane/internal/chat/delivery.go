@@ -46,6 +46,7 @@ type deliveryRecord struct {
 type turnOptions struct {
 	prepared         *attachments.Prepared
 	initialEvent     *orchestrator.Event
+	admission        AdmissionCallback
 	admitted         bool
 	source           string
 	legacyBackground bool

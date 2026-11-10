@@ -332,7 +332,7 @@ func TestDeliverSyntheticRejectsIdleCallbackFailureWithoutStarting(t *testing.T)
 	mgr, _ := newTestManager(t, provider, DefaultConfig())
 	c := getTestChat(t, mgr)
 	boom := errors.New("admission denied")
-	turnID, injected, err := c.DeliverSynthetic(context.Background(), "scheduled prompt", DeliveryOptions{
+	turnID, injected, err := c.DeliverSynthetic(testAuthContext(), "scheduled prompt", DeliveryOptions{
 		Admission: func(_ context.Context, id string, mode DeliveryMode, _ *orchestrator.Event) error {
 			if id == "" || mode != DeliveryModeNewTurn {
 				t.Errorf("callback identity = %q/%q", id, mode)

@@ -55,12 +55,7 @@ func (a *api) deliverCronOccurrence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if occurrence.Status == "admitted" || occurrence.Status == "delivered" {
-		receipt := receiptFromOccurrence(occurrence)
-		if cron.ValidateDeliveryReceipt(receipt) != nil {
-			writeCronError(w, http.StatusBadGateway, "invalid_response", "invalid cron service response")
-			return
-		}
-		writeCronReceipt(w, receipt)
+		a.writeConfirmedCronReceipt(w, occurrence)
 		return
 	}
 	if occurrence.Status != "dispatching" {
@@ -94,7 +89,7 @@ func (a *api) deliverCronOccurrence(w http.ResponseWriter, r *http.Request) {
 	}
 	deliveredAt := time.Now().UTC().Format(time.RFC3339Nano)
 	dispatchMode := ""
-	var duplicateReceipt cron.DeliveryReceipt
+	var duplicateOccurrence cron.Occurrence
 	wakeup := orchestrator.NewEvent(orchestrator.EventChatCronWakeup, nil, map[string]any{
 		"cron_id":       occurrence.CronID,
 		"occurrence_id": occurrence.OccurrenceID,
@@ -131,7 +126,7 @@ func (a *api) deliverCronOccurrence(w http.ResponseWriter, r *http.Request) {
 				return errors.New("cron admission scope mismatch")
 			}
 			if admission.Outcome == "already_admitted" {
-				duplicateReceipt = receiptFromOccurrence(admission.Occurrence)
+				duplicateOccurrence = admission.Occurrence
 				return chat.ErrCronAlreadyAdmitted
 			}
 			if admission.Status != "admitted" && admission.Status != "delivered" || admission.TurnID != turnID || admission.DispatchMode != dispatchMode || admission.ExecutionAPIKeyID == nil || *admission.ExecutionAPIKeyID != deliveryIdentity.ExecutionAPIKeyID {
@@ -142,21 +137,14 @@ func (a *api) deliverCronOccurrence(w http.ResponseWriter, r *http.Request) {
 		},
 	})
 	if errors.Is(deliverErr, chat.ErrCronAlreadyAdmitted) {
-		if cron.ValidateDeliveryReceipt(duplicateReceipt) != nil {
-			writeCronError(w, http.StatusBadGateway, "invalid_response", "invalid cron service response")
-			return
-		}
-		writeCronReceipt(w, duplicateReceipt)
+		a.writeConfirmedCronReceipt(w, duplicateOccurrence)
 		return
 	}
 	if deliverErr != nil {
 		resolved, resolveErr := a.resolveCronForReconciliation(r.Context(), occurrence.OccurrenceID, request.LeaseToken)
 		if resolveErr == nil && sameCronTarget(occurrence, resolved) && (resolved.Status == "admitted" || resolved.Status == "delivered") {
-			receipt := receiptFromOccurrence(resolved)
-			if cron.ValidateDeliveryReceipt(receipt) == nil {
-				writeCronReceipt(w, receipt)
-				return
-			}
+			a.writeConfirmedCronReceipt(w, resolved)
+			return
 		}
 		writeCronRemoteError(w, deliverErr)
 		return
@@ -168,7 +156,7 @@ func (a *api) deliverCronOccurrence(w http.ResponseWriter, r *http.Request) {
 			dispatchMode = "turn_started"
 		}
 	}
-	receipt := cron.DeliveryReceipt{Status: "accepted", ChatID: occurrence.ChatID, TurnID: turnID, DispatchMode: dispatchMode}
+	receipt := cron.DeliveryReceipt{OccurrenceID: occurrence.OccurrenceID, Status: "accepted", ChatID: occurrence.ChatID, TurnID: turnID, DispatchMode: dispatchMode}
 	if cron.ValidateDeliveryReceipt(receipt) != nil {
 		writeCronError(w, http.StatusBadGateway, "invalid_response", "invalid cron delivery result")
 		return
@@ -237,7 +225,7 @@ func sameCronTarget(expected, actual cron.Occurrence) bool {
 }
 
 func receiptFromOccurrence(occurrence cron.Occurrence) cron.DeliveryReceipt {
-	return cron.DeliveryReceipt{Status: "accepted", ChatID: occurrence.ChatID, TurnID: occurrence.TurnID, DispatchMode: occurrence.DispatchMode}
+	return cron.DeliveryReceipt{OccurrenceID: occurrence.OccurrenceID, Status: "accepted", ChatID: occurrence.ChatID, TurnID: occurrence.TurnID, DispatchMode: occurrence.DispatchMode}
 }
 
 func cronDispatchMode(mode chat.DeliveryMode) string {
@@ -245,6 +233,22 @@ func cronDispatchMode(mode chat.DeliveryMode) string {
 		return "turn_injected"
 	}
 	return "turn_started"
+}
+
+func (a *api) writeConfirmedCronReceipt(w http.ResponseWriter, occurrence cron.Occurrence) {
+	receipt := receiptFromOccurrence(occurrence)
+	if cron.ValidateDeliveryReceipt(receipt) != nil {
+		writeCronError(w, http.StatusBadGateway, "invalid_response", "invalid cron service response")
+		return
+	}
+	if occurrence.Status != "delivered" {
+		live, ok := a.mgr.Get(occurrence.ChatID)
+		if !ok || live.ProjectID() != occurrence.ProjectID || live.WorkspaceID() != occurrence.WorkspaceID || live.TeamID() != occurrence.TeamID || !live.HasAcceptedCronDelivery(occurrence.OccurrenceID, occurrence.TurnID, occurrence.DispatchMode) {
+			writeCronError(w, http.StatusServiceUnavailable, "admission_unconfirmed", "cron reservation has no confirmed delivery")
+			return
+		}
+	}
+	writeCronReceipt(w, receipt)
 }
 
 func writeCronReceipt(w http.ResponseWriter, receipt cron.DeliveryReceipt) {
@@ -277,6 +281,15 @@ func writeCronTargetError(w http.ResponseWriter, err error) {
 }
 
 func writeCronRemoteError(w http.ResponseWriter, err error) {
+	var denial *chat.BillingDenied
+	if errors.As(err, &denial) {
+		writeCronError(w, http.StatusPaymentRequired, denial.Denial.Code, "cron turn billing admission was denied")
+		return
+	}
+	if errors.Is(err, chat.ErrBillingUnavailable) {
+		writeCronError(w, http.StatusServiceUnavailable, "billing_unavailable", "cron turn billing admission is unavailable")
+		return
+	}
 	if errors.Is(err, auth.ErrDatabase) {
 		writeCronError(w, http.StatusServiceUnavailable, "target_unavailable", "chat target could not be verified")
 		return

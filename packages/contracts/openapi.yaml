@@ -11072,7 +11072,6 @@ components:
             $ref: '#/components/schemas/Workspace'
           description: Workspaces of the resolved project
     WorkspaceMetadata:
-      type: object
       description: 'Laravel metadata is stored and returned as JSON derived from a PHP array, so it can be an associative
         JSON object or a JSON list. The default is an empty array.
 
@@ -12181,7 +12180,7 @@ components:
     AgentCreateRequest:
       type: object
       description: 'Payload to create an agent definition. `name`, `system_prompt` and `mode` are required;
-      ` user_id` and `project_id` are prohibited: the owning project comes from the request context. `description`
+        `user_id` and `project_id` are prohibited: the owning project comes from the request context. `description`
         and `model` are optional and `model` must be available in the catalog when provided. The four jsonb fields
         default to empty values when omitted.
 
