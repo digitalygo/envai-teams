@@ -110,6 +110,8 @@ func (c *Chat) streamVersion(w http.ResponseWriter, r *http.Request, after int64
 		reauthorizationInterval = streamReauthorizationInterval
 	}
 	protocol.Acknowledge(w, version)
+	nativeTasks := protocol.NativeTasksRequested(r, version)
+	protocol.AcknowledgeExtensions(w, nativeTasks)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -155,6 +157,7 @@ func (c *Chat) streamVersion(w http.ResponseWriter, r *http.Request, after int64
 		if !replay && streamContext.Err() != nil {
 			return streamContext.Err()
 		}
+		event = projectEvent(event, nativeTasks)
 		body, err := json.Marshal(event)
 		if err != nil {
 			return err

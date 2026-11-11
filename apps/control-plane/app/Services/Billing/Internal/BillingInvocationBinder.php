@@ -35,7 +35,7 @@ final class BillingInvocationBinder
             throw new BillingException('billing_source_mismatch', 409);
         }
 
-        if (! in_array($invocation->origin_type, ['turn', 'wiki_operation', 'upload'], true)) {
+        if (! in_array($invocation->origin_type, ['turn', 'wiki_operation', 'upload', 'classification'], true)) {
             throw new BillingException('billing_source_unbound', 409);
         }
 
@@ -48,7 +48,7 @@ final class BillingInvocationBinder
         }
 
         if (array_key_exists('operation', $data)) {
-            $operation = $invocation->phase ?? $invocation->purpose;
+            $operation = $invocation->origin_type === 'classification' ? 'decisions' : ($invocation->phase ?? $invocation->purpose);
 
             if ($data['operation'] !== $operation) {
                 throw new BillingException('billing_source_mismatch', 409);
@@ -87,6 +87,10 @@ final class BillingInvocationBinder
 
         if ($scope === null) {
             throw new BillingException('billing_source_mismatch', 409);
+        }
+
+        if ($requireLiveLease && ($scope->close_requested_at !== null || $scope->status !== 'open')) {
+            throw new BillingException('billing_source_unbound', 409);
         }
 
         $chatId = is_string($scope->chat_id) ? $scope->chat_id : null;
@@ -163,6 +167,19 @@ final class BillingInvocationBinder
 
     private function assertParentProof(AiInvocation $invocation, ?string $claimToken, ?int $fence, ?string $chatId): void
     {
+        if ($invocation->origin_type === 'classification') {
+            if ($claimToken !== null || $fence !== null || $chatId === null || ! DB::table('workspaces')->where('id', $invocation->workspace_id)->where('project_id', $invocation->project_id)->whereNull('deleted_at')->exists() || ! DB::table('chats')
+                ->where('id', $chatId)
+                ->where('project_id', $invocation->project_id)
+                ->where('workspace_id', $invocation->workspace_id)
+                ->whereNull('deleted_at')
+                ->exists()) {
+                throw new BillingException('billing_source_unbound', 409);
+            }
+
+            return;
+        }
+
         if ($invocation->origin_type === 'turn') {
             $matches = $claimToken !== null && $fence !== null && DB::table('execution_turn_journal')
                 ->where('turn_id', $invocation->origin_id)

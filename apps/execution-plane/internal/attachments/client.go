@@ -49,17 +49,21 @@ type NativeFile struct {
 }
 
 type Prepared struct {
-	ProjectID string     `json:"project_id"`
-	APIKeyID  string     `json:"api_key_id"`
-	InputID   string     `json:"input_id"`
-	TurnID    string     `json:"turn_id"`
-	Message   string     `json:"message"`
-	Input     string     `json:"prepared_input"`
-	Manifest  []Manifest `json:"manifest"`
-	Accepted  bool       `json:"accepted"`
+	NativeTasks bool       `json:"native_tasks"`
+	StrictModel bool       `json:"strict_model"`
+	ProjectID   string     `json:"project_id"`
+	APIKeyID    string     `json:"api_key_id"`
+	InputID     string     `json:"input_id"`
+	TurnID      string     `json:"turn_id"`
+	Message     string     `json:"message"`
+	Input       string     `json:"prepared_input"`
+	Manifest    []Manifest `json:"manifest"`
+	Accepted    bool       `json:"accepted"`
 }
 
 type Request struct {
+	NativeTasks bool     `json:"native_tasks,omitempty"`
+	StrictModel bool     `json:"strict_model,omitempty"`
 	ProjectID   string   `json:"project_id"`
 	APIKeyID    string   `json:"api_key_id"`
 	WorkspaceID string   `json:"workspace_id"`
@@ -156,6 +160,12 @@ func (c *Client) Prepare(ctx context.Context, request Request) (Prepared, error)
 		return result, responseError(status, envelope.Error.Code, envelope.Error.Type)
 	}
 	result = envelope.Data
+	if result.NativeTasks != request.NativeTasks {
+		return Prepared{}, errors.New("attachment_execution_policy_mismatch")
+	}
+	if result.StrictModel != request.StrictModel {
+		return Prepared{}, errors.New("attachment_model_policy_mismatch")
+	}
 	if result.ProjectID != request.ProjectID || result.APIKeyID == "" {
 		return Prepared{}, ErrAttributionMismatch
 	}

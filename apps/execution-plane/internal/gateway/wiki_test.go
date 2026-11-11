@@ -5,9 +5,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/decisions"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/wiki"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -330,6 +332,80 @@ func TestWikiWiringRequiresContentGuardWhenEnabled(t *testing.T) {
 	defer cancel()
 	if _, err := wireWiki(ctx, rt, provider, pool, nil, nil); err == nil {
 		t.Fatal("wiki enabled without a workspace content guard must fail to wire")
+	}
+}
+
+func TestWikiUsageWiringSharesRecorderAndCleansUp(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		enabled     bool
+		guard       bool
+		unsupported bool
+	}{
+		{name: "disabled"},
+		{name: "enabled", enabled: true, guard: true},
+		{name: "unsupported model", enabled: true, guard: true, unsupported: true},
+		{name: "missing guard", enabled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configureWikiTest(t)
+			redis := miniredis.RunT(t)
+			t.Setenv("REDIS_URL", "redis://"+redis.Addr())
+			if !tc.enabled {
+				t.Setenv("WIKI_ENABLED", "false")
+			}
+			pool, err := pgxpool.New(context.Background(), "postgres://localhost/unused")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pool.Close()
+			provider := &bootstrapProvider{}
+			rt := orchestrator.NewRuntime(nil, provider, subagent.Config{SubagentDepth: 1})
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			catalog := &wikiModelCatalogFixture{}
+			if tc.unsupported {
+				catalog.unsupported = map[string]bool{"fixture/model": true}
+			}
+			var guard *wikiTestGuard
+			var recorder *usage.DurableRecorder
+			var stop func()
+			if tc.guard {
+				guard = &wikiTestGuard{}
+			}
+			if tc.enabled {
+				if guard != nil {
+					recorder, stop, err = wireWikiWithUsageAndModelCatalog(ctx, rt, provider, pool, guard, nil, catalog)
+				} else {
+					recorder, stop, err = wireWikiWithUsageAndModelCatalog(ctx, rt, provider, pool, nil, nil, catalog)
+				}
+			} else {
+				recorder, stop, err = wireWikiWithUsage(ctx, rt, provider, pool, nil, nil)
+			}
+			if tc.unsupported || (tc.enabled && !tc.guard) {
+				if err == nil || recorder != nil || stop != nil {
+					t.Fatalf("expected startup failure, got recorder %v, stop present %t, error %v", recorder, stop != nil, err)
+				}
+				if tc.unsupported && !strings.Contains(err.Error(), "no chat provider") {
+					t.Fatal(err)
+				}
+			} else {
+				if err != nil || recorder == nil || stop == nil || provider.recorder != recorder {
+					t.Fatalf("recorder not shared: recorder %v, stop present %t, error %v", recorder, stop != nil, err)
+				}
+				if tc.enabled && len(catalog.checked) == 0 {
+					t.Fatal("enabled wiki did not validate models")
+				}
+				stop()
+			}
+			installed, ok := provider.recorder.(*usage.DurableRecorder)
+			if !ok {
+				t.Fatal("provider did not receive durable recorder")
+			}
+			if err := installed.Spool.Put(context.Background(), "probe_cleanup", struct{}{}); err == nil || !strings.Contains(err.Error(), "closed") {
+				t.Fatalf("recovery spool was not closed: %v", err)
+			}
+		})
 	}
 }
 

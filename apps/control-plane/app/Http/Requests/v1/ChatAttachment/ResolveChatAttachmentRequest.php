@@ -22,6 +22,8 @@ final class ResolveChatAttachmentRequest extends FormRequest
         $content = $this->has('content');
 
         return [
+            'native_tasks' => ['sometimes', 'boolean'],
+            'strict_model' => ['sometimes', 'boolean'],
             'project_id' => ['required', 'string', 'max:30'],
             'api_key_id' => ['required', 'string', 'max:30'],
             'workspace_id' => ['required', 'string', 'max:40'],

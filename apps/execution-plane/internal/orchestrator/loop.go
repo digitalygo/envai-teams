@@ -144,6 +144,9 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			res, err = rt.provider.Chat(st.ctx, st.model, msgs, tools)
 		}
 		finishCost(providerCostObservation(res, err))
+		if res.Model != "" {
+			st.lifecycle.updateParent(func(completion *Completion) { completion.ReportedModel = res.Model })
+		}
 		st.lifecycle.addUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
 		if err != nil {
 			if st.ctx.Err() != nil {

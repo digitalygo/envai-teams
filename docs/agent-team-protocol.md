@@ -129,7 +129,7 @@ chat created (control plane) ──message──▶ turn in progress ──turn.
   and every delegation starts a fresh child instance.
 - Each `agent.started` is closed by exactly one `agent.done` for the same
   instance. A successful agent emits `agent.text.done` before its `agent.done`;
-  children close before the root, and the root closes before the turn terminal
+  foreground children close before the root, and the root closes before the turn terminal
   event, which is always the last event of the turn. Failures on the caller or
   provider path still close the turn with a coded `turn.failed`, and
   cancellation closes it with `turn.cancelled`.
@@ -602,7 +602,7 @@ linked by `parent_id`.
 
 The child streams with the same `agent.*` events as the orchestrator. Foreground
 mode means the parent emits no further events of its own until the child
-completes; background mode means parent and child interleave.
+completes. Native background tasks use the chat-level task envelope described below; their lifecycle can outlive the parent turn. Their task admission is announced by `task.started`.
 
 ## 12. Approval and escalation
 
@@ -699,9 +699,11 @@ Three rules keep the protocol evolvable.
    deprecation window.
 
 `GET /api/v1/atp/v3/capabilities` tells a client which families and features a server
-emits, so it adapts without guessing. The current response lists exactly the 19
-emitted event types and the features `replay`, `fork`, `restore`, `ping`,
-`background_delegation`, `client_tools`, `chat_title` and `cron`. When the corresponding
+emits, so it adapts without guessing. The base response lists the current turn,
+agent, chat and billing events, including cron wakeups, and features `replay`,
+`fork`, `restore`, `ping`, `background_delegation`, `client_tools`, `chat_title`
+and `cron`. Native task opt-in adds the task and delivery events and features
+listed below. When the corresponding
 pipelines are enabled it also lists `chat_attachments`,
 `chat_attachment_originals` and `wiki_original_sources`; declaration-only types
 in `events.json` are valid but not advertised.
@@ -790,3 +792,188 @@ agent.started { role: "orchestrator" }
 The existing project/workspace/chat-scoped completion GET may include `terminal_snapshot`: an immutable object with `event_id`, `occurred_at`, `event_type` (`turn.completed`, `turn.cancelled` or `turn.failed`) and `data`. Legacy records may omit it or return null. The data is terminal metadata only: `turn_id`, usage/cost, optional chat lifetime totals (`chat_usage`, `chat_cost`) and the applicable finish reason, cancellation reason or sanitized failure code/message. The chat totals use ATP usage fields with nullable USD costs and are frozen before the journal write, like the rest of the terminal data. Older crash-recovered snapshots may omit chat totals or have a smaller metadata set. The snapshot is not an ATP replay envelope and does not contain or recover assistant response text, input text or streamed deltas.
 
 Late provider-cost reconciliation can advance the completion's current `usage_cost.revision` and `cost_usd` without altering snapshot identity, occurrence time or data. Read current costs from the completion, not from the immutable historical snapshot. For a tracked scope, legacy `cost_usd` is populated only for a complete USD-only total, or zero for a closed scope with no invocations; pending and non-USD/mixed-currency totals remain null. Historical records without a tracked scope preserve their existing legacy value. No currency conversion or customer charge is implied.
+
+## Native detached tasks and result delivery
+
+Contract 3 capabilities include `detached_background`, `native_deliveries`,
+`cross_team_delegation`, `delegated_job_lifecycle`, `delegation_notify_origin` and
+`phase_classification`, `finite_choice_classification`, `independent_jobs` and
+`originless_deliveries`.
+Workflow consumers must require `delegated_job_lifecycle` before relying on final
+delegated-job outcomes. `cross_team_delegation` alone does not establish that job
+boundary. The feature is additive within contract 3. The machine-readable integration
+summary is [smidja-native.json](../packages/contracts/smidja-native.json); request
+and response schemas remain in [OpenAPI](../packages/contracts/openapi.yaml).
+
+`delegate_task` with `background: true` creates a task with its own cancellation,
+client-tool broker and accounting scope. The parent turn can finish while that task
+continues. Foreground delegation still waits. Whether the caller waits is separate
+from scheduler concurrency. The optional `scheduling` value is `parallel` (default)
+or `sequential`. Sequential detached tasks serialize within the same project/chat;
+parallel tasks can coexist. The shared limits are eight running and forty admitted
+tasks. This is not a FIFO workflow phase scheduler. Cancel of a turn affects its foreground work; use
+`POST /chats/{chat_id}/tasks/{task_id}/cancel` with `{"subtree": true}` to cancel a
+detached task and its descendants. Cancellation also marks an already terminal task
+cancelled, removes any queued notification and prevents late results from waking
+the parent. Cancellation is best effort for external effects.
+
+Detached activity has a null envelope `turn_id`. `task.started` identifies
+`task_id` and `origin_turn_id`; `task.event` wraps child events in `event_type` and
+`event_payload`. For a wrapped `agent.tool.request`, verify its signature and submit
+its output to that execution chat’s `tool-output` endpoint. Its broker remains
+available after the parent terminal. A final `task.completed`, `task.failed` or
+`task.cancelled` contains the task status and integral output. No child event is
+appended to the old terminal turn, and task usage is accounted separately.
+
+`POST /chats/{chat_id}/delegations` invokes the team bound to an existing target
+chat in the same project and workspace scope. It takes `workspace_id`, `event_id`,
+`origin_turn_id`, `target_chat_id` and `prompt`, and returns the task and target turn
+IDs. The returned `task_id` identifies the entire delegated job, while `turn_id`
+identifies only the initial target coordinator turn. An active target returns 409;
+it is not an accepted delegation.
+
+If the initial coordinator acknowledges work and finishes while detached children
+continue, the origin task stays `running`. After that coordinator is terminal and
+all pending children in its cohort have finished, Envai batches their results into
+one target synthesis turn. If synthesis delegates more children, the job remains
+running through another cohort and synthesis. Only a coordinator turn with no
+pending children or child results finalizes `task.completed` and its complete
+output on the origin. The native completion path then delivers that result to the
+origin chat. Optional `result_turn_id` on the task snapshot and terminal task event
+identifies the final coordinator turn, independently of the initial receipt turn.
+The terminal task `output` is the complete final job output associated with that
+final coordinator, not the initial acknowledgment.
+
+When `origin_turn_id` belongs to a delegated job, a new delegation can attach only
+to its currently active coordinator turn. A new request against a past coordinator
+turn is rejected with 422 `validation_error`; it cannot reopen or extend the job.
+An exact duplicate event ID still replays its original receipt.
+
+The initial target `turn.completed` is not the workflow phase outcome. A workflow
+consumer waits for the origin `task.completed` or a terminal origin task status
+from `GET /chats/{chat_id}/tasks/{task_id}` before classifying the final output.
+Keep the target-chat SSE subscription open through the job terminal for client
+tools, including detached children and later synthesis turns. Target tool activity
+stays on that target stream and is not forwarded as origin `task.event` wrappers;
+post its tool outputs to the target chat.
+
+With the `delegation_notify_origin` capability, delegation requests may set
+`notify_origin: false` to suppress automatic result delivery and the resulting
+origin model wake. The default is true. This option leaves origin task terminal
+events, GET status, complete `output` and `result_turn_id` available; target child
+cohorts and synthesis proceed normally. Workflow managers can consume the final
+task result and decide when to send their own native delivery to the CEO. Omitted
+`notify_origin` and explicit true are equivalent for idempotency. Changing the
+effective boolean for an existing event ID returns 409.
+
+`POST /chats/{chat_id}/deliveries` accepts external workflow results with
+`workspace_id`, `event_id`, `task_id`, `status` and `output`, with optional
+`origin_turn_id` and `strict_model`. With `originless_deliveries`, omission of the
+origin permits the first notification in a newly created project chat. When supplied,
+the origin must be known to this resident chat. Strict model true requires the
+configured root model when the delivery is admitted; a referenced strict origin
+cannot be downgraded by false or omission. An unavailable model fails the receipt
+without inference or tools.
+Status is `completed`, `blocked`, `failed` or `cancelled`. The known origin turn
+correlates the result; it need not still be active. The server returns 202 and a
+receipt with status `queued`, `delivered`, `cancelled` or `failed`. A cancelled
+receipt means task cancellation removed a pending notification. A failed receipt
+includes an optional generic `error` when the delivery turn could not be admitted.
+Task status exposes `delivery_error` if the native notification failed, while
+preserving the original task output. Exact retries return `duplicate: true`;
+reusing an event ID with changed content returns 409. An idle chat starts a new
+system-input turn. A busy chat queues the result until its terminal boundary, then
+starts a new turn with the result. `chat.delivery.queued` acknowledges enqueueing;
+`chat.delivery.delivered` supplies the new `delivery_turn_id`. The old origin turn
+is never reopened.
+
+With `independent_jobs`, `POST /chats/{chat_id}/jobs` admits a native job in an
+owned workflow execution chat without a parent turn or user conversation. Supply
+`workspace_id`, `request_id`, `prompt` and optional `strict_model` (default false).
+The 202 receipt contains `task_id` and the initial coordinator `turn_id`. Its root
+task snapshot and terminal event use an empty `origin_turn_id`. The native
+cohort and synthesis lifecycle above applies unchanged. Follow `task.completed`
+or GET task for the full final output and `result_turn_id`; the first turn terminal
+is only an acknowledgment if children remain. Keep this execution chat's SSE open
+for root and detached client-tool requests. No result notification automatically
+wakes another chat. A workflow manager can later create an owned notification chat
+and deliver the final output natively with no origin turn.
+
+An independent job's identical `request_id` and payload return the same receipt
+while resident. A changed prompt or strict policy conflicts with HTTP 409; a busy
+chat also returns 409. Strict policy is checked before admission and preserved for
+synthesis. Cancellation uses the existing task endpoint with optional subtree.
+Request IDs are nonempty and limited to 128 bytes; prompts are nonempty and the
+request body limit is 1 MiB. These jobs use the same resident recovery boundaries
+as delegated jobs, not durable exactly-once execution.
+
+Delivery receipts, deduplication, known-origin correlations and task status are
+retained only while the chat remains resident in the gateway. `GET
+/chats/{chat_id}/tasks/{task_id}` may return 404 `task_unknown` after restart or
+eviction. This means the outcome is unknown, not that the work never ran. Clients
+must retain outputs and receipts and must not blindly repeat paid or effectful
+work. No durable exactly-once execution or replay window is promised.
+
+The authenticated [phase classification endpoint](guides/phase-classification.md)
+reuses the Decisions adapter and accounts usage separately. It has durable admission
+by `request_id`, but does not retain response text; an admitted duplicate returns
+409 rather than making another provider call. All paths above are relative to
+`/api/v1/atp/v3`, require the contract-version header and the existing bearer key.
+
+## Strict root model selection
+
+The `strict_model` capability enables optional `strict_model: true` on message and
+cross-team delegation requests. The default false preserves the existing model
+fallback cascade. True requires an explicitly configured, verifiably available
+root orchestrator model and returns 422 `validation_error` with code
+`strict_model_unavailable` before admitting work, inference or tool execution if
+that requirement is not met. No model name is hardcoded. This policy covers the
+root coordinator; child agents retain their existing model-resolution behavior.
+Native origin wake turns inherit the origin turn policy, and delegated-job
+synthesis preserves the target job policy. This contract does not certify live
+availability of any particular provider model.
+
+`agent.started.model` reports the selected model ID sent to the provider. Root
+`agent.done.requested_model` preserves that selection. Optional root
+`agent.done.model` reports the last nonempty model ID returned by the provider;
+canonical aliases or suffixes may differ from the requested ID. If the provider
+reports no model, this actual-model field is omitted. Strict selection prevents
+resolver fallback; it does not reject provider canonicalization.
+
+Message `Idempotency-Key` fingerprints include the effective strict-model policy.
+Omitted and false preserve the previous non-strict fingerprint. Changing policy
+for an existing key returns 409 `idempotency_conflict`, including after acceptance;
+a replay cannot upgrade or downgrade an admitted turn. Delegation event-ID
+deduplication likewise treats a changed strict-model flag as conflicting input.
+
+### Native task extension negotiation
+
+Native clients should send `X-Envai-Extensions: native-tasks-v1` together with contract version 3 on all execution-plane requests, including message writes, capability discovery and every SSE connection, reconnect and replay. Message writes use the extension to select detached background execution; without it, background children retain the legacy parent-bound lifecycle. Explicit delegation endpoints select native job semantics. Every ATP request that passes contract negotiation acknowledges supported extensions in `X-Envai-Extensions`; `Vary` includes that header. Parsing is case-sensitive: comma-separated tokens across repeated header values are trimmed, and only the exact token `native-tasks-v1` enables the extension. Unknown tokens are ignored. Contract 2 never enables it and remains historical-read-only. Missing opt-in adds no error to explicitly native delegation, delivery, task or classification routes. Check the acknowledgment before using native tasks.
+
+Without this opt-in, discovery retains the `turn`, `agent`, and `chat` families and omits native task features and event types. SSE projects `task.*` and `chat.delivery.*` to ignorable `chat.extension` events with empty data and null agent/turn, and removes `requested_model` and `model` from `agent.done`. With the extension, discovery and SSE expose the full native job surface and model diagnostics. Existing background consumers must opt in to receive detached results and client tool requests.
+
+Projection is per connection for both retained replay and live events. The canonical log is unchanged; original sequence numbers and IDs are retained, including placeholders, preserving cursor continuity. Resume using the last received positive sequence. Switching extension mode requires an earlier replay cursor to recover previously projected events. Advance the cursor for unknown events as required by ATP.
+
+`strict_model: true` admission is enforced independently of the extension header. To observe selected and provider-reported model diagnostics, opt in on SSE. Without opt-in the diagnostics remain available in the canonical retained log for a subsequent opted-in replay; they are not silently discarded. No additional capability response fields are introduced for old clients.
+
+Completion HTTP resources retain detached task accounting metadata but expose `terminal_snapshot` only for turn journal records. Use the native task endpoint and events for task outcomes.
+
+
+### Detached task wiki authority and schema migration
+
+Apply the Laravel migration `2026_10_31_100001_add_detached_task_journal_kind`
+before enabling native tasks. Existing journal records remain `execution_kind=turn`;
+the one-running-turn constraint still applies to foreground chat turns. Detached
+tasks have separate `execution_kind=task` records, claim tokens, fences, leases,
+and usage scopes. A parent terminal does not revoke its detached tasks. Wiki tool
+calls and filesystem reads use the task actor, including after the parent finishes.
+Without an execution journal, a runtime with wiki enabled rejects detached task
+execution before calling the child provider.
+
+Cancellation closes the task's authority scope immediately, preventing new wiki
+operations and provider invocations, and stops lease renewal. It does not fabricate
+a zero-usage terminal: settlement persists the consumed usage, while an expired
+uncooperative task is recovered as failed with an uncertain outcome. Recovery never
+repeats provider calls. Task journal snapshots contain metadata only and remain
+separate from chat turn terminal snapshots. Rollback requires all overlapping task
+and turn executions to finish before restoring the original unique index.

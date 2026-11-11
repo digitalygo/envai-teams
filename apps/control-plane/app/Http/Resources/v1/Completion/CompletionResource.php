@@ -36,7 +36,7 @@ final class CompletionResource extends JsonResource
                 }
             }
         }
-        $journal = DB::table('execution_turn_journal')->where('turn_id', $this->id)->where('project_id', $this->project_id)->where('workspace_id', $this->workspace_id)->where('chat_id', $this->chat_id)->where('team_id', $this->team_id)->whereIn('status', ['completed', 'failed', 'cancelled'])->first();
+        $journal = DB::table('execution_turn_journal')->where('execution_kind', 'turn')->where('turn_id', $this->id)->where('project_id', $this->project_id)->where('workspace_id', $this->workspace_id)->where('chat_id', $this->chat_id)->where('team_id', $this->team_id)->whereIn('status', ['completed', 'failed', 'cancelled'])->first();
         $terminalSnapshot = $journal?->terminal_payload === null ? null : json_decode($journal->terminal_payload, true, 512, JSON_THROW_ON_ERROR);
         if ($terminalSnapshot !== null) {
             $terminalSnapshot['event_type'] = $journal->terminal_event_type;

@@ -890,3 +890,87 @@ Contratti e fixture condivisi: `packages/contracts/wiki.json`, `packages/contrac
 The existing owner/workspace/chat-scoped completion GET may include `terminal_snapshot`: an immutable object with `event_id`, `occurred_at`, `event_type` (`turn.completed`, `turn.cancelled` or `turn.failed`) and `data`. Legacy records may omit it or return null. The data is terminal metadata only: `turn_id`, usage/cost, optional chat lifetime totals (`chat_usage`, `chat_cost`) and the applicable finish reason, cancellation reason or sanitized failure code/message. The chat totals use ATP usage fields with nullable USD costs and are frozen before the journal write, like the rest of the terminal data. Older crash-recovered snapshots may omit chat totals or have a smaller metadata set. The snapshot is not an ATP replay envelope and does not contain or recover assistant response text, input text or streamed deltas.
 
 Late provider-cost reconciliation can advance the completion's current `usage_cost.revision` and `cost_usd` without altering snapshot identity, occurrence time or data. Read current costs from the completion, not from the immutable historical snapshot. For a tracked scope, legacy `cost_usd` is populated only for a complete USD-only total, or zero for a closed scope with no invocations; pending and non-USD/mixed-currency totals remain null. Historical records without a tracked scope preserve their existing legacy value. No currency conversion or customer charge is implied.
+
+## Native background and workflow integration in contract 3
+
+SDKs should discover `detached_background`, `native_deliveries`,
+`cross_team_delegation`, `delegated_job_lifecycle`, `delegation_notify_origin` and
+`phase_classification` before
+using the new surface. Require `delegated_job_lifecycle` before enabling workflows
+that rely on complete-job outcomes; `cross_team_delegation` alone is insufficient.
+This feature remains within contract version 3.
+The exact route and type summary is
+[`packages/contracts/smidja-native.json`](../packages/contracts/smidja-native.json).
+Additive wrappers should expose `deliverResult`, `delegateToTeam`, `getTask`,
+`cancelTask` and `classifyPhase` while preserving contract-version negotiation and
+existing owner-scoped bearer authentication. These method names are SDK guidance,
+not a claim that external SDK packages have already shipped them.
+
+Parse `task.*` events independently of turn state. A null envelope `turn_id` is
+valid for task and delivery events. Preserve `origin_turn_id` as correlation and
+`delivery_turn_id` as a distinct new turn. Route a `task.event` whose `event_type`
+is `agent.tool.request` through the normal signed client-tool handling using
+`event_payload`, even after the parent turn completes. Preserve the full task
+output rather than deriving it from text deltas on the terminated parent turn.
+
+A caller must supply stable IDs and retain receipts. Delivery and delegation
+idempotency lasts only for the resident chat lifetime; after restart or eviction,
+unknown status must be surfaced without replaying paid work. Classification
+admission uses durable `request_id` deduplication and returns 409 for an admitted
+request even when the response was lost. Do not automatically retry it with a new
+ID. Keep technical uncertainty distinct from the two successful classification
+values `BLOCKED` and `NOT BLOCKED`.
+
+Delivery receipts distinguish `queued`, `delivered`, `cancelled` and `failed`, with
+optional `error` for delivery-turn admission failure. Task snapshots can include
+`delivery_error` independently of task output. Cancelling a terminal task can remove
+its still-queued notification; clients must not assume completed output guarantees
+that the parent was notified.
+
+For cross-team delegation, model the returned `task_id` as a job spanning the
+initial coordinator turn, detached child cohorts and synthesis turns. Receipt
+`turn_id` identifies only the initial coordinator. An initial acknowledgment
+`turn.completed` is not a phase result while children continue. Envai batches each
+completed cohort into one synthesis turn; further delegation keeps the job open
+until a coordinator completes with no pending children or results. Wait for origin
+`task.completed` or origin GET task terminal status, and preserve optional
+`result_turn_id` as the final coordinator turn. Keep target-chat SSE subscribed
+through the job terminal for all tools and send results to that target chat.
+Target tool events are not forwarded to the origin stream.
+
+Use terminal `task.output` as the full final job output and optional
+`task.result_turn_id` as its final coordinator turn. Neither should be inferred
+from the receipt’s initial `turn_id` or its acknowledgment text. A new delegation
+can attach to a delegated job only while its referenced coordinator turn is the
+current active turn. A new request referencing a past coordinator returns 422
+`validation_error`; exact duplicates still replay their previously accepted receipt.
+
+Expose optional boolean `notify_origin` on delegation requests only when the
+server advertises `delegation_notify_origin`. It defaults to true. False suppresses
+only automatic origin result delivery and model wake, preserving task terminal
+events, GET status, complete `task.output` and `result_turn_id`. Target child
+cohorts and synthesis are unaffected. Treat omitted and explicit true as the same
+idempotency payload; changing the effective boolean on a retry returns 409.
+
+Require the `strict_model` capability before requesting `strict_model: true` on
+messages or delegations. False remains the legacy fallback default. True fails
+with 422 `strict_model_unavailable` before inference or tools when the configured
+root coordinator model is unavailable or cannot be verified; child model policy
+is unchanged. Preserve the flag on retries: changed policy conflicts with durable
+message idempotency and delegation event-ID deduplication, with omitted and false
+equivalent. Surface `agent.started.model` and root `agent.done.requested_model` as
+requested selection, and optional root `agent.done.model` as provider-reported
+actual model. Provider aliases and suffixes are valid; never invent the actual ID
+when the provider omits it.
+
+### Native task extension negotiation
+
+Native clients should send `X-Envai-Extensions: native-tasks-v1` together with contract version 3 on all execution-plane requests, including message writes, capability discovery and every SSE connection, reconnect and replay. Message writes use the extension to select detached background execution; without it, background children retain the legacy parent-bound lifecycle. Explicit delegation endpoints select native job semantics. Every ATP request that passes contract negotiation acknowledges supported extensions in `X-Envai-Extensions`; `Vary` includes that header. Parsing is case-sensitive: comma-separated tokens across repeated header values are trimmed, and only the exact token `native-tasks-v1` enables the extension. Unknown tokens are ignored. Contract 2 never enables it and remains historical-read-only. Missing opt-in adds no error to explicitly native delegation, delivery, task or classification routes. Check the acknowledgment before using native tasks.
+
+Without this opt-in, discovery retains the `turn`, `agent`, and `chat` families and omits native task features and event types. SSE projects `task.*` and `chat.delivery.*` to ignorable `chat.extension` events with empty data and null agent/turn, and removes `requested_model` and `model` from `agent.done`. With the extension, discovery and SSE expose the full native job surface and model diagnostics. Existing background consumers must opt in to receive detached results and client tool requests.
+
+Projection is per connection for both retained replay and live events. The canonical log is unchanged; original sequence numbers and IDs are retained, including placeholders, preserving cursor continuity. Resume using the last received positive sequence. Switching extension mode requires an earlier replay cursor to recover previously projected events. Advance the cursor for unknown events as required by ATP.
+
+`strict_model: true` admission is enforced independently of the extension header. To observe selected and provider-reported model diagnostics, opt in on SSE. Without opt-in the diagnostics remain available in the canonical retained log for a subsequent opted-in replay; they are not silently discarded. No additional capability response fields are introduced for old clients.
+
+Completion HTTP resources retain detached task accounting metadata but expose `terminal_snapshot` only for turn journal records. Use the native task endpoint and events for task outcomes.

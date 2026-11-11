@@ -15,6 +15,7 @@ use App\Services\ChatCron\ChatCronOccurrenceResolver;
 use App\Services\ChatCron\ChatCronOccurrenceTerminator;
 use App\Services\ChatCron\ChatCronOriginAccess;
 use App\Services\ChatCron\ChatCronScanner;
+use App\Services\ChatCron\CronDeliveryResult;
 use App\Services\ChatCron\CronServiceClient;
 use App\Services\ChatCron\CronServiceSignature;
 use App\Services\ChatCron\Enums\ChatCronDispatchMode;
@@ -96,6 +97,27 @@ function fakeCronGatewayAdmission(ChatCronOccurrence $occurrence, array $respons
         },
     ]);
 }
+
+it('accepts the execution-plane receipt fixture only for the exact admitted occurrence', function (): void {
+    $payload = json_decode(file_get_contents(base_path('../../packages/contracts/fixtures/cron/delivery-receipt.json')), true, 512, JSON_THROW_ON_ERROR);
+    $cron = (new ChatCron)->forceFill(['origin_chat_id' => $payload['chat_id']]);
+    $occurrence = (new ChatCronOccurrence)->forceFill([
+        'id' => $payload['occurrence_id'],
+        'status' => 'admitted',
+        'turn_id' => $payload['turn_id'],
+        'dispatch_mode' => $payload['dispatch_mode'],
+        'execution_api_key_id' => 'key_01J5ABCDEFGHJKMNPQRSTVWXYZ',
+        'settings' => ['target_mode' => 'same_chat'],
+    ]);
+
+    expect(CronDeliveryResult::accepted($payload, 202)->matchesAdmission($cron, $occurrence))->toBeTrue();
+
+    unset($payload['occurrence_id']);
+    expect(CronDeliveryResult::accepted($payload, 202)->matchesAdmission($cron, $occurrence))->toBeFalse();
+
+    $payload['occurrence_id'] = 'occ_01J5ZYXWVTSRQPNMKJHGFEDCBA';
+    expect(CronDeliveryResult::accepted($payload, 202)->matchesAdmission($cron, $occurrence))->toBeFalse();
+});
 
 describe('Deliver chat cron occurrence job', function (): void {
     it('marks the occurrence delivered and counts the delivery once', function (): void {
@@ -210,7 +232,7 @@ describe('Deliver chat cron occurrence job', function (): void {
         runDeliverJob($occurrence->getKey());
 
         Http::assertSentCount(1);
-    })->with([400, 409, 422]);
+    })->with([400, 402, 409, 422]);
 
     it('treats rate limits as transient', function (): void {
         $this->freezeTime();

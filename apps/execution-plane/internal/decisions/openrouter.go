@@ -125,7 +125,7 @@ func (c *Client) Decide(ctx context.Context, request Request) (Response, error) 
 	if reservation.ReservationID != "" {
 		settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		if _, _, settleErr := c.Billing.Settle(settleCtx, intent, reservation.ReservationID); settleErr != nil {
-			callErr = errors.Join(callErr, settleErr)
+			callErr = errors.Join(ErrOutcomeUnknown, callErr, settleErr)
 		}
 		cancel()
 	}

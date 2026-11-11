@@ -47,11 +47,19 @@ final class MessagePreparation
         if (count($ids) !== count(array_unique($ids)) || count($ids) > config('chat_attachments.max_attachments')) {
             throw new WikiException('invalid_attachment_ids', 422);
         }
-
+        $strictModel = (bool) ($data['strict_model'] ?? false);
+        $nativeTasks = (bool) ($data['native_tasks'] ?? false);
+        $payload = [$data['message'], $ids];
+        if ($strictModel) {
+            $payload[] = ['strict_model' => true];
+        }
+        if ($nativeTasks) {
+            $payload[] = ['native_tasks' => true];
+        }
+        $hash = hash('sha256', json_encode($payload, JSON_THROW_ON_ERROR));
         $existing = DB::table('chat_message_inputs')->where('project_id', $projectId)->where('chat_id', $chat->id)->where('idempotency_key', $idempotencyKey)->first();
-        $hash = hash('sha256', json_encode([$message, $ids], JSON_THROW_ON_ERROR));
         if ($existing !== null) {
-            return $this->replay($existing, $hash, $projectId);
+            return $this->replay($existing, $hash, $projectId, $strictModel, $nativeTasks);
         }
 
         $manifest = [];
@@ -192,10 +200,10 @@ final class MessagePreparation
         });
         app(AcceptedInputStore::class)->snapshot($inputId);
 
-        return $this->result(DB::table('chat_message_inputs')->where('id', $inputId)->firstOrFail(), $hash);
+        return $this->result(DB::table('chat_message_inputs')->where('id', $inputId)->firstOrFail(), $hash, $strictModel, $nativeTasks);
     }
 
-    private function replay(object $row, string $hash, string $projectId): array
+    private function replay(object $row, string $hash, string $projectId, bool $strictModel, bool $nativeTasks): array
     {
         $this->assertExistingProject($row, $projectId);
         if (! hash_equals($row->payload_hash, $hash)) {
@@ -203,7 +211,7 @@ final class MessagePreparation
         }
         app(AcceptedInputStore::class)->snapshot((string) $row->id);
 
-        return $this->result(DB::table('chat_message_inputs')->where('id', $row->id)->firstOrFail(), $hash);
+        return $this->result(DB::table('chat_message_inputs')->where('id', $row->id)->firstOrFail(), $hash, $strictModel, $nativeTasks);
     }
 
     private function projectText(string $text): string
@@ -223,7 +231,7 @@ final class MessagePreparation
         }
     }
 
-    private function result(object $row, string $hash): array
+    private function result(object $row, string $hash, bool $strictModel, bool $nativeTasks): array
     {
         if (! hash_equals($row->payload_hash, $hash)) {
             throw new WikiException('idempotency_conflict');
@@ -235,6 +243,6 @@ final class MessagePreparation
             throw new WikiException('attachment_input_preparation_pending', 503);
         }
 
-        return ['project_id' => $row->project_id, 'api_key_id' => $row->api_key_id, 'input_id' => $row->id, 'turn_id' => $row->turn_id, 'message' => $row->message, 'prepared_input' => $row->prepared_input, 'manifest' => json_decode($row->manifest, true, 64, JSON_THROW_ON_ERROR), 'accepted' => $row->accepted_at !== null];
+        return ['native_tasks' => $nativeTasks, 'strict_model' => $strictModel, 'project_id' => $row->project_id, 'api_key_id' => $row->api_key_id, 'input_id' => $row->id, 'turn_id' => $row->turn_id, 'message' => $row->message, 'prepared_input' => $row->prepared_input, 'manifest' => json_decode($row->manifest, true, 64, JSON_THROW_ON_ERROR), 'accepted' => $row->accepted_at !== null];
     }
 }

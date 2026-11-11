@@ -17,6 +17,7 @@ var ErrTurnClaim = errors.New("completions: turn claim unavailable")
 var ErrTurnPending = errors.New("completions: authoritative terminal commit pending")
 
 type Claim struct {
+	ExecutionKind   string `json:"execution_kind,omitempty"`
 	Replayed        bool
 	ProtocolVersion int `json:"protocol_version,omitempty"`
 	TurnID          string
@@ -39,14 +40,14 @@ type Journal struct {
 }
 
 func (j *Journal) Accept(ctx context.Context, r Record) (Claim, error) {
-	return j.accept(ctx, r, "", nil)
+	return j.accept(ctx, r, "", nil, "turn")
 }
 
 func (j *Journal) AcceptInput(ctx context.Context, r Record, inputID string, snapshot []byte) (Claim, error) {
-	return j.accept(ctx, r, inputID, snapshot)
+	return j.accept(ctx, r, inputID, snapshot, "turn")
 }
 
-func (j *Journal) accept(ctx context.Context, r Record, inputID string, snapshot []byte) (Claim, error) {
+func (j *Journal) accept(ctx context.Context, r Record, inputID string, snapshot []byte, kind string) (Claim, error) {
 	if r.ProtocolVersion == 0 {
 		r.ProtocolVersion = protocol.Current
 	}
@@ -56,7 +57,7 @@ func (j *Journal) accept(ctx context.Context, r Record, inputID string, snapshot
 	if r.ProjectID == "" || r.APIKeyID == "" || r.WorkspaceID == "" || r.ChatID == "" || r.TeamID == "" {
 		return Claim{}, ErrTurnClaim
 	}
-	claim := Claim{ProtocolVersion: r.ProtocolVersion, TurnID: r.ID, ProjectID: r.ProjectID, APIKeyID: r.APIKeyID, Token: usage.ID("claim_"), Fence: 1, StartedAt: r.StartedAt}
+	claim := Claim{ExecutionKind: kind, ProtocolVersion: r.ProtocolVersion, TurnID: r.ID, ProjectID: r.ProjectID, APIKeyID: r.APIKeyID, Token: usage.ID("claim_"), Fence: 1, StartedAt: r.StartedAt}
 	if inputID == "" {
 		if err := j.Spool.Put(ctx, "turn_"+r.ID, Terminal{Claim: claim, Record: r}); err != nil {
 			return Claim{}, err
@@ -115,7 +116,7 @@ func (j *Journal) accept(ctx context.Context, r Record, inputID string, snapshot
 			return Claim{}, err
 		}
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO execution_turn_journal(turn_id,chat_id,project_id,api_key_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,completion_payload,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,1,clock_timestamp()+interval '90 seconds','running',$8,$9,clock_timestamp(),clock_timestamp())`, r.ID, r.ChatID, r.ProjectID, r.APIKeyID, r.WorkspaceID, r.TeamID, claim.Token, r.StartedAt, mustJSON(r))
+	_, err = tx.Exec(ctx, `INSERT INTO execution_turn_journal(turn_id,chat_id,project_id,api_key_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,completion_payload,execution_kind,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,1,clock_timestamp()+interval '90 seconds','running',$8,$9,$10,clock_timestamp(),clock_timestamp())`, r.ID, r.ChatID, r.ProjectID, r.APIKeyID, r.WorkspaceID, r.TeamID, claim.Token, r.StartedAt, mustJSON(r), kind)
 	if err != nil {
 		return Claim{}, err
 	}
@@ -196,13 +197,16 @@ func (j *Journal) persist(ctx context.Context, t Terminal, recovery bool) error 
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var token, status string
+	var token, status, kind string
 	var fence int64
 	var live bool
 	var existing []byte
-	err = tx.QueryRow(ctx, `SELECT claim_token,fence,status,terminal_payload FROM execution_turn_journal WHERE turn_id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND chat_id=$5 AND team_id=$6 FOR UPDATE`, t.Claim.TurnID, t.Record.ProjectID, t.Record.APIKeyID, t.Record.WorkspaceID, t.Record.ChatID, t.Record.TeamID).Scan(&token, &fence, &status, &existing)
+	err = tx.QueryRow(ctx, `SELECT claim_token,fence,status,terminal_payload,execution_kind FROM execution_turn_journal WHERE turn_id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND chat_id=$5 AND team_id=$6 FOR UPDATE`, t.Claim.TurnID, t.Record.ProjectID, t.Record.APIKeyID, t.Record.WorkspaceID, t.Record.ChatID, t.Record.TeamID).Scan(&token, &fence, &status, &existing, &kind)
 	if err != nil {
 		return err
+	}
+	if !matchingExecutionKind(kind, t.Claim.ExecutionKind) {
+		return ErrTurnClaim
 	}
 	if status != "running" {
 		var previous, current any
@@ -213,7 +217,7 @@ func (j *Journal) persist(ctx context.Context, t Terminal, recovery bool) error 
 		}
 		return ErrTurnClaim
 	}
-	if token != t.Claim.Token || fence != t.Claim.Fence {
+	if token != t.Claim.Token || fence != t.Claim.Fence || !matchingExecutionKind(kind, t.Claim.ExecutionKind) {
 		return ErrTurnClaim
 	}
 	if err = tx.QueryRow(ctx, `SELECT lease_expires_at>clock_timestamp() FROM execution_turn_journal WHERE turn_id=$1 AND project_id=$2 AND api_key_id=$3`, t.Claim.TurnID, t.Record.ProjectID, t.Record.APIKeyID).Scan(&live); err != nil {
@@ -304,7 +308,7 @@ func (j *Journal) recoverExpired(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	rows, err := tx.Query(ctx, `SELECT turn_id,project_id,api_key_id,claim_token,fence,completion_payload FROM execution_turn_journal WHERE status='running' AND lease_expires_at<=clock_timestamp() ORDER BY lease_expires_at,turn_id LIMIT 100`)
+	rows, err := tx.Query(ctx, `SELECT turn_id,project_id,api_key_id,claim_token,fence,completion_payload,execution_kind FROM execution_turn_journal WHERE status='running' AND lease_expires_at<=clock_timestamp() ORDER BY lease_expires_at,turn_id LIMIT 100`)
 	if err != nil {
 		return err
 	}
@@ -312,7 +316,7 @@ func (j *Journal) recoverExpired(ctx context.Context) error {
 	for rows.Next() {
 		var t Terminal
 		var record []byte
-		if err = rows.Scan(&t.Claim.TurnID, &t.Claim.ProjectID, &t.Claim.APIKeyID, &t.Claim.Token, &t.Claim.Fence, &record); err != nil {
+		if err = rows.Scan(&t.Claim.TurnID, &t.Claim.ProjectID, &t.Claim.APIKeyID, &t.Claim.Token, &t.Claim.Fence, &record, &t.Claim.ExecutionKind); err != nil {
 			rows.Close()
 			return err
 		}
@@ -349,13 +353,20 @@ func (j *Journal) recoverExpired(ctx context.Context) error {
 }
 
 func validSpoolTerminal(key string, t Terminal) bool {
+	if t.Claim.ExecutionKind != "" && t.Claim.ExecutionKind != "turn" && t.Claim.ExecutionKind != "task" {
+		return false
+	}
 	if key != "turn_"+t.Claim.TurnID || t.Record.ID != t.Claim.TurnID || t.Claim.Token == "" || t.Claim.Fence < 1 || t.Record.ProjectID == "" || t.Record.APIKeyID == "" || t.Record.ProjectID != t.Claim.ProjectID || t.Record.APIKeyID != t.Claim.APIKeyID || t.Record.WorkspaceID == "" || t.Record.ChatID == "" || t.Record.TeamID == "" {
 		return false
 	}
 	if t.EventType == "" {
 		return t.Record.Status == StatusRunning
 	}
-	return t.Record.FinishedAt != nil && json.Valid(t.Payload) && ((t.EventType == "turn.completed" && t.Record.Status == StatusSucceeded) || (t.EventType == "turn.failed" && t.Record.Status == StatusFailed) || (t.EventType == "turn.cancelled" && t.Record.Status == StatusCanceled))
+	prefix := "turn."
+	if t.Claim.ExecutionKind == "task" {
+		prefix = "task."
+	}
+	return t.Record.FinishedAt != nil && json.Valid(t.Payload) && ((t.EventType == prefix+"completed" && t.Record.Status == StatusSucceeded) || (t.EventType == prefix+"failed" && t.Record.Status == StatusFailed) || (t.EventType == prefix+"cancelled" && t.Record.Status == StatusCanceled))
 }
 
 func (j *Journal) recoverExpiredTurn(ctx context.Context, t Terminal, raw []byte) error {
@@ -378,7 +389,7 @@ func (j *Journal) recoverExpiredTurn(ctx context.Context, t Terminal, raw []byte
 	}
 	if len(raw) > 0 {
 		var known Terminal
-		if decodeErr := json.Unmarshal(raw, &known); decodeErr == nil && validSpoolTerminal("turn_"+t.Claim.TurnID, known) && known.EventType != "" && known.Claim.TurnID == t.Claim.TurnID && known.Claim.Token == t.Claim.Token && known.Claim.Fence == t.Claim.Fence && known.Claim.ProjectID == t.Claim.ProjectID && known.Claim.APIKeyID == t.Claim.APIKeyID && known.Record.ProjectID == t.Record.ProjectID && known.Record.APIKeyID == t.Record.APIKeyID && known.Record.WorkspaceID == t.Record.WorkspaceID && known.Record.ChatID == t.Record.ChatID && known.Record.TeamID == t.Record.TeamID {
+		if decodeErr := json.Unmarshal(raw, &known); decodeErr == nil && validSpoolTerminal("turn_"+t.Claim.TurnID, known) && known.EventType != "" && known.Claim.TurnID == t.Claim.TurnID && known.Claim.Token == t.Claim.Token && known.Claim.Fence == t.Claim.Fence && matchingExecutionKind(t.Claim.ExecutionKind, known.Claim.ExecutionKind) && known.Claim.ProjectID == t.Claim.ProjectID && known.Claim.APIKeyID == t.Claim.APIKeyID && known.Record.ProjectID == t.Record.ProjectID && known.Record.APIKeyID == t.Record.APIKeyID && known.Record.WorkspaceID == t.Record.WorkspaceID && known.Record.ChatID == t.Record.ChatID && known.Record.TeamID == t.Record.TeamID {
 			if err = j.writeTerminal(ctx, tx, known); err != nil {
 				return err
 			}
@@ -421,6 +432,10 @@ func (j *Journal) recoverExpiredTurn(ctx context.Context, t Terminal, raw []byte
 		acceptedVersion = protocol.Legacy
 	}
 	t.Payload = mustJSON(map[string]any{"v": protocol.Current, "accepted_protocol_version": acceptedVersion, "event_id": usage.ID("evt_"), "event_type": t.EventType, "occurred_at": now, "data": map[string]any{"turn_id": t.Claim.TurnID, "code": t.ErrorCode, "message": "turn interrupted by gateway restart", "cost": nil, "usage": recoveredUsage, "chat_cost": nil, "chat_usage": chatUsage}})
+	if t.Claim.ExecutionKind == "task" {
+		t.EventType = "task.failed"
+		t.Payload = mustJSON(map[string]any{"v": protocol.Current, "accepted_protocol_version": acceptedVersion, "event_id": usage.ID("evt_"), "event_type": t.EventType, "occurred_at": now, "data": map[string]any{"task_id": t.Claim.TurnID, "code": t.ErrorCode, "message": "task interrupted by gateway restart; outcome uncertain", "usage": recoveredUsage}})
+	}
 	_, err = tx.Exec(ctx, `UPDATE execution_turn_journal SET fence=fence+1,status='failed',finished_at=$2,terminal_event_type=$3,terminal_payload=$4,completion_payload=$5,error_code=$6,updated_at=clock_timestamp() WHERE turn_id=$1 AND project_id=$7 AND api_key_id=$8`, t.Claim.TurnID, now, t.EventType, []byte(t.Payload), mustJSON(t.Record), t.ErrorCode, t.Record.ProjectID, t.Record.APIKeyID)
 	if err != nil {
 		return err
@@ -448,16 +463,16 @@ func (j *Journal) checkTerminalClaim(ctx context.Context, t Terminal) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var token, status string
+	var token, status, kind string
 	var fence int64
-	err = tx.QueryRow(ctx, `SELECT claim_token,fence,status FROM execution_turn_journal WHERE turn_id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND chat_id=$5 AND team_id=$6 FOR UPDATE`, t.Claim.TurnID, t.Record.ProjectID, t.Record.APIKeyID, t.Record.WorkspaceID, t.Record.ChatID, t.Record.TeamID).Scan(&token, &fence, &status)
+	err = tx.QueryRow(ctx, `SELECT claim_token,fence,status,execution_kind FROM execution_turn_journal WHERE turn_id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND chat_id=$5 AND team_id=$6 FOR UPDATE`, t.Claim.TurnID, t.Record.ProjectID, t.Record.APIKeyID, t.Record.WorkspaceID, t.Record.ChatID, t.Record.TeamID).Scan(&token, &fence, &status, &kind)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrTurnClaim
 	}
 	if err != nil {
 		return err
 	}
-	if token != t.Claim.Token || fence != t.Claim.Fence {
+	if token != t.Claim.Token || fence != t.Claim.Fence || !matchingExecutionKind(kind, t.Claim.ExecutionKind) {
 		return ErrTurnClaim
 	}
 	if status != "running" {
@@ -471,4 +486,18 @@ func (j *Journal) checkTerminalClaim(ctx context.Context, t Terminal) error {
 		return ErrTurnClaim
 	}
 	return nil
+}
+
+func (j *Journal) AcceptTask(ctx context.Context, r Record) (Claim, error) {
+	return j.accept(ctx, r, "", nil, "task")
+}
+
+func matchingExecutionKind(stored, claimed string) bool {
+	if stored == "" {
+		stored = "turn"
+	}
+	if claimed == "" {
+		claimed = "turn"
+	}
+	return stored == claimed
 }

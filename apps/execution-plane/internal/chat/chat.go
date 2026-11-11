@@ -28,6 +28,18 @@ const subscriberBuffer = 256
 // ?after=<seq> returns the full chat tail regardless of how many turns have
 // passed. All methods are safe for concurrent use.
 type Chat struct {
+	jobs            map[string]*delegatedJob
+	jobAdmissions   map[string]jobAdmission
+	turnJobs        map[string]*delegatedJob
+	deliveryMu      sync.Mutex
+	deliveries      map[string]*deliveryRecord
+	deliveryQueue   []string
+	deliveryRunning bool
+	tasks           map[string]*taskRecord
+	delegations     map[string]delegationRecord
+	knownTurns      map[string]bool
+	strictTurns     map[string]bool
+	nativeTurns     map[string]bool
 	chatCostUnknown bool
 	manager         *Manager
 	cfg             Config
@@ -43,8 +55,7 @@ type Chat struct {
 	// created by Manager.GetOrCreate and handed to every CompletionRequest.
 	fs fakesystem.Filesystem
 
-	mu         sync.Mutex
-	deliveryMu sync.Mutex
+	mu sync.Mutex
 	// nextSeq starts at 1 and is monotonic per chat across turns.
 	nextSeq               int64
 	events                []orchestrator.Event
@@ -193,17 +204,20 @@ func (c *Chat) StartPreparedTurn(ctx context.Context, input attachments.Prepared
 var ErrAttachmentContext = errors.New("complete attachment context does not fit")
 
 func (c *Chat) startUserTurn(ctx context.Context, message string, prepared *attachments.Prepared) error {
+	return c.startUserTurnOptions(ctx, message, prepared, turnOptions{})
+}
+func (c *Chat) startUserTurnOptions(ctx context.Context, message string, prepared *attachments.Prepared, options turnOptions) error {
 	if strings.TrimSpace(message) == "" {
 		return ErrInvalidMessage
 	}
-	options := turnStartOptions{prepared: prepared}
+	options.prepared = prepared
 	if !c.deliveryMu.TryLock() {
 		c.mu.Lock()
 		busy := c.turnInProgress
 		samePreparedTurn := busy && prepared != nil && c.currentTurnID == prepared.TurnID
 		c.mu.Unlock()
 		if samePreparedTurn {
-			return nil
+			return c.startAcceptedTurn(ctx, message, options)
 		}
 		if busy {
 			return ErrTurnInProgress
@@ -214,13 +228,7 @@ func (c *Chat) startUserTurn(ctx context.Context, message string, prepared *atta
 	return c.startAcceptedTurn(ctx, message, options)
 }
 
-type turnStartOptions struct {
-	prepared     *attachments.Prepared
-	initialEvent *orchestrator.Event
-	turnID       string
-	admitted     bool
-	source       string
-}
+type turnStartOptions = turnOptions
 
 func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options turnStartOptions) error {
 	if strings.TrimSpace(message) == "" {
@@ -231,12 +239,24 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		return ErrInvalidDeliverySource
 	}
 	c.mu.Lock()
+	if options.job != nil && options.job.terminal {
+		c.mu.Unlock()
+		return context.Canceled
+	}
 	if c.invalidated {
 		c.mu.Unlock()
 		return ErrChatNotFound
 	}
 	if c.turnInProgress {
 		if options.prepared != nil && c.currentTurnID == options.prepared.TurnID {
+			if c.nativeTurns[c.currentTurnID] == options.legacyBackground {
+				c.mu.Unlock()
+				return ErrExecutionPolicyConflict
+			}
+			if c.strictTurns[c.currentTurnID] != options.strictModel {
+				c.mu.Unlock()
+				return ErrModelPolicyConflict
+			}
 			c.mu.Unlock()
 			return nil
 		}
@@ -253,7 +273,19 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 			return err
 		}
 	}
+	model := c.model
+	if options.strictModel {
+		var err error
+		model, err = c.manager.rt.ValidateStrictOrchestratorModel(ctx, c.projectID, c.workspaceID, c.chatID, "")
+		if err != nil {
+			c.mu.Unlock()
+			return err
+		}
+	}
 	turnID := options.turnID
+	if turnID == "" {
+		turnID = orchestrator.NewCompletionID()
+	}
 	inputID := ""
 	if options.prepared != nil {
 		turnID = options.prepared.TurnID
@@ -266,7 +298,11 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 	if options.prepared != nil {
 		files = attachments.NativeFiles(options.prepared.ProjectID, options.prepared.APIKeyID, c.workspaceID, c.chatID, options.prepared.InputID, options.prepared.Manifest)
 	}
-	history := append(cloneMessages(c.history), orchestrator.Message{Role: "user", Content: message, Attachment: options.prepared != nil && len(options.prepared.Manifest) > 0, Files: files})
+	role := options.role
+	if role == "" {
+		role = "user"
+	}
+	history := append(cloneMessages(c.history), orchestrator.Message{Role: role, Content: message, Attachment: options.prepared != nil && len(options.prepared.Manifest) > 0, Files: files})
 	strict := false
 	for _, entry := range history {
 		strict = strict || entry.Attachment || len(entry.Files) > 0
@@ -309,15 +345,27 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		}
 	}
 	if strict {
-		if err := c.manager.rt.ValidateAttachmentContext(ctx, c.projectID, c.workspaceID, c.chatID, c.model, history); err != nil {
+		if err := c.manager.rt.ValidateAttachmentContext(ctx, c.projectID, c.workspaceID, c.chatID, model, history); err != nil {
 			c.mu.Unlock()
 			return fmt.Errorf("%w: %v", ErrAttachmentContext, err)
 		}
+	}
+	executionCtx, err := executionAuthority(ctx, c.lifecycleCtx, identity)
+	if err != nil {
+		c.mu.Unlock()
+		return err
 	}
 	snapshot, err := encodeContext(history)
 	if err != nil {
 		c.mu.Unlock()
 		return err
+	}
+	if options.admission != nil {
+		admissionCtx := withDeliveryAdmission(ctx, DeliveryAdmission{ProjectID: c.projectID, ExecutionAPIKeyID: identity.KeyID})
+		if err := options.admission(admissionCtx, turnID, DeliveryModeNewTurn, options.initialEvent); err != nil {
+			c.mu.Unlock()
+			return err
+		}
 	}
 	claim, err := c.manager.rt.AcceptTurn(ctx, orchestrator.CompletionRequest{ProtocolVersion: 3, ProjectID: c.projectID, APIKeyID: identity.KeyID, WorkspaceID: c.workspaceID, ChatID: c.chatID, TeamID: c.teamID, CompletionID: turnID, InputID: inputID, ContextSnapshot: snapshot})
 	if err != nil {
@@ -332,6 +380,28 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 	c.terminalDone = false
 	c.turnStarted = false
 	c.currentTurnID = turnID
+	if c.knownTurns == nil {
+		c.knownTurns = make(map[string]bool)
+	}
+	c.knownTurns[turnID] = true
+	if c.strictTurns == nil {
+		c.strictTurns = make(map[string]bool)
+	}
+	c.strictTurns[turnID] = options.strictModel
+	if c.nativeTurns == nil {
+		c.nativeTurns = make(map[string]bool)
+	}
+	c.nativeTurns[turnID] = !options.legacyBackground
+	if options.job != nil {
+		if c.turnJobs == nil {
+			c.turnJobs = make(map[string]*delegatedJob)
+		}
+		c.turnJobs[turnID] = options.job
+		options.job.running = true
+		options.job.queued = false
+		options.job.turnID = turnID
+	}
+
 	c.currentTurnAPIKeyID = identity.KeyID
 	c.controlActorAPIKeyID = ""
 	c.pendingControlActorAPIKeyID = ""
@@ -345,8 +415,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 	c.broker = clienttools.NewBroker(c.signer, turnID)
 	c.history = history
 	c.lastActivity = time.Now()
-	turnCtx, turnCancel := context.WithCancel(context.Background())
-	turnCtx = auth.CopyReauthorization(ctx, turnCtx)
+	turnCtx, turnCancel := context.WithCancel(executionCtx)
 	c.turnCtx = turnCtx
 	c.turnCancel = turnCancel
 	c.turnDone = make(chan struct{})
@@ -369,7 +438,8 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		TurnSource:      options.source,
 		CompletionID:    turnID,
 		InstanceID:      turnInstanceID,
-		RequestedModel:  c.model,
+		RequestedModel:  model,
+		StrictModel:     options.strictModel,
 		Filesystem:      c.fs,
 		Messages:        cloneMessages(c.history),
 		HistoryAppend: func(messages []orchestrator.Message) {
@@ -384,6 +454,9 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 			c.syncRuntimeContext(turnID, messages)
 		},
 	}
+	if !options.legacyBackground {
+		req.DetachedTasks = &orchestrator.DetachedHooks{Start: c.startDetached}
+	}
 	if options.prepared != nil {
 		req.DisplayInput = options.prepared.Message
 		req.Attachments = cloneManifests(options.prepared.Manifest)
@@ -396,11 +469,14 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 
 	go func() {
 		var finalText string
+		var terminalType string
 		sink := orchestrator.EventSinkFunc(func(_ context.Context, e orchestrator.Event) error {
 			switch e.Type {
 			case orchestrator.EventTurnCompleted:
+				terminalType = e.Type
 				c.appendTerminalTurn(e, finalText, true, turnID)
 			case orchestrator.EventTurnCancelled, orchestrator.EventTurnFailed:
+				terminalType = e.Type
 				// A cancelled or failed turn never commits text to the
 				// history; only a completed turn does.
 				c.appendTerminalEvent(e, turnID)
@@ -423,11 +499,17 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		_, _ = c.manager.rt.ExecuteTurn(turnCtx, req, sink)
 
 		if c.manager.rt.HasJournal() {
-			c.recoverTerminal(req, finalText)
+			if recovered := c.recoverTerminal(req, finalText); recovered != "" {
+				terminalType = recovered
+			}
 		} else {
 			c.closeTurnWithoutRuntimeTerminal(turnID, "internal_error", "turn ended without a terminal event")
 		}
 		turnCancel()
+		if options.finish != nil {
+			options.finish(turnID, finalText, terminalType)
+		}
+		c.scheduleDeliveries()
 	}()
 
 	return nil
@@ -706,22 +788,42 @@ func (c *Chat) ResolveClientTool(callID, output string, isError bool, actorAPIKe
 	c.controlMu.Lock()
 	defer c.controlMu.Unlock()
 	c.mu.Lock()
-	b := c.broker
-	if b != nil && actorAPIKeyID != c.currentTurnAPIKeyID {
-		c.pendingControlActorAPIKeyID = actorAPIKeyID
+	type candidate struct {
+		broker *clienttools.Broker
+		task   *taskRecord
+	}
+	candidates := []candidate{{broker: c.broker}}
+	for _, task := range c.tasks {
+		if task.broker != nil {
+			candidates = append(candidates, candidate{broker: task.broker, task: task})
+		}
 	}
 	c.mu.Unlock()
-	if b == nil {
-		return fmt.Errorf("%w: no active turn", ErrClientToolNotFound)
-	}
-	err := b.Resolve(callID, output, isError)
-	if err != nil {
+	err := error(clienttools.ErrNotFound)
+	for _, candidate := range candidates {
+		if candidate.broker == nil {
+			continue
+		}
 		c.mu.Lock()
-		if c.pendingControlActorAPIKeyID == actorAPIKeyID {
-			c.pendingControlActorAPIKeyID = ""
+		if candidate.task == nil {
+			c.pendingControlActorAPIKeyID = actorAPIKeyID
+		} else {
+			candidate.task.pendingActorAPIKeyID = actorAPIKeyID
 		}
 		c.mu.Unlock()
+		err = candidate.broker.Resolve(callID, output, isError)
+		c.mu.Lock()
+		if candidate.task == nil {
+			c.pendingControlActorAPIKeyID = ""
+		} else {
+			candidate.task.pendingActorAPIKeyID = ""
+		}
+		c.mu.Unlock()
+		if !errors.Is(err, clienttools.ErrNotFound) {
+			break
+		}
 	}
+
 	switch {
 	case errors.Is(err, clienttools.ErrNotFound):
 		return fmt.Errorf("%w: call_id %s", ErrClientToolNotFound, callID)
@@ -863,6 +965,19 @@ func (c *Chat) appendEventLocked(e orchestrator.Event, turnID string) int64 {
 	c.nextSeq++
 	e.ChatID = c.chatID
 	e.ProjectID = c.projectID
+	if strings.HasPrefix(e.Type, "task.") {
+		taskID, _ := e.Payload["task_id"].(string)
+		if task := c.tasks[taskID]; task != nil && task.executionCtx != nil {
+			identity, _ := auth.IdentityFromContext(task.executionCtx)
+			e.APIKeyID = identity.KeyID
+			if e.Type == "task.event" && e.Payload["event_type"] == orchestrator.EventAgentToolResult {
+				e.ActorAPIKeyID = task.pendingActorAPIKeyID
+				task.pendingActorAPIKeyID = ""
+			} else if e.Type != "task.started" && e.Type != "task.event" {
+				e.ActorAPIKeyID = task.actorAPIKeyID
+			}
+		}
+	}
 	if e.APIKeyID == "" {
 		e.APIKeyID = c.currentTurnAPIKeyID
 	}

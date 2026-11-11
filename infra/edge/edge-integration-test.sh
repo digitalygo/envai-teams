@@ -282,7 +282,7 @@ module_version() { printf '%s\n' "${build_info}" | awk -v m="$1" '$1=="dep" && $
 require_eq "$(module_version github.com/caddyserver/caddy/v2)" "${expected_caddy}" "caddy module version matches infra/edge/go.mod (${expected_caddy})"
 require_ge "$(module_version github.com/go-jose/go-jose/v4)" "v4.1.6" "go-jose/v4 is not older than v4.1.6"
 require_ge "$(module_version golang.org/x/crypto)" "v0.55.0" "x/crypto is not older than v0.55.0"
-require_ge "$(module_version golang.org/x/net)" "v0.60.0" "x/net is not older than v0.60.0"
+require_ge "$(module_version golang.org/x/net)" "v0.62.0" "x/net is not older than v0.62.0"
 require_ge "$(module_version golang.org/x/text)" "v0.39.0" "x/text is not older than v0.39.0"
 require_ge "$(module_version google.golang.org/grpc)" "v1.83.2" "grpc is not older than v1.83.2"
 

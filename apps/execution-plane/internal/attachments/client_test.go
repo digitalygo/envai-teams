@@ -38,6 +38,31 @@ func TestPrepareValidatesAuthorityAndManifest(t *testing.T) {
 	}
 }
 
+func TestPrepareBindsStrictModelPolicyToAcceptedResponse(t *testing.T) {
+	for _, echoed := range []bool{false, true} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var request Request
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Fatal(err)
+			}
+			if !request.StrictModel {
+				t.Error("strict policy was omitted from preparation request")
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": Prepared{ProjectID: "prj_test", APIKeyID: "key_test", StrictModel: echoed, InputID: "input", TurnID: "turn", Message: "Read", Input: "Read", Accepted: true}})
+		}))
+		client := NewClient(server.URL, "fixture-token")
+		prepared, err := client.Prepare(context.Background(), Request{ProjectID: "prj_test", APIKeyID: "key_test", StrictModel: true, Message: "Read", Key: "stable"})
+		server.Close()
+		if echoed {
+			if err != nil || !prepared.StrictModel || !prepared.Accepted {
+				t.Fatalf("matching accepted policy = %+v %v", prepared, err)
+			}
+		} else if err == nil || err.Error() != "attachment_model_policy_mismatch" {
+			t.Fatalf("accepted policy downgrade = %+v %v", prepared, err)
+		}
+	}
+}
+
 func TestPrepareFailsClosedWithoutLeakingProviderBodies(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -111,16 +136,16 @@ func TestPreparationTransportErrorsFailClosed(t *testing.T) {
 }
 
 func TestRetryKeepsPersistedProjectKeyAttribution(t *testing.T) {
-	request := Request{ProjectID: "prj_test", APIKeyID: "key_retry", WorkspaceID: "wsp_test", ChatID: "cht_test", Message: "Read", IDs: []string{"file"}, Key: "same-input"}
+	request := Request{StrictModel: true, NativeTasks: true, ProjectID: "prj_test", APIKeyID: "key_retry", WorkspaceID: "wsp_test", ChatID: "cht_test", Message: "Read", IDs: []string{"file"}, Key: "same-input"}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var got Request
 		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
 			t.Fatal(err)
 		}
-		if got.APIKeyID != "key_retry" {
+		if got.APIKeyID != "key_retry" || !got.StrictModel || !got.NativeTasks {
 			t.Fatalf("request api_key_id = %q", got.APIKeyID)
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": Prepared{ProjectID: request.ProjectID, APIKeyID: "key_original", InputID: "input", TurnID: "turn", Message: request.Message, Input: "prepared", Manifest: []Manifest{{ID: "file", Revision: 1, SHA256: strings.Repeat("a", 64)}}}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": Prepared{StrictModel: true, NativeTasks: true, ProjectID: request.ProjectID, APIKeyID: "key_original", InputID: "input", TurnID: "turn", Message: request.Message, Input: "prepared", Manifest: []Manifest{{ID: "file", Revision: 1, SHA256: strings.Repeat("a", 64)}}}})
 	}))
 	defer server.Close()
 	prepared, err := NewClient(server.URL, "fixture-token").Prepare(context.Background(), request)
@@ -244,5 +269,36 @@ func TestNativeFilesFiltersLegacyManifests(t *testing.T) {
 	files := NativeFiles("prj_test", "key_original", "workspace", "chat", "input", manifest)
 	if len(files) != 1 || files[0].ProjectID != "prj_test" || files[0].OriginAPIKeyID != "key_original" || files[0].AttachmentID != "native" || files[0].ChatID != "chat" || files[0].InputID != "input" {
 		t.Fatalf("files = %+v", files)
+	}
+}
+
+func TestPrepareBindsNativeTasksPolicyToAcceptedResponse(t *testing.T) {
+	for _, requested := range []bool{false, true} {
+		for _, echoed := range []bool{false, true} {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+					return
+				}
+				native, present := body["native_tasks"]
+				if requested && (!present || native != true) {
+					t.Error("native policy missing")
+				}
+				if !requested && present {
+					t.Error("legacy policy must omit false for old control-plane compatibility")
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": Prepared{ProjectID: "prj_test", APIKeyID: "key_test", NativeTasks: echoed, InputID: "input", TurnID: "turn", Message: "Read", Input: "Read", Accepted: true}})
+			}))
+			prepared, err := NewClient(server.URL, "fixture-token").Prepare(context.Background(), Request{ProjectID: "prj_test", APIKeyID: "key_test", NativeTasks: requested, Message: "Read", Key: "stable"})
+			server.Close()
+			if requested == echoed {
+				if err != nil || prepared.NativeTasks != requested || !prepared.Accepted {
+					t.Fatalf("matching policy=%+v %v", prepared, err)
+				}
+			} else if err == nil || err.Error() != "attachment_execution_policy_mismatch" {
+				t.Fatalf("mismatched policy=%+v %v", prepared, err)
+			}
+		}
 	}
 }

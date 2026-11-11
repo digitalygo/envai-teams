@@ -52,8 +52,8 @@ func expectJournalAccept(db pgxmock.PgxPoolIface, record Record) {
 	db.ExpectQuery(regexp.QuoteMeta(`SELECT k.id FROM api_keys k JOIN projects p ON p.id=k.project_id JOIN companies co ON co.id=p.company_id WHERE k.id=$1 AND k.project_id=$2 AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp()) AND p.deleted_at IS NULL AND co.deleted_at IS NULL`)).
 		WithArgs(record.APIKeyID, record.ProjectID).
 		WillReturnRows(pgxmock.NewRows([]string{"id"}).AddRow(record.APIKeyID))
-	db.ExpectExec(regexp.QuoteMeta(`INSERT INTO execution_turn_journal(turn_id,chat_id,project_id,api_key_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,completion_payload,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,1,clock_timestamp()+interval '90 seconds','running',$8,$9,clock_timestamp(),clock_timestamp())`)).
-		WithArgs(record.ID, record.ChatID, record.ProjectID, record.APIKeyID, record.WorkspaceID, record.TeamID, pgxmock.AnyArg(), record.StartedAt, pgxmock.AnyArg()).
+	db.ExpectExec(regexp.QuoteMeta(`INSERT INTO execution_turn_journal(turn_id,chat_id,project_id,api_key_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,completion_payload,execution_kind,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,1,clock_timestamp()+interval '90 seconds','running',$8,$9,$10,clock_timestamp(),clock_timestamp())`)).
+		WithArgs(record.ID, record.ChatID, record.ProjectID, record.APIKeyID, record.WorkspaceID, record.TeamID, pgxmock.AnyArg(), record.StartedAt, pgxmock.AnyArg(), "turn").
 		WillReturnResult(pgconn.NewCommandTag("INSERT 0 1"))
 	db.ExpectExec(regexp.QuoteMeta(`INSERT INTO ai_usage_scopes(id,project_id,api_key_id,workspace_id,origin_type,origin_id,chat_id,status,revision,created_at,updated_at) VALUES($1,$2,$3,$4,'turn',$5,$6,'open',1,clock_timestamp(),clock_timestamp())`)).
 		WithArgs(pgxmock.AnyArg(), record.ProjectID, record.APIKeyID, record.WorkspaceID, record.ID, record.ChatID).
@@ -114,8 +114,8 @@ func TestJournalAcceptInputKeepsPersistedProjectKey(t *testing.T) {
 	db.ExpectExec(regexp.QuoteMeta(`INSERT INTO chat_contexts(project_id,workspace_id,chat_id,context,updated_at) VALUES($1,$2,$3,$4,clock_timestamp()) ON CONFLICT(chat_id) DO UPDATE SET context=EXCLUDED.context,updated_at=EXCLUDED.updated_at WHERE chat_contexts.project_id=EXCLUDED.project_id AND chat_contexts.workspace_id=EXCLUDED.workspace_id`)).
 		WithArgs(record.ProjectID, record.WorkspaceID, record.ChatID, []byte("context")).
 		WillReturnResult(pgconn.NewCommandTag("INSERT 0 1"))
-	db.ExpectExec(regexp.QuoteMeta(`INSERT INTO execution_turn_journal(turn_id,chat_id,project_id,api_key_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,completion_payload,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,1,clock_timestamp()+interval '90 seconds','running',$8,$9,clock_timestamp(),clock_timestamp())`)).
-		WithArgs(record.ID, record.ChatID, record.ProjectID, record.APIKeyID, record.WorkspaceID, record.TeamID, pgxmock.AnyArg(), record.StartedAt, pgxmock.AnyArg()).
+	db.ExpectExec(regexp.QuoteMeta(`INSERT INTO execution_turn_journal(turn_id,chat_id,project_id,api_key_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,completion_payload,execution_kind,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,1,clock_timestamp()+interval '90 seconds','running',$8,$9,$10,clock_timestamp(),clock_timestamp())`)).
+		WithArgs(record.ID, record.ChatID, record.ProjectID, record.APIKeyID, record.WorkspaceID, record.TeamID, pgxmock.AnyArg(), record.StartedAt, pgxmock.AnyArg(), "turn").
 		WillReturnResult(pgconn.NewCommandTag("INSERT 0 1"))
 	db.ExpectExec(regexp.QuoteMeta(`INSERT INTO ai_usage_scopes(id,project_id,api_key_id,workspace_id,origin_type,origin_id,chat_id,status,revision,created_at,updated_at) VALUES($1,$2,$3,$4,'turn',$5,$6,'open',1,clock_timestamp(),clock_timestamp())`)).
 		WithArgs(pgxmock.AnyArg(), record.ProjectID, record.APIKeyID, record.WorkspaceID, record.ID, record.ChatID).
@@ -209,8 +209,8 @@ func TestJournalRecoverEmptySpoolChecksExpiredProjectScope(t *testing.T) {
 	t.Parallel()
 	db, journal := newMockJournal(t)
 	db.ExpectBegin()
-	db.ExpectQuery(regexp.QuoteMeta(`SELECT turn_id,project_id,api_key_id,claim_token,fence,completion_payload FROM execution_turn_journal WHERE status='running' AND lease_expires_at<=clock_timestamp() ORDER BY lease_expires_at,turn_id LIMIT 100`)).
-		WillReturnRows(pgxmock.NewRows([]string{"turn_id", "project_id", "api_key_id", "claim_token", "fence", "completion_payload"}))
+	db.ExpectQuery(regexp.QuoteMeta(`SELECT turn_id,project_id,api_key_id,claim_token,fence,completion_payload,execution_kind FROM execution_turn_journal WHERE status='running' AND lease_expires_at<=clock_timestamp() ORDER BY lease_expires_at,turn_id LIMIT 100`)).
+		WillReturnRows(pgxmock.NewRows([]string{"turn_id", "project_id", "api_key_id", "claim_token", "fence", "completion_payload", "execution_kind"}))
 	db.ExpectRollback()
 	if err := journal.Recover(context.Background()); err != nil {
 		t.Fatal(err)
@@ -310,18 +310,18 @@ func TestJournalFinishKeepsProjectKeyAcrossTerminalWrite(t *testing.T) {
 	terminal := terminalFixture(record, claim)
 
 	db.ExpectBegin()
-	db.ExpectQuery(regexp.QuoteMeta(`SELECT claim_token,fence,status FROM execution_turn_journal WHERE turn_id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND chat_id=$5 AND team_id=$6 FOR UPDATE`)).
+	db.ExpectQuery(regexp.QuoteMeta(`SELECT claim_token,fence,status,execution_kind FROM execution_turn_journal WHERE turn_id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND chat_id=$5 AND team_id=$6 FOR UPDATE`)).
 		WithArgs(claim.TurnID, record.ProjectID, record.APIKeyID, record.WorkspaceID, record.ChatID, record.TeamID).
-		WillReturnRows(pgxmock.NewRows([]string{"claim_token", "fence", "status"}).AddRow(claim.Token, claim.Fence, "running"))
+		WillReturnRows(pgxmock.NewRows([]string{"claim_token", "fence", "status", "execution_kind"}).AddRow(claim.Token, claim.Fence, "running", "turn"))
 	db.ExpectQuery(regexp.QuoteMeta(`SELECT lease_expires_at>clock_timestamp() FROM execution_turn_journal WHERE turn_id=$1 AND project_id=$2 AND api_key_id=$3`)).
 		WithArgs(claim.TurnID, record.ProjectID, record.APIKeyID).
 		WillReturnRows(pgxmock.NewRows([]string{"live"}).AddRow(true))
 	db.ExpectRollback()
 
 	db.ExpectBegin()
-	db.ExpectQuery(regexp.QuoteMeta(`SELECT claim_token,fence,status,terminal_payload FROM execution_turn_journal WHERE turn_id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND chat_id=$5 AND team_id=$6 FOR UPDATE`)).
+	db.ExpectQuery(regexp.QuoteMeta(`SELECT claim_token,fence,status,terminal_payload,execution_kind FROM execution_turn_journal WHERE turn_id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND chat_id=$5 AND team_id=$6 FOR UPDATE`)).
 		WithArgs(claim.TurnID, record.ProjectID, record.APIKeyID, record.WorkspaceID, record.ChatID, record.TeamID).
-		WillReturnRows(pgxmock.NewRows([]string{"claim_token", "fence", "status", "terminal_payload"}).AddRow(claim.Token, claim.Fence, "running", nil))
+		WillReturnRows(pgxmock.NewRows([]string{"claim_token", "fence", "status", "terminal_payload", "execution_kind"}).AddRow(claim.Token, claim.Fence, "running", nil, "turn"))
 	db.ExpectQuery(regexp.QuoteMeta(`SELECT lease_expires_at>clock_timestamp() FROM execution_turn_journal WHERE turn_id=$1 AND project_id=$2 AND api_key_id=$3`)).
 		WithArgs(claim.TurnID, record.ProjectID, record.APIKeyID).
 		WillReturnRows(pgxmock.NewRows([]string{"live"}).AddRow(true))
@@ -349,7 +349,7 @@ func TestJournalFinishKeepsProjectKeyAcrossTerminalWrite(t *testing.T) {
 
 func expectExpiredJournalRow(db pgxmock.PgxPoolIface, rows *pgxmock.Rows) {
 	db.ExpectBegin()
-	db.ExpectQuery(regexp.QuoteMeta(`SELECT turn_id,project_id,api_key_id,claim_token,fence,completion_payload FROM execution_turn_journal WHERE status='running' AND lease_expires_at<=clock_timestamp() ORDER BY lease_expires_at,turn_id LIMIT 100`)).
+	db.ExpectQuery(regexp.QuoteMeta(`SELECT turn_id,project_id,api_key_id,claim_token,fence,completion_payload,execution_kind FROM execution_turn_journal WHERE status='running' AND lease_expires_at<=clock_timestamp() ORDER BY lease_expires_at,turn_id LIMIT 100`)).
 		WillReturnRows(rows)
 	db.ExpectRollback()
 }
@@ -388,7 +388,7 @@ func TestJournalRecoverExpiredSkipsRecordWithoutProvenance(t *testing.T) {
 	db, journal := newMockJournal(t)
 	claim := Claim{TurnID: "cmpl_legacy", ProjectID: "prj_project", APIKeyID: "key_key", Token: "claim_test", Fence: 4}
 	legacy := []byte(`{"ID":"cmpl_legacy","WorkspaceID":"wsp_workspace","ChatID":"cht_chat","TeamID":"team_team","StartedAt":"2026-01-01T00:00:00Z","Status":"running","CostUnknown":true}`)
-	expectExpiredJournalRow(db, pgxmock.NewRows([]string{"turn_id", "project_id", "api_key_id", "claim_token", "fence", "completion_payload"}).AddRow(claim.TurnID, claim.ProjectID, claim.APIKeyID, claim.Token, claim.Fence, legacy))
+	expectExpiredJournalRow(db, pgxmock.NewRows([]string{"turn_id", "project_id", "api_key_id", "claim_token", "fence", "completion_payload", "execution_kind"}).AddRow(claim.TurnID, claim.ProjectID, claim.APIKeyID, claim.Token, claim.Fence, legacy, "turn"))
 	err := journal.Recover(context.Background())
 	if err == nil || !strings.Contains(err.Error(), claim.TurnID) || !strings.Contains(err.Error(), "provenance") {
 		t.Fatalf("missing provenance was not reported as observable error: %v", err)
@@ -405,7 +405,7 @@ func TestJournalRecoverExpiredSkipsForeignRecordProvenance(t *testing.T) {
 	record := journalRecordFixture()
 	record.ID = claim.TurnID
 	record.ProjectID = "prj_other"
-	expectExpiredJournalRow(db, pgxmock.NewRows([]string{"turn_id", "project_id", "api_key_id", "claim_token", "fence", "completion_payload"}).AddRow(claim.TurnID, claim.ProjectID, claim.APIKeyID, claim.Token, claim.Fence, mustJSON(record)))
+	expectExpiredJournalRow(db, pgxmock.NewRows([]string{"turn_id", "project_id", "api_key_id", "claim_token", "fence", "completion_payload", "execution_kind"}).AddRow(claim.TurnID, claim.ProjectID, claim.APIKeyID, claim.Token, claim.Fence, mustJSON(record), "turn"))
 	err := journal.Recover(context.Background())
 	if err == nil || !strings.Contains(err.Error(), claim.TurnID) || !strings.Contains(err.Error(), "provenance") {
 		t.Fatalf("foreign record provenance was not reported as observable error: %v", err)
@@ -423,7 +423,7 @@ func TestJournalRecoverExpiredSkipsForeignKeyProvenance(t *testing.T) {
 	record.ID = claim.TurnID
 	record.ProjectID = claim.ProjectID
 	record.APIKeyID = "key_other"
-	expectExpiredJournalRow(db, pgxmock.NewRows([]string{"turn_id", "project_id", "api_key_id", "claim_token", "fence", "completion_payload"}).AddRow(claim.TurnID, claim.ProjectID, claim.APIKeyID, claim.Token, claim.Fence, mustJSON(record)))
+	expectExpiredJournalRow(db, pgxmock.NewRows([]string{"turn_id", "project_id", "api_key_id", "claim_token", "fence", "completion_payload", "execution_kind"}).AddRow(claim.TurnID, claim.ProjectID, claim.APIKeyID, claim.Token, claim.Fence, mustJSON(record), "turn"))
 	err := journal.Recover(context.Background())
 	if err == nil || !strings.Contains(err.Error(), claim.TurnID) || !strings.Contains(err.Error(), "provenance") {
 		t.Fatalf("foreign key provenance was not reported as observable error: %v", err)
@@ -442,9 +442,9 @@ func TestJournalRecoverExpiredSkipsMissingAPIKeyRecordAndRecoversValidTurn(t *te
 	missingKeyRecord.ProtocolVersion = 0
 	validRecord := journalRecordFixture()
 	validClaim := Claim{TurnID: validRecord.ID, ProjectID: validRecord.ProjectID, APIKeyID: validRecord.APIKeyID, Token: "claim_valid", Fence: 4, ProtocolVersion: protocol.Current}
-	rows := pgxmock.NewRows([]string{"turn_id", "project_id", "api_key_id", "claim_token", "fence", "completion_payload"}).
-		AddRow(missingKeyClaim.TurnID, missingKeyClaim.ProjectID, missingKeyClaim.APIKeyID, missingKeyClaim.Token, missingKeyClaim.Fence, mustJSON(missingKeyRecord)).
-		AddRow(validClaim.TurnID, validClaim.ProjectID, validClaim.APIKeyID, validClaim.Token, validClaim.Fence, mustJSON(validRecord))
+	rows := pgxmock.NewRows([]string{"turn_id", "project_id", "api_key_id", "claim_token", "fence", "completion_payload", "execution_kind"}).
+		AddRow(missingKeyClaim.TurnID, missingKeyClaim.ProjectID, missingKeyClaim.APIKeyID, missingKeyClaim.Token, missingKeyClaim.Fence, mustJSON(missingKeyRecord), "turn").
+		AddRow(validClaim.TurnID, validClaim.ProjectID, validClaim.APIKeyID, validClaim.Token, validClaim.Fence, mustJSON(validRecord), "turn")
 	expectExpiredJournalRow(db, rows)
 	expectExpiredTurnRecoveryWithoutSpool(db, validClaim, validRecord)
 	err := journal.Recover(context.Background())
@@ -464,9 +464,9 @@ func TestJournalRecoverExpiredSkipsLegacyRecordAndRecoversValidTurn(t *testing.T
 	legacyPayload := []byte(`{"ID":"cmpl_legacy","WorkspaceID":"wsp_workspace","ChatID":"cht_chat","TeamID":"team_team","StartedAt":"2026-01-01T00:00:00Z","Status":"running","CostUnknown":true}`)
 	validRecord := journalRecordFixture()
 	validClaim := Claim{TurnID: validRecord.ID, ProjectID: validRecord.ProjectID, APIKeyID: validRecord.APIKeyID, Token: "claim_valid", Fence: 4, ProtocolVersion: protocol.Current}
-	rows := pgxmock.NewRows([]string{"turn_id", "project_id", "api_key_id", "claim_token", "fence", "completion_payload"}).
-		AddRow(legacy.TurnID, legacy.ProjectID, legacy.APIKeyID, legacy.Token, legacy.Fence, legacyPayload).
-		AddRow(validClaim.TurnID, validClaim.ProjectID, validClaim.APIKeyID, validClaim.Token, validClaim.Fence, mustJSON(validRecord))
+	rows := pgxmock.NewRows([]string{"turn_id", "project_id", "api_key_id", "claim_token", "fence", "completion_payload", "execution_kind"}).
+		AddRow(legacy.TurnID, legacy.ProjectID, legacy.APIKeyID, legacy.Token, legacy.Fence, legacyPayload, "turn").
+		AddRow(validClaim.TurnID, validClaim.ProjectID, validClaim.APIKeyID, validClaim.Token, validClaim.Fence, mustJSON(validRecord), "turn")
 	expectExpiredJournalRow(db, rows)
 	expectExpiredTurnRecoveryWithoutSpool(db, validClaim, validRecord)
 	err := journal.Recover(ctx)
@@ -485,9 +485,9 @@ func TestJournalRecoverExpiredSkipsUnreadableRecordAndContinues(t *testing.T) {
 	corrupt := Claim{TurnID: "cmpl_corrupt", ProjectID: "prj_project", APIKeyID: "key_key", Token: "claim_corrupt", Fence: 4}
 	validRecord := journalRecordFixture()
 	validClaim := Claim{TurnID: validRecord.ID, ProjectID: validRecord.ProjectID, APIKeyID: validRecord.APIKeyID, Token: "claim_valid", Fence: 4, ProtocolVersion: protocol.Current}
-	rows := pgxmock.NewRows([]string{"turn_id", "project_id", "api_key_id", "claim_token", "fence", "completion_payload"}).
-		AddRow(corrupt.TurnID, corrupt.ProjectID, corrupt.APIKeyID, corrupt.Token, corrupt.Fence, []byte("{invalid")).
-		AddRow(validClaim.TurnID, validClaim.ProjectID, validClaim.APIKeyID, validClaim.Token, validClaim.Fence, mustJSON(validRecord))
+	rows := pgxmock.NewRows([]string{"turn_id", "project_id", "api_key_id", "claim_token", "fence", "completion_payload", "execution_kind"}).
+		AddRow(corrupt.TurnID, corrupt.ProjectID, corrupt.APIKeyID, corrupt.Token, corrupt.Fence, []byte("{invalid"), "turn").
+		AddRow(validClaim.TurnID, validClaim.ProjectID, validClaim.APIKeyID, validClaim.Token, validClaim.Fence, mustJSON(validRecord), "turn")
 	expectExpiredJournalRow(db, rows)
 	expectExpiredTurnRecoveryWithoutSpool(db, validClaim, validRecord)
 	err := journal.Recover(ctx)
@@ -507,9 +507,9 @@ func TestJournalRecoverExpiredContinuesAfterTurnRecoveryFailure(t *testing.T) {
 	firstClaim := Claim{TurnID: first.ID, ProjectID: first.ProjectID, APIKeyID: first.APIKeyID, Token: "claim_first", Fence: 4, ProtocolVersion: protocol.Current}
 	second := journalRecordFixture()
 	secondClaim := Claim{TurnID: second.ID, ProjectID: second.ProjectID, APIKeyID: second.APIKeyID, Token: "claim_second", Fence: 4, ProtocolVersion: protocol.Current}
-	rows := pgxmock.NewRows([]string{"turn_id", "project_id", "api_key_id", "claim_token", "fence", "completion_payload"}).
-		AddRow(firstClaim.TurnID, firstClaim.ProjectID, firstClaim.APIKeyID, firstClaim.Token, firstClaim.Fence, mustJSON(first)).
-		AddRow(secondClaim.TurnID, secondClaim.ProjectID, secondClaim.APIKeyID, secondClaim.Token, secondClaim.Fence, mustJSON(second))
+	rows := pgxmock.NewRows([]string{"turn_id", "project_id", "api_key_id", "claim_token", "fence", "completion_payload", "execution_kind"}).
+		AddRow(firstClaim.TurnID, firstClaim.ProjectID, firstClaim.APIKeyID, firstClaim.Token, firstClaim.Fence, mustJSON(first), "turn").
+		AddRow(secondClaim.TurnID, secondClaim.ProjectID, secondClaim.APIKeyID, secondClaim.Token, secondClaim.Fence, mustJSON(second), "turn")
 	expectExpiredJournalRow(db, rows)
 	db.ExpectBegin()
 	db.ExpectQuery(regexp.QuoteMeta(`SELECT claim_token,fence FROM execution_turn_journal WHERE turn_id=$1 AND project_id=$2 AND api_key_id=$3 AND status='running' AND lease_expires_at<=clock_timestamp() FOR UPDATE SKIP LOCKED`)).

@@ -1,0 +1,238 @@
+package chat
+
+import (
+	"context"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
+	"time"
+
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+)
+
+type TaskSnapshot struct {
+	ResultTurnID  string `json:"result_turn_id,omitempty"`
+	TaskID        string `json:"task_id"`
+	OriginTurnID  string `json:"origin_turn_id"`
+	ParentTaskID  string `json:"parent_task_id,omitempty"`
+	TargetChatID  string `json:"target_chat_id,omitempty"`
+	Status        string `json:"status"`
+	Output        string `json:"output,omitempty"`
+	Error         string `json:"error,omitempty"`
+	DeliveryError string `json:"delivery_error,omitempty"`
+}
+
+type taskRecord struct {
+	executionCtx         context.Context
+	actorAPIKeyID        string
+	pendingActorAPIKeyID string
+	suppressNotification bool
+	description          string
+	agentName            string
+	job                  *delegatedJob
+	settled              bool
+	TaskSnapshot
+	broker          *clienttools.Broker
+	cancel          context.CancelFunc
+	cancelWithActor func(string)
+}
+
+func (c *Chat) startDetached(ctx context.Context, task orchestrator.DetachedTask) (orchestrator.DetachedExecution, error) {
+	if err := ctx.Err(); err != nil {
+		return orchestrator.DetachedExecution{}, err
+	}
+	taskCtx, cancel := context.WithCancel(auth.CopyReauthorization(ctx, c.lifecycleCtx))
+	broker := clienttools.NewBroker(c.signer, task.TaskID)
+	c.mu.Lock()
+	job := c.turnJobs[task.OriginTurnID]
+	if job != nil && (job.terminal || !job.running || job.turnID != task.OriginTurnID) {
+		c.mu.Unlock()
+		cancel()
+		return orchestrator.DetachedExecution{}, context.Canceled
+	}
+	if len(c.tasks) >= 10000 {
+		c.mu.Unlock()
+		cancel()
+		return orchestrator.DetachedExecution{}, ErrDeliveryFull
+	}
+	if c.manager.isDraining() || c.invalidated {
+		c.mu.Unlock()
+		cancel()
+		return orchestrator.DetachedExecution{}, ErrDraining
+	}
+	if c.tasks == nil {
+		c.tasks = make(map[string]*taskRecord)
+	}
+	c.tasks[task.TaskID] = &taskRecord{executionCtx: auth.CopyReauthorization(ctx, c.lifecycleCtx), TaskSnapshot: TaskSnapshot{TaskID: task.TaskID, OriginTurnID: task.OriginTurnID, ParentTaskID: task.ParentTaskID, Status: "running"}, broker: broker, cancel: cancel, job: job, description: task.Description, agentName: task.AgentName}
+	if job != nil {
+		job.pending[task.TaskID] = true
+	}
+	c.appendEventLocked(orchestrator.NewEvent("task.started", nil, map[string]any{"task_id": task.TaskID, "origin_turn_id": task.OriginTurnID}), "")
+	c.mu.Unlock()
+	sink := orchestrator.EventSinkFunc(func(_ context.Context, e orchestrator.Event) error {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.tasks[task.TaskID].Status != "running" {
+			return nil
+		}
+		c.appendEventLocked(orchestrator.NewEvent("task.event", e.Agent, map[string]any{"task_id": task.TaskID, "origin_turn_id": task.OriginTurnID, "event_type": e.Type, "event_payload": e.Payload}), "")
+		return nil
+	})
+	return orchestrator.DetachedExecution{Context: taskCtx, Broker: broker, Sink: sink, Finish: func(result orchestrator.DetachedResult) {
+		cancel()
+		cancelBroker(broker)
+		status := "completed"
+		if result.Completion.Status == orchestrator.StatusCanceled {
+			status = "cancelled"
+		} else if result.Completion.Status != orchestrator.StatusSucceeded {
+			status = "failed"
+		}
+		c.finishTask(task.TaskID, status, result.Output, result.Error)
+	}}, nil
+}
+
+func (c *Chat) finishTask(taskID, status, output, message string) {
+	c.finishTaskResult(taskID, status, output, message, "")
+}
+
+func (c *Chat) finishTaskResult(taskID, status, output, message, resultTurnID string) {
+	c.mu.Lock()
+	task := c.tasks[taskID]
+	if task == nil || task.settled {
+		c.mu.Unlock()
+		return
+	}
+	if task.Status == "cancelled" {
+		status = "cancelled"
+	}
+	task.settled = true
+	task.Status, task.Output, task.Error, task.ResultTurnID = status, output, message, resultTurnID
+	origin := task.OriginTurnID
+	c.appendEventLocked(orchestrator.NewEvent("task."+status, nil, map[string]any{"task_id": taskID, "origin_turn_id": origin, "status": status, "output": output, "error": message, "result_turn_id": resultTurnID}), "")
+	c.lastActivity = time.Now()
+	job := task.job
+	suppressNotification := task.suppressNotification
+	if job != nil {
+		delete(job.pending, taskID)
+		job.results = append(job.results, jobChildResult{Delivery: Delivery{EventID: "result_" + taskID, OriginTurnID: origin, TaskID: taskID, Status: status, Output: output}, Error: message, Description: task.description, AgentName: task.agentName})
+	}
+	c.mu.Unlock()
+	if job != nil {
+		c.advanceJob(job)
+		return
+	}
+	if status != "cancelled" && !suppressNotification {
+		if output == "" && message != "" {
+			output = message
+		}
+		_, err := c.deliver(context.Background(), Delivery{EventID: "result_" + taskID, OriginTurnID: origin, TaskID: taskID, Status: status, Output: output}, true)
+		if err != nil {
+			c.mu.Lock()
+			task.DeliveryError = err.Error()
+			c.mu.Unlock()
+		}
+	}
+}
+
+func (c *Chat) Task(taskID string) (TaskSnapshot, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	task, ok := c.tasks[taskID]
+	if !ok {
+		return TaskSnapshot{}, false
+	}
+	return task.TaskSnapshot, true
+}
+
+func (c *Chat) CancelTask(taskID string, subtree bool) bool {
+	ok, _ := c.CancelTaskWithActor(taskID, subtree, "")
+	return ok
+}
+func (c *Chat) CancelTaskWithActor(taskID string, subtree bool, actorAPIKeyID string) (bool, error) {
+	c.deliveryMu.Lock()
+	c.mu.Lock()
+	task, ok := c.tasks[taskID]
+	if !ok {
+		c.mu.Unlock()
+		c.deliveryMu.Unlock()
+		return false, nil
+	}
+	var cancels []context.CancelFunc
+	var descendants []TaskSnapshot
+	for id, candidate := range c.tasks {
+		if id == taskID || (subtree && candidate.ParentTaskID == taskID) {
+			descendants = append(descendants, candidate.TaskSnapshot)
+			candidate.actorAPIKeyID = actorAPIKeyID
+			previousStatus := candidate.Status
+			candidate.Status = "cancelled"
+			if previousStatus == "running" {
+				if candidate.cancelWithActor != nil {
+					taskCancel := candidate.cancelWithActor
+					cancels = append(cancels, func() { taskCancel(actorAPIKeyID) })
+				} else if candidate.cancel != nil {
+					cancels = append(cancels, candidate.cancel)
+				}
+			}
+		}
+	}
+	queued := c.deliveryQueue[:0]
+	for _, id := range c.deliveryQueue {
+		record := c.deliveries[id]
+		cancelled := false
+		for _, descendant := range descendants {
+			if record.delivery.TaskID == descendant.TaskID {
+				cancelled = true
+				break
+			}
+		}
+		if cancelled {
+			record.receipt.Status = "cancelled"
+		} else {
+			queued = append(queued, id)
+		}
+	}
+	c.deliveryQueue = queued
+	_ = task
+	c.mu.Unlock()
+	c.deliveryMu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+	if subtree {
+		for _, descendant := range descendants {
+			if descendant.TargetChatID == "" {
+				continue
+			}
+			target, exists := c.manager.Get(descendant.TargetChatID)
+			if !exists {
+				continue
+			}
+			target.cancelDelegatedJobWithActor(descendant.TaskID, true, actorAPIKeyID)
+			target.mu.Lock()
+			ids := []string{}
+			for id, nested := range target.tasks {
+				if nested.OriginTurnID == descendant.TaskID {
+					ids = append(ids, id)
+				}
+			}
+			target.mu.Unlock()
+			for _, id := range ids {
+				_, _ = target.CancelTaskWithActor(id, true, actorAPIKeyID)
+			}
+		}
+	}
+	return true, nil
+}
+
+func (c *Chat) interruptDetachedTasks() {
+	c.mu.Lock()
+	var cancels []context.CancelFunc
+	for _, task := range c.tasks {
+		if task.Status == "running" && task.cancel != nil {
+			cancels = append(cancels, task.cancel)
+		}
+	}
+	c.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}

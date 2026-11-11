@@ -22,13 +22,13 @@ func (c *Chat) prepareTerminal(event orchestrator.Event) orchestrator.Event {
 	}
 	return event
 }
-func (c *Chat) recoverTerminal(req orchestrator.CompletionRequest, finalText string) {
+func (c *Chat) recoverTerminal(req orchestrator.CompletionRequest, finalText string) string {
 	c.mu.Lock()
 	pending := c.turnInProgress && !c.terminalDone && c.currentTurnID == req.CompletionID
 	inbox := c.deliveryInbox
 	c.mu.Unlock()
 	if !pending || c.manager.isDraining() {
-		return
+		return ""
 	}
 	inbox.Close()
 	for {
@@ -36,7 +36,7 @@ func (c *Chat) recoverTerminal(req orchestrator.CompletionRequest, finalText str
 		pending = c.turnInProgress && !c.terminalDone && c.currentTurnID == req.CompletionID
 		c.mu.Unlock()
 		if !pending || c.manager.isDraining() {
-			return
+			return ""
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		event, err := c.manager.rt.RecoverTerminal(ctx, req)
@@ -45,7 +45,7 @@ func (c *Chat) recoverTerminal(req orchestrator.CompletionRequest, finalText str
 			c.mu.Lock()
 			if !c.terminalForLocked(event, req.CompletionID) {
 				c.mu.Unlock()
-				return
+				return ""
 			}
 			c.ensureTurnStartedLocked(req.CompletionID)
 			c.terminalDone = true
@@ -63,7 +63,7 @@ func (c *Chat) recoverTerminal(req orchestrator.CompletionRequest, finalText str
 			c.mu.Unlock()
 			cancelBroker(broker)
 			c.persistContext(snapshot)
-			return
+			return event.Type
 		}
 		time.Sleep(time.Second)
 	}

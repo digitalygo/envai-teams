@@ -19,6 +19,7 @@ type delegateArgs struct {
 	SubagentType string `json:"subagent_type"`
 	TaskID       string `json:"task_id"`
 	Background   bool   `json:"background"`
+	Scheduling   string `json:"scheduling,omitempty"`
 }
 
 func parseDelegateArgs(raw string) (delegateArgs, error) {
@@ -247,6 +248,9 @@ func (rt *Runtime) startBackgroundDelegate(st *turnState, a delegateArgs) toolRe
 	if err := st.reauthorizeAdmission(); err != nil {
 		return toolResult{content: StructuredToolError("authorization_revoked", "project key is no longer active"), isError: true}
 	}
+	if st.req.DetachedTasks != nil {
+		return rt.startDetachedDelegate(st, a)
+	}
 	member, ok := st.subagentByType(a.SubagentType)
 	if !ok {
 		return toolResult{content: StructuredToolError("unknown_agent", "unknown agent type: "+a.SubagentType), isError: true}
@@ -310,6 +314,7 @@ func (rt *Runtime) startBackgroundDelegate(st *turnState, a delegateArgs) toolRe
 }
 
 type childTask struct {
+	detached    *DetachedTask
 	costs       providerCostState
 	id          string
 	description string
@@ -497,7 +502,7 @@ func (st *turnState) updateActiveTask(taskID, prompt string) (bool, string) {
 		return false, ""
 	}
 	child, ok := st.rt.lookupChild(taskID)
-	if !ok || child.st != st {
+	if !ok || (child.st != st && (child.detached == nil || child.st.req.ProjectID != st.req.ProjectID || child.st.req.WorkspaceID != st.req.WorkspaceID || child.st.req.ChatID != st.req.ChatID)) {
 		return false, ""
 	}
 	if err := child.deliverUpdate(prompt); err != nil {

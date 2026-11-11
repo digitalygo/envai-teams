@@ -31,6 +31,7 @@ Pick the path that matches your role. Both entry guides prepare `BASE_URL` and `
 - [SDK integration](guides/sdk-integration.md) links the TypeScript, Python, Go, and PHP clients and explains how to choose a compatible release.
 - [Chat attachments](guides/chat-attachments.md) covers private original uploads, model input capabilities, authorization, and retention.
 
+- [Phase classification](guides/phase-classification.md) covers authenticated binary workflow decisions, accounting and safe retry boundaries.
 - [Client tools](guides/client-tools.md) covers registering project-scoped tools (`POST /api/v1/tools`), enabling them on agents, verifying EdDSA request signatures against `/.well-known/jwks.json`, and submitting outputs to `/api/v1/atp/v3/chats/{chat_id}/tool-output`.
 - [Shared project skills](guides/project-skills.md) covers managing project-scoped Markdown skills (`/api/v1/projects/{project_id}/skills*` and `/console/skills/`) that are mounted read-only for agents at `/skills/<name>` across all workspaces and teams in the project.
 - [Scenario testing](guides/scenario-testing.md) runs your external application against a local scripted provider with real ATP v3 streaming, signed client tools, child agents and replay checks, without live model keys.

@@ -610,6 +610,8 @@ func TestDecisionsReserveOperationComesFromPersistedPhaseThenPurpose(t *testing.
 		phase    string
 		expected string
 	}{
+		{"classification with phase", "classification", "phase_classification", "inbox", "decisions"},
+		{"classification without phase", "classification", "phase_classification", "", "decisions"},
 		{"wiki inbox classification", "wiki_operation", "classification", "inbox", "inbox"},
 		{"wiki inbox reclassification", "wiki_operation", "reclassification", "inbox", "inbox"},
 		{"turn category query without phase", "turn", "category_query", "", "category_query"},

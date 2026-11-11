@@ -1,0 +1,7 @@
+{
+  "status": "accepted",
+  "occurrence_id": "occ_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+  "chat_id": "cht_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+  "turn_id": "cmpl_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+  "dispatch_mode": "turn_started"
+}

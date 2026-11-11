@@ -192,6 +192,17 @@ final class SourceBindingValidator
             throw new BillingException('billing_source_mismatch', 409);
         }
 
+        if ($invocation->origin_type === 'classification') {
+            $this->assertContextBindings($context);
+            $scope = DB::table('ai_usage_scopes')->where('origin_type', 'classification')->where('origin_id', $invocation->origin_id)
+                ->where('project_id', $context->projectId)->where('api_key_id', $context->apiKeyId)
+                ->where('workspace_id', $context->workspaceId)->where('chat_id', $context->chatId)
+                ->where('status', 'open')->whereNull('close_requested_at')->lockForUpdate()->first();
+            if ($scope === null || $source->claimToken !== null || $source->fence !== null || $context->turnId !== null) {
+                throw new BillingException('billing_source_unbound', 409);
+            }
+        }
+
         if ($source->claimToken !== null) {
             $this->assertClaimProof($context, $source, $invocation);
         }
@@ -432,6 +443,14 @@ final class SourceBindingValidator
             ->where('status', 'running')
             ->lockForUpdate()
             ->first();
+
+        if ($journal !== null && $journal->execution_kind === 'task' && ! DB::table('ai_usage_scopes')
+            ->where('origin_type', 'turn')->where('origin_id', $context->originId)
+            ->where('project_id', $context->projectId)->where('api_key_id', $context->apiKeyId)
+            ->where('workspace_id', $context->workspaceId)->where('chat_id', $context->chatId)
+            ->where('status', 'open')->whereNull('close_requested_at')->lockForUpdate()->exists()) {
+            throw new BillingException('billing_source_unbound', 409);
+        }
 
         if ($journal === null
             || $journal->claim_token !== $source->claimToken

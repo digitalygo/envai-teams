@@ -45,6 +45,21 @@ function openApiResolve(array $document, string $ref): bool
 }
 
 describe('OpenAPI contract', function (): void {
+    it('documents completion numeric page selection in both copies', function (): void {
+        foreach (['docs', 'contracts'] as $copy) {
+            $document = openApiDocument($copy);
+            $parameters = collect($document['paths']['/workspaces/{workspace_id}/chats/{chat_id}/completions']['get']['parameters']);
+            $page = $parameters->firstWhere('name', 'page');
+            $perPage = $parameters->firstWhere('name', 'per_page');
+
+            expect($parameters->where('name', 'page'))->toHaveCount(1)
+                ->and($page['in'])->toBe('query')
+                ->and($page['required'])->toBeFalse()
+                ->and($page['schema'])->toBe(['type' => 'integer', 'minimum' => 1, 'default' => 1])
+                ->and($perPage['schema'])->toBe(['type' => 'integer', 'minimum' => 1, 'maximum' => 100, 'default' => 15]);
+        }
+    });
+
     it('parses both copies and resolves every local reference', function (): void {
         foreach (['docs', 'contracts'] as $copy) {
             $document = openApiDocument($copy);
@@ -541,5 +556,34 @@ it('keeps reported problems optional and exclusive to the wiki operation resourc
             ->and($schemas['PhaseResult']['properties'])->not->toHaveKey('message')
             ->and($schemas['FileOutcome']['properties'])->not->toHaveKey('message')
             ->and($schemas['FileOutcome']['properties'])->not->toHaveKey('error_message');
+    }
+});
+
+it('preserves native tasks cron and billing contracts together', function (): void {
+    foreach (['docs', 'contracts'] as $copy) {
+        $document = openApiDocument($copy);
+        foreach (['/atp/v3/chats/{chat_id}/jobs', '/atp/v3/chats/{chat_id}/classify-choice', '/workspaces/{workspace_id}/crons', '/internal/v1/billing/reservations'] as $path) {
+            expect($document['paths'])->toHaveKey($path);
+        }
+        foreach (['classify-phase', 'classify-choice'] as $operation) {
+            expect($document['paths']['/atp/v3/chats/{chat_id}/'.$operation]['post']['responses']['402']['$ref'])
+                ->toBe('#/components/responses/BillingErrorResponse');
+        }
+        foreach (['InternalBillingReserveRequest', 'InternalBillingSettleRequest', 'InternalBillingReleaseRequest'] as $schema) {
+            expect($document['components']['schemas'][$schema]['properties']['origin_type']['enum'])
+                ->toContain('turn', 'classification', 'wiki_operation');
+        }
+    }
+
+    $events = json_decode(file_get_contents(dirname(OpenApiContractPath::resolve('contracts')).'/events.json') ?: '', true, 512, JSON_THROW_ON_ERROR);
+    $variants = $events['$defs']['Event']['oneOf'];
+    $unknown = array_pop($variants);
+    $known = array_map(fn (array $variant): string => $variant['allOf'][1]['properties']['type']['const'], $variants);
+    $excluded = $unknown['allOf'][1]['not']['properties']['type']['enum'];
+
+    foreach (['task.started', 'task.event', 'task.completed', 'task.failed', 'task.cancelled', 'chat.delivery.queued', 'chat.delivery.delivered', 'chat.cron.wakeup', 'billing.limit_reached', 'billing.credit_exhausted'] as $type) {
+        expect($known)->toContain($type)
+            ->and($excluded)->toContain($type)
+            ->and($events['$defs'])->toHaveKey($type);
     }
 });

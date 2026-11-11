@@ -12,11 +12,13 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chat"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/cron"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/protocol"
 	"github.com/go-chi/chi/v5"
 )
 
 // api carries the chat manager and the auth database into the HTTP handlers.
 type api struct {
+	classifier    *phaseClassifier
 	mgr           *chat.Manager
 	authDB        chatTargetResolver
 	cronClient    *cron.Client
@@ -103,9 +105,11 @@ func parseAfter(r *http.Request) (int64, bool) {
 // messagesChat accepts a user message: it implicitly opens a turn on the
 // chat and answers 202 with the orchestrator completion id of the new turn.
 func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
-	if _, ok := negotiate(w, r, true); !ok {
+	version, ok := negotiate(w, r, true)
+	if !ok {
 		return
 	}
+	nativeTasks := protocol.NativeTasksRequested(r, version)
 	c, ok := a.chatByRequest(w, r)
 	if !ok {
 		return
@@ -114,6 +118,7 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Message     string   `json:"message"`
 		Attachments []string `json:"attachment_ids"`
+		StrictModel bool     `json:"strict_model"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
@@ -142,7 +147,7 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		identity, _ := auth.IdentityFromContext(r.Context())
-		value, err := resolver.Prepare(r.Context(), attachments.Request{ProjectID: identity.ProjectID, APIKeyID: identity.KeyID, WorkspaceID: c.WorkspaceID(), ChatID: c.ChatID(), Message: req.Message, IDs: req.Attachments, Key: r.Header.Get("Idempotency-Key")})
+		value, err := resolver.Prepare(r.Context(), attachments.Request{NativeTasks: nativeTasks, StrictModel: req.StrictModel, ProjectID: identity.ProjectID, APIKeyID: identity.KeyID, WorkspaceID: c.WorkspaceID(), ChatID: c.ChatID(), Message: req.Message, IDs: req.Attachments, Key: r.Header.Get("Idempotency-Key")})
 		if err != nil {
 			var failure *attachments.Error
 			if errors.As(err, &failure) {
@@ -152,16 +157,30 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
+		if value.NativeTasks != nativeTasks {
+			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "native task mode differs from the prepared input policy")
+			return
+		}
+		if value.StrictModel != req.StrictModel {
+			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "strict_model differs from the prepared input policy")
+			return
+		}
 		prepared = &value
 	}
 	var startErr error
 	if prepared != nil && !prepared.Accepted {
-		startErr = c.StartPreparedTurn(r.Context(), *prepared)
+		startErr = c.StartPreparedTurnWithExecutionPolicy(r.Context(), *prepared, req.StrictModel, nativeTasks)
 	} else if prepared == nil {
-		startErr = c.StartTurn(r.Context(), req.Message)
+		startErr = c.StartTurnWithExecutionPolicy(r.Context(), req.Message, req.StrictModel, nativeTasks)
 	}
 	if err := startErr; err != nil {
 		switch {
+		case errors.Is(err, chat.ErrExecutionPolicyConflict):
+			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "native task mode differs from the admitted turn policy")
+		case errors.Is(err, chat.ErrModelPolicyConflict):
+			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "strict_model differs from the admitted turn policy")
+		case errors.Is(err, orchestrator.ErrStrictModelUnavailable):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "strict_model_unavailable", "configured model is unavailable for strict execution")
 		case errors.Is(err, chat.ErrInvalidMessage):
 			writeError(w, http.StatusUnprocessableEntity, "validation_error", "message is required")
 		case errors.Is(err, chat.ErrTurnInProgress):
@@ -473,5 +492,6 @@ func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(CapabilitiesFor(version))
+	nativeTasks := protocol.NativeTasksRequested(r, version)
+	_ = json.NewEncoder(w).Encode(CapabilitiesWithExtensions(version, nativeTasks))
 }

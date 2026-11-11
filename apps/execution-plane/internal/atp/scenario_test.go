@@ -425,6 +425,9 @@ func TestScenarioUnionMatchesCapabilities(t *testing.T) {
 		t.Fatalf("ResolveClientTool() error = %v", err)
 	}
 	waitTerminal(t, h.chat, 1)
+	waitForType(t, h.chat, "task.completed")
+	waitForType(t, h.chat, "chat.delivery.delivered")
+	waitTerminal(t, h.chat, 2)
 
 	h.start(t, "CANCEL please")
 	<-cancelStarted
@@ -432,15 +435,15 @@ func TestScenarioUnionMatchesCapabilities(t *testing.T) {
 		t.Fatalf("CancelTurn() error = %v", err)
 	}
 	close(cancelRelease)
-	waitTerminal(t, h.chat, 2)
-
-	h.start(t, "FAIL please")
 	waitTerminal(t, h.chat, 3)
 
-	h.start(t, strings.Repeat("compaction payload ", 40))
+	h.start(t, "FAIL please")
 	waitTerminal(t, h.chat, 4)
 
-	events := h.chat.Replay(0)
+	h.start(t, strings.Repeat("compaction payload ", 40))
+	waitTerminal(t, h.chat, 5)
+
+	events := append(h.chat.Replay(0), nativeFailureAndCancellationEvents(t)...)
 	validateEvents(t, events)
 
 	emitted := make(map[string]bool)
@@ -452,7 +455,7 @@ func TestScenarioUnionMatchesCapabilities(t *testing.T) {
 	emitted[orchestrator.EventBillingCreditExhausted] = true
 
 	advertised := make(map[string]bool)
-	for _, typ := range gateway.Capabilities().EventTypes {
+	for _, typ := range gateway.CapabilitiesWithExtensions(3, true).EventTypes {
 		advertised[typ] = true
 	}
 	for typ := range emitted {
@@ -465,8 +468,8 @@ func TestScenarioUnionMatchesCapabilities(t *testing.T) {
 			t.Errorf("capabilities advertises %q which the scenario never emitted", typ)
 		}
 	}
-	if len(emitted) != 21 {
-		t.Errorf("scenario union size = %d, want 21", len(emitted))
+	if len(emitted) != 28 {
+		t.Errorf("scenario union size = %d, want 28", len(emitted))
 	}
 }
 
@@ -788,4 +791,56 @@ func clientRequestIDAt(t *testing.T, c *chat.Chat, index int) string {
 	}
 	t.Fatalf("agent.tool.request #%d never appeared", index)
 	return ""
+}
+
+func waitEventCount(t *testing.T, c *chat.Chat, eventType string, count int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(eventsOfType(c.Replay(0), eventType)) >= count {
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatalf("expected%d %s events", count, eventType)
+}
+
+func nativeFailureAndCancellationEvents(t *testing.T) []orchestrator.Event {
+	t.Helper()
+	var events []orchestrator.Event
+	for _, cancelTask := range []bool{false, true} {
+		release := make(chan struct{})
+		var once sync.Once
+		provider := &testProvider{parent: func(call providerCall) (orchestrator.ProviderResponse, error) {
+			first := false
+			once.Do(func() { first = true })
+			if first {
+				return respondToolCalls(delegateToolCall("bg", "work", "work", "researcher", true))(call)
+			}
+			return respondText("final")(call)
+		}, child: func(providerCall) (orchestrator.ProviderResponse, error) {
+			if cancelTask {
+				<-release
+			}
+			return orchestrator.ProviderResponse{}, errors.New("child failure")
+		}}
+		h := newHarness(t, provider, nil)
+		h.start(t, "start")
+		started := waitForType(t, h.chat, "task.started")
+		if cancelTask {
+			taskID, _ := started.Payload["task_id"].(string)
+			if !h.chat.CancelTask(taskID, false) {
+				t.Fatal("native task not found for cancellation")
+			}
+			close(release)
+			waitForType(t, h.chat, "task.cancelled")
+			waitTerminal(t, h.chat, 1)
+		} else {
+			close(release)
+			waitForType(t, h.chat, "task.failed")
+			waitTerminal(t, h.chat, 2)
+		}
+		events = append(events, h.chat.Replay(0)...)
+	}
+	return events
 }

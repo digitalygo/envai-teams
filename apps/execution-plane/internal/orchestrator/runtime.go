@@ -78,6 +78,7 @@ var (
 // workspace-scoped fake filesystem adapter of the chat; when nil the runtime
 // falls back to the adapter installed with SetFilesystem.
 type CompletionRequest struct {
+	DetachedTasks   *DetachedHooks
 	ProtocolVersion int
 	InputID         string
 	ContextSnapshot []byte
@@ -93,6 +94,7 @@ type CompletionRequest struct {
 	TurnSource      string
 	CompletionID    string
 	RequestedModel  string
+	StrictModel     bool
 	InstanceID      string
 	Filesystem      fakesystem.Filesystem
 	Messages        []Message
@@ -134,6 +136,7 @@ type Completion struct {
 	AgentName          string
 	AgentRole          string
 	Model              string
+	ReportedModel      string
 	// SubagentModels collects the effective model of every finished subagent
 	// of the turn (foreground and background), deduplicated, for the
 	// completions.models_subagents column.
@@ -165,6 +168,7 @@ type TeamResolver interface {
 type Runtime struct {
 	journalInterval time.Duration
 	journal         *completions.Journal
+	taskJournal     detachedJournal
 	usageReporter   usage.Reporter
 	wiki            *wiki.Service
 	resolver        TeamResolver
@@ -178,6 +182,7 @@ type Runtime struct {
 	codeExec        CodeExecutor
 	active          map[string]*activeTurn
 	children        map[string]*childTask
+	detachedSlots   map[string]chan struct{}
 	writer          completions.Writer
 	clientReg       clienttools.Registry
 	cronCaller      cron.ToolCaller
@@ -500,7 +505,7 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 		return rt.finish(st, errTurnCancelled)
 	}
 
-	model, err := rt.resolver.ResolveOrchestratorModel(st.ctx, st.req.RequestedModel, team.Orchestrator)
+	model, err := rt.resolveRootModel(st, team.Orchestrator)
 	if err != nil {
 		return rt.finish(st, &codedError{code: "model_resolution_failed", err: err})
 	}

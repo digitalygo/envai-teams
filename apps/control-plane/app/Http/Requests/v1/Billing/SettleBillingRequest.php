@@ -28,7 +28,7 @@ final class SettleBillingRequest extends FormRequest
             'api_key_id' => ['required', 'string', 'max:40'],
             'workspace_id' => ['required', 'string', 'max:40'],
             'chat_id' => ['sometimes', 'nullable', 'string', 'max:40'],
-            'origin_type' => ['required', 'string', 'in:turn,wiki_operation,upload'],
+            'origin_type' => ['required', 'string', 'in:turn,wiki_operation,upload,classification'],
             'origin_id' => ['required', 'string', 'max:80'],
             'claim_token' => ['sometimes', 'nullable', 'string', 'max:80'],
             'claim_fence' => ['sometimes', 'nullable', 'integer', 'min:1'],

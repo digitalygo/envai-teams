@@ -424,7 +424,7 @@ func validateReservation(request ReservationRequest) error {
 		return ErrInvalidResponse
 	}
 	switch request.OriginType {
-	case "turn", "wiki_operation", "upload":
+	case "turn", "wiki_operation", "upload", "classification":
 	default:
 		return ErrInvalidResponse
 	}

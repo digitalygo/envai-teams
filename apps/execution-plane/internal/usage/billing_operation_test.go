@@ -8,6 +8,12 @@ func TestBillingOperationPhasePrecedencePurposeFallbackAndEmpty(t *testing.T) {
 		scope Scope
 		want  string
 	}{
+		{"classification with phase", Scope{OriginType: "classification", Phase: "inbox", Purpose: "phase_classification"}, "decisions"},
+		{"classification without phase", Scope{OriginType: "classification", Purpose: "phase_classification"}, "decisions"},
+		{"wiki phase precedence", Scope{OriginType: "wiki_operation", Phase: "inbox", Purpose: "classification"}, "inbox"},
+		{"wiki purpose fallback", Scope{OriginType: "wiki_operation", Purpose: "classification"}, "classification"},
+		{"turn phase precedence", Scope{OriginType: "turn", Phase: "outbox", Purpose: "category_query"}, "outbox"},
+		{"turn purpose fallback", Scope{OriginType: "turn", Purpose: "category_query"}, "category_query"},
 		{"phase precedence over purpose", Scope{Phase: "inbox", Purpose: "classification"}, "inbox"},
 		{"purpose fallback without phase", Scope{Purpose: "category_query"}, "category_query"},
 		{"empty scope yields empty operation", Scope{}, ""},

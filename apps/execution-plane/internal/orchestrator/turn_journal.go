@@ -10,7 +10,13 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
-func (rt *Runtime) SetJournal(j *completions.Journal) { rt.journal = j }
+func (rt *Runtime) SetJournal(j *completions.Journal) {
+	rt.journal = j
+	rt.taskJournal = nil
+	if j != nil {
+		rt.taskJournal = j
+	}
+}
 func (rt *Runtime) AcceptTurn(ctx context.Context, req CompletionRequest) (*completions.Claim, error) {
 	if req.ProtocolVersion == 0 {
 		req.ProtocolVersion = protocol.Current

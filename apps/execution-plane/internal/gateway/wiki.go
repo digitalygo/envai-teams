@@ -144,27 +144,38 @@ type wikiChatModelCatalog interface {
 }
 
 func wireWiki(ctx context.Context, rt *orchestrator.Runtime, provider MeteredProvider, pool *pgxpool.Pool, contentGuard vfsguard.Locker, billing *billingLedger) (func(), error) {
-	return wireWikiWithModelCatalog(ctx, rt, provider, pool, contentGuard, billing, orchestrator.NewStore(pool))
+	_, stop, err := wireWikiWithUsage(ctx, rt, provider, pool, contentGuard, billing)
+	return stop, err
 }
 
 func wireWikiWithModelCatalog(ctx context.Context, rt *orchestrator.Runtime, provider MeteredProvider, pool *pgxpool.Pool, contentGuard vfsguard.Locker, billing *billingLedger, modelCatalog wikiChatModelCatalog) (func(), error) {
+	_, stop, err := wireWikiWithUsageAndModelCatalog(ctx, rt, provider, pool, contentGuard, billing, modelCatalog)
+	return stop, err
+}
+
+func wireWikiWithUsage(ctx context.Context, rt *orchestrator.Runtime, provider MeteredProvider, pool *pgxpool.Pool, contentGuard vfsguard.Locker, billing *billingLedger) (*usage.DurableRecorder, func(), error) {
+	return wireWikiWithUsageAndModelCatalog(ctx, rt, provider, pool, contentGuard, billing, orchestrator.NewStore(pool))
+}
+
+func wireWikiWithUsageAndModelCatalog(ctx context.Context, rt *orchestrator.Runtime, provider MeteredProvider, pool *pgxpool.Pool, contentGuard vfsguard.Locker, billing *billingLedger, modelCatalog wikiChatModelCatalog) (*usage.DurableRecorder, func(), error) {
 	config, err := wikiConfigFromEnv()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	recorder, stopRecovery, err := wireUsage(ctx, rt, provider, pool, config.ProviderAccount, billing)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !config.Enabled {
-		return stopRecovery, nil
+		return recorder, stopRecovery, nil
 	}
 	if contentGuard == nil {
-		return nil, errors.New("wiki enabled without a workspace content guard")
+		stopRecovery()
+		return nil, nil, errors.New("wiki enabled without a workspace content guard")
 	}
 	if err := validateWikiChatModels(ctx, config, modelCatalog); err != nil {
 		stopRecovery()
-		return nil, err
+		return nil, nil, err
 	}
 	classifier := &wiki.Classifier{Provider: newDecisionsClient(config, recorder, billing), MaxInputBytes: config.MaxInputBytes}
 	service := &wiki.Service{Domain: wiki.NewDomainClient(config.ControlURL, config.ServiceToken), Guard: contentGuard, Classifier: classifier, QueryThreshold: config.QueryThreshold}
@@ -182,7 +193,7 @@ func wireWikiWithModelCatalog(ctx context.Context, rt *orchestrator.Runtime, pro
 	workerCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); worker.Run(workerCtx) }()
-	return func() {
+	return recorder, func() {
 		defer stopRecovery()
 		cancel()
 		select {

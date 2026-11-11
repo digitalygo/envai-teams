@@ -508,11 +508,27 @@ func (m *Manager) invalidateParent(c *Chat) {
 }
 
 func (c *Chat) cancelActiveTurn() {
+	c.deliveryMu.Lock()
 	c.mu.Lock()
 	cancel := c.turnCancel
+	ids := []string{}
+	for id, task := range c.tasks {
+		if task.Status == "running" {
+			ids = append(ids, id)
+		}
+	}
+	for _, id := range c.deliveryQueue {
+		c.deliveries[id].receipt.Status = "failed"
+		c.deliveries[id].receipt.Error = "chat parent verification unavailable"
+	}
+	c.deliveryQueue = nil
 	c.mu.Unlock()
+	c.deliveryMu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	for _, id := range ids {
+		c.CancelTask(id, true)
 	}
 }
 
@@ -618,6 +634,7 @@ func (m *Manager) InterruptActiveTurns() {
 		go func(c *Chat) {
 			defer wg.Done()
 			c.interruptActiveTurn()
+			c.interruptDetachedTasks()
 		}(c)
 	}
 	wg.Wait()
@@ -639,7 +656,7 @@ func (m *Manager) evictIdle(c *Chat) {
 		return
 	}
 	c.mu.Lock()
-	if c.turnInProgress || time.Since(c.lastActivity) < m.cfg.IdleEvictAfter {
+	if c.turnInProgress || c.hasPendingWorkLocked() || time.Since(c.lastActivity) < m.cfg.IdleEvictAfter {
 		// Busy or active since the timer armed: postpone and re-arm.
 		if c.idleTimer != nil {
 			c.idleTimer.Reset(m.cfg.IdleEvictAfter)

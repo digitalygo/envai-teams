@@ -101,3 +101,18 @@ func TestDecimalAndIDs(t *testing.T) {
 	}
 	_ = time.Now()
 }
+
+func TestClassificationScope(t *testing.T) {
+	scope := testScope()
+	scope.OriginType = "classification"
+	scope.OriginID = "cls_request"
+	scope.Purpose = "phase_classification"
+	recorder := &memoryRecorder{}
+	intent, err := Prepare(WithScope(context.Background(), scope), recorder, "openrouter", "account", "model", "request_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if intent.Scope.OriginType != "classification" || intent.LogicalRequestID != "request_1" {
+		t.Fatal(intent)
+	}
+}
