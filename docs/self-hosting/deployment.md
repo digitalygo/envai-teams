@@ -91,6 +91,7 @@ After running the control-plane Laravel migrations (through `2026_10_20_000007_t
 | `chat_contexts`, `completions`, `ai_invocations`, `ai_usage_scopes`, `execution_turn_journal`, `chat_message_inputs`, `chat_attachments`, `wiki_operations`, `wiki_sources`, `wiki_operation_files`, `wiki_file_attempts` | `SELECT`, `INSERT`, `UPDATE` | Conversation context hydration, metadata-only completion upserts (`ON CONFLICT (id) DO UPDATE`), turn journal leases/fences, chat attachment preparation, managed wiki operations/attempts, and per-invocation usage recovery |
 | `usage_cost_observations`, `wiki_classifications` | `SELECT`, `INSERT` | Append-only provider cost observations and wiki classification records |
 | `wiki_workspace_state` | `SELECT`, `UPDATE` | Managed wiki workspace state updates |
+| `wiki_category_entries` | Column-level `SELECT (workspace_id, type, target_id)` | The `SetFileReportedProblem` guard checks that no RAW reference is already committed before persisting a managed inbox problem; descriptions and table-wide reads remain ungranted |
 
 Apply these grants while connected to the control-plane database after migrations finish and before starting `gateway` replicas:
 
@@ -111,6 +112,7 @@ GRANT SELECT (
 ) ON signing_keys TO :"runtime_role";
 
 GRANT UPDATE (title, updated_at) ON TABLE public.chats TO :"runtime_role";
+GRANT SELECT (workspace_id, type, target_id) ON TABLE public.wiki_category_entries TO :"runtime_role";
 
 GRANT INSERT ON chat_events TO :"runtime_role";
 GRANT SELECT (chat_id, seq) ON chat_events TO :"runtime_role";
@@ -130,7 +132,7 @@ GRANT SELECT, UPDATE ON
 TO :"runtime_role";
 ```
 
-For the full parameterized `psql` provisioning scripts (Session A on the administration database, Session B on the control-plane database, and Session C on the fake-filesystem database, using `\getenv` and `ON_ERROR_STOP=1` so passwords never appear in process arguments), see [docs/envai-aaas-postgres-redis-deployment.md](../envai-aaas-postgres-redis-deployment.md). Because the repository has no automatic grant generator, re-verify the SQL sources in `apps/execution-plane/internal/` whenever a release adds migrations or queries.
+For the full parameterized `psql` provisioning scripts (Session A on the administration database, Session B on the control-plane database, and Session C on the fake-filesystem database, using `\getenv` and `ON_ERROR_STOP=1` so passwords never appear in process arguments), see [docs/envai-aaas-postgres-redis-deployment.md](../envai-aaas-postgres-redis-deployment.md). Because the repository has no automatic grant generator, re-verify the SQL sources in `apps/execution-plane/internal/` whenever a release adds migrations or queries. For `wiki_category_entries`, verify column-level `SELECT` on `workspace_id`, `type`, and `target_id`, while table-wide `SELECT`, access to `description`, and catalog write privileges remain denied. Missing this guard read can turn an otherwise valid `report_problem` into PostgreSQL `42501` and defer the remaining inbox batch.
 
 ## Shared Redis and execution usage recovery
 

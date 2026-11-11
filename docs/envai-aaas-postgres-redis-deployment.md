@@ -91,6 +91,8 @@ Il set sotto è il risultato dell'intersezione tra le query Go reali e le tabell
 | `chat_events` | `INSERT`, `SELECT` di colonna su `chat_id` e `seq` |
 | `completions` | `SELECT`, `INSERT`, `UPDATE` |
 
+Il percorso managed inbox `report_problem` richiede inoltre `SELECT` di colonna su `wiki_category_entries.workspace_id`, `type` e `target_id`: `SetFileReportedProblem` verifica l'assenza di un riferimento RAW già committato. Applicare il grant della Sessione B e verificarlo esplicitamente; la presenza di `SELECT/UPDATE` su `wiki_operation_files.error_message` non copre questa lettura. Non concedere `SELECT` di tabella, accesso a `description` o scritture sul catalogo.
+
 Nessun `CREATE` sullo schema per il ruolo Go e nessun `UPDATE` di tabella intera su `chats`: l'unica scrittura Go sulla tabella è il grant di colonna su `title` e `updated_at`, che alimenta il titolo della chat (evento `chat.title.updated`).
 
 I due `SELECT` servono alla semantica upsert delle scritture Go. `chat_events` scrive con `INSERT ... ON CONFLICT (chat_id, seq) DO NOTHING`: PostgreSQL legge le colonne del conflict target per inferire l'indice, quindi serve `SELECT` di colonna su `chat_id` e `seq`, non un `SELECT` di tabella. `completions` scrive con `INSERT ... ON CONFLICT (id) DO UPDATE` e campi `EXCLUDED`: PostgreSQL richiede `SELECT` sulle colonne referenziate dall'upsert, `id` del conflict target compreso, quindi il set verificato è `SELECT` di tabella, che copre le 15 colonne metadata-only riferite dall'upsert. Il set è stato verificato con un turno reale eseguito in locale su un ruolo limitato dedicato: con i soli privilegi di scrittura la prima esecuzione falliva su entrambe le tabelle, con i due `SELECT` esatti la seconda è passata. Ruoli, segreti e identificatori della prova restano fuori dal repository e non servono in questo documento.
@@ -273,6 +275,7 @@ GRANT SELECT (chat_id, seq) ON chat_events TO :"runtime_role";
 GRANT SELECT, INSERT, UPDATE ON completions TO :"runtime_role";
 
 GRANT UPDATE (title, updated_at) ON TABLE public.chats TO :"runtime_role";
+GRANT SELECT (workspace_id, type, target_id) ON TABLE public.wiki_category_entries TO :"runtime_role";
 ```
 
 Il grant di colonna su `chats` è additivo e idempotente, e va applicato dopo la migration Laravel che aggiunge `title` e prima del deploy del gateway: la migration crea la colonna, il gateway è il primo lettore e scrittore. Non concedere `UPDATE` sull'intera tabella `chats`.
@@ -353,12 +356,13 @@ Verifiche PostgreSQL:
 1. Attributi dei ruoli: `rolsuper`, `rolcreatedb`, `rolcreaterole`, `rolreplication` tutti falsi e `rolcanlogin` vero.
 2. Accesso `PUBLIC` ai database assente.
 3. Matrice dei privilegi con `has_table_privilege` e `has_column_privilege` per ogni tabella del set Go, confrontata con la tabella attesa. Per `chats`, `has_table_privilege(runtime_role, 'chats', 'UPDATE')` deve essere falso e `has_column_privilege(runtime_role, 'chats', 'title', 'UPDATE')` e `has_column_privilege(runtime_role, 'chats', 'updated_at', 'UPDATE')` veri. Per `chat_events`, `has_table_privilege(runtime_role, 'chat_events', 'SELECT')` deve essere falso, `has_column_privilege(runtime_role, 'chat_events', 'chat_id', 'SELECT')` e `has_column_privilege(runtime_role, 'chat_events', 'seq', 'SELECT')` veri. Per `completions`, `has_table_privilege(runtime_role, 'completions', 'SELECT')` vero.
-4. `has_schema_privilege(runtime_role, 'public', 'CREATE')` falso.
-5. Connessione del ruolo Go al database fake filesystem rifiutata e viceversa.
-6. `CREATE TABLE` come ruolo runtime rifiutato con errore di privilegio.
-7. `search_path` include `public` e non è più ampio del necessario.
-8. Owner di `ltree` uguale al ruolo di migrazione fake filesystem.
-9. Conteggio migration Laravel e versione goose coerenti con il rilascio atteso.
+4. Per `wiki_category_entries`, `has_column_privilege` per `SELECT` su `workspace_id`, `type` e `target_id` deve essere vero; `has_table_privilege` per `SELECT`, `SELECT` su `description` e privilegi `INSERT/UPDATE/DELETE` devono restare falsi.
+5. `has_schema_privilege(runtime_role, 'public', 'CREATE')` falso.
+6. Connessione del ruolo Go al database fake filesystem rifiutata e viceversa.
+7. `CREATE TABLE` come ruolo runtime rifiutato con errore di privilegio.
+8. `search_path` include `public` e non è più ampio del necessario.
+9. Owner di `ltree` uguale al ruolo di migrazione fake filesystem.
+10. Conteggio migration Laravel e versione goose coerenti con il rilascio atteso.
 
 Verifiche Redis:
 
@@ -429,6 +433,7 @@ Regole operative:
 - **`permission denied for table X` sul gateway**: grant mancante o tabella nuova non coperta. Rigenerare il set dalle fonti SQL e riapplicare.
 - **`permission denied for table chats` in scrittura sul titolo**: manca il grant di colonna. Riapplicare `GRANT UPDATE (title, updated_at) ON TABLE public.chats TO ...` senza allargare a `UPDATE` di tabella intera.
 - **`permission denied for table chat_events` o `completions` al primo turno reale**: manca il `SELECT` richiesto dalla semantica upsert. Riapplicare `GRANT SELECT (chat_id, seq) ON chat_events` e `GRANT SELECT ON completions`, senza allargare `chat_events` a `SELECT` di tabella.
+- **`internal_error` dopo `report_problem`, con SQLSTATE `42501`**: verificare il `SELECT` delle sole colonne `workspace_id`, `type`, `target_id` di `wiki_category_entries`. Il guard di `SetFileReportedProblem` deve leggerle prima di salvare il messaggio; il permesso sul campo `error_message` da solo non basta. Non rimuovere il guard e non allargare a letture o scritture di tabella intera.
 - **`permission denied for schema public`**: manca `USAGE` sullo schema per il ruolo runtime.
 - **`permission denied for database Y` da Go**: url di connessione che punta al database sbagliato. Il ruolo Go non deve avere accesso cross-database.
 - **Go non si avvia per DDL**: comportamento atteso. Go non migra e non deve avere `CREATE`.

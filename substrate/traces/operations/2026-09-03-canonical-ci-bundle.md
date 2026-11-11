@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-09-03
-updated_at: 2026-10-30
+updated_at: 2026-11-09
 files_edited:
   - .github/CODEOWNERS
   - .github/renovate.json
@@ -23,6 +23,7 @@ files_edited:
   - .github/workflows/execution-plane-ci.yml
   - .github/workflows/release-automation-ci.yml
   - .github/workflows/release.yml
+  - .github/workflows/self-hosted-runner-smoke.yml
   - .github/workflows/trigger-build.yml
   - .github/workflows/.gitkeep
   - .gitignore
@@ -187,7 +188,7 @@ files_edited:
   - apps/control-plane/public/js/filament/support/support.js
   - apps/control-plane/public/js/filament/tables/components/columns/select.js
   - apps/control-plane/public/js/filament/tables/tables.js
-rationale: Implement the canonical Digitalygo CI bundle adapted to the existing alpha/beta/main branches, with separated plane CI pipelines, a collision-safe standalone release engine and its behavior-split tests, a fail-closed docker publish guard, manual trigger, Renovate and CODEOWNERS, validated locally without live automation; follow-up work on 2026-09-03 resolved every uncapped execution-plane golangci-lint finding in code and removed the lint base mechanism so the pinned CI job blocks on full-tree linting; follow-up work on 2026-09-07 implemented the docker publish scan gate with a digest-only build, two blocking Trivy scans on the remote digest and crane promotion of the scanned digest, keeping the fail-closed root Dockerfile prerequisite, the no-dev adaptation, Renovate and the manual trigger unchanged; follow-up work on 2026-09-10 delivered dual-image production publication after the repository rename to digitalygo/1-1-5-envai-aaas, with root Dockerfile.control-plane and Dockerfile.execution-plane built from app-local contexts, parallel digest-only build and scan legs, pair-wide pin preflight and serial promotion, exact version, pin and channel tags, one swarm dispatch and KChat notification, recording v1.0.0-alpha.3 as the first fully scanned and promoted pair while alpha.2 stayed blocked by vulnerability scans before any tag or dispatch; follow-up work on 2026-10-06 aligns module, import, OCI and active documentation identities with digitalygo/envai-teams and records the explicitly authorized verified repo-admin publication path without changing application behavior; subsequent CI maintenance on 2026-10-06 resolves the CommonMark image-scan blocker and remaining dependency advisories, adopts vetted compatible Renovate updates, derives edge provenance expectations from module manifests, and waits for the final compaction snapshot in tests
+rationale: Implement the canonical Digitalygo CI bundle adapted to the existing alpha/beta/main branches, with separated plane CI pipelines, a collision-safe standalone release engine and its behavior-split tests, a fail-closed docker publish guard, manual trigger, Renovate and CODEOWNERS, validated locally without live automation; follow-up work on 2026-09-03 resolved every uncapped execution-plane golangci-lint finding in code and removed the lint base mechanism so the pinned CI job blocks on full-tree linting; follow-up work on 2026-09-07 implemented the docker publish scan gate with a digest-only build, two blocking Trivy scans on the remote digest and crane promotion of the scanned digest, keeping the fail-closed root Dockerfile prerequisite, the no-dev adaptation, Renovate and the manual trigger unchanged; follow-up work on 2026-09-10 delivered dual-image production publication after the repository rename to digitalygo/1-1-5-envai-aaas, with root Dockerfile.control-plane and Dockerfile.execution-plane built from app-local contexts, parallel digest-only build and scan legs, pair-wide pin preflight and serial promotion, exact version, pin and channel tags, one swarm dispatch and KChat notification, recording v1.0.0-alpha.3 as the first fully scanned and promoted pair while alpha.2 stayed blocked by vulnerability scans before any tag or dispatch; follow-up work on 2026-10-06 aligns module, import, OCI and active documentation identities with digitalygo/envai-teams and records the explicitly authorized verified repo-admin publication path without changing application behavior; subsequent CI maintenance on 2026-10-06 resolves the CommonMark image-scan blocker and remaining dependency advisories, adopts vetted compatible Renovate updates, derives edge provenance expectations from module manifests, and waits for the final compaction snapshot in tests; follow-up work on 2026-11-09 adds and verifies a least-privilege manual probe of the dedicated non-root self-hosted runner without moving existing hosted CI jobs
 supporting_docs:
   - /var/home/luca/.hermes/skills/software-development/digitalygo-ci-templates/SKILL.md
   - .github/CONTRIBUTING.md
@@ -224,6 +225,9 @@ supporting_docs:
   - https://github.com/digitalygo/envai-teams/actions/runs/39778031760
   - https://github.com/digitalygo/envai-teams/actions/runs/39778524217
   - https://github.com/digitalygo/envai-teams/releases/tag/v2.0.0-alpha.11
+  - .github/workflows/self-hosted-runner-smoke.yml
+  - https://github.com/digitalygo/envai-teams/actions/runs/42603520926
+  - https://github.com/digitalygo/envai-teams/commit/181b255dd234f4b1b364e0a0285f21ebcd02b4cd
 ---
 
 # Canonical CI bundle for the monorepo
@@ -558,3 +562,32 @@ Phase A explicitly stops before commit, push, workflow execution or beta promoti
 - Hybrid quality judgment PASS and focused read-only security judgment PASS. Remaining advisories are disclosed in the external report.
 - The private Podman adapter stays outside Git. Docker metadata, non-root ownership, read-only operation, noexec/nosuid and capability semantics are retained; artificial tmpfs-size and PID caps are omitted locally as explicitly required. Only synthetic loopback fixtures ran.
 - Task containers and networks are gone. Owned caches, duplicate archives and identified build intermediates were removed; the original tested archive, scanner binary, complete scan reports and small evidence remain for independent readback. Existing unrelated services were not touched.
+
+## Update 2026-11-09: manual self-hosted runner smoke test
+
+### Summary of changes
+
+Published [commit 181b255](https://github.com/digitalygo/envai-teams/commit/181b255dd234f4b1b364e0a0285f21ebcd02b4cd) directly to the resolved default branch `alpha`, adding `.github/workflows/self-hosted-runner-smoke.yml` and extending `.github/scripts/tests/test_workflow_hardening.py`. The single authorized [manual smoke run](https://github.com/digitalygo/envai-teams/actions/runs/42603520926) completed successfully on runner `ci-contabo-01`, ID 138, in organization runner group `ci-contabo`, ID 3.
+
+### Technical reasoning
+
+No existing workflow was an innocuous runner probe: the manual build trigger creates a release-eligible commit, and the dispatchable CI workflows run complete suites. The new workflow accepts only `workflow_dispatch`, declares `permissions: {}`, and performs one bounded local Bash step with no checkout, actions, secrets, network probes, installation, application build, or deployment. Exact runtime checks prove runner name, Linux, x86_64, service username, and non-root execution before reporting Git and Python versions.
+
+The new workflow has its own inventory and strict contract/execution tests. The six existing workflows, all fourteen current `ubuntu-24.04` pins, five setup-go entries, scan gates, and release semantics are unchanged. Earlier thirteen-job trace counts remain historical; the current source is authoritative. The actual script is exercised through temporary command fixtures for success and incorrect identity, root, unset identity, and missing or failing tools.
+
+### Impact assessment
+
+The user explicitly authorized preparation, a normal direct commit/push to `alpha`, and exactly one smoke dispatch. Immediately before publication, the operator verified active `lucanori` membership in `digitalygo/repo-admin`, team ID 17562211, and the applicable active ruleset 13725978 with its existing always-bypass. No force push or repository policy change occurred.
+
+All eleven pre-existing dirty documentation and trace files remain byte-identical and unstaged, as recorded in the ignored `substrate/traces/status/2026-11-09-self-hosted-runner-smoke-test-preexisting-changes.md`. Only the two reviewed implementation files were committed. This audit extension remains local and unstaged rather than causing a second ordinary CI run solely to publish its results.
+
+The push also invoked the unchanged [ordinary CI workflow](https://github.com/digitalygo/envai-teams/actions/runs/42603388098), as disclosed before authorization. All eight jobs passed on the same published SHA, including PHP tests, Pint, Go tests, golangci-lint, debug UI contracts, edge integration, Python automation, and the release check. The release engine reported `released=false` with `reason=no_eligible_commits`; the latest release remains `v2.0.1-alpha.2`, so no new image publication or deployment followed this commit. No existing application job was migrated to the new server, and the smoke probe does not establish container-build or application-dependency readiness. The group policy remains all existing and future private digitalygo repositories, excluding public repositories.
+
+### Validation steps
+
+- Parent-owned Python compilation and the complete release-automation unittest suite pass: 289 cases, including 31 workflow-hardening cases. No test was deleted or skipped.
+- Changed executable Python statements are covered 152/154; the only uncovered new lines are defensive extraction fallbacks. Whole hardening-module coverage is 361/377 statements, displayed as 96 percent. Declarative workflow structure has executable coverage N/A; its actual inline Bash success and failure behavior is tested directly.
+- Actionlint 1.7.12 passes all seven workflows with only the independently verified custom `ci-contabo` label recognized through its narrow unknown-label diagnostic filter. All workflow YAML and Renovate JSON parse; the extracted actual Bash passes shellcheck and `bash -n`; diff whitespace checks pass.
+- Independent quality judgment is PASS, with non-blocking suggestions for future exact-label and failure-suppression mutation assertions. The current workflow has exactly the approved labels and no failure-suppressing configuration. Focused read-only security judgment is PASS with no blocking finding.
+- GitHub job 129113506478 confirms runner ID 138, group ID 3, all four expected labels, successful setup, successful probe, and successful completion against the published SHA. Logs confirm `github-runner`, UID 999, Linux x86_64, Git 2.47.3, Python 3.13.5, and the final success marker.
+- No provider calls, package installation, source checkout, build, deployment, host configuration change, or secret dump was performed by the smoke workflow. Temporary local command fixtures were cleaned up; small coverage evidence remains under `/tmp/envai-teams-runner-smoke-nlMDth9O/`.
