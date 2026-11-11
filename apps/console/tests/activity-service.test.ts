@@ -4,6 +4,7 @@ import {
   activityLogPageSize,
   activityLogsQueryKey,
   activityUsageQueryKey,
+  emptyActivityLogFilters,
   getActivityLogs,
   getActivityUsage,
   type ActivityLogFilters,
@@ -16,7 +17,7 @@ import { setTenancyMock, testCompany, testProject } from './helpers';
 import { logEntry, usageDay } from './overview-fixtures';
 
 const window: ActivityWindow = { from: '2026-10-23', to: '2026-10-23' };
-const filters: ActivityLogFilters = { type: '', apiKeyId: '', chatId: '' };
+const filters: ActivityLogFilters = emptyActivityLogFilters();
 const scope = { companyId: testCompany.id, projectId: testProject.id };
 
 function usagePage(
@@ -77,19 +78,23 @@ describe('activity report query keys', () => {
       'logs',
       window.from,
       window.to,
-      '',
-      '',
+      '[]',
+      '[]',
+      '[]',
       '',
       '1',
     ]);
     expect(key).not.toEqual(activityUsageQueryKey(scope, window));
     expect(activityLogsQueryKey(scope, window, filters, 2)).not.toEqual(key);
     expect(
-      activityLogsQueryKey(scope, window, { ...filters, type: 'turn.completed' }, 1),
+      activityLogsQueryKey(scope, window, { ...filters, types: ['turn.completed'] }, 1),
     ).not.toEqual(key);
-    expect(activityLogsQueryKey(scope, window, { ...filters, apiKeyId: 'key-b' }, 1)).not.toEqual(
-      key,
-    );
+    expect(
+      activityLogsQueryKey(scope, window, { ...filters, workspaceIds: ['wsp-b'] }, 1),
+    ).not.toEqual(key);
+    expect(
+      activityLogsQueryKey(scope, window, { ...filters, apiKeyIds: ['key-b'] }, 1),
+    ).not.toEqual(key);
     expect(activityLogsQueryKey(scope, window, { ...filters, chatId: 'chat-b' }, 1)).not.toEqual(
       key,
     );
@@ -105,6 +110,32 @@ describe('activity report query keys', () => {
     expect(activityLogsQueryKey(scope, { ...window, to: '2026-10-24' }, filters, 1)).not.toEqual(
       key,
     );
+  });
+
+  it('canonicalizes selections so equivalent filters share one stable cache key', () => {
+    const canonical = activityLogsQueryKey(
+      scope,
+      window,
+      {
+        types: ['beta', 'alpha', 'alpha'],
+        workspaceIds: ['wsp-b', 'wsp-a'],
+        apiKeyIds: ['key-a'],
+        chatId: 'chat-a',
+      },
+      1,
+    );
+    const reordered = activityLogsQueryKey(
+      scope,
+      window,
+      {
+        types: ['alpha', 'beta'],
+        workspaceIds: ['wsp-a', 'wsp-b'],
+        apiKeyIds: [' key-a '],
+        chatId: ' chat-a ',
+      },
+      1,
+    );
+    expect(canonical).toEqual(reordered);
   });
 
   it('isolates API-key reports while preserving the unfiltered usage cache key', () => {
@@ -341,7 +372,7 @@ describe('activity logs service', () => {
     expect(activityLogPageSize).toBe(20);
   });
 
-  it('sends all filters as params, encodes the project path and forwards the abort signal', async () => {
+  it('sends plural indexed filters, the chat id and the abort signal without scalar params', async () => {
     const projectId = 'project/?#';
     const mock = createMockApi([
       {
@@ -354,7 +385,12 @@ describe('activity logs service', () => {
     apiClient.defaults.adapter = mock.adapter;
     const get = vi.spyOn(apiClient, 'get');
     const signal = new AbortController().signal;
-    const selected = { type: 'turn.completed', apiKeyId: 'key /?&', chatId: 'chat /?&' };
+    const selected: ActivityLogFilters = {
+      types: ['turn.completed', 'agent.done'],
+      workspaceIds: ['wsp /?&'],
+      apiKeyIds: ['key /?&'],
+      chatId: 'chat /?&',
+    };
 
     await getActivityLogs({ projectId, window, filters: selected, page: 1, signal });
 
@@ -363,15 +399,91 @@ describe('activity logs service', () => {
       to: window.to,
       page: 1,
       per_page: 20,
-      type: selected.type,
-      api_key_id: selected.apiKeyId,
-      chat_id: selected.chatId,
+      'types[0]': 'agent.done',
+      'types[1]': 'turn.completed',
+      'workspace_ids[0]': 'wsp /?&',
+      'api_key_ids[0]': 'key /?&',
+      chat_id: 'chat /?&',
     });
+    expect(mock.requests[0]?.params).not.toHaveProperty('type');
+    expect(mock.requests[0]?.params).not.toHaveProperty('api_key_id');
     expect(headerValue(mock.requests[0]?.headers ?? {}, 'x-envai-project-id')).toBe(projectId);
     expect(get).toHaveBeenCalledWith(
       '/projects/project%2F%3F%23/logs',
       expect.objectContaining({ signal }),
     );
+  });
+
+  it('canonicalizes selections before building stable request params', async () => {
+    const mock = createMockApi([
+      {
+        method: 'get',
+        url: `/projects/${testProject.id}/logs`,
+        status: 200,
+        data: { data: [], meta: { current_page: 1, last_page: 1, per_page: 20, total: 0 } },
+      },
+    ]);
+    apiClient.defaults.adapter = mock.adapter;
+
+    await getActivityLogs({
+      projectId: testProject.id,
+      window,
+      filters: {
+        types: ['beta', ' alpha ', 'beta'],
+        workspaceIds: [],
+        apiKeyIds: [' key-a '],
+        chatId: ' chat-a ',
+      },
+      page: 1,
+    });
+
+    expect(mock.requests[0]?.params).toEqual({
+      from: window.from,
+      to: window.to,
+      page: 1,
+      per_page: 20,
+      'types[0]': 'alpha',
+      'types[1]': 'beta',
+      'api_key_ids[0]': 'key-a',
+      chat_id: 'chat-a',
+    });
+  });
+
+  it.each([
+    { types: Array.from({ length: 51 }, (_, index) => `type.${index}`) },
+    { workspaceIds: Array.from({ length: 51 }, (_, index) => `wsp-${index}`) },
+    { apiKeyIds: Array.from({ length: 51 }, (_, index) => `key-${index}`) },
+  ])('rejects more than fifty values in one dimension %j without a request', async (overrides) => {
+    const get = vi.spyOn(apiClient, 'get');
+    await expect(
+      getActivityLogs({
+        projectId: testProject.id,
+        window,
+        filters: { ...filters, ...overrides },
+        page: 1,
+      }),
+    ).rejects.toMatchObject({ kind: 'validation' });
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { types: ['a'.repeat(81)] },
+    { types: ['  '] },
+    { workspaceIds: ['w'.repeat(31)] },
+    { apiKeyIds: ['k'.repeat(31)] },
+    { apiKeyIds: ['envai_sk_placeholder'] },
+    { chatId: 'c'.repeat(31) },
+  ])('rejects empty, oversized or secret-looking filter values %j', async (overrides) => {
+    const get = vi.spyOn(apiClient, 'get');
+    await expect(
+      getActivityLogs({
+        projectId: testProject.id,
+        window,
+        filters: { ...filters, ...overrides },
+        page: 1,
+      }),
+    ).rejects.toMatchObject({ kind: 'validation' });
+    expect(get).not.toHaveBeenCalled();
   });
 
   it.each([0, -1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1])(

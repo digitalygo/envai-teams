@@ -38,7 +38,7 @@ RUN apt-get update && apt-get upgrade -y \
         php8.5-sqlite3=${PHP_APT_VERSION} \
         php8.5-gd=${PHP_APT_VERSION} \
         php8.5-curl=${PHP_APT_VERSION} \
-        php8.5-mongodb=2.5.3-1+ubuntu24.04.1+deb.sury.org+1 \
+        php8.5-mongodb=2.5.5-1+ubuntu24.04.1+deb.sury.org+1 \
         php8.5-imap=3:1.0.3-2+ubuntu24.04.1+deb.sury.org+1 \
         php8.5-mysql=${PHP_APT_VERSION} \
         php8.5-mbstring=${PHP_APT_VERSION} \

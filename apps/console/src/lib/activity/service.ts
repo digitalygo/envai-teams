@@ -8,6 +8,7 @@ import {
 } from '@/lib/overview/schemas';
 import { managementQueryKey, type TenancyScope } from '@/lib/tenancy/query-keys';
 import { activityMaxWindowDays, summarizeActivity, validateActivityWindow } from './summary';
+import { isSafeReportKeyId } from './url-state';
 
 export type ActivityWindow = {
   from: string;
@@ -15,12 +16,54 @@ export type ActivityWindow = {
 };
 
 export type ActivityLogFilters = {
-  type: string;
-  apiKeyId: string;
+  types: string[];
+  workspaceIds: string[];
+  apiKeyIds: string[];
   chatId: string;
 };
 
 export const activityLogPageSize = 20;
+export const activityFiltersMaxPerDimension = 50;
+export const activityTypeFilterMaxLength = 80;
+export const activityIdFilterMaxLength = 30;
+
+export function emptyActivityLogFilters(): ActivityLogFilters {
+  return { types: [], workspaceIds: [], apiKeyIds: [], chatId: '' };
+}
+
+function sortedUnique(values: string[]): string[] {
+  return [...new Set(values.map((value) => value.trim()))].sort();
+}
+
+export function canonicalActivityLogFilters(filters: ActivityLogFilters): ActivityLogFilters {
+  return {
+    types: sortedUnique(filters.types),
+    workspaceIds: sortedUnique(filters.workspaceIds),
+    apiKeyIds: sortedUnique(filters.apiKeyIds),
+    chatId: filters.chatId.trim(),
+  };
+}
+
+function validFilterValues(values: string[], maxLength: number): boolean {
+  return (
+    values.length <= activityFiltersMaxPerDimension &&
+    values.every((value) => value !== '' && value.length <= maxLength)
+  );
+}
+
+function assertActivityLogFilters(filters: ActivityLogFilters): ActivityLogFilters {
+  const canonical = canonicalActivityLogFilters(filters);
+  if (
+    !validFilterValues(canonical.types, activityTypeFilterMaxLength) ||
+    !validFilterValues(canonical.workspaceIds, activityIdFilterMaxLength) ||
+    !validFilterValues(canonical.apiKeyIds, activityIdFilterMaxLength) ||
+    canonical.apiKeyIds.some((value) => !isSafeReportKeyId(value)) ||
+    canonical.chatId.length > activityIdFilterMaxLength
+  ) {
+    throw new ApiError('validation');
+  }
+  return canonical;
+}
 
 const millisecondsPerDay = 24 * 60 * 60 * 1000;
 
@@ -41,17 +84,29 @@ export function activityLogsQueryKey(
   filters: ActivityLogFilters,
   page: number,
 ) {
+  const canonical = canonicalActivityLogFilters(filters);
   return managementQueryKey(
     scope,
     'activity',
     'logs',
     window.from,
     window.to,
-    filters.type,
-    filters.apiKeyId,
-    filters.chatId,
+    JSON.stringify(canonical.types),
+    JSON.stringify(canonical.workspaceIds),
+    JSON.stringify(canonical.apiKeyIds),
+    canonical.chatId,
     String(page),
   );
+}
+
+function appendFilterParams(
+  params: Record<string, string | number>,
+  name: string,
+  values: string[],
+): void {
+  values.forEach((value, index) => {
+    params[`${name}[${index}]`] = value;
+  });
 }
 
 function assertActivityWindow(window: ActivityWindow): void {
@@ -120,20 +175,18 @@ export async function getActivityLogs(args: {
   if (!Number.isSafeInteger(args.page) || args.page < 1) {
     throw new ApiError('validation');
   }
+  const filters = assertActivityLogFilters(args.filters);
   const params: Record<string, string | number> = {
     from: args.window.from,
     to: args.window.to,
     page: args.page,
     per_page: activityLogPageSize,
   };
-  if (args.filters.type !== '') {
-    params.type = args.filters.type;
-  }
-  if (args.filters.apiKeyId !== '') {
-    params.api_key_id = args.filters.apiKeyId;
-  }
-  if (args.filters.chatId !== '') {
-    params.chat_id = args.filters.chatId;
+  appendFilterParams(params, 'types', filters.types);
+  appendFilterParams(params, 'workspace_ids', filters.workspaceIds);
+  appendFilterParams(params, 'api_key_ids', filters.apiKeyIds);
+  if (filters.chatId !== '') {
+    params.chat_id = filters.chatId;
   }
   return readResource({
     path: `/projects/${encodeURIComponent(args.projectId)}/logs`,

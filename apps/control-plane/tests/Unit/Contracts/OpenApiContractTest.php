@@ -418,19 +418,37 @@ function openApiContractPath(string $uri): string
     return '/'.ltrim($path, '/');
 }
 
-it('documents both log representations and the complete retained metadata analytics contract', function (): void {
+it('documents every log representation, the multiselect filters and the retained metadata analytics contract', function (): void {
     foreach (['docs', 'contracts'] as $copy) {
         $document = openApiDocument($copy);
         $operation = $document['paths']['/projects/{project_id}/logs']['get'];
         $schemas = $document['components']['schemas'];
+        $parameters = $document['components']['parameters'];
+        $parameterRefs = array_column($operation['parameters'], '$ref');
 
-        expect($document['components']['parameters']['ProjectLogsView']['schema']['enum'])->toBe(['events', 'analytics'])
-            ->and($operation['responses']['200']['content']['application/json']['schema']['oneOf'])->toHaveCount(2)
+        expect($parameters['ProjectLogsView']['schema']['enum'])->toBe(['events', 'analytics', 'filters'])
+            ->and($operation['responses']['200']['content']['application/json']['schema']['oneOf'])->toHaveCount(3)
             ->and($schemas['ProjectActivityAnalytics']['required'])->toBe(['window', 'coverage', 'daily', 'event_types', 'tools', 'failures', 'durations', 'file_reads'])
             ->and($schemas['ProjectActivityAnalytics']['properties']['daily']['maxItems'])->toBe(90)
             ->and($schemas['ProjectActivityAnalytics']['properties']['coverage']['properties']['execution_history_complete']['const'])->toBeFalse()
             ->and($schemas['ActivityDurationDistribution']['properties']['buckets']['maxItems'])->toBe(8)
-            ->and($schemas['ActivityToolGroups']['properties']['items']['maxItems'])->toBe(50);
+            ->and($schemas['ActivityToolGroups']['properties']['items']['maxItems'])->toBe(50)
+            ->and($schemas['ProjectEventTypeFilters']['required'])->toBe(['types'])
+            ->and($schemas['ProjectEventTypeFilters']['properties']['types']['maxItems'])->toBe(1000)
+            ->and($schemas['ProjectEventTypeFilters']['properties']['types']['items']['minLength'])->toBe(1)
+            ->and($schemas['ProjectEventTypeFilters']['properties']['types']['items']['maxLength'])->toBe(80)
+            ->and($schemas['ProjectEventTypeFiltersResource']['properties']['data']['$ref'])->toBe('#/components/schemas/ProjectEventTypeFilters')
+            ->and($parameterRefs)->toContain('#/components/parameters/ReportTypes', '#/components/parameters/ReportWorkspaceIds', '#/components/parameters/ReportApiKeyIds');
+
+        foreach (['ReportTypes' => 'types[]', 'ReportWorkspaceIds' => 'workspace_ids[]', 'ReportApiKeyIds' => 'api_key_ids[]'] as $parameter => $name) {
+            expect($parameters[$parameter]['name'])->toBe($name)
+                ->and($parameters[$parameter]['style'])->toBe('form')
+                ->and($parameters[$parameter]['explode'])->toBeTrue()
+                ->and($parameters[$parameter]['schema']['type'])->toBe('array')
+                ->and($parameters[$parameter]['schema']['minItems'])->toBe(1)
+                ->and($parameters[$parameter]['schema']['maxItems'])->toBe(50)
+                ->and($parameters[$parameter]['schema']['uniqueItems'])->toBeTrue();
+        }
     }
 
     expect(file_get_contents(OpenApiContractPath::resolve('docs')))->toBe(file_get_contents(OpenApiContractPath::resolve('contracts')));

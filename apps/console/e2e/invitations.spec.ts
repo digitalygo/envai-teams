@@ -245,9 +245,13 @@ test.describe('invitation acceptance page', () => {
     const loginRegion = page.getByRole('region', { name: 'Hai già un account?' });
     await tamperEmailValue(page, 'Indirizzo email');
     await loginRegion.getByLabel('Password', { exact: true }).fill('secret-value');
+    const loginResponse = page.waitForResponse(
+      (response) =>
+        response.url().includes('/api/v1/auth/login') && response.request().method() === 'POST',
+    );
     await loginRegion.getByRole('button', { name: 'Accedi' }).click();
+    await loginResponse;
 
-    await expect(loginRequests.length).toBeGreaterThan(0);
     const loginRequest = requestsTo(loginRequests, '/auth/login')[0];
     expect(loginRequest?.body).toEqual({ email: invitedEmail, password: 'secret-value' });
   });

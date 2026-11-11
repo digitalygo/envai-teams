@@ -91,14 +91,17 @@ describe('ProjectOverview context', () => {
       usage: [usageDay()],
       logs: [],
     });
-    renderOverview();
+    const { container } = renderOverview();
 
     expect(
       await screen.findByRole('heading', { level: 1, name: overviewMessages.title }),
     ).toBeInTheDocument();
     expect(screen.getAllByText(testProject.name).length).toBeGreaterThan(0);
     expect(screen.getByText(testProject.description ?? '')).toBeInTheDocument();
-    expect(screen.getByText(testProject.id)).toBeInTheDocument();
+    expect(screen.queryByText('ID progetto')).toBeNull();
+    expect(screen.queryByText(testProject.id)).toBeNull();
+    expect(screen.queryByText('Oggi · UTC')).toBeNull();
+    expect(container.querySelector('.lucide-calendar-days')).toBeNull();
     const breadcrumb = screen.getByRole('navigation', { name: overviewMessages.breadcrumbLabel });
     expect(within(breadcrumb).getByText(testCompany.name)).toBeInTheDocument();
     expect(within(breadcrumb).getByText(testProject.name)).toBeInTheDocument();
