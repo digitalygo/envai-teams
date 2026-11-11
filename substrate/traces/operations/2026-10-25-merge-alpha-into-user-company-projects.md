@@ -1,8 +1,13 @@
 ---
 status: completed
 created_at: 2026-10-25
-updated_at: 2026-11-06
+updated_at: 2026-11-11
 files_edited:
+  - apps/execution-plane/internal/gateway/wiki.go
+  - apps/execution-plane/internal/gateway/wiki_test.go
+  - apps/execution-plane/internal/usage/billing_operation.go
+  - apps/execution-plane/internal/usage/billing_operation_test.go
+  - apps/execution-plane/internal/decisions/openrouter_test.go
   - docs/faq.md
   - docs/guides/sdk-integration.md
   - docs/index.md
@@ -49,6 +54,7 @@ rationale:
   - Integrate native-file and wiki changes without restoring legacy user ownership or hidden conversion.
   - Import the alpha documentation updates while retaining project ownership in the new FAQ.
 supporting_docs:
+  - docs/contributing/native-tenancy-integration.md
   - substrate/traces/plans/2026-11-03-wiki-actor-ci-repair.md
   - docs/contributing/console.md
   - substrate/traces/plans/2026-10-26-alpha-wiki-merge-into-company-projects.md
@@ -198,3 +204,36 @@ The incoming changes add [SDK integration](../../../docs/guides/sdk-integration.
 The leader inspected the complete documentation delta and ran Markdown lint with only the repository-documented MD013 exclusion, checked all 66 relative link targets in the three product pages, verified heading structure and conflict-marker absence, and ran staged and unstaged `git diff --check`. All passed. No shell snippets occur in the three pages. OpenAPI mirror comparison and the comparison against the pre-merge topic baseline also passed.
 
 Executable tests and coverage are N/A: the effective delta contains Markdown only. Automatic quality and security reviews are not applicable to this documentation-only integration. External website and SDK URLs were retained from alpha, not independently checked against live services. No runtime, database, provider, deployment or temporary test resource was touched. The four pre-existing untracked files, including telemetry and `apps/execution-plane/coding-load-test`, retain their recorded SHA-256 hashes and stay outside the merge. No push is part of this task.
+
+## Update 2026-11-11: remote topic and alpha integration
+
+### Scope and outcome
+
+The user requested committing pending work and integrating both remotes, then explicitly confirmed `feature/user-company-projects` rather than the default `alpha` as the destination. Five focused commits preserve the pre-existing model catalog, provider readiness, Decisions billing, conversion configuration, and documentation changes. The integration baseline is `fd21051d18cc0449458044c0352e40fe06bef006`.
+
+Merge `f164fe5b286801734515b1ecf0423145f44e481d` imports remote topic `eb26ab04851c8cc6d32b496eda3eea9f404868c2`. Merge `df1d851775651689d88329337ff6c14d0308ae22` then imports alpha `67a47cb8222dad6ca7d1365b4933bac138ce3051`. Both remote tips are verified ancestors. No history rewrite or push occurred.
+
+### Integration decisions
+
+The sole textual conflict was `internal/gateway/wiki.go`. The resolution preserves the local chat-model capability guards and alpha's shared durable usage recorder for classification, including cleanup on failed startup. Regression tests cover disabled and enabled wiki wiring, unsupported models, recorder identity, and closed recovery spools.
+
+The full Go suite exposed a semantic billing mismatch in alpha's unchanged classification tests. The shared operation helper now preserves alpha's literal `decisions` for the `classification` origin while retaining phase-then-purpose selection for wiki and turn origins. The Laravel binder and gateway classification assertions remain unchanged. Additional helper and Decisions client tests cover both origin families. The [native tenancy integration guide](../../../docs/contributing/native-tenancy-integration.md) remains applicable; no endpoint, financial policy, or deployment was added by the manual resolution.
+
+### Independent verification
+
+The parent ran checks against the integrated source, with the following final results:
+
+- Full Go hermetic race and coverage suite plus `go vet ./...`: passed. Changed-line coverprofile proxy: 1549/1703, 90.96%.
+- Mapped PHP suites: 841 passed, 6292 assertions, no skips. PCOV changed executable lines: 185/197, 93.91%. The reporting action has 49/54 covered statements across its suite, 90.74%; its changed-line subset is separately 40/45. Pint passed on all 23 imported PHP files.
+- Full console unit suite: 2272 tests across 122 files passed. Changed executable lines: 463/476, 97.27%. Formatting, lint, static export build, and final typecheck passed.
+- CI helper Python suite: 292 passed. Debug UI, scenario consumer, console Make checks, edge shell syntax, contract mirror equality, and whitespace checks passed.
+
+The first PHP attempt encountered an unrelated scenario-test include absent from the older private harness mounts. Explicit affected test paths avoided loading that unrelated test. A later run exposed process-level empty provider values shadowing the canonical synthetic PHPUnit defaults; passing those same synthetic values through the private exec environment resolved all 50 failures without changing tests or product configuration. The initial console typecheck used stale generated route types; the normal static build regenerated them and the rerun passed. A broader Pint attempt exceeded its time limit; it was terminated and replaced by the complete changed-file check.
+
+Final quality-gate-b and security-review-specialist-a verdicts are PASS. Quality-gate-a ended without a verdict and was replaced through the sequential fallback protocol. The reviewed index tree and merge tree are exactly `26c2d9cf3957814e5527e3e32ed8e19bd5b5fb9d`. Evidence, the complete 189-path delta, coverage details, and the command manifest are retained privately under `/home/lorenzo/.cache/envai-env101-20261107/evidence/merge-20261111-*`.
+
+### Boundaries and cleanup
+
+The full PHP suite, browser E2E, optional real-PostgreSQL Go recovery suites, live providers, image deployment, and production migrations were not run or claimed. The existing private harness uses PHP 8.5.10, not the Dockerfile's 8.5.12 pin. Imported PostgreSQL recovery branches retain their documented opt-in tests; no manual test was removed, weakened, or skipped.
+
+The isolated four-service test stack, its internal network, and its disposable database volume were removed. Console tooling containers used automatic removal. The demo's frozen source was not changed, and no demo database, runtime service, credential, or paid provider was modified. Pre-existing telemetry and the generated load-test binary remain untracked and untouched. This final operation-record update changes Markdown only; executable tests and coverage for the record itself are N/A.
