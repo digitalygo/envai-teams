@@ -17,6 +17,7 @@ use App\Services\AI\Data\Requests\ImageGenerationRequestData;
 use App\Services\AI\Data\Requests\InputImageData;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Enums\InputImageType;
+use App\Services\AI\ProviderReadinessService;
 use App\Services\AI\ProviderRegistry;
 use App\Services\AI\Routing\ImageRouter;
 use App\Services\Billing\BillingException;
@@ -48,6 +49,7 @@ final class Generate
     public function __construct(
         private readonly ProviderRegistry $providerRegistry,
         private readonly ImageRouter $imageRouter,
+        private readonly ProviderReadinessService $providerReadiness,
         private readonly StagedUploadService $stagedUploads,
         private readonly MediaClock $clock,
         private readonly UploadContentReader $uploadReader,
@@ -77,6 +79,7 @@ final class Generate
         }
 
         $routingDecision = $this->imageRouter->route($data->model, $data->providers, $data);
+        $this->providerReadiness->assertChainReady($routingDecision);
 
         $pair = $this->providerRegistry->resolveConcrete($routingDecision->concreteModel);
         $normalized = $pair->modelDriver->normalizeRequest($data)->toArray();

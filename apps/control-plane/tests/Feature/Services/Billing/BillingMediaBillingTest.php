@@ -57,6 +57,31 @@ it('posts a known media delta to wallet, periods, and the aggregate only', funct
         ->and($aggregate->held_observations)->toBe(0);
 });
 
+it('settles a submitted media attempt with no currency as an unknown cost', function (): void {
+    $company = $this->billingCompany();
+    $admin = $this->billingAdmin($company);
+    [$project, $apiKey, $workspace] = $this->billingProject($company, $admin);
+    $ledger = app(BillingLedger::class);
+    $ledger->creditTopup($this->verifiedTopup($company, '1.00'));
+
+    $request = $this->mediaRequest($project, $apiKey);
+    $attempt = $this->mediaAttempt($request, null, null);
+    $turnId = 'turn_'.(string) Str::ulid();
+    $reservation = $ledger->reserve(
+        $this->billingContext($company, $project, $apiKey, $workspace, $turnId),
+        mediaSource($request),
+        '0.005',
+    );
+    $settled = $ledger->settle($reservation->id, null, null, (string) $attempt->getKey());
+
+    expect($settled->unknown)->toBeTrue()
+        ->and($settled->sourceAmount)->toBeNull()
+        ->and($settled->sourceCurrency)->toBeNull()
+        ->and($settled->reason)->toBe('unknown_media_cost')
+        ->and($settled->reservation->status)->toBe(BillingReservation::STATUS_UNKNOWN)
+        ->and($ledger->walletSnapshot((string) $company->getKey())->reserved)->toBe('0.005000000000');
+});
+
 it('absorbs a known media reservation once and never writes a per-generation transaction', function (): void {
     $company = $this->billingCompany();
     $admin = $this->billingAdmin($company);

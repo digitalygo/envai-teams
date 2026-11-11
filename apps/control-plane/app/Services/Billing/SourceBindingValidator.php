@@ -329,13 +329,16 @@ final class SourceBindingValidator
         }
 
         $currencies = $submitted
-            ->map(fn (ImageGenerationAttemptRecord $attempt): string => strtoupper((string) $attempt->price_currency))
+            ->map(fn (ImageGenerationAttemptRecord $attempt): string => is_string($attempt->price_currency) ? strtoupper(trim($attempt->price_currency)) : '')
+            ->filter(fn (string $currency): bool => $currency !== '')
             ->unique()
             ->values();
 
         $unsupported = $currencies->contains(fn (string $currency): bool => ! $this->config->supportsProviderCostCurrency($currency));
 
-        if ($submitted->contains(fn (ImageGenerationAttemptRecord $attempt): bool => $attempt->price_amount_micros === null || $attempt->price_currency === null)
+        if ($submitted->contains(fn (ImageGenerationAttemptRecord $attempt): bool => $attempt->price_amount_micros === null
+            || ! is_string($attempt->price_currency)
+            || trim($attempt->price_currency) === '')
             || $unsupported) {
             return SettlementEvidence::unknown(
                 $currencies->count() === 1 ? (string) $currencies->first() : null,
@@ -370,7 +373,9 @@ final class SourceBindingValidator
         string $key,
         string $day,
     ): SettlementEvidence {
-        $currency = $attempt->price_currency === null ? null : strtoupper((string) $attempt->price_currency);
+        $currency = is_string($attempt->price_currency) && trim($attempt->price_currency) !== ''
+            ? strtoupper(trim($attempt->price_currency))
+            : null;
 
         if ($attempt->price_amount_micros === null || $currency === null) {
             return SettlementEvidence::unknown($currency, (string) $attempt->getKey(), $key, 'unknown_media_cost', $day, self::MEDIA_CATEGORY);

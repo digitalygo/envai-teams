@@ -7,6 +7,7 @@ use App\Services\AI\Data\Requests\ImageGenerationRequestData;
 use App\Services\AI\Data\Requests\InputImageData;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Enums\InputImageType;
+use App\Services\AI\Exceptions\ProviderConfigurationException;
 use App\Services\AI\Exceptions\ProviderResponseException;
 use App\Services\AI\Exceptions\ProviderTransportException;
 use App\Services\AI\Helpers\AspectRatioNormalizer;
@@ -460,6 +461,8 @@ describe('Vertex config validation', function (): void {
     it('throws when API key is missing', function (): void {
         Config::set('services.vertex.api_key', null);
 
+        Http::fake();
+
         $factory = app(Factory::class);
         $provider = new VertexProviderDriver($factory);
 
@@ -470,7 +473,9 @@ describe('Vertex config validation', function (): void {
         $record->save();
 
         expect(fn () => $provider->submit($record, $modelDriver, ['contents' => []]))
-            ->toThrow(ProviderTransportException::class, 'Vertex AI API key is not configured.');
+            ->toThrow(ProviderConfigurationException::class, 'Image generation is temporarily unavailable because its provider is not configured.');
+
+        Http::assertNothingSent();
     });
 
     it('does not require project or location for API-key mode', function (): void {

@@ -10,12 +10,16 @@ use App\Models\ImageGenerationDeliveryEvent;
 use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Data\Internal\LifecycleUpdateData;
 use App\Services\AI\Data\Responses\GeneratedImageData;
+use App\Services\AI\Data\Responses\NormalizedFailureData;
 use App\Services\AI\Data\Responses\StoredArtifactData;
 use App\Services\AI\Enums\ClientWebhookDeliveryStatus;
 use App\Services\AI\Enums\GenerationStatus;
+use App\Services\AI\Enums\PreSubmissionConfigurationResult;
 use App\Services\AI\Helpers\BinaryImageConverter;
+use App\Services\Billing\Integration\BillingIntegrationService;
 use App\Services\Media\MediaBillingAggregateService;
 use App\Services\Media\MediaClock;
+use Closure;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -29,6 +33,7 @@ final class ResultFinalizer
         private readonly BinaryImageConverter $binaryImageConverter,
         private readonly MediaClock $clock,
         private readonly ?MediaBillingAggregateService $billingAggregates = null,
+        private readonly ?Closure $afterCommit = null,
     ) {}
 
     public function finalizeAttempt(
@@ -110,6 +115,135 @@ final class ResultFinalizer
         }
 
         return $attempt->fresh() ?? $attempt;
+    }
+
+    public function finalizePreSubmissionCancellation(
+        ImageGenerationRequestRecord $record,
+        ImageGenerationAttemptRecord $attempt,
+        NormalizedFailureData $failure,
+        bool $claimed = false,
+    ): PreSubmissionConfigurationResult {
+        $attemptId = (string) $attempt->getKey();
+        $completedAt = $this->clock->now();
+        $errorPayload = [
+            'code' => $failure->code,
+            'message' => $failure->message,
+            'meta' => $failure->meta,
+        ];
+        $result = PreSubmissionConfigurationResult::NoOp;
+
+        app(BillingIntegrationService::class)->releaseMediaGenerationBeforeSubmission(
+            (string) $record->getKey(),
+            function () use ($record, $attemptId, $claimed, $completedAt, $errorPayload, &$result): bool {
+                $lockedRequest = ImageGenerationRequestRecord::query()
+                    ->whereKey($record->getKey())
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($lockedRequest === null
+                    || $lockedRequest->current_attempt_id !== $attemptId
+                    || ($lockedRequest->status instanceof GenerationStatus && $lockedRequest->status->isTerminal())
+                    || ! $this->clock->isActive($lockedRequest->expires_at)) {
+                    return false;
+                }
+
+                $lockedAttempt = ImageGenerationAttemptRecord::query()
+                    ->whereKey($attemptId)
+                    ->where('request_id', $lockedRequest->getKey())
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($lockedAttempt === null || $lockedAttempt->superseded_at !== null || ($lockedAttempt->status instanceof GenerationStatus && $lockedAttempt->status->isTerminal())) {
+                    return false;
+                }
+
+                $attemptHasProviderEvidence = $lockedAttempt->provider_request_id !== null
+                    || $lockedAttempt->provider_job_id !== null
+                    || $lockedAttempt->price_amount_micros !== null;
+                $currentClaimMatches = $lockedAttempt->status === GenerationStatus::Submitted
+                    && $lockedAttempt->submitted_at !== null
+                    && ! $attemptHasProviderEvidence;
+                $currentAttemptWasNotClaimed = $lockedAttempt->status === GenerationStatus::Accepted
+                    && $lockedAttempt->submitted_at === null
+                    && ! $attemptHasProviderEvidence;
+
+                if (($claimed && ! $currentClaimMatches) || (! $claimed && ! $currentAttemptWasNotClaimed)) {
+                    return false;
+                }
+
+                $previouslySubmitted = ImageGenerationAttemptRecord::query()
+                    ->where('request_id', $lockedRequest->getKey())
+                    ->where('id', '!=', $attemptId)
+                    ->where(function ($query): void {
+                        $query->whereNotNull('submitted_at')
+                            ->orWhereNotNull('provider_request_id')
+                            ->orWhereNotNull('provider_job_id')
+                            ->orWhereNotNull('price_amount_micros')
+                            ->orWhereIn('status', ['submitted', 'queued', 'processing', 'succeeded']);
+                    })
+                    ->exists();
+
+                if ($previouslySubmitted) {
+                    $lockedAttempt->forceFill([
+                        'status' => GenerationStatus::Failed->value,
+                        'submitted_at' => null,
+                        'completed_at' => $completedAt,
+                        'next_poll_at' => null,
+                        'error_code' => $errorPayload['code'],
+                        'error_payload' => $errorPayload,
+                    ])->save();
+                    $result = PreSubmissionConfigurationResult::CurrentAttemptFailed;
+
+                    return false;
+                }
+
+                if ($lockedRequest->status !== GenerationStatus::Accepted
+                    || $lockedRequest->submitted_at !== null
+                    || $lockedRequest->provider_request_id !== null
+                    || $lockedRequest->provider_job_id !== null
+                    || $lockedRequest->price_amount_micros !== null) {
+                    return false;
+                }
+
+                $lockedAttempt->forceFill([
+                    'status' => GenerationStatus::Cancelled->value,
+                    'submitted_at' => null,
+                    'completed_at' => $completedAt,
+                    'next_poll_at' => null,
+                    'error_code' => $errorPayload['code'],
+                    'error_payload' => $errorPayload,
+                ])->save();
+
+                $lockedRequest->forceFill([
+                    'status' => GenerationStatus::Cancelled,
+                    'completed_at' => $completedAt,
+                    'next_poll_at' => null,
+                    'error_code' => $errorPayload['code'],
+                    'error_payload' => $errorPayload,
+                ])->save();
+
+                ($this->billingAggregates ?? app(MediaBillingAggregateService::class))->clearContribution($lockedRequest);
+                $this->ensureDeliveryObligation($lockedRequest);
+                $result = PreSubmissionConfigurationResult::Cancelled;
+
+                return true;
+            },
+        );
+
+        if ($result === PreSubmissionConfigurationResult::Cancelled) {
+            $notify = fn () => $this->events->dispatch(new ImageGenerationFinalized(
+                requestId: (string) $record->getKey(),
+                status: GenerationStatus::Cancelled,
+            ));
+
+            if ($this->afterCommit !== null) {
+                ($this->afterCommit)($notify);
+            } else {
+                DB::afterCommit($notify);
+            }
+        }
+
+        return $result;
     }
 
     private function claimAttempt(ImageGenerationAttemptRecord $attempt): ?array

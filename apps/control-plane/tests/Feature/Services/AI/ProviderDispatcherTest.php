@@ -7,6 +7,7 @@ use App\Models\BillingTransaction;
 use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Data\Requests\ImageGenerationRequestData;
 use App\Services\AI\Enums\GenerationStatus;
+use App\Services\AI\Exceptions\ProviderConfigurationException;
 use App\Services\AI\ProviderDispatcher;
 use App\Services\Billing\BillingLedger;
 use App\Services\Billing\Data\ReservationSource;
@@ -50,6 +51,31 @@ function dispatcherRequest(): ImageGenerationRequestData
         providers: ['openai'],
     );
 }
+
+it('denies provider submission before HTTP when the provider is not configured', function (): void {
+    Config::set('services.openai.api_key', null);
+    $company = $this->billingCompany();
+    $admin = $this->billingAdmin($company);
+    [$project, $apiKey, $workspace] = $this->billingProject($company, $admin);
+    $record = dispatcherRecord($this->mediaRequest($project, $apiKey));
+
+    Http::fake();
+
+    try {
+        app(ProviderDispatcher::class)->submitImage($record, dispatcherRequest());
+    } catch (ProviderConfigurationException $exception) {
+        expect($exception->provider)->toBe('openai')
+            ->and($exception->issues)->toContain('missing_api_credential')
+            ->and($exception->getMessage())->not->toContain('OPENAI_API_KEY');
+
+        expect(BillingReservation::query()->count())->toBe(0);
+        Http::assertNothingSent();
+
+        return;
+    }
+
+    throw new RuntimeException('Expected a ProviderConfigurationException.');
+});
 
 it('denies provider submission before HTTP when billing is enabled without a reservation', function (): void {
     $company = $this->billingCompany();

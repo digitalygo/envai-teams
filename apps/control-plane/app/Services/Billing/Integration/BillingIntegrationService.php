@@ -22,6 +22,7 @@ use App\Services\AI\Routing\RoutingDecisionData;
 use App\Services\Billing\BillingConfig;
 use App\Services\Billing\BillingException;
 use App\Services\Billing\BillingLedger;
+use App\Services\Billing\BillingWalletService;
 use App\Services\Billing\Data\ReservationContext;
 use App\Services\Billing\Data\ReservationSnapshot;
 use App\Services\Billing\Data\ReservationSource;
@@ -31,6 +32,7 @@ use App\Services\Billing\Internal\Quote\ImageGenerationQuoteService;
 use App\Services\Billing\Money;
 use App\Services\Wiki\Conversion\ConversionOwner;
 use Carbon\CarbonImmutable;
+use Closure;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
@@ -530,6 +532,46 @@ final class BillingIntegrationService
         }
 
         $this->ledger->release((string) $reservation->getKey(), 'provider_not_submitted');
+    }
+
+    public function releaseMediaGenerationBeforeSubmission(string $generationId, Closure $finalizeCancellation): bool
+    {
+        return DB::transaction(function () use ($generationId, $finalizeCancellation): bool {
+            if (! Schema::hasTable('billing_reservations')) {
+                return $finalizeCancellation();
+            }
+
+            $reservation = BillingReservation::query()
+                ->where('image_generation_request_id', $generationId)
+                ->first();
+
+            if ($reservation === null) {
+                return $finalizeCancellation();
+            }
+
+            app(BillingWalletService::class)->lockOrCreate((string) $reservation->company_id);
+
+            $lockedReservation = BillingReservation::query()
+                ->whereKey($reservation->getKey())
+                ->lockForUpdate()
+                ->first();
+
+            if ($lockedReservation === null) {
+                return $finalizeCancellation();
+            }
+
+            $cancelled = $finalizeCancellation();
+
+            if (! $cancelled) {
+                return false;
+            }
+
+            if ($lockedReservation->status !== BillingReservation::STATUS_RELEASED) {
+                $this->ledger->release((string) $lockedReservation->getKey(), 'provider_not_submitted');
+            }
+
+            return true;
+        });
     }
 
     public function settleMediaGeneration(string $generationId): void

@@ -11,6 +11,7 @@ use App\Services\AI\Data\Requests\ImageGenerationRequestData;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Exceptions\UploadRehydrationException;
 use App\Services\AI\Helpers\DtoRehydrationHelper;
+use App\Services\AI\ProviderReadinessService;
 use App\Services\AI\Routing\ImageRouter;
 use App\Services\Media\MediaBillingAggregateService;
 use App\Services\Media\MediaClock;
@@ -61,6 +62,7 @@ final class FallbackOrchestrator
         private readonly DtoRehydrationHelper $dtoRehydrationHelper,
         private readonly GenerationRetentionGuard $guard,
         private readonly MediaClock $clock,
+        private readonly ProviderReadinessService $providerReadiness,
         private readonly ?MediaBillingAggregateService $billingAggregates = null,
     ) {}
 
@@ -153,6 +155,12 @@ final class FallbackOrchestrator
 
         $nextCandidate = $fallbackCandidates[0];
         $newAttemptId = null;
+
+        try {
+            $this->providerReadiness->assertReady($nextCandidate['provider']);
+        } catch (Throwable) {
+            return null;
+        }
 
         try {
             DB::transaction(function () use ($failedAttempt, $requestPayload, $canonicalModel, $nextCandidate, &$newAttemptId): void {

@@ -29,6 +29,38 @@ final class MediaBillingAggregateService
         );
     }
 
+    public function clearContribution(ImageGenerationRequestRecord $request): void
+    {
+        DB::transaction(function () use ($request): void {
+            $locked = ImageGenerationRequestRecord::query()
+                ->whereKey($request->getKey())
+                ->lockForUpdate()
+                ->first();
+
+            if ($locked === null) {
+                return;
+            }
+
+            $contribution = $this->currentContribution($locked);
+
+            if ($contribution === null) {
+                return;
+            }
+
+            $aggregate = $this->lockGroup($contribution);
+            $this->adjustGroup($aggregate, $contribution, false);
+
+            $locked->forceFill([
+                'billing_contribution_amount' => null,
+                'billing_contribution_currency' => null,
+                'billing_contribution_category' => null,
+                'billing_contribution_provenance' => null,
+            ])->save();
+
+            $request->setRawAttributes($locked->getAttributes(), true);
+        });
+    }
+
     public function reconcile(ImageGenerationRequestRecord $request): void
     {
         $this->applyContribution(
@@ -66,10 +98,18 @@ final class MediaBillingAggregateService
         }
 
         $requestId = (string) $request->getKey();
-        $attempts = ImageGenerationAttemptRecord::query()
-            ->where('request_id', $requestId);
+        $submitted = ImageGenerationAttemptRecord::query()
+            ->where('request_id', $requestId)
+            ->where(function ($query): void {
+                $query->whereNotNull('submitted_at')
+                    ->orWhereNotNull('provider_request_id')
+                    ->orWhereNotNull('provider_job_id')
+                    ->orWhereNotNull('price_amount_micros')
+                    ->orWhereIn('status', ['submitted', 'queued', 'processing', 'succeeded']);
+            })
+            ->get(['id', 'price_amount_micros', 'price_currency']);
 
-        if (! $attempts->exists()) {
+        if ($submitted->isEmpty()) {
             return $this->contribution($request, null, self::UNKNOWN_CURRENCY, 'unknown');
         }
 
@@ -78,27 +118,21 @@ final class MediaBillingAggregateService
             ->whereNotIn('status', self::TERMINAL_STATUSES)
             ->exists();
 
-        $unpriced = ImageGenerationAttemptRecord::query()
-            ->where('request_id', $requestId)
-            ->whereNull('price_amount_micros')
-            ->exists();
-
-        $currencies = ImageGenerationAttemptRecord::query()
-            ->where('request_id', $requestId)
-            ->whereNotNull('price_amount_micros')
-            ->distinct()
-            ->pluck('price_currency')
-            ->map(fn (mixed $currency): string => strtoupper(trim((string) $currency)))
+        $unpriced = $submitted->contains(fn (ImageGenerationAttemptRecord $attempt): bool => $attempt->price_amount_micros === null);
+        $invalidCurrency = $submitted->contains(fn (ImageGenerationAttemptRecord $attempt): bool => ! is_string($attempt->price_currency) || trim($attempt->price_currency) === '');
+        $currencies = $submitted
+            ->map(fn (ImageGenerationAttemptRecord $attempt): string => is_string($attempt->price_currency) ? strtoupper(trim($attempt->price_currency)) : '')
+            ->filter(fn (string $currency): bool => $currency !== '')
             ->unique()
             ->values();
 
-        if ($unfinished || $unpriced || $currencies->count() !== 1) {
+        if ($unfinished || $unpriced || $invalidCurrency || $currencies->count() !== 1) {
             return $this->contribution($request, null, self::UNKNOWN_CURRENCY, 'unknown');
         }
 
         $currency = $currencies->first();
         $totalMicros = DB::table('image_generation_attempts')
-            ->where('request_id', $requestId)
+            ->whereIn('id', $submitted->modelKeys())
             ->selectRaw('CAST(SUM(price_amount_micros) AS TEXT) AS total_micros')
             ->first()?->total_micros;
         $amount = is_string($totalMicros) ? self::decimalFromMicros($totalMicros) : null;

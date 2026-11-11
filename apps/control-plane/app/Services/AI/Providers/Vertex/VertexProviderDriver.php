@@ -42,6 +42,8 @@ final class VertexProviderDriver extends AbstractProviderDriver
         AbstractModelDriver $modelDriver,
         array $payload,
     ): ProviderSubmissionResultData {
+        $this->assertReadyForSubmission();
+
         if (! $modelDriver instanceof AbstractVertexImageModelDriver) {
             throw new ProviderTransportException(
                 'Model driver must be a Vertex image model driver.',

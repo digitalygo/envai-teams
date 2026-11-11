@@ -56,6 +56,8 @@ final class FalProviderDriver extends AbstractProviderDriver
         AbstractModelDriver $modelDriver,
         array $payload,
     ): ProviderSubmissionResultData {
+        $this->assertReadyForSubmission();
+
         if (! $modelDriver instanceof AbstractFalImageModelDriver) {
             throw new ProviderTransportException(
                 'Model driver must be a Fal image model driver.',

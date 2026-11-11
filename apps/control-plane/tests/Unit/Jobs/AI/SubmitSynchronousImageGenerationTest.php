@@ -3,20 +3,35 @@
 declare(strict_types=1);
 
 use App\Events\AI\ImageGenerationFinalized;
+use App\Exceptions\MediaPipelineException;
 use App\Jobs\AI\SubmitSynchronousImageGeneration;
 use App\Models\ApiKey;
 use App\Models\BillingReservation;
+use App\Models\BillingWallet;
+use App\Models\Company;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
+use App\Models\MediaBillingAggregate;
 use App\Models\Project;
+use App\Services\AI\Data\Responses\NormalizedFailureData;
 use App\Services\AI\Enums\GenerationStatus;
+use App\Services\AI\Helpers\BinaryImageConverter;
 use App\Services\AI\Helpers\DtoRehydrationHelper;
+use App\Services\AI\Helpers\ImageFormatConverter;
 use App\Services\AI\Helpers\ProviderEventRecorder;
+use App\Services\AI\Lifecycle\ArtifactStorageService;
 use App\Services\AI\Lifecycle\FallbackOrchestrator;
 use App\Services\AI\Lifecycle\ResultFinalizer;
 use App\Services\AI\Lifecycle\StateTransitionService;
 use App\Services\AI\ProviderRegistry;
+use App\Services\Billing\BillingLedger;
+use App\Services\Billing\Data\ReservationContext;
+use App\Services\Billing\Data\ReservationSource;
+use App\Services\Media\MediaBillingAggregateService;
+use App\Services\Media\MediaClock;
+use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Config;
@@ -24,6 +39,9 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
+use Tests\Support\BillingFixtures;
+
+uses(BillingFixtures::class);
 
 beforeEach(function (): void {
     Event::fake();
@@ -367,6 +385,59 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
         expect($record->status)->toBe(GenerationStatus::Accepted);
     });
 
+    it('does not fail a current attempt claimed after readiness reads stale unsubmitted state', function (): void {
+        config()->set('billing.enabled', true);
+        Config::set('services.vertex.api_key', null);
+        [$record, $attempt] = makeVertexAttemptAndRequest();
+        $project = Project::query()->findOrFail($record->project_id);
+        $company = Company::query()->findOrFail($project->company_id);
+        $ledger = app(BillingLedger::class);
+        $ledger->creditTopup($this->verifiedTopup($company, '1.00'));
+        $reservation = $ledger->reserve(
+            new ReservationContext(
+                (string) $company->getKey(),
+                (string) $project->getKey(),
+                (string) $record->api_key_id,
+                null,
+                null,
+                null,
+                'media_generation',
+                (string) $record->getKey(),
+            ),
+            new ReservationSource('media_generation', (string) $record->getKey(), null, null, null),
+            '0.010000000000',
+        );
+        $interleaved = false;
+
+        DB::listen(function (QueryExecuted $query) use (&$interleaved, $attempt): void {
+            if ($interleaved || ! str_contains(mb_strtolower($query->sql), 'image_generation_attempts') || ! str_starts_with(mb_strtolower(trim($query->sql)), 'select')) {
+                return;
+            }
+
+            $interleaved = true;
+            DB::table('image_generation_attempts')->where('id', $attempt->getKey())->update([
+                'status' => GenerationStatus::Submitted->value,
+                'submitted_at' => now(),
+                'next_poll_at' => now()->addSeconds(130),
+                'updated_at' => now(),
+            ]);
+        });
+
+        Http::fake();
+        $job = new SubmitSynchronousImageGeneration((string) $record->getKey(), (string) $attempt->getKey());
+        $job->handle(...buildDeps());
+
+        expect($interleaved)->toBeTrue()
+            ->and($record->fresh()->status)->toBe(GenerationStatus::Accepted)
+            ->and($record->fresh()->error_code)->toBeNull()
+            ->and($attempt->fresh()->status)->toBe(GenerationStatus::Submitted)
+            ->and($attempt->fresh()->submitted_at)->not->toBeNull()
+            ->and(BillingReservation::query()->whereKey($reservation->id)->value('status'))->toBe(BillingReservation::STATUS_HELD);
+
+        Http::assertNothingSent();
+        Event::assertNotDispatched(ImageGenerationFinalized::class);
+    });
+
     it('recovers a terminal current attempt by projecting it onto a non-terminal parent request', function (): void {
         [$record, $attempt] = makeVertexAttemptAndRequest();
 
@@ -688,6 +759,338 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
             return $event->requestId === (string) $record->getKey()
                 && $event->status === GenerationStatus::Failed;
         });
+    });
+
+    it('cancels without a release when provider configuration fails and no reservation exists', function (): void {
+        config()->set('billing.enabled', true);
+        Config::set('services.vertex.api_key', null);
+
+        [$record, $attempt] = makeVertexAttemptAndRequest();
+        $record->forceFill(['expires_at' => $record->created_at->copy()->addHours(2)])->save();
+
+        Http::fake();
+
+        $job = new SubmitSynchronousImageGeneration((string) $record->getKey(), (string) $attempt->getKey());
+        $job->handle(...buildDeps());
+
+        expect($record->fresh()->status)->toBe(GenerationStatus::Cancelled)
+            ->and($attempt->fresh()->status)->toBe(GenerationStatus::Cancelled)
+            ->and($attempt->fresh()->submitted_at)->toBeNull()
+            ->and(BillingReservation::query()->count())->toBe(0);
+
+        Http::assertNothingSent();
+    });
+
+    it('cancels and releases when transport-boundary readiness fails after the local claim', function (): void {
+        config()->set('billing.enabled', true);
+        [$record, $attempt] = makeVertexAttemptAndRequest();
+        $project = Project::query()->findOrFail($record->project_id);
+        $company = Company::query()->findOrFail($project->company_id);
+        $ledger = app(BillingLedger::class);
+        $ledger->creditTopup($this->verifiedTopup($company, '1.00'));
+        app(MediaBillingAggregateService::class)->captureUnknown($record);
+        $reservation = $ledger->reserve(
+            new ReservationContext(
+                (string) $company->getKey(),
+                (string) $project->getKey(),
+                (string) $record->api_key_id,
+                null,
+                null,
+                null,
+                'media_generation',
+                (string) $record->getKey(),
+            ),
+            new ReservationSource('media_generation', (string) $record->getKey(), null, null, null),
+            '0.010000000000',
+        );
+        $configurationChanged = false;
+
+        DB::listen(function (QueryExecuted $query) use (&$configurationChanged): void {
+            $sql = mb_strtolower(trim($query->sql));
+            if ($configurationChanged || ! str_starts_with($sql, 'update') || ! str_contains($sql, 'image_generation_attempts')) {
+                return;
+            }
+
+            $configurationChanged = true;
+            config()->set('services.vertex.api_key', null);
+        });
+
+        Http::fake();
+        $job = new SubmitSynchronousImageGeneration((string) $record->getKey(), (string) $attempt->getKey());
+        $job->handle(...buildDeps());
+
+        expect($configurationChanged)->toBeTrue()
+            ->and($record->fresh()->status)->toBe(GenerationStatus::Cancelled)
+            ->and($attempt->fresh()->status)->toBe(GenerationStatus::Cancelled)
+            ->and($attempt->fresh()->submitted_at)->toBeNull()
+            ->and(BillingReservation::query()->whereKey($reservation->id)->value('status'))->toBe(BillingReservation::STATUS_RELEASED)
+            ->and($ledger->walletSnapshot((string) $company->getKey())->reserved)->toBe('0.000000000000')
+            ->and(MediaBillingAggregate::query()->where('project_id', (string) $project->getKey())->sum('unknown_observations'))->toBe(0);
+
+        Http::assertNothingSent();
+    });
+
+    it('fails only the unsubmitted fallback and settles the previously submitted attempt', function (): void {
+        config()->set('billing.enabled', true);
+        Config::set('services.vertex.api_key', null);
+
+        [$record, $attempt] = makeVertexAttemptAndRequest();
+        $record->forceFill(['expires_at' => $record->created_at->copy()->addHours(2)])->save();
+
+        $previous = new ImageGenerationAttemptRecord;
+        $previous->request_id = (string) $record->getKey();
+        $previous->attempt_number = 1;
+        $previous->provider = 'replicate';
+        $previous->model = 'replicate/google/nano-banana-2';
+        $previous->canonical_model = 'google/nano-banana-2';
+        $previous->provider_driver = 'App\\Services\AI\Providers\Replicate\ReplicateProviderDriver';
+        $previous->model_driver = 'App\\Services\AI\Providers\Replicate\Images\NanoBanana2';
+        $previous->callback_token = 'previous-token';
+        $previous->status = GenerationStatus::Failed;
+        $previous->submitted_at = now();
+        $previous->completed_at = now();
+        $previous->error_code = 'provider_5xx';
+        $previous->error_payload = ['code' => 'provider_5xx', 'message' => 'Provider server error occurred.'];
+        $previous->price_amount_micros = 3000;
+        $previous->price_currency = 'USD';
+        $previous->request_payload = $record->request_payload;
+        $previous->effective_payload = $record->effective_payload;
+        $previous->save();
+
+        $attempt->update(['attempt_number' => 2]);
+        $record->update(['current_attempt_id' => (string) $attempt->getKey()]);
+
+        $project = Project::query()->findOrFail($record->project_id);
+        $company = Company::query()->findOrFail($project->company_id);
+        $ledger = app(BillingLedger::class);
+        $ledger->creditTopup($this->verifiedTopup($company, '1.00'));
+        $reservation = $ledger->reserve(
+            new ReservationContext(
+                (string) $company->getKey(),
+                (string) $project->getKey(),
+                (string) $record->api_key_id,
+                null,
+                null,
+                null,
+                'media_generation',
+                (string) $record->getKey(),
+            ),
+            new ReservationSource('media_generation', (string) $record->getKey(), null, null, null),
+            '0.010000000000',
+        );
+
+        Http::fake();
+
+        $job = new SubmitSynchronousImageGeneration((string) $record->getKey(), (string) $attempt->getKey());
+        $job->handle(...buildDeps());
+
+        $record = $record->fresh();
+        $attempt = $attempt->fresh();
+
+        expect($record->status)->toBe(GenerationStatus::Failed)
+            ->and($record->error_code)->toBe('provider_configuration_error')
+            ->and($attempt->status)->toBe(GenerationStatus::Failed)
+            ->and($attempt->submitted_at)->toBeNull()
+            ->and(BillingReservation::query()->whereKey($reservation->id)->value('status'))->toBe(BillingReservation::STATUS_SETTLED)
+            ->and($ledger->walletSnapshot((string) $company->getKey())->reserved)->toBe('0.000000000000')
+            ->and($ledger->walletSnapshot((string) $company->getKey())->balance)->toBe('0.997000000000')
+            ->and(MediaBillingAggregate::query()->where('project_id', (string) $project->getKey())->value('priced_total'))->toBe('0.003000000000');
+
+        Http::assertNothingSent();
+    });
+
+    it('cancels and releases an unsubmitted generation when provider credentials disappear before submission', function (): void {
+        config()->set('billing.enabled', true);
+        Config::set('services.vertex.api_key', null);
+
+        [$record, $attempt] = makeVertexAttemptAndRequest();
+        $record->forceFill(['expires_at' => $record->created_at->copy()->addHours(2)])->save();
+        $project = Project::query()->findOrFail($record->project_id);
+        $company = Company::query()->findOrFail($project->company_id);
+        $ledger = app(BillingLedger::class);
+        $ledger->creditTopup($this->verifiedTopup($company, '1.00'));
+        app(MediaBillingAggregateService::class)->captureUnknown($record);
+        $reservation = $ledger->reserve(
+            new ReservationContext(
+                (string) $company->getKey(),
+                (string) $project->getKey(),
+                (string) $record->api_key_id,
+                null,
+                null,
+                null,
+                'media_generation',
+                (string) $record->getKey(),
+            ),
+            new ReservationSource('media_generation', (string) $record->getKey(), null, null, null),
+            '0.010000000000',
+        );
+
+        Http::fake();
+
+        $job = new SubmitSynchronousImageGeneration((string) $record->getKey(), (string) $attempt->getKey());
+        $job->handle(...buildDeps());
+
+        $record = $record->fresh();
+        $attempt = $attempt->fresh();
+
+        expect($record->status)->toBe(GenerationStatus::Cancelled)
+            ->and($record->error_code)->toBe('provider_configuration_error')
+            ->and($record->error_payload['code'])->toBe('provider_configuration_error')
+            ->and($record->error_payload['message'])->toBe('Image generation is temporarily unavailable because its provider is not configured.')
+            ->and($record->billing_contribution_provenance)->toBeNull()
+            ->and($attempt->status)->toBe(GenerationStatus::Cancelled)
+            ->and($attempt->submitted_at)->toBeNull()
+            ->and(BillingReservation::query()->whereKey($reservation->id)->value('status'))->toBe(BillingReservation::STATUS_RELEASED)
+            ->and($ledger->walletSnapshot((string) $company->getKey())->reserved)->toBe('0.000000000000')
+            ->and(MediaBillingAggregate::query()->where('project_id', (string) $project->getKey())->sum('unknown_observations'))->toBe(0);
+
+        Http::assertNothingSent();
+
+        expect(DB::table('image_generation_delivery_events')->where('request_id', (string) $record->getKey())->exists())->toBeTrue();
+
+        Event::assertDispatched(ImageGenerationFinalized::class, function (ImageGenerationFinalized $event) use ($record): bool {
+            return $event->requestId === (string) $record->getKey()
+                && $event->status === GenerationStatus::Cancelled;
+        });
+        Event::assertDispatchedTimes(ImageGenerationFinalized::class, 1);
+    });
+
+    it('rolls back cancellation and aggregate cleanup when hold release fails', function (): void {
+        config()->set('billing.enabled', true);
+        Config::set('services.vertex.api_key', null);
+
+        [$record, $attempt] = makeVertexAttemptAndRequest();
+        $record->forceFill(['expires_at' => $record->created_at->copy()->addHours(2)])->save();
+        $project = Project::query()->findOrFail($record->project_id);
+        $company = Company::query()->findOrFail($project->company_id);
+        $ledger = app(BillingLedger::class);
+        $ledger->creditTopup($this->verifiedTopup($company, '1.00'));
+        app(MediaBillingAggregateService::class)->captureUnknown($record);
+        $reservation = $ledger->reserve(
+            new ReservationContext(
+                (string) $company->getKey(),
+                (string) $project->getKey(),
+                (string) $record->api_key_id,
+                null,
+                null,
+                null,
+                'media_generation',
+                (string) $record->getKey(),
+            ),
+            new ReservationSource('media_generation', (string) $record->getKey(), null, null, null),
+            '0.010000000000',
+        );
+        BillingWallet::query()
+            ->where('company_id', (string) $company->getKey())
+            ->update(['reserved_amount' => '0.000000000000']);
+
+        Http::fake();
+        $job = new SubmitSynchronousImageGeneration((string) $record->getKey(), (string) $attempt->getKey());
+
+        expect(fn () => $job->handle(...buildDeps()))->toThrow(MediaPipelineException::class);
+        expect($record->fresh()->status)->toBe(GenerationStatus::Accepted)
+            ->and($attempt->fresh()->status)->toBe(GenerationStatus::Accepted)
+            ->and($attempt->fresh()->submitted_at)->toBeNull()
+            ->and(BillingReservation::query()->whereKey($reservation->id)->value('status'))->toBe(BillingReservation::STATUS_HELD)
+            ->and($record->fresh()->billing_contribution_provenance)->toBe('unknown')
+            ->and((int) MediaBillingAggregate::query()->where('project_id', (string) $project->getKey())->sum('unknown_observations'))->toBe(1)
+            ->and(DB::table('image_generation_delivery_events')->where('request_id', (string) $record->getKey())->exists())->toBeFalse();
+
+        Http::assertNothingSent();
+        Event::assertNotDispatched(ImageGenerationFinalized::class);
+    });
+
+    it('releases a pre-submission hold exactly once when the job is retried', function (): void {
+        config()->set('billing.enabled', true);
+        Config::set('services.vertex.api_key', null);
+
+        [$record, $attempt] = makeVertexAttemptAndRequest();
+        $record->forceFill(['expires_at' => $record->created_at->copy()->addHours(2)])->save();
+        $project = Project::query()->findOrFail($record->project_id);
+        $company = Company::query()->findOrFail($project->company_id);
+        $ledger = app(BillingLedger::class);
+        $ledger->creditTopup($this->verifiedTopup($company, '1.00'));
+        app(MediaBillingAggregateService::class)->captureUnknown($record);
+        $reservation = $ledger->reserve(
+            new ReservationContext(
+                (string) $company->getKey(),
+                (string) $project->getKey(),
+                (string) $record->api_key_id,
+                null,
+                null,
+                null,
+                'media_generation',
+                (string) $record->getKey(),
+            ),
+            new ReservationSource('media_generation', (string) $record->getKey(), null, null, null),
+            '0.010000000000',
+        );
+
+        Http::fake();
+        $job = new SubmitSynchronousImageGeneration((string) $record->getKey(), (string) $attempt->getKey());
+        $job->handle(...buildDeps());
+        $job->handle(...buildDeps());
+
+        Event::assertDispatchedTimes(ImageGenerationFinalized::class, 1);
+
+        expect(BillingReservation::query()->whereKey($reservation->id)->value('status'))->toBe(BillingReservation::STATUS_RELEASED)
+            ->and($ledger->walletSnapshot((string) $company->getKey())->reserved)->toBe('0.000000000000')
+            ->and($record->fresh()->status)->toBe(GenerationStatus::Cancelled)
+            ->and($record->fresh()->billing_contribution_provenance)->toBeNull()
+            ->and(MediaBillingAggregate::query()->where('project_id', (string) $project->getKey())->sum('unknown_observations'))->toBe(0)
+            ->and(DB::table('image_generation_delivery_events')->where('request_id', (string) $record->getKey())->count())->toBe(1);
+
+        Http::assertNothingSent();
+    });
+
+    it('keeps the released hold and delivery obligation when post-commit notification throws', function (): void {
+        config()->set('billing.enabled', true);
+        [$record, $attempt] = makeVertexAttemptAndRequest();
+        $project = Project::query()->findOrFail($record->project_id);
+        $company = Company::query()->findOrFail($project->company_id);
+        $ledger = app(BillingLedger::class);
+        $ledger->creditTopup($this->verifiedTopup($company, '1.00'));
+        app(MediaBillingAggregateService::class)->captureUnknown($record);
+        $reservation = $ledger->reserve(
+            new ReservationContext(
+                (string) $company->getKey(),
+                (string) $project->getKey(),
+                (string) $record->api_key_id,
+                null,
+                null,
+                null,
+                'media_generation',
+                (string) $record->getKey(),
+            ),
+            new ReservationSource('media_generation', (string) $record->getKey(), null, null, null),
+            '0.010000000000',
+        );
+        $events = Mockery::mock(Dispatcher::class);
+        $events->shouldReceive('dispatch')->once()
+            ->with(Mockery::type(ImageGenerationFinalized::class))
+            ->andThrow(new RuntimeException('simulated notification failure'));
+        $finalizer = new ResultFinalizer(
+            app(ArtifactStorageService::class),
+            $events,
+            new BinaryImageConverter(new ImageFormatConverter),
+            app(MediaClock::class),
+            app(MediaBillingAggregateService::class),
+            fn (Closure $dispatch) => $dispatch(),
+        );
+
+        expect(fn () => $finalizer->finalizePreSubmissionCancellation(
+            $record,
+            $attempt,
+            new NormalizedFailureData('provider_configuration_error', 'Provider is not configured.'),
+        ))->toThrow(RuntimeException::class, 'simulated notification failure');
+
+        expect($record->fresh()->status)->toBe(GenerationStatus::Cancelled)
+            ->and($attempt->fresh()->status)->toBe(GenerationStatus::Cancelled)
+            ->and(BillingReservation::query()->whereKey($reservation->id)->value('status'))->toBe(BillingReservation::STATUS_RELEASED)
+            ->and($ledger->walletSnapshot((string) $company->getKey())->reserved)->toBe('0.000000000000')
+            ->and($record->fresh()->billing_contribution_provenance)->toBeNull()
+            ->and(MediaBillingAggregate::query()->where('project_id', (string) $project->getKey())->sum('unknown_observations'))->toBe(0)
+            ->and(DB::table('image_generation_delivery_events')->where('request_id', (string) $record->getKey())->count())->toBe(1);
     });
 });
 
