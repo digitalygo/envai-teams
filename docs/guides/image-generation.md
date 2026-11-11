@@ -33,6 +33,26 @@ Each entry in `.data` contains:
 - `price_classes`: informational provider pricing tiers (`key`, `label`, `providers_count`, and `average_price: { amount, currency }`).
 - `model_settings`: array of model-specific setting definitions (`key`, `type`, `providers`, `default`, `enum`, `range`, `defaults_by_provider`) accepted inside the `model_settings` request object.
 
+### Provider readiness and configuration
+
+A new generation is admitted only when every provider in the authorized routing chain, including each fallback candidate, has its required credentials, webhook binding, and base URL configured. A missing or invalid provider configuration answers `503` with `error.type` and `error.code` set to `provider_configuration_error` before any generation record is created, any credit is reserved, or any provider HTTP request is sent. The check does not skip, reorder, or silently remove a provider from the chain. An `Idempotency-Key` replay of an already accepted generation still returns the original generation even if that provider configuration has since been removed.
+
+The worker repeats the readiness check before it marks an attempt as submitted. If credentials disappear between acceptance and submission and no attempt has been sent, the generation becomes `cancelled` with `provider_configuration_error`, its held credit is released through the existing no-call proof, and its provisional content-free unknown contribution is removed. If an earlier attempt was already sent, the hold is not released as a no-call: known costs are settled and a genuinely ambiguous outcome stays `unknown`.
+
+Required configuration by registered provider:
+
+| Provider | Required configuration |
+| --- | --- |
+| `openai` | `OPENAI_API_KEY`, `OPENAI_BASE_URL` |
+| `vertex` | `VERTEX_AI_API_KEY` |
+| `replicate` | `REPLICATE_API_TOKEN`, `REPLICATE_WEBHOOK_SECRET`, `REPLICATE_BASE_URL`, `APP_URL` |
+| `fal` | `FAL_API_KEY`, `FAL_WEBHOOK_USER_ID`, `FAL_BASE_URL`, `APP_URL` |
+| `black-forest-labs` | `BLACK_FOREST_LABS_API_KEY`, `BLACK_FOREST_LABS_WEBHOOK_SECRET`, `BLACK_FOREST_LABS_BASE_URL`, `APP_URL` |
+| `recraft` | `RECRAFT_API_KEY`, `RECRAFT_BASE_URL` |
+| `byteplus` | `BYTEPLUS_API_KEY`, `BYTEPLUS_BASE_URL` |
+
+The provider directive lists nine mandatory providers, including `openrouter` and `runware`. Those two are not registered in the current image provider registry and therefore cannot be selected by the image router. This guide does not claim their implementation or availability.
+
 > [!note]
 > Paired-image editing models that require mask or garment companion inputs (`flux/flux-tools/outpainting-v1`, `flux/flux-tools/erase-v1`, `flux/flux-tools/vto-v1`, and `flux/flux-pro-1.0-fill`) remain disabled from the public catalog and routing until end-to-end paired-field runtime support is enabled.
 

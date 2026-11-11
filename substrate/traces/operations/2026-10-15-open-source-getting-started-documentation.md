@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-10-15
-updated_at: 2026-10-15
+updated_at: 2026-11-08
 files_edited:
   - .github/CONTRIBUTING.md
   - AGENTS.md
@@ -22,6 +22,7 @@ files_edited:
   - docs/reference/authentication.md
   - docs/reference/models.md
   - docs/reference/configuration.md
+  - docs/reference/environment-variables.md
   - docs/reference/errors.md
   - docs/self-hosting/deployment.md
   - docs/self-hosting/upgrades.md
@@ -51,6 +52,7 @@ rationale:
   - Extend the documentation into hosted and self-hosted reader paths while preserving technical sources and approval-gated governance.
   - Apply the separately approved contributor, coding-agent, and infrastructure governance promotions without changing application behavior.
   - Clarify verified wiki lifecycle, bulk-ingestion, callback diagnostics, and cost-aggregation semantics in the public guides.
+  - Publish a source-backed environment catalog separating production settings, secrets, development, test, build and CI inputs without copying private values.
 supporting_docs:
   - AGENTS.md
   - .github/CONTRIBUTING.md
@@ -67,6 +69,7 @@ supporting_docs:
   - docs/guides/workspace-knowledge.md
   - docs/self-hosting/troubleshooting.md
   - docs/reference/authentication.md
+  - docs/reference/environment-variables.md
   - docs/wiki.md
 ---
 
@@ -185,3 +188,26 @@ The prior runtime observations are supporting evidence, not new provider or depl
 - All 249 repository `.github/scripts/tests` unit checks passed. OpenAPI mirrors remain byte-identical and `git diff --check` passed.
 - The worktree was clean before the follow-up. Independent delta inspection confirmed no changes outside the two public guides and this audit record in the repository.
 - Executable delta tests and coverage, automatic quality gate, and automatic security review are N/A for this documentation-only slice. No local servers, containers, database mutations, or live provider calls were started for it.
+
+## Update 2026-11-08: complete environment-variable catalog
+
+### Catalog changes
+
+Added the Italian [environment-variable catalog](../../../docs/reference/environment-variables.md), linked from the documentation index and configuration reference. The file groups client API, Laravel, Go gateway, storage, providers, billing, wiki, conversion, attachments, native container variables, build arguments, test harnesses and CI secrets. It records names, public defaults, purpose and secret classification, with obsolete, commented-only or declared-but-unread entries kept out of the active runtime contract.
+
+### Catalog reasoning
+
+The user requested one complete list after reviewing missing settings and removing the manual Mistral and ElevenLabs attestation flags. The existing configuration reference was selective and omitted whole configuration families. Current source, rather than private environment files or historical traces, is the authority. The new reference explains PHP dotenv and process precedence, explicit Go container forwarding, literal Compose values, narrowly supported scenario `_FILE` inputs, and the distinction between server and client credentials.
+
+The primary documentation writer terminated with a connection error after partial navigation edits. The fallback preserved those useful edits and produced the catalog; the parent then verified and corrected bounded documentation inaccuracies and omissions. The only additional existing-reference corrections are the two Sprite fallback-rate defaults, matched to current `internal/completions/pricing.go`. No runtime pricing or billing policy changed.
+
+### Catalog impact
+
+This is documentation only, on the previously approved `feature/user-company-projects` branch at `812e811`. All preceding ENVAS-101 source, tests, contracts and attestation-removal work remain intact. No private `.env`, credential, workflow, configuration, runtime service, migration, role or schema was changed. No provider request, server, container, commit or push was started. The catalog is not a claim that every listed optional subsystem is enabled or that the deployed runtime matches the working source.
+
+### Catalog validation
+
+- Parent independently read the completed catalog and verified its source-backed runtime names against the literal inventory, then checked helper, map/list and secret-file inputs and the three current verification runners separately. False positives from vendored assets, commented-only settings, script-local sentinels and standard operating-system variables are explicitly excluded or marked inactive.
+- Checked missing families including all billing/payment fields, native container inputs, complete attachment and wiki groups, scenario runner parameters, development image build arguments and repository CI secrets. No actual secret values or machine-specific paths were copied.
+- Parent Markdown lint, relative-link checks, heading and final-newline checks, and `git diff --check` pass. The original 2,631-file preservation baseline shows changes only in the two approved existing reference/navigation documents before this operation update; the catalog is the sole new public file.
+- Executable tests, coverage, automatic quality gate and security review are N/A because only Markdown changed. No fresh install, provider authentication, end-to-end execution or deployment verification is claimed.

@@ -3,9 +3,38 @@ document_type: mycelium-operation
 operation_id: 2026-10-24-console-team-test-chat
 status: completed
 created_at: 2026-10-24
-last_updated_at: 2026-11-06
-updated_at: 2026-11-06
+last_updated_at: 2026-11-08
+updated_at: 2026-11-08
 files_edited:
+  - .env.example
+  - .github/scripts/tests/test_wiki_runtime_configuration.py
+  - apps/control-plane/app/Services/Wiki/Conversion/ElevenLabsProvider.php
+  - apps/control-plane/tests/Unit/Wiki/Conversion/ProviderAdaptersTest.php
+  - apps/control-plane/tests/Unit/Wiki/Conversion/MediaValidationTest.php
+  - apps/control-plane/tests/Unit/Wiki/Conversion/RecoveryEdgesTest.php
+  - apps/control-plane/tests/Unit/Wiki/Conversion/ConversionLifecycleTest.php
+  - apps/control-plane/tests/Unit/Wiki/Conversion/ClaimSafetyTest.php
+  - docs/reference/configuration.md
+  - docs/self-hosting/upgrades.md
+  - substrate/traces/plans/2026-11-06-wiki-classification-images-completion.md
+  - apps/control-plane/app/Actions/v1/Image/Generate.php
+  - apps/control-plane/app/Actions/v1/Model/IndexModelAction.php
+  - apps/control-plane/app/Jobs/AI/SubmitSynchronousImageGeneration.php
+  - apps/control-plane/app/Models/LlmModel.php
+  - apps/control-plane/app/Services/AI/ProviderReadinessService.php
+  - apps/control-plane/app/Services/AI/Lifecycle/ResultFinalizer.php
+  - apps/control-plane/app/Services/Media/MediaBillingAggregateService.php
+  - apps/control-plane/app/Services/ModelCatalog/ModelCatalogSnapshotFactory.php
+  - apps/control-plane/app/Services/ModelCatalog/OpenRouterModelCatalogClient.php
+  - apps/control-plane/database/seeders/BillingCrossPlaneEnv101Seeder.php
+  - apps/execution-plane/internal/decisions/openrouter.go
+  - apps/execution-plane/internal/gateway/wiki.go
+  - apps/execution-plane/internal/usage/billing_operation.go
+  - apps/execution-plane/internal/billing/env101_cross_plane_integration_test.go
+  - scripts/billing-integration/run.sh
+  - docs/wiki.md
+  - docs/wiki-conversion.md
+  - docs/reference/models.md
   - apps/control-plane/app/Models/BillingReservation.php
   - apps/control-plane/app/Services/Billing/BillingLedger.php
   - apps/control-plane/app/Services/Billing/BillingReservationService.php
@@ -91,6 +120,8 @@ rationale:
   - Complete the user-approved initial execution-plane promotion while preserving demo data and credentials.
   - Connect the supplied Sprite and Mistral credentials while preserving billing and deferring ElevenLabs webhook and conversion activation.
   - Implement the explicitly approved Mistral-only no-hold accounting exception without adding a DOCX renderer, changing other providers or deploying unverified source.
+  - Complete the ENVAS-101 source fixes and financial cross-plane verification while keeping missing operational prerequisites and paid smoke separate.
+  - Remove manual production attestation envs completely for open-source configuration without changing real provider, financial or transport checks.
 supporting_docs:
   - ../plans/2026-10-28-api-key-dialogs-test-chat.md
   - 2026-10-23-console-management-demo-refresh.md
@@ -103,6 +134,7 @@ supporting_docs:
   - ../plans/2026-11-02-chat-billing-fix.md
   - ../plans/2026-11-02-provider-billing-activation.md
   - ../research/2026-11-06-billing-readiness-audit.md
+  - ../plans/2026-11-06-wiki-classification-images-completion.md
 execution_owner: orchestrator
 baseline_version: 1
 ---
@@ -330,3 +362,45 @@ Quality-gate-a and focused response-only security-review-specialist-a returned P
 The user authorized local commits and one follow-up task, not a push or deployment. YouTrack `ENVAS-101`, Completare wiki, classificazione e immagini, now records the remaining wiki/Mistral activation prerequisites, the Decisions binding/catalog/optional-price issues, and image credential checks before monetary holds. Parent searched for duplicates and verified the created description and unchanged assignment/state. ElevenLabs remains deferred; paid tests and runtime activation still require separate authorization. The [readiness audit](../research/2026-11-06-billing-readiness-audit.md) is the task's evidence reference.
 
 Before committing, remote commit `dd6d138` added independent console project-settings work and one paragraph to `docs/guides/billing.md`. A verified out-of-tree three-way Markdown merge preserved the local guide and the exact upstream addition. Parent performed a pinned fast-forward without stash, reset or history rewrite and confirmed all twenty other session-file hashes unchanged. No application behavior was changed by this integration; existing executable verification remains applicable. Static Markdown/link/whitespace checks cover the documentation-only merge. Telemetry and the unrelated load-test binary remain outside the intended commits.
+
+## Update 2026-11-07: ENVAS-101 source fixes verified, activation blocked
+
+### Source changes for ENVAS-101
+
+The user approved implementation on `feature/user-company-projects`, the merge needed to preserve both local Mistral work and incoming remote changes, and activation on the intended new installation. The merge completed without conflicts at `812e811`; the implementation remains uncommitted and unpushed. The [ENVAS-101 living plan](../plans/2026-11-06-wiki-classification-images-completion.md) preserves its baseline and records the execution, review corrections, and remaining blockers.
+
+Decisions now binds billing operation to persisted phase or purpose, supports optional empty routing prices without changing median/fallback holds, uses exact string prices and the documented provider-options cap shape, and preserves actual-cost settlement and unknown outcomes. Authenticated catalog discovery explicitly requests all output modalities; Decisions rows remain internal and quotable without becoming ordinary Chat models. Existing text-default and legacy-architecture behavior is preserved.
+
+Image readiness now checks the entire authorized chain before a new reservation and rechecks jobs, dispatcher, fallback and all seven registered transport drivers. A proven initial no-call failure cancels, releases funds, clears its provisional contribution and creates the delivery obligation atomically. Post-commit notification failure cannot strand a hold; stale workers cannot overwrite claimed attempts, and previous submitted or unknown costs are never refunded as a whole-generation no-call. Media retention, source binding and tenancy remain intact.
+
+### Technical reasoning for ENVAS-101
+
+The financial integration needed an actual Go-to-Laravel HTTP test rather than mutually compatible mocks. The new guarded fixture seeder writes only to the exact disposable `testing` database, rejects unsafe configuration/path overrides, creates no known user credentials, and produces private metadata-only state. The runner invokes the real enabled HMAC ledger with a local scripted inference server. It is not a full S3/FFS wiki workflow or proof of provider account readiness.
+
+The official OpenRouter schema and public metadata were independently inspected without authentication or paid inference. Provider-side enforcement of the documented options remains unproven until an authorized real smoke test. Current wiki documentation now distinguishes financial enforcement from the public `billing.status=inactive` telemetry field, and conversion completion from subsequent explicit indexing.
+
+### Impact of ENVAS-101
+
+This closes the source correction slice, not ENVAS-101 as a whole. Presence-only checks still find missing S3 originals storage configuration, Mistral account/verified limits, scoped wiki/FFS tokens, role models and image credentials. The user's new-installation statement does not provide those inputs or authorize a reset of the existing frozen demo. No live migration, reseed, credit mutation, provider call, service recreation or deployment occurred. ElevenLabs webhook/retry and new OpenRouter/Runware image drivers remain outside this slice.
+
+### Verification of ENVAS-101
+
+Parent root Make verification on an isolated read-only source/vendor snapshot passed 2,142 PHP tests with 10,830 assertions and zero errors, failures or skips. Additional focused instrumentation and post-review reruns passed 41 tests / 871 assertions and 63 tests / 332 assertions. The full Go race suite and vet pass. The required real HMAC Go-to-Laravel test passes classification, reclassification, category query, invalid source proofs, stale lease, duplicate reserve/settlement, cost above hold, unknown-cost retention, idempotent no-call release and signed replay rejection. Pint passes all 49 changed PHP files; Markdown, links, shell syntax and byte-identical OpenAPI copies pass.
+
+Independently measured executable delta coverage is PHP 491/511 (96.09%), Go 55/59 (93.22%), and the new Bash runner 197/234 AST command-start lines (84.2%). Raw shell traces contain source positions only, never commands or secrets. Both changed Action deltas are fully covered and their whole-file statement coverage exceeds 90%.
+
+The first quality review rejected a new PHPDoc and an ineffective global import. A delegated two-site removal preserved executable logic and tests; the parent reran verification and both final reviews. `quality-gate-a` and focused read-only `security-review-specialist-a` return PASS on frozen source manifest `cd90781e489c36fad6f8207fa549e19aa0f51090e1ac0ed91bc3edb6c3e4ce72`, 70-file hash-list identity `bacda714d9c3cf6fc822f41838d0fbda0333a25e93fecb0b022262a85ad8bc9b`, and diff `0f2902e394573fba8408f0720aff45e80b40562812d46437b2c722f1303d8d28`. Only trace updates followed those gates.
+
+Parent cleanup removed all four task test containers, their internal network and PostgreSQL volume. All 22 pre-existing container IDs, images and mounts remain preserved. Private reproducibility artifacts are retained; no ephemeral server remains running. Activation requires the missing inputs and a revalidated operational package; the complete wiki workflow and paid smoke remain explicitly unexecuted.
+
+## Update 2026-11-08: removed manual provider attestation flags
+
+The user rejected unnecessary production attestation envs, including any retained default, ahead of an open-source release. The [living plan](../plans/2026-11-06-wiki-classification-images-completion.md) records approved variation V-003. Inventory and independent analysis found exactly two runtime flags of this class: `WIKI_MISTRAL_LIMITS_VERIFIED` and `WIKI_ELEVENLABS_LIMITS_VERIFIED`. Both declarations, config keys, consumer checks, inert fixture setup and current guide instructions are removed completely, without renaming, defaulting to true or adding replacements.
+
+Required API/account values, ElevenLabs webhook ID/HMAC secret, frozen tariff/account attribution, no-hold accounting, transport HTTPS, technical payload bounds and no blind paid retry remain enforced. Real feature toggles and destructive-test opt-ins remain intact. The old false-attestation assertion is rewritten only for the newly approved behavior, retaining the unknown-outcome single-call checks and adding six missing-credential cases plus positive calls without attestation config. These are local HTTP fakes, not provider verification.
+
+Parent verification: 203 PHP tests / 1,076 assertions with no errors, failures or skips; 276 Python upstream tests PASS; 13 Python coverage tests PASS; Pint on all ten changed PHP files, four-guide Markdown/link checks and whitespace PASS. Changed executable lines are PHP 1/1 and Python 10/10 (100% each). Mistral whole-class coverage is 23/23; ElevenLabs removes code only, with no added-line denominator and remaining class 44/50 (88%). Config/template/docs add no executable lines and have explicit contract-absence tests.
+
+Quality-gate-a and focused read-only security-review-specialist-a return PASS on the 16-file follow-up, measured against the preserved current-source baseline rather than the larger pending Git diff. Frozen source manifest `2380a6220e790cd01a3549e320d0c76d5f0eef910035b8e9f82b94e38bca8cdf`; delta hash-list identity `cddef332ced958407c5a009c2c739811ad24919880685861a4c3426ae8af6f06`; diff `857fdac7a81356046d64983fbe8162b9204803c9cf5c28595ed9a7c392b73865`. Parent rejected unsupported new documentation claims about configurable provider base URLs and delegated a narrow correction before freezing and testing.
+
+All other previous source changes are preserved. The parent removed the four task test containers, internal network and disposable PostgreSQL volume, verified all 22 pre-existing container identities/images/mounts preserved, and rechecked all 16 reviewed hashes after cleanup. No credential edit, live provider call, deployment, schema change, commit or push occurred. Earlier trace statements treating these booleans as prerequisites are historical and superseded by this update; genuine storage/account/provider inputs and the complete wiki workflow remain separate work.
