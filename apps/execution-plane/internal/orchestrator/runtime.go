@@ -10,8 +10,10 @@ import (
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/cron"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/protocol"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
@@ -76,6 +78,7 @@ var (
 // workspace-scoped fake filesystem adapter of the chat; when nil the runtime
 // falls back to the adapter installed with SetFilesystem.
 type CompletionRequest struct {
+	DetachedTasks   *DetachedHooks
 	ProtocolVersion int
 	InputID         string
 	ContextSnapshot []byte
@@ -83,15 +86,20 @@ type CompletionRequest struct {
 	Attachments     []attachments.Manifest
 	PrepareTerminal func(Event) Event
 	Claim           *completions.Claim
-	UserID          string
+	ProjectID       string
+	APIKeyID        string
 	WorkspaceID     string
 	ChatID          string
 	TeamID          string
+	TurnSource      string
 	CompletionID    string
 	RequestedModel  string
+	StrictModel     bool
 	InstanceID      string
 	Filesystem      fakesystem.Filesystem
 	Messages        []Message
+	HistoryAppend   func([]Message)
+	ContextChanged  func([]Message)
 	// PromptTokensHint is the provider-reported prompt tokens of the last
 	// parent completion of the previous turn (0 for a fresh chat): the
 	// baseline of the compaction token estimate before this turn calls the
@@ -108,7 +116,8 @@ type CompletionRequest struct {
 	// subagent share one pending map for the turn. Nil disables client tool
 	// execution (the tools are still offered when the registry resolves
 	// them, but the call answers a structured "not configured" error).
-	ClientTools *clienttools.Broker
+	ClientTools   *clienttools.Broker
+	DeliveryInbox *DeliveryInbox
 }
 
 // Completion is one execution record: the orchestrator completion with
@@ -117,6 +126,8 @@ type Completion struct {
 	ProtocolVersion    int
 	ID                 string
 	InstanceID         string
+	ProjectID          string
+	APIKeyID           string
 	WorkspaceID        string
 	ChatID             string
 	TeamID             string
@@ -125,6 +136,7 @@ type Completion struct {
 	AgentName          string
 	AgentRole          string
 	Model              string
+	ReportedModel      string
 	// SubagentModels collects the effective model of every finished subagent
 	// of the turn (foreground and background), deduplicated, for the
 	// completions.models_subagents column.
@@ -144,7 +156,7 @@ type Completion struct {
 // TeamResolver resolves the runtime team and the effective models for the
 // orchestrator and its members. *Store satisfies TeamResolver.
 type TeamResolver interface {
-	ResolveTeam(ctx context.Context, userID, workspaceID, chatID string) (TeamDefinition, error)
+	ResolveTeam(ctx context.Context, projectID, workspaceID, chatID string) (TeamDefinition, error)
 	ResolveOrchestratorModel(ctx context.Context, requested string, def AgentDefinition) (string, error)
 	ResolveMemberModel(ctx context.Context, member AgentDefinition, parentEffective string) (string, error)
 }
@@ -156,6 +168,7 @@ type TeamResolver interface {
 type Runtime struct {
 	journalInterval time.Duration
 	journal         *completions.Journal
+	taskJournal     detachedJournal
 	usageReporter   usage.Reporter
 	wiki            *wiki.Service
 	resolver        TeamResolver
@@ -164,13 +177,17 @@ type Runtime struct {
 	primaryTools    []string
 	compaction      CompactionConfig
 
-	mu        sync.Mutex
-	fs        fakesystem.Filesystem
-	codeExec  CodeExecutor
-	active    map[string]*activeTurn
-	children  map[string]*childTask
-	writer    completions.Writer
-	clientReg clienttools.Registry
+	mu              sync.Mutex
+	fs              fakesystem.Filesystem
+	codeExec        CodeExecutor
+	active          map[string]*activeTurn
+	children        map[string]*childTask
+	detachedSlots   map[string]chan struct{}
+	writer          completions.Writer
+	clientReg       clienttools.Registry
+	cronCaller      cron.ToolCaller
+	meter           *metering
+	billingNotifier BillingNotifier
 
 	chatTitleStore ChatTitleStore
 	titleTimeout   time.Duration
@@ -183,6 +200,13 @@ type activeTurn struct {
 	fg        chan struct{}
 	turnID    string
 	lifecycle *turnLifecycle
+}
+
+func (st *turnState) reauthorizeAdmission() error {
+	if !auth.HasKeyReauthorization(st.ctx) {
+		return nil
+	}
+	return auth.ReauthorizeKey(st.ctx, st.req.ProjectID, st.req.APIKeyID)
 }
 
 // NewRuntime returns a Runtime driving resolver and provider under cfg;
@@ -243,12 +267,6 @@ func (rt *Runtime) SetWriter(w completions.Writer) {
 	rt.writer = w
 }
 
-// SetClientToolsRegistry installs the user-scoped client tool registry
-// used by ExecuteTurn to load the client tools of the calling user once per
-// turn (DRC client tools §runtime resolution). Passing nil disables client
-// tools. The db Registry is preferred because it caches per user with the
-// directive-mandated 60s TTL, avoiding a control-plane round-trip on every
-// turn.
 func (rt *Runtime) SetClientToolsRegistry(reg clienttools.Registry) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
@@ -261,17 +279,26 @@ func (rt *Runtime) clientToolsRegistry() clienttools.Registry {
 	return rt.clientReg
 }
 
-// loadClientTools returns the client tools registered by a user, or nil
-// when no registry is installed. The registry contract is fail-closed: a
-// load error is propagated, never masked.
-func (rt *Runtime) loadClientTools(ctx context.Context, userID string) ([]clienttools.Definition, error) {
+func (rt *Runtime) SetCronToolCaller(caller cron.ToolCaller) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.cronCaller = caller
+}
+
+func (rt *Runtime) cronToolCaller() cron.ToolCaller {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.cronCaller
+}
+
+func (rt *Runtime) loadClientTools(ctx context.Context, projectID string) ([]clienttools.Definition, error) {
 	reg := rt.clientToolsRegistry()
 	if reg == nil {
 		return nil, nil
 	}
-	defs, err := reg.ForUser(ctx, userID)
+	defs, err := reg.ForProject(ctx, projectID)
 	if err != nil {
-		return nil, fmt.Errorf("orchestrator: load client tools for user %s: %w", userID, err)
+		return nil, fmt.Errorf("orchestrator: load client tools for project %s: %w", projectID, err)
 	}
 	return defs, nil
 }
@@ -293,6 +320,8 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 		ProtocolVersion: req.ProtocolVersion,
 		ID:              req.CompletionID,
 		InstanceID:      req.InstanceID,
+		ProjectID:       req.ProjectID,
+		APIKeyID:        req.APIKeyID,
 		WorkspaceID:     req.WorkspaceID,
 		ChatID:          req.ChatID,
 		TeamID:          req.TeamID,
@@ -308,7 +337,7 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 	if err := rt.prepareJournal(ctx, &req, parent); err != nil {
 		return Completion{}, err
 	}
-	scope := usage.Scope{UserID: req.UserID, WorkspaceID: req.WorkspaceID, ChatID: req.ChatID, OriginType: "turn", OriginID: parent.ID, Purpose: "orchestrator"}
+	scope := usage.Scope{ProjectID: req.ProjectID, APIKeyID: req.APIKeyID, WorkspaceID: req.WorkspaceID, ChatID: req.ChatID, OriginType: "turn", OriginID: parent.ID, Purpose: "orchestrator"}
 	if req.Claim != nil {
 		scope.ClaimToken = req.Claim.Token
 		scope.ClaimFence = req.Claim.Fence
@@ -325,8 +354,10 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 		parentInstanceID: parent.InstanceID,
 		inject:           make(chan string, maxRunningBackground+maxQueuedBackground),
 		clientTools:      req.ClientTools,
+		deliveryInbox:    req.DeliveryInbox,
 	}
 	st.lifecycle = newTurnLifecycle(turnCtx, sink, parent)
+	st.lifecycle.deliveryInbox = req.DeliveryInbox
 	st.ctx = usage.WithCostObserver(st.ctx, &st.lifecycle.costs)
 	st.lifecycle.prepareTerminal = req.PrepareTerminal
 	if rt.usageReporter != nil {
@@ -430,8 +461,10 @@ func (rt *Runtime) validateTurn(req CompletionRequest, sink EventSink) error {
 	switch {
 	case req.ProtocolVersion != protocol.Current:
 		return protocol.ErrUpgradeRequired
-	case req.UserID == "":
-		return errors.New("orchestrator: user_id is required")
+	case req.ProjectID == "":
+		return errors.New("orchestrator: project_id is required")
+	case req.APIKeyID == "":
+		return errors.New("orchestrator: api_key_id is required")
 	case req.WorkspaceID == "":
 		return errors.New("orchestrator: workspace_id is required")
 	case req.ChatID == "":
@@ -447,15 +480,21 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 	if len(st.req.Attachments) > 0 {
 		payload["attachments"] = st.req.Attachments
 	}
+	if st.req.TurnSource == "cron" {
+		payload["source"] = "cron"
+	}
 	if err := st.emit(EventTurnStarted, nil, payload); err != nil {
 		return rt.finish(st, err)
 	}
 
-	team, err := rt.resolver.ResolveTeam(st.ctx, st.req.UserID, st.req.WorkspaceID, st.req.ChatID)
+	team, err := rt.resolver.ResolveTeam(st.ctx, st.req.ProjectID, st.req.WorkspaceID, st.req.ChatID)
 	if err != nil {
 		return rt.finish(st, &codedError{code: "team_resolution_failed", err: err})
 	}
 	st.team = team
+	if st.req.TeamID != "" && team.ID != st.req.TeamID {
+		return rt.finish(st, &codedError{code: "team_mismatch", err: errors.New("resolved team does not match the chat team")})
+	}
 	st.ctx = WithProviderIdentity(st.ctx, ProviderIdentity{AgentName: team.Orchestrator.Name, InstanceID: st.parentInstanceID, TaskPrompt: latestUserPrompt(st.req.Messages)})
 	if !st.lifecycle.updateParent(func(c *Completion) {
 		c.TeamID = team.ID
@@ -466,7 +505,7 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 		return rt.finish(st, errTurnCancelled)
 	}
 
-	model, err := rt.resolver.ResolveOrchestratorModel(st.ctx, st.req.RequestedModel, team.Orchestrator)
+	model, err := rt.resolveRootModel(st, team.Orchestrator)
 	if err != nil {
 		return rt.finish(st, &codedError{code: "model_resolution_failed", err: err})
 	}
@@ -474,20 +513,20 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 	if !st.lifecycle.updateParent(func(c *Completion) { c.Model = model }) {
 		return rt.finish(st, errTurnCancelled)
 	}
-	st.perms = team.Orchestrator.Permissions
-	st.history = append([]Message(nil), st.req.Messages...)
+	st.perms = rootPermissions(team.Orchestrator)
+	st.history = cloneMessages(st.req.Messages)
 	// The compaction estimate starts from the previous turn's provider-
 	// reported prompt tokens; the first provider call of this turn replaces
 	// both fields with exact values.
 	st.lastPromptTokens = st.req.PromptTokensHint
 	st.lastHistoryLen = st.req.HintHistoryLen
 
-	// Client tools: the user registry is loaded ONCE per turn (the db
-	// Registry caches per user with the directive-mandated 60s TTL) and the
-	// orchestrator's visible set is the intersection of its
-	// external_tools_enabled names with the registry, in the authorized
-	// order (DRC client tools §runtime resolution and §permission model). A
-	// registry failure is fail-closed: the turn fails with a dedicated code.
+	if err := st.reauthorizeAdmission(); err != nil {
+		return rt.finish(st, &codedError{code: "authorization_revoked", err: err})
+	}
+	if err := rt.loadProjectSkills(st); err != nil {
+		return rt.finish(st, &codedError{code: "project_skills_resolution_failed", err: err})
+	}
 	if err := rt.loadTurnClientTools(st); err != nil {
 		return rt.finish(st, &codedError{code: "client_tools_resolution_failed", err: err})
 	}
@@ -514,24 +553,61 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 		if err := rt.executeParentLoop(st); err != nil {
 			return rt.finish(st, err)
 		}
-		if st.bg.expected() == 0 {
-			break
+		if st.bg.expected() > 0 {
+			if err := rt.waitForTurnInput(st); err != nil {
+				return rt.finish(st, err)
+			}
+			continue
 		}
+		if st.deliveryInbox != nil {
+			inputs, sealed := st.deliveryInbox.SealIfEmpty()
+			if len(inputs) > 0 {
+				st.appendDeliveryInputs(inputs)
+				st.finalText = ""
+				continue
+			}
+			if !sealed {
+				continue
+			}
+		}
+		if st.ctx.Err() != nil {
+			return rt.finish(st, errTurnCancelled)
+		}
+		if st.finalText != "" {
+			if err := st.emit(EventAgentTextDone, orchestratorRef(st.team, st.parentInstanceID), map[string]any{"text": st.finalText}); err != nil {
+				return rt.finish(st, err)
+			}
+		}
+		return rt.finish(st, nil)
+	}
+}
+
+func (rt *Runtime) waitForTurnInput(st *turnState) error {
+	for st.bg.expected() > 0 {
 		select {
 		case <-st.ctx.Done():
-			return rt.finish(st, errTurnCancelled)
+			return errTurnCancelled
 		case w := <-st.inject:
 			st.bg.consume()
-			st.history = append(st.history, Message{
+			st.appendHistory(Message{
 				Role:    "user",
 				Content: w + "\n\n" + BackgroundProcessDirective,
 			})
+			st.syncHistory()
+			return nil
+		case <-st.deliveryInbox.Wake():
+			if st.drainDeliveryInputs() > 0 {
+				return nil
+			}
 		}
 	}
-	return rt.finish(st, nil)
+	return nil
 }
 
 func (rt *Runtime) finish(st *turnState, turnErr error) (Completion, error) {
+	if turnErr != nil {
+		st.deliveryInbox.Close()
+	}
 	if st.lifecycle.isClosed() {
 		select {
 		case <-st.lifecycle.done():
@@ -604,7 +680,7 @@ func outcomeForTurnError(turnErr error) turnOutcome {
 // resolves the orchestrator's visible client tools from its
 // external_tools_enabled names.
 func (rt *Runtime) loadTurnClientTools(st *turnState) error {
-	defs, err := rt.loadClientTools(st.ctx, st.req.UserID)
+	defs, err := rt.loadClientTools(st.ctx, st.req.ProjectID)
 	if err != nil {
 		return err
 	}
@@ -631,7 +707,7 @@ func (rt *Runtime) writeCompletion(st *turnState, c *Completion) {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(st.ctx), 5*time.Second)
 	defer cancel()
-	_ = w.Write(ctx, RecordFromCompletion(*c, st.req.UserID))
+	_ = w.Write(ctx, RecordFromCompletion(*c))
 }
 
 // usageMap builds the ATP usage object of one completion: token counts, the
@@ -712,12 +788,12 @@ func turnDisplayInput(st *turnState) string {
 	return lastUserMessage(st)
 }
 
-func (rt *Runtime) ValidateAttachmentContext(ctx context.Context, user, workspace, chat, model string, history []Message) error {
+func (rt *Runtime) ValidateAttachmentContext(ctx context.Context, projectID, workspace, chat, model string, history []Message) error {
 	cfg := rt.compactionConfig()
 	if !cfg.Enabled() {
 		return errors.New("context budget is not configured")
 	}
-	team, err := rt.resolver.ResolveTeam(ctx, user, workspace, chat)
+	team, err := rt.resolver.ResolveTeam(ctx, projectID, workspace, chat)
 	if err != nil {
 		return err
 	}

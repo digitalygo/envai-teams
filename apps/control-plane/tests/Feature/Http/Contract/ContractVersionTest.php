@@ -5,8 +5,12 @@ declare(strict_types=1);
 use App\Http\Middleware\NegotiateContractVersion;
 use App\Models\AiUsageScope;
 use App\Models\Completion;
+use App\Models\Project;
 use App\Models\User;
 use App\Models\Workspace;
+use Tests\Support\InteractsWithTenancy;
+
+uses(InteractsWithTenancy::class);
 use App\Services\Wiki\UsageRecorder;
 use App\Services\Wiki\WikiException;
 use App\Support\ContractVersion;
@@ -52,8 +56,9 @@ it('does not claim successful negotiation on a downstream error', function (): v
 
 it('rejects every public wiki route for absent or legacy selectors before side effects', function (?string $version): void {
     $user = User::factory()->create();
-    $workspace = Workspace::factory()->create(['user_id' => $user->id]);
-    $this->actingAs($user);
+    $project = $this->projectFor($user);
+    $workspace = Workspace::factory()->create(['project_id' => $project->getKey()]);
+    $this->actingAs($user)->withHeader('X-Envai-Project-Id', $project->getKey());
     if ($version !== null) {
         $this->withHeader(ContractVersion::HEADER, $version);
     }
@@ -76,7 +81,7 @@ it('keeps internal signatures provider callbacks and public jwks outside sdk neg
 
 it('preserves truthful numeric legacy completion fields without new projections', function (?string $version): void {
     $completion = Completion::factory()->create(['cost_usd' => 0.25]);
-    $this->actingAs(User::findOrFail($completion->user_id));
+    $this->withToken(projectToken(Project::query()->findOrFail($completion->project_id)));
     if ($version !== null) {
         $this->withHeader(ContractVersion::HEADER, $version);
     }
@@ -85,15 +90,15 @@ it('preserves truthful numeric legacy completion fields without new projections'
 
 it('rejects unknown costs for legacy without coercing null to zero', function (): void {
     $completion = Completion::factory()->create(['cost_usd' => null]);
-    $this->actingAs(User::findOrFail($completion->user_id));
+    $this->withToken(projectToken(Project::query()->findOrFail($completion->project_id)));
     $this->getJson(completionEndpoint($completion).'/'.$completion->id)->assertStatus(426)->assertJsonPath('error.code', 'contract_upgrade_required')->assertJsonMissingPath('data');
     $this->withHeader(ContractVersion::HEADER, '3')->getJson(completionEndpoint($completion).'/'.$completion->id)->assertOk()->assertHeader(ContractVersion::HEADER, '3')->assertJsonPath('data.cost_usd', null);
 });
 
 it('validates the whole selected legacy page atomically and preserves pagination', function (): void {
     $first = Completion::factory()->create(['cost_usd' => 0.5, 'started_at' => now()]);
-    $second = Completion::factory()->create(['workspace_id' => $first->workspace_id, 'chat_id' => $first->chat_id, 'user_id' => $first->user_id, 'team_id' => $first->team_id, 'cost_usd' => null, 'started_at' => now()->subMinute()]);
-    $this->actingAs(User::findOrFail($first->user_id));
+    $second = Completion::factory()->create(['workspace_id' => $first->workspace_id, 'project_id' => $first->project_id, 'chat_id' => $first->chat_id, 'api_key_id' => $first->api_key_id, 'team_id' => $first->team_id, 'cost_usd' => null, 'started_at' => now()->subMinute()]);
+    $this->withToken(projectToken(Project::query()->findOrFail($first->project_id)));
     $this->getJson(completionEndpoint($first).'?per_page=2')->assertStatus(426)->assertJsonMissingPath('data');
     $this->getJson(completionEndpoint($first).'?per_page=1&page=1')->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('meta.total', 2)->assertJsonPath('data.0.id', $first->id);
     $this->getJson(completionEndpoint($first).'?per_page=1&page=2')->assertStatus(426)->assertJsonMissingPath('data');
@@ -102,8 +107,8 @@ it('validates the whole selected legacy page atomically and preserves pagination
 
 it('distinguishes a closed empty usage scope from an open unknown scope', function (): void {
     $completion = Completion::factory()->create(['cost_usd' => null]);
-    AiUsageScope::query()->create(['user_id' => $completion->user_id, 'workspace_id' => $completion->workspace_id, 'chat_id' => $completion->chat_id, 'origin_type' => 'turn', 'origin_id' => $completion->id]);
-    $this->actingAs(User::findOrFail($completion->user_id));
+    AiUsageScope::query()->create(['project_id' => $completion->project_id, 'api_key_id' => $completion->api_key_id, 'actor_user_id' => null, 'workspace_id' => $completion->workspace_id, 'chat_id' => $completion->chat_id, 'origin_type' => 'turn', 'origin_id' => $completion->id]);
+    $this->withToken(projectToken(Project::query()->findOrFail($completion->project_id)));
     $this->getJson(completionEndpoint($completion).'/'.$completion->id)->assertStatus(426);
     app(UsageRecorder::class)->closeScope('turn', $completion->id);
     $this->getJson(completionEndpoint($completion).'/'.$completion->id)->assertOk()->assertJsonPath('data.cost_usd', 0);
@@ -111,20 +116,20 @@ it('distinguishes a closed empty usage scope from an open unknown scope', functi
 
 it('rejects nested nullable cost even when the outer legacy subtotal is numeric', function (): void {
     $completion = Completion::factory()->create(['cost_usd' => 0.25, 'usage' => ['agent' => ['cost_usd' => null]]]);
-    $this->actingAs(User::findOrFail($completion->user_id))->getJson(completionEndpoint($completion).'/'.$completion->id)->assertStatus(426)->assertJsonMissingPath('data');
+    $this->withToken(projectToken(Project::query()->findOrFail($completion->project_id)))->getJson(completionEndpoint($completion).'/'.$completion->id)->assertStatus(426)->assertJsonMissingPath('data');
 });
 
 it('does not expose a priced subtotal or foreign currency as a legacy total', function (string $state, string $currency): void {
     $completion = Completion::factory()->create(['cost_usd' => 9.5]);
-    AiUsageScope::query()->create(['user_id' => $completion->user_id, 'workspace_id' => $completion->workspace_id, 'chat_id' => $completion->chat_id, 'origin_type' => 'turn', 'origin_id' => $completion->id]);
+    AiUsageScope::query()->create(['project_id' => $completion->project_id, 'api_key_id' => $completion->api_key_id, 'actor_user_id' => null, 'workspace_id' => $completion->workspace_id, 'chat_id' => $completion->chat_id, 'origin_type' => 'turn', 'origin_id' => $completion->id]);
     $recorder = app(UsageRecorder::class);
-    $invocation = $recorder->prepare(['logical_request_id' => 'contract-cost', 'user_id' => $completion->user_id, 'workspace_id' => $completion->workspace_id, 'origin_type' => 'turn', 'origin_id' => $completion->id, 'purpose' => 'orchestrator', 'provider' => 'openrouter', 'provider_account' => 'default', 'requested_model' => 'model']);
+    $invocation = $recorder->prepare(['logical_request_id' => 'contract-cost', 'project_id' => $completion->project_id, 'api_key_id' => $completion->api_key_id, 'actor_user_id' => null, 'workspace_id' => $completion->workspace_id, 'origin_type' => 'turn', 'origin_id' => $completion->id, 'chat_id' => $completion->chat_id, 'purpose' => 'orchestrator', 'provider' => 'openrouter', 'provider_account' => 'default', 'requested_model' => 'model']);
     $recorder->mark($invocation->id, 'completed');
     $recorder->observe($invocation->id, 'reported', ['provenance' => 'provider_reported', 'currency' => $currency, 'amount' => '1.25']);
     if ($state === 'closed') {
         $recorder->closeScope('turn', $completion->id);
     }
-    $this->actingAs(User::findOrFail($completion->user_id));
+    $this->withToken(projectToken(Project::query()->findOrFail($completion->project_id)));
     $this->getJson(completionEndpoint($completion).'/'.$completion->id)->assertStatus(426)->assertJsonMissingPath('data');
     $this->withHeader(ContractVersion::HEADER, '3')->getJson(completionEndpoint($completion).'/'.$completion->id)->assertOk()->assertJsonPath('data.cost_usd', null)->assertJsonPath('data.usage_cost.priced_subtotals.0.currency', $currency)->assertJsonPath('data.usage_cost.priced_subtotals.0.amount', '1.250000000000');
 })->with([['open', 'USD'], ['closed', 'EUR']]);

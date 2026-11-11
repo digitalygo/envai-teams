@@ -89,7 +89,7 @@ func (f *fakeFS) Receipt(context.Context, string) (fakesystem.Receipt, error) {
 	return fakesystem.Receipt{}, &fakesystem.ManagedError{Code: "not_found"}
 }
 func actor(role string) Actor {
-	a := Actor{UserID: "usr_a", WorkspaceID: "wsp_a"}
+	a := Actor{ProjectID: "prj_a", APIKeyID: "key_a", WorkspaceID: "wsp_a"}
 	if role == "retrieval" {
 		a.TurnID = "turn"
 		a.ChatID = "chat"
@@ -449,7 +449,7 @@ func TestDomainWireAndFailureModes(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Fatal(err)
 		}
-		if request["user_id"] != "usr_a" || request["actor"].(map[string]any)["phase"] != "inbox" {
+		if request["project_id"] != "prj_a" || request["api_key_id"] != "key_a" || request["user_id"] != nil || request["actor"].(map[string]any)["phase"] != "inbox" {
 			t.Error("actor not bound")
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]string{"status": "queued"}})

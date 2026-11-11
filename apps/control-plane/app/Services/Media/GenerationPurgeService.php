@@ -7,7 +7,9 @@ namespace App\Services\Media;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
 use App\Models\MediaStorageObject;
+use App\Services\Billing\BillingLedger;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Throwable;
 
 final class GenerationPurgeService
@@ -16,6 +18,7 @@ final class GenerationPurgeService
 
     public function __construct(
         private readonly StagedUploadService $stagedUploads,
+        private readonly BillingLedger $billing,
     ) {}
 
     public function purgeExpiredRequests(?int $limit = null): int
@@ -43,6 +46,10 @@ final class GenerationPurgeService
 
                 if ($request === null) {
                     return false;
+                }
+
+                if (Schema::hasTable('billing_reservations')) {
+                    $this->billing->absorbMediaGeneration((string) $request->getKey());
                 }
 
                 MediaStorageObject::query()

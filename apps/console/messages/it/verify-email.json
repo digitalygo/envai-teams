@@ -1,0 +1,31 @@
+{
+  "brandPanel": {
+    "headline": "Conferma del tuo indirizzo email",
+    "body": "Un ultimo passaggio per completare la registrazione e accedere alla console di Envai Teams.",
+    "note": "La verifica dell'email non apre sessioni: accedi con le tue credenziali al termine della verifica."
+  },
+  "login": "Vai all'accesso",
+  "verifying": {
+    "title": "Verifica dell'email in corso",
+    "body": "Attendere il completamento della verifica dell'indirizzo email."
+  },
+  "success": {
+    "title": "Email verificata",
+    "body": "Il tuo indirizzo email è stato verificato. Accedi per continuare.",
+    "countdown": "Verrai reindirizzato automaticamente alla pagina di accesso tra {count, plural, one {{count} secondo} other {{count} secondi}}."
+  },
+  "invalid": {
+    "title": "Link di verifica non valido",
+    "body": "Il link non contiene un indirizzo di verifica valido. Apri di nuovo l'email di conferma e usa il link di verifica."
+  },
+  "expired": {
+    "title": "Link di verifica scaduto",
+    "body": "Il link di verifica è scaduto o non è più valido. Accedi per richiedere una nuova email di conferma."
+  },
+  "errors": {
+    "title": "Verifica non riuscita",
+    "network": "Impossibile contattare il server. Controlla la connessione e riprova.",
+    "server": "Verifica non riuscita per un problema del server. Riprova tra qualche istante.",
+    "retry": "Riprova la verifica"
+  }
+}

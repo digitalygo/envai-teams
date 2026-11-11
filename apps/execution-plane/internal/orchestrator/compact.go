@@ -103,7 +103,8 @@ func (rt *Runtime) maybeCompact(st *turnState) error {
 		return nil
 	}
 	compactMsg := Message{Role: "system", Content: compact, Compact: true}
-	st.history = append([]Message{compactMsg}, st.history[idx:]...)
+	st.history = append([]Message{compactMsg}, cloneMessages(st.history[idx:])...)
+	st.syncHistory()
 	if err := st.emit(EventAgentContextCompacted, orchestratorRef(st.team, st.parentInstanceID), map[string]any{
 		"turn_id":        st.turnID,
 		"new_context":    compact,
@@ -149,6 +150,12 @@ func renderConversation(h []Message) string {
 		b.WriteString("[" + role + "] ")
 		b.WriteString(m.Content)
 		b.WriteString("\n")
+		if m.ToolCallID != "" {
+			fmt.Fprintf(&b, "[tool_result call_id=%q]\n", m.ToolCallID)
+		}
+		for _, call := range m.ToolCalls {
+			fmt.Fprintf(&b, "[tool_call id=%q name=%q arguments=%s]\n", call.ID, call.Name, call.Arguments)
+		}
 	}
 	return b.String()
 }

@@ -23,6 +23,9 @@ use Illuminate\Testing\TestResponse;
 use Illuminate\Validation\ValidationException;
 use Tests\Support\FailingStagingDeleteMediaKeyStore;
 use Tests\Support\InMemoryMediaKeyStore;
+use Tests\Support\InteractsWithMediaTenancy;
+
+uses(InteractsWithMediaTenancy::class);
 
 beforeEach(function (): void {
     Storage::fake('local');
@@ -34,7 +37,7 @@ beforeEach(function (): void {
     app()->instance(MediaKeyStore::class, $this->keys);
 
     $this->user = User::factory()->create();
-    $this->actingAs($this->user);
+    $this->prepareMediaProject($this->user);
 
     $this->upload = function (string $name): ImageUploadRecord {
         $response = $this->postJson('/api/v1/images/uploads', [
@@ -117,18 +120,21 @@ it('rejects a second generation referencing an already bound upload before provi
     expect(ImageGenerationRequestRecord::query()->count())->toBe(1);
 });
 
-it('rejects a foreign upload before provider transport', function (): void {
-    $other = User::factory()->create();
-    $this->actingAs($other);
+it('rejects an upload from another project with the same creator before provider transport', function (): void {
+    $foreignProject = $this->createProject($this->mediaProject->company, 'Foreign media project');
+    [$foreignKey, $foreignToken] = $this->projectKey($foreignProject, $this->user);
+    $this->useMediaToken($foreignToken);
     $upload = ($this->upload)('foreign.png');
 
-    $this->actingAs($this->user);
+    $this->useMediaToken($this->mediaToken);
     Http::fake();
 
-    generateWithUploadIds((string) $upload->getKey())->assertStatus(422);
+    generateWithUploadIds((string) $upload->getKey())->assertUnprocessable();
 
     Http::assertNothingSent();
-    expect($upload->refresh()->request_id)->toBeNull();
+    expect($upload->refresh()->project_id)->toBe((string) $foreignProject->getKey())
+        ->and($upload->refresh()->api_key_id)->toBe((string) $foreignKey->getKey())
+        ->and($upload->refresh()->request_id)->toBeNull();
 });
 
 it('rejects a not ready upload before provider transport', function (): void {
@@ -157,8 +163,7 @@ it('rolls back the whole admission, keeping valid uploads unbound and removing t
     $existing = new ImageGenerationRequestRecord;
     $existing->id = (new ImageGenerationRequestRecord)->newUniqueId();
     $existing->model = 'prunaai/p-image-edit';
-    $existing->user_id = $this->user->getKey();
-    $existing->expires_at = now()->addHours(2);
+    $this->assignMediaGenerationScope($existing, $this->user);
     $existing->save();
 
     $valid = ($this->upload)('valid.png');
@@ -253,7 +258,7 @@ it('removes the generation key when direct admission fails', function (): void {
     $existing = new ImageGenerationRequestRecord;
     $existing->id = (new ImageGenerationRequestRecord)->newUniqueId();
     $existing->model = 'prunaai/p-image-edit';
-    $existing->expires_at = now()->addHours(2);
+    $this->assignMediaGenerationScope($existing, $this->user);
     $existing->save();
 
     $upload = ($this->upload)('direct-bound.png');
@@ -274,7 +279,7 @@ it('removes the generation key when direct admission fails', function (): void {
         ],
     ];
 
-    expect(fn () => app(Generate::class)->handle($dto, $payload, $this->user))
+    expect(fn () => app(Generate::class)->handle($dto, $payload, $this->mediaProjectContext()))
         ->toThrow(ValidationException::class);
 
     foreach ($this->keys->keyIds() as $keyId) {
@@ -356,7 +361,7 @@ it('discards the after-commit staging delete and dispatch when an outer transact
 
     try {
         DB::transaction(function () use ($dto, $payload): void {
-            app(Generate::class)->handle($dto, $payload, $this->user);
+            app(Generate::class)->handle($dto, $payload, $this->mediaProjectContext());
 
             throw new RuntimeException('outer rollback');
         });

@@ -11,9 +11,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/billing"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/openrouter"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
+
+type BillingLedger interface {
+	Enabled() bool
+	Reserve(ctx context.Context, intent usage.Intent, operation string) (billing.Reservation, error)
+	Settle(ctx context.Context, intent usage.Intent, reservationID string) (billing.Settlement, []billing.Notice, error)
+	Release(ctx context.Context, intent usage.Intent, reservationID string) error
+}
 
 type Client struct {
 	HTTP     *http.Client
@@ -22,6 +30,7 @@ type Client struct {
 	Account  string
 	Model    string
 	Recorder usage.Recorder
+	Billing  BillingLedger
 }
 
 func NewClient(apiKey, endpoint, account, model string, recorder usage.Recorder) *Client {
@@ -45,12 +54,23 @@ func (c *Client) Decide(ctx context.Context, request Request) (Response, error) 
 		return Response{}, errors.New("decisions: model not configured")
 	}
 	policy := openrouter.ProviderRouting{Only: openrouter.Policy().Only, AllowFallbacks: new(bool)}
-	wire := struct {
-		Model     string                     `json:"model"`
-		State     any                        `json:"state"`
-		Questions map[string]Question        `json:"questions"`
-		Provider  openrouter.ProviderRouting `json:"provider"`
-	}{c.Model, request.State, request.Questions, policy}
+	wire := decisionWireRequest{Model: c.Model, State: request.State, Questions: request.Questions, Provider: policy}
+	intent, err := usage.Prepare(ctx, c.Recorder, "openrouter", c.Account, c.Model, request.LogicalID)
+	if err != nil {
+		return Response{}, err
+	}
+	var reservation billing.Reservation
+	if c.Billing != nil && c.Billing.Enabled() {
+		reservation, err = c.Billing.Reserve(ctx, intent, "decisions")
+		if err != nil {
+			c.recordDeniedDecision(ctx, intent, err)
+			return Response{}, err
+		}
+		if err := applyDecisionSpendBounds(&wire, reservation); err != nil {
+			releaseErr := c.releaseNoCallDecision(ctx, intent, reservation)
+			return Response{}, errors.Join(fmt.Errorf("decisions: %w", err), releaseErr)
+		}
+	}
 	body, err := json.Marshal(wire)
 	if err != nil {
 		return Response{}, err
@@ -61,10 +81,6 @@ func (c *Client) Decide(ctx context.Context, request Request) (Response, error) 
 	}
 	req.Header.Set("Authorization", "Bearer "+c.APIKey)
 	req.Header.Set("Content-Type", "application/json")
-	intent, err := usage.Prepare(ctx, c.Recorder, "openrouter", c.Account, c.Model, request.LogicalID)
-	if err != nil {
-		return Response{}, err
-	}
 	result := Response{InvocationID: intent.ID}
 	observed := usage.Observation{Status: "outcome_unknown", ErrorCode: "transport_outcome_unknown"}
 	response, callErr := c.HTTP.Do(req)
@@ -106,8 +122,64 @@ func (c *Client) Decide(ctx context.Context, request Request) (Response, error) 
 	if err := usage.Complete(ctx, c.Recorder, intent, observed); err != nil {
 		return result, errors.Join(err, callErr)
 	}
+	if reservation.ReservationID != "" {
+		settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		if _, _, settleErr := c.Billing.Settle(settleCtx, intent, reservation.ReservationID); settleErr != nil {
+			callErr = errors.Join(ErrOutcomeUnknown, callErr, settleErr)
+		}
+		cancel()
+	}
 	if observed.Status == "outcome_unknown" {
 		return result, errors.Join(ErrOutcomeUnknown, callErr)
 	}
 	return result, callErr
+}
+
+func (c *Client) recordDeniedDecision(ctx context.Context, intent usage.Intent, resErr error) {
+	if c.Recorder == nil || intent.ID == "" {
+		return
+	}
+	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	_ = usage.Complete(finishCtx, c.Recorder, intent, billing.DeniedObservation(resErr))
+}
+
+func (c *Client) releaseNoCallDecision(ctx context.Context, intent usage.Intent, reservation billing.Reservation) error {
+	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := usage.Complete(finishCtx, c.Recorder, intent, usage.NoCallObservation()); err != nil {
+		return err
+	}
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	return c.Billing.Release(releaseCtx, intent, reservation.ReservationID)
+}
+
+type decisionWireRequest struct {
+	Model     string                     `json:"model"`
+	State     any                        `json:"state"`
+	Questions map[string]Question        `json:"questions"`
+	Provider  openrouter.ProviderRouting `json:"provider"`
+	MaxTokens *int                       `json:"max_tokens,omitempty"`
+}
+
+var errDecisionSpendBound = errors.New("invalid spend bound from billing reservation")
+
+func applyDecisionSpendBounds(wire *decisionWireRequest, reservation billing.Reservation) error {
+	if reservation.ReservationID == "" {
+		return nil
+	}
+	rates, err := reservation.MaxPrice.Rates()
+	if err != nil {
+		return errDecisionSpendBound
+	}
+	if reservation.MaxTokens <= 0 || rates.Empty() {
+		return errDecisionSpendBound
+	}
+	maxTokens := reservation.MaxTokens
+	wire.MaxTokens = &maxTokens
+	wire.Provider.MaxPrice = rates.ProviderMaxPrice()
+	require := true
+	wire.Provider.RequireParameters = &require
+	return nil
 }

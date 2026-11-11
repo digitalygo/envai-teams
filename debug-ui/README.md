@@ -56,6 +56,30 @@ HOST="$VPN_HOST" PORT=3333 EDGE_URL="http://$VPN_HOST:8111" OPEN_BROWSER=0 ./deb
 - **Legacy rejection and unknown costs**: legacy execution mutations fail with `426`, and a finite legacy v2 replay (`X-Envai-Contract-Version: 2`) is never treated as a live stream. Missing, `null`, or non-numeric cost fields render as `Unknown` in turn, chat, and agent summaries, whereas an explicit numeric zero renders as `$0.00`.
 - **Chat title updates**: the gateway generates a title on the first turn when none is stored and the orchestrator can rename the chat with `set_chat_title`. Chat list rows and the active panel header display `chat.title` when non-empty (falling back to name and ID while keeping chat IDs visible). Incoming `chat.title.updated` events update the cached chat, header, and list row in place as escaped plain text without losing selection or focus, and stale or duplicate events never roll back a newer title.
 
+## Scheduled wakeups (cron)
+
+A cron wakeup arrives on the same ATP v3 stream in one of two shapes:
+
+- **New turn**: `turn.started` with `source: "cron"` followed by `chat.cron.wakeup` with `dispatch_mode: "turn_started"`.
+- **Injected into an active turn**: only `chat.cron.wakeup` with `dispatch_mode: "turn_injected"`, with no second `turn.started`.
+
+`source` is optional, and an absent value means a human message. The page renders no human bubble for `turn.started` with `source: "cron"`, shows one **Cron wakeup** row per `chat.cron.wakeup` occurrence even when replay repeats the event, adds no transcript row for a wakeup payload that misses a required field or carries an unknown `target_mode` or `dispatch_mode`, and ignores cron events that belong to a chat other than the selected one. The **Show cron messages** checkbox hides only the wakeup rows. The `agent.*` and `turn.*` lifecycle events keep their normal form. The page has no create control: schedules are created by the native `cron` tool and managed through the control-plane cron API (`GET`, `PATCH`, and `DELETE` under `/api/v1/workspaces/{workspace_id}/crons`).
+
+To exercise the path without a backend, paste this synthetic snippet in the browser console after the page opens. It feeds the render functions directly, so it bypasses the wire validator and is a DOM render check, not a wire example:
+
+```js
+const chatId = 'cht_01J5ABCDEFGHJKMNPQRSTVWXY1';
+const turnId = 'cmpl_01J5ABCDEFGHJKMNPQRSTVWXY4';
+const root = { instance_id: 'ag_01J5ABCDEFGHJKMNPQRSTVWXY5', name: 'orchestrator', role: 'orchestrator', parent_id: null };
+state.selectedChat = { id: chatId, name: 'Chat', team_id: 'team_01J5ABCDEFGHJKMNPQRSTVWXY2' };
+state.chats = [state.selectedChat];
+renderChatList();
+renderTurnControls();
+addEvent({ v: 3, id: 'evt_01J5ABCDEFGHJKMNPQRSTVWXY6', seq: 1, ts: '2026-10-14T09:30:01Z', chat_id: chatId, turn_id: turnId, agent: null, type: 'turn.started', data: { turn_id: turnId, input: 'Summarize the wiki updates.', source: 'cron' } });
+addEvent({ v: 3, id: 'evt_01J5ABCDEFGHJKMNPQRSTVWXY7', seq: 2, ts: '2026-10-14T09:30:01Z', chat_id: chatId, turn_id: turnId, agent: null, type: 'chat.cron.wakeup', data: { cron_id: 'cron_01J5ABCDEFGHJKMNPQRSTVWXY1', occurrence_id: 'occ_01J5ABCDEFGHJKMNPQRSTVWXY2', scheduled_at: '2026-10-14T09:30:00Z', delivered_at: '2026-10-14T09:30:01Z', prompt: 'Summarize the wiki updates.', target_mode: 'same_chat', dispatch_mode: 'turn_started' } });
+addEvent({ v: 3, id: 'evt_01J5ABCDEFGHJKMNPQRSTVWXY8', seq: 3, ts: '2026-10-14T09:30:02Z', chat_id: chatId, turn_id: turnId, agent: root, type: 'agent.started', data: { name: 'orchestrator', role: 'orchestrator', model: 'openrouter/model', parent_id: null } });
+```
+
 ## Testing and coverage
 
 Run the Node unit test suite (which executes the inline JavaScript from `debug-ui/index.html` inside `node:vm` alongside proxy and `run.sh` tests) from the repository root:

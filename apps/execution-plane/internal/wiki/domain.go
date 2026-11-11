@@ -17,7 +17,8 @@ import (
 )
 
 type Actor struct {
-	UserID       string `json:"-"`
+	ProjectID    string `json:"-"`
+	APIKeyID     string `json:"-"`
 	WorkspaceID  string `json:"-"`
 	OperationID  string `json:"operation_id,omitempty"`
 	ClaimToken   string `json:"claim_token,omitempty"`
@@ -45,7 +46,7 @@ func (a Actor) Scope(purpose string) usage.Scope {
 	if a.Role() == "retrieval" {
 		origin, id = "turn", a.TurnID
 	}
-	scope := usage.Scope{UserID: a.UserID, WorkspaceID: a.WorkspaceID, ChatID: a.ChatID, OriginType: origin, OriginID: id, Phase: a.Phase, Purpose: purpose}
+	scope := usage.Scope{ProjectID: a.ProjectID, APIKeyID: a.APIKeyID, WorkspaceID: a.WorkspaceID, ChatID: a.ChatID, OriginType: origin, OriginID: id, Phase: a.Phase, Purpose: purpose}
 	scope.ClaimToken = a.ClaimToken
 	scope.ClaimFence = a.Fence
 	scope.FileID = a.FileID
@@ -115,10 +116,10 @@ func (c *DomainClient) Call(ctx context.Context, actor Actor, action string, arg
 }
 
 func (c *DomainClient) callOnce(ctx context.Context, actor Actor, action string, args, output any) error {
-	if c.Token == "" || actor.Role() == "" || actor.UserID == "" || actor.WorkspaceID == "" {
+	if c.Token == "" || actor.Role() == "" || actor.ProjectID == "" || actor.APIKeyID == "" || actor.WorkspaceID == "" {
 		return &DomainError{Code: "forbidden", Message: "trusted wiki actor required"}
 	}
-	body, err := json.Marshal(map[string]any{"user_id": actor.UserID, "workspace_id": actor.WorkspaceID, "actor": actor, "action": action, "arguments": args})
+	body, err := json.Marshal(map[string]any{"project_id": actor.ProjectID, "api_key_id": actor.APIKeyID, "workspace_id": actor.WorkspaceID, "actor": actor, "action": action, "arguments": args})
 	if err != nil {
 		return err
 	}

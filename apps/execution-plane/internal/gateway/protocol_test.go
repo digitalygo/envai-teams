@@ -29,7 +29,7 @@ func TestContractNegotiationRejectsBeforeAnyChatOrProviderEffects(t *testing.T) 
 		name    string
 		handler http.HandlerFunc
 	}{
-		{"messages", a.messagesChat}, {"cancel", a.cancelChat}, {"steer", a.steerChat}, {"tool-output", a.toolOutputChat}, {"approval", a.approvalChat}, {"fork", a.forkChat}, {"restore", a.restoreChat},
+		{"jobs", a.startJob}, {"classify-choice", a.classifyChoice}, {"messages", a.messagesChat}, {"cancel", a.cancelChat}, {"steer", a.steerChat}, {"tool-output", a.toolOutputChat}, {"approval", a.approvalChat}, {"fork", a.forkChat}, {"restore", a.restoreChat},
 	}
 	for _, mutation := range mutations {
 		for _, tc := range []struct {
@@ -118,7 +118,7 @@ func TestLegacyEventsRejectCurrentTailBeforeSSEAndV3Acknowledges(t *testing.T) {
 		if current {
 			request.Header.Set(protocol.Header, "3")
 		}
-		ctx, cancel := context.WithCancel(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+		ctx, cancel := context.WithCancel(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
 		cancel()
 		request = request.WithContext(ctx)
 		response := httptest.NewRecorder()

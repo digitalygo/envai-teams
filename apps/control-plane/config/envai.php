@@ -3,8 +3,21 @@
 declare(strict_types=1);
 
 return [
+    'auth' => [
+        'password_reset_url' => env('ENVAI_PASSWORD_RESET_URL'),
+    ],
+
+    'invitations' => [
+        'expiry_days' => (int) env('ENVAI_INVITATION_EXPIRY_DAYS', 7),
+        'landing_url' => env('ENVAI_INVITATION_LANDING_URL', rtrim((string) env('APP_URL', 'http://localhost'), '/').'/console/invitations/accept'),
+    ],
+
     'api_keys' => [
         'token_prefix' => 'envai_sk_',
+        'token_use' => 'project_api_key',
+        'issuer' => 'envai-teams',
+        'audience' => 'envai-project-api',
+        'required_scope' => 'completions:write',
         'deny_list' => [
             'connection' => 'denylist',
             'key' => env('DENY_LIST_KEY', 'envai-auth:denied-jti'),
@@ -44,9 +57,40 @@ return [
         'journal_reclaim_overlap_minutes' => (int) env('ENVAI_MEDIA_JOURNAL_RECLAIM_OVERLAP_MINUTES', 30),
     ],
 
+    'reporting' => [
+        'max_days' => (int) env('ENVAI_REPORTING_MAX_DAYS', 90),
+        'default_days' => (int) env('ENVAI_REPORTING_DEFAULT_DAYS', 30),
+        'per_page' => (int) env('ENVAI_REPORTING_PER_PAGE', 31),
+        'max_per_page' => (int) env('ENVAI_REPORTING_MAX_PER_PAGE', 90),
+        'max_log_per_page' => (int) env('ENVAI_REPORTING_MAX_LOG_PER_PAGE', 100),
+    ],
+
+    'cleanup' => [
+        'deadline_seconds' => (int) env('ENVAI_CLEANUP_DEADLINE_SECONDS', 60),
+    ],
+
     'chats' => [
         'event_retention_days' => (int) env('ENVAI_CHAT_EVENT_RETENTION_DAYS', 30),
         'context_retention_days' => (int) env('ENVAI_CHAT_CONTEXT_RETENTION_DAYS', 14),
+    ],
+
+    'crons' => [
+        'max_duration_days' => (int) env('CHAT_CRON_MAX_DURATION_DAYS', 30),
+        'gateway_url' => env('CRON_GATEWAY_URL', 'http://gateway:8081'),
+        'service_secret' => env('ENVAI_CRON_SERVICE_SECRET'),
+        'body_limit_bytes' => 131072,
+        'signature_skew_seconds' => 60,
+        'nonce_ttl_seconds' => 120,
+        'http_timeout_seconds' => 5,
+        'scan_batch_size' => 100,
+        'scan_slot_batch_size' => 50,
+        'dispatch_batch_size' => 200,
+        'delivery_lease_seconds' => 120,
+        'delivery_retry_delays' => [15, 30, 60],
+        'admission_grace_seconds' => 300,
+        'terminal_retention_days' => (int) env('CHAT_CRON_TERMINAL_RETENTION_DAYS', 30),
+        'prompt_max_characters' => 16000,
+        'prompt_max_bytes' => 65536,
     ],
 
     'model_catalog' => [

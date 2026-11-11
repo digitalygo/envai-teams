@@ -12,7 +12,7 @@ set -o pipefail
 
 - **Separate model catalog**: `GET /api/v1/images/models` is completely separate from `GET /api/v1/models`. Image models are class-backed canonical aliases (for example `google/nano-banana-2` or `flux/flux-kontext`) that the image router maps to concrete upstream provider drivers at request time.
 - **Asynchronous job lifecycle**: `POST /api/v1/images/generations` persists the request, dispatches it to the selected upstream provider, and returns `202 Accepted` with a generation ID (`igr_<ulid>`). You track progress by polling `GET /api/v1/images/generations/{record}` and receiving the outbound completion webhook at your `webhook_url`.
-- **Owner-scoped and time-bounded**: every staged upload (`upl_<ulid>`) and every image generation (`igr_<ulid>`) belongs to the authenticated user and carries an immutable 2-hour retention deadline (`expires_at`). At and after `expires_at`, status reads and artifact downloads return `404 Not Found`.
+- **Project-scoped and time-bounded**: `POST /api/v1/images/uploads` and `POST /api/v1/images/generations` require a project API key (`Authorization: Bearer envai_sk_...`). Every staged upload (`upl_<ulid>`) and every image generation (`igr_<ulid>`) belongs to the calling key's project (`project_id`) and records its originating `api_key_id`, with an immutable 2-hour retention deadline (`expires_at`). At and after `expires_at`, status reads and artifact downloads return `404 Not Found`.
 
 ## 1. Inspect the image model catalog
 
@@ -57,9 +57,9 @@ The endpoint returns `201 Created` with `.data` containing `id` (`upl_<ulid>`), 
 
 ### Staged upload rules and single-generation binding
 
-- `file` must be an image of type `png`, `jpeg`, `webp`, or `gif` no larger than 10 MB (`10240` KB), within a per-user active upload quota of 200 MiB. (Note: when used as a canonical generation input source, resolved input images must be `png`, `jpeg`, or `webp`.)
+- `file` must be an image of type `png`, `jpeg`, `webp`, or `gif` no larger than 10 MB (`10240` KB), within a per-project active upload quota of 200 MiB. (Note: when used as a canonical generation input source, resolved input images must be `png`, `jpeg`, or `webp`.)
 - An unbound staged upload expires 2 hours (`7200` seconds) after upload acceptance.
-- Referencing `UPLOAD_ID` in `POST /api/v1/images/generations` atomically binds the upload to that single generation and gives it the generation's fresh 2-hour `expires_at` deadline.
+- Referencing `UPLOAD_ID` in `POST /api/v1/images/generations` atomically binds the upload to that single generation in the same project and gives it the generation's fresh 2-hour `expires_at` deadline. Cross-project `upload_id` references are rejected (`422 validation_error`).
 - **Single-use across generations**: once bound to a generation, an `upload_id` cannot be reused in any second generation (`422 validation_error`). Upload the file again if you need to run another generation. Duplicate references to the same `upload_id` within a single generation request deduplicate to one binding, and the aggregate size of all uploaded images in one generation request cannot exceed 50 MiB.
 
 ## 3. Create an asynchronous image generation
@@ -140,6 +140,15 @@ To include a single staged input image on a model that supports single-image inp
 | `quality` | No | Integer from `1` to `100`. Rejected with `422` if unsupported by the selected model driver. |
 | `model_settings` | No | Object of model-specific keys declared by the model in `GET /api/v1/images/models`. Must not duplicate canonical top-level fields. |
 | `providers` | No | Non-empty array of distinct provider slugs restricting router candidate selection. |
+
+### Optional `Idempotency-Key` header
+
+`POST /api/v1/images/generations` supports an optional `Idempotency-Key` request header (`1` to `255` bytes):
+
+- When `Idempotency-Key` is omitted, every accepted `POST` starts a new generation.
+- When `Idempotency-Key` is provided, the control plane stores only its SHA-256 hash (`idempotency_key_hash`, unique per `project_id`) on the live generation graph and compares the incoming request against the generation-encrypted `request_payload`.
+- Repeating the same `Idempotency-Key` and canonical payload within the same project while the generation is active (`now < expires_at`) and its Redis unwrap key is intact returns the original generation and preserves its origin `api_key_id` without re-dispatching or re-billing, even when retried with another valid key of the same project.
+- Reusing the same `Idempotency-Key` with a different payload, or after the live generation expired or lost its Redis key before purge, returns `409 Conflict`. Once the 2-hour hard purge deletes the generation graph, the hash is removed with it and the same header starts a new operation.
 
 ### Initial `202 Accepted` response
 
@@ -247,7 +256,7 @@ curl --fail-with-body --silent --show-error \
 
 - **Outbound client webhook delivery**: after a generation reaches a terminal state (`succeeded` or `failed`) and its artifacts are stored, the control plane dispatches an outbound HTTP POST to your `webhook_url` while the generation is still inside its 2-hour active window. If an upstream provider webhook is delayed or lost, a scheduled reconciler polls non-terminal attempts and finalizes the generation through the same pipeline. In the current phase, outbound image webhooks are delivered directly to `webhook_url` without an `Envai-Webhook-Signature` header; use `GET /api/v1/images/generations/{record}` with your bearer token whenever your application needs an authenticated read of the terminal status.
 - **2-hour retention boundary**: `expires_at` (`created_at + 2 hours`) is immutable and never extended by reads or downloads. After `expires_at`, the purge scheduler hard-deletes the database request graph and reclaims stored objects from private object storage. On deployments with media encryption enabled (`ENVAI_MEDIA_ENCRYPTION_ENABLED=true`), durable records and objects are wrapped with a volatile Redis key whose absolute 2-hour TTL makes remnants undecipherable after expiry (and causes early `404` inaccessibility if Redis loses its volatile state). This retention boundary applies only to Envai-controlled storage; it does not cover copies you download before expiry or data retained by upstream providers under their own policies.
-- **Pricing metadata**: `price`, `usage`, and `cost_usd` on image generation status responses are informational provider and routing metadata, not a final customer invoice.
+- **Pricing metadata and daily billing aggregates**: `price`, `usage`, and `cost_usd` on image generation status responses are informational provider and routing metadata, not a final customer invoice. When the 2-hour purge deletes the generation graph, per-generation rows and identifiers are removed completely; only content-free daily aggregates (`media_billing_aggregates`, keyed by `project_id`, `api_key_id`, `admission_day`, `currency`, and `cost_category`) survive for project and company usage reporting (see [Companies, projects, and principals](../concepts/tenancy.md)).
 
 ## Related documentation
 

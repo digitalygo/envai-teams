@@ -60,7 +60,7 @@ func TestManagerGetOrCreateProvisionsWorkspaceDirs(t *testing.T) {
 	cfg.FSCfg = fakesystem.Config{APIURL: srv.URL, HTTPTimeout: 5 * time.Second}
 	mgr, _ := newTestManager(t, newOKProvider(), cfg)
 
-	c, err := mgr.GetOrCreate(context.Background(), testUserID, "wsp_prov", "cht_prov")
+	c, err := mgr.GetOrCreate(context.Background(), testProjectID, "wsp_prov", "cht_prov")
 	if err != nil {
 		t.Fatalf("GetOrCreate() error = %v", err)
 	}
@@ -94,7 +94,7 @@ func TestManagerGetOrCreateToleratesProvisioningFailure(t *testing.T) {
 	cfg.FSCfg = fakesystem.Config{APIURL: srv.URL, HTTPTimeout: 5 * time.Second}
 	mgr, _ := newTestManager(t, newOKProvider(), cfg)
 
-	c, err := mgr.GetOrCreate(context.Background(), testUserID, "wsp_down", "cht_down")
+	c, err := mgr.GetOrCreate(context.Background(), testProjectID, "wsp_down", "cht_down")
 	if err != nil {
 		t.Fatalf("GetOrCreate() error = %v, want chat despite provisioning failure", err)
 	}

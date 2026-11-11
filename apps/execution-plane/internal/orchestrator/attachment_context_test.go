@@ -128,7 +128,7 @@ func TestDelegatedAttachmentContextReachesChildWithoutReadingMutableParentHistor
 
 func nativeTestFile(data []byte, mime string) attachments.NativeFile {
 	sum := sha256.Sum256(data)
-	return attachments.NativeFile{UserID: "u", WorkspaceID: "w", ChatID: "c", InputID: "cmi", AttachmentID: "catt", Name: "file.bin", MIME: mime, SHA256: hex.EncodeToString(sum[:]), Revision: 1, Bytes: int64(len(data))}
+	return attachments.NativeFile{ProjectID: "prj_test", OriginAPIKeyID: "key_test", WorkspaceID: "w", ChatID: "c", InputID: "cmi", AttachmentID: "catt", Name: "file.bin", MIME: mime, SHA256: hex.EncodeToString(sum[:]), Revision: 1, Bytes: int64(len(data))}
 }
 
 func TestNativeFileCapabilityAndByteLimitsFailBeforeProviderTransport(t *testing.T) {

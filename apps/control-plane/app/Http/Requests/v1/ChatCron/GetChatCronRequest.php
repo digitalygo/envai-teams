@@ -1,0 +1,34 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Http\Requests\v1\ChatCron;
+
+use App\Models\ChatCron;
+use App\Models\Workspace;
+use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Support\Facades\Gate;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
+
+final class GetChatCronRequest extends FormRequest
+{
+    public function authorize(): bool
+    {
+        $cron = $this->route('cron');
+        $workspace = $this->route('workspace');
+        if (! $cron instanceof ChatCron || ! $workspace instanceof Workspace || $this->user() === null) {
+            return false;
+        }
+
+        if ($cron->project_id !== $workspace->project_id || $cron->workspace_id !== $workspace->getKey()) {
+            throw new NotFoundHttpException;
+        }
+
+        return Gate::allows('view', $cron);
+    }
+
+    public function rules(): array
+    {
+        return [];
+    }
+}

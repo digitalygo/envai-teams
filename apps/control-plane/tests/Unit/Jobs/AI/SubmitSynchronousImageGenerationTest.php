@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 use App\Events\AI\ImageGenerationFinalized;
 use App\Jobs\AI\SubmitSynchronousImageGeneration;
+use App\Models\ApiKey;
+use App\Models\BillingReservation;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
+use App\Models\Project;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Helpers\DtoRehydrationHelper;
 use App\Services\AI\Helpers\ProviderEventRecorder;
@@ -17,6 +20,7 @@ use App\Services\AI\ProviderRegistry;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
@@ -43,9 +47,21 @@ function buildDeps(): array
     ];
 }
 
+function attachTestProjectScope(
+    ImageGenerationRequestRecord $record,
+    ?Project $project = null,
+    ?ApiKey $apiKey = null,
+): void {
+    $project ??= Project::factory()->create();
+    $apiKey ??= ApiKey::factory()->for($project)->create();
+    $record->project_id = (string) $project->getKey();
+    $record->api_key_id = (string) $apiKey->getKey();
+}
+
 function makeVertexAttemptAndRequest(): array
 {
     $record = new ImageGenerationRequestRecord;
+    attachTestProjectScope($record);
     $record->model = 'vertex/google/nano-banana-2';
     $record->webhook_url = 'https://example.com/webhook';
     $record->provider = 'vertex';
@@ -80,6 +96,7 @@ function makeVertexAttemptAndRequest(): array
 function makeRecraftAttemptAndRequest(string $canonicalModel, string $concreteModel, string $modelDriverClass, array $effectivePayload = []): array
 {
     $record = new ImageGenerationRequestRecord;
+    attachTestProjectScope($record);
     $record->model = $canonicalModel;
     $record->webhook_url = 'https://example.com/webhook';
     $record->provider = 'recraft';
@@ -122,6 +139,7 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
 
     it('no-ops when request is already in terminal state', function (): void {
         $record = new ImageGenerationRequestRecord;
+        attachTestProjectScope($record);
         $record->model = 'vertex/google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'vertex';
@@ -155,6 +173,38 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
         Http::assertNothingSent();
     });
 
+    it('does not submit queued work after its original project key is revoked', function (): void {
+        [$record, $attempt] = makeVertexAttemptAndRequest();
+        ApiKey::query()->whereKey($record->api_key_id)->update(['revoked_at' => now()]);
+        Http::fake();
+
+        $job = new SubmitSynchronousImageGeneration((string) $record->getKey(), (string) $attempt->getKey());
+        $job->handle(...buildDeps());
+
+        Http::assertNothingSent();
+        expect($attempt->fresh()->status)->toBe(GenerationStatus::Accepted);
+    });
+
+    it('releases an unsubmitted claim when the original key is revoked at the provider boundary', function (): void {
+        [$record, $attempt] = makeVertexAttemptAndRequest();
+        $revoked = false;
+        DB::listen(function ($query) use (&$revoked, $record): void {
+            if (! $revoked && str_contains(mb_strtolower($query->sql), 'select') && str_contains(mb_strtolower($query->sql), 'api_keys')) {
+                $revoked = true;
+                ApiKey::query()->whereKey($record->api_key_id)->update(['revoked_at' => now()]);
+            }
+        });
+        Http::fake();
+
+        $job = new SubmitSynchronousImageGeneration((string) $record->getKey(), (string) $attempt->getKey());
+        $job->handle(...buildDeps());
+
+        Http::assertNothingSent();
+        expect($revoked)->toBeTrue()
+            ->and($attempt->fresh()->status)->toBe(GenerationStatus::Accepted)
+            ->and($attempt->fresh()->submitted_at)->toBeNull();
+    });
+
     it('no-ops when attempt does not match current_attempt_id', function (): void {
         [$record, $attempt] = makeVertexAttemptAndRequest();
 
@@ -170,6 +220,7 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
 
     it('no-ops when attempt is superseded', function (): void {
         $record = new ImageGenerationRequestRecord;
+        attachTestProjectScope($record);
         $record->model = 'vertex/google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'vertex';
@@ -366,8 +417,12 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
 
         $fakeImageBytes = base64_decode(validPngBase64(), true);
         Storage::disk('local')->put('uploads/vertex-rehydrate-test.png', $fakeImageBytes);
+        $project = Project::factory()->create();
+        $apiKey = ApiKey::factory()->for($project)->create();
 
-        $upload = ImageUploadRecord::query()->create([
+        $upload = ImageUploadRecord::factory()->create([
+            'project_id' => (string) $project->getKey(),
+            'api_key_id' => (string) $apiKey->getKey(),
             'disk' => 'local',
             'file_path' => 'uploads/vertex-rehydrate-test.png',
             'mime_type' => 'image/png',
@@ -377,6 +432,7 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
         ]);
 
         $record = new ImageGenerationRequestRecord;
+        attachTestProjectScope($record, $project, $apiKey);
         $record->model = 'vertex/google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'vertex';
@@ -494,7 +550,11 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
     it('finalizes as failed with upload_expired when a persisted upload has expired during rehydration', function (): void {
         Storage::fake('local');
 
-        $upload = ImageUploadRecord::query()->create([
+        $project = Project::factory()->create();
+        $apiKey = ApiKey::factory()->for($project)->create();
+        $upload = ImageUploadRecord::factory()->create([
+            'project_id' => (string) $project->getKey(),
+            'api_key_id' => (string) $apiKey->getKey(),
             'disk' => 'local',
             'file_path' => 'uploads/expired-upload.png',
             'mime_type' => 'image/png',
@@ -504,6 +564,7 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
         ]);
 
         $record = new ImageGenerationRequestRecord;
+        attachTestProjectScope($record, $project, $apiKey);
         $record->model = 'vertex/google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'vertex';
@@ -597,6 +658,36 @@ describe('SubmitSynchronousImageGeneration job', function (): void {
         expect($record->error_payload['code'])->toBe('upload_unavailable');
 
         Event::assertDispatched(ImageGenerationFinalized::class);
+    });
+
+    it('finalizes as failed without provider HTTP when billing is enabled and no reservation exists', function (): void {
+        config()->set('billing.enabled', true);
+
+        [$record, $attempt] = makeVertexAttemptAndRequest();
+        $expiresAt = $record->expires_at;
+
+        Http::fake();
+
+        $job = new SubmitSynchronousImageGeneration((string) $record->getKey(), (string) $attempt->getKey());
+        $job->handle(...buildDeps());
+
+        Http::assertNothingSent();
+
+        $record = $record->fresh();
+        $attempt = $attempt->fresh();
+
+        expect($record->status)->toBe(GenerationStatus::Failed)
+            ->and($record->completed_at)->not->toBeNull()
+            ->and($record->error_payload['code'])->toBe('billing_reservation_required')
+            ->and($record->expires_at->getTimestamp())->toBe($expiresAt->getTimestamp())
+            ->and($attempt->status)->toBe(GenerationStatus::Failed)
+            ->and($attempt->submitted_at)->toBeNull()
+            ->and(BillingReservation::query()->count())->toBe(0);
+
+        Event::assertDispatched(ImageGenerationFinalized::class, function (ImageGenerationFinalized $event) use ($record): bool {
+            return $event->requestId === (string) $record->getKey()
+                && $event->status === GenerationStatus::Failed;
+        });
     });
 });
 

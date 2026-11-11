@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Database\Factories;
 
+use App\Models\ApiKey;
 use App\Models\Chat;
 use App\Models\Completion;
 use App\Models\Workspace;
@@ -21,16 +22,20 @@ class CompletionFactory extends Factory
     {
         return [
             'workspace_id' => Workspace::factory(),
-            'user_id' => fn (array $attributes): string => Workspace::query()
+            'project_id' => fn (array $attributes): string => Workspace::query()
                 ->findOrFail($attributes['workspace_id'])
-                ->user_id,
+                ->project_id,
+            'api_key_id' => fn (array $attributes): string => ApiKey::factory()->create([
+                'project_id' => $attributes['project_id'],
+            ])->getKey(),
             'chat_id' => fn (array $attributes): string => Chat::factory()->create([
                 'workspace_id' => $attributes['workspace_id'],
-                'user_id' => $attributes['user_id'],
+                'project_id' => $attributes['project_id'],
             ])->getKey(),
             'team_id' => fn (array $attributes): string => Chat::query()
                 ->findOrFail($attributes['chat_id'])
                 ->team_id,
+            'created_by_user_id' => null,
             'model_orchestrator' => 'anthropic/claude-sonnet-4',
             'models_subagents' => [],
             'started_at' => now()->subMinute(),

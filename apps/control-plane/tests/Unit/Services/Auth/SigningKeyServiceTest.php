@@ -67,6 +67,13 @@ describe('SigningKeyService', function (): void {
         expect(SigningKey::query()->count())->toBe(2);
     });
 
+    it('refuses to sign a key without a project', function (): void {
+        $apiKey = new ApiKey(['scopes' => ['completions:write']]);
+        $apiKey->id = 'key_01ARZ3NDEKTSV4RRFFQ69G5FAV';
+
+        expect(fn () => signingKeyService()->sign($apiKey))->toThrow(RuntimeException::class);
+    });
+
     it('signs a JWT with the active kid and a verifiable EdDSA signature', function (): void {
         $service = signingKeyService();
         $active = $service->ensureActive();
@@ -74,7 +81,7 @@ describe('SigningKeyService', function (): void {
             'scopes' => ['completions:write'],
         ]);
         $apiKey->id = 'key_01ARZ3NDEKTSV4RRFFQ69G5FAV';
-        $apiKey->user_id = 'usr_01ARZ3NDEKTSV4RRFFQ69G5FAV';
+        $apiKey->project_id = 'prj_01ARZ3NDEKTSV4RRFFQ69G5FAV';
 
         $jwt = $service->sign($apiKey);
 
@@ -86,11 +93,15 @@ describe('SigningKeyService', function (): void {
         expect($header['kid'])->toBe($active->id);
 
         $payload = decodeJwtSegment($segments[1]);
-        expect($payload['sub'])->toBe('usr_01ARZ3NDEKTSV4RRFFQ69G5FAV');
+        expect($payload['sub'])->toBe('prj_01ARZ3NDEKTSV4RRFFQ69G5FAV');
         expect($payload['jti'])->toBe('key_01ARZ3NDEKTSV4RRFFQ69G5FAV');
+        expect($payload['token_use'])->toBe('project_api_key');
+        expect($payload['iss'])->toBe('envai-teams');
+        expect($payload['aud'])->toBe('envai-project-api');
         expect($payload['scopes'])->toBe(['completions:write']);
         expect($payload['iat'])->toBeInt();
         expect($payload)->not->toHaveKey('exp');
+        expect($payload)->not->toHaveKey('user_id');
 
         $signature = base64_decode(strtr($segments[2], '-_', '+/'), true);
         expect(strlen((string) $signature))->toBe(64);
@@ -103,7 +114,7 @@ describe('SigningKeyService', function (): void {
             'scopes' => ['completions:write'],
         ]);
         $apiKey->id = 'key_01ARZ3NDEKTSV4RRFFQ69G5FAV';
-        $apiKey->user_id = 'usr_01ARZ3NDEKTSV4RRFFQ69G5FAV';
+        $apiKey->project_id = 'prj_01ARZ3NDEKTSV4RRFFQ69G5FAV';
         $expiresAt = now()->addDays(30);
 
         $jwt = $service->sign($apiKey, $expiresAt);
@@ -121,7 +132,7 @@ describe('SigningKeyService', function (): void {
             'scopes' => ['completions:write'],
         ]);
         $apiKey->id = 'key_01ARZ3NDEKTSV4RRFFQ69G5FAV';
-        $apiKey->user_id = 'usr_01ARZ3NDEKTSV4RRFFQ69G5FAV';
+        $apiKey->project_id = 'prj_01ARZ3NDEKTSV4RRFFQ69G5FAV';
         $jwt = $service->sign($apiKey);
         $segments = explode('.', $jwt);
         $header = decodeJwtSegment($segments[0]);

@@ -3,11 +3,16 @@
 declare(strict_types=1);
 
 use App\Models\LlmModel;
+use Database\Seeders\ModelCatalogSeeder;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 
 describe('models catalog schema', function (): void {
-    it('seeds the curated model catalog across lifecycle states', function (): void {
+    beforeEach(function (): void {
+        $this->seed(ModelCatalogSeeder::class);
+    });
+
+    it('provides the curated model catalog across lifecycle states', function (): void {
         $ids = DB::table('models')->orderBy('id')->pluck('id')->all();
 
         expect($ids)->toBe([
@@ -19,7 +24,7 @@ describe('models catalog schema', function (): void {
         ]);
     });
 
-    it('seeds role defaults pointing at available models', function (): void {
+    it('provides role defaults pointing at available models', function (): void {
         expect(DB::table('models_defaults')->where('role', 'orchestrator')->value('model_id'))
             ->toBe('deepseek/deepseek-v4-pro-0813');
         expect(DB::table('models_defaults')->where('role', 'subagent')->value('model_id'))

@@ -1,0 +1,184 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Models\ApiKey;
+use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Tests\Support\InteractsWithContentCleanup;
+use Tests\Support\InteractsWithTenancy;
+
+uses(InteractsWithTenancy::class, InteractsWithContentCleanup::class);
+
+function insertUnpricedInvocation($project, $workspace, ApiKey $key, string $day = '-1 day'): void
+{
+    $id = 'ainv_'.Str::ulid();
+
+    DB::table('ai_invocations')->insert([
+        'id' => $id,
+        'attempt_id' => 'iat_'.$id,
+        'logical_request_id' => 'lr_'.$id,
+        'project_id' => $project->getKey(),
+        'api_key_id' => $key->getKey(),
+        'workspace_id' => $workspace->getKey(),
+        'origin_type' => 'turn',
+        'origin_id' => 'cmpl_unpriced',
+        'purpose' => 'orchestrator',
+        'provider' => 'openrouter',
+        'provider_account' => 'fixture',
+        'requested_model' => 'model/fixture',
+        'status' => 'completed',
+        'started_at' => CarbonImmutable::parse($day),
+        'created_at' => CarbonImmutable::parse($day),
+        'updated_at' => CarbonImmutable::parse($day),
+    ]);
+}
+
+function insertNotSubmittedInvocation($project, $workspace, ApiKey $key): void
+{
+    $id = 'ainv_'.Str::ulid();
+
+    DB::table('ai_invocations')->insert([
+        'id' => $id,
+        'attempt_id' => 'iat_'.$id,
+        'logical_request_id' => 'lr_'.$id,
+        'project_id' => $project->getKey(),
+        'api_key_id' => $key->getKey(),
+        'workspace_id' => $workspace->getKey(),
+        'origin_type' => 'turn',
+        'origin_id' => 'cmpl_not_submitted',
+        'purpose' => 'orchestrator',
+        'provider' => 'openrouter',
+        'provider_account' => 'fixture',
+        'requested_model' => 'model/fixture',
+        'status' => 'cancelled',
+        'error_code' => 'provider_not_submitted',
+        'started_at' => now(),
+        'finished_at' => now(),
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+}
+
+describe('Project usage endpoint', function (): void {
+    it('returns exact decimals per currency without double counting completions', function (): void {
+        $project = $this->projectFor($this->companyAdmin($this->createCompany()));
+        [$key, $token] = $this->projectKey($project);
+        [$workspace, , $chat] = $this->conversation($project);
+        $this->seedInvocation($project, $workspace, $key, 'USD', '1.250000000000');
+        $this->seedInvocation($project, $workspace, $key, 'EUR', '0.100000000000', 'tariff_calculated');
+        insertUnpricedInvocation($project, $workspace, $key);
+        insertNotSubmittedInvocation($project, $workspace, $key);
+        $this->seedCompletion($project, $workspace, $chat, $key);
+
+        $response = $this->withToken($token)
+            ->getJson('/api/v1/projects/'.$project->getKey().'/usage?from='.now()->subDays(2)->toDateString().'&to='.now()->toDateString());
+
+        $response->assertOk();
+
+        $today = collect($response->json('data'))->firstWhere('date', now()->toDateString());
+        $yesterday = collect($response->json('data'))->firstWhere('date', now()->subDay()->toDateString());
+
+        expect($response->json('meta.total'))->toBe(3)
+            ->and($today['invocation_count'])->toBe(0)
+            ->and($today['not_submitted_invocations'])->toBe(1)
+            ->and($today['totals'])->toBe([])
+            ->and($yesterday['totals'])->toBe([
+                ['currency' => 'EUR', 'amount' => '0.100000000000'],
+                ['currency' => 'USD', 'amount' => '1.250000000000'],
+            ])
+            ->and($yesterday['unknown_invocations'])->toBe(1)
+            ->and($yesterday['completion_count'])->toBe(1);
+    });
+
+    it('separates media aggregate money from the unknown currency bucket', function (): void {
+        $project = $this->projectFor($this->companyAdmin($this->createCompany()));
+        [$key, $token] = $this->projectKey($project);
+        [$workspace] = $this->conversation($project);
+        $day = now()->subDay()->toDateString();
+
+        DB::table('media_billing_aggregates')->insert([
+            ['id' => 'mba_'.Str::ulid(), 'project_id' => $project->getKey(), 'api_key_id' => $key->getKey(), 'admission_day' => $day, 'currency' => 'USD', 'cost_category' => 'image_generation', 'priced_total' => '2.500000000000', 'priced_observations' => 2, 'unknown_observations' => 1, 'created_at' => now(), 'updated_at' => now()],
+            ['id' => 'mba_'.Str::ulid(), 'project_id' => $project->getKey(), 'api_key_id' => $key->getKey(), 'admission_day' => $day, 'currency' => 'XXX', 'cost_category' => 'image_generation', 'priced_total' => '4.000000000000', 'priced_observations' => 1, 'unknown_observations' => 0, 'created_at' => now(), 'updated_at' => now()],
+        ]);
+
+        $response = $this->withToken($token)
+            ->getJson('/api/v1/projects/'.$project->getKey().'/usage?from='.$day.'&to='.$day);
+
+        $row = $response->assertOk()->json('data.0');
+
+        expect($row['media']['totals'])->toBe([['currency' => 'USD', 'amount' => '2.500000000000']])
+            ->and($row['media']['unknown_currency_observations'])->toBe(1)
+            ->and($row['media']['unknown_observations'])->toBe(1);
+    });
+
+    it('filters by an authorized api key and hides a key of another project', function (): void {
+        $company = $this->createCompany();
+        $project = $this->createProject($company);
+        [, $token] = $this->projectKey($project, null, 'first');
+        [$secondKey] = $this->projectKey($project, null, 'second');
+        $otherProject = $this->createProject($company);
+        [$otherKey] = $this->projectKey($otherProject);
+        [$workspace] = $this->conversation($project);
+        $this->seedInvocation($project, $workspace, $secondKey);
+
+        $filtered = $this->withToken($token)
+            ->getJson('/api/v1/projects/'.$project->getKey().'/usage?api_key_id='.$secondKey->getKey())
+            ->assertOk();
+
+        $row = collect($filtered->json('data'))->firstWhere('date', now()->subDay()->toDateString());
+
+        expect($row['by_api_key'][0]['api_key_id'])->toBe($secondKey->getKey());
+
+        $this->withToken($token)
+            ->getJson('/api/v1/projects/'.$project->getKey().'/usage?api_key_id='.$otherKey->getKey())
+            ->assertNotFound();
+    });
+
+    it('rejects inverted and oversized windows plus an unsupported range format', function (string $query): void {
+        $project = $this->projectFor($this->companyAdmin($this->createCompany()));
+        [, $token] = $this->projectKey($project);
+
+        $this->withToken($token)
+            ->getJson('/api/v1/projects/'.$project->getKey().'/usage?'.$query)
+            ->assertStatus(422);
+    })->with([
+        'inverted' => ['from=2026-10-20&to=2026-10-01'],
+        'too long' => ['from=2026-01-01&to=2026-10-20'],
+        'bad format' => ['from=20-10-2026'],
+        'zero page' => ['page=0'],
+    ]);
+
+    it('lets an assigned company user read the project usage', function (): void {
+        $company = $this->createCompany();
+        $project = $this->createProject($company);
+        $user = $this->companyUser($company);
+        $this->assignProject($project, $user);
+
+        $this->actingAs($user)
+            ->getJson('/api/v1/projects/'.$project->getKey().'/usage')
+            ->assertOk();
+    });
+
+    it('hides the usage from a company user without a project assignment', function (): void {
+        $company = $this->createCompany();
+        $project = $this->createProject($company);
+        $user = $this->companyUser($company);
+
+        $this->actingAs($user)
+            ->getJson('/api/v1/projects/'.$project->getKey().'/usage')
+            ->assertNotFound();
+    });
+
+    it('rejects a key of another project trying to read this project usage', function (): void {
+        $company = $this->createCompany();
+        $project = $this->createProject($company);
+        $other = $this->createProject($company);
+        [, $otherToken] = $this->projectKey($other);
+
+        $this->withToken($otherToken)
+            ->getJson('/api/v1/projects/'.$project->getKey().'/usage')
+            ->assertNotFound();
+    });
+});

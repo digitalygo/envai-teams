@@ -14,6 +14,9 @@ const (
 	EventTurnFailed             = "turn.failed"
 	EventTurnSteered            = "turn.steered"
 	EventChatTitleUpdated       = "chat.title.updated"
+	EventChatCronWakeup         = "chat.cron.wakeup"
+	EventBillingLimitReached    = "billing.limit_reached"
+	EventBillingCreditExhausted = "billing.credit_exhausted"
 	EventAgentStarted           = "agent.started"
 	EventAgentPlan              = "agent.plan"
 	EventAgentTextDelta         = "agent.text.delta"
@@ -91,15 +94,18 @@ type Usage struct {
 // (cmpl_<ulid>) of the turn the event belongs to and is null for wire-only
 // pings. Payload holds the type-specific fields.
 type Event struct {
-	V         int            `json:"v"`
-	ID        string         `json:"id"`
-	Seq       int64          `json:"seq"`
-	Timestamp time.Time      `json:"ts"`
-	ChatID    string         `json:"chat_id"`
-	TurnID    *string        `json:"turn_id"`
-	Agent     *AgentRef      `json:"agent"`
-	Type      string         `json:"type"`
-	Payload   map[string]any `json:"data"`
+	V             int            `json:"v"`
+	ID            string         `json:"id"`
+	Seq           int64          `json:"seq"`
+	Timestamp     time.Time      `json:"ts"`
+	ChatID        string         `json:"chat_id"`
+	TurnID        *string        `json:"turn_id"`
+	Agent         *AgentRef      `json:"agent"`
+	Type          string         `json:"type"`
+	Payload       map[string]any `json:"data"`
+	ProjectID     string         `json:"-"`
+	APIKeyID      string         `json:"-"`
+	ActorAPIKeyID string         `json:"-"`
 }
 
 // EventSink receives native stream events. Implementations must be safe for

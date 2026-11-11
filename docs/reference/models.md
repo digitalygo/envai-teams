@@ -22,7 +22,7 @@ curl --fail-with-body --silent --show-error \
 The response has three top-level keys:
 
 - `object`: always `"list"`.
-- `data`: array containing both available LLM catalog entries (`"type": "llm"`) and the authenticated user's saved teams (`"type": "team"`).
+- `data`: array containing both available LLM catalog entries (`"type": "llm"`) and the active project's saved teams (`"type": "team"`, included when called with a project API key or a human session passing `X-Envai-Project-Id`).
 - `defaults`: platform role defaults (`{ "orchestrator": "<model_id>|null", "subagent": "<model_id>|null" }`).
 
 ### `type: "llm"` entries
@@ -74,7 +74,7 @@ LLM entries come from the control plane's `models` table, filtered to rows where
 
 ### `type: "team"` entries
 
-After the LLM rows, `.data` includes each team owned by the calling user (`id` and `team_id` formatted as `team_<ulid>`):
+After the LLM rows, `.data` includes each team belonging to the resolved project (`id` and `team_id` formatted as `team_<ulid>`):
 
 ```json
 {

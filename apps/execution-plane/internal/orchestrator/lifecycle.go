@@ -50,6 +50,7 @@ type turnLifecycle struct {
 	totalCostUnknown bool
 	sink             EventSink
 	ctx              context.Context
+	deliveryInbox    *DeliveryInbox
 
 	emitMu sync.Mutex
 	mu     sync.Mutex
@@ -142,6 +143,18 @@ func (f *turnLifecycle) event(t string, agent *AgentRef, payload map[string]any)
 	}
 	f.mu.Unlock()
 	return f.sink.Emit(f.ctx, NewEvent(t, agent, payload))
+}
+
+func (f *turnLifecycle) emitRaw(e Event) error {
+	f.emitMu.Lock()
+	defer f.emitMu.Unlock()
+	f.mu.Lock()
+	if f.closed {
+		f.mu.Unlock()
+		return nil
+	}
+	f.mu.Unlock()
+	return f.sink.Emit(f.ctx, e)
 }
 
 func (f *turnLifecycle) emitLocked(t string, agent *AgentRef, payload map[string]any) {
@@ -271,6 +284,7 @@ func (f *turnLifecycle) finalize(out turnOutcome, rootSummary string) Completion
 }
 
 func (f *turnLifecycle) finalizeOnce(out turnOutcome, rootSummary string) (Completion, bool) {
+	f.deliveryInbox.Close()
 	f.emitMu.Lock()
 	f.mu.Lock()
 	if f.closed {
@@ -347,12 +361,17 @@ func (f *turnLifecycle) finalizeOnce(out turnOutcome, rootSummary string) (Compl
 		if rootCostUnknown {
 			rootPayload["cost_usd"] = nil
 		}
-		f.emitLocked(EventAgentDone, &rootRef, map[string]any{
-			"status":      agentStatusForOutcome(out),
-			"summary":     summary,
-			"usage":       rootPayload,
-			"duration_ms": durationMs(parent.StartedAt, parent.FinishedAt),
-		})
+		donePayload := map[string]any{
+			"requested_model": parent.Model,
+			"status":          agentStatusForOutcome(out),
+			"summary":         summary,
+			"usage":           rootPayload,
+			"duration_ms":     durationMs(parent.StartedAt, parent.FinishedAt),
+		}
+		if parent.ReportedModel != "" {
+			donePayload["model"] = parent.ReportedModel
+		}
+		f.emitLocked(EventAgentDone, &rootRef, donePayload)
 	}
 	f.emitTerminalLocked(&parent, out)
 	for _, child := range cancelledChildren {

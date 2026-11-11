@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chat"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
@@ -22,7 +23,8 @@ import (
 )
 
 const (
-	scenarioUserID      = "usr_1"
+	scenarioProjectID   = "prj_01J5ABCDEFGHJKMNPQRSTVWXYZ"
+	scenarioAPIKeyID    = "key_01J5ABCDEFGHJKMNPQRSTVWXYZ"
 	scenarioWorkspaceID = "wsp_1"
 	scenarioChatID      = "cht_01J5ABCDEFGHJKMNPQRSTVWXYZ"
 	scenarioModel       = "model_test"
@@ -125,7 +127,7 @@ type testRegistry struct {
 	defs []clienttools.Definition
 }
 
-func (r *testRegistry) ForUser(context.Context, string) ([]clienttools.Definition, error) {
+func (r *testRegistry) ForProject(context.Context, string) ([]clienttools.Definition, error) {
 	return r.defs, nil
 }
 
@@ -217,16 +219,30 @@ func newHarness(t *testing.T, provider orchestrator.Provider, configure func(*or
 		RequestSigner:     testSigner{},
 	})
 	t.Cleanup(mgr.Close)
-	c, err := mgr.GetOrCreate(context.Background(), scenarioUserID, scenarioWorkspaceID, scenarioChatID)
+	c, err := mgr.GetOrCreate(context.Background(), scenarioProjectID, scenarioWorkspaceID, scenarioChatID)
 	if err != nil {
 		t.Fatalf("GetOrCreate() error = %v", err)
 	}
 	return &harness{mgr: mgr, chat: c, resolver: resolver}
 }
 
+func scenarioAuthContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, err := auth.WithInternalIdentity(context.Background(), auth.Identity{ProjectID: scenarioProjectID, KeyID: scenarioAPIKeyID}, func(_ context.Context, projectID, keyID string) error {
+		if projectID != scenarioProjectID || keyID != scenarioAPIKeyID {
+			return auth.ErrInvalidClaims
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("create trusted scenario identity: %v", err)
+	}
+	return ctx
+}
+
 func (h *harness) start(t *testing.T, message string) {
 	t.Helper()
-	if err := h.chat.StartTurn(context.Background(), message); err != nil {
+	if err := h.chat.StartTurn(scenarioAuthContext(t), message); err != nil {
 		t.Fatalf("StartTurn(%q) error = %v", message, err)
 	}
 }
@@ -377,34 +393,57 @@ func TestScenarioUnionMatchesCapabilities(t *testing.T) {
 	})
 
 	h.start(t, "Prima richiesta")
+	wakeup := orchestrator.NewEvent(orchestrator.EventChatCronWakeup, nil, map[string]any{
+		"cron_id":       "cron_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+		"occurrence_id": "occ_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+		"scheduled_at":  time.Now().UTC().Format(time.RFC3339Nano),
+		"delivered_at":  time.Now().UTC().Format(time.RFC3339Nano),
+		"prompt":        "scheduled prompt",
+		"target_mode":   "same_chat",
+	})
+	if _, injected, err := h.chat.DeliverSynthetic(context.Background(), "scheduled prompt", chat.DeliveryOptions{
+		Event: &wakeup,
+		Admission: func(_ context.Context, _ string, mode chat.DeliveryMode, event *orchestrator.Event) error {
+			if mode != chat.DeliveryModeInjected {
+				t.Errorf("delivery mode = %q, want injected", mode)
+			}
+			event.Payload["dispatch_mode"] = "turn_injected"
+			return nil
+		},
+	}); err != nil || !injected {
+		t.Fatalf("DeliverSynthetic() = injected %v, error %v", injected, err)
+	}
 	request := waitForType(t, h.chat, orchestrator.EventAgentToolRequest)
-	if err := h.chat.SteerTurn("vai avanti", ""); err != nil {
+	if err := h.chat.SteerTurn("vai avanti", "", "key_actor"); err != nil {
 		t.Fatalf("SteerTurn() error = %v", err)
 	}
 	callID, _ := request.Payload["call_id"].(string)
 	if callID == "" {
 		t.Fatal("agent.tool.request without call_id")
 	}
-	if err := h.chat.ResolveClientTool(callID, `{"sent":true}`, false); err != nil {
+	if err := h.chat.ResolveClientTool(callID, `{"sent":true}`, false, "key_actor"); err != nil {
 		t.Fatalf("ResolveClientTool() error = %v", err)
 	}
 	waitTerminal(t, h.chat, 1)
+	waitForType(t, h.chat, "task.completed")
+	waitForType(t, h.chat, "chat.delivery.delivered")
+	waitTerminal(t, h.chat, 2)
 
 	h.start(t, "CANCEL please")
 	<-cancelStarted
-	if err := h.chat.CancelTurn(); err != nil {
+	if err := h.chat.CancelTurn("key_actor"); err != nil {
 		t.Fatalf("CancelTurn() error = %v", err)
 	}
 	close(cancelRelease)
-	waitTerminal(t, h.chat, 2)
-
-	h.start(t, "FAIL please")
 	waitTerminal(t, h.chat, 3)
 
-	h.start(t, strings.Repeat("compaction payload ", 40))
+	h.start(t, "FAIL please")
 	waitTerminal(t, h.chat, 4)
 
-	events := h.chat.Replay(0)
+	h.start(t, strings.Repeat("compaction payload ", 40))
+	waitTerminal(t, h.chat, 5)
+
+	events := append(h.chat.Replay(0), nativeFailureAndCancellationEvents(t)...)
 	validateEvents(t, events)
 
 	emitted := make(map[string]bool)
@@ -412,9 +451,11 @@ func TestScenarioUnionMatchesCapabilities(t *testing.T) {
 		emitted[e.Type] = true
 	}
 	emitted[orchestrator.EventPing] = true
+	emitted[orchestrator.EventBillingLimitReached] = true
+	emitted[orchestrator.EventBillingCreditExhausted] = true
 
 	advertised := make(map[string]bool)
-	for _, typ := range gateway.Capabilities().EventTypes {
+	for _, typ := range gateway.CapabilitiesWithExtensions(3, true).EventTypes {
 		advertised[typ] = true
 	}
 	for typ := range emitted {
@@ -427,8 +468,8 @@ func TestScenarioUnionMatchesCapabilities(t *testing.T) {
 			t.Errorf("capabilities advertises %q which the scenario never emitted", typ)
 		}
 	}
-	if len(emitted) != 18 {
-		t.Errorf("scenario union size = %d, want 18", len(emitted))
+	if len(emitted) != 28 {
+		t.Errorf("scenario union size = %d, want 28", len(emitted))
 	}
 }
 
@@ -438,10 +479,33 @@ func TestSSEFramesAreRealSerializedEvents(t *testing.T) {
 	provider := &testProvider{parent: respondText("ciao"), child: respondText("child")}
 	h := newHarness(t, &streamingTestProvider{provider}, nil)
 	h.start(t, "Ciao")
-	waitTerminal(t, h.chat, 1)
+	firstTerminal := waitTerminal(t, h.chat, 1)
+	wakeup := orchestrator.NewEvent(orchestrator.EventChatCronWakeup, nil, map[string]any{
+		"cron_id":       "cron_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+		"occurrence_id": "occ_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+		"scheduled_at":  time.Now().UTC().Format(time.RFC3339Nano),
+		"delivered_at":  time.Now().UTC().Format(time.RFC3339Nano),
+		"prompt":        "scheduled prompt",
+		"target_mode":   "same_chat",
+	})
+	if _, injected, err := h.chat.DeliverSynthetic(scenarioAuthContext(t), "scheduled prompt", chat.DeliveryOptions{
+		Event:  &wakeup,
+		Source: "cron",
+		Admission: func(_ context.Context, _ string, mode chat.DeliveryMode, event *orchestrator.Event) error {
+			if mode != chat.DeliveryModeNewTurn {
+				return errors.New("idle cron wakeup did not start a turn")
+			}
+			event.Payload["dispatch_mode"] = "turn_started"
+			return nil
+		},
+	}); err != nil || injected {
+		t.Fatalf("DeliverSynthetic() = injected %v, error %v", injected, err)
+	}
+	waitTerminal(t, h.chat, 2)
+	after := firstTerminal.Seq
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h.chat.Stream(w, r, 0)
+		h.chat.Stream(w, r, after)
 	}))
 	defer server.Close()
 
@@ -489,8 +553,8 @@ func TestSSEFramesAreRealSerializedEvents(t *testing.T) {
 	}
 	validateEvents(t, frames)
 	last := frames[len(frames)-1]
-	if last.Seq != int64(len(frames)) {
-		t.Errorf("last SSE seq = %d, want %d", last.Seq, len(frames))
+	if last.Seq != after+int64(len(frames)) {
+		t.Errorf("last SSE seq = %d, want %d", last.Seq, after+int64(len(frames)))
 	}
 	if last.TurnID == nil || !strings.HasPrefix(*last.TurnID, "cmpl_") {
 		t.Errorf("last SSE turn_id = %v, want a cmpl_ id", last.TurnID)
@@ -660,7 +724,7 @@ func TestToolKindScenariosStaySchemaValid(t *testing.T) {
 	waitTerminal(t, h.chat, 1)
 
 	h.start(t, "clients")
-	if err := h.chat.ResolveClientTool(clientRequestIDAt(t, h.chat, 0), `{"sent":false}`, true); err != nil {
+	if err := h.chat.ResolveClientTool(clientRequestIDAt(t, h.chat, 0), `{"sent":false}`, true, "key_actor"); err != nil {
 		t.Fatalf("ResolveClientTool() error = %v", err)
 	}
 	waitTerminal(t, h.chat, 2)
@@ -727,4 +791,56 @@ func clientRequestIDAt(t *testing.T, c *chat.Chat, index int) string {
 	}
 	t.Fatalf("agent.tool.request #%d never appeared", index)
 	return ""
+}
+
+func waitEventCount(t *testing.T, c *chat.Chat, eventType string, count int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(eventsOfType(c.Replay(0), eventType)) >= count {
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatalf("expected%d %s events", count, eventType)
+}
+
+func nativeFailureAndCancellationEvents(t *testing.T) []orchestrator.Event {
+	t.Helper()
+	var events []orchestrator.Event
+	for _, cancelTask := range []bool{false, true} {
+		release := make(chan struct{})
+		var once sync.Once
+		provider := &testProvider{parent: func(call providerCall) (orchestrator.ProviderResponse, error) {
+			first := false
+			once.Do(func() { first = true })
+			if first {
+				return respondToolCalls(delegateToolCall("bg", "work", "work", "researcher", true))(call)
+			}
+			return respondText("final")(call)
+		}, child: func(providerCall) (orchestrator.ProviderResponse, error) {
+			if cancelTask {
+				<-release
+			}
+			return orchestrator.ProviderResponse{}, errors.New("child failure")
+		}}
+		h := newHarness(t, provider, nil)
+		h.start(t, "start")
+		started := waitForType(t, h.chat, "task.started")
+		if cancelTask {
+			taskID, _ := started.Payload["task_id"].(string)
+			if !h.chat.CancelTask(taskID, false) {
+				t.Fatal("native task not found for cancellation")
+			}
+			close(release)
+			waitForType(t, h.chat, "task.cancelled")
+			waitTerminal(t, h.chat, 1)
+		} else {
+			close(release)
+			waitForType(t, h.chat, "task.failed")
+			waitTerminal(t, h.chat, 2)
+		}
+		events = append(events, h.chat.Replay(0)...)
+	}
+	return events
 }

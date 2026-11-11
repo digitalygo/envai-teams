@@ -8,8 +8,8 @@ use App\Http\Requests\v1\Completion\IndexCompletionRequest;
 use App\Http\Resources\v1\Completion\CompletionCollection;
 use App\Models\Chat;
 use App\Models\Completion;
-use App\Models\User;
 use App\Models\Workspace;
+use App\Services\Tenancy\ProjectContext;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Collection;
 use Lorisleiva\Actions\Concerns\AsAction;
@@ -18,12 +18,12 @@ final class IndexCompletionAction
 {
     use AsAction;
 
-    public function handle(User $user, Workspace $workspace, Chat $chat, Collection $data): LengthAwarePaginator
+    public function handle(ProjectContext $context, Workspace $workspace, Chat $chat, Collection $data): LengthAwarePaginator
     {
         $query = Completion::query()
+            ->where('project_id', $context->projectId())
             ->where('workspace_id', $workspace->getKey())
             ->where('chat_id', $chat->getKey())
-            ->where('user_id', $user->getKey())
             ->orderByDesc('started_at')
             ->orderBy('id');
 
@@ -50,9 +50,9 @@ final class IndexCompletionAction
         return $query->paginate((int) ($data->get('per_page') ?? 15));
     }
 
-    public function asController(IndexCompletionRequest $request, Workspace $workspace, Chat $chat): CompletionCollection
+    public function asController(IndexCompletionRequest $request, Workspace $workspace, Chat $chat, ProjectContext $context): CompletionCollection
     {
-        $completions = $this->handle($request->user(), $workspace, $chat, collect($request->validated()));
+        $completions = $this->handle($context, $workspace, $chat, collect($request->validated()));
 
         return new CompletionCollection($completions);
     }

@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace App\Http\Resources\v1\Wiki;
 
+use App\Auth\ProjectKeyPrincipal;
+use App\Models\User;
 use App\Models\WikiOperationFile;
 use App\Models\Workspace;
+use App\Services\Tenancy\ProjectContext;
 use App\Services\Wiki\UsageRecorder;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -27,19 +30,26 @@ final class WikiOperationResource extends JsonResource
     private function reportedProblems(Request $request): array
     {
         $workspace = $request->route('workspace');
-        $user = $request->user();
+        $context = app(ProjectContext::class);
 
-        if (! $request->isMethod('GET') || ! ($workspace instanceof Workspace) || $user?->getAuthIdentifier() !== $this->user_id || $workspace->user_id !== $this->user_id || $workspace->id !== $this->workspace_id) {
+        if (
+            ! $request->isMethod('GET')
+            || ! ($workspace instanceof Workspace)
+            || $workspace->id !== $this->workspace_id
+            || ! $context->isResolved()
+            || $context->projectIdOrNull() !== $workspace->project_id
+            || ! $this->principalMatchesContext($request->user(), $context)
+        ) {
             return [];
         }
 
         return WikiOperationFile::query()
             ->join('wiki_operations as operations', 'operations.id', '=', 'wiki_operation_files.operation_id')
             ->where('operations.id', $this->id)
-            ->where('operations.workspace_id', $this->workspace_id)
-            ->where('operations.user_id', $this->user_id)
+            ->where('operations.project_id', $context->projectId())
+            ->where('operations.workspace_id', $workspace->id)
             ->where('wiki_operation_files.operation_id', $this->id)
-            ->where('wiki_operation_files.workspace_id', $this->workspace_id)
+            ->where('wiki_operation_files.workspace_id', $workspace->id)
             ->where('wiki_operation_files.phase', 'inbox')
             ->where('wiki_operation_files.status', 'failed')
             ->where('wiki_operation_files.error_code', 'managed_inbox_reported_problem')
@@ -50,5 +60,21 @@ final class WikiOperationResource extends JsonResource
             ->get(['wiki_operation_files.file_id', 'wiki_operation_files.error_message'])
             ->map(fn (WikiOperationFile $file): array => ['file_id' => $file->file_id, 'message' => $file->error_message])
             ->all();
+    }
+
+    private function principalMatchesContext(mixed $principal, ProjectContext $context): bool
+    {
+        if ($principal instanceof ProjectKeyPrincipal) {
+            return $context->isProjectKey()
+                && $context->projectIdOrNull() === $principal->projectId()
+                && $context->apiKeyId() === $principal->apiKeyId();
+        }
+
+        if (! ($principal instanceof User)) {
+            return false;
+        }
+
+        return $context->isHuman()
+            && $context->actorUserId() === (string) $principal->getKey();
     }
 }

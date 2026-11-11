@@ -118,6 +118,9 @@ func TestSchemaKnownEventTypesValidate(t *testing.T) {
 		"turn.failed":              newEnvelope("turn.failed", `{"turn_id":"`+validTurnID+`","code":"provider_error","message":"boom","usage":`+usage+`,"cost":0.5,"chat_usage":`+usage+`,"chat_cost":0.5}`),
 		"turn.steered":             newEnvelope("turn.steered", `{"turn_id":"`+validTurnID+`","text":"vai","target_agent_id":"`+validAgentID+`"}`),
 		"chat.title.updated":       newEnvelope("chat.title.updated", `{"title":"Titolo della chat"}`),
+		"chat.cron.wakeup":         newEnvelope("chat.cron.wakeup", `{"cron_id":"cron_01J5ABCDEFGHJKMNPQRSTVWXYZ","occurrence_id":"occ_01J5ABCDEFGHJKMNPQRSTVWXYZ","scheduled_at":"`+validTS+`","delivered_at":"`+validTS+`","prompt":"wake up","target_mode":"same_chat","dispatch_mode":"turn_started"}`),
+		"turn.started cron source": newEnvelope("turn.started", `{"turn_id":"`+validTurnID+`","input":"x","source":"cron"}`),
+		"turn.started user source": newEnvelope("turn.started", `{"turn_id":"`+validTurnID+`","input":"x","source":"user"}`),
 		"agent.started":            newAgentEnvelope("agent.started", `{"name":"researcher","role":"member","model":"m","parent_id":null}`),
 		"agent.plan":               newAgentEnvelope("agent.plan", `{"plan":"p"}`),
 		"agent.text.delta":         newAgentEnvelope("agent.text.delta", `{"delta":"d"}`),
@@ -145,6 +148,32 @@ func TestSchemaKnownEventTypesValidate(t *testing.T) {
 		if err := validateRaw(t, sch, name, raw); err != nil {
 			t.Errorf("known type %s rejected by schema: %v", name, err)
 		}
+	}
+}
+
+func TestCronWakeupSchemaPromptBounds(t *testing.T) {
+	t.Parallel()
+	sch := atpSchema(t)
+	data := func(prompt string) string {
+		encoded, err := json.Marshal(map[string]string{
+			"cron_id":       "cron_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+			"occurrence_id": "occ_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+			"scheduled_at":  validTS,
+			"delivered_at":  validTS,
+			"prompt":        prompt,
+			"target_mode":   "same_chat",
+			"dispatch_mode": "turn_started",
+		})
+		if err != nil {
+			t.Fatalf("marshal wakeup data: %v", err)
+		}
+		return string(encoded)
+	}
+	if err := validateRaw(t, sch, "max prompt", newEnvelope("chat.cron.wakeup", data(strings.Repeat("x", 16000)))); err != nil {
+		t.Errorf("maximum prompt rejected: %v", err)
+	}
+	if err := validateRaw(t, sch, "oversized prompt", newEnvelope("chat.cron.wakeup", data(strings.Repeat("x", 16001)))); err == nil {
+		t.Error("oversized prompt accepted")
 	}
 }
 
@@ -235,6 +264,17 @@ func TestSchemaNegativeSpecimens(t *testing.T) {
 		"negative seq":                      `{"v":3,"id":"` + validEvtID + `","seq":-1,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":"` + validTurnID + `","agent":null,"type":"turn.started","data":{"turn_id":"` + validTurnID + `","input":"x"}}`,
 		"agent on turn":                     `{"v":3,"id":"` + validEvtID + `","seq":1,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":"` + validTurnID + `","agent":{"instance_id":"` + validAgentID + `","name":"n","role":"member","parent_id":null},"type":"turn.started","data":{"turn_id":"` + validTurnID + `","input":"x"}}`,
 		"extra data field":                  `{"v":3,"id":"` + validEvtID + `","seq":1,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":"` + validTurnID + `","agent":null,"type":"turn.started","data":{"turn_id":"` + validTurnID + `","input":"x","extra":1}}`,
+		"turn started invalid source":       newEnvelope("turn.started", `{"turn_id":"`+validTurnID+`","input":"x","source":"system"}`),
+		"cron wakeup extra field":           newEnvelope("chat.cron.wakeup", `{"cron_id":"cron_01J5ABCDEFGHJKMNPQRSTVWXYZ","occurrence_id":"occ_01J5ABCDEFGHJKMNPQRSTVWXYZ","scheduled_at":"`+validTS+`","delivered_at":"`+validTS+`","prompt":"wake up","target_mode":"same_chat","dispatch_mode":"turn_started","extra":true}`),
+		"cron wakeup blank prompt":          newEnvelope("chat.cron.wakeup", `{"cron_id":"cron_01J5ABCDEFGHJKMNPQRSTVWXYZ","occurrence_id":"occ_01J5ABCDEFGHJKMNPQRSTVWXYZ","scheduled_at":"`+validTS+`","delivered_at":"`+validTS+`","prompt":"   ","target_mode":"same_chat","dispatch_mode":"turn_started"}`),
+		"cron wakeup invalid dispatch":      newEnvelope("chat.cron.wakeup", `{"cron_id":"cron_01J5ABCDEFGHJKMNPQRSTVWXYZ","occurrence_id":"occ_01J5ABCDEFGHJKMNPQRSTVWXYZ","scheduled_at":"`+validTS+`","delivered_at":"`+validTS+`","prompt":"wake up","target_mode":"same_chat","dispatch_mode":"injected"}`),
+		"cron wakeup bad occurrence id":     newEnvelope("chat.cron.wakeup", `{"cron_id":"cron_01J5ABCDEFGHJKMNPQRSTVWXYZ","occurrence_id":"occ_bad","scheduled_at":"`+validTS+`","delivered_at":"`+validTS+`","prompt":"wake up","target_mode":"same_chat","dispatch_mode":"turn_started"}`),
+		"cron wakeup bad scheduled type":    newEnvelope("chat.cron.wakeup", `{"cron_id":"cron_01J5ABCDEFGHJKMNPQRSTVWXYZ","occurrence_id":"occ_01J5ABCDEFGHJKMNPQRSTVWXYZ","scheduled_at":1,"delivered_at":"`+validTS+`","prompt":"wake up","target_mode":"same_chat","dispatch_mode":"turn_started"}`),
+		"cron wakeup bad prompt type":       newEnvelope("chat.cron.wakeup", `{"cron_id":"cron_01J5ABCDEFGHJKMNPQRSTVWXYZ","occurrence_id":"occ_01J5ABCDEFGHJKMNPQRSTVWXYZ","scheduled_at":"`+validTS+`","delivered_at":"`+validTS+`","prompt":1,"target_mode":"same_chat","dispatch_mode":"turn_started"}`),
+		"cron wakeup bad target mode":       newEnvelope("chat.cron.wakeup", `{"cron_id":"cron_01J5ABCDEFGHJKMNPQRSTVWXYZ","occurrence_id":"occ_01J5ABCDEFGHJKMNPQRSTVWXYZ","scheduled_at":"`+validTS+`","delivered_at":"`+validTS+`","prompt":"wake up","target_mode":"fork","dispatch_mode":"turn_started"}`),
+		"cron wakeup with agent":            newAgentEnvelope("chat.cron.wakeup", `{"cron_id":"cron_01J5ABCDEFGHJKMNPQRSTVWXYZ","occurrence_id":"occ_01J5ABCDEFGHJKMNPQRSTVWXYZ","scheduled_at":"`+validTS+`","delivered_at":"`+validTS+`","prompt":"wake up","target_mode":"same_chat","dispatch_mode":"turn_started"}`),
+		"cron wakeup null turn":             `{"v":3,"id":"` + validEvtID + `","seq":1,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":null,"agent":null,"type":"chat.cron.wakeup","data":{"cron_id":"cron_01J5ABCDEFGHJKMNPQRSTVWXYZ","occurrence_id":"occ_01J5ABCDEFGHJKMNPQRSTVWXYZ","scheduled_at":"` + validTS + `","delivered_at":"` + validTS + `","prompt":"wake up","target_mode":"same_chat","dispatch_mode":"turn_started"}}`,
+		"cron wakeup missing prompt":        newEnvelope("chat.cron.wakeup", `{"cron_id":"cron_01J5ABCDEFGHJKMNPQRSTVWXYZ","occurrence_id":"occ_01J5ABCDEFGHJKMNPQRSTVWXYZ","scheduled_at":"`+validTS+`","delivered_at":"`+validTS+`","target_mode":"same_chat","dispatch_mode":"turn_started"}`),
 		"bad agent instance":                `{"v":3,"id":"` + validEvtID + `","seq":1,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":"` + validTurnID + `","agent":{"instance_id":"ag_nope","name":"n","role":"member","parent_id":null},"type":"agent.text.delta","data":{"delta":"d"}}`,
 		"ping with seq":                     `{"v":3,"id":"` + validEvtID + `","seq":1,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":null,"agent":null,"type":"ping","data":{}}`,
 		"ping with turn":                    `{"v":3,"id":"` + validEvtID + `","seq":0,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":"` + validTurnID + `","agent":null,"type":"ping","data":{}}`,
@@ -250,6 +290,63 @@ func TestSchemaNegativeSpecimens(t *testing.T) {
 	for name, raw := range cases {
 		if err := validateRaw(t, sch, name, raw); err == nil {
 			t.Errorf("%s accepted by schema, want rejection", name)
+		}
+	}
+}
+
+func TestSchemaBillingNoticeEnvelopesValidate(t *testing.T) {
+	t.Parallel()
+	sch := atpSchema(t)
+
+	limitReasons := []string{"limit_reached", "limit_insufficient", "limit_reserved"}
+	creditReasons := []string{"financial_review_required", "credit_exhausted", "credit_reserved", "credit_insufficient", "credit_unavailable"}
+	limitData := func(reason, scope string) string {
+		return `{"reason":"` + reason + `","scope":"` + scope + `","currency":"EUR","reset_at":null,"amount":"10.00","remaining":"0.00"}`
+	}
+	creditData := func(reason string) string {
+		return `{"reason":"` + reason + `","scope":"company","currency":"EUR"}`
+	}
+
+	positive := map[string]string{
+		"limit pre-admission null turn":  `{"v":3,"id":"` + validEvtID + `","seq":1,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":null,"agent":null,"type":"billing.limit_reached","data":` + limitData("limit_reached", "project") + `}`,
+		"limit mid turn":                 newEnvelope("billing.limit_reached", limitData("limit_insufficient", "project")),
+		"limit api key scope":            newEnvelope("billing.limit_reached", limitData("limit_reserved", "api_key")),
+		"credit pre-admission null turn": `{"v":3,"id":"` + validEvtID + `","seq":1,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":null,"agent":null,"type":"billing.credit_exhausted","data":` + creditData("credit_exhausted") + `}`,
+		"credit mid turn":                newEnvelope("billing.credit_exhausted", creditData("credit_reserved")),
+		"credit financial review":        newEnvelope("billing.credit_exhausted", creditData("financial_review_required")),
+		"credit credit_insufficient":     newEnvelope("billing.credit_exhausted", creditData("credit_insufficient")),
+		"credit credit_unavailable":      newEnvelope("billing.credit_exhausted", creditData("credit_unavailable")),
+		"limit limit_reserved":           newEnvelope("billing.limit_reached", limitData("limit_reserved", "project")),
+		"limit limit_reached api key":    newEnvelope("billing.limit_reached", limitData("limit_reached", "api_key")),
+	}
+	for name, raw := range positive {
+		if err := validateRaw(t, sch, name, raw); err != nil {
+			t.Errorf("billing notice envelope %s rejected by schema: %v", name, err)
+		}
+	}
+
+	negative := map[string]string{
+		"billing event with agent":        newAgentEnvelope("billing.limit_reached", limitData("limit_reached", "project")),
+		"billing event without seq":       `{"v":3,"id":"` + validEvtID + `","ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":null,"agent":null,"type":"billing.credit_exhausted","data":` + creditData("credit_exhausted") + `}`,
+		"billing event bad scope":         newEnvelope("billing.credit_exhausted", `{"reason":"credit_exhausted","scope":"chat","currency":"EUR"}`),
+		"billing event unknown reason":    newEnvelope("billing.limit_reached", `{"reason":"wallet_empty","scope":"project","currency":"EUR"}`),
+		"billing limit on company scope":  newEnvelope("billing.limit_reached", limitData("limit_reached", "company")),
+		"billing credit on project scope": newEnvelope("billing.credit_exhausted", `{"reason":"credit_exhausted","scope":"project","currency":"EUR"}`),
+	}
+	for name, raw := range negative {
+		if err := validateRaw(t, sch, name, raw); err == nil {
+			t.Errorf("billing notice envelope %s accepted by schema, want rejection", name)
+		}
+	}
+
+	for _, reason := range limitReasons {
+		if err := validateRaw(t, sch, "limit reason "+reason, newEnvelope("billing.limit_reached", limitData(reason, "project"))); err != nil {
+			t.Errorf("limit reason %s rejected: %v", reason, err)
+		}
+	}
+	for _, reason := range creditReasons {
+		if err := validateRaw(t, sch, "credit reason "+reason, newEnvelope("billing.credit_exhausted", creditData(reason))); err != nil {
+			t.Errorf("credit reason %s rejected: %v", reason, err)
 		}
 	}
 }

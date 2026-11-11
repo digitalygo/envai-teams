@@ -6,27 +6,31 @@ This opt-in test exercises the actual FFS managed HTTP server, Laravel internal 
 
 ## Prerequisites
 
-- The reviewed FFS checkout implementing managed V1.
-- Go, PHP and installed control-plane Composer dependencies.
-- Two disposable PostgreSQL databases: one owned by Laravel migrations and one owned by FFS migrations.
-- Available loopback ports 26080 and 26081.
-- Standard PostgreSQL environment variables for the disposable Envai database, including the Laravel `DB_*` variables.
+- A private harness directory exported as `H`. It owns `php-tests.lock`, the database administrator password file and the evidence logs. The harness never reads the repository root `.env`.
+- A reviewed FFS checkout exported as `FFS_REPO`. The checkout is mounted read only and built with the repository Go toolchain container. No host Go toolchain is required, and its `.git` directory is never modified.
+- The compose stack already running, including `pgsql`, `control-plane` and the `gateway-dev` toolchain service. The harness never starts, stops or recreates shared services.
+- Control-plane Composer dependencies installed.
+- An explicit database administrator role in `WIKI_SMOKE_DB_ADMIN_USER` and a private password file in `WIKI_SMOKE_DB_ADMIN_PASSWORD_FILE`. The file must be a regular non-symlink file without group or world permissions, and the password must be URL safe.
+- Explicit opt in through `WIKI_SMOKE_DISPOSABLE_DATABASES=1`.
 
-From the Envai Teams repository root:
+## Running the wiki smoke
+
+The canonical entry point is the root Makefile target. Each run creates two uniquely named disposable PostgreSQL databases, runs the Laravel seeder and the Go test inside the control-plane container, and drops every object it created:
 
 ```sh
+export H=/absolute/private/harness
 export FFS_REPO=/absolute/path/to/fake-filesystem-for-agents
-export DATABASE_URL='postgres://test-user@127.0.0.1:5432/wiki_test?sslmode=disable'
-export FFS_DATABASE_URL='postgres://test-user@127.0.0.1:5432/wiki_ffs_test?sslmode=disable'
-export DB_CONNECTION=pgsql DB_HOST=127.0.0.1 DB_PORT=5432
-export DB_DATABASE=wiki_test DB_USERNAME=test-user DB_PASSWORD=
 export WIKI_SMOKE_DISPOSABLE_DATABASES=1
-bash scripts/wiki-integration/run.sh
+export WIKI_SMOKE_DB_ADMIN_USER=sail
+export WIKI_SMOKE_DB_ADMIN_PASSWORD_FILE="$H/secrets/postgres_password"
+make H="$H" COMPOSE="$H/compose.sh" wiki-smoke
 ```
 
-The script migrates these databases, builds FFS test binaries in a temporary directory, starts both HTTP servers and runs `TestCrossRuntimeWikiLifecycle` with the race detector. It uses synthetic test-only tokens and local original-file storage under Laravel's testing environment. The FFS S3 endpoint is an unused loopback endpoint: managed Markdown resides in its real PostgreSQL database. This is not an S3 provider integration test. The servers stop on exit; logs remain in the printed temporary directory. Use disposable databases only; the script deliberately requires an explicit opt-in.
+The script validates the internal `pgsql` service connection, creates `wiki_smoke_envai_<run>` and `wiki_smoke_ffs_<run>`, migrates them with Laravel and the FFS migrator, builds the FFS binaries from the read-only checkout in the toolchain container, and starts the FFS and Laravel servers on unique loopback ports. Synthetic per-run service tokens are generated with the system cryptographic random source and forwarded by environment name only. No password, data source name or token is placed in a command argument.
 
-The PHP fixture uploads two originals through the actual acquisition service, verifies that upload is accepted before conversion, then runs their native conversion jobs against real FFS. The Go test checks:
+Databases, servers, process identifiers and temporary artifacts are owned by the run. Cleanup kills only processes whose command line matches the run directory, removes only that directory, and drops only the two generated database names. Each drop is verified with a catalog query; a failed or unverifiable drop is reported as still present and makes the run fail. Evidence logs are written to a private directory under `H/logs`.
+
+The fixture uses a Laravel seeder (`Database\Seeders\WikiSmokeSeeder`) with explicit disposable-database and private state-path guards. It creates a company, project, project API key, workspace, team and chat, then calls `SourceUploadService::accept` and `OperationService::accept` with a `ProjectContext` carrying the project key provenance. The Go test checks:
 
 - Exact RAW bytes and conversion/inbox separation
 - Managed foreground delegation and reclassification after creating a category
@@ -39,4 +43,24 @@ The PHP fixture uploads two originals through the actual acquisition service, ve
 - Confirmed original/FFS deletion and five durable transition/terminal events
 - Every scripted HTTP provider invocation matched by exactly one durable ledger invocation
 
-A passing run on 2026-10-13 used Go 1.26.9, PHP 8.4.24 and two PostgreSQL 18.3 databases: 24 scripted provider requests and five durable events, 14.52 seconds in the latest run, race detector enabled. Local PHP original storage and simulated provider results are explicit test substitutions. Authenticated provider smoke tests, real S3 service verification and production deployment remain separate gates.
+## Real-PostgreSQL Go suite
+
+The real-PostgreSQL suite is a separate explicit opt-in target. It runs only against an already migrated dedicated `testing` database on the internal compose network:
+
+```sh
+export H=/absolute/private/harness
+export TEST_DATABASE_URL="postgres://sail:...@pgsql:5432/testing?sslmode=disable"
+make H="$H" COMPOSE="$H/compose.sh" test-go-pg
+```
+
+The target requires `-race`. If the toolchain service has no C compiler, the script stops with an explicit message instead of silently disabling the race detector. The run holds `H/php-tests.lock` across runtime role provisioning and the tests, passes environment names only, validates that Laravel resolves the `testing` database with no cached configuration and no `DB_URL` override, and writes its log and coverage output under the private harness directory. Set `GO_PG_PACKAGES` to a space-separated package list for a scoped diagnostic run; the default list covers the PostgreSQL integration packages.
+
+## Known limits
+
+- The wiki smoke Go binary is a static `CGO_ENABLED=0` build because it runs inside the control-plane container. The race detector is covered by the separate real-PostgreSQL target and by the regular Go test suite.
+- The harness never reads the repository root `.env` and never forwards provider credentials. The scripted provider is local to the test process.
+- The compose stack and all unrelated services must be started and stopped outside the harness.
+
+## Evidence
+
+A passing canonical run used the private compose harness with Podman, the prelocated read-only FFS checkout, real PHP and PostgreSQL, and the local scripted provider. The run reported the generated database names as verified absent after cleanup and wrote its logs under the private harness `logs` directory.

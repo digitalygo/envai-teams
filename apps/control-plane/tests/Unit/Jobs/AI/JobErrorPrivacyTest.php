@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 use App\Exceptions\MediaPipelineException;
 use App\Jobs\AI\SubmitSynchronousImageGeneration;
+use App\Models\ApiKey;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
+use App\Models\Project;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Helpers\DtoRehydrationHelper;
 use App\Services\AI\Helpers\ProviderEventRecorder;
@@ -27,7 +29,11 @@ const PRIVACY_MARKERS = [
 
 function privacyRequestAndAttempt(): array
 {
+    $project = Project::factory()->create();
+    $apiKey = ApiKey::factory()->for($project)->create();
     $record = new ImageGenerationRequestRecord;
+    $record->project_id = (string) $project->getKey();
+    $record->api_key_id = (string) $apiKey->getKey();
     $record->model = 'google/nano-banana-2';
     $record->webhook_url = 'https://marker-provider.example.com/hook';
     $record->provider = 'replicate';

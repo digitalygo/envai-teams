@@ -1,0 +1,10 @@
+.next
+out
+coverage
+node_modules
+next-env.d.ts
+bun.lock
+playwright-report
+test-results
+.container-work*
+tsconfig.tsbuildinfo

@@ -15,8 +15,11 @@ beforeEach(function (): void {
     config(['wiki.enabled' => true, 'wiki.source_disk' => 'wiki-test', 'wiki.service_token' => 'testing-service-token']);
     Storage::fake('wiki-test');
     Queue::fake();
-    $this->workspace = Workspace::factory()->create();
-    $this->actingAs($this->workspace->owner);
+    $tenant = WikiFixtures::tenant();
+    $this->workspace = $tenant['workspace'];
+    $this->key = $tenant['key'];
+    $this->token = $tenant['token'];
+    $this->withToken($this->token);
     $this->base = '/api/v1/workspaces/'.$this->workspace->id;
 });
 
@@ -26,7 +29,7 @@ it('returns scoped lifecycle metadata without storage secrets', function (): voi
     $other = Workspace::factory()->create();
     $foreign = WikiFixtures::source($other);
     $this->getJson($this->base.'/files/sources/'.$foreign->id)->assertNotFound();
-    $this->getJson('/api/v1/workspaces/'.$other->id.'/files/sources/'.$foreign->id)->assertForbidden();
+    $this->getJson('/api/v1/workspaces/'.$other->id.'/files/sources/'.$foreign->id)->assertNotFound();
 });
 
 it('exposes actionable sanitized conversion failure and scheduled recovery without private provider metadata', function (): void {

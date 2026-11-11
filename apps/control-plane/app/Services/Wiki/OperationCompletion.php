@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Services\Wiki;
 
-use App\Models\WikiOperation;
 use App\Models\WikiOperationFile;
 use App\Models\WikiWebhookEvent;
 use Illuminate\Support\Facades\DB;
@@ -16,14 +15,14 @@ final class OperationCompletion
     public function finish(WikiActor $actor, array $arguments): array
     {
         return DB::transaction(function () use ($actor, $arguments): array {
-            $state = $this->state->lock($actor->workspaceId);
-            $completed = WikiOperation::query()->whereKey($actor->proof['operation_id'] ?? '')->where('user_id', $actor->userId)->where('workspace_id', $actor->workspaceId)->where('claim_token', $actor->proof['claim_token'] ?? '')->where('fence', $actor->proof['fence'] ?? -1)->whereIn('status', ['completed', 'failed'])->first();
+            $state = $this->state->lockTerminal($actor->workspaceId);
+            $completed = $actor->completedOperation();
             if ($completed !== null) {
                 $event = WikiWebhookEvent::query()->where('transition_key', $completed->id.':terminal')->firstOrFail();
 
                 return json_decode($event->payload, true, 512, JSON_THROW_ON_ERROR);
             }
-            $operation = $actor->operation();
+            $operation = $actor->operation(false);
             if ($operation === null) {
                 throw new WikiException('forbidden_wiki_action', 403);
             }
@@ -44,7 +43,7 @@ final class OperationCompletion
             $failed = collect($phases)->contains(fn ($phase) => $phase['status'] === 'failed') || ($arguments['status'] ?? null) === 'failed';
             $this->usage->closeScope('wiki_operation', $operation->id);
             $cost = $this->usage->project('wiki_operation', $operation->id);
-            $claimedOperation = $actor->operation();
+            $claimedOperation = $actor->operation(false);
             $operation->update(['status' => $failed ? 'failed' : 'completed', 'phase_results' => $phases, 'finished_at' => now(), 'lease_expires_at' => null, 'error_code' => $arguments['error_code'] ?? null]);
             $state->update(['active_operation_id' => null]);
             $this->events->terminal($operation, $cost);

@@ -10,6 +10,7 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 WORKFLOWS_DIR = REPOSITORY_ROOT / ".github" / "workflows"
 WORKFLOW_FILES = (
     "control-plane-ci.yml",
+    "console-ci.yml",
     "docker-publish.yml",
     "execution-plane-ci.yml",
     "release-automation-ci.yml",
@@ -25,6 +26,7 @@ SMOKE_SUCCESS_MARKER = "self-hosted runner smoke test passed"
 BASH = shutil.which("bash") or "/bin/bash"
 RUNNER_LABEL_COUNTS = {
     "control-plane-ci.yml": 2,
+    "console-ci.yml": 1,
     "docker-publish.yml": 5,
     "execution-plane-ci.yml": 3,
     "release-automation-ci.yml": 2,
@@ -33,6 +35,7 @@ RUNNER_LABEL_COUNTS = {
 }
 SETUP_GO_BLOCK_COUNTS = {
     "control-plane-ci.yml": 0,
+    "console-ci.yml": 0,
     "docker-publish.yml": 2,
     "execution-plane-ci.yml": 3,
     "release-automation-ci.yml": 0,
@@ -249,7 +252,7 @@ class TestRunnerLabels(unittest.TestCase):
             labels = runner_labels(read_workflow(name))
             self.assertEqual(RUNNER_LABEL_COUNTS[name], len(labels), name)
             total += len(labels)
-        self.assertEqual(14, total)
+        self.assertEqual(15, total)
 
     def test_no_workflow_uses_ubuntu_latest(self):
         for name in WORKFLOW_FILES:

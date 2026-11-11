@@ -35,13 +35,6 @@ func terminalCount(evs []orchestrator.Event) int {
 	return count
 }
 
-func lastEvent(evs []orchestrator.Event) orchestrator.Event {
-	if len(evs) == 0 {
-		return orchestrator.Event{}
-	}
-	return evs[len(evs)-1]
-}
-
 func TestEarlyResolutionFailureStillStartsAndTerminates(t *testing.T) {
 	t.Parallel()
 
@@ -106,8 +99,14 @@ func TestEveryStartedAgentClosesExactlyOnce(t *testing.T) {
 	h.start(t, "delega")
 	terminal := waitTerminal(t, h.chat, 1)
 
-	events := h.chat.Replay(0)
-	validateEvents(t, events)
+	waitForType(t, h.chat, "task.completed")
+	wake := waitTerminal(t, h.chat, 2)
+	rawEvents := h.chat.Replay(0)
+	validateEvents(t, rawEvents)
+	if wake.TurnID == nil || terminal.TurnID == nil || *wake.TurnID == *terminal.TurnID {
+		t.Fatal("native completion did not wake a distinct turn")
+	}
+	events := originatingAgentEvents(t, rawEvents, *terminal.TurnID)
 
 	startedByInstance := make(map[string]int)
 	for _, e := range eventsOfType(events, orchestrator.EventAgentStarted) {
@@ -156,8 +155,9 @@ func TestEveryStartedAgentClosesExactlyOnce(t *testing.T) {
 	if terminal.Type != orchestrator.EventTurnCompleted {
 		t.Fatalf("terminal = %q, want turn.completed", terminal.Type)
 	}
-	if lastEvent(events).Type != orchestrator.EventTurnCompleted {
-		t.Errorf("last event = %q, want turn.completed", lastEvent(events).Type)
+	assertTurnEndsAt(t, rawEvents, terminal)
+	if len(eventsOfType(rawEvents, "chat.delivery.delivered")) != 1 {
+		t.Fatal("background completion must be delivered once")
 	}
 	if terminalCount(events) != 1 {
 		t.Errorf("terminal count = %d, want 1", terminalCount(events))
@@ -383,7 +383,7 @@ func TestClientToolCountedInRootUsage(t *testing.T) {
 	h.start(t, "client tool")
 	request := waitForType(t, h.chat, orchestrator.EventAgentToolRequest)
 	callID, _ := request.Payload["call_id"].(string)
-	if err := h.chat.ResolveClientTool(callID, `{"sent":true}`, false); err != nil {
+	if err := h.chat.ResolveClientTool(callID, `{"sent":true}`, false, "key_actor"); err != nil {
 		t.Fatalf("ResolveClientTool() error = %v", err)
 	}
 	terminal := waitTerminal(t, h.chat, 1)
@@ -411,11 +411,21 @@ func TestBackgroundCapacityAndQueueCloseEveryStartedAgent(t *testing.T) {
 	childRelease := make(chan struct{})
 	batchDone := make(chan struct{})
 	var once, batchOnce sync.Once
+	capacityRejected := make(chan int, 1)
 	parent := func(call providerCall) (orchestrator.ProviderResponse, error) {
 		var issue bool
 		once.Do(func() { issue = true })
 		if !issue {
-			batchOnce.Do(func() { close(batchDone) })
+			batchOnce.Do(func() {
+				rejected := 0
+				for _, message := range call.messages {
+					if message.Role == "tool" && strings.Contains(message.Content, "background capacity") {
+						rejected++
+					}
+				}
+				capacityRejected <- rejected
+				close(batchDone)
+			})
 			select {
 			case <-childRelease:
 			case <-time.After(5 * time.Second):
@@ -429,12 +439,8 @@ func TestBackgroundCapacityAndQueueCloseEveryStartedAgent(t *testing.T) {
 		return respondToolCalls(calls...)(call)
 	}
 	child := func(call providerCall) (orchestrator.ProviderResponse, error) {
-		select {
-		case <-childRelease:
-			return respondText("child result")(call)
-		case <-time.After(3 * time.Second):
-			return respondText("child result")(call)
-		}
+		<-childRelease
+		return respondText("child result")(call)
 	}
 	provider := &testProvider{parent: parent, child: child}
 	h := newHarness(t, provider, nil)
@@ -449,52 +455,50 @@ func TestBackgroundCapacityAndQueueCloseEveryStartedAgent(t *testing.T) {
 	close(childRelease)
 	terminal := waitTerminal(t, h.chat, 1)
 
-	events := h.chat.Replay(0)
-	validateEvents(t, events)
-	startedByInstance := make(map[string]int)
-	for _, e := range eventsOfType(events, orchestrator.EventAgentStarted) {
-		if e.Agent != nil {
-			startedByInstance[e.Agent.InstanceID]++
-		}
+	waitEventCount(t, h.chat, "task.cancelled", 40)
+	rawEvents := h.chat.Replay(0)
+	validateEvents(t, rawEvents)
+	if terminal.TurnID == nil {
+		t.Fatal("parent terminal missing turn id")
 	}
+	events := originatingAgentEvents(t, rawEvents, *terminal.TurnID)
+	startedByInstance := make(map[string]int)
 	doneByInstance := make(map[string]int)
-	statusCounts := make(map[string]int)
-	failedSummaries := make(map[string]int)
-	failedCapacity := 0
-	for _, e := range eventsOfType(events, orchestrator.EventAgentDone) {
-		if e.Agent == nil {
+	for _, event := range events {
+		if event.Agent == nil {
 			continue
 		}
-		doneByInstance[e.Agent.InstanceID]++
-		status, _ := e.Payload["status"].(string)
-		statusCounts[status]++
-		if status == "failed" {
-			failedSummaries[fmt.Sprint(e.Payload["summary"])]++
+		if event.Type == orchestrator.EventAgentStarted {
+			startedByInstance[event.Agent.InstanceID]++
 		}
-		if status == "failed" && e.Payload["summary"] == "background capacity reached" {
-			failedCapacity++
+		if event.Type == orchestrator.EventAgentDone {
+			doneByInstance[event.Agent.InstanceID]++
 		}
 	}
 	for instance, count := range startedByInstance {
-		if count != 1 {
-			t.Errorf("instance %s started %d times, want 1", instance, count)
-		}
-		if doneByInstance[instance] != 1 {
-			t.Errorf("instance %s done count = %d, want exactly 1", instance, doneByInstance[instance])
+		if count != 1 || doneByInstance[instance] != 1 {
+			t.Errorf("agent %s started=%d done=%d", instance, count, doneByInstance[instance])
 		}
 	}
-	if failedCapacity != 5 {
-		t.Errorf("capacity-rejected agents = %d, want 5 (45 submissions over 40 slots); statuses=%v failed=%v", failedCapacity, statusCounts, failedSummaries)
+	if len(doneByInstance) != len(startedByInstance) {
+		t.Fatal("done event for an agent that never started")
 	}
-	if statusCounts["cancelled"] != 40 {
-		t.Errorf("cancelled agents = %d, want 40 (running + queued); statuses=%v", statusCounts["cancelled"], statusCounts)
+	if got := <-capacityRejected; got != 5 {
+		t.Errorf("capacity rejected tool results=%d, want5", got)
+	}
+	if len(eventsOfType(rawEvents, "task.started")) != 40 {
+		t.Fatal("accepted task count must include8 running and32 queued")
+	}
+	if got := len(eventsOfType(rawEvents, "task.cancelled")); got != 40 {
+		t.Errorf("cancelled task count=%d,want40", got)
+	}
+	if len(eventsOfType(rawEvents, "chat.delivery.queued")) != 0 {
+		t.Fatal("cancelled tasks woke parent")
 	}
 	if terminal.Type != orchestrator.EventTurnFailed || terminal.Payload["code"] != "interrupted" {
-		t.Errorf("terminal = %+v, want turn.failed interrupted", terminal.Payload)
+		t.Errorf("terminal=%+v,want interrupted", terminal)
 	}
-	if lastEvent(events).Seq != terminal.Seq {
-		t.Errorf("terminal seq = %d, want the last event seq %d", terminal.Seq, lastEvent(events).Seq)
-	}
+	assertTurnEndsAt(t, rawEvents, terminal)
 }
 
 func TestUncooperativeProviderFinalizesWithinGrace(t *testing.T) {
@@ -514,7 +518,7 @@ func TestUncooperativeProviderFinalizesWithinGrace(t *testing.T) {
 	h := newHarness(t, provider, nil)
 	h.start(t, "BLOCK")
 	<-providerCalled
-	if err := h.chat.CancelTurn(); err != nil {
+	if err := h.chat.CancelTurn("key_actor"); err != nil {
 		t.Fatalf("CancelTurn() error = %v", err)
 	}
 
@@ -617,4 +621,44 @@ func toInt(v any) int {
 		return int(n)
 	}
 	return 0
+}
+
+func originatingAgentEvents(t *testing.T, events []orchestrator.Event, turnID string) []orchestrator.Event {
+	t.Helper()
+	var result []orchestrator.Event
+	for _, event := range events {
+		if event.TurnID != nil && *event.TurnID == turnID {
+			result = append(result, event)
+			continue
+		}
+		if event.Type != "task.event" || event.Payload["origin_turn_id"] != turnID {
+			continue
+		}
+		if event.TurnID != nil {
+			t.Fatal("detached event must not target terminated origin turn")
+		}
+		eventType, ok := event.Payload["event_type"].(string)
+		if !ok {
+			t.Fatal("missing task event type")
+		}
+		payload, ok := event.Payload["event_payload"].(map[string]any)
+		if !ok {
+			t.Fatal("missing task event payload")
+		}
+		event.Type, event.Payload = eventType, payload
+		result = append(result, event)
+	}
+	return result
+}
+
+func assertTurnEndsAt(t *testing.T, events []orchestrator.Event, terminal orchestrator.Event) {
+	t.Helper()
+	if terminal.TurnID == nil {
+		t.Fatal("terminal missing turn id")
+	}
+	for _, event := range events {
+		if event.TurnID != nil && *event.TurnID == *terminal.TurnID && event.Seq > terminal.Seq {
+			t.Errorf("event %s after its turn terminal", event.Type)
+		}
+	}
 }

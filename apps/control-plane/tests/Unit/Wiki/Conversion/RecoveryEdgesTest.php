@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+require_once __DIR__.'/../../../Support/ConversionFixtures.php';
+
 use App\Models\AiInvocation;
 use App\Models\FileConversionAttempt;
 use App\Services\Wiki\Conversion\ConversionAttempts;

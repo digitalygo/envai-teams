@@ -282,6 +282,18 @@ Il grant di colonna su `chats` è additivo e idempotente, e va applicato dopo la
 
 Il `SELECT` di colonna su `chat_events` copre il conflict target di `INSERT ... ON CONFLICT ... DO NOTHING` e non va allargato a `SELECT` di tabella. Il `SELECT` su `completions` è di tabella e copre le colonne lette dall'upsert `ON CONFLICT (id) DO UPDATE`, `id` compreso. Entrambi i `GRANT` sono additivi e idempotenti.
 
+#### Aggiunta per il rilascio corrente: skill condivise di progetto (`project_skills`)
+
+Il blocco `GRANT` sopra conserva lo snapshot storico osservato in alpha (prima del cutover tenancy che ha rinominato `user_tools` in `project_tools` e introdotto le tabelle di progetto, usage e wiki). Per il set canonico corrente dei grant del ruolo runtime Go dopo il cutover tenancy, fare riferimento a [Tenancy cutover and migration runbook](self-hosting/tenancy-cutover-runbook.md) e [Production deployment](self-hosting/deployment.md) (oltre a `scripts/scenario-testing/provision-role.php`).
+
+Quando si rilascia la funzionalità delle skill condivise e fisse di progetto (`2026_10_27_000001_create_project_skills_table.php`, non ancora presente nello snapshot storico alpha), applicare la migration Laravel one-shot prima di concedere il privilegio e prima di avviare le repliche `gateway`, quindi aggiungere per il ruolo runtime Go il solo privilegio di lettura sulla nuova tabella (sempre nella Sessione B connessa a `app_db`):
+
+```sql
+GRANT SELECT ON project_skills TO :"runtime_role";
+```
+
+Non concedere `INSERT`, `UPDATE`, `DELETE` o `TRUNCATE` su `project_skills` al ruolo runtime Go: le skill di progetto sono lette una sola volta per turno dal gateway attraverso PgBouncer (`:6432` in modalità `transaction`) e restano in sola lettura per il piano di esecuzione (qualsiasi tentativo di scrittura con il ruolo runtime deve fallire con SQLSTATE `42501`).
+
 ### Sessione C, database fake filesystem
 
 Riconnettersi al database fake filesystem come ruolo di migrazione fake filesystem, con le credenziali di quel ruolo (`PGPASSWORD`, `.pgpass` o prompt interattivo, mai argomenti di processo):

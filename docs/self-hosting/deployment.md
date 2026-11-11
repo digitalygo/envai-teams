@@ -17,13 +17,15 @@ The repository does not ship a turnkey production Compose file, Docker Swarm sta
 Publishing a release through `.github/workflows/docker-publish.yml` builds, scans, and pushes the three images to GitHub Container Registry (`alpha` channel from `alpha`, `beta` from `beta`, and `stable` from `main`). That workflow does not configure an image signer or attestation step. Release publication does not deploy any environment. Operators supply their own container orchestrator, secret materialization, TLS termination, and datastore provisioning.
 
 > [!note]
-> **Demo seeding moved out of migrations**: `apps/control-plane/database/migrations/2026_08_23_000001_seed_default_team.php` keeps its historical filename but is inert: it writes and deletes nothing in any environment. The demo user, agent definitions, team and members now live in the explicitly invoked `Database\Seeders\DemoTeamSeeder`, which is a no-op outside `APP_ENV=local` and preserves existing rows. `php artisan migrate --force` does not provision the known demo credentials. Other historical migrations may still write data, for example the model catalog rows inserted by `2026_08_23_000002_seed_models.php`; this note covers only the demo fixtures. Run `php artisan db:seed --class=DemoTeamSeeder` only on a local database when those fixtures are wanted.
+> **Tenancy cutover and legacy seed remediation**: The historical seed DML in `2026_08_23_000001_seed_default_team.php`, `2026_08_23_000002_seed_models.php`, `2026_08_11_000005_create_models_table.php`, and `2026_08_11_000006_create_models_defaults_table.php` has been removed while preserving their DDL and migration filenames. All four migrations are inert: they run no catalog or demo DML in any environment, and `php artisan migrate --force` never provisions known demo credentials or model catalog rows. `DatabaseSeeder` and `DemoFixtureSeeder` are no-ops outside `APP_ENV=local`. The tenancy cutover (`2026_10_19_000001`..`000007` and `2026_10_20_000001`..`000007`) creates no backfill; follow the [Tenancy cutover and migration runbook](tenancy-cutover-runbook.md) before applying it to any environment.
+
+Demo fixtures are written only by explicitly invoked, local-only Laravel seeders (`db:seed`), never by migrations or application startup. `Database\Seeders\DemoTeamSeeder` returns without writing outside `APP_ENV=local` and otherwise delegates to the project-aware `DemoFixtureSeeder`, so demo data belongs to a company and a project and no seeder writes user-owned rows. Model catalog rows come from `models:sync-openrouter` or the local-only `ModelCatalogSeeder`. Outside `APP_ENV=local`, every seeder that creates known credentials returns without writing.
 
 ## Preflight decisions before go-live
 
 Resolve and record these architectural requirements before starting production services:
 
-1. **Demo seeding contract**: Confirm the target release keeps `2026_08_23_000001_seed_default_team.php` inert and ships `Database\Seeders\DemoTeamSeeder` as a local-only, explicitly invoked seeder, so production migrations do not provision known demo credentials.
+1. **Legacy seed remediation and tenancy tightening (`2026_10_20_000007_tighten_project_tenancy.php`)**: Confirm that production migrations create schema only, never insert known demo credentials or catalog rows, and that demo fixtures stay in explicitly invoked local-only seeders (`DemoFixtureSeeder`, `DemoTeamSeeder`). Note that `2026_10_20_000007_tighten_project_tenancy.php` rejects any pre-existing legacy rows with `project_id IS NULL` or `api_key_id IS NULL` via a transactional failure without backfilling or deleting data (see [Tenancy cutover and migration runbook](tenancy-cutover-runbook.md)).
 2. **Release image pinning**: Pin `control-plane`, `execution-plane`, and `edge` to immutable `@sha256:...` digests produced by the same release tag. Never mix component versions or deploy mutable branch tags.
 3. **PgBouncer transaction pooling**: The repository contract (`AGENTS.md` and `DRC-envai-aaas-control-execution-plane.md`) requires the Go execution gateway to connect through PgBouncer on port `6432` in `transaction` pool mode (`DATABASE_URL`), while the Laravel control plane connects directly to PostgreSQL (`5432`). An observed alpha deployment connected Go directly to PostgreSQL as an explicit alpha-only deviation; a production deployment must either run PgBouncer in transaction mode in front of PostgreSQL or formally supersede that directive before go-live.
 4. **Shared nonpersistent Redis**: Provision a single shared Redis instance with `--save "" --appendonly no`, `maxmemory-policy noeviction`, no RDB snapshots, no AOF, no persistent volume mount, and no backups.
@@ -78,16 +80,17 @@ Every PostgreSQL role must be created with `LOGIN NOSUPERUSER NOCREATEDB NOCREAT
 
 ### Current Go runtime role grant matrix
 
-After running the control-plane Laravel migrations (including `2026_10_13_100002_create_execution_turn_journal`), grant the Go runtime role the exact table and column privileges required by the current SQL queries in `apps/execution-plane/internal/`. This combined set incorporates both the base orchestration grants from [docs/envai-aaas-postgres-redis-deployment.md](../envai-aaas-postgres-redis-deployment.md) and the usage-recovery and managed-wiki tables from [docs/execution-usage-recovery.md](../execution-usage-recovery.md):
+After running the control-plane Laravel migrations (through `2026_10_20_000007_tighten_project_tenancy` and `2026_10_27_000001_create_project_skills_table`), grant the Go runtime role the exact table and column privileges required by the current SQL queries in `apps/execution-plane/internal/` (see also [Tenancy cutover and migration runbook](tenancy-cutover-runbook.md) and [Execution usage and turn recovery](../execution-usage-recovery.md)):
 
 | Tables | Granted privileges for the Go runtime role | Why the privilege is required |
 | --- | --- | --- |
-| `workspaces`, `teams`, `agent_definitions`, `team_agents`, `models_defaults`, `models`, `user_tools`, `signing_keys`, `api_keys`, `wiki_sources` | `SELECT` | Authenticated owner, team, model, tool, signing-key, and source configuration reads (for `api_keys`, Go reads `id`, `user_id`, and `revoked_at`) |
+| `workspaces`, `teams`, `agent_definitions`, `team_agents`, `models_defaults`, `models`, `project_tools`, `project_skills`, `api_keys`, `projects`, `companies` | `SELECT` | Authenticated project, company, workspace, team, model, client-tool, shared project-skill (`Store.ProjectSkills`), and key authorization reads (Go never receives write access to `project_skills` or access to `users`, `sessions`, `password_reset_tokens`, or `company_invitations`) |
+| `signing_keys` | Column-level `SELECT (id, algorithm, public_key, execution_private_key_envelope, is_active, activated_at, created_at, updated_at)` | Active signing key envelope reads for client-tool request signing |
 | `chats` | `SELECT`, plus column-level `UPDATE (title, updated_at)` | Chat lookup and first-turn title persistence (`chat.title.updated`). PostgreSQL requires `UPDATE` on at least one column for `SELECT ... FOR UPDATE` (see the [PostgreSQL `SELECT` documentation](https://www.postgresql.org/docs/current/sql-select.html)), so the column-level grant is sufficient and whole-table `UPDATE` stays ungranted |
 | `chat_events` | `INSERT`, plus column-level `SELECT (chat_id, seq)` | `INSERT ... ON CONFLICT (chat_id, seq) DO NOTHING` requires `SELECT` on the conflict target columns, not the full table |
-| `chat_contexts`, `completions`, `ai_invocations`, `ai_usage_scopes`, `execution_turn_journal`, `wiki_operation_files` | `SELECT`, `INSERT`, `UPDATE` | Conversation context hydration, metadata-only completion upserts (`ON CONFLICT (id) DO UPDATE`), turn journal leases/fences, and per-invocation usage recovery |
+| `chat_contexts`, `completions`, `ai_invocations`, `ai_usage_scopes`, `execution_turn_journal`, `chat_message_inputs`, `chat_attachments`, `wiki_operations`, `wiki_sources`, `wiki_operation_files`, `wiki_file_attempts` | `SELECT`, `INSERT`, `UPDATE` | Conversation context hydration, metadata-only completion upserts (`ON CONFLICT (id) DO UPDATE`), turn journal leases/fences, chat attachment preparation, managed wiki operations/attempts, and per-invocation usage recovery |
 | `usage_cost_observations`, `wiki_classifications` | `SELECT`, `INSERT` | Append-only provider cost observations and wiki classification records |
-| `wiki_operations`, `wiki_workspace_state` | `SELECT`, `UPDATE` | Managed wiki queue claiming (`FOR UPDATE` row locks use the `UPDATE` privilege) and workspace state updates |
+| `wiki_workspace_state` | `SELECT`, `UPDATE` | Managed wiki workspace state updates |
 | `wiki_category_entries` | Column-level `SELECT (workspace_id, type, target_id)` | The `SetFileReportedProblem` guard checks that no RAW reference is already committed before persisting a managed inbox problem; descriptions and table-wide reads remain ungranted |
 
 Apply these grants while connected to the control-plane database after migrations finish and before starting `gateway` replicas:
@@ -99,9 +102,14 @@ REVOKE CREATE ON SCHEMA public FROM :"runtime_role";
 
 GRANT SELECT ON
   chats, workspaces, teams, agent_definitions, team_agents,
-  models_defaults, models, user_tools, signing_keys, api_keys,
-  wiki_sources
+  models_defaults, models, project_tools, project_skills, api_keys,
+  projects, companies
 TO :"runtime_role";
+
+GRANT SELECT (
+  id, algorithm, public_key, execution_private_key_envelope,
+  is_active, activated_at, created_at, updated_at
+) ON signing_keys TO :"runtime_role";
 
 GRANT UPDATE (title, updated_at) ON TABLE public.chats TO :"runtime_role";
 GRANT SELECT (workspace_id, type, target_id) ON TABLE public.wiki_category_entries TO :"runtime_role";
@@ -111,7 +119,8 @@ GRANT SELECT (chat_id, seq) ON chat_events TO :"runtime_role";
 
 GRANT SELECT, INSERT, UPDATE ON
   chat_contexts, completions, ai_invocations, ai_usage_scopes,
-  execution_turn_journal, wiki_operation_files
+  execution_turn_journal, chat_message_inputs, chat_attachments,
+  wiki_operations, wiki_sources, wiki_operation_files, wiki_file_attempts
 TO :"runtime_role";
 
 GRANT SELECT, INSERT ON
@@ -119,7 +128,7 @@ GRANT SELECT, INSERT ON
 TO :"runtime_role";
 
 GRANT SELECT, UPDATE ON
-  wiki_operations, wiki_workspace_state
+  wiki_workspace_state
 TO :"runtime_role";
 ```
 
@@ -152,25 +161,24 @@ PostgreSQL and private S3 are the only durable stores in the cluster. Redis hold
 - When a provider call returns, the gateway writes the observation to the Redis spool before applying it to PostgreSQL. If PostgreSQL is temporarily unreachable, gateway replicas replay the observation from Redis without re-running the AI call.
 - If Redis restarts or loses keys before a returned observation or terminal event is committed to PostgreSQL, that in-flight observation can be permanently lost. Already committed PostgreSQL observations, completion projections, and immutable terminal snapshots survive. Unresolved invocation intents remain in PostgreSQL as `pending` with `null` cost totals rather than fabricated zero costs, and an expired turn without surviving Redis evidence recovers to an interrupted/failed terminal once Redis connectivity returns. Recovery never repeats an ambiguous paid provider request.
 
-## Provisioning the first production account and API key
+## Provisioning the first production account, super admin, and project API key
 
-In production (`APP_ENV=production`), `php artisan dev:api-key` is disabled, public self-registration is not enabled on the Filament panel, and `POST /api/v1/api-keys` requires an authenticated caller: either a browser session or an existing bearer token.
+In production (`APP_ENV=production`), `php artisan dev:api-key` is disabled, `/admin` is restricted to users with `is_super_admin = true`, the legacy `/admin/api-keys` UI is retired, and `POST /api/v1/api-keys` requires a verified human cookie session with `X-Envai-Project-Id`.
 
-To bootstrap the first user account and API key:
+To bootstrap the first user account, global super admin, project, and project API key:
 
-1. Run the interactive Filament user creation command inside a running `control-plane` (`CONTAINER_ROLE=app`) container through your container orchestrator:
+1. Obtain a session cookie and CSRF token from `GET /api/v1/auth/csrf`, register the initial user and company through `POST /api/v1/auth/register`, verify the user's email address via the signed verification link, and then sign in through `POST /api/v1/auth/login` to establish an authenticated human session (see [Authentication reference](../reference/authentication.md)).
+2. Grant the first global `super admin` flag to that existing user by running the audited administrative command inside a running `control-plane` (`CONTAINER_ROLE=app`) container:
 
    ```bash
    read -r -p "Control-plane container name: " CONTROL_PLANE_CONTAINER
-   podman exec -it "$CONTROL_PLANE_CONTAINER" php artisan make:filament-user --panel=admin
+   read -r -p "Existing user email: " ADMIN_EMAIL
+   podman exec -it "$CONTROL_PLANE_CONTAINER" php artisan envai:grant-super-admin "$ADMIN_EMAIL"
    ```
 
-   Docker users replace `podman` with `docker`. Other orchestrators (`kubectl exec`, Swarm) need an equivalent command. Enter the user's name, email address, and password at the interactive prompts; do not pass literal passwords on the command line. Complete this only after confirming the demo seeding contract above.
-2. In `apps/control-plane/app/Models/User.php`, `canAccessPanel()` allows any persisted user record (`$panel->getId() === 'admin' && $this->getKey() !== null`) to sign in to the panel. There is no separate administrator role tier; panel sign-in and API resource ownership share the same `users` table.
-3. Open `https://<your-envai-origin>/admin/login` in a browser and sign in with the credentials you just created.
-4. Navigate to `https://<your-envai-origin>/admin/api-keys`, create an API key with your chosen name and expiration (`30d`, `90d`, `1y`, or `never`), and copy the `envai_sk_...` bearer token immediately from the one-time modal.
-
-Once you hold an `envai_sk_...` token, you can also manage keys for that same user account programmatically via `GET /api/v1/api-keys`, `POST /api/v1/api-keys`, and `DELETE /api/v1/api-keys/{id}` (see [Authentication reference](../reference/authentication.md)).
+   Docker users replace `podman` with `docker`. Other orchestrators (`kubectl exec`, Swarm) need an equivalent command. `envai:grant-super-admin` runs inside a serialized PostgreSQL advisory lock transaction (`GlobalAdminLock`), succeeds only when zero super admins currently exist, sets `is_super_admin = true`, and records a content-free audit event in `audit_events`. Once bootstrapped, the platform always retains at least one super admin (`PUT /api/v1/users/{user}/platform-role` rejects demoting the last remaining super admin with `409 Conflict`). Do not pass literal passwords on the command line, and complete this only after confirming the seeding contract above.
+3. Using your verified human session, create a project in your company via `POST /api/v1/companies/{company}/projects` (`prj_<ulid>`).
+4. Call `POST /api/v1/api-keys` with your session cookie, `X-CSRF-TOKEN`, and `X-Envai-Project-Id: prj_<ulid>` to issue a project API key (`envai_sk_<ulid><jwt>`), and copy `data.token` immediately from the `201 Created` response (see [Authentication reference](../reference/authentication.md) and [Tenancy cutover and migration runbook](tenancy-cutover-runbook.md)).
 
 ## Synchronizing the model catalog
 
@@ -205,7 +213,7 @@ After deploying the stack, verify each boundary before handing the service origi
 3. **Contract negotiation and authentication**:
    - `GET /api/v1/atp/v3/capabilities` with `Authorization: Bearer <token>` and `X-Envai-Contract-Version: 3` returns `200`, echoes `X-Envai-Contract-Version: 3` in the response headers, and returns `"contract_version": 3`.
    - Calling `GET /api/v1/atp/v3/capabilities` without `X-Envai-Contract-Version: 3` returns `426 Upgrade Required` (`contract_upgrade_required`).
-4. **Owner isolation and revocation**:
+4. **Project isolation and revocation**:
    - Creating a test API key and revoking it via `DELETE /api/v1/api-keys/{id}` returns `204 No Content`, and subsequent requests using that token return `401 Unauthorized` on both the control plane and the execution gateway.
 5. **Model catalog and turn accounting**:
    - `GET /api/v1/models` returns synced `"type": "llm"` entries.

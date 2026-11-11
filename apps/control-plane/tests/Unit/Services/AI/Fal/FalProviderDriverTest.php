@@ -46,7 +46,7 @@ function makeFalPollingFixture(
             'provider_job_id' => $requestOverrides['provider_job_id'] ?? null,
         ]);
     } else {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = $canonicalModel;
         $record->provider = 'fal';
         $record->provider_driver = $requestOverrides['provider_driver'] ?? FalProviderDriver::class;
@@ -128,7 +128,7 @@ describe('FalProviderDriver submit', function (): void {
         $driver = resolveFalDriver();
         $modelDriver = app(NanoBanana2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'fal/google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = 'tok-submit-test';
@@ -154,7 +154,7 @@ describe('FalProviderDriver submit', function (): void {
 
         $driver = resolveFalDriver();
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'fal/google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = 'tok-error';
@@ -180,7 +180,7 @@ describe('FalProviderDriver submit', function (): void {
 
         $driver = resolveFalDriver();
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'fal/google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = 'leaked-token-abc';
@@ -201,7 +201,7 @@ describe('FalProviderDriver status mapping', function (): void {
     it('maps COMPLETED to Succeeded', function (): void {
         $modelDriver = app(NanoBanana2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'fal/google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = 'test-token';
@@ -218,7 +218,7 @@ describe('FalProviderDriver status mapping', function (): void {
     it('maps IN_QUEUE to Queued', function (): void {
         $modelDriver = app(NanoBanana2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'fal/google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->save();
@@ -231,7 +231,7 @@ describe('FalProviderDriver status mapping', function (): void {
     it('maps IN_PROGRESS to Processing', function (): void {
         $modelDriver = app(NanoBanana2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'fal/google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->save();
@@ -244,7 +244,7 @@ describe('FalProviderDriver status mapping', function (): void {
     it('maps ERROR to Failed with sanitized message', function (): void {
         $modelDriver = app(NanoBanana2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'fal/google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = 'test-token';
@@ -478,7 +478,7 @@ describe('FalProviderDriver outlier statuses', function (): void {
     it('maps CANCELLED to Cancelled', function (): void {
         $modelDriver = app(NanoBanana2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'fal/google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->save();
@@ -491,7 +491,7 @@ describe('FalProviderDriver outlier statuses', function (): void {
     it('maps unknown status to Submitted', function (): void {
         $modelDriver = app(NanoBanana2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'fal/google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->save();

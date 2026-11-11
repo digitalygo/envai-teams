@@ -1,0 +1,131 @@
+{
+  "contract": "envai-billing-internal-service-payloads",
+  "version": 1,
+  "description": "Cross-language request payloads for the internal billing service endpoints exchanged between the Go execution plane client and the Laravel control plane. Example values are obvious synthetic fixtures, never secrets or real identifiers. The PHP typed requests and the Go client structs both accept exactly these field names; unknown fields are rejected by both sides.",
+  "claim_proof": {
+    "description": "Reserve captures the caller claim token and fence from the active journal lease and the control plane stores them on the reservation. Settle and release must repeat the captured pair exactly: a missing or changed claim token or fence is rejected with 409 billing_source_mismatch. Settlement and release stay allowed after the parent lease expires or the API key is revoked because the comparison is against the stored reservation claim, never against a live lease. Reservations reserved without a claim pair settle and release without one.",
+    "claim_pair_rule": "claim_token and claim_fence are an optional pair at reserve, settle, and release; when one is present the other must be present and the fence must be at least 1.",
+    "classification": "Classification binds its durable admission scope to the immutable initiating project API key and invocation. It has no parent turn journal and must not invent a turn claim token or fence."
+  },
+  "signing": {
+    "mechanism": "HMAC-SHA256 over the current request body: the canonical string ends with the SHA-256 digest of the exact serialized body bytes, so adding, removing, or changing any field invalidates the signature.",
+    "audience": "envai-billing",
+    "canonical_fields": [
+      "audience",
+      "timestamp",
+      "nonce",
+      "method",
+      "path",
+      "body_sha256_hex"
+    ],
+    "canonical_separator": "\n",
+    "headers": {
+      "audience": "X-Envai-Billing-Audience",
+      "timestamp": "X-Envai-Billing-Timestamp",
+      "nonce": "X-Envai-Billing-Nonce",
+      "signature": "X-Envai-Billing-Signature"
+    },
+    "timestamp": {
+      "format": "unix seconds",
+      "max_skew_seconds": 60
+    },
+    "nonce": {
+      "format": "32 lowercase hex characters",
+      "replay_protected": true
+    },
+    "signature": {
+      "format": "64 lowercase hex characters"
+    }
+  },
+  "shapes": {
+    "Reserve": {
+      "method": "POST",
+      "path": "/internal/v1/billing/reservations",
+      "fields": [
+        "api_key_id",
+        "chat_id",
+        "claim_fence",
+        "claim_token",
+        "invocation_id",
+        "origin_id",
+        "origin_type",
+        "owner_token",
+        "project_id",
+        "purpose",
+        "workspace_id"
+      ],
+      "go_wire_extensions": [
+        "operation"
+      ],
+      "example": {
+        "invocation_id": "ainv_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "owner_token": "owner_test",
+        "project_id": "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "api_key_id": "key_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "workspace_id": "wsp_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "chat_id": "cht_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "origin_type": "turn",
+        "origin_id": "cmpl_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "claim_token": "unit_test",
+        "claim_fence": 3,
+        "purpose": "chat"
+      }
+    },
+    "Settle": {
+      "method": "POST",
+      "path": "/internal/v1/billing/reservations/{reservation_id}/settle",
+      "fields": [
+        "api_key_id",
+        "chat_id",
+        "claim_fence",
+        "claim_token",
+        "invocation_id",
+        "origin_id",
+        "origin_type",
+        "owner_token",
+        "project_id",
+        "workspace_id"
+      ],
+      "example": {
+        "invocation_id": "ainv_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "owner_token": "owner_test",
+        "project_id": "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "api_key_id": "key_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "workspace_id": "wsp_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "chat_id": "cht_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "origin_type": "turn",
+        "origin_id": "cmpl_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "claim_token": "unit_test",
+        "claim_fence": 3
+      }
+    },
+    "Release": {
+      "method": "POST",
+      "path": "/internal/v1/billing/reservations/{reservation_id}/release",
+      "fields": [
+        "api_key_id",
+        "chat_id",
+        "claim_fence",
+        "claim_token",
+        "invocation_id",
+        "origin_id",
+        "origin_type",
+        "owner_token",
+        "project_id",
+        "workspace_id"
+      ],
+      "example": {
+        "invocation_id": "ainv_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "owner_token": "owner_test",
+        "project_id": "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "api_key_id": "key_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "workspace_id": "wsp_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "chat_id": "cht_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "origin_type": "turn",
+        "origin_id": "cmpl_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "claim_token": "unit_test",
+        "claim_fence": 3
+      }
+    }
+  }
+}

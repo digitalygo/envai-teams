@@ -52,6 +52,13 @@ type AssignedFile struct {
 	SummaryDescription   string `json:"summary_description,omitempty"`
 }
 
+const (
+	claimableWorkspaceQuery = `SELECT s.workspace_id FROM wiki_workspace_state s WHERE EXISTS (SELECT 1 FROM wiki_operations o JOIN workspaces w ON w.id=o.workspace_id AND w.project_id=o.project_id JOIN projects p ON p.id=o.project_id JOIN companies co ON co.id=p.company_id JOIN api_keys k ON k.id=o.api_key_id AND k.project_id=o.project_id WHERE o.id=(SELECT first.id FROM wiki_operations first WHERE first.workspace_id=s.workspace_id AND first.status IN ('queued','running') ORDER BY first.queue_sequence LIMIT 1) AND (o.status='queued' OR o.lease_expires_at<=clock_timestamp()) AND (o.next_retry_at IS NULL OR o.next_retry_at<=clock_timestamp()) AND w.deleted_at IS NULL AND p.deleted_at IS NULL AND co.deleted_at IS NULL AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp())) ORDER BY s.workspace_id FOR UPDATE OF s SKIP LOCKED LIMIT 1`
+	queuedOperationQuery    = `SELECT o.id,o.project_id,o.api_key_id,o.workspace_id,o.kind,o.status,o.claim_token,o.fence,o.lease_expires_at,o.attempt_count,o.next_retry_at,o.inbox_batch_size,o.outbox_batch_size,o.phase_results,clock_timestamp() FROM wiki_operations o JOIN workspaces w ON w.id=o.workspace_id AND w.project_id=o.project_id JOIN projects p ON p.id=o.project_id JOIN companies co ON co.id=p.company_id JOIN api_keys k ON k.id=o.api_key_id AND k.project_id=o.project_id WHERE o.workspace_id=$1 AND o.status IN ('queued','running') AND w.deleted_at IS NULL AND p.deleted_at IS NULL AND co.deleted_at IS NULL AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp()) ORDER BY o.queue_sequence LIMIT 1 FOR UPDATE OF o`
+	lockClaimQuery          = `SELECT o.lease_expires_at FROM wiki_operations o JOIN workspaces w ON w.id=o.workspace_id AND w.project_id=o.project_id JOIN projects p ON p.id=o.project_id JOIN companies co ON co.id=p.company_id JOIN api_keys k ON k.id=o.api_key_id AND k.project_id=o.project_id WHERE o.id=$1 AND o.project_id=$2 AND o.api_key_id=$3 AND o.workspace_id=$4 AND o.claim_token=$5 AND o.fence=$6 AND o.status='running' AND w.deleted_at IS NULL AND p.deleted_at IS NULL AND co.deleted_at IS NULL AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp()) FOR UPDATE OF o`
+	assignedFilesQuery      = `SELECT f.file_id,f.assigned_path,f.source_revision,f.ordinal,f.batch_index,f.status,COALESCE(f.category_id,''),COALESCE(f.classification_status,'') FROM wiki_operation_files f JOIN wiki_operations o ON o.id=f.operation_id JOIN workspaces w ON w.id=o.workspace_id AND w.project_id=o.project_id JOIN projects p ON p.id=o.project_id JOIN companies co ON co.id=p.company_id JOIN api_keys k ON k.id=o.api_key_id AND k.project_id=o.project_id WHERE f.operation_id=$1 AND f.phase=$2 AND o.project_id=$3 AND o.api_key_id=$4 AND o.workspace_id=$5 AND o.claim_token=$6 AND o.fence=$7 AND o.lease_expires_at>clock_timestamp() AND o.status='running' AND w.deleted_at IS NULL AND p.deleted_at IS NULL AND co.deleted_at IS NULL AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp()) ORDER BY f.ordinal`
+)
+
 type Queue struct {
 	DB        QueueDB
 	Lease     time.Duration
@@ -73,7 +80,7 @@ func (q *Queue) Claim(ctx context.Context) (*Operation, error) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var workspace string
-	err = tx.QueryRow(ctx, `SELECT s.workspace_id FROM wiki_workspace_state s WHERE EXISTS (SELECT 1 FROM wiki_operations o WHERE o.id=(SELECT first.id FROM wiki_operations first WHERE first.workspace_id=s.workspace_id AND first.status IN ('queued','running') ORDER BY first.queue_sequence LIMIT 1) AND (o.status='queued' OR o.lease_expires_at<=clock_timestamp()) AND (o.next_retry_at IS NULL OR o.next_retry_at<=clock_timestamp())) ORDER BY s.workspace_id FOR UPDATE OF s SKIP LOCKED LIMIT 1`).Scan(&workspace)
+	err = tx.QueryRow(ctx, claimableWorkspaceQuery).Scan(&workspace)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -85,7 +92,7 @@ func (q *Queue) Claim(ctx context.Context) (*Operation, error) {
 	var lease, nextRetry *time.Time
 	var phases []byte
 	var now time.Time
-	err = tx.QueryRow(ctx, `SELECT id,user_id,workspace_id,kind,status,claim_token,fence,lease_expires_at,attempt_count,next_retry_at,inbox_batch_size,outbox_batch_size,phase_results,clock_timestamp() FROM wiki_operations WHERE workspace_id=$1 AND status IN ('queued','running') ORDER BY queue_sequence LIMIT 1 FOR UPDATE`, workspace).Scan(&op.Actor.OperationID, &op.Actor.UserID, &op.Actor.WorkspaceID, &op.Kind, &status, new(*string), &op.Actor.Fence, &lease, &op.Attempt, &nextRetry, &op.InboxBatchSize, &op.OutboxBatchSize, &phases, &now)
+	err = tx.QueryRow(ctx, queuedOperationQuery, workspace).Scan(&op.Actor.OperationID, &op.Actor.ProjectID, &op.Actor.APIKeyID, &op.Actor.WorkspaceID, &op.Kind, &status, new(*string), &op.Actor.Fence, &lease, &op.Attempt, &nextRetry, &op.InboxBatchSize, &op.OutboxBatchSize, &phases, &now)
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +118,7 @@ func (q *Queue) Claim(ctx context.Context) (*Operation, error) {
 	if !op.Exhausted {
 		op.Attempt++
 	}
-	_, err = tx.Exec(ctx, `UPDATE wiki_operations SET status='running',claim_token=$2,fence=$3,lease_expires_at=clock_timestamp()+make_interval(secs=>$4),attempt_count=$5,started_at=COALESCE(started_at,clock_timestamp()),updated_at=clock_timestamp() WHERE id=$1`, op.Actor.OperationID, op.Actor.ClaimToken, op.Actor.Fence, q.leaseSeconds(), op.Attempt)
+	_, err = tx.Exec(ctx, `UPDATE wiki_operations SET status='running',claim_token=$2,fence=$3,lease_expires_at=clock_timestamp()+make_interval(secs=>$4),attempt_count=$5,started_at=COALESCE(started_at,clock_timestamp()),updated_at=clock_timestamp() WHERE id=$1 AND project_id=$6 AND api_key_id=$7 AND workspace_id=$8`, op.Actor.OperationID, op.Actor.ClaimToken, op.Actor.Fence, q.leaseSeconds(), op.Attempt, op.Actor.ProjectID, op.Actor.APIKeyID, op.Actor.WorkspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -134,7 +141,7 @@ func (q *Queue) Heartbeat(ctx context.Context, actor Actor) error {
 	if err = lockClaim(ctx, tx, actor); err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `UPDATE wiki_operations SET lease_expires_at=clock_timestamp()+make_interval(secs=>$2),updated_at=clock_timestamp() WHERE id=$1`, actor.OperationID, q.leaseSeconds())
+	_, err = tx.Exec(ctx, `UPDATE wiki_operations SET lease_expires_at=clock_timestamp()+make_interval(secs=>$2),updated_at=clock_timestamp() WHERE id=$1 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5`, actor.OperationID, q.leaseSeconds(), actor.ProjectID, actor.APIKeyID, actor.WorkspaceID)
 	if err != nil {
 		return err
 	}
@@ -143,7 +150,7 @@ func (q *Queue) Heartbeat(ctx context.Context, actor Actor) error {
 
 func lockClaim(ctx context.Context, tx pgx.Tx, actor Actor) error {
 	var expires time.Time
-	err := tx.QueryRow(ctx, `SELECT lease_expires_at FROM wiki_operations WHERE id=$1 AND user_id=$2 AND workspace_id=$3 AND claim_token=$4 AND fence=$5 AND status='running' FOR UPDATE`, actor.OperationID, actor.UserID, actor.WorkspaceID, actor.ClaimToken, actor.Fence).Scan(&expires)
+	err := tx.QueryRow(ctx, lockClaimQuery, actor.OperationID, actor.ProjectID, actor.APIKeyID, actor.WorkspaceID, actor.ClaimToken, actor.Fence).Scan(&expires)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrLeaseLost
 	}
@@ -175,14 +182,14 @@ func (q *Queue) Snapshot(ctx context.Context, op *Operation, phase string) ([]As
 		return nil, err
 	}
 	var phases []byte
-	if err = tx.QueryRow(ctx, `SELECT phase_results FROM wiki_operations WHERE id=$1`, actor.OperationID).Scan(&phases); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT phase_results FROM wiki_operations WHERE id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4`, actor.OperationID, actor.ProjectID, actor.APIKeyID, actor.WorkspaceID).Scan(&phases); err != nil {
 		return nil, err
 	}
 	if err = json.Unmarshal(phases, &op.Phases); err != nil {
 		return nil, err
 	}
 	if _, exists := op.Phases[phase]; !exists {
-		rows, err := tx.Query(ctx, `SELECT id,regexp_replace(canonical_raw_path,'^raw/',$3||'/'),source_revision FROM wiki_sources WHERE workspace_id=$1 AND user_id=$2 AND lifecycle=$3 AND ($3='outbox' OR conversion_status='completed') ORDER BY created_at,id`, actor.WorkspaceID, actor.UserID, phase)
+		rows, err := tx.Query(ctx, `SELECT s.id,regexp_replace(s.canonical_raw_path,'^raw/',$3||'/'),s.source_revision FROM wiki_sources s JOIN workspaces w ON w.id=s.workspace_id AND w.project_id=s.project_id JOIN projects p ON p.id=s.project_id JOIN companies co ON co.id=p.company_id WHERE s.workspace_id=$1 AND s.project_id=$2 AND s.lifecycle=$3 AND ($3='outbox' OR s.conversion_status='completed') AND w.deleted_at IS NULL AND p.deleted_at IS NULL AND co.deleted_at IS NULL ORDER BY s.created_at,s.id`, actor.WorkspaceID, actor.ProjectID, phase)
 		if err != nil {
 			return nil, err
 		}
@@ -224,7 +231,7 @@ func (q *Queue) Snapshot(ctx context.Context, op *Operation, phase string) ([]As
 		op.Phases[phase] = result
 	}
 	encoded, _ := json.Marshal(op.Phases)
-	_, err = tx.Exec(ctx, `UPDATE wiki_operations SET phase=$2,phase_results=$3,updated_at=clock_timestamp() WHERE id=$1`, actor.OperationID, phase, encoded)
+	_, err = tx.Exec(ctx, `UPDATE wiki_operations SET phase=$2,phase_results=$3,updated_at=clock_timestamp() WHERE id=$1 AND project_id=$4 AND api_key_id=$5 AND workspace_id=$6`, actor.OperationID, phase, encoded, actor.ProjectID, actor.APIKeyID, actor.WorkspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -236,7 +243,7 @@ func (q *Queue) Snapshot(ctx context.Context, op *Operation, phase string) ([]As
 }
 
 func (q *Queue) Files(ctx context.Context, actor Actor) ([]AssignedFile, error) {
-	rows, err := q.DB.Query(ctx, `SELECT f.file_id,f.assigned_path,f.source_revision,f.ordinal,f.batch_index,f.status,COALESCE(f.category_id,''),COALESCE(f.classification_status,'') FROM wiki_operation_files f JOIN wiki_operations o ON o.id=f.operation_id WHERE f.operation_id=$1 AND f.phase=$2 AND o.claim_token=$3 AND o.fence=$4 AND o.lease_expires_at>clock_timestamp() AND o.status='running' ORDER BY f.ordinal`, actor.OperationID, actor.Phase, actor.ClaimToken, actor.Fence)
+	rows, err := q.DB.Query(ctx, assignedFilesQuery, actor.OperationID, actor.Phase, actor.ProjectID, actor.APIKeyID, actor.WorkspaceID, actor.ClaimToken, actor.Fence)
 	if err != nil {
 		return nil, err
 	}
@@ -331,7 +338,7 @@ func (q *Queue) FinishPhase(ctx context.Context, op *Operation, phase string) er
 		return err
 	}
 	result := op.Phases[phase]
-	err = tx.QueryRow(ctx, `SELECT count(*),count(*) FILTER (WHERE status='succeeded'),count(*) FILTER (WHERE status='withdrawn'),count(*) FILTER (WHERE status NOT IN ('succeeded','withdrawn')) FROM wiki_operation_files WHERE operation_id=$1 AND phase=$2`, op.Actor.OperationID, phase).Scan(&result.Selected, &result.Succeeded, &result.Withdrawn, &result.Failed)
+	err = tx.QueryRow(ctx, `SELECT count(*),count(*) FILTER (WHERE f.status='succeeded'),count(*) FILTER (WHERE f.status='withdrawn'),count(*) FILTER (WHERE f.status NOT IN ('succeeded','withdrawn')) FROM wiki_operation_files f JOIN wiki_operations o ON o.id=f.operation_id WHERE f.operation_id=$1 AND f.phase=$2 AND o.project_id=$3 AND o.api_key_id=$4 AND o.workspace_id=$5`, op.Actor.OperationID, phase, op.Actor.ProjectID, op.Actor.APIKeyID, op.Actor.WorkspaceID).Scan(&result.Selected, &result.Succeeded, &result.Withdrawn, &result.Failed)
 	if err != nil {
 		return err
 	}
@@ -344,7 +351,7 @@ func (q *Queue) FinishPhase(ctx context.Context, op *Operation, phase string) er
 	}
 	op.Phases[phase] = result
 	data, _ := json.Marshal(op.Phases)
-	_, err = tx.Exec(ctx, `UPDATE wiki_operations SET phase_results=$2,updated_at=clock_timestamp() WHERE id=$1`, op.Actor.OperationID, data)
+	_, err = tx.Exec(ctx, `UPDATE wiki_operations SET phase_results=$2,updated_at=clock_timestamp() WHERE id=$1 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5`, op.Actor.OperationID, data, op.Actor.ProjectID, op.Actor.APIKeyID, op.Actor.WorkspaceID)
 	if err != nil {
 		return err
 	}
@@ -371,6 +378,6 @@ func (q *Queue) MarkClassifying(ctx context.Context, actor Actor, documents []Cl
 
 func (q *Queue) CleaningConfirmed(ctx context.Context, actor Actor, fileID string) (bool, error) {
 	var confirmed bool
-	err := q.DB.QueryRow(ctx, `SELECT cleaning_confirmed_at IS NOT NULL FROM wiki_operation_files WHERE operation_id=$1 AND phase='outbox' AND file_id=$2`, actor.OperationID, fileID).Scan(&confirmed)
+	err := q.DB.QueryRow(ctx, `SELECT f.cleaning_confirmed_at IS NOT NULL FROM wiki_operation_files f JOIN wiki_operations o ON o.id=f.operation_id WHERE f.operation_id=$1 AND f.phase='outbox' AND f.file_id=$2 AND o.project_id=$3 AND o.api_key_id=$4 AND o.workspace_id=$5`, actor.OperationID, fileID, actor.ProjectID, actor.APIKeyID, actor.WorkspaceID).Scan(&confirmed)
 	return confirmed, err
 }

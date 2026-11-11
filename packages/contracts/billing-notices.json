@@ -1,0 +1,157 @@
+{
+  "contract": "envai-billing-notices",
+  "version": 1,
+  "description": "Public billing notices returned by the Laravel control plane on internal 402 refusals and after settlement. Identifiers are synthetic ULIDs and amounts are exact EUR decimal strings. A scoped remaining is max(0, amount - spent - reserved); the internal ledger may keep a negative remaining after a cap is lowered.",
+  "currency": "EUR",
+  "nonnegative_decimal_pattern": "^(?:0|[1-9][0-9]{0,17})(?:\\.[0-9]{1,12})?$",
+  "schema": {
+    "company_notice": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "type",
+        "reason",
+        "scope",
+        "currency"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^evt_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+        },
+        "type": {
+          "const": "billing.credit_exhausted"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "const": "company"
+        },
+        "currency": {
+          "const": "EUR"
+        }
+      }
+    },
+    "scoped_notice": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "type",
+        "reason",
+        "scope",
+        "currency",
+        "amount",
+        "remaining"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^evt_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+        },
+        "type": {
+          "const": "billing.limit_reached"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "enum": [
+            "project",
+            "api_key"
+          ]
+        },
+        "currency": {
+          "const": "EUR"
+        },
+        "amount": {
+          "type": "string",
+          "pattern": "^(?:0|[1-9][0-9]{0,17})(?:\\.[0-9]{1,12})?$"
+        },
+        "remaining": {
+          "type": "string",
+          "pattern": "^(?:0|[1-9][0-9]{0,17})(?:\\.[0-9]{1,12})?$"
+        },
+        "reset_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      }
+    }
+  },
+  "http_deny": {
+    "path": "/internal/v1/billing/admissions/check",
+    "status": 402,
+    "body": {
+      "error": {
+        "type": "billing_error",
+        "code": "billing_project_limit_reached",
+        "details": {
+          "notice": {
+            "id": "evt_01ARZ3NDEKTSV4RRFFQ69G5FA1",
+            "type": "billing.limit_reached",
+            "reason": "limit_reserved",
+            "scope": "project",
+            "currency": "EUR",
+            "amount": "0.001000000000",
+            "remaining": "0.000000000000"
+          }
+        }
+      }
+    }
+  },
+  "settle": {
+    "path": "/internal/v1/billing/reservations/{reservation_id}/settle",
+    "body": {
+      "data": {
+        "reservation_id": "bres_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "status": "settled",
+        "notices": [
+          {
+            "id": "evt_01ARZ3NDEKTSV4RRFFQ69G5FA2",
+            "type": "billing.limit_reached",
+            "reason": "limit_reached",
+            "scope": "project",
+            "currency": "EUR",
+            "amount": "0.001000000000",
+            "remaining": "0.000000000000"
+          },
+          {
+            "id": "evt_01ARZ3NDEKTSV4RRFFQ69G5FA3",
+            "type": "billing.limit_reached",
+            "reason": "limit_reached",
+            "scope": "api_key",
+            "currency": "EUR",
+            "amount": "0.001000000000",
+            "remaining": "0.000000000000"
+          }
+        ]
+      }
+    }
+  },
+  "company_settle": {
+    "path": "/internal/v1/billing/reservations/{reservation_id}/settle",
+    "body": {
+      "data": {
+        "reservation_id": "bres_01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "status": "settled",
+        "notices": [
+          {
+            "id": "evt_01ARZ3NDEKTSV4RRFFQ69G5FA4",
+            "type": "billing.credit_exhausted",
+            "reason": "credit_exhausted",
+            "scope": "company",
+            "currency": "EUR"
+          }
+        ]
+      }
+    }
+  }
+}

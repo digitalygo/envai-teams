@@ -83,7 +83,7 @@ func (c *controller) put(w http.ResponseWriter, r *http.Request) {
 	}
 	query := r.URL.Query()
 	for key, values := range query {
-		if (key != "user_id" && key != "workspace_id" && key != "chat_id") || len(values) != 1 {
+		if (key != "project_id" && key != "api_key_id" && key != "workspace_id" && key != "chat_id") || len(values) != 1 {
 			respondError(w, fmt.Errorf("%w: unsupported or repeated binding parameter", scenario.ErrInvalid))
 			return
 		}
@@ -98,7 +98,7 @@ func (c *controller) put(w http.ResponseWriter, r *http.Request) {
 		respondError(w, err)
 		return
 	}
-	c.register(w, scenario.Binding{RunID: r.PathValue("run_id"), UserID: query.Get("user_id"), WorkspaceID: query.Get("workspace_id"), ChatID: query.Get("chat_id"), Scenario: manifest})
+	c.register(w, scenario.Binding{RunID: r.PathValue("run_id"), ProjectID: query.Get("project_id"), APIKeyID: query.Get("api_key_id"), WorkspaceID: query.Get("workspace_id"), ChatID: query.Get("chat_id"), Scenario: manifest})
 }
 
 func (c *controller) register(w http.ResponseWriter, binding scenario.Binding) {
@@ -173,8 +173,10 @@ func decodeBinding(raw []byte) (scenario.Binding, error) {
 		switch key {
 		case "run_id":
 			target = &binding.RunID
-		case "user_id":
-			target = &binding.UserID
+		case "project_id":
+			target = &binding.ProjectID
+		case "api_key_id":
+			target = &binding.APIKeyID
 		case "workspace_id":
 			target = &binding.WorkspaceID
 		case "chat_id":

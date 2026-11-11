@@ -21,11 +21,12 @@ class ChatFactory extends Factory
     {
         return [
             'workspace_id' => Workspace::factory(),
-            'user_id' => fn (array $attributes): string => Workspace::query()
+            'project_id' => fn (array $attributes): string => Workspace::query()
                 ->findOrFail($attributes['workspace_id'])
-                ->user_id,
+                ->project_id,
+            'created_by_user_id' => null,
             'team_id' => fn (array $attributes): string => Team::factory()->create([
-                'user_id' => $attributes['user_id'],
+                'project_id' => $attributes['project_id'],
             ])->getKey(),
         ];
     }

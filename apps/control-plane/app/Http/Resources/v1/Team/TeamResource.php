@@ -17,7 +17,8 @@ final class TeamResource extends JsonResource
     {
         return [
             'id' => $this->id,
-            'user_id' => $this->user_id,
+            'project_id' => $this->project_id,
+            'created_by_user_id' => $this->created_by_user_id,
             'name' => $this->name,
             'description' => $this->description,
             'orchestrator_id' => $this->orchestrator_id,

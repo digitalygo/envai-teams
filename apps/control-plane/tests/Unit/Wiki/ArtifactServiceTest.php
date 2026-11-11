@@ -65,7 +65,7 @@ it('requires CAS expected revision enforces roles and rejects namespace escapes'
     expect(fn () => $this->service->register($this->actor, [...$this->arguments, 'operation' => 'delete']))->toThrow(WikiException::class, 'forbidden wiki action');
     expect(fn () => $this->service->register($this->actor, [...$this->arguments, 'expected_checksum' => null]))->toThrow(WikiException::class, 'artifact checksum required');
     expect(fn () => $this->service->register($this->actor, [...$this->arguments, 'operation' => 'invalid']))->toThrow(WikiException::class, 'invalid artifact mutation');
-    $artifact = WikiArtifact::query()->create(['workspace_id' => $this->workspace->id, 'user_id' => $this->workspace->user_id, 'ffs_handle' => 'existing', 'path' => 'artifacts/existing.md', 'revision' => 2, 'checksum' => hash('sha256', 'text')]);
+    $artifact = WikiArtifact::query()->create(['workspace_id' => $this->workspace->id, 'created_by_user_id' => null, 'ffs_handle' => 'existing', 'path' => 'artifacts/existing.md', 'revision' => 2, 'checksum' => hash('sha256', 'text')]);
     expect(fn () => $this->service->register($this->actor, [...$this->arguments, 'operation' => 'update', 'artifact_id' => $artifact->id, 'expected_revision' => 1]))->toThrow(WikiException::class, 'revision conflict');
 });
 
@@ -80,7 +80,7 @@ it('renews a lost lease with new request identity bounded across retries', funct
 it('keeps reference requests asynchronous and rejects late category or artifact state changes', function (): void {
     $source = WikiFixtures::source($this->workspace);
     $category = app(CatalogService::class)->createWithRaw($this->workspace->id, $source->id, 'Topic', 'Topic description', 'Source');
-    $artifact = WikiArtifact::query()->create(['workspace_id' => $this->workspace->id, 'user_id' => $this->workspace->user_id, 'ffs_handle' => 'existing', 'path' => 'artifacts/existing.md', 'revision' => 1, 'checksum' => hash('sha256', 'text')]);
+    $artifact = WikiArtifact::query()->create(['workspace_id' => $this->workspace->id, 'created_by_user_id' => null, 'ffs_handle' => 'existing', 'path' => 'artifacts/existing.md', 'revision' => 1, 'checksum' => hash('sha256', 'text')]);
     $request = ['mutation_id' => 'reference-a', 'artifact_id' => $artifact->id, 'category_id' => $category['category_id'], 'expected_revision' => 1, 'description' => 'Useful'];
     expect($this->service->requestReference($this->actor, $request)['status'])->toBe('queued');
     expect(WikiCategoryEntry::query()->where('type', 'artifact')->count())->toBe(0);

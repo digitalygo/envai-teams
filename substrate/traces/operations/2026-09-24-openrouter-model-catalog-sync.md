@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-09-24
-updated_at: 2026-09-24
+updated_at: 2026-10-24
 files_edited:
   - apps/control-plane/app/Actions/v1/Model/IndexModelAction.php
   - apps/control-plane/app/Console/Commands/SyncOpenRouterModels.php
@@ -40,6 +40,7 @@ supporting_docs:
   - https://openrouter.ai/docs/api/api-reference/models/list-all-models-and-their-properties
   - https://openrouter.ai/openapi.json
   - apps/control-plane/substrate/traces/operations/2026-08-13-agent-team-definitions-model-catalog.md
+  - substrate/traces/operations/2026-10-23-console-management-demo-refresh.md
 ---
 
 # OpenRouter model catalog synchronization
@@ -114,3 +115,29 @@ A development bearer token is stored outside the repository at `~/.local/state/e
 - Unauthenticated JSON request returned 401; authenticated request returned 200 with 453 LLM entries carrying complete synchronized metadata.
 - Corrected quality judgment: PASS.
 - Final focused security review covering parser and VPN exposure: PASS with no blocking findings.
+
+## Update 2026-10-24: one-off synchronization of the console VPN demo
+
+### One-off execution
+
+The user requested execution of the catalog cron job and confirmed proceeding. Ran the existing models:sync-openrouter command once against the isolated console_demo database of the [six-service VPN demo](2026-10-23-console-management-demo-refresh.md), not the historical port-8085 deployment. Source branch remains feature/user-company-projects at bbfa0fe76513b4b350450cb557d58374ee840a6c, synchronized with upstream; all pre-existing local fixes and unrelated untracked files were preserved.
+
+### Technical reasoning for this run
+
+The demo has no scheduler service and its isolated Laravel environment does not persist an OpenRouter credential. The operator supplied only the existing repository platform credential to the single command by environment variable name, using the root Makefile with the private Compose wrappers. No credential value or hash was printed, placed in arguments, saved to artifacts, or persisted in the demo configuration. The root environment file remained unchanged.
+
+The targeted command performs authenticated catalog metadata GET requests only. It retains the existing validation, lock, shrink confirmation, atomic reconciliation and unavailable-model tombstones. The full Laravel schedule was deliberately not run because it also dispatches unrelated cleanup and recovery work. No permanent cron, scheduler, service or runtime setting was added; hourly synchronization is still inactive in this demo.
+
+### Impact assessment for this run
+
+The job created 465 models, updated 4, and marked 1 upstream unavailable without deleting catalog history. The resulting database has 470 rows, 469 available models and 470 rows with synchronization timestamps. Latest synchronization: 2026-10-24 09:50:22.927525 UTC.
+
+The operator reported unchanged defaults, existing local deprecation and sunset values, existing model IDs, business-record counts, and all six container identities, images, volumes and bindings. No migration, seed, reset, business CRUD, project-key creation, inference request, paid turn or application/configuration change was performed. The demo remains running.
+
+### Independent validation and limits
+
+- The leader independently checked console_demo at pgsql in the local application environment: 470 total, 469 available, 470 synchronized, with the timestamp above.
+- The leader verified through the authenticated VPN API that GET /api/v1/models returns 200, 469 LLM entries and one project-scoped team. Every LLM entry has a synchronization timestamp; no unavailable model is exposed.
+- The leader verified that no OpenRouter credential remains configured in the persistent demo process, all six services are healthy, and the pre-existing tracked diff fingerprint is unchanged before this documentation update.
+- Executable tests and coverage: N/A, execution of an existing job with no source or runtime configuration delta. No new quality or security implementation gate is applicable. Documentation is checked statically.
+- This is a verified one-off refresh, not activation of automatic hourly synchronization. A later automatic schedule would require explicit demo configuration and lifecycle work.

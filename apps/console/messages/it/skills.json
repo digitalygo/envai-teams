@@ -1,0 +1,73 @@
+{
+  "title": "Skill di progetto",
+  "intro": "Gestisci le istruzioni Markdown condivise da tutti i workspace e team del progetto.",
+  "notice": {
+    "badge": "Sola lettura per gli agenti",
+    "title": "Configurazione condivisa del progetto",
+    "body": "Le skill di progetto sono disponibili in tutti i workspace e team. Gli agenti possono leggerle ma non modificarle, anche quando possono scrivere le skill del workspace. In caso di nomi uguali, la precedenza è: skill integrate, skill di progetto, skill del workspace. Le modifiche vengono applicate dal turno successivo.",
+    "editor": "Le persone autorizzate possono modificare questa configurazione. Il contenuto resta Markdown testuale: la console non lo renderizza come HTML."
+  },
+  "actions": {
+    "create": "Crea skill",
+    "saveCreate": "Crea skill",
+    "saveEdit": "Salva modifiche",
+    "saving": "Salvataggio in corso…",
+    "creating": "Creazione in corso…",
+    "cancel": "Annulla",
+    "delete": "Elimina",
+    "deleteConfirm": "Elimina skill",
+    "back": "Torna alle skill di progetto",
+    "dismiss": "Chiudi"
+  },
+  "list": {
+    "title": "Skill del progetto",
+    "filterLabel": "Cerca una skill",
+    "filterPlaceholder": "Cerca per nome, descrizione o contenuto…",
+    "count": "{count, plural, =0 {Nessuna skill} one {# skill} other {# skill}}",
+    "tableLabel": "Skill condivise del progetto",
+    "nameColumn": "Nome",
+    "descriptionColumn": "Descrizione",
+    "updatedColumn": "Ultimo aggiornamento",
+    "actionsColumn": "Azioni",
+    "projectBadge": "Progetto",
+    "clearSearch": "Svuota la ricerca",
+    "open": "Apri",
+    "openSkill": "Apri la skill {name}",
+    "delete": "Elimina",
+    "deleteSkill": "Elimina la skill {name}",
+    "noDescription": "Nessuna descrizione",
+    "emptyTitle": "Nessuna skill di progetto",
+    "emptyBody": "Crea una skill per condividere istruzioni Markdown tra tutti i workspace e team del progetto.",
+    "filteredEmptyTitle": "Nessuna skill corrisponde alla ricerca",
+    "filteredEmptyBody": "Modifica la ricerca o svuotala per vedere tutte le skill.",
+    "deleteTitle": "Eliminare la skill?",
+    "deleteBody": "La skill \"{name}\" verrà rimossa dalla configurazione condivisa del progetto.",
+    "loading": "Caricamento delle skill di progetto in corso…",
+    "deleteErrorTitle": "Impossibile eliminare la skill"
+  },
+  "editor": {
+    "loading": "Caricamento della skill in corso…",
+    "createTitle": "Nuova skill di progetto",
+    "editTitle": "Modifica skill di progetto",
+    "leaveWarning": "Le modifiche non salvate andranno perse. Vuoi lasciare l'editor?",
+    "pendingLeave": "Attendi la fine del salvataggio prima di lasciare l'editor.",
+    "name": "Nome",
+    "nameHint": "Usa da 1 a 64 caratteri ASCII: inizia con una lettera minuscola e continua con lettere minuscole, numeri, trattini o underscore. I nomi delle skill integrate sono riservati.",
+    "description": "Descrizione",
+    "descriptionHint": "Facoltativa, fino a 65535 caratteri Unicode.",
+    "content": "Contenuto Markdown",
+    "contentHint": "Obbligatorio, fino a 65535 caratteri Unicode. Spazi e ritorni a capo vengono conservati.",
+    "noChanges": "Nessuna modifica da salvare.",
+    "deleteTitle": "Eliminare la skill?",
+    "deleteBody": "La skill \"{name}\" verrà rimossa dalla configurazione condivisa del progetto.",
+    "errors": {
+      "summary": "Correggi i campi evidenziati prima di salvare.",
+      "nameInvalid": "Inserisci un nome valido di 1–64 caratteri ASCII, senza spazi o maiuscole.",
+      "nameReserved": "Scegli un nome diverso dalle skill integrate.",
+      "descriptionTooLong": "La descrizione non può superare 65535 caratteri Unicode.",
+      "contentRequired": "Inserisci il contenuto Markdown della skill.",
+      "contentContainsNull": "Il contenuto non può includere il carattere NUL.",
+      "contentTooLong": "Il contenuto non può superare 65535 caratteri Unicode."
+    }
+  }
+}

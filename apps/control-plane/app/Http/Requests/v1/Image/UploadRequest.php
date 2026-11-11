@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Requests\v1\Image;
 
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Validator;
 
 final class UploadRequest extends FormRequest
 {
@@ -26,6 +27,19 @@ final class UploadRequest extends FormRequest
     /**
      * @return array<string, string>
      */
+    public function after(): array
+    {
+        return [
+            function (Validator $validator): void {
+                foreach (array_keys($this->all()) as $key) {
+                    if ($key !== 'file') {
+                        $validator->errors()->add($key, "The '{$key}' field is not recognized.");
+                    }
+                }
+            },
+        ];
+    }
+
     public function messages(): array
     {
         return [

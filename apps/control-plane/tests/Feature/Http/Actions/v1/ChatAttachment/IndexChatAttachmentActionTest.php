@@ -11,7 +11,7 @@ beforeEach(function (): void {
 
 it('lists only attachments from the selected chat', function (): void {
     $source = uploadChatAttachment($this);
-    $other = Chat::factory()->create(['workspace_id' => $this->workspace->id, 'user_id' => $this->workspace->user_id]);
+    $other = Chat::factory()->create(['workspace_id' => $this->workspace->id, 'project_id' => $this->workspace->project_id, 'created_by_user_id' => null]);
     $path = str_replace($this->chat->id, $other->id, $this->base);
     $this->getJson($path)->assertOk()->assertJsonCount(0, 'data.attachments');
     $this->getJson($this->base)->assertOk()->assertJsonPath('data.attachments.0.attachment_id', $source->id);

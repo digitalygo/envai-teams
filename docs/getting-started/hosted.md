@@ -24,14 +24,13 @@ jq --version
 
 ## 1. Obtain your service origin and API key
 
-Get your service origin URL and account or API key details from Envai or your service administrator. Self-service account registration is not enabled; an operator provisions your account or issues your initial credentials.
+Obtain your service origin URL (`BASE_URL`) and a project API key (`envai_sk_<ulid><jwt>`) from your organization administrator, or sign in through the session-authenticated HTTP API to create a key for a project you are authorized to access:
 
-- If your access details already include a bearer token starting with `envai_sk_`, keep it ready for the next step.
-- If your operator provided web credentials and a key-management URL, sign in there to create a token. When a deployment exposes the bundled administration panel on the same origin, sign in at `<BASE_URL>/admin/login`, open `<BASE_URL>/admin/api-keys`, choose **Create api key**, enter a **Name**, select an **Expiration** (`30 days`, `90 days`, `1 year`, or `never expires`), and copy the `envai_sk_<ulid><jwt>` token before closing the dialog.
-- If you already hold a valid API key, you can also mint additional keys through `POST /api/v1/api-keys` as documented in [Authentication reference](../reference/authentication.md).
+- If your access details already include a project bearer token starting with `envai_sk_`, keep it ready for the next step.
+- If you are setting up a new organization or creating a key for an existing project over HTTP, fetch a CSRF token (`GET /api/v1/auth/csrf`), register (`POST /api/v1/auth/register`) and verify your email address if creating a new account, then sign in (`POST /api/v1/auth/login`) to open a verified human session, create or select a project (`prj_<ulid>`), and call `POST /api/v1/api-keys` with `X-Envai-Project-Id: prj_<ulid>` as documented in [Authentication reference](../reference/authentication.md) and [Companies, projects, and principals](../concepts/tenancy.md). (Project API keys cannot call `/api/v1/api-keys`, and the legacy `/admin/api-keys` panel UI has been retired.)
 
 > [!warning]
-> Each `envai_sk_` token is shown only once at creation time and grants access to all agents, teams, workspaces, and chats owned by your account. Store it in a password manager or secret store and never paste it into commits, tickets, or shared logs.
+> Each `envai_sk_` token is shown only once at creation time and grants access to all agents, teams, workspaces, chats, client tools, and media owned by that project (`prj_<ulid>`). Store it in a password manager or secret store and never paste it into commits, tickets, or shared logs.
 
 ## 2. Export your shell variables
 
