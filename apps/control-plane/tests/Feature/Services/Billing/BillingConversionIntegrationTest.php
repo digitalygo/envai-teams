@@ -25,7 +25,6 @@ beforeEach(function (): void {
     config()->set('billing.enabled', true);
     config()->set('wiki_conversion.mistral.api_key', 'test-api-key');
     config()->set('wiki_conversion.mistral.account_id', 'test-account');
-    config()->set('wiki_conversion.mistral.limits_verified', true);
     config()->set('wiki_conversion.mistral.tariff', null);
     Storage::fake('s3');
     Http::fake();

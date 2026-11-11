@@ -11,7 +11,7 @@ final class MistralOcrProvider
 {
     public function assertConfigured(int $bytes): void
     {
-        if (! config('wiki_conversion.mistral.api_key') || ! config('wiki_conversion.mistral.account_id') || ! config('wiki_conversion.mistral.limits_verified', false)) {
+        if (! config('wiki_conversion.mistral.api_key') || ! config('wiki_conversion.mistral.account_id')) {
             throw new ConversionException('mistral_configuration_unverified', true);
         }
         if ($bytes > (int) config('wiki_conversion.mistral.max_document_bytes', 50000000)) {

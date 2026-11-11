@@ -16,9 +16,6 @@ final class ElevenLabsProvider
                 throw new ConversionException('elevenlabs_configuration_missing', true);
             }
         }
-        if (! config('wiki_conversion.elevenlabs.limits_verified', false)) {
-            throw new ConversionException('elevenlabs_limits_unverified', true);
-        }
     }
 
     public function assertWithinLimits(ConvertedDocument $audio): void
