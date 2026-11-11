@@ -1,8 +1,38 @@
 ---
 status: completed
 created_at: 2026-10-19
-updated_at: 2026-10-26
+updated_at: 2026-11-02
 files_edited:
+  - apps/execution-plane/internal/wiki/projection.go
+  - apps/execution-plane/internal/wiki/projection_test.go
+  - apps/execution-plane/internal/wiki/classifier_projection_test.go
+  - apps/execution-plane/internal/orchestrator/wiki_model_context.go
+  - apps/execution-plane/internal/orchestrator/wiki_model_context_test.go
+  - apps/execution-plane/internal/orchestrator/summary_projection_test.go
+  - apps/execution-plane/internal/orchestrator/managed_inbox_projection_test.go
+  - substrate/traces/plans/2026-11-02-wiki-text-only-model-context.md
+  - apps/execution-plane/internal/wiki/classifier_pages.go
+  - apps/execution-plane/internal/wiki/classifier_paging_test.go
+  - apps/execution-plane/internal/decisions/provider_choice_validation_test.go
+  - substrate/traces/plans/2026-11-01-wiki-category-page-routing.md
+  - docs/self-hosting/deployment.md
+  - docs/execution-usage-recovery.md
+  - docs/envai-aaas-postgres-redis-deployment.md
+  - tmp/wiki-recovery-113-20261031/wiki_recovery_113.py
+  - tmp/wiki-recovery-113-20261031/test_wiki_recovery_113.py
+  - tmp/wiki-recovery-113-20261031/local-check.mk
+  - tmp/wiki-recovery-113-20261031/README.md
+  - tmp/wiki-recovery-113-20261031/report.json
+  - tmp/wiki-recovery-113-20261031/native-terminal-audit.json
+  - substrate/traces/plans/2026-10-30-two-hundred-document-incremental-wiki-sync.md
+  - tmp/wiki-batch-200-20261030/wiki_batch_200.py
+  - tmp/wiki-batch-200-20261030/test_wiki_batch_200.py
+  - tmp/wiki-batch-200-20261030/local-check.mk
+  - tmp/wiki-batch-200-20261030/README.md
+  - tmp/wiki-batch-200-20261030/report.json
+  - tmp/wiki-batch-200-20261030/documents.csv
+  - tmp/wiki-batch-200-20261030/failures.csv
+  - tmp/wiki-batch-200-20261030/native-terminal-audit.json
   - apps/execution-plane/internal/wiki/classifier.go
   - apps/execution-plane/internal/wiki/worker.go
   - apps/execution-plane/internal/wiki/queue_test.go
@@ -42,6 +72,25 @@ files_edited:
   - apps/execution-plane/internal/orchestrator/managed_inbox_test.go
   - apps/execution-plane/internal/orchestrator/managed_inbox_recovery_test.go
   - apps/execution-plane/internal/orchestrator/managed_inbox_retry_test.go
+  - substrate/traces/plans/2026-10-30-model-mix-sixty-document-benchmark.md
+  - tmp/wiki-load-60-20261030-model-mix/launcher.py
+  - tmp/wiki-load-60-20261030-model-mix/test_launcher.py
+  - tmp/wiki-load-60-20261030-model-mix/test_run_binding.py
+  - tmp/wiki-load-60-20261030-model-mix/test_make_entrypoint.py
+  - tmp/wiki-load-60-20261030-model-mix/local-check.mk
+  - tmp/wiki-load-60-20261030-model-mix/runtime-baseline.json
+  - tmp/wiki-load-60-20261030-model-mix/runtime-update-verification.json
+  - tmp/wiki-load-60-20261030-model-mix/native-terminal-audit.json
+  - tmp/wiki-load-60-20261030-model-mix/report.md
+  - tmp/wiki-load-60-20261030-model-mix/metrics.json
+  - tmp/wiki-load-60-20261030-model-mix/timing.json
+  - tmp/wiki-load-60-20261030-model-mix/categories.csv
+  - tmp/wiki-load-60-20261030-model-mix/documents-detailed.csv
+  - tmp/wiki-load-60-20261030-model-mix/model-usage.csv
+  - tmp/wiki-load-60-20261030-model-mix/comparison.json
+  - tmp/wiki-load-60-20261030-model-mix/assignment-comparison.csv
+  - h-sp-manager1:/root/deployments/envai-aaas-alpha/docker-compose.yml
+  - h-sp-manager1:/root/INFRA.md
   - substrate/traces/plans/2026-10-26-cheap-model-sixty-document-benchmark.md
   - tmp/wiki-load-60-20261026-cheap-models/launcher.py
   - tmp/wiki-load-60-20261026-cheap-models/test_launcher.py
@@ -134,12 +183,16 @@ files_edited:
   - ../swarm/stacks/envai-aaas-alpha/docker-compose.yml
   - tmp/wiki-policy-verification-20261021/
 rationale:
+  - Apply the user-approved text-only wiki model representation while preserving complete canonical Markdown and source bindings.
+  - Implement the approved bounded page-first wiki category selection without semantic backtracking or taxonomy truncation.
+  - Execute one approved 200-original incremental upload and native sync on the existing Terra workspace, preserving OCR-unknown dispositions, original hashes and the external billing failure boundary.
   - Replace the managed inbox writer child with three independent tool-free category proposers and an orchestrator-only final category write.
   - Accept at least two valid proposals while preserving exact source delivery, authoritative summaries and no-replay recovery.
   - Let the leader explicitly retry eligible failed slots while preserving valid proposals and report a freely composed failure reason through an owner-only operation field.
   - Measure the separately authorized alpha.13 mixed-proposer sixty-document run, preserving uncertain-upload recovery, exact partial costs and infrastructure-failure boundaries.
   - Repeat the whole corpus in a new workspace after the reported FFS stability change, verifying sixty successful indexed originals, category reuse and complete known-cost traceability without replay.
   - Compare the user's already-deployed cheaper proposers on the same sixty originals and processing order, separating proposer savings, unchanged-leader costs and catalog granularity from unmeasured semantic accuracy.
+  - Apply the explicitly approved Terra/DeepSeek/Mistral/Haiku model-only production change, then execute one separately approved full corpus comparison without altering siblings, images, schema or old paid work.
   - Enforce the user-required single-source Decisions boundary independently of legacy scheduling metadata.
   - Checkpoint successful classifications per document and preserve existing uncertain-outcome recovery.
   - Prevent shared multi-document provider context without truncating source content or changing provider routing.
@@ -151,6 +204,23 @@ rationale:
   - Extend the frozen comparison to three explicitly requested classifiers and report neutral common-case accuracy without assuming Luna is best.
   - Implement integral source summaries, reusable category guidance and the approved Chat-subagent source assignment while preserving Luna Decisions and immutable paid checkpoints.
 supporting_docs:
+  - substrate/traces/plans/2026-11-02-wiki-text-only-model-context.md
+  - tmp/wiki-text-only-context-20261102/review-package.json
+  - tmp/wiki-text-only-context-20261102/delta-coverage.json
+  - substrate/traces/plans/2026-11-01-wiki-category-page-routing.md
+  - tmp/wiki-category-page-routing-20261101/review-package.json
+  - tmp/wiki-category-page-routing-20261101/delta-coverage.json
+  - tmp/wiki-recovery-113-20261031/report.json
+  - tmp/wiki-recovery-113-20261031/native-terminal-audit.json
+  - substrate/traces/plans/2026-10-30-two-hundred-document-incremental-wiki-sync.md
+  - tmp/wiki-batch-200-20261030/report.json
+  - tmp/wiki-batch-200-20261030/failures.csv
+  - tmp/wiki-batch-200-20261030/native-terminal-audit.json
+  - substrate/traces/plans/2026-10-30-model-mix-sixty-document-benchmark.md
+  - tmp/wiki-load-60-20261030-model-mix/report.md
+  - tmp/wiki-load-60-20261030-model-mix/runtime-update-verification.json
+  - tmp/wiki-load-60-20261030-model-mix/metrics.json
+  - tmp/wiki-load-60-20261030-model-mix/comparison.json
   - substrate/traces/plans/2026-10-26-cheap-model-sixty-document-benchmark.md
   - tmp/wiki-load-60-20261026-cheap-models/report.md
   - tmp/wiki-load-60-20261026-cheap-models/metrics.json
@@ -727,3 +797,228 @@ Positive document coassignment pairs change from 29 to sixteen: twelve are retai
 Parent root-Makefile checks pass 151 tests: 121 unchanged core, 24 strengthened launcher, four unmocked binding and two inert Make entrypoint tests. Launcher coverage is 235/243 executable lines and 27/30 branches; independent quality and focused security PASS precede live use. An incorrect initial test recipe and gaps in actual Make allowlist, isolated module and captured User-Agent assertions were corrected without production workarounds, skipped tests or weaker expectations. The fresh launcher changes only run/path/namespace, isolated module and User-Agent; no application code, API, schema, credential, deployment or production model was modified.
 
 At the native 15:12:13Z snapshot, 61 webhook events remain pending and 214 delivery attempts returned HTTP 429; no delivery/signature success is claimed. Protected reports, exact timing, per-document/category/model CSVs and premium/cheap assignment comparison remain under tmp/wiki-load-60-20261026-cheap-models. Generated reports have executable tests/coverage N/A and static checks at closure. All original inputs and prior artifacts are retained. No second operation, provider trial, repair or publication follows this finite benchmark.
+
+## Update 2026-10-30: approved model rollout and full Terra-mix benchmark
+
+### Scope, production consent and adoption
+
+The user requested another model-mix test, explicitly returned the clean checkout from beta to default alpha, then clarified that the local Swarm Compose had to be applied before testing. Alpha is synchronized at 56f41fdb. The [model-mix plan](../plans/2026-10-30-model-mix-sixty-document-benchmark.md) preserves the initial baseline, scope variation, separate approvals and outcome evidence. No commit, push or image release was requested or performed.
+
+Direct operator comparison established exact byte equality outside four model values between the manager Compose and the user's edited local source. Separate yes consents covered the displayed backup/copy/chmod commands, exact deletion of the oldest conforming backup, the four-field execution-only service update, and the finite paid sixty-source/one-inbox workflow. No target SSH, API action or operational verification was delegated; subsequent subagent work was limited to local non-operational code/catalog advice.
+
+Manager Compose and local source now match SHA bc0eab4572f3b2cfd5d312612c71324b587bdcc92db16d9a97041cbe9164233e, root:root mode 0600 remotely. Verified immediate recovery source is adjacent cp -a snapshot docker-compose.yml.bak-20261030T165912Z at SHA 1c83c3a407a2bfae6d58ccbc4800916a45605f0269159ddd2751a76f9da12fb2. Only docker-compose.yml.bak-20261025T232954Z was removed under its separate exact-path consent; three newest backups remain. Rollback is not automatic permission.
+
+At 17:11:44Z, native READ ONLY aggregate checks found no queued/reserved jobs, active wiki operations, conversions, turns or provider invocations. The exact approved docker service update --detach=true with four --env-add entries completed at 17:16:07Z. New execution task eo61jdvki51res7139enlrywz runs on verified worker-4 with the unchanged alpha.13 digest/revision, user 100:101, read-only root and cap-drop ALL. Actual service/container settings are openai/gpt-6.1-terra leader and deepseek/deepseek-v4.1-flash-1017, mistralai/mistral-large-4-0 and anthropic/claude-haiku-5.5 proposers. Internal health returned 200, Docker health is healthy, restart/OOM counts are zero and bounded startup logs have no critical markers. All eight sibling specs/versions/tasks and every non-model execution setting match the pre-update fingerprints. No full-stack redeploy, model sync, migration, grant, secret or image change occurred. Target INFRA is maintained with the actual configuration, placement and recovery boundaries.
+
+### Complete corpus outcome
+
+Fresh workspace wsp_01M66XSNXWMV1562F4REW7AXN4 accepted sixty first HTTP-202 source POSTs over the same original 17,961,862 bytes. Sixty OCR attempts completed 666 pages. One operation wop_01M66Y60WZPMJ6FEZ6GKD32Y52 started 17:37:08Z and completed 18:08:08Z: sixty succeeded, zero failed/deferred and no owner-reported problem. Sixty summaries are ready with matching description checksums, sixty classifications completed and all sixty physical references are lifecycle-confirmed visible RAWs. Direct owner verification passed the exhaustive catalog and every original download's SHA-256 and size.
+
+The new empty workspace has 48 categories and twelve document reuse assignments across nine categories, with 39 singletons, six categories with two files and three with three, no empty categories. There are 48 team file-runs, 96 Terra calls, 144 proposal calls at 48 per slot, 59 Decisions calls and sixty ScaleDown calls. Proposal-purpose/file/AgentID grouping gives 144 one-request groups and zero explicit reruns. Request completion is not proof that every individual proposal payload was valid; each category creation establishes minimum-two quorum.
+
+One observation GET failed with transport_error. Only same-origin read-only observation was resumed; the server continued, and no source, operation, OCR or inference mutation was repeated. Execution and FFS tasks retain their expected healthy identities after the workload.
+
+### Financial, time and catalog comparison
+
+All 359 operation calls completed with provider-reported canonical price. Direct per-call Decimal sum equals native and public projections, never added together: USD 7.948298698000. Components are Terra USD 5.193909500000, DeepSeek USD 0.274698618000, Mistral Large USD 1.275079400000, Haiku USD 0.933882000000, Decisions USD 0.197752900000 and ScaleDown USD 0.072976280000. Sixty separate OCR calls remain unpriced with null amounts, so 419 actual invocations across 61 latest resource scopes do not yield a complete monetary grand total.
+
+Known inbox savings are 38.4873584494% versus cheap USD 12.921406881000 and 59.7950235414% versus premium USD 19.769440000000. At the same 96-call count, Terra's observed cost is 55.1249085462% below cheap Sol's USD 11.574148000000, while the three proposers together cost more, USD 2.483660018000 versus USD 1.069140161000. Terra still represents 65.3461790673% of current known cost. These are observed components, not an isolated perfect token-matched rate or quality experiment.
+
+Inbox duration is 1860 seconds, 31 minutes, versus cheap 1700 and premium 2013 seconds. Workspace intent to terminal is 2265.196037 seconds, 37m45.196037s, excluding preparation and deployment. Active upload took 93.466 seconds; observed OCR readiness to inbox start was 40.472795 seconds. Per-call latency sums are not wall time, and prior full supervised elapsed times include different pauses.
+
+All sixty original hashes and processing positions match both baselines. READ ONLY source-checksum comparison finds 39 byte-identical converted Markdown sources versus cheap and 38 versus premium; remaining byte differences and single-run variability limit causal attribution. Current positive coassignment pairs total fifteen: versus cheap sixteen, nine retained/seven split/six new; versus premium 29, fourteen retained/fifteen split/one new. These are partition differences, not semantic true/false positives or accuracy labels.
+
+Local metadata review finds a coherent, mainly lateral catalog versus cheap, with some more reusable names: the DOE-specific contractor category becomes Contractor Security and Classified Access Compliance, Justice-specific oversight becomes Inspector General Oversight and Investigations, and Elections explicitly admits results. Bankruptcy statistics and case administration are combined again. More specific sectoral categories and new immunization/theme splits remain. No user-document body or gold label was evaluated; same counts do not establish equivalent taxonomy or improved semantic quality.
+
+### Verification and retained evidence
+
+The fresh identity-only helper and corresponding assertions pass 151 operator-run offline tests, 235/243 executable launcher lines and 27/30 branches, with matching local advisory quality/security PASS before use. No production code or application schema changed. Generated JSON/CSV/report data have executable tests/coverage N/A, with independent structural, exact-sum, partition, link, mode and collateral checks at closure. Complete operational SSH/API work and target verification were performed by the operator directly.
+
+The terminal webhook snapshot retains 61 pending events and 201 HTTP-429 delivery attempts; delivery/signature success is not claimed. Protected deployment, canonical audit, metrics, timings, category/document/model CSVs, both-baseline assignment comparison and report remain under tmp/wiki-load-60-20261030-model-mix. Old workspaces, originals and paid checkpoints remain intact, and the approved new runtime mix stays active. No second run, rollback, probe, repair or publication follows the completed scope.
+
+## Update 2026-10-31: incremental 200-document run blocked by provider billing
+
+### Scope and original preservation
+
+The user requested 200 new originals from non-verificati, explicitly chose the same workspace, then separately approved retaining two unknown OCRs plus one rejected upload while processing only the 197 confirmed successes. The [incremental plan](../plans/2026-10-30-two-hundred-document-incremental-wiki-sync.md) preserves initial predictions, corrections, approvals, accepted native-contract adaptation, exact tool hashes and the unresolved outcome. Alpha fast-forwarded to 62f78b1 without losing prior trace edits; no application, schema, model, image or infrastructure change was made.
+
+One frozen cohort contains 200 unique PDFs, 90,566,269 bytes. Exactly 200 serial source POSTs produced 199 accepted uploads and one source_mime_mismatch validation rejection, with no reinvocation. Native OCR completed 197 sources and 1388 pages; two jobs remain outcome_unknown, with no lease or scheduled recovery. Their public source labels remain running and must not be converted into false failed/completed evidence. The explicit subset approval permits retaining them, not repeating their OCR.
+
+All 197 confirmed originals were moved no-clobber into verificati-pdf, preserving local inode/hash evidence; the three exceptions stay unchanged in non-verificati. Parent independent post-move and post-terminal checks rehash all 200 cohort locations plus the prior 60 originals. Counts are 835 non-verified PDFs, 257 verified PDFs and 60 untouched verified Markdown files. Verified locally means successful OCR, not completed wiki indexing; later sync deferrals do not move originals back.
+
+Public original downloads are intentionally RAW-only, so the original helper's pre-sync download assumption was corrected before live moves: fresh owner/workspace-scoped accepted-upload SHA/length/revision metadata establishes confirmed upload identity before relocation, and actual owner-API downloads verify newly indexed RAW originals after sync. The source and accepted intent hashes match frozen inputs, and native upload acceptance already follows S3 hash verification. No public body-access rule or server state was bypassed or changed.
+
+### Terminal sync and billing blocker
+
+The only sync is wop_01M67TNH2T3E0EH8W8MTT4W2JH on wsp_01M66XSNXWMV1562F4REW7AXN4. Fresh native scope proved exactly 197 eligible inbox IDs, 60 previous RAW IDs, two excluded uploaded unknowns and no outbox or other pending operation. It ran from 01:54:57Z to 02:25:51Z on October 31, 1854 seconds, and ended failed: 84 succeeded and 113 deferred with wiki_orchestrator_unavailable. Outbox was skipped_empty with zero selected files.
+
+The canonical failure is invocation ainv_01M67WDFJ3SF1G0BD60THRBZ8W, provider openrouter, requested openai/gpt-6.1-terra, managed_inbox_leader, failed http_402 at 02:25:29Z. Its source is ordinal 85, 7VDYUYI25N4D4JRD7SKH4HJVX7GYRRFJ.pdf; the following 112 were deferred before classification. This is a billing/payment eligibility rejection, not 113 semantic classification errors. The retained runtime ledger does not expose whether the cause is account balance, reservation size or a key limit. The execution container remains healthy with zero restarts/OOM and the approved model mix.
+
+The wiki now contains 144 RAWs, preserving the old 60 plus 84 new. Categories are 97 total, 48 old plus 49 created. Among the 84 newly indexed sources, 35 reuse assignments span 25 categories: 23 documents reuse old categories and 12 reuse categories created earlier in this batch. There were 85 classifications and summaries and 50 team attempts; completed proposer requests do not imply that every returned proposal was semantically valid. Partial execution is not evidence of overall 200-document accuracy.
+
+### Costs, verification and recovery boundary
+
+Known current-batch cost is exactly USD 6.797690922000, reconciled by Decimal from latest canonical observations against the owner projection. Components are Terra 4.192480250000, DeepSeek 0.423046132000, Mistral Large 1.157745400000, Haiku 0.640528700000, Decisions 0.300886800000 and ScaleDown 0.083003640000. The sync has 420 invocations, 419 completed and one failed; 199 separate OCR invocations have 197 completed and two unknown. All 199 OCR calls plus the failed Terra call remain unpriced, so no complete monetary grand total or fabricated zero is claimed. Previous run expenditure is not added.
+
+Owner verification remains failed, correctly: expected RAW 257 versus actual 144. All 84 downloadable new RAW originals pass SHA/size checks; 113 still-INBOX sources respect the native source_unavailable download boundary. The exception CSV has 116 rows, explicitly separating the two unknown OCRs, one upload rejection and 113 sync deferrals. Protected report.json, documents.csv, failures.csv and native-terminal-audit.json remain under tmp/wiki-batch-200-20261030. At the terminal snapshot 85 webhook events remain pending with 286 HTTP-429 attempts; delivery/signature success is not claimed.
+
+Delegated helper implementation and bounded corrections pass parent root-Make 121 core plus 73 toolkit tests, with 66/66 native-receipt lines and 4/4 final freshness guard lines covered, 89.04% whole-module executable statements and final independent quality/security PASS before moves/sync. No test was skipped or weakened. Documentation/data outputs have executable tests/coverage N/A and receive exact sums/counts, location hashes, mode, Markdown/link and diff checks. The additional optional Markdown/model/category export could not be generated because the documentation fallback returned OpenRouter credits HTTP 402 while the primary remains unavailable under the session routing rule; no unrelated agent role was used as a bypass.
+
+The run remains blocked on the 113 residual sources. No second sync, re-upload, OCR retry, model fallback, credit/top-up, key change, runtime restart, server repair, terminal-state reset, original deletion or publication was performed. Provider billing eligibility must be resolved before a separately authorized residual-only recovery; preserve the existing paid checkpoints and both unknown OCR dispositions.
+
+## Update 2026-10-31: residual recovery reaches a new backend error
+
+### Approval and bounded execution
+
+After reporting an OpenRouter top-up, the user explicitly authorized the 113-source residual recovery, confirmed resumption after a connectivity interruption, and switched the implementation member from C to B. Native preflight proved exactly 113 eligible inbox IDs, 144 RAW IDs, two excluded uploaded unknowns, 97 categories and no active or foreign pending work. Prior source uploads, OCR, local moves and the terminal failed operation were not repeated or reset.
+
+A separately tracked adapter in tmp/wiki-recovery-113-20261031 reuses the pinned reviewed client, operation-normalization and private-write helpers. Parent independently read all source/tests and ran root Make: 121 core plus 73 unchanged prior-helper plus 25 recovery tests, all PASS, with 644/696 executable statements covered and 90% branch-aware coverage. Independent quality and focused security PASS precede the one new POST. Runner SHA is e79091aa3c62e69d875814f306e6c04add0fefc8b9193c0f024d74103b92a9b3; tests bfffda793debfbe63d81013a1898a16ca24a40adabb6e1171859831038208c1d. No application, schema, model or infrastructure code changed. The [living plan](../plans/2026-10-30-two-hundred-document-incremental-wiki-sync.md) records scope proof, routing, gates and the interruption boundary.
+
+### Verified partial result and distinct blocker
+
+Fresh operation wop_01M69WTP4Q1SW4CJEZNWT0BHEN ran from 21:11:12Z to 21:28:15Z, 1023 seconds, and ended failed with 42 succeeded and 71 deferred internal_error. The first affected source is ordinal 43, AutoCad_Simple.pdf, wsrc_01M67DMDFWGN4ZV9BBYA27R6N2, a one-page 3015-byte original. Its classification, summary, three proposer calls and two Terra calls completed before the backend error. The subsequent 70 sources were deferred before classification. Bounded metadata/log checks do not establish the underlying technical cause.
+
+All 201 provider invocations in this recovery completed and are priced; no new HTTP 402 or provider-failure row is present. Thus the observed blocker is distinct from the previous billing rejection. There are 22 new categories and 20 reuse assignments among the 42 newly indexed sources, yielding 119 total categories and 186 RAWs. Prior 144 RAW references and all 97 pre-recovery category IDs remain preserved. Across the original new batch, 126 of 197 OCR-successful sources are indexed and 71 remain in inbox. Unknown OCRs and the rejected upload remain excluded, with all local originals and verified Markdown unchanged.
+
+### Financial and preservation evidence
+
+Known recovery cost is exactly USD 7.821879098000, native canonical and public projections equal. Components are Terra 5.181319250000, DeepSeek 0.436497448000, Mistral Large 1.043081900000, Haiku 0.790095700000, Decisions 0.284654800000 and ScaleDown 0.086230000000. Combined known cost with the first sync is USD 14.619570020000, not including the earlier sixty-document comparison. Old OCR and the failed first-run observation remain unpriced; no complete grand total is asserted.
+
+Owner verification correctly fails all-113 completion while verifying every 42 new downloadable RAW originals by hash and the exact partial catalog. Parent rehashed all 260 local original locations and verified previous paid-state/report/manifest/audit hashes unchanged. Private recovery report.json, state.json and native-terminal-audit.json remain under tmp/wiki-recovery-113-20261031. The webhook snapshot has 43 pending events and 149 HTTP-429 attempts. Generated outputs and Markdown changes have executable tests/coverage N/A with structural, link, exact-amount, count, mode and collateral checks.
+
+No second recovery sync, source re-upload, OCR retry, original move, backend repair, model fallback or terminal-state edit was performed. The remaining 71 sources require a bounded diagnosis of internal_error and an explicitly scoped follow-up, not another credit top-up assumed from the earlier failure or blind repetition of paid work.
+
+## Update 2026-11-01: narrow catalog-read permission repair
+
+### Proven cause and change boundary
+
+The user authorized diagnosis and correction before further paid work. Native file-attempt metadata proves the leader returned managed_inbox_reported_problem for AutoCad_Simple.pdf, not a category-creation request. Queue.SetFileReportedProblem's NOT EXISTS guard reads wiki_category_entries.workspace_id, type and target_id. The actual Go runtime role had no SELECT on any of them; UPDATE/SELECT on wiki_operation_files.error_message was already present. An actual-role read-only probe reproduced SQLSTATE 42501. The permission error propagated to the worker's phase-abort path and deferred the remaining sources as internal_error.
+
+No application logic, prompt, schema structure, image or model patch was needed. A proposed restricted-role regression delegation was declined by the backend member without edits; no new local regression is claimed. The task proceeds as an infrastructure permission repair, not as direct implementation of the declined code task. Minimal canonical deployment and usage documentation now includes only the required column-level grant, with broader read/write denial checks. Executable tests/coverage are N/A for these documentation/ACL changes; Markdownlint and diff checks pass, and live permission probes provide the operational verification.
+
+### Explicit grant and independent verification
+
+After separate exact-command `y` consent, the operator committed only SELECT(workspace_id,type,target_id) on public.wiki_category_entries for envai_aaas_go_alpha, in envai_aaas_alpha on h-sp-db1. The transaction had a 2-second lock timeout. Post-checks confirm the three reads are granted while table-wide SELECT, description SELECT, catalog INSERT/UPDATE/DELETE and schema CREATE remain denied. SET LOCAL ROLE and the same scoped guard succeed in BEGIN READ ONLY. The full UPDATE passes EXPLAIN without ANALYZE, with no row write; the verification transaction rolls back.
+
+No service restarted, no deployment/migration ran, and no document, paid checkpoint, operation terminal or account setting changed. Manager INFRA.md is maintained with the durable grant and verification boundary. Current source counts remain 186 RAWs, 71 eligible inbox, no outbox or active operation, and two retained unknown OCR jobs without recovery leases or retries. The business-flow retry is separate from the grant consent and has not been submitted at this checkpoint.
+
+## Update 2026-11-01: linear category-page routing
+
+### Summary of page-routing changes
+
+The approved classifier now keeps its flat category-plus-new choice through
+254 categories and routes larger complete catalogs through deterministic pages
+of at most 255 categories. The first decision chooses a page or authoritative
+`new_category`; one optional second decision selects only within that page.
+A singleton maps directly. No other option, semantic backtracking, model change,
+new retry policy, or paid source replay is added. The shared Decisions request
+validator now rejects more than 255 choices before HTTP.
+
+### Technical reasoning for page routing
+
+The former builder exceeded the provider limit with 255 categories plus its
+reserved new-category option. The user accepted position/routing risk and
+rejected a semantic recovery loop: all categories must remain visible at the
+root, and a valid routing decision is trusted. Full source, unchanged catalog
+order and metadata, input-byte limits and closed responses are preserved.
+Each invoked hop receives independent usage and cost observations; the decisive
+hop supplies the persisted classification invocation ID. Excessive root page
+choices fail locally rather than dropping categories or adding another level.
+Existing provider and standard-library primitives resolve the requirement;
+no dependency, API, schema, proposer-team or QUERY-batching change is needed.
+
+### Page-routing impact assessment
+
+Only the five Go source/test files and two wiki documentation files belong to
+the reviewed delta. The prior grant documents, private corpus, runtime models,
+workspace state and unrelated traces were preserved. Backend-b was the sole
+eligible specialized writer: A's provider was unavailable and C user-excluded.
+The parent inspected the code and ran verification independently. Deployment,
+publication and another corpus run remain outside this local implementation.
+The [living page-routing plan](../plans/2026-11-01-wiki-category-page-routing.md)
+contains the complete baseline, routing, verification and gate ledger.
+
+### Page-routing validation steps
+
+Parent root-Make checks pass focused wiki/Decisions race tests and the full Go
+race suite: 34 packages PASS, 2528 test/subtest events PASS, 172 existing opt-in
+skips and zero failures. Go vet, Markdown and diff checks pass. Delta coverage
+is 147/153 instrumented lines (96.08%) and 95/98 block statements (96.94%).
+Synthetic local HTTP fixtures verify independent intents, exact full-source
+transmission, scope and cost preservation; no real provider was contacted.
+
+The frozen seven-file review package has SHA
+`22bc8cefc5d7fcc88983de387700a6682474589f0eca75bae32cd44e6eeb8681`.
+Independent quality-b and focused security specialist-a both PASS. The local
+Podman/SELinux incompatibility required a Docker verification fallback with
+pinned Go 1.26.10, ephemeral compiler tools and tests running as host UID/GID.
+No project runtime or toolchain configuration was edited. Temporary containers,
+project networks, cache volumes and the newly started Podman API socket/service
+were removed or restored. No commit, push, deploy or production re-index ran.
+
+## Update 2026-11-02: text-only wiki model contexts
+
+### Summary of text-only changes
+
+Wiki provider inputs now replace inline image data URIs with an explicit
+omission marker. Decisions classification, root/page routing, QUERY, dedicated
+summaries, the inbox leader and three proposers, and retrieval/outbox wiki tool
+results share the policy. All transcribed text, captions, alt text, Unicode,
+ordering and non-image whitespace remain complete. Normal chat vision and
+native attachments are unchanged.
+
+### Technical reasoning for the projection
+
+The user explicitly accepts missing information present only in images to avoid
+sending large base64 payloads as model text. This updates the historical
+verbatim-source prompt decision above, not canonical storage: original files,
+complete Markdown, source revisions/checksums and authoritative summaries
+remain unchanged. The summary verifies its original checksum before deriving
+the model text; byte limits then apply to the actual projected representation.
+Text that remains too large still fails without truncation. Canonical reads and
+ready/unknown checkpoint behavior remain unchanged. Tool descriptions disclose
+that canonical checksums/byte counts do not describe the projected text.
+
+The shared stdlib projection is delimiter-aware for multiline image payloads.
+A parent inspection found that a bare URI could consume later transcription;
+the delegated correction and regression cases preserve the following text.
+Structured tool serialization uses a fresh JSON copy and UseNumber, preserving
+integer/decimal metadata without mutating canonical values. There are no new
+models, prompt versions, fallback policies, schema changes or dependencies.
+
+### Text-only impact assessment
+
+The frozen delta consists of 15 Go source/test files and two wiki documents.
+The single eligible specialized writer was backend-b; A remained unavailable
+and C user-excluded. Only the reviewed 17 files were staged and published.
+Pre-existing grant documentation and trace changes were excluded. This local
+operation-record extension is deliberately not staged with those unrelated
+pre-existing edits. Future authorized artifact rewrites may omit visual-only
+information as part of the explicitly accepted model-context tradeoff; no
+semantic preservation guarantee for such rewrites is claimed.
+
+### Text-only validation and publication
+
+The parent independently ran the complete root-Make Go race suite after the
+correction: 35 packages and 2557 test/subtest events pass, 172 existing opt-in
+skips and zero failures. Vet, read-only gofmt checks for all 15 Go files,
+Markdownlint with the repository's documented MD013 exception and diff checks
+pass. Delta coverage is 230/260 instrumented changed lines (88.46%) and
+204/219 changed-block statements (93.15%). No test was deleted or skipped;
+the two policy-test updates preserve all prior non-image behavior assertions.
+
+The frozen review package SHA-256 is
+`cc69dff372246db58564e08851951aaf17fc9ac60437cc9f59758e16410d5533`.
+Independent quality-b and security-specialist-a both return PASS. Temporary
+verification containers, networks and test cache volumes were removed; no
+production system or real provider was used for tests.
+
+With explicit user authorization, authenticated lucanori membership in
+repo-admin and its active always-bypass ruleset were independently verified
+before normal direct publication. Commit
+`f1a34ae89414c0c6696888f28366f11caf14ae4a` is on remote alpha, without a PR,
+force-push or policy change. Release CI `41450887220` passed all eight jobs,
+including golangci-lint, Go/PHP tests, Pint, edge integration and publication
+of `v2.0.1-alpha.2`. Image publication is tracked in the
+[living text-only plan](../plans/2026-11-02-wiki-text-only-model-context.md).
+No deploy or retry of historical paid files is included in this change.

@@ -18,6 +18,7 @@ The gateway persists metadata before admitting an ordinary turn and before each 
   - `SELECT`, `INSERT`: append-only `usage_cost_observations` and `wiki_classifications`.
   - `SELECT`, `UPDATE`: `wiki_operations` and `wiki_workspace_state`.
   - `SELECT`: `wiki_sources`, plus the existing authenticated owner/workspace/team configuration reads.
+  - Column-level `SELECT (workspace_id, type, target_id)` on `wiki_category_entries`: the managed inbox `SetFileReportedProblem` guard must exclude an already committed RAW reference. Do not grant table-wide reads, description access, or writes on this catalog table.
   - Keep the existing column-level `chats.title` / `chats.updated_at` update grant; do not grant whole-table chat updates. Row-locking reads use the corresponding existing update privilege.
   - No `DELETE` or DDL privilege is required. Schema changes run only through Laravel migrations.
 - Observe Redis memory, connectivity, and the sanitized `usage recovery pending` / `turn recovery pending` logs. A storage or database admission failure must block new untracked paid requests.
