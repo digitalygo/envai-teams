@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -18,7 +19,7 @@ type availability struct {
 
 // expectAvailability sets up mock expectations for the candidates and the
 // platform defaults, if consulted.
-func expectAvailability(mock pgxmock.PgxPoolIface, avail []availability, defaults map[string]string) {
+func expectAvailability(mock pgxmock.PgxPoolIface, avail []availability, defaults map[string]string, afterDefaults ...availability) {
 	for _, a := range avail {
 		exp := expectQuery(mock, availableQuery).WithArgs(a.model)
 		if a.ok {
@@ -33,6 +34,14 @@ func expectAvailability(mock pgxmock.PgxPoolIface, avail []availability, default
 			rows = rows.AddRow(role, model)
 		}
 		expectQuery(mock, defaultsQuery).WillReturnRows(rows)
+	}
+	for _, a := range afterDefaults {
+		exp := expectQuery(mock, chatCapabilityQuery).WithArgs(a.model)
+		if a.ok {
+			exp.WillReturnRows(pgxmock.NewRows(availCols).AddRow(1))
+		} else {
+			exp.WillReturnError(pgx.ErrNoRows)
+		}
 	}
 }
 
@@ -55,6 +64,11 @@ func TestResolveOrchestratorModel(t *testing.T) {
 		{"unavailable request and config fall back to default", "req-model", "cfg-model",
 			[]availability{{"req-model", false}, {"cfg-model", false}},
 			map[string]string{RoleOrchestrator: "def-model"}, "def-model"},
+		{"decisions-only request falls back to config", "openai/gpt-6-luna-decisions", "cfg-model",
+			[]availability{{"openai/gpt-6-luna-decisions", false}, {"cfg-model", true}}, nil, "cfg-model"},
+		{"decisions-only request and unavailable config fall back to default", "openai/gpt-6-luna-decisions", "cfg-model",
+			[]availability{{"openai/gpt-6-luna-decisions", false}, {"cfg-model", false}},
+			map[string]string{RoleOrchestrator: "def-model"}, "def-model"},
 	}
 
 	for _, tt := range tests {
@@ -62,7 +76,11 @@ func TestResolveOrchestratorModel(t *testing.T) {
 			t.Parallel()
 			mock := newStoreMock(t)
 			store := NewStore(mock)
-			expectAvailability(mock, tt.avail, tt.defaults)
+			var afterDefaults []availability
+			if tt.defaults != nil {
+				afterDefaults = []availability{{tt.defaults[RoleOrchestrator], true}}
+			}
+			expectAvailability(mock, tt.avail, tt.defaults, afterDefaults...)
 
 			got, err := store.ResolveOrchestratorModel(context.Background(), tt.requested, AgentDefinition{Model: tt.defModel})
 			if err != nil {
@@ -94,6 +112,44 @@ func TestResolveOrchestratorModelMissingDefaults(t *testing.T) {
 	}
 }
 
+func TestResolveModelRejectsDecisionsOnlyPlatformDefaults(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		role    string
+		resolve func(*Store) error
+	}{
+		{"decisions-only orchestrator default", RoleOrchestrator, func(store *Store) error {
+			_, err := store.ResolveOrchestratorModel(context.Background(), "", AgentDefinition{})
+			return err
+		}},
+		{"decisions-only subagent default", RoleSubagent, func(store *Store) error {
+			_, err := store.ResolveMemberModel(context.Background(), AgentDefinition{}, "")
+			return err
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			mock := newStoreMock(t)
+			store := NewStore(mock)
+			expectQuery(mock, defaultsQuery).WillReturnRows(
+				pgxmock.NewRows(defaultsCols).AddRow(tt.role, "openai/gpt-6-luna-decisions"),
+			)
+			expectQuery(mock, chatCapabilityQuery).WithArgs("openai/gpt-6-luna-decisions").WillReturnError(pgx.ErrNoRows)
+
+			if err := tt.resolve(store); !errors.Is(err, ErrModelDefaultsMissing) {
+				t.Errorf("resolve error = %v, want ErrModelDefaultsMissing", err)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Errorf("unexpected db queries: %v", err)
+			}
+		})
+	}
+}
+
 func TestResolveMemberModel(t *testing.T) {
 	t.Parallel()
 
@@ -113,6 +169,8 @@ func TestResolveMemberModel(t *testing.T) {
 			map[string]string{RoleSubagent: "def-sub"}, "def-sub"},
 		{"unavailable member falls back to parent", "member-model", "parent-model",
 			[]availability{{"member-model", false}, {"parent-model", true}}, nil, "parent-model"},
+		{"decisions-only member falls back to parent", "openai/gpt-6-luna-decisions", "parent-model",
+			[]availability{{"openai/gpt-6-luna-decisions", false}, {"parent-model", true}}, nil, "parent-model"},
 		{"unavailable member and parent fall back to default", "member-model", "parent-model",
 			[]availability{{"member-model", false}, {"parent-model", false}},
 			map[string]string{RoleSubagent: "def-sub"}, "def-sub"},
@@ -123,7 +181,11 @@ func TestResolveMemberModel(t *testing.T) {
 			t.Parallel()
 			mock := newStoreMock(t)
 			store := NewStore(mock)
-			expectAvailability(mock, tt.avail, tt.defaults)
+			var afterDefaults []availability
+			if tt.defaults != nil {
+				afterDefaults = []availability{{tt.defaults[RoleSubagent], true}}
+			}
+			expectAvailability(mock, tt.avail, tt.defaults, afterDefaults...)
 
 			got, err := store.ResolveMemberModel(context.Background(),
 				AgentDefinition{Model: tt.memberModel}, tt.parentEffective)
@@ -182,12 +244,47 @@ func TestModelAvailable(t *testing.T) {
 	}
 }
 
+func TestModelChatCapable(t *testing.T) {
+	t.Parallel()
+
+	mock := newStoreMock(t)
+	mock.ExpectQuery(regexp.QuoteMeta(chatCapabilityQuery)).WithArgs("legacy/model").WillReturnRows(pgxmock.NewRows(availCols).AddRow(1))
+	capable, err := NewStore(mock).ModelChatCapable(context.Background(), "legacy/model")
+	if err != nil || !capable {
+		t.Fatalf("legacy chat capability = %v, %v", capable, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unexpected db queries: %v", err)
+	}
+
+	mock = newStoreMock(t)
+	mock.ExpectQuery(regexp.QuoteMeta(chatCapabilityQuery)).WithArgs("openai/gpt-6-luna-decisions").WillReturnError(pgx.ErrNoRows)
+	capable, err = NewStore(mock).ModelChatCapable(context.Background(), "openai/gpt-6-luna-decisions")
+	if err != nil || capable {
+		t.Fatalf("decisions-only chat capability = %v, %v", capable, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unexpected db queries: %v", err)
+	}
+
+	mock = newStoreMock(t)
+	boom := errors.New("catalog unavailable")
+	mock.ExpectQuery(regexp.QuoteMeta(chatCapabilityQuery)).WithArgs("model-x").WillReturnError(boom)
+	capable, err = NewStore(mock).ModelChatCapable(context.Background(), "model-x")
+	if capable || !errors.Is(err, boom) {
+		t.Fatalf("catalog failure capability = %v, %v", capable, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unexpected db queries: %v", err)
+	}
+}
+
 func TestModelAvailableQueryPredicate(t *testing.T) {
 	t.Parallel()
 
 	mock := newStoreMock(t)
 	store := NewStore(mock)
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM models WHERE id=$1 AND upstream_available = true AND (sunset_at IS NULL OR sunset_at > now())")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM models WHERE id=$1 AND upstream_available = true AND (sunset_at IS NULL OR sunset_at > now()) AND (architecture IS NULL OR NOT jsonb_exists(architecture, 'output_modalities') OR jsonb_exists(architecture->'output_modalities', 'text'))")).
 		WithArgs("model-x").
 		WillReturnRows(pgxmock.NewRows(availCols).AddRow(1))
 
@@ -196,9 +293,29 @@ func TestModelAvailableQueryPredicate(t *testing.T) {
 		t.Fatalf("ModelAvailable() error = %v", err)
 	}
 	if !got {
-		t.Error("ModelAvailable() = false, want true for an available upstream model")
+		t.Error("ModelAvailable() = false, want true for a chat-capable upstream model")
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Errorf("unexpected db queries: %v", err)
+	}
+}
+
+func TestChatModelQueriesRequireCurrentTextOutput(t *testing.T) {
+	t.Parallel()
+
+	if !strings.Contains(chatModelAvailability, "sunset_at IS NULL OR sunset_at > now()") {
+		t.Fatal("chat model availability must retain the sunset guard")
+	}
+	if !strings.Contains(chatModelAvailability, "jsonb_exists(architecture->'output_modalities', 'text')") {
+		t.Fatal("chat model availability must require the text output modality")
+	}
+	if !strings.Contains(chatModelAvailability, "architecture IS NULL") {
+		t.Fatal("chat model availability must retain legacy rows without architecture")
+	}
+	if strings.Contains(chatMetadataAvailability, "sunset_at") || !strings.Contains(chatMetadataAvailability, "upstream_available = true") {
+		t.Fatal("chat metadata lookup changed its pre-existing availability policy")
+	}
+	if !strings.Contains(chatMetadataAvailability, "jsonb_exists(architecture->'output_modalities', 'text')") {
+		t.Fatal("chat metadata lookup must require the text output modality")
 	}
 }

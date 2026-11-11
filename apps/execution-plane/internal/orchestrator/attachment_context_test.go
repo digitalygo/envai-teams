@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -104,6 +105,26 @@ func TestModelCatalogContextLengthMustBePositiveAndAvailable(t *testing.T) {
 	mock.ExpectQuery("SELECT context_length FROM models").WithArgs("missing").WillReturnError(pgx.ErrNoRows)
 	if _, err := NewStore(mock).ModelContextWindow(context.Background(), "missing"); err == nil {
 		t.Fatal("unavailable model accepted")
+	}
+}
+
+func TestModelContextAndModalitiesRequireTextOutputWithoutSunsetFilter(t *testing.T) {
+	const availability = `upstream_available = true AND (architecture IS NULL OR NOT jsonb_exists(architecture, 'output_modalities') OR jsonb_exists(architecture->'output_modalities', 'text'))`
+
+	mock := newStoreMock(t)
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT context_length FROM models WHERE id=$1 AND ` + availability)).
+		WithArgs("openai/gpt-6-luna-decisions").
+		WillReturnError(pgx.ErrNoRows)
+	if _, err := NewStore(mock).ModelContextWindow(context.Background(), "openai/gpt-6-luna-decisions"); err == nil {
+		t.Fatal("decisions-only model supplied a chat context window")
+	}
+
+	mock = newStoreMock(t)
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT architecture FROM models WHERE id=$1 AND ` + availability)).
+		WithArgs("openai/gpt-6-luna-decisions").
+		WillReturnError(pgx.ErrNoRows)
+	if _, err := NewStore(mock).ModelInputModalities(context.Background(), "openai/gpt-6-luna-decisions"); err == nil {
+		t.Fatal("decisions-only model supplied chat input modalities")
 	}
 }
 

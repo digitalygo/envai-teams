@@ -265,6 +265,58 @@ describe('Index Model endpoint', function (): void {
             ->assertJsonMissingPath('data.0.upstream_available');
     });
 
+    it('excludes decisions only models and unusable defaults from the chat catalog', function (): void {
+        $user = User::factory()->create();
+        $chatModel = LlmModel::factory()->create(['id' => 'vendor/text']);
+        $decisions = LlmModel::factory()->create([
+            'id' => 'openai/gpt-6-luna-decisions',
+            'architecture' => ['output_modalities' => ['decisions']],
+        ]);
+        ModelDefault::factory()->create([
+            'role' => 'orchestrator',
+            'model_id' => $decisions->getKey(),
+        ]);
+        ModelDefault::factory()->create([
+            'role' => 'subagent',
+            'model_id' => $chatModel->getKey(),
+        ]);
+
+        $response = $this->actingAs($user)->getJson('/api/v1/models');
+
+        $response
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', 'vendor/text')
+            ->assertJsonPath('defaults.orchestrator', null)
+            ->assertJsonPath('defaults.subagent', 'vendor/text')
+            ->assertDontSee('openai/gpt-6-luna-decisions');
+    });
+
+    it('retains text defaults when their models are unavailable or past sunset', function (): void {
+        $user = User::factory()->create();
+        $unavailable = LlmModel::factory()->create([
+            'id' => 'vendor/unavailable-default',
+            'upstream_available' => false,
+        ]);
+        $sunset = LlmModel::factory()->removed()->create(['id' => 'vendor/sunset-default']);
+        ModelDefault::factory()->create([
+            'role' => 'orchestrator',
+            'model_id' => $unavailable->getKey(),
+        ]);
+        ModelDefault::factory()->create([
+            'role' => 'subagent',
+            'model_id' => $sunset->getKey(),
+        ]);
+
+        $response = $this->actingAs($user)->getJson('/api/v1/models');
+
+        $response
+            ->assertOk()
+            ->assertJsonCount(0, 'data')
+            ->assertJsonPath('defaults.orchestrator', 'vendor/unavailable-default')
+            ->assertJsonPath('defaults.subagent', 'vendor/sunset-default');
+    });
+
     it('excludes models that are unavailable upstream', function (): void {
         $user = User::factory()->create();
         LlmModel::factory()->create([

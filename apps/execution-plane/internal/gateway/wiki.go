@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"math"
 	"net/http"
@@ -138,7 +139,15 @@ func wikiConfigFromEnv() (wikiConfig, error) {
 	return config, nil
 }
 
+type wikiChatModelCatalog interface {
+	ModelChatCapable(context.Context, string) (bool, error)
+}
+
 func wireWiki(ctx context.Context, rt *orchestrator.Runtime, provider MeteredProvider, pool *pgxpool.Pool, contentGuard vfsguard.Locker, billing *billingLedger) (func(), error) {
+	return wireWikiWithModelCatalog(ctx, rt, provider, pool, contentGuard, billing, orchestrator.NewStore(pool))
+}
+
+func wireWikiWithModelCatalog(ctx context.Context, rt *orchestrator.Runtime, provider MeteredProvider, pool *pgxpool.Pool, contentGuard vfsguard.Locker, billing *billingLedger, modelCatalog wikiChatModelCatalog) (func(), error) {
 	config, err := wikiConfigFromEnv()
 	if err != nil {
 		return nil, err
@@ -152,6 +161,10 @@ func wireWiki(ctx context.Context, rt *orchestrator.Runtime, provider MeteredPro
 	}
 	if contentGuard == nil {
 		return nil, errors.New("wiki enabled without a workspace content guard")
+	}
+	if err := validateWikiChatModels(ctx, config, modelCatalog); err != nil {
+		stopRecovery()
+		return nil, err
 	}
 	classifier := &wiki.Classifier{Provider: newDecisionsClient(config, recorder, billing), MaxInputBytes: config.MaxInputBytes}
 	service := &wiki.Service{Domain: wiki.NewDomainClient(config.ControlURL, config.ServiceToken), Guard: contentGuard, Classifier: classifier, QueryThreshold: config.QueryThreshold}
@@ -237,6 +250,32 @@ func wireUsage(ctx context.Context, rt *orchestrator.Runtime, provider MeteredPr
 	provider.SetUsageRecorder(recorder, providerAccount)
 	rt.SetUsageReporter(recorder)
 	return recorder, stopRecovery, nil
+}
+
+func validateWikiChatModels(ctx context.Context, config wikiConfig, modelCatalog wikiChatModelCatalog) error {
+	if modelCatalog == nil {
+		return errors.New("wiki chat model capability catalog is not configured")
+	}
+	models := []string{config.SupervisorModel, config.SubagentModel, config.FallbackSubagentModel, config.SummaryModel}
+	models = append(models, config.InboxProposerModels[:]...)
+	checked := make(map[string]struct{}, len(models))
+	for _, model := range models {
+		if model == "" {
+			continue
+		}
+		if _, exists := checked[model]; exists {
+			continue
+		}
+		checked[model] = struct{}{}
+		capable, err := modelCatalog.ModelChatCapable(ctx, model)
+		if err != nil {
+			return errors.New("wiki has no chat provider because model capability could not be verified")
+		}
+		if !capable {
+			return fmt.Errorf("wiki has no chat provider for configured model %q", model)
+		}
+	}
+	return nil
 }
 
 func newDecisionsClient(config wikiConfig, recorder usage.Recorder, billing *billingLedger) *decisions.Client {

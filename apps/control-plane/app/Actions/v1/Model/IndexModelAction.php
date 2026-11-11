@@ -10,6 +10,7 @@ use App\Models\LlmModel;
 use App\Models\ModelDefault;
 use App\Models\Team;
 use App\Services\Tenancy\ProjectContext;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Lorisleiva\Actions\Concerns\AsAction;
 
@@ -23,7 +24,7 @@ final class IndexModelAction
     public function handle(ProjectContext $context): array
     {
         $models = LlmModel::query()
-            ->upstreamAvailable()
+            ->chatAvailable()
             ->orderBy('id')
             ->get();
 
@@ -78,7 +79,9 @@ final class IndexModelAction
             ];
         }
 
-        $defaults = ModelDefault::query()->pluck('model_id', 'role');
+        $defaults = ModelDefault::query()
+            ->whereHas('model', fn (Builder $query): Builder => $query->chatCapable())
+            ->pluck('model_id', 'role');
 
         return [
             'object' => 'list',

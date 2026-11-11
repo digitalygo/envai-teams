@@ -173,4 +173,65 @@ describe('ModelResolver', function (): void {
 
         expect($resolved)->toBe('openai/gpt-4o');
     });
+
+    it('returns the default model when request and agent models are unavailable upstream', function (): void {
+        $default = LlmModel::factory()->create(['id' => 'anthropic/claude-sonnet-4-5']);
+        LlmModel::factory()->create(['id' => 'openai/request-model', 'upstream_available' => false]);
+        LlmModel::factory()->create(['id' => 'openai/agent-model', 'upstream_available' => false]);
+        ModelDefault::factory()->create([
+            'role' => 'orchestrator',
+            'model_id' => $default->getKey(),
+        ]);
+
+        $resolved = (new ModelResolver)->resolve('orchestrator', 'openai/request-model', 'openai/agent-model');
+
+        expect($resolved)->toBe('anthropic/claude-sonnet-4-5');
+    });
+
+    it('rejects a decisions only request model and falls back to the agent model', function (): void {
+        LlmModel::factory()->create([
+            'id' => 'openai/gpt-6-luna-decisions',
+            'architecture' => ['output_modalities' => ['decisions']],
+        ]);
+        LlmModel::factory()->create(['id' => 'openai/gpt-5-mini']);
+
+        $resolved = (new ModelResolver)->resolve(
+            'orchestrator',
+            'openai/gpt-6-luna-decisions',
+            'openai/gpt-5-mini',
+        );
+
+        expect($resolved)->toBe('openai/gpt-5-mini');
+    });
+
+    it('rejects a decisions only agent model and falls back to the default', function (): void {
+        $default = LlmModel::factory()->create(['id' => 'anthropic/claude-sonnet-4-5']);
+        LlmModel::factory()->create([
+            'id' => 'openai/gpt-6-luna-decisions',
+            'architecture' => ['output_modalities' => ['decisions']],
+        ]);
+        ModelDefault::factory()->create([
+            'role' => 'orchestrator',
+            'model_id' => $default->getKey(),
+        ]);
+
+        $resolved = (new ModelResolver)->resolve('orchestrator', null, 'openai/gpt-6-luna-decisions');
+
+        expect($resolved)->toBe('anthropic/claude-sonnet-4-5');
+    });
+
+    it('returns an empty string when the default model is decisions only', function (): void {
+        LlmModel::factory()->create([
+            'id' => 'openai/gpt-6-luna-decisions',
+            'architecture' => ['output_modalities' => ['decisions']],
+        ]);
+        ModelDefault::factory()->create([
+            'role' => 'orchestrator',
+            'model_id' => 'openai/gpt-6-luna-decisions',
+        ]);
+
+        $resolved = (new ModelResolver)->resolve('orchestrator');
+
+        expect($resolved)->toBe('');
+    });
 });

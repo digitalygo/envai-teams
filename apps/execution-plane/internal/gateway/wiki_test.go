@@ -209,6 +209,85 @@ func TestWikiConfigurationRejectsInvalidDurationsAndNonfiniteThreshold(t *testin
 		t.Fatal("missing service token accepted")
 	}
 }
+
+type wikiModelCatalogFixture struct {
+	unsupported map[string]bool
+	failures    map[string]error
+	checked     []string
+}
+
+func (c *wikiModelCatalogFixture) ModelChatCapable(_ context.Context, model string) (bool, error) {
+	c.checked = append(c.checked, model)
+	if err := c.failures[model]; err != nil {
+		return false, err
+	}
+	return !c.unsupported[model], nil
+}
+
+func validWikiChatModels() wikiConfig {
+	return wikiConfig{
+		SupervisorModel:       "supervisor/model",
+		SubagentModel:         "subagent/model",
+		InboxProposerModels:   [3]string{"proposer/one", "proposer/two", "proposer/three"},
+		FallbackSubagentModel: "fallback/model",
+		SummaryModel:          wiki.DefaultSummaryModel,
+		DecisionsModel:        decisions.Model,
+	}
+}
+
+func TestValidateWikiChatModelsChecksEveryOrdinaryChatRole(t *testing.T) {
+	config := validWikiChatModels()
+	catalog := &wikiModelCatalogFixture{}
+	if err := validateWikiChatModels(context.Background(), config, catalog); err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.checked) != 7 {
+		t.Fatalf("checked models = %v", catalog.checked)
+	}
+	for _, model := range catalog.checked {
+		if model == config.DecisionsModel {
+			t.Fatal("Decisions model was checked as an ordinary Chat role")
+		}
+	}
+}
+
+func TestValidateWikiChatModelsRejectsDecisionsOnlyRolesBeforeTransport(t *testing.T) {
+	const decisionsOnly = "openai/gpt-6-luna-decisions"
+	for _, tc := range []struct {
+		name string
+		set  func(*wikiConfig)
+	}{
+		{"supervisor", func(config *wikiConfig) { config.SupervisorModel = decisionsOnly }},
+		{"subagent", func(config *wikiConfig) { config.SubagentModel = decisionsOnly }},
+		{"proposer one", func(config *wikiConfig) { config.InboxProposerModels[0] = decisionsOnly }},
+		{"proposer two", func(config *wikiConfig) { config.InboxProposerModels[1] = decisionsOnly }},
+		{"proposer three", func(config *wikiConfig) { config.InboxProposerModels[2] = decisionsOnly }},
+		{"fallback", func(config *wikiConfig) { config.FallbackSubagentModel = decisionsOnly }},
+		{"summary", func(config *wikiConfig) { config.SummaryModel = decisionsOnly }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := validWikiChatModels()
+			tc.set(&config)
+			catalog := &wikiModelCatalogFixture{unsupported: map[string]bool{decisionsOnly: true}}
+			err := validateWikiChatModels(context.Background(), config, catalog)
+			if err == nil || !strings.Contains(err.Error(), "no chat provider") {
+				t.Fatalf("error = %v, want clear no-provider failure", err)
+			}
+			if len(catalog.checked) == 0 || catalog.checked[len(catalog.checked)-1] != decisionsOnly {
+				t.Fatalf("decisions-only model was not the rejected capability check: %v", catalog.checked)
+			}
+		})
+	}
+}
+
+func TestValidateWikiChatModelsFailsClosedWhenCapabilityIsUnknown(t *testing.T) {
+	config := validWikiChatModels()
+	catalog := &wikiModelCatalogFixture{failures: map[string]error{"supervisor/model": context.DeadlineExceeded}}
+	if err := validateWikiChatModels(context.Background(), config, catalog); err == nil || !strings.Contains(err.Error(), "could not be verified") {
+		t.Fatalf("error = %v, want fail-closed capability error", err)
+	}
+}
+
 func TestWikiWiringRecoveryShutdownAndRequiredSpool(t *testing.T) {
 	configureWikiTest(t)
 	pool, err := pgxpool.New(context.Background(), "postgres://localhost/unused")
@@ -220,7 +299,7 @@ func TestWikiWiringRecoveryShutdownAndRequiredSpool(t *testing.T) {
 	rt := orchestrator.NewRuntime(nil, provider, subagent.Config{SubagentDepth: 1})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	stop, err := wireWiki(ctx, rt, provider, pool, wikiTestGuard{}, nil)
+	stop, err := wireWikiWithModelCatalog(ctx, rt, provider, pool, wikiTestGuard{}, nil, &wikiModelCatalogFixture{})
 	if err != nil {
 		t.Fatal(err)
 	}

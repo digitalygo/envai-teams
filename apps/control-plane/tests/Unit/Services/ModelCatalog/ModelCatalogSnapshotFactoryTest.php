@@ -87,16 +87,54 @@ describe('model catalog snapshot factory', function (): void {
         expect($entry->provider)->toBe('bare-model');
     });
 
-    it('keeps multimodal input models and excludes non text outputs', function (): void {
+    it('keeps chat and decisions models and excludes other outputs', function (): void {
         $snapshot = modelCatalogSnapshotFactory()->create(openRouterCatalogFetch([
             rawOpenRouterEntry(['id' => 'vendor/text']),
             rawOpenRouterEntry(['id' => 'vendor/vision', 'architecture' => ['output_modalities' => ['text', 'image']]]),
             rawOpenRouterEntry(['id' => 'vendor/audio-only', 'architecture' => ['output_modalities' => ['audio']]]),
+            rawOpenRouterEntry(['id' => 'vendor/image-only', 'architecture' => ['output_modalities' => ['image']]]),
             rawOpenRouterEntry(['id' => 'vendor/image-and-text', 'architecture' => ['output_modalities' => ['image', 'text']]]),
+            rawOpenRouterEntry([
+                'id' => 'openai/gpt-6-luna-decisions',
+                'architecture' => [
+                    'output_modalities' => ['decisions'],
+                    'input_modalities' => ['text', 'image'],
+                ],
+            ]),
         ]));
 
-        expect($snapshot->ids())->toBe(['vendor/text', 'vendor/vision', 'vendor/image-and-text']);
-        expect($snapshot->count())->toBe(3);
+        expect($snapshot->ids())->toBe([
+            'vendor/text',
+            'vendor/vision',
+            'vendor/image-and-text',
+            'openai/gpt-6-luna-decisions',
+        ])
+            ->and($snapshot->count())->toBe(4)
+            ->and($snapshot->entries[3]->architecture)->toBe([
+                'output_modalities' => ['decisions'],
+                'input_modalities' => ['text', 'image'],
+            ]);
+    });
+
+    it('builds a snapshot from a decisions only catalog', function (): void {
+        $entry = modelCatalogSnapshotFactory()->create(openRouterCatalogFetch([
+            rawOpenRouterEntry([
+                'id' => 'openai/gpt-6-luna-decisions',
+                'architecture' => [
+                    'output_modalities' => ['decisions'],
+                    'input_modalities' => ['text', 'image'],
+                ],
+                'context_length' => 1_050_000,
+                'pricing' => ['prompt' => '0.0000001', 'completion' => '0'],
+                'top_provider' => ['max_completion_tokens' => 945_000],
+            ]),
+        ]))->entries[0];
+
+        expect($entry->id)->toBe('openai/gpt-6-luna-decisions')
+            ->and($entry->architecture['output_modalities'])->toBe(['decisions'])
+            ->and($entry->contextLength)->toBe(1_050_000)
+            ->and($entry->maxCompletionTokens)->toBe(945_000)
+            ->and($entry->pricing)->toBe(['prompt' => '0.0000001', 'completion' => '0']);
     });
 
     it('clears missing optional metadata', function (): void {

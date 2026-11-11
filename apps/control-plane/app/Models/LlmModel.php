@@ -21,6 +21,8 @@ class LlmModel extends Model
 
     protected $table = 'models';
 
+    private const string CHAT_CAPABILITY_SQL = "(architecture is null or not jsonb_exists(architecture, 'output_modalities') or jsonb_exists(architecture->'output_modalities', 'text'))";
+
     /**
      * @var list<string>
      */
@@ -82,6 +84,36 @@ class LlmModel extends Model
             ->where(function (Builder $query): void {
                 $query->whereNull('sunset_at')->orWhere('sunset_at', '>', now());
             });
+    }
+
+    public function scopeChatCapable(Builder $query): Builder
+    {
+        return $query->whereRaw(self::CHAT_CAPABILITY_SQL);
+    }
+
+    public function scopeChatAvailable(Builder $query): Builder
+    {
+        return $query
+            ->upstreamAvailable()
+            ->chatCapable();
+    }
+
+    public function isChatCapable(): bool
+    {
+        $architecture = $this->architecture;
+
+        if (! is_array($architecture) || ! array_key_exists('output_modalities', $architecture)) {
+            return true;
+        }
+
+        $modalities = $architecture['output_modalities'];
+
+        return is_array($modalities) && in_array('text', $modalities, true);
+    }
+
+    public function isChatAvailable(): bool
+    {
+        return $this->isAvailable() && $this->isChatCapable();
     }
 
     public function isDeprecated(): bool
