@@ -60,7 +60,14 @@ Chat crons add two control plane owned durable records: the schedule with its pr
 #### Compaction trigger
 
 - Compaction triggers on total context size, never on message count, byte size or any other proxy: when the tokens of the orchestrator prompt (system prompt plus history plus tool definitions) reach a configurable percentage of the resolved model context window, default 80 percent. Token usage comes from the provider reported prompt tokens of the last completion and falls back to an estimate for messages not yet sent; the threshold is configurable globally or per workspace.
-- On trigger the gateway emits `agent.context.compacting`, produces the compacted context, emits `agent.context.compacted` carrying the new context, and replaces the persisted context with the compact plus the messages after the compact point. Hard truncation of history remains only as a safety backstop when compaction has not run yet.
+- On trigger the gateway emits `agent.context.compacting`, produces the compacted context, emits `agent.context.compacted` carrying the new context, and replaces the persisted context with the compact plus the messages after the compact point.
+
+#### Provider history construction
+
+- The parent provider request, in production and in the lab, must not omit messages because of a 48-message limit, a 256 KiB limit or any substituted arbitrary count or byte cap. It includes the full current working history: the compact summary when one exists, the post-compact tail, and every message of a chat that has not been compacted, in original order with tool calls bound to their results.
+- Semantic compaction stays token-triggered as defined above. When compaction is unavailable, disabled, failed or produces an empty result, request construction must not fall back to silent slicing or truncation of history.
+- The resolved model context window and the native file resource rejection safeguards remain separate controls. Removing the legacy fixed 256 KiB aggregate history guard does not remove them.
+- This rule does not state that the lab has a compactor, and it does not change child deduplication, error hygiene, tool output safety truncation, retention, schemas or endpoints.
 
 ### Hydration
 
@@ -198,6 +205,7 @@ create table chat_contexts (
 - Two concurrent forks into the same destination chat: the first wins, the second observes non-empty history and answers 422.
 - Gateway restart during a turn: terminal interruption event is emitted before new messages are accepted, and the chat is hydrated from the persisted context on the next connection.
 - Gateway restart after the idle window: the runtime state is gone but the persisted context remains, so the chat hydrates and continues as if never evicted.
+- Compaction unavailable, disabled, failed or empty with a long history: the full working history is still sent in order without silent slicing or truncation; rejection due to context or resource limits occurs explicitly through the model context window or native file resource safeguards rather than silent message omission, while existing authorization, billing, cancellation, and provider failures remain unchanged as appropriate.
 - Trace or context write failure: the turn continues, the failure is logged and surfaced through observability; a lost trace entry degrades audit, a lost context entry degrades the next hydration and must be retried.
 - Cron occurrence while the origin chat is busy: accepted into the active turn immediately in `same_chat` mode, while a public message still answers 409 and one active turn remains.
 - Occurrence pending at `until` or at the horizon: it may still deliver, and after the initial attempt plus three retries that single occurrence is permanently failed and not recovered while later independent dates keep running.
@@ -220,6 +228,7 @@ create table chat_contexts (
 - [ ] Event sequence numbers continue monotonically across consecutive turns of the same chat.
 - [ ] Every event is traced durably without its content bearing fields; the conversation context is persisted incrementally with content.
 - [ ] Compaction triggers on total orchestrator context tokens at the configured threshold of the model context window, emits `agent.context.compacting` and `agent.context.compacted`, and replaces the persisted context with the compact plus post compact messages.
+- [ ] A parent provider request for a history above 48 messages or 256 KiB, in production and in the lab, contains every working history message in order with tool calls bound to results, and a disabled, failed or empty compaction produces no silent slicing fallback.
 - [ ] Restore rebuilds the orchestrator from the `orchestrator_context` in the body; reconnection hydrates the orchestrator from the persisted context after eviction, container change or RAM clear.
 - [ ] A chat is evicted after 24 hours since its last non ping event; ping heartbeats do not reset the window.
 - [ ] Fork into a fresh chat replays the source history and the two chats diverge independently afterwards.

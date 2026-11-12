@@ -1,8 +1,16 @@
 ---
 status: completed
 created_at: 2026-08-24
-updated_at: 2026-10-05
+updated_at: 2026-11-12
 files_edited:
+  - apps/control-plane/substrate/directives/streaming/DRC-envai-aaas-chat-execution-model.md
+  - apps/execution-plane/internal/lab/constants.go
+  - apps/execution-plane/internal/lab/parent.go
+  - apps/execution-plane/internal/lab/slice2_test.go
+  - apps/execution-plane/internal/orchestrator/full_history_test.go
+  - apps/execution-plane/internal/orchestrator/compact_config_test.go
+  - docs/reference/configuration.md
+  - docs/reference/environment-variables.md
   - Makefile
   - apps/execution-plane/cmd/gateway/main_test.go
   - apps/execution-plane/go.mod
@@ -76,9 +84,11 @@ files_edited:
 files_edited_extra:
   - apps/execution-plane/internal/run/ (rimosso)
 rationale:
+  - "Rimuovere il taglio silenzioso delle richieste provider a 48 messaggi o 256 KiB e rendere configurabile la soglia del compact tramite Compose, su richiesta esplicita dell'utente."
   - "Il concetto di run duplicava il chat nella surface pubblica; la direttiva DRC-envai-aaas-chat-execution-model lo rimuove prima che esista una UI client, rendendo il chat l'unica entita di esecuzione."
   - "Allineare gli eventi ATP emessi al contratto e chiudere coerentemente turni e agenti, con stati e consumi corretti nella debug UI."
 supporting_docs:
+  - "substrate/traces/research/2026-09-30-chat-compaction-review.md"
   - "DRC-envai-aaas-chat-execution-model.md"
   - "EXP-one-chat-one-history-many-turns.md"
   - "substrate/traces/plans/2026-09-30-atp-event-conformance.md"
@@ -212,3 +222,32 @@ Il merge rimane soggetto alle protezioni del branch: `alpha` richiede una review
 - `gofmt -l` e `git diff --check`: PASS; `quality-gate-a`: PASS.
 - Le risorse temporanee di verifica non risultano più presenti; `.ai-telemetry/` e i servizi pre-esistenti sono preservati.
 - Il [piano ATP aggiornato](../plans/2026-09-30-atp-event-conformance.md) conserva il gate locale e il successivo handoff: commit correttivo `877327c` pushato, tutti i sei check CI passati, merge ancora `BLOCKED` per `REVIEW_REQUIRED` senza review presenti. La review di `lucanori` resta richiesta; `alpha` è ancora a `d952587`.
+
+## Update 2026-11-12: contesto integrale e soglia configurabile
+
+### Summary of new work
+
+Rimossi i limiti di 48 messaggi e 256 KiB dalla costruzione delle richieste parent nel runtime e nel laboratorio. Su conferma esplicita dell'utente, la [direttiva chat](../../../apps/control-plane/substrate/directives/streaming/DRC-envai-aaas-chat-execution-model.md) ora vieta anche il troncamento di fallback. Il successivo ampliamento richiesto espone `CHAT_COMPACTION_THRESHOLD` nel servizio `gateway` di `compose.yaml`, con default `0.8` e override dall'ambiente della shell o del deployment.
+
+### Technical reasoning specific to the update
+
+La [ricerca sulla compaction](../research/2026-09-30-chat-compaction-review.md) aveva individuato la perdita silenziosa di messaggi e del compact prima della soglia token. Il builder ora invia l'intera history corrente, mantiene ordine e binding dei tool e conserva la copia profonda in produzione. Compaction disabilitata, fallita o vuota non introduce un taglio alternativo. Rimossa anche la condizione fissa da 256 KiB nell'ammissione degli allegati, senza alterare finestra conservativa del modello, minimo tra i membri, controlli di formato, capability o risorse dei file.
+
+Il parser della soglia esisteva già: viene collegato a Compose, non riscritto. Le impostazioni non segrete restano fuori da `.env` e `.env.example`. La documentazione dichiara il range `(0, 1]`; la gestione preesistente dei valori fuori range non cambia.
+
+### Impact assessment
+
+- Baseline `ba021aa61e30e379880f809d45f90e5d3564d43e`, branch `feature/user-company-projects` confermato dall'utente e sincronizzato prima del lavoro. Preservati `.ai-telemetry/` e l'eseguibile non tracciato `apps/execution-plane/coding-load-test`.
+- Nessuna modifica a parser o algoritmo del compact, deduplicazione/error hygiene dei child, limiti degli output tool, API, schema, autorizzazione, billing o retention. Il laboratorio invia la propria history completa senza acquisire un nuovo compactor.
+- Le richieste possono essere più grandi: restano applicabili gli errori espliciti del provider e i controlli conservati, senza dichiarare memoria globalmente limitata o compact infallibile.
+- Nessun deploy, riavvio applicativo, commit, push, provider live o mutazione di database. La nuova configurazione richiede la ricreazione del gateway nel deployment interessato.
+
+### Validation steps
+
+- Suite Go completa indipendente via root `make test-go ARGS="-race -count=1"`, usando Podman rootless con override effimero, GCC per race, rete disabilitata e mount read-only dei contratti e degli esempi: PASS, anche dopo l'aggiunta della soglia.
+- `make go ARGS="vet ./..."` e `make go ARGS="build ./..."`: PASS. Build verificata dopo la modifica di produzione; la successiva estensione aggiunge solo configurazione, documentazione e test.
+- Regressioni: history oltre ciascun vecchio limite, streaming e non-streaming, ordine e argomenti dei tool, compact e coda lunga, copie profonde, compact disabilitato/fallito/vuoto, ammissione allegati oltre 256 KiB e rifiuto esplicito per finestra del membro. Il vecchio test del laboratorio è adattato al builder con copertura conservata del caso piccolo e casi aggiuntivi, non indebolito.
+- Nuovi test di configurazione: soglia non impostata, vuota, `0.8` e `0.65`; override letto da `NewRuntime` e trigger effettivo differente sulla stessa history. Render Compose indipendente, con ambiente ripulito e senza stampare segreti: rispettivamente `0.8`, `0.8`, `0.8`, `0.65`.
+- Coverage indipendente delle tre righe eseguibili di produzione aggiunte o modificate: 3/3, 100%. Copertura complessiva dei package: orchestrator 90.9%, laboratorio 66.0%, distinta dalla copertura del delta. Documentazione e mapping Compose: coverage N/A, con lint e verifica semantica dell'interpolazione.
+- `markdownlint --disable MD013` sui documenti di prodotto, verifica link relativi della direttiva e `git diff --check`: PASS. Per questo record storico, lint con `MD024` disabilitato perché lo schema operativo ripete le stesse sottosezioni per ciascun aggiornamento datato. Prima della chiusura sono passati sia il giudizio di qualità sia la review di sicurezza, inclusa l'estensione della soglia. Manifest finale di 11 file SHA-256 `48bad244b614d61af03d9095d36b9eb9825541c2378b307b9b4f081f38dda8b4`, ricontrollato senza drift; questo record operativo è escluso dai gate.
+- Evidenze locali in `/tmp/envai-context-check/`: `final-leader-verification.log`, `final-leader-coverage.out`, `leader-compose-threshold.json` e `final-leader-manifest.json`. Rimosse immagini di verifica, volumi cache e ogni risorsa del progetto Compose effimero; nessun container, volume o network del task rimane.

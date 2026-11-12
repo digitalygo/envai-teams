@@ -385,7 +385,7 @@ Attiva con `WIKI_ENABLED=true`. Con la wiki attiva il gateway rifiuta l'avvio se
 | `SUBAGENT_DEPTH` | No | `1` | Profondità massima dei subagent |
 | `EXECUTION_SIGNING_KEK` | Sì | vuoto | KEK per la firma dei client tool (PHP e Go, stesso valore) |
 | `CHAT_CONTEXT_WINDOW_TOKENS` | No | `128000` | Finestra di contesto per la compattazione |
-| `CHAT_COMPACTION_THRESHOLD` | No | `0.8` | Frazione della finestra che fa scattare la compattazione |
+| `CHAT_COMPACTION_THRESHOLD` | No | `0.8` | Frazione `(0, 1]` della finestra che fa scattare la compattazione. In Compose è `${CHAT_COMPACTION_THRESHOLD:-0.8}`: esportarla nell'ambiente della shell o del deployment e ricreare il gateway (`make gateway`) |
 | `CHAT_IDLE_EVICT` | No | `24h` | Inattività prima dell'espulsione di una chat dalla memoria |
 | `CHAT_TRACE_QUEUE` | No | `4096` | Capacità coda trace (valori `> 0`) |
 | `CHAT_TRACE_FLUSH_INTERVAL` | No | `250ms` | Intervallo di flush trace |
