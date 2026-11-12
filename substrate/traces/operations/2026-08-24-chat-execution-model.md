@@ -3,6 +3,10 @@ status: completed
 created_at: 2026-08-24
 updated_at: 2026-11-12
 files_edited:
+  - apps/execution-plane/internal/auth/stream_reauthorization_test.go
+  - apps/execution-plane/internal/chat/compact_test.go
+  - apps/execution-plane/internal/gateway/cron_test.go
+  - apps/execution-plane/internal/gateway/restore_test.go
   - apps/control-plane/substrate/directives/streaming/DRC-envai-aaas-chat-execution-model.md
   - apps/execution-plane/internal/lab/constants.go
   - apps/execution-plane/internal/lab/parent.go
@@ -251,3 +255,35 @@ Il parser della soglia esisteva già: viene collegato a Compose, non riscritto. 
 - Coverage indipendente delle tre righe eseguibili di produzione aggiunte o modificate: 3/3, 100%. Copertura complessiva dei package: orchestrator 90.9%, laboratorio 66.0%, distinta dalla copertura del delta. Documentazione e mapping Compose: coverage N/A, con lint e verifica semantica dell'interpolazione.
 - `markdownlint --disable MD013` sui documenti di prodotto, verifica link relativi della direttiva e `git diff --check`: PASS. Per questo record storico, lint con `MD024` disabilitato perché lo schema operativo ripete le stesse sottosezioni per ciascun aggiornamento datato. Prima della chiusura sono passati sia il giudizio di qualità sia la review di sicurezza, inclusa l'estensione della soglia. Manifest finale di 11 file SHA-256 `48bad244b614d61af03d9095d36b9eb9825541c2378b307b9b4f081f38dda8b4`, ricontrollato senza drift; questo record operativo è escluso dai gate.
 - Evidenze locali in `/tmp/envai-context-check/`: `final-leader-verification.log`, `final-leader-coverage.out`, `leader-compose-threshold.json` e `final-leader-manifest.json`. Rimosse immagini di verifica, volumi cache e ogni risorsa del progetto Compose effimero; nessun container, volume o network del task rimane.
+
+### Follow-up 2026-11-12: soglia Compose al dieci percento
+
+Dopo il commit e push `278945b`, l'utente ha chiesto di aggiornare il branch corrente e impostare la soglia al 10%. Il branch `feature/user-company-projects` è avanzato in fast-forward a `1a5dc285f4fb1c7caf9489e1f62b9a9f7c7d7482`, che risolve la finestra dal modello selezionato; le modifiche remote sono preservate e diventano la nuova baseline.
+
+Il solo cambiamento operativo è il fallback `CHAT_COMPACTION_THRESHOLD` del gateway in `compose.yaml`, da `0.8` a `0.1`, mantenendo gli override espliciti. Le due righe dei riferimenti di configurazione distinguono il fallback Go invariato `0.8` dal fallback Compose `0.1`. `.env` resta riservato ai segreti e non viene modificato; la chiave non era presente né nel suo contenuto né nell'ambiente della shell.
+
+Verifica indipendente: il render Compose con variabile assente, vuota, `0.1` e `0.65` restituisce rispettivamente `0.1`, `0.1`, `0.1` e `0.65`; il render della configurazione locale effettiva restituisce `0.1`. Stampato soltanto quel valore, mai la configurazione contenente segreti. Lint Markdown, `git diff --check` e quality gate: PASS. Test eseguibili e coverage N/A per il delta di sola configurazione e documentazione; il comportamento dell'interpolazione è verificato staticamente. Nessuna nuova superficie di sicurezza: invariati segreti, privilegi, confini di autorizzazione e rete. Non sono stati avviati container, modificati test o codice, né eseguiti riavvii, commit o push per questo follow-up; l'applicazione del valore a un gateway già avviato richiede la sua ricreazione.
+
+### Gateway recreation requested: preflight blocked
+
+L'utente ha poi autorizzato la ricreazione del gateway locale per provarlo. Il target verificato è `envai-console-demo-20261022-gateway` su Docker, non il Compose di sviluppo su Podman. Il profilo privato conserva immagini fissate, credenziali e l'hotfix Apache dei servizi PHP: il semplice riavvio del vecchio profilo non attiverebbe né il nuovo codice né la soglia.
+
+Preparata una copia dei sorgenti tracciati di `1a5dc28` e compilata l'immagine candidata `sha256:2c50eb4acd5a88d5dbf25f2dde2053d09feab1e3ca983f55b707c1b7010a0ae0`, con un overlay limitato all'immagine gateway e a `CHAT_COMPACTION_THRESHOLD=0.1`, in `~/.cache/envai-gateway-compaction-20261112/`. Nessun servizio esistente è stato fermato, ricreato o riavviato.
+
+Il preflight dei test è fallito nei package `internal/chat` e `internal/gateway`; orchestrator e chatcontext passano. L'analisi in sola lettura conferma che i resolver fake di chat, restore gateway e cron gateway non implementano `ModelContextWindow`, ora richiesto dal commit ricevuto, mentre il resolver PostgreSQL di produzione lo implementa. I test falliscono prima della chiamata provider. Una prima omissione dei mount dei contratti nel contenitore di test è stata distinta dalle successive failure dei resolver, non nascosta come successo. Restano da correggere e verificare le fixture prima dei gate e dell'applicazione; nessuna correzione ai test o al runtime è stata effettuata senza estendere l'ambito autorizzato.
+
+Il gateway precedente `4d06f20aab3e` resta attivo e healthy. Nessun container di test del nuovo progetto risulta presente. I log diagnostici sono `/tmp/envai-compaction-test.log` e `/tmp/envai-compaction-test-retry.log`. L'immagine e il profilo preparati sono soltanto candidati non applicati; il target `compaction-apply` non è stato eseguito e non costituisce una procedura già approvata o verificata. Servono autorizzazione alla correzione delle fixture, nuova verifica indipendente, controlli preflight aggiornati e gate prima della ricreazione.
+
+### Gateway recreation completed after fixture approval
+
+L'utente ha autorizzato la correzione dei mock e la successiva ricreazione. Sei file di test nei package chat, gateway, ATP e auth ora forniscono `ModelContextWindow`; le fixture di compaction mantengono le finestre da 40 e 60 token attraverso il resolver del modello. Nessuna assertion, caso, timeout o comportamento di produzione è stato modificato, eliminato o disabilitato.
+
+Il parent ha rieseguito indipendentemente l'intera suite Go con `-race -count=1` e `go vet ./...` tramite root Make, sulla copia dei sorgenti con i sei test corretti, Go 1.26.10 e rete disabilitata: PASS. I 228 file non-test esportati, incluso il Dockerfile, corrispondono al commit `1a5dc28`; l'immagine candidata già compilata non richiede modifiche per le sole fixture. Coverage del delta di produzione N/A: nessuna riga eseguibile di produzione aggiunta o modificata. Le fixture sono esercitate dai test completi senza indebolirli.
+
+Prima dell'applicazione sono stati verificati manifest di 14 file, identità del vecchio gateway, profilo completo, uguaglianza in memoria dell'ambiente effettivo salvo la soglia, isolamento, risorse e continuità degli altri undici servizi. Query in transazione read-only hanno confermato zero turni attivi e zero invocazioni in corso, accesso del ruolo gateway a `models.context_length` e finestre positive per i modelli testuali disponibili. Quality gate e security review focalizzata: PASS. Nessun valore o fingerprint di segreto è stato scritto nelle evidenze.
+
+Il comando root Make con l'include privato `~/.cache/envai-gateway-compaction-20261112/task.mk`, target `compaction-apply`, ha eseguito soltanto `up -d --no-deps --no-build --pull never --force-recreate --wait --wait-timeout 180 gateway`, terminando con exit 0. Nuovo container `228881346cf49784d329d5c27e7b1540239c0718b50c614311de2a72c7d644c2`, immagine `sha256:2c50eb4acd5a88d5dbf25f2dde2053d09feab1e3ca983f55b707c1b7010a0ae0`, ambiente effettivo `CHAT_COMPACTION_THRESHOLD=0.1`.
+
+Il postflight indipendente conferma health HTTP 200, stato healthy, ambiente conforme al candidato, isolamento e limiti invariati e identità, immagini, avvii e configurazioni dei restanti 11 servizi invariati. Conservati l'hotfix Apache, l'immagine gateway precedente e gli alias privati esistenti. Il nuovo profilo gateway specifico resta nella cartella del task: gli alias storici non sono stati riscritti e non vanno considerati aggiornati al nuovo pin. Il gateway richiesto resta acceso per il test dell'utente; non è stata inviata alcuna conversazione o chiamata provider a pagamento.
+
+Evidenze: `/tmp/envai-compaction-leader-verification.log`, `/tmp/envai-compaction-apply-manifest.json`, `/tmp/envai-compaction-leader-pre-apply.json` e `/tmp/envai-compaction-leader-postflight.json`. Rimosse le due nuove immagini del tooling test/race; nessun container o network di test del task resta presente. La sola cache `~/.cache/envai-gateway-compaction-20261112/go-cache` resta su disco: è stata creata dal tooling Docker con proprietario root, non è montata da container e non è stata rimossa tramite sudo, chown o modifica dei privilegi. Conservati sorgenti congelati e profilo per riproducibilità. Nessuna migration, grant, seeder, reset, modifica credenziali, commit o push è stata eseguita in questa fase.
