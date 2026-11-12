@@ -164,8 +164,7 @@ type decisionWireRequest struct {
 
 type decisionProviderRouting struct {
 	openrouter.ProviderRouting
-	MaxPrice *decisionProviderMaxPrice          `json:"max_price,omitempty"`
-	Options  map[string]decisionProviderOptions `json:"options,omitempty"`
+	MaxPrice *decisionProviderMaxPrice `json:"max_price,omitempty"`
 }
 
 type decisionProviderMaxPrice struct {
@@ -175,18 +174,11 @@ type decisionProviderMaxPrice struct {
 	Image      string `json:"image,omitempty"`
 }
 
-type decisionProviderOptions struct {
-	MaxTokens int `json:"max_tokens"`
-}
-
 var errDecisionSpendBound = errors.New("invalid spend bound from billing reservation")
 
 func applyDecisionSpendBounds(wire *decisionWireRequest, reservation billing.Reservation) error {
 	if reservation.ReservationID == "" {
 		return nil
-	}
-	if reservation.MaxTokens <= 0 {
-		return errDecisionSpendBound
 	}
 	rates, err := reservation.MaxPrice.Rates()
 	if err != nil {
@@ -194,10 +186,6 @@ func applyDecisionSpendBounds(wire *decisionWireRequest, reservation billing.Res
 	}
 	if !rates.Empty() && (rates.Prompt.Empty() || rates.Completion.Empty() || rates.Request.Empty()) {
 		return errDecisionSpendBound
-	}
-	options := make(map[string]decisionProviderOptions, len(wire.Provider.Only))
-	for _, provider := range wire.Provider.Only {
-		options[provider] = decisionProviderOptions{MaxTokens: reservation.MaxTokens}
 	}
 	if rates.Empty() {
 		wire.Provider.MaxPrice = nil
@@ -211,6 +199,5 @@ func applyDecisionSpendBounds(wire *decisionWireRequest, reservation billing.Res
 	}
 	require := true
 	wire.Provider.RequireParameters = &require
-	wire.Provider.Options = options
 	return nil
 }

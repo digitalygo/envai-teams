@@ -6003,9 +6003,11 @@ paths:
       summary: Reserve a billing hold
       description: 'Internal service-to-service reservation of the quoted maximum for one source-bound paid step.
         The request carries the source provenance and, when the caller holds one, the journal claim pair captured
-        from the active lease. An LLM reservation answers with canonical per-million rates and a positive token
-        bound; a tool reservation answers `max_tokens` 0 and an empty `max_price` object, and only a Sprite
-        reservation carries `tool_limits`. `max_amount` is the EUR hold, never a budget total. The claim pair is
+        from the active lease. An LLM reservation answers with canonical per-million rates and the required legacy
+        `max_tokens` field; a tool reservation answers `max_tokens` 0 and an empty `max_price` object, and only a Sprite
+        reservation carries `tool_limits`. Current Go OpenRouter Chat, ChatStream, and wiki Decisions clients decode but
+        ignore the legacy field and send no automatic output cap or replacement token parameter. PHP quote producer rules
+        remain unchanged for older peers. `max_amount` is the EUR hold, never a budget total. The claim pair is
         stored on the reservation and must be repeated exactly at settlement and release, even after the lease
         expires or the key is revoked. A quote or budget refusal creates no reservation and invents no amount.
         The route is marked `x-internal`, is not part of the public `/api/v1` surface, and is never authorized by a
@@ -10025,9 +10027,11 @@ components:
     InternalBillingReservation:
       type: object
       description: 'Successful reserve response data for one source-bound paid step. An LLM reservation carries the
-        canonical per-million rates and a positive token bound. A tool reservation, including Exa and Sprite, carries
-        `max_tokens` 0 and an empty `max_price` object; only a Sprite reservation also carries `tool_limits`. The EUR
-        `max_amount` is the hold, not a customer budget total.
+        canonical per-million rates and the required legacy `max_tokens` field. A tool reservation, including Exa and Sprite, carries
+        `max_tokens` 0 and an empty `max_price` object; only a Sprite reservation also carries `tool_limits`. Current Go
+        OpenRouter Chat, ChatStream, and wiki Decisions clients decode but ignore `max_tokens`; the field is retained for older
+        peers and is not sent to the provider by current Go, which adds no replacement token parameter. PHP quote producer rules
+        remain unchanged. The EUR `max_amount` is the hold, not a customer budget total.
 
         '
       additionalProperties: false
@@ -10053,7 +10057,9 @@ components:
         max_tokens:
           type: integer
           minimum: 0
-          description: 'LLM completion token bound. Tool reservations return 0 and use unit prices instead.
+          description: 'Legacy LLM completion token bound retained for older peers. Tool reservations return 0 and use unit
+            prices instead. Current Go OpenRouter clients decode but ignore this value and do not send it or a replacement token
+            parameter to the provider.
 
             '
         max_price:

@@ -1,8 +1,11 @@
 ---
 status: completed
 created_at: 2026-10-30
-updated_at: 2026-11-01
+updated_at: 2026-11-12
 files_edited:
+  - apps/execution-plane/internal/billing/env101_cross_plane_integration_test.go
+  - apps/execution-plane/internal/orchestrator/wire_output_caps_test.go
+  - docs/wiki.md
   - apps/control-plane/app/Console/Commands/ComputeModelMedians.php
   - apps/control-plane/app/Services/Billing/ModelCostMedianService.php
   - apps/control-plane/routes/console.php
@@ -364,6 +367,7 @@ files_edited:
   - packages/contracts/billing-quote.json
   - packages/contracts/billing-service-payloads.json
 rationale:
+  - On 2026-11-12, remove the user-rejected billing output-token cap from Go provider requests without changing median reservations, credit admission, price controls, or actual-cost settlement.
   - On 2026-11-01, correct the first published billing commit's console formatting and five Go lint findings without changing financial or authorization behavior.
   - On 2026-11-01, remove redundant payment UI explanations and Stripe Tax branding and hide reserved credit in the company page, without changing internal holds, tax computation or financial consent.
   - On 2026-11-01, replace theoretical maximum LLM holds with pure model-median actual request costs or a 1 EUR fallback, retaining distributed PostgreSQL reservation and full actual settlement under the explicitly accepted overage risk.
@@ -371,6 +375,7 @@ rationale:
   - Apply the user-confirmed ENVAS-22 decision that a USD cost number becomes the same EUR number with no FX and no consumption margin.
   - Keep every financial surface implemented but inactive by default; real activation needs separate operator approval.
 supporting_docs:
+  - substrate/traces/operations/2026-08-24-chat-execution-model.md
   - substrate/traces/plans/2026-11-01-model-median-credit-reservations.md
   - substrate/traces/research/2026-10-31-live-billing-without-reservations.md
   - substrate/traces/plans/2026-10-30-company-credit-billing.md
@@ -684,3 +689,47 @@ The standard console-tooling volume set does not mount e2e, explaining why earli
 - Initial private test execution failed before any test ran because temporary binaries could not execute. The failure log is retained; only the private Go tmpfs was corrected to permit execution and all checks were rerun. A whole-worktree lint also found four unrelated problems exclusively in ignored tmp/coding-load-live-20261014 scratch programs. The parent independently verified that all versioned Go packages live in cmd and internal and linted both trees, matching a clean CI checkout; no source, test, exclusion or CI setting was changed to hide a versioned failure.
 - Independent quality fallback B PASS and focused security primary A PASS. DeepSeek primary quality was skipped for the previously verified session outage. Six tested and reviewed file hashes match manifest `866b51c6223176b432707afa061dd25668fbdd484d42137d7e09d010886a55a7`; logs, coverage and manifest are private under /home/lorenzo/.cache/envai-billing-ci-20261101. The quality input initially requested exact authority paths; supplying the full named inputs resolved that clarification without changing code or requirements.
 - Parent removed only the owned test containers, PostgreSQL volume and network via root Make, verified no task container remains and confirmed ten demo services healthy. No payment, provider call, application-data reset, migration on the demo, credential change or application deployment was performed. Fresh publication checks belong to the existing [draft pull request 53](https://github.com/digitalygo/envai-teams/pull/53); local results above are independent of the earlier failed run. Documentation closure is static-only, tests and coverage N/A.
+
+## Update 2026-11-12: omit automatic provider output caps
+
+### Summary of changes
+
+The user explicitly requested removal of the billing-injected output cap and confirmed updating the [billing directive](../../../apps/control-plane/substrate/directives/billing/DRC-company-credit-and-spend-limits.md). Go OpenRouter Chat, ChatStream and Decisions requests now omit automatic `max_tokens`, including the Decisions per-provider options map. No replacement token field, hidden default, per-agent setting or history truncation is introduced.
+
+### Technical reasoning
+
+A read-only diagnosis of the reported chat found a provider rejection when compaction sent 26,638 input tokens with a 235,929-token maximum output against a 262,144-token context window. The PHP quote used the catalog output maximum without subtracting the input, and Go copied it into the provider request. The user chose omission rather than a replacement ceiling. The shared clients cover orchestrator, subagents, compaction, title generation and managed wiki calls.
+
+The change supersedes the earlier statement that provider token constraints remain unchanged, not the median-hold policy. The required internal reservation field `max_tokens`, its PHP calculation and validation, the Go decoder and the billing quote fixture remain intact for older peers. Current Go ignores the decoded value, including zero, negative or very large values, instead of using it to constrain or reject outbound requests. This compatibility choice avoids a coordinated PHP rollout or schema change; it does not claim that PHP admission stopped reading legacy catalog bounds.
+
+### Impact assessment
+
+- Production changes are limited to three Go files: `orchestrator/provider_usage.go`, `orchestrator/openrouter.go` and `decisions/openrouter.go`. Median or fallback reservations, atomic wallet/project/key admission, valid optional `max_price`, trusted provider routing, `require_parameters`, no-call release proof, actual settlement and unknown-outcome handling remain unchanged.
+- Shared OpenAPI copies change descriptions only and remain byte-identical. Required fields, types, bounds and the internal fixture are unchanged. The directive, billing guide and wiki guide distinguish the legacy response field from provider-wire behavior.
+- The provider's own defaults and hard limits still apply. Omission is not unlimited output or proof that every real provider request succeeds. The median hold remains an estimate, not a guaranteed maximum final charge.
+- Baseline is `1a5dc285f4fb1c7caf9489e1f62b9a9f7c7d7482` on the previously approved feature branch. All ten pre-existing modified files, including the model-window test repair and ten-percent Compose threshold, remain byte-identical to the slice baseline. Untracked telemetry and the load-test binary are preserved.
+- No PHP code, database, migration, grant, credential, public agent configuration or laboratory output-cap configuration changed. No application deployment, live provider call, failed-chat replay, payment, commit or push was performed. The running local gateway still uses its prior image and needs a separately applied rebuild to expose this source change.
+
+### Validation steps
+
+- Independently ran full Go tests with `-race -count=1`, scoped race coverage, `go vet ./...`, `go build ./...` and compile-only live-tagged suites through root Make in Podman with Go 1.26.10, read-only source/contracts/examples and networking disabled during execution: PASS.
+- Regression cases capture the actual HTTP wire for Chat, ChatStream and Decisions with valid, absent and malformed price bounds and negative, zero, 235,929 and large legacy caps. They assert field absence rather than zero, preserve exact messages and tools, and retain denial, no-call release, release failure, missing-proof and actual-settlement checks. A large compaction test verifies full input, one compaction plus one parent request, and both settlements without an output cap.
+- Existing cap assertions were adapted to the approved behavior; unrelated financial assertions were retained. No test was deleted or disabled to make the suite pass. The ENV101 real-database cross-plane scenario was compiled but not executed; PHP runtime and live provider behavior are not claimed from these tests.
+- The one modified executable production line is covered; all three statements in intersecting Go coverage blocks are covered, 100%. Both spend-bound functions retain 100% function coverage. Other production changes remove wire fields or code. Documentation and description-only schema edits have coverage N/A.
+- Parsed OpenAPI is semantically identical to HEAD after excluding descriptions; both copies match byte-for-byte. Markdown lint with MD013 disabled and whitespace checks pass. Three pre-existing billing-guide links to moved console pages remain out-of-scope signals; no new broken link was introduced.
+- Independent quality and focused security reviews return PASS on the 15-file manifest `7233163ad677f03d9adb006c7d8661a965e9f0ea7885158dd4799f67a50a4c04`, rechecked without drift. Evidence is retained under `/tmp/envai-remove-output-cap-verify-BBeUfE/`, especially `logs/leader-verification.log`, `out/leader.cover`, `leader-manifest.json` and `leader-delta-coverage.json`.
+- Removed the task's Podman tooling image and both cache volumes; no task containers remain. Frozen source and diagnostic artifacts are retained. The requested Docker demo gateway `228881346cf4` remains running and healthy without any lifecycle change from this slice.
+
+### Follow-up: authorized local gateway update
+
+The user subsequently requested updating the gateway. A new private profile in `~/.cache/envai-gateway-output-cap-20261112/` builds only the gateway from a clean tracked export plus the three reviewed production Go files. The leader independently compared all 228 non-test files with the reviewed working tree. The revision label identifies baseline `1a5dc28` plus output-cap manifest `7233163a`, rather than claiming the uncommitted fix is a pure Git commit.
+
+The final overlay changes only the image on the previous complete private runtime profile. The compaction threshold remains `0.1`; PHP, its Apache hotfix, the databases, billing settings, credentials, mounts, ports, networks and security controls are preserved. The independent cached build regenerated the BuildKit attestation/index identity, so the candidate pin was refreshed and reverified before review; the superseded candidate was never deployed. The final pin is `sha256:0491b5867bf0174cd7aa766b3ea06712221120913e2f51f9e1ca5e960cce4e93`.
+
+Fresh operational quality and security reviews passed the three private static files, with the previous source gate unchanged. Preflight required unchanged source/profile hashes, exact target and eleven non-target identities, full effective-environment equality checked only in memory, unchanged isolation and resources, and zero running turns and in-flight invocations in a read-only transaction. The first apply delegation stopped before lifecycle because it compared an unset Compose entrypoint to the live inherited entrypoint. The parent independently confirmed the candidate image's entrypoint, command, user and working directory match the live values; the fallback completed the corrected effective-configuration check without changing any source or runtime configuration.
+
+The authorized root Make `output-cap-apply` target then ran once with `up -d --no-deps --no-build --pull never --force-recreate --wait --wait-timeout 180 gateway`, exit 0. Container `2ccb63980be524cbc37cce697207dca19ca17d4aa438bb8a4d2b2d24c1b7702b` now runs the final pinned image. Independent parent postflight confirms Docker healthy, direct HTTP health 200, threshold `0.1`, matching effective environment and image defaults, unchanged hardening/resources, and exact continuity of all eleven non-target services. The former gateway image `2c50eb4a` remains available; old private aliases and profiles are not rewritten, so the new task-specific profile is the reproducible gateway update path.
+
+No migration, grant, seeder, reset, credential change, PHP recreation, automatic rollback, paid provider call, failed-chat replay, commit or push occurred. Health checks and verified image provenance prove deployment of the reviewed code, not successful paid inference with provider defaults. The gateway is intentionally left running for the user. No temporary build-project container remains.
+
+Operational evidence: `/tmp/envai-output-cap-leader-build.log`, `/tmp/envai-output-cap-deployment-manifest.json`, `/tmp/envai-output-cap-final-preflight.json`, `/tmp/envai-output-cap-pre-apply.json`, `/tmp/envai-output-cap-apply-result.json` and `/tmp/envai-output-cap-leader-postflight.json`. The one-shot fallback command launcher is retained at `/tmp/envai-output-cap-apply-fallback.py`; it is not an installed reusable operator. This follow-up changes an image pin and operational state, not executable repository code; additional code coverage is N/A, with the prior source tests and fresh build/configuration/lifecycle checks as evidence.

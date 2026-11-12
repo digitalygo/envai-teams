@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -191,7 +192,7 @@ func TestOpenRouterRealLedgerUsesBoundOperationAndSettlesHeldReservation(t *test
 					}
 					w.Header().Set("Content-Type", "application/json")
 					if call.path == "/internal/v1/billing/reservations" {
-						_, _ = w.Write([]byte(`{"data":{"reservation_id":"bres_01ARZ3NDEKTSV4RRFFQ69G5FAV","max_amount":"0.003000000000","currency":"EUR","max_tokens":64,"max_price":{"prompt":1,"completion":4,"request":0},"status":"held"}}`))
+						_, _ = w.Write([]byte(`{"data":{"reservation_id":"bres_01ARZ3NDEKTSV4RRFFQ69G5FAV","max_amount":"0.003000000000","currency":"EUR","max_tokens":235929,"max_price":{"prompt":1,"completion":4,"request":0},"status":"held"}}`))
 						return
 					}
 					_, _ = w.Write([]byte(`{"data":{"reservation_id":"bres_01ARZ3NDEKTSV4RRFFQ69G5FAV","status":"settled","notices":[]}}`))
@@ -313,9 +314,7 @@ func TestOpenRouterRealLedgerUsesBoundOperationAndSettlesHeldReservation(t *test
 				if capturedProviderCalls != 1 {
 					t.Fatalf("provider calls = %d, want exactly one", capturedProviderCalls)
 				}
-				if outbound["max_tokens"] != float64(64) {
-					t.Fatalf("provider max_tokens = %v, want 64 from the held reservation", outbound["max_tokens"])
-				}
+				assertNoAutomaticTokenBounds(t, outbound)
 				providerRouting, ok := outbound["provider"].(map[string]any)
 				if !ok {
 					t.Fatalf("provider routing = %v, want billing spend bounds", outbound["provider"])
@@ -367,7 +366,7 @@ func TestOpenRouterRealLedgerOmitsAbsentPriceBoundsForChatAndStream(t *testing.T
 				}
 				w.Header().Set("Content-Type", "application/json")
 				if call.path == "/internal/v1/billing/reservations" {
-					_, _ = w.Write([]byte(`{"data":{"reservation_id":"bres_01ARZ3NDEKTSV4RRFFQ69G5FAV","max_amount":"0.003000000000","currency":"EUR","max_tokens":64,"max_price":{},"status":"held"}}`))
+					_, _ = w.Write([]byte(`{"data":{"reservation_id":"bres_01ARZ3NDEKTSV4RRFFQ69G5FAV","max_amount":"0.003000000000","currency":"EUR","max_tokens":0,"max_price":{},"status":"held"}}`))
 					return
 				}
 				_, _ = w.Write([]byte(`{"data":{"reservation_id":"bres_01ARZ3NDEKTSV4RRFFQ69G5FAV","status":"settled","notices":[]}}`))
@@ -436,9 +435,7 @@ func TestOpenRouterRealLedgerOmitsAbsentPriceBoundsForChatAndStream(t *testing.T
 			if capturedProviderCalls != 1 {
 				t.Fatalf("provider calls = %d, want exactly one", capturedProviderCalls)
 			}
-			if outbound["max_tokens"] != float64(64) {
-				t.Fatalf("provider max_tokens = %v, want 64", outbound["max_tokens"])
-			}
+			assertNoAutomaticTokenBounds(t, outbound)
 			providerRouting, ok := outbound["provider"].(map[string]any)
 			if !ok {
 				t.Fatalf("provider routing = %v", outbound["provider"])
@@ -507,7 +504,7 @@ func TestOpenRouterRealLedgerReleasesIncompletePriceBoundsForChatAndStream(t *te
 				}
 				w.Header().Set("Content-Type", "application/json")
 				if call.path == "/internal/v1/billing/reservations" {
-					_, _ = w.Write([]byte(`{"data":{"reservation_id":"bres_01ARZ3NDEKTSV4RRFFQ69G5FAV","max_amount":"0.003000000000","currency":"EUR","max_tokens":64,"max_price":{"prompt":1},"status":"held"}}`))
+					_, _ = w.Write([]byte(`{"data":{"reservation_id":"bres_01ARZ3NDEKTSV4RRFFQ69G5FAV","max_amount":"0.003000000000","currency":"EUR","max_tokens":0,"max_price":{"prompt":1},"status":"held"}}`))
 					return
 				}
 				_, _ = w.Write([]byte(`{"data":{"reservation_id":"bres_01ARZ3NDEKTSV4RRFFQ69G5FAV","status":"released","notices":[]}}`))
@@ -579,7 +576,7 @@ func TestOpenRouterRealLedgerReleasesIncompletePriceBoundsForChatAndStream(t *te
 	}
 }
 
-func TestOpenRouterChatAppliesBoundsAndSettles(t *testing.T) {
+func TestOpenRouterChatOmitsLegacyOutputCapAndSettles(t *testing.T) {
 	var outbound map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&outbound)
@@ -587,23 +584,29 @@ func TestOpenRouterChatAppliesBoundsAndSettles(t *testing.T) {
 	}))
 	defer server.Close()
 
+	messages := []Message{
+		{Role: "system", Content: "previous summary", Compact: true},
+		{Role: "user", Content: "hi"},
+		{Role: "assistant", Content: "", ToolCalls: []ToolCall{{ID: "call_1", Name: "read", Arguments: `{"path":"/a"}`}}},
+		{Role: "tool", Content: "result", ToolCallID: "call_1"},
+	}
+	tools := []Tool{{Name: "delegate_task", Description: "delegate", Parameters: map[string]any{"type": "object"}}}
 	recorder := &fakeMeterRecorder{}
-	ledger := &fakeClientLedger{reservation: billing.Reservation{ReservationID: "bres_01ARZ3NDEKTSV4RRFFQ69G5FAV", MaxAmount: "0.003000000000", Currency: "EUR", MaxTokens: 500, Status: "held", MaxPrice: billing.MaxPrice{Prompt: "1", Completion: "4", Request: "0"}}}
+	ledger := &fakeClientLedger{reservation: billing.Reservation{ReservationID: "bres_01ARZ3NDEKTSV4RRFFQ69G5FAV", MaxAmount: "0.003000000000", Currency: "EUR", MaxTokens: 235929, Status: "held", MaxPrice: billing.MaxPrice{Prompt: "1", Completion: "4", Request: "0"}}}
 	client := NewOpenRouterClient("sk-test", server.URL)
 	client.SetUsageRecorder(recorder, "acc")
 	client.SetBillingLedger(ledger)
 	ctx := meterScopeContext()
 
-	response, err := client.Chat(ctx, "openai/gpt-6-luna", []Message{{Role: "user", Content: "hi"}}, nil)
+	response, err := client.Chat(ctx, "openai/gpt-6-luna", messages, tools)
 	if err != nil {
 		t.Fatalf("chat: %v", err)
 	}
 	if len(ledger.reserved) != 1 || ledger.reserved[0] != "orchestrator" {
 		t.Fatalf("reserved = %v", ledger.reserved)
 	}
-	if outbound["max_tokens"] != float64(500) {
-		t.Fatalf("max_tokens = %v", outbound["max_tokens"])
-	}
+	assertNoAutomaticTokenBounds(t, outbound)
+	assertWirePreservesExactMessagesAndTools(t, outbound, messages, tools)
 	provider, _ := outbound["provider"].(map[string]any)
 	if provider == nil || provider["max_price"] == nil {
 		t.Fatalf("provider routing = %v", outbound["provider"])
@@ -660,41 +663,54 @@ func TestOpenRouterChatDenialBeforeProviderCall(t *testing.T) {
 	}
 }
 
-func TestOpenRouterChatInvalidQuoteAfterReserveReleasesNoCall(t *testing.T) {
-	called := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		called++
-		_, _ = w.Write([]byte(`{}`))
-	}))
-	defer server.Close()
+func TestOpenRouterInvalidQuoteAfterReserveReleasesNoCallForChatAndStream(t *testing.T) {
+	for _, streaming := range []bool{false, true} {
+		transport := "Chat"
+		if streaming {
+			transport = "ChatStream"
+		}
+		t.Run(transport, func(t *testing.T) {
+			called := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called++
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			defer server.Close()
 
-	recorder := &fakeMeterRecorder{}
-	ledger := &fakeClientLedger{reservation: billing.Reservation{ReservationID: "bres_01ARZ3NDEKTSV4RRFFQ69G5FAV", MaxAmount: "0.003000000000", Currency: "EUR", MaxTokens: 500, Status: "held", MaxPrice: billing.MaxPrice{Prompt: "abc", Completion: "4"}}}
-	client := NewOpenRouterClient("sk-test", server.URL)
-	client.SetUsageRecorder(recorder, "acc")
-	client.SetBillingLedger(ledger)
+			recorder := &fakeMeterRecorder{}
+			ledger := &fakeClientLedger{reservation: billing.Reservation{ReservationID: "bres_01ARZ3NDEKTSV4RRFFQ69G5FAV", MaxAmount: "0.003000000000", Currency: "EUR", MaxTokens: 0, Status: "held", MaxPrice: billing.MaxPrice{Prompt: "abc", Completion: "4"}}}
+			client := NewOpenRouterClient("sk-test", server.URL)
+			client.SetUsageRecorder(recorder, "acc")
+			client.SetBillingLedger(ledger)
 
-	_, err := client.Chat(meterScopeContext(), "openai/gpt-6-luna", []Message{{Role: "user", Content: "hi"}}, nil)
-	if !errors.Is(err, errBillingBound) {
-		t.Fatalf("chat error = %v, want errBillingBound", err)
-	}
-	if called != 0 {
-		t.Fatalf("provider called %d times on an invalid held quote", called)
-	}
-	if len(ledger.released) != 1 || ledger.released[0] != "bres_01ARZ3NDEKTSV4RRFFQ69G5FAV" {
-		t.Fatalf("released = %v, want exactly one release with the reservation source proof", ledger.released)
-	}
-	if len(ledger.settled) != 0 {
-		t.Fatalf("settled = %v, want none before any provider call", ledger.settled)
-	}
-	if observed := recorder.lastObservation(); observed.Status != "cancelled" || observed.ErrorCode != "provider_not_submitted" || observed.Cost != nil {
-		t.Fatalf("observation = %+v, want the persisted no-call proof", observed)
+			var err error
+			if streaming {
+				_, err = client.ChatStream(meterScopeContext(), "openai/gpt-6-luna", []Message{{Role: "user", Content: "hi"}}, nil, nil)
+			} else {
+				_, err = client.Chat(meterScopeContext(), "openai/gpt-6-luna", []Message{{Role: "user", Content: "hi"}}, nil)
+			}
+			if !errors.Is(err, errBillingBound) {
+				t.Fatalf("%s error = %v, want errBillingBound", transport, err)
+			}
+			if called != 0 {
+				t.Fatalf("provider called %d times on an invalid held quote", called)
+			}
+			if len(ledger.released) != 1 || ledger.released[0] != "bres_01ARZ3NDEKTSV4RRFFQ69G5FAV" {
+				t.Fatalf("released = %v, want exactly one release with the reservation source proof", ledger.released)
+			}
+			if len(ledger.settled) != 0 {
+				t.Fatalf("settled = %v, want none before any provider call", ledger.settled)
+			}
+			if observed := recorder.lastObservation(); observed.Status != "cancelled" || observed.ErrorCode != "provider_not_submitted" || observed.Cost != nil {
+				t.Fatalf("observation = %+v, want the persisted no-call proof", observed)
+			}
+		})
 	}
 }
 
 func TestOpenRouterChatBoundsReleaseFailureSurfacesWithOriginalError(t *testing.T) {
 	recorder := &fakeMeterRecorder{}
-	ledger := &failingClientReleaseLedger{fakeClientLedger: fakeClientLedger{reservation: billing.Reservation{ReservationID: "bres_01ARZ3NDEKTSV4RRFFQ69G5FAV", MaxAmount: "0.003000000000", Currency: "EUR", MaxTokens: -1, Status: "held", MaxPrice: billing.MaxPrice{Prompt: "1", Completion: "4"}}}}
+	ledger := &failingClientReleaseLedger{fakeClientLedger: fakeClientLedger{reservation: billing.Reservation{ReservationID: "bres_01ARZ3NDEKTSV4RRFFQ69G5FAV", MaxAmount: "0.003000000000", Currency: "EUR", MaxTokens: 0, Status: "held", MaxPrice: billing.MaxPrice{Prompt: "1", Completion: "4"}}}}
 	client := NewOpenRouterClient("sk-test", "http://localhost:1")
 	client.SetUsageRecorder(recorder, "acc")
 	client.SetBillingLedger(ledger)
@@ -710,7 +726,7 @@ func TestOpenRouterChatBoundsReleaseFailureSurfacesWithOriginalError(t *testing.
 
 func TestOpenRouterChatBoundsNoCallProofFailureKeepsHold(t *testing.T) {
 	recorder := &failingFinishRecorder{}
-	ledger := &fakeClientLedger{reservation: billing.Reservation{ReservationID: "bres_01ARZ3NDEKTSV4RRFFQ69G5FAV", MaxAmount: "0.003000000000", Currency: "EUR", MaxTokens: 0, Status: "held", MaxPrice: billing.MaxPrice{Prompt: "1", Completion: "4"}}}
+	ledger := &fakeClientLedger{reservation: billing.Reservation{ReservationID: "bres_01ARZ3NDEKTSV4RRFFQ69G5FAV", MaxAmount: "0.003000000000", Currency: "EUR", MaxTokens: 0, Status: "held", MaxPrice: billing.MaxPrice{Prompt: "abc", Completion: "4"}}}
 	client := NewOpenRouterClient("sk-test", "http://localhost:1")
 	client.SetUsageRecorder(recorder, "acc")
 	client.SetBillingLedger(ledger)
@@ -745,26 +761,249 @@ func TestOpenRouterChatFailClosedWithoutRecorderWhenEnabled(t *testing.T) {
 	}
 }
 
-func TestOpenRouterChatLegacyWhenBillingDisabled(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"id":"req_1","model":"m","choices":[{"message":{"role":"assistant","content":"ok"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`))
-	}))
-	defer server.Close()
-	var outbound map[string]any
-	server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewDecoder(r.Body).Decode(&outbound)
-		_, _ = w.Write([]byte(`{"id":"req_1","model":"m","choices":[{"message":{"role":"assistant","content":"ok"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`))
-	})
-	client := NewOpenRouterClient("sk-test", server.URL)
-	if _, err := client.Chat(context.Background(), "m", []Message{{Role: "user", Content: "hi"}}, nil); err != nil {
-		t.Fatalf("legacy chat: %v", err)
-	}
-	if _, hasMaxTokens := outbound["max_tokens"]; hasMaxTokens {
-		t.Fatalf("legacy wire carried billing caps: %v", outbound)
-	}
-	if outbound["provider"] != nil {
-		if provider := outbound["provider"].(map[string]any); provider["max_price"] != nil {
-			t.Fatalf("legacy wire carried max_price: %v", provider)
+func TestOpenRouterBillingDisabledOmitOutputCapsForChatAndStream(t *testing.T) {
+	for _, streaming := range []bool{false, true} {
+		transport := "Chat"
+		if streaming {
+			transport = "ChatStream"
 		}
+		t.Run(transport, func(t *testing.T) {
+			var outbound map[string]any
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewDecoder(r.Body).Decode(&outbound)
+				if streaming {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = w.Write([]byte("data: {\"id\":\"stream-request\",\"model\":\"m\",\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}\n\ndata: [DONE]\n\n"))
+					return
+				}
+				_, _ = w.Write([]byte(`{"id":"req_1","model":"m","choices":[{"message":{"role":"assistant","content":"ok"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`))
+			}))
+			defer server.Close()
+
+			client := NewOpenRouterClient("sk-test", server.URL)
+			var err error
+			if streaming {
+				_, err = client.ChatStream(context.Background(), "m", []Message{{Role: "user", Content: "hi"}}, nil, nil)
+			} else {
+				_, err = client.Chat(context.Background(), "m", []Message{{Role: "user", Content: "hi"}}, nil)
+			}
+			if err != nil {
+				t.Fatalf("legacy %s: %v", transport, err)
+			}
+			assertNoAutomaticTokenBounds(t, outbound)
+			if outbound["stream"] != streaming && !(outbound["stream"] == nil && !streaming) {
+				t.Fatalf("stream = %v, want %v", outbound["stream"], streaming)
+			}
+			if provider, ok := outbound["provider"].(map[string]any); ok {
+				if _, ok := provider["max_price"]; ok {
+					t.Fatalf("legacy wire carried max_price: %v", provider)
+				}
+				if _, ok := provider["require_parameters"]; ok {
+					t.Fatalf("legacy wire carried require_parameters: %v", provider)
+				}
+			}
+		})
+	}
+}
+
+func TestOpenRouterChatAndStreamIgnoreLegacyMaxTokensForValidAndAbsentPrices(t *testing.T) {
+	caps := map[string]int{
+		"negative":   -1,
+		"zero":       0,
+		"former cap": 235929,
+		"huge":       int(^uint(0) >> 1),
+	}
+	prices := map[string]billing.MaxPrice{
+		"valid":  {Prompt: "1", Completion: "4", Request: "0"},
+		"absent": {},
+	}
+	messages := []Message{
+		{Role: "system", Content: "previous summary", Compact: true},
+		{Role: "user", Content: "question"},
+		{Role: "assistant", Content: "", ToolCalls: []ToolCall{{ID: "call_1", Name: "read", Arguments: `{"path":"/a"}`}}},
+		{Role: "tool", Content: "result", ToolCallID: "call_1"},
+	}
+	tools := []Tool{{Name: "delegate_task", Description: "delegate", Parameters: map[string]any{"type": "object"}}}
+	for _, streaming := range []bool{false, true} {
+		transport := "Chat"
+		if streaming {
+			transport = "ChatStream"
+		}
+		for capName, legacyCap := range caps {
+			for priceName, maxPrice := range prices {
+				t.Run(transport+"/"+capName+"/"+priceName, func(t *testing.T) {
+					var outbound map[string]any
+					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						_ = json.NewDecoder(r.Body).Decode(&outbound)
+						if streaming {
+							w.Header().Set("Content-Type", "text/event-stream")
+							_, _ = w.Write([]byte("data: {\"id\":\"provider-stream\",\"model\":\"resolved\",\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":3,\"cost\":0.003}}\n\ndata: [DONE]\n\n"))
+							return
+						}
+						_, _ = w.Write([]byte(`{"id":"provider-chat","model":"resolved","choices":[{"message":{"role":"assistant","content":"ok"}}],"usage":{"prompt_tokens":5,"completion_tokens":3,"cost":0.003}}`))
+					}))
+					defer server.Close()
+
+					recorder := &fakeMeterRecorder{}
+					ledger := &fakeClientLedger{reservation: billing.Reservation{ReservationID: "bres_01ARZ3NDEKTSV4RRFFQ69G5FAV", MaxAmount: "0.003000000000", Currency: "EUR", MaxTokens: legacyCap, MaxPrice: maxPrice, Status: "held"}}
+					client := NewOpenRouterClient("sk-fixture", server.URL)
+					client.SetUsageRecorder(recorder, "acc")
+					client.SetBillingLedger(ledger)
+
+					var response ProviderResponse
+					var err error
+					if streaming {
+						response, err = client.ChatStream(meterScopeContext(), "model-fixture", messages, tools, nil)
+					} else {
+						response, err = client.Chat(meterScopeContext(), "model-fixture", messages, tools)
+					}
+					if err != nil {
+						t.Fatalf("%s: %v", transport, err)
+					}
+					assertNoAutomaticTokenBounds(t, outbound)
+					assertWirePreservesExactMessagesAndTools(t, outbound, messages, tools)
+					if outbound["stream"] != streaming && !(outbound["stream"] == nil && !streaming) {
+						t.Fatalf("stream = %v, want %v", outbound["stream"], streaming)
+					}
+					provider := outbound["provider"].(map[string]any)
+					if provider["require_parameters"] != true {
+						t.Fatalf("require_parameters = %v, want true", provider["require_parameters"])
+					}
+					only, ok := provider["only"].([]any)
+					if !ok || len(only) == 0 || provider["allow_fallbacks"] != true {
+						t.Fatalf("trusted provider routing changed: %v", provider)
+					}
+					maxPriceWire, hasMaxPrice := provider["max_price"].(map[string]any)
+					if priceName == "valid" {
+						if !hasMaxPrice || maxPriceWire["prompt"] != float64(1) || maxPriceWire["completion"] != float64(4) || maxPriceWire["request"] != float64(0) {
+							t.Fatalf("max_price = %v, want held quote rates 1/4/0", provider["max_price"])
+						}
+					} else if hasMaxPrice {
+						t.Fatalf("max_price = %v, want omitted for absent rates", provider["max_price"])
+					}
+					if len(ledger.reserved) != 1 || ledger.reserved[0] != "orchestrator" {
+						t.Fatalf("reserved = %v, want [orchestrator]", ledger.reserved)
+					}
+					if len(ledger.settled) != 1 || len(ledger.released) != 0 {
+						t.Fatalf("settled=%v released=%v, want one settlement and no release", ledger.settled, ledger.released)
+					}
+					if response.InvocationID == "" || response.PromptTokens != 5 || response.CompletionTokens != 3 || response.CostUSD != 0.003 || len(response.SettlementNotices) != 1 {
+						t.Fatalf("response = %+v", response)
+					}
+					observed := recorder.lastObservation()
+					if observed.Status != "completed" || observed.Cost == nil || *observed.Cost != "0.003000000000" || observed.Currency != "USD" {
+						t.Fatalf("observation = %+v", observed)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestOpenRouterLargeCompactionInputOmitsLegacyCapAndPreservesHistory(t *testing.T) {
+	server, recorder := startRoutingServer(t, func(rec routingRequestRecord) (int, string, string) {
+		if rec.stream {
+			return http.StatusOK, "text/event-stream", sseBody(sseContentChunk("final answer"), sseUsageChunk(5, 3))
+		}
+		return http.StatusOK, "application/json", nonStreamContentBody("compacted summary", 2, 1)
+	})
+
+	team := testTeam(nil)
+	resolver := &fakeResolver{team: team, defaults: map[string]string{RoleOrchestrator: "orch-model", RoleSubagent: "sub-model"}, contextWindow: 262144}
+	ledger := &fakeClientLedger{reservation: billing.Reservation{ReservationID: "bres_01ARZ3NDEKTSV4RRFFQ69G5FAV", MaxAmount: "0.003000000000", Currency: "EUR", MaxTokens: 235929, MaxPrice: billing.MaxPrice{Prompt: "1", Completion: "4", Request: "0"}, Status: "held"}}
+	client := NewOpenRouterClient("sk-compaction", server.URL)
+	client.SetUsageRecorder(&fakeMeterRecorder{}, "acc")
+	client.SetBillingLedger(ledger)
+	rt := newTestRuntime(resolver, client)
+	rt.SetCompaction(CompactionConfig{ContextWindowTokens: 262144, Threshold: 0.5})
+
+	history := make([]Message, 0, 121)
+	for index := 0; index < 120; index++ {
+		role := "assistant"
+		if index%2 == 0 {
+			role = "user"
+		}
+		history = append(history, Message{Role: role, Content: strconv.Itoa(index) + ":" + strings.Repeat("x", 5000)})
+	}
+	history = append(history, Message{Role: "user", Content: "final question"})
+	compactionIndex := lastUserIndex(history)
+	wantCompactionInput := renderConversation(history[:compactionIndex])
+	if len(wantCompactionInput) <= fullHistoryLegacyByteCap {
+		t.Fatalf("compaction input = %d bytes, want above %d", len(wantCompactionInput), fullHistoryLegacyByteCap)
+	}
+
+	buf := &EventBuffer{}
+	completion, err := rt.ExecuteTurn(testCtx(t), testRequest("cht_large_compaction", history...), buf)
+	if err != nil || completion.Status != StatusSucceeded {
+		t.Fatalf("ExecuteTurn() = %+v, %v", completion, err)
+	}
+	events := buf.Events()
+	compacting := eventsOfType(events, EventAgentContextCompacting)
+	if len(compacting) != 1 || compacting[0].Payload["window_tokens"] != 262144 {
+		t.Fatalf("compacting events = %+v, want one at the 262144-token model window", compacting)
+	}
+	if compacted := eventsOfType(events, EventAgentContextCompacted); len(compacted) != 1 {
+		t.Fatalf("compacted events = %d, want 1", len(compacted))
+	}
+
+	requests := recorder.snapshot()
+	if len(requests) != 2 {
+		t.Fatalf("provider requests = %d, want one compaction and one parent", len(requests))
+	}
+	compaction := requests[0]
+	parent := requests[1]
+	if compaction.stream || parent.stream != true {
+		t.Fatalf("provider transports = %v/%v, want non-streaming compaction and streaming parent", compaction.stream, parent.stream)
+	}
+	assertNoAutomaticTokenBounds(t, compaction.body)
+	assertNoAutomaticTokenBounds(t, parent.body)
+	if _, ok := compaction.body["stream"]; ok {
+		t.Fatalf("compaction wire carries stream: %v", compaction.body["stream"])
+	}
+	if _, ok := compaction.body["tools"]; ok {
+		t.Fatalf("compaction wire carries tools: %v", compaction.body["tools"])
+	}
+	compactionMessages, ok := compaction.body["messages"].([]any)
+	if !ok || len(compactionMessages) != 2 {
+		t.Fatalf("compaction messages = %v, want the system prompt and the complete rendered history", compaction.body["messages"])
+	}
+	if first, ok := compactionMessages[0].(map[string]any); !ok || first["content"] != contextCompactionSystemPrompt {
+		t.Fatalf("compaction system prompt = %v", compactionMessages[0])
+	}
+	if rendered, ok := compactionMessages[1].(map[string]any); !ok || rendered["content"] != wantCompactionInput {
+		t.Fatalf("compaction input was truncated or changed")
+	}
+	parentMessages, ok := parent.body["messages"].([]any)
+	if !ok || len(parentMessages) != 3 {
+		t.Fatalf("parent messages = %v, want system prompt, compact, and final question", parent.body["messages"])
+	}
+	if compactMessage, ok := parentMessages[1].(map[string]any); !ok || compactMessage["content"] != "compacted summary" {
+		t.Fatalf("parent compact message = %v", parentMessages[1])
+	}
+	if finalMessage, ok := parentMessages[2].(map[string]any); !ok || finalMessage["content"] != "final question" {
+		t.Fatalf("parent final message = %v", parentMessages[2])
+	}
+	parentTools, ok := parent.body["tools"].([]any)
+	if !ok || len(parentTools) < 2 {
+		t.Fatalf("parent tools = %v, want delegate_task and set_chat_title retained", parent.body["tools"])
+	}
+	for index, name := range []string{"delegate_task", "set_chat_title"} {
+		tool, ok := parentTools[index].(map[string]any)
+		if !ok {
+			t.Fatalf("parent tool %d = %v", index, parentTools[index])
+		}
+		function, ok := tool["function"].(map[string]any)
+		if !ok || function["name"] != name {
+			t.Fatalf("parent tool %d name = %v, want %q", index, function["name"], name)
+		}
+	}
+	if len(ledger.reserved) != 2 || ledger.reserved[0] != "compaction" || ledger.reserved[1] != "orchestrator" {
+		t.Fatalf("reserved operations = %v, want [compaction orchestrator]", ledger.reserved)
+	}
+	if len(ledger.settled) != 2 || len(ledger.released) != 0 {
+		t.Fatalf("settled=%v released=%v, want two settlements and no release", ledger.settled, ledger.released)
+	}
+	if completion.Usage.PromptTokens != 7 || completion.Usage.CompletionTokens != 4 {
+		t.Fatalf("completion usage = %+v, want 7/4 across compaction and parent", completion.Usage)
 	}
 }

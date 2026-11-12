@@ -110,14 +110,12 @@ func applySpendBounds(wire *wireChatRequest, reservation billing.Reservation) er
 		return nil
 	}
 	rates, err := reservation.MaxPrice.Rates()
-	if err != nil || reservation.MaxTokens <= 0 {
+	if err != nil {
 		return errBillingBound
 	}
 	if !rates.Empty() && (rates.Prompt.Empty() || rates.Completion.Empty() || rates.Request.Empty()) {
 		return errBillingBound
 	}
-	maxTokens := reservation.MaxTokens
-	wire.MaxTokens = &maxTokens
 	if wire.Provider == nil {
 		wire.Provider = &openrouter.ProviderRouting{}
 	}

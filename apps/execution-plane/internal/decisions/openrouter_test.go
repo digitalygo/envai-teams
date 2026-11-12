@@ -58,13 +58,18 @@ func TestDecisionsDedicatedWireAndLedger(t *testing.T) {
 		if r.URL.Path != "/api/alpha/decisions" || r.Header.Get("Authorization") != "Bearer fixture-key" {
 			t.Errorf("wrong endpoint/auth")
 		}
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatalf("read decision wire: %v", err)
+		}
 		var wire map[string]json.RawMessage
-		if json.NewDecoder(r.Body).Decode(&wire) != nil {
+		if json.NewDecoder(bytes.NewReader(raw)).Decode(&wire) != nil {
 			t.Fatal("invalid request")
 		}
 		if string(wire["model"]) != `"`+Model+`"` || wire["messages"] != nil || wire["state"] == nil || wire["questions"] == nil {
 			t.Errorf("wrong decision wire: %v", wire)
 		}
+		assertNoDecisionOutputCapFields(t, decodeWireWithNumbers(t, raw))
 		_, _ = io.WriteString(w, goodResponse)
 	}))
 	defer server.Close()
@@ -362,26 +367,36 @@ func (b *decisionBilling) Release(_ context.Context, _ usage.Intent, reservation
 func decisionSpendBoundsReservations() map[string]billing.Reservation {
 	const reservationID = "bres_01ARZ3NDEKTSV4RRFFQ69G5FAV"
 	return map[string]billing.Reservation{
-		"negative tokens":                     {ReservationID: reservationID, MaxAmount: "0.003", Currency: "EUR", MaxTokens: -1, MaxPrice: billing.MaxPrice{Prompt: "1", Completion: "4"}, Status: "held"},
-		"zero tokens with partial rates":      {ReservationID: reservationID, MaxAmount: "0.003", Currency: "EUR", MaxTokens: 0, MaxPrice: billing.MaxPrice{Completion: "0.002000000000"}, Status: "held"},
-		"zero tokens with empty tool rates":   {ReservationID: reservationID, MaxAmount: "0.000000000000", Currency: "EUR", MaxTokens: 0, Status: "held"},
-		"partial prompt rate":                 {ReservationID: reservationID, MaxTokens: 500, MaxPrice: billing.MaxPrice{Prompt: "1"}, Status: "held"},
-		"partial prompt and completion rates": {ReservationID: reservationID, MaxTokens: 500, MaxPrice: billing.MaxPrice{Prompt: "1", Completion: "4"}, Status: "held"},
-		"image only rate":                     {ReservationID: reservationID, MaxTokens: 500, MaxPrice: billing.MaxPrice{Image: "0.01"}, Status: "held"},
-		"garbage rate":                        {ReservationID: reservationID, MaxTokens: 500, MaxPrice: billing.MaxPrice{Prompt: "abc", Completion: "4"}, Status: "held"},
-		"negative rate":                       {ReservationID: reservationID, MaxTokens: 500, MaxPrice: billing.MaxPrice{Prompt: "-1", Completion: "4"}, Status: "held"},
+		"negative cap with malformed prompt":                  {ReservationID: reservationID, MaxAmount: "0.003", Currency: "EUR", MaxTokens: -1, MaxPrice: billing.MaxPrice{Prompt: "abc", Completion: "4", Request: "0"}, Status: "held"},
+		"zero cap with partial rates":                         {ReservationID: reservationID, MaxAmount: "0.003", Currency: "EUR", MaxTokens: 0, MaxPrice: billing.MaxPrice{Completion: "0.002000000000"}, Status: "held"},
+		"zero cap with negative rate":                         {ReservationID: reservationID, MaxAmount: "0.003", Currency: "EUR", MaxTokens: 0, MaxPrice: billing.MaxPrice{Prompt: "-1", Completion: "4", Request: "0"}, Status: "held"},
+		"former cap with partial prompt rate":                 {ReservationID: reservationID, MaxTokens: 235929, MaxPrice: billing.MaxPrice{Prompt: "1"}, Status: "held"},
+		"former cap with partial prompt and completion rates": {ReservationID: reservationID, MaxTokens: 235929, MaxPrice: billing.MaxPrice{Prompt: "1", Completion: "4"}, Status: "held"},
+		"former cap with image only rate":                     {ReservationID: reservationID, MaxTokens: 235929, MaxPrice: billing.MaxPrice{Image: "0.01"}, Status: "held"},
+		"garbage rate":                                        {ReservationID: reservationID, MaxTokens: 500, MaxPrice: billing.MaxPrice{Prompt: "abc", Completion: "4"}, Status: "held"},
+		"negative rate":                                       {ReservationID: reservationID, MaxTokens: 500, MaxPrice: billing.MaxPrice{Prompt: "-1", Completion: "4"}, Status: "held"},
+	}
+}
+
+func decisionIgnoredLegacyCapReservations() map[string]billing.Reservation {
+	const reservationID = "bres_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	return map[string]billing.Reservation{
+		"negative with valid rates":   {ReservationID: reservationID, MaxAmount: "0.003000000000", Currency: "EUR", MaxTokens: -1, MaxPrice: billing.MaxPrice{Prompt: "1", Completion: "4", Request: "0", Image: "0.01"}, Status: "held"},
+		"zero with absent rates":      {ReservationID: reservationID, MaxAmount: "1.000000000000", Currency: "EUR", MaxTokens: 0, Status: "held"},
+		"former cap with valid rates": {ReservationID: reservationID, MaxAmount: "0.003000000000", Currency: "EUR", MaxTokens: 235929, MaxPrice: billing.MaxPrice{Prompt: "1", Completion: "4", Request: "0"}, Status: "held"},
+		"huge with absent rates":      {ReservationID: reservationID, MaxAmount: "1.000000000000", Currency: "EUR", MaxTokens: int(^uint(0) >> 1), Status: "held"},
 	}
 }
 
 func completeDecisionReservation() billing.Reservation {
-	return billing.Reservation{ReservationID: "bres_01ARZ3NDEKTSV4RRFFQ69G5FAV", MaxAmount: "0.003000000000", Currency: "EUR", MaxTokens: 500, MaxPrice: billing.MaxPrice{Prompt: "1", Completion: "4", Request: "0", Image: "0.01"}, Status: "held"}
+	return billing.Reservation{ReservationID: "bres_01ARZ3NDEKTSV4RRFFQ69G5FAV", MaxAmount: "0.003000000000", Currency: "EUR", MaxTokens: 235929, MaxPrice: billing.MaxPrice{Prompt: "1", Completion: "4", Request: "0", Image: "0.01"}, Status: "held"}
 }
 
 func emptyPriceDecisionReservation() billing.Reservation {
-	return billing.Reservation{ReservationID: "bres_01ARZ3NDEKTSV4RRFFQ69G5FAV", MaxAmount: "1.000000000000", Currency: "EUR", MaxTokens: 4096, Status: "held"}
+	return billing.Reservation{ReservationID: "bres_01ARZ3NDEKTSV4RRFFQ69G5FAV", MaxAmount: "1.000000000000", Currency: "EUR", MaxTokens: -1, Status: "held"}
 }
 
-func TestApplyDecisionSpendBoundsCanonicalPassthrough(t *testing.T) {
+func TestApplyDecisionSpendBoundsCanonicalPassthroughOmitsLegacyOutputCap(t *testing.T) {
 	policy := openrouter.ProviderRouting{Only: openrouter.Policy().Only, AllowFallbacks: new(bool)}
 	wire := decisionWireRequest{Model: Model, Provider: decisionProviderRouting{ProviderRouting: policy}}
 	if err := applyDecisionSpendBounds(&wire, completeDecisionReservation()); err != nil {
@@ -401,7 +416,7 @@ func TestApplyDecisionSpendBoundsCanonicalPassthrough(t *testing.T) {
 		t.Fatal(err)
 	}
 	decoded := decodeWireWithNumbers(t, encoded)
-	assertDecisionOptionsCap(t, decoded, 500)
+	assertDecisionWireOmitsOutputCaps(t, decoded)
 	provider, ok := decoded["provider"].(map[string]any)
 	if !ok {
 		t.Fatalf("provider wire = %v", decoded["provider"])
@@ -433,6 +448,7 @@ func TestApplyDecisionSpendBoundsOmitsImageRateWhenAbsent(t *testing.T) {
 		t.Fatal(err)
 	}
 	decoded := decodeWireWithNumbers(t, encoded)
+	assertDecisionWireOmitsOutputCaps(t, decoded)
 	provider, ok := decoded["provider"].(map[string]any)
 	if !ok {
 		t.Fatalf("provider wire = %v", decoded["provider"])
@@ -452,7 +468,7 @@ func TestApplyDecisionSpendBoundsOmitsImageRateWhenAbsent(t *testing.T) {
 	}
 }
 
-func TestApplyDecisionSpendBoundsAllowsEmptyRatesWithOptionsCap(t *testing.T) {
+func TestApplyDecisionSpendBoundsAllowsEmptyRatesWithoutOptionsCap(t *testing.T) {
 	wire := decisionWireRequest{Model: Model, Provider: decisionProviderRouting{ProviderRouting: openrouter.Policy()}}
 	if err := applyDecisionSpendBounds(&wire, emptyPriceDecisionReservation()); err != nil {
 		t.Fatalf("applyDecisionSpendBounds: %v", err)
@@ -468,7 +484,7 @@ func TestApplyDecisionSpendBoundsAllowsEmptyRatesWithOptionsCap(t *testing.T) {
 	if decoded["model"] != Model {
 		t.Fatalf("requested model changed: %v", decoded["model"])
 	}
-	assertDecisionOptionsCap(t, decoded, 4096)
+	assertDecisionWireOmitsOutputCaps(t, decoded)
 	provider, ok := decoded["provider"].(map[string]any)
 	if !ok {
 		t.Fatalf("provider wire = %v", decoded["provider"])
@@ -488,8 +504,46 @@ func TestApplyDecisionSpendBoundsFailClosedOnInvalidReservation(t *testing.T) {
 			if err := applyDecisionSpendBounds(&wire, reservation); !errors.Is(err, errDecisionSpendBound) {
 				t.Fatalf("error = %v, want errDecisionSpendBound", err)
 			}
-			if wire.Provider.MaxPrice != nil || wire.Provider.RequireParameters != nil || wire.Provider.Options != nil {
+			if wire.Provider.MaxPrice != nil || wire.Provider.RequireParameters != nil {
 				t.Fatalf("wire mutated by failed bounds: provider=%+v", wire.Provider)
+			}
+			encoded, err := json.Marshal(wire)
+			if err != nil {
+				t.Fatalf("marshal wire: %v", err)
+			}
+			assertNoDecisionOutputCapFields(t, decodeWireWithNumbers(t, encoded))
+		})
+	}
+}
+
+func TestApplyDecisionSpendBoundsIgnoresLegacyTokenBounds(t *testing.T) {
+	for name, reservation := range decisionIgnoredLegacyCapReservations() {
+		t.Run(name, func(t *testing.T) {
+			allowFallbacks := false
+			policy := openrouter.ProviderRouting{Only: openrouter.TrustedProviders(), Order: []string{"openai"}, AllowFallbacks: &allowFallbacks}
+			wire := decisionWireRequest{Model: Model, Provider: decisionProviderRouting{ProviderRouting: policy}}
+			if err := applyDecisionSpendBounds(&wire, reservation); err != nil {
+				t.Fatalf("applyDecisionSpendBounds with legacy cap %d: %v", reservation.MaxTokens, err)
+			}
+			encoded, err := json.Marshal(wire)
+			if err != nil {
+				t.Fatalf("marshal wire: %v", err)
+			}
+			decoded := decodeWireWithNumbers(t, encoded)
+			assertDecisionWireOmitsOutputCaps(t, decoded)
+			provider := decoded["provider"].(map[string]any)
+			if provider["require_parameters"] != true {
+				t.Fatalf("require_parameters = %v, want true", provider["require_parameters"])
+			}
+			order, ok := provider["order"].([]any)
+			if !ok || len(order) != 1 || order[0] != "openai" {
+				t.Fatalf("provider.order = %v, want [openai]", provider["order"])
+			}
+			if provider["allow_fallbacks"] != false {
+				t.Fatalf("provider.allow_fallbacks = %v, want false", provider["allow_fallbacks"])
+			}
+			if _, hasMaxPrice := provider["max_price"]; hasMaxPrice != (reservation.MaxPrice != (billing.MaxPrice{})) {
+				t.Fatalf("max_price presence = %v, want rates %+v", hasMaxPrice, reservation.MaxPrice)
 			}
 		})
 	}
@@ -500,9 +554,14 @@ func TestApplyDecisionSpendBoundsDisabledLegacy(t *testing.T) {
 	if err := applyDecisionSpendBounds(&wire, billing.Reservation{}); err != nil {
 		t.Fatalf("applyDecisionSpendBounds: %v", err)
 	}
-	if wire.Provider.MaxPrice != nil || wire.Provider.RequireParameters != nil || wire.Provider.Options != nil {
+	if wire.Provider.MaxPrice != nil || wire.Provider.RequireParameters != nil {
 		t.Fatal("empty reservation changed the wire")
 	}
+	encoded, err := json.Marshal(wire)
+	if err != nil {
+		t.Fatalf("marshal wire: %v", err)
+	}
+	assertNoDecisionOutputCapFields(t, decodeWireWithNumbers(t, encoded))
 }
 
 func TestDecisionsReservationBoundsOnWireAndSettlement(t *testing.T) {
@@ -521,7 +580,7 @@ func TestDecisionsReservationBoundsOnWireAndSettlement(t *testing.T) {
 		t.Fatal(err)
 	}
 	wire := decodeWireWithNumbers(t, <-wireCh)
-	assertDecisionOptionsCap(t, wire, 500)
+	assertDecisionWireOmitsOutputCaps(t, wire)
 	provider, ok := wire["provider"].(map[string]any)
 	if !ok {
 		t.Fatalf("provider wire = %v", wire["provider"])
@@ -557,7 +616,7 @@ func TestDecisionsReservationBoundsOnWireAndSettlement(t *testing.T) {
 	}
 }
 
-func TestDecisionsEmptyPriceReservationKeepsRequestedModelAndOptionsCap(t *testing.T) {
+func TestDecisionsEmptyPriceReservationKeepsRequestedModelWithoutOptionsCap(t *testing.T) {
 	for name, maxAmount := range map[string]string{"median hold": "0.700000000000", "fallback hold": "1.000000000000"} {
 		t.Run(name, func(t *testing.T) {
 			wireCh := make(chan []byte, 1)
@@ -581,7 +640,7 @@ func TestDecisionsEmptyPriceReservationKeepsRequestedModelAndOptionsCap(t *testi
 			if wire["model"] != Model {
 				t.Fatalf("requested model changed: %v", wire["model"])
 			}
-			assertDecisionOptionsCap(t, wire, 4096)
+			assertDecisionWireOmitsOutputCaps(t, wire)
 			provider, ok := wire["provider"].(map[string]any)
 			if !ok {
 				t.Fatalf("provider wire = %v", wire["provider"])
@@ -773,11 +832,47 @@ func TestDecisionsBoundsNoCallProofFailureKeepsHold(t *testing.T) {
 	}
 }
 
-func assertDecisionOptionsCap(t *testing.T, wire map[string]any, maxTokens int) {
+var decisionAutomaticTokenBoundKeys = map[string]bool{
+	"max_tokens":            true,
+	"max_completion_tokens": true,
+	"max_output_tokens":     true,
+	"maxtokens":             true,
+	"maxcompletiontokens":   true,
+	"maxoutputtokens":       true,
+}
+
+func assertNoDecisionOutputCapFields(t *testing.T, wire map[string]any) {
 	t.Helper()
-	if _, ok := wire["max_tokens"]; ok {
-		t.Fatalf("top-level max_tokens must not be sent: %v", wire["max_tokens"])
+	assertNoDecisionOutputCapFieldsInValue(t, wire, "request")
+	provider, ok := wire["provider"].(map[string]any)
+	if !ok {
+		return
 	}
+	if _, ok := provider["options"]; ok {
+		t.Fatalf("provider.options must be absent: %v", provider["options"])
+	}
+}
+
+func assertNoDecisionOutputCapFieldsInValue(t *testing.T, value any, path string) {
+	t.Helper()
+	switch typed := value.(type) {
+	case map[string]any:
+		for key, nested := range typed {
+			if decisionAutomaticTokenBoundKeys[strings.ToLower(key)] {
+				t.Fatalf("automatic token bound %s.%s = %v", path, key, nested)
+			}
+			assertNoDecisionOutputCapFieldsInValue(t, nested, path+"."+key)
+		}
+	case []any:
+		for index, nested := range typed {
+			assertNoDecisionOutputCapFieldsInValue(t, nested, fmt.Sprintf("%s[%d]", path, index))
+		}
+	}
+}
+
+func assertDecisionWireOmitsOutputCaps(t *testing.T, wire map[string]any) {
+	t.Helper()
+	assertNoDecisionOutputCapFields(t, wire)
 	provider, ok := wire["provider"].(map[string]any)
 	if !ok {
 		t.Fatalf("provider wire = %v", wire["provider"])
@@ -801,27 +896,6 @@ func assertDecisionOptionsCap(t *testing.T, wire map[string]any, maxTokens int) 
 	for _, slug := range trusted {
 		if !seen[slug] {
 			t.Fatalf("provider.only misses trusted provider %q", slug)
-		}
-	}
-	options, ok := provider["options"].(map[string]any)
-	if !ok {
-		t.Fatalf("provider.options wire = %v", provider["options"])
-	}
-	if len(options) != len(only) {
-		t.Fatalf("provider.options has %d entries, want one per provider.only entry (%d)", len(options), len(only))
-	}
-	for _, raw := range only {
-		slug := raw.(string)
-		entry, ok := options[slug].(map[string]any)
-		if !ok {
-			t.Fatalf("provider.options[%q] = %v", slug, options[slug])
-		}
-		if len(entry) != 1 {
-			t.Fatalf("provider.options[%s] has unexpected fields: %v", slug, entry)
-		}
-		value, ok := entry["max_tokens"].(json.Number)
-		if !ok || value.String() != fmt.Sprint(maxTokens) {
-			t.Fatalf("provider.options[%s].max_tokens = %v, want %d", slug, entry["max_tokens"], maxTokens)
 		}
 	}
 }

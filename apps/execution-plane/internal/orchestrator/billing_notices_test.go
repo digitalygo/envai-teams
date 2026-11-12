@@ -262,9 +262,7 @@ func TestFullTurnProviderSettleNoticesDeduplicatedAcrossRootAndChild(t *testing.
 		if err := decoder.Decode(&wire); err != nil {
 			t.Fatalf("provider wire %d: %v", i, err)
 		}
-		if wire["max_tokens"].(json.Number).String() != "500" {
-			t.Errorf("provider wire %d max_tokens = %v, want 500", i, wire["max_tokens"])
-		}
+		assertNoAutomaticTokenBounds(t, wire)
 		provider := wire["provider"].(map[string]any)
 		maxPrice := provider["max_price"].(map[string]any)
 		for field, want := range map[string]string{"prompt": "1", "completion": "4", "request": "0"} {

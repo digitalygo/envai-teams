@@ -61,7 +61,7 @@ type env101DecisionCapture struct {
 	Only              []string
 	MaxPrice          json.RawMessage
 	RequireParameters *bool
-	Options           map[string]int
+	Body              map[string]any
 }
 
 type env101Provider struct {
@@ -107,6 +107,12 @@ func (p *env101Provider) handle(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid synthetic provider request", http.StatusUnauthorized)
 		return
 	}
+	var body bytes.Buffer
+	if _, err := body.ReadFrom(r.Body); err != nil {
+		http.Error(w, "invalid synthetic provider payload", http.StatusBadRequest)
+		return
+	}
+	raw := body.Bytes()
 	var request struct {
 		Model     string `json:"model"`
 		Questions map[string]struct {
@@ -117,18 +123,16 @@ func (p *env101Provider) handle(w http.ResponseWriter, r *http.Request) {
 			Only              []string        `json:"only"`
 			MaxPrice          json.RawMessage `json:"max_price"`
 			RequireParameters *bool           `json:"require_parameters"`
-			Options           map[string]struct {
-				MaxTokens int `json:"max_tokens"`
-			} `json:"options"`
 		} `json:"provider"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Model == "" {
+	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&request); err != nil || request.Model == "" {
 		http.Error(w, "invalid synthetic provider payload", http.StatusBadRequest)
 		return
 	}
-	options := map[string]int{}
-	for provider, option := range request.Provider.Options {
-		options[provider] = option.MaxTokens
+	var requestBody map[string]any
+	if err := json.Unmarshal(raw, &requestBody); err != nil {
+		http.Error(w, "invalid synthetic provider payload", http.StatusBadRequest)
+		return
 	}
 	p.mu.Lock()
 	p.captured = append(p.captured, env101DecisionCapture{
@@ -136,7 +140,7 @@ func (p *env101Provider) handle(w http.ResponseWriter, r *http.Request) {
 		Only:              append([]string(nil), request.Provider.Only...),
 		MaxPrice:          append(json.RawMessage(nil), request.Provider.MaxPrice...),
 		RequireParameters: request.Provider.RequireParameters,
-		Options:           options,
+		Body:              requestBody,
 	})
 	p.mu.Unlock()
 	answers := map[string]any{}
@@ -172,6 +176,44 @@ func (p *env101Provider) handle(w http.ResponseWriter, r *http.Request) {
 		"answers": answers,
 		"usage":   usagePayload,
 	})
+}
+
+var env101AutomaticTokenBoundKeys = map[string]bool{
+	"max_tokens":            true,
+	"max_completion_tokens": true,
+	"max_output_tokens":     true,
+	"maxtokens":             true,
+	"maxcompletiontokens":   true,
+	"maxoutputtokens":       true,
+}
+
+func env101AssertNoAutomaticTokenBounds(t *testing.T, wire map[string]any) {
+	t.Helper()
+	env101AssertNoAutomaticTokenBoundsInValue(t, wire, "request")
+	provider, ok := wire["provider"].(map[string]any)
+	if !ok {
+		return
+	}
+	if _, ok := provider["options"]; ok {
+		t.Fatalf("provider.options must be absent: %v", provider["options"])
+	}
+}
+
+func env101AssertNoAutomaticTokenBoundsInValue(t *testing.T, value any, path string) {
+	t.Helper()
+	switch typed := value.(type) {
+	case map[string]any:
+		for key, nested := range typed {
+			if env101AutomaticTokenBoundKeys[strings.ToLower(key)] {
+				t.Fatalf("automatic token bound %s.%s = %v", path, key, nested)
+			}
+			env101AssertNoAutomaticTokenBoundsInValue(t, nested, path+"."+key)
+		}
+	case []any:
+		for index, nested := range typed {
+			env101AssertNoAutomaticTokenBoundsInValue(t, nested, fmt.Sprintf("%s[%d]", path, index))
+		}
+	}
 }
 
 func (p *env101Provider) cost(model string) (string, bool) {
@@ -589,14 +631,7 @@ func TestEnv101BillingCrossPlane(t *testing.T) {
 		if capture.RequireParameters == nil || !*capture.RequireParameters {
 			t.Fatal("provider require_parameters was not preserved")
 		}
-		if len(capture.Options) != len(capture.Only) {
-			t.Fatalf("provider options = %d, only = %d", len(capture.Options), len(capture.Only))
-		}
-		for _, providerName := range capture.Only {
-			if capture.Options[providerName] != state.Models.MaxTokens {
-				t.Fatalf("provider option cap for %s = %d", providerName, capture.Options[providerName])
-			}
-		}
+		env101AssertNoAutomaticTokenBounds(t, capture.Body)
 		if provider.callsNow() != before+1 {
 			t.Fatalf("provider calls = %d, want %d", provider.callsNow(), before+1)
 		}
@@ -661,11 +696,7 @@ func TestEnv101BillingCrossPlane(t *testing.T) {
 		if len(capture.MaxPrice) != 0 {
 			t.Fatalf("median quote leaked max_price: %s", string(capture.MaxPrice))
 		}
-		for _, providerName := range capture.Only {
-			if capture.Options[providerName] != state.Models.MaxTokens {
-				t.Fatalf("provider option cap for %s = %d", providerName, capture.Options[providerName])
-			}
-		}
+		env101AssertNoAutomaticTokenBounds(t, capture.Body)
 		if provider.callsNow() != before+1 {
 			t.Fatalf("provider calls = %d, want %d", provider.callsNow(), before+1)
 		}
@@ -699,11 +730,7 @@ func TestEnv101BillingCrossPlane(t *testing.T) {
 		if len(capture.MaxPrice) == 0 || string(capture.MaxPrice) == "null" {
 			t.Fatal("priced quote did not carry max_price")
 		}
-		for _, providerName := range capture.Only {
-			if capture.Options[providerName] != state.Models.MaxTokens {
-				t.Fatalf("provider option cap for %s = %d", providerName, capture.Options[providerName])
-			}
-		}
+		env101AssertNoAutomaticTokenBounds(t, capture.Body)
 		if provider.callsNow() != before+1 {
 			t.Fatalf("provider calls = %d, want %d", provider.callsNow(), before+1)
 		}
