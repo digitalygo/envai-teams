@@ -37,6 +37,10 @@ func (r *gwFakeResolver) ResolveMemberModel(context.Context, orchestrator.AgentD
 	return r.model, nil
 }
 
+func (r *gwFakeResolver) ModelContextWindow(context.Context, string) (int, error) {
+	return 128000, nil
+}
+
 func gwTeam() orchestrator.TeamDefinition {
 	return orchestrator.TeamDefinition{
 		ID:   "team_1",

@@ -50,6 +50,10 @@ func (streamResolver) ResolveMemberModel(context.Context, orchestrator.AgentDefi
 	return "model_test", nil
 }
 
+func (streamResolver) ModelContextWindow(context.Context, string) (int, error) {
+	return 128000, nil
+}
+
 type streamRecorder struct {
 	begins atomic.Int32
 }

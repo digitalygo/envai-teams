@@ -241,7 +241,7 @@ func TestCompactionFallsBackToLatestUserWithoutTurnTracking(t *testing.T) {
 func TestCompactionPreservesPendingSyntheticInputsAcrossRepeatedCompaction(t *testing.T) {
 	provider := newBarrierCompactionProvider()
 	defer provider.releaseAll()
-	resolver := &fakeResolver{team: testTeam(), model: testModel}
+	resolver := &fakeResolver{team: testTeam(), model: testModel, contextWindow: 40}
 	runtime := orchestrator.NewRuntime(resolver, provider, subagent.Config{SubagentDepth: 1})
 	runtime.SetCompaction(orchestrator.CompactionConfig{ContextWindowTokens: 40, Threshold: 0.5})
 	store := newFakeContextStore()
@@ -438,7 +438,7 @@ func TestChatCompactionEmitsEventsAndPersists(t *testing.T) {
 	t.Parallel()
 
 	p := newCompactionProvider()
-	resolver := &fakeResolver{team: testTeam(), model: testModel}
+	resolver := &fakeResolver{team: testTeam(), model: testModel, contextWindow: 40}
 	rt := orchestrator.NewRuntime(resolver, p, subagent.Config{SubagentDepth: 1})
 	// Window 40, threshold 0.5 -> trigger at 20 estimated tokens.
 	rt.SetCompaction(orchestrator.CompactionConfig{ContextWindowTokens: 40, Threshold: 0.5})

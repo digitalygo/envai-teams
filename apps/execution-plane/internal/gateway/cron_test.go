@@ -52,6 +52,10 @@ func (cronGatewayResolver) ResolveMemberModel(context.Context, orchestrator.Agen
 	return "model_test", nil
 }
 
+func (cronGatewayResolver) ModelContextWindow(context.Context, string) (int, error) {
+	return 128000, nil
+}
+
 type cronGatewayTargets struct {
 	teamID    string
 	err       error
