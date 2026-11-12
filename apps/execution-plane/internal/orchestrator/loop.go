@@ -24,6 +24,7 @@ type turnState struct {
 	cancel           context.CancelFunc
 	history          []Message
 	model            string
+	compaction       CompactionConfig
 	perms            PermissionSet
 	fs               fakesystem.Filesystem
 	depth            int

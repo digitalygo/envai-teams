@@ -81,7 +81,8 @@ func TestLateOwnCostDoesNotMutateDurableTerminal(t *testing.T) {
 				rt.SetChatTitleStore(&fakeTitleStore{})
 				provider.titleHandlers = []providerHandler{handler}
 			} else {
-				rt.SetCompaction(CompactionConfig{ContextWindowTokens: 180, Threshold: .5})
+				rt.resolver.(*fakeResolver).contextWindow = 180
+				rt.SetCompaction(CompactionConfig{Threshold: .5})
 				req.Messages = []Message{longMessage("user", "a", 120), longMessage("assistant", "b", 120), longMessage("user", "c", 120)}
 				provider.childHandlers = []providerHandler{handler}
 			}

@@ -384,7 +384,6 @@ Attiva con `WIKI_ENABLED=true`. Con la wiki attiva il gateway rifiuta l'avvio se
 | `CRON_CONTROL_PLANE_URL` | No | Compose: `http://control-plane` (letterale) | URL control plane usato dal client cron del gateway |
 | `SUBAGENT_DEPTH` | No | `1` | Profondità massima dei subagent |
 | `EXECUTION_SIGNING_KEK` | Sì | vuoto | KEK per la firma dei client tool (PHP e Go, stesso valore) |
-| `CHAT_CONTEXT_WINDOW_TOKENS` | No | `128000` | Finestra di contesto per la compattazione |
 | `CHAT_COMPACTION_THRESHOLD` | No | `0.8` | Frazione `(0, 1]` della finestra che fa scattare la compattazione. In Compose è `${CHAT_COMPACTION_THRESHOLD:-0.8}`: esportarla nell'ambiente della shell o del deployment e ricreare il gateway (`make gateway`) |
 | `CHAT_IDLE_EVICT` | No | `24h` | Inattività prima dell'espulsione di una chat dalla memoria |
 | `CHAT_TRACE_QUEUE` | No | `4096` | Capacità coda trace (valori `> 0`) |
@@ -630,3 +629,5 @@ Non attive, non da impostare. Compaiono solo per riconoscere residui in vecchi a
 | `DB_ENCRYPT` | Riga commentata in `config/database.php`. Non viene letta, non è configurazione di runtime |
 | `DB_TRUST_SERVER_CERTIFICATE` | Riga commentata in `config/database.php`. Non viene letta |
 | `POSTMARK_MESSAGE_STREAM_ID` | Riga commentata in `config/mail.php`. Non viene letta |
+
+The compaction window is resolved per turn from the selected model in `models.context_length`. `CHAT_CONTEXT_WINDOW_TOKENS` is no longer read. If the catalog window is missing, invalid, or unavailable, an enabled-compaction turn fails explicitly with `model_context_window_unavailable` before calling the provider.

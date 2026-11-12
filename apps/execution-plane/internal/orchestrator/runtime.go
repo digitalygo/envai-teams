@@ -508,6 +508,14 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 		return rt.finish(st, &codedError{code: "model_resolution_failed", err: err})
 	}
 	st.model = model
+	st.compaction = rt.compactionConfig()
+	if st.compaction.Enabled() {
+		window, err := rt.attachmentWindow(st.ctx, model)
+		if err != nil {
+			return rt.finish(st, &codedError{code: "model_context_window_unavailable", err: err})
+		}
+		st.compaction.ContextWindowTokens = window
+	}
 	if !st.lifecycle.updateParent(func(c *Completion) { c.Model = model }) {
 		return rt.finish(st, errTurnCancelled)
 	}

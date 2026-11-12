@@ -29,8 +29,8 @@ func TestNewRuntimeCompactionThresholdFromEnv(t *testing.T) {
 			}
 			rt := NewRuntime(nil, nil, subagent.Config{})
 			got := rt.compactionConfig()
-			if got.ContextWindowTokens != 130 || got.Threshold != tc.threshold || !got.Enabled() {
-				t.Errorf("compaction config = %+v, want window 130 and threshold %v enabled", got, tc.threshold)
+			if got.ContextWindowTokens != 0 || got.Threshold != tc.threshold || !got.Enabled() {
+				t.Errorf("compaction config = %+v, want unresolved window and threshold %v enabled", got, tc.threshold)
 			}
 		})
 	}
@@ -48,7 +48,7 @@ func TestEnvCompactionThresholdChangesTrigger(t *testing.T) {
 			t.Setenv("CHAT_CONTEXT_WINDOW_TOKENS", "130")
 			t.Setenv("CHAT_COMPACTION_THRESHOLD", tc.threshold)
 			team := testTeam(nil)
-			resolver := &fakeResolver{team: team, defaults: map[string]string{RoleOrchestrator: "orch-model", RoleSubagent: "sub-model"}}
+			resolver := &fakeResolver{contextWindow: 130, team: team, defaults: map[string]string{RoleOrchestrator: "orch-model", RoleSubagent: "sub-model"}}
 			provider := newFakeProvider(
 				[]providerHandler{respondUsage("final answer", 5, 3)},
 				[]providerHandler{respondUsage("compact summary", 2, 1)},

@@ -107,6 +107,10 @@ func (r *blockingResolver) ResolveMemberModel(context.Context, AgentDefinition, 
 	return "model_sub", nil
 }
 
+func (r *blockingResolver) ModelContextWindow(context.Context, string) (int, error) {
+	return 128000, nil
+}
+
 type gatedClientToolsRegistry struct {
 	entered chan struct{}
 	release chan struct{}
@@ -135,6 +139,10 @@ func (r *cancellingResolver) ResolveOrchestratorModel(context.Context, string, A
 
 func (r *cancellingResolver) ResolveMemberModel(context.Context, AgentDefinition, string) (string, error) {
 	return "model_sub", nil
+}
+
+func (r *cancellingResolver) ModelContextWindow(context.Context, string) (int, error) {
+	return 128000, nil
 }
 
 type countingWriter struct {

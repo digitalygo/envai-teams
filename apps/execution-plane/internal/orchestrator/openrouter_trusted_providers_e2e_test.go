@@ -224,7 +224,8 @@ func TestOpenRouterExecuteTurnCompactionCarriesMandatoryPolicy(t *testing.T) {
 	resolver := &fakeResolver{team: team, defaults: map[string]string{RoleOrchestrator: "orch-model", RoleSubagent: "sub-model"}}
 	client := NewOpenRouterClient("sk-compact", server.URL)
 	rt := newTestRuntime(resolver, client)
-	rt.SetCompaction(CompactionConfig{ContextWindowTokens: 180, Threshold: 0.5})
+	resolver.contextWindow = 180
+	rt.SetCompaction(CompactionConfig{Threshold: 0.5})
 	buf := &EventBuffer{}
 
 	u1 := longMessage("user", "a", 120)
