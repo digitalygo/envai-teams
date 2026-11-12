@@ -1,28 +1,28 @@
 ---
 document_type: mycelium-plan
 plan_id: 2026-11-06-wiki-classification-images-completion
-status: blocked
+status: in-progress
 created_at: 2026-11-06
 planner: planner
 baseline_version: 1
 execution_owner: orchestrator
 execution_started_at: 2026-11-07T11:19:27Z
-last_updated_at: 2026-11-08
+last_updated_at: 2026-11-12
 ---
 
 # Piano di completamento per wiki, classificazione Decisions e generazione immagini (ENVAS-101)
 
 ## Current execution snapshot
 
-- **Status:** Blocked soltanto sui passaggi operativi residui. La rimozione degli env di attestazione richiesta il 2026-11-08 è completata e verificata; attivazione e smoke non eseguiti.
+- **Status:** In progress: release corrente pubblicata e verificata, console inclusa; configurazione e prove reali wiki/audio ancora incomplete. Il precedente riavvio env-only non aveva aggiornato immagini o frontend.
 - **Baseline identity:** `2026-11-06-wiki-classification-images-completion`, versione baseline `1`, data `2026-11-06`.
 - **Execution baseline:** HEAD `812e8119567e3f50e2a39dc9673011306441775f`, branch confermato `feature/user-company-projects`, sincronizzato dopo merge e `git pull --ff-only` senza ulteriori cambiamenti. Il cursore qualità parte da questo commit. I commit locali Mistral e quelli remoti sono antenati verificati; artefatti non tracciati preesistenti preservati.
-- **Active phase:** Phase 3: prerequisiti effettivi di storage, account, credenziali, token e modelli. Variazione V-003 completata: i due flag di attestazione, le chiavi config, i default e le istruzioni correnti sono eliminati senza sostituti.
-- **Last verified checkpoint:** Checkpoint 2026-11-08T10:42:10Z: rimozione attestazioni, gate PASS e cleanup del nuovo delta verificati; installazione non attivata.
-- **Last successful checks:** Nuovo delta V-003: parent 203 test PHP / 1.076 asserzioni senza errori, fallimenti o skip; 276 test Python upstream PASS; 13 test Python strumentati; Pint su dieci file, Markdown e link su quattro guide, controllo whitespace. Righe eseguibili modificate: PHP 1/1 e Python 10/10, entrambe 100%. Gate qualità e sicurezza PASS sui 16 file congelati. Le verifiche precedenti Go/cross-plane e del pacchetto ENVAS-101 restano evidenze storiche distinte; nessuna risorsa temporanea residua.
-- **Open blockers:** Restano da riconfermare e completare sul target gli input operativi registrati in precedenza: storage S3 privato, account/credenziali provider, modelli dei ruoli wiki e token scoped. Nessun flag di attestazione è più richiesto. Il flusso wiki completo FFS/S3 e lo smoke reale non sono eseguiti; manca un budget esplicito per chiamate a pagamento. Questo follow-up non ha ripetuto l'audit delle credenziali né modificato il runtime.
-- **Required approvals and gates:** Implementazione, branch e merge approvati. L'attivazione è richiesta dall'utente ma resta condizionata agli input esterni e alla verifica del target; nessun reset o reseed autorizzato. Gate qualità/sicurezza del codice superati. Restano il budget esplicito per smoke a pagamento e la nuova verifica del pacchetto operativo prima di installare o attivare servizi.
-- **Next action:** Riprendere i prerequisiti reali dalla Fase 3, iniziando dal target S3 privato; non chiedere né configurare attestazioni manuali sostitutive. Ricontrollare target, worktree e pacchetto operativo prima di qualsiasi attivazione.
+- **Active phase:** Fasi 3 e 6 residue; promozione del sorgente della fase 5 completata sulla revisione `9117967221e433eea4ebabba23b7a2278ad6abc1`, senza modifica applicativa. Wiki e allegati restano disattivati; le attestazioni rimosse non sono state reintrodotte.
+- **Last verified checkpoint:** Checkpoint 2026-11-12T03:51:35Z: corretto il blocco Apache sul login; resume e postflight reali PASS, tre PHP aggiornati, nove servizi preservati, CSRF pubblico e flusso browser verificati senza credenziali reali.
+- **Last successful checks:** Release corrente: console lint/format/typecheck/build, 2.272 test unitari e 226 browser, coverage righe 97,05%; Go race/vet; suite PHP pertinenti con 1.045 test e 7.048 asserzioni, nessun fallimento; helper operativo 47 test, coverage righe 91% e combinata 89%. Gate qualità e sicurezza PASS, incluse correzioni recovery e ripristino owner-execute del helper. Apply e postflight reali PASS: dodici servizi healthy, sei immagini correnti, sei container non target preservati, 67 migrazioni e grant minimo. Confronto contabile completo in memoria sotto manutenzione prima della riapertura. Nessuna risorsa di test propria residua.
+- **Open blockers:** S3 ed ElevenLabs API key sono caricati, ma non attestano accesso remoto o workflow completo. Mancano ancora account/webhook ElevenLabs, account Mistral, token e modelli wiki; nessun budget per inferenza reale. Restano integrazione S3/FFS, conversione, indicizzazione e retrieval reali prima della chiusura complessiva, non nuove build del frontend.
+- **Required approvals and gates:** Branch, aggiornamento completo e rollout approvati ed eseguiti con backup, migrazioni incrementali e gate indipendenti PASS. Nessun reset, reseed, accredito o pubblicazione Git. L'attivazione dei sottosistemi incompleti resta condizionata ai loro input e alle verifiche; le prove AI a pagamento richiedono budget esplicito.
+- **Next action:** Completare gli input residui e verificare storage/callback e integrazione reale prima di attivare wiki/allegati e autorizzare smoke a pagamento. Conservare la release e i profili privati correnti; non ripetere migrazioni, inferenza o rollout senza necessità.
 
 ## Planner baseline
 
@@ -225,6 +225,40 @@ Solo l'orchestrator aggiorna lo snapshot di esecuzione, i checkpoint e lo stato 
 
 ### Phase 5 execution checkpoints
 
+#### Checkpoint 2026-11-11T17:51:30Z: ripresa sulla revisione corrente e console inclusa
+
+- **Event:** L'utente segnala il frontend obsoleto e autorizza a continuare dopo avere fornito S3 ed ElevenLabs.
+- **Planner prediction:** Aggiornamento coordinato dei consumer prima dell'attivazione, preservando dati e contratti.
+- **Subagent claims:** Locator distinti hanno individuato autorità, aspettative, precedenti gate e percorsi di build; nessun risultato precedente certifica questo nuovo HEAD.
+- **Orchestrator finding:** Il precedente intervento del 2026-11-11 era env-only: non ricompilava console, PHP o Go. La nuova richiesta autorizza una release coerente del sorgente attuale, non una nuova funzionalità, un reset o una prova AI a pagamento.
+- **Independently verified facts:** HEAD `9117967221e433eea4ebabba23b7a2278ad6abc1`, branch già autorizzato, worktree tracciato e indice puliti, nessun merge in corso; fetch e pull fast-forward senza cambiamenti. I dodici servizi attuali sono healthy. Verifica di sola presenza conferma S3 ed ElevenLabs correttamente nominati e gli account/token/modelli residui mancanti. Root `.env` non modificato.
+- **Decision and impact:** Congelare la revisione per tutte le build. Preparare console e backend/edge con ownership disgiunta, senza applicare prima dei gate; backup prima delle sole migrazioni incrementali. Nessuna promozione del worktree mutabile, nessuna attivazione silenziosa dei sottosistemi incompleti.
+- **Next action:** Build e test dai sorgenti congelati, confronto del pacchetto col live, approvazione del rollout dopo qualità e sicurezza.
+
+#### Checkpoint 2026-11-11T22:34:51Z: release corrente applicata e frontend verificato
+
+- **Event:** Completata la variazione V-004 dopo il gate sul pacchetto esatto; nessuna modifica applicativa richiesta.
+- **Actual changed files:** Solo artefatti privati sotto `~/.cache/envai-current-release-20261111-9117967/`, immagini costruite dalla revisione congelata, quattro entrypoint privati e questo ledger. Rimossi dal candidato i vecchi mount sorgente/vendor; immagine PHP adattata a UID/GID storage esistenti senza cambiare permessi host o byte applicativi.
+- **Verification before apply:** Parent ha riprodotto console lint/format/typecheck/build, 2.272 unitari e 226 browser (coverage righe 97,05%), Go race/vet, contratti edge e suite PHP pertinenti (1.045 test, 7.048 asserzioni). L'avviso preesistente sull'import globale `Closure` non è stato soppresso. Helper: 47 test, 91% righe e 89% combinata; smoke Apache/storage e manutenzione renderizzata verificati. Manifest statico `3eb943108cb62ef33452d4b84ca48c9420899bca39a7defae77e406eac9a2062`; quality e security PASS dopo due correzioni recovery.
+- **Actual apply:** Manutenzione renderizzata, consumer fermati e zero lavoro; backup applicazione/FFS esclusivi 0600 con verifica archivio; nessun backup/restore Redis. Applicate solo le due migrazioni pendenti per detached journal kind e admission mode. Concesso solo `SELECT (workspace_id, type, target_id)` su `wiki_category_entries` a `scenario_gateway`, senza privilegi wallet/DDL/DELETE. Ricreati control plane, queue, scheduler, gateway, edge e console con immagini fissate. Confronti completi di contabilità e configurazione protetta in memoria, prove scritte prima della riapertura finale.
+- **Orchestrator finding and correction:** La normale invocazione del helper falliva prima di Artisan perché il file era rimasto 0600, mentre apply/post usavano `python3`. Delegato esclusivamente il ripristino 0700 owner-only, con byte e pin invariati; verificati root Make, CLI e quattro passthrough reali. Quality e security focalizzati PASS sulla correzione, senza ulteriori ricreazioni.
+- **Independently verified facts:** Parent postflight reale PASS: dodici healthy, sei immagini esatte della revisione, sei ID non target invariati, nessun mount che mascheri il codice e 67 migrazioni. Tutti i 180 file console esposti via edge coincidono con l'export fissato. Browser fresco apre login funzionante; login/register e health 200, endpoint autenticati anonimi 401, legacy/internal/dotenv 404. Root `.env`, APP_KEY, KEK, SMTP, DB e preparazione preservati.
+- **Catalog follow-up:** Un solo sync account-scoped non fatturato tramite root Make ha creato 76 modelli, aggiornato 395 e marcato 75 non disponibili; totale 546, inclusi 37 Decisions-only. Parent SELECT conferma il modello Decisions canonico disponibile con limiti token positivi, escluso da Chat; nessun prezzo o modello inventato, nessuna inferenza o chiave progetto usata.
+- **Limitations:** Credenziali presenti non provano S3, callback o inferenza. Billing resta attivo, wiki/allegati disattivati; nessuna chiamata AI a pagamento, messaggio, nuova credenziale, seed, reset, credito gratuito, push o intervento su altre installazioni. I servizi richiesti restano attivi; container di verifica propri rimossi.
+- **Artifacts:** `runtime/evidence/apply-phase.json`, `runtime/evidence/postflight.json`, `runtime/evidence/parent-independent-live-post.log` e `runtime/evidence/parent-owner-exec-continuity.md` nella directory privata della release. Nessun valore o fingerprint di credenziali nelle prove riportate.
+- **Next action:** Risolvere gli input esterni restanti e ottenere il budget prima dei workflow wiki/audio e degli smoke reali. La pubblicazione della release corrente non è più un blocco.
+
+#### Checkpoint 2026-11-12T03:51:35Z: corretto il blocco login Apache dopo il rilascio
+
+- **Event:** L'utente non riesce ad accedere, pur avendo il database preservato. Rendering della pagina e rifiuto anonimo non erano una prova sufficiente di login positivo.
+- **Independently verified cause:** Il wildcard `SetEnvIf Authorization "(.*)"` nel nuovo Apache sintetizza un header vuoto anche se assente. Il guard umano lo rifiuta correttamente. Scartato il regex non vuoto perché perde gli header esplicitamente vuoti; usato `CGIPassAuth On`, senza modificare middleware o password.
+- **Actual files:** `apps/control-plane/docker/production/apache-laravel.conf`, nuovo test `apps/control-plane/tests/Unit/Docker/ApacheAuthorizationHeaderTest.php` e pacchetto privato `~/.cache/envai-auth-repair-20261111/`. Nessuna modifica applicativa finanziaria o di schema.
+- **Verification:** Parent prova Apache/Laravel reale su PostgreSQL `testing` isolato, seeder locale protetto, login sintetico completo, scope progetto, logout, header vuoto/bearer/basic/malformato e CSRF; Pint e suite auth/company/project PASS. Fixture curl nativa senza segreti in argv. Helper finale: 76 test, righe 93%, combinata 91%, delta eseguibile 84,38%; configurazione Apache coverage N/A con prova server reale.
+- **Rollout and failure history:** Primo apply bloccato da restart concorrenti di worker in un altro progetto; vecchie immagini e alias ripristinati ma manutenzione mantenuta perché la continuità non era interamente verificata. Evidenze storiche conservate. Corretto il guard: solo lifecycle esterno osservato, identità/configurazioni esterne e nove servizi propri ancora protetti, nessuna operazione sull'altro progetto. Resume a nuova approvazione, baseline/prove distinte e fence prima dell'ultima riapertura; nessun rollback o scrittura di servizio dopo ammissione possibile.
+- **Gate and actual result:** Quality `quality-gate-b` e security `security-review-specialist-a` PASS sul manifest `732d6f845f69b32b3dceecf5aa4ed65330e932806442433ad6f34458be0c0bc5`. Resume reale e post separato exit 0; dodici healthy, soli tre PHP su immagine derivata `614954fb822b94fc0e2db9f70b62ab6604c5dc061efbce93bad7b9758ea35fa6`, nove non target e quattro alias verificati. Tutti i dati restano: 2 utenti, 6 progetti, 15 chat, 15 chiavi, 44 reservation, 67 migrazioni. Contabilità, segreti e un vecchio esito unknown preservati in memoria sotto manutenzione, senza replay o accrediti.
+- **Public verification and limit:** Browser fresco: CSRF 200 con cookie/token, flusso effettivo `X-CSRF-TOKEN` raggiunge il controllo credenziali e non il precedente rifiuto bearer; header esplicitamente vuoto ancora 401. Prova live negativa su identità inesistente, non password dell'utente. Conferma finale di accesso al suo account affidata al suo nuovo tentativo.
+- **Next action:** Nessuna nuova azione automatica sul login. Conservare hotfix e alias; proseguire separatamente gli input wiki/audio e le prove autorizzate residue. Nessun reset, seed live, modifica password, nuova chiave, chiamata AI, attivazione wiki/allegati o push. Container/reti di test propri rimossi; volumi anonimi di provenienza ambigua non cancellati.
+
 #### Checkpoint 2026-11-07T16:52:26Z: rollout non eseguito
 
 - **Event:** Fase 5 bloccata dai prerequisiti, non da una necessità di reset dei dati.
@@ -271,13 +305,22 @@ Solo l'orchestrator aggiorna lo snapshot di esecuzione, i checkpoint e lo stato 
 - **Approval:** Approvazione esplicita dell'utente il 2026-11-08 per la rimozione, non per rimuovere autenticazione, contabilità, feature toggle effettivi o opt-in dei test distruttivi. Branch già confermato; nessuna variazione di branch.
 - **Resolution:** Completata e verificata nel checkpoint 2026-11-08T10:42:10Z. Il parent ha preservato la baseline precedente e misurato il nuovo delta separatamente. Le affermazioni storiche sui flag restano evidenza dell'epoca, superata da questa variazione e non riscritta retroattivamente.
 
+### Variation V-004: aggiornare l'intero runtime corrente, console inclusa
+
+- **Baseline reference:** Fasi 3 e 5, completamento dei prerequisiti e promozione del sorgente verificato.
+- **Discovered evidence:** Il riavvio env-only preservava intenzionalmente le immagini precedenti; il frontend in esecuzione risale ancora al rilascio precedente. Il repository ora contiene nuovi merge committati e puliti alla revisione `9117967`.
+- **Decision:** L'utente richiede esplicitamente di continuare e vedere il frontend corrente. Includere console e gli altri componenti monorepo necessari nella release coordinata, con provenienza e test della stessa revisione; non confondere questo con l'attivazione automatica di wiki/audio ancora incompleti.
+- **Scope and downstream impact:** Artefatti privati di build e rollout, nuove immagini dai Dockerfile correnti, backup dei database, sole migrazioni effettivamente pendenti e grants minimi richiesti. Nessuna modifica applicativa, dipendenza o altro repository prevista.
+- **Approval:** Richiesta utente di aggiornamento allo stato corrente e prosecuzione dopo aggiunta delle credenziali. Restano vincolanti conservazione dei dati, gate, esclusione di reset/reseed e autorizzazione separata per inferenza a pagamento.
+- **Resolution:** Completata al checkpoint 2026-11-11T22:34:51Z: release corrente pubblicata, migrazioni/grant minimi, catalogo aggiornato e frontend verificato HTTP/browser. Baseline originaria preservata; attivazione wiki/allegati e prove a pagamento restano distinte.
+
 ## Closure evidence
 
 ### Final outcome
 
 Il follow-up del 2026-11-08 elimina anche entrambe le attestazioni manuali di configurazione, senza default o sostituti; 16 file verificati e gate PASS, dettagli nel checkpoint V-003. Il rilascio open source non richiede più quelle dichiarazioni manuali.
 
-Correzioni sorgente completate e verificate per Decisions/catalogo e readiness immagini, preservando il no-hold Mistral già implementato. Il task complessivo non è chiuso: restano configurazione esterna, verifica del target, rollout e dimostrazione completa. Nessun deployment, chiamata a pagamento o push; oltre al merge autorizzato non sono stati creati commit dell'implementazione.
+Correzioni sorgente completate e verificate per Decisions/catalogo e readiness immagini, preservando il no-hold Mistral. Il 2026-11-11 è stata pubblicata la release corrente `9117967` con console, PHP, gateway ed edge coerenti, due migrazioni incrementali, grant minimo e catalogo reale aggiornato senza inferenza. Il task complessivo resta aperto per configurazione esterna e dimostrazione wiki completa, non per il frontend o un rollout ancora da eseguire. Nessun reset, reseed, accredito, chiamata AI a pagamento o push.
 
 ### Quality and security evidence
 
@@ -285,4 +328,4 @@ Pacchetto di 70 file verificato indipendentemente, test e coperture riportati ne
 
 ### Operation record
 
-Aggiornamento del 2026-11-07 in [Internal team test chat](../operations/2026-10-24-console-team-test-chat.md), mantenendo le evidenze precedenti e distinguendo completamento sorgente e attivazione residua.
+Aggiornamenti fino al 2026-11-11 in [Internal team test chat](../operations/2026-10-24-console-team-test-chat.md), mantenendo le evidenze storiche e distinguendo sorgente, release realmente pubblicata e attivazione wiki residua.

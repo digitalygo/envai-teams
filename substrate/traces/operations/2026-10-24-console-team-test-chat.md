@@ -3,9 +3,19 @@ document_type: mycelium-operation
 operation_id: 2026-10-24-console-team-test-chat
 status: completed
 created_at: 2026-10-24
-last_updated_at: 2026-11-08
-updated_at: 2026-11-08
+last_updated_at: 2026-11-12
+updated_at: 2026-11-12
 files_edited:
+  - apps/control-plane/docker/production/apache-laravel.conf
+  - apps/control-plane/tests/Unit/Docker/ApacheAuthorizationHeaderTest.php
+  - /home/lorenzo/.cache/envai-auth-repair-20261111/phase3/phase3_hotfix_operator.py
+  - /home/lorenzo/.cache/envai-auth-repair-20261111/phase3/phase3_runtime.py
+  - /home/lorenzo/.cache/envai-current-release-20261111-9117967/runtime/release_candidate.py
+  - /home/lorenzo/.cache/envai-current-release-20261111-9117967/runtime/test_release_candidate.py
+  - /home/lorenzo/.cache/envai-current-release-20261111-9117967/runtime/private.mk
+  - /home/lorenzo/.cache/envai-current-release-20261111-9117967/runtime/release.overlay.yaml
+  - /home/lorenzo/.cache/envai-current-release-20261111-9117967/runtime/release.settings.yaml
+  - /home/lorenzo/.cache/envai-current-release-20261111-9117967/runtime/uid-compat.Dockerfile
   - .env.example
   - .github/scripts/tests/test_wiki_runtime_configuration.py
   - apps/control-plane/app/Services/Wiki/Conversion/ElevenLabsProvider.php
@@ -122,6 +132,7 @@ rationale:
   - Implement the explicitly approved Mistral-only no-hold accounting exception without adding a DOCX renderer, changing other providers or deploying unverified source.
   - Complete the ENVAS-101 source fixes and financial cross-plane verification while keeping missing operational prerequisites and paid smoke separate.
   - Remove manual production attestation envs completely for open-source configuration without changing real provider, financial or transport checks.
+  - Replace the stale frontend and frozen application binaries with one verified current-source release, preserving existing data, credentials and incomplete-feature boundaries.
 supporting_docs:
   - ../plans/2026-10-28-api-key-dialogs-test-chat.md
   - 2026-10-23-console-management-demo-refresh.md
@@ -404,3 +415,55 @@ Parent verification: 203 PHP tests / 1,076 assertions with no errors, failures o
 Quality-gate-a and focused read-only security-review-specialist-a return PASS on the 16-file follow-up, measured against the preserved current-source baseline rather than the larger pending Git diff. Frozen source manifest `2380a6220e790cd01a3549e320d0c76d5f0eef910035b8e9f82b94e38bca8cdf`; delta hash-list identity `cddef332ced958407c5a009c2c739811ad24919880685861a4c3426ae8af6f06`; diff `857fdac7a81356046d64983fbe8162b9204803c9cf5c28595ed9a7c392b73865`. Parent rejected unsupported new documentation claims about configurable provider base URLs and delegated a narrow correction before freezing and testing.
 
 All other previous source changes are preserved. The parent removed the four task test containers, internal network and disposable PostgreSQL volume, verified all 22 pre-existing container identities/images/mounts preserved, and rechecked all 16 reviewed hashes after cleanup. No credential edit, live provider call, deployment, schema change, commit or push occurred. Earlier trace statements treating these booleans as prerequisites are historical and superseded by this update; genuine storage/account/provider inputs and the complete wiki workflow remain separate work.
+
+## Update 2026-11-11: current-source release deployed, including the frontend
+
+### Summary and technical reasoning
+
+The user reported the stale frontend after an env-only restart and authorized continuation after supplying S3 and the canonical ElevenLabs key. On the already approved `feature/user-company-projects` branch, fetch and fast-forward pull left revision `9117967221e433eea4ebabba23b7a2278ad6abc1` unchanged. The [living plan](../plans/2026-11-06-wiki-classification-images-completion.md) records variation V-004 and the full execution ledger. This update supersedes the earlier no-deployment statements for this target, not the remaining wiki/audio readiness limitations.
+
+Console, PHP, Go and edge were built from isolated exports of that exact revision. Old source/vendor mounts were removed from the candidate so they could not hide new image contents. A derived PHP image matches the existing storage UID/GID without host permission changes or application-byte differences. The private operator pins images and source, verifies fresh zero-work state and private backups, distinguishes safe pre-migration restoration from mandatory forward repair after the migration boundary, and checks all strict accounting evidence before the final admission cutover.
+
+### Actual impact
+
+The delegated apply and separate postflight succeeded. Only control plane, queue, scheduler, gateway, edge and console were recreated in `envai-console-demo-20261022`; six datastore/support service IDs and unrelated projects were preserved. Two pending incremental migrations brought the inventory to 67, with no reset, seed or credit creation. The only added gateway grant is column-scoped `SELECT (workspace_id, type, target_id)` on `wiki_category_entries`, without wallet, DDL or DELETE rights. Private application/FFS backups were verified before migration; Redis was not backed up or restored.
+
+All twelve services are healthy and the six targets use the pinned current images. Root `.env`, application/signing keys, DB, SMTP and preparation settings were preserved. S3 and ElevenLabs credentials are forwarded, but their presence is not proof of remote access or successful workflows. Billing remains on; wiki and chat attachments remain off pending their own readiness and activation. Four reviewed private passthroughs persist the current image/configuration routing. Retain the release directory `~/.cache/envai-current-release-20261111-9117967/`; the old env-only restart operator is not the deployment procedure for this new release.
+
+A normal Artisan invocation initially failed before Artisan because the reviewed helper had owner read/write mode 0600 rather than the passthrough-required 0700. Delegated restoration of owner execute alone preserved all bytes, images and running services; actual canonical routing, root Make and command listing then passed. Focused quality and security reviews both passed the correction. No provider request occurred in that failed attempt.
+
+The documented unbilled account-scoped model-catalog sync subsequently completed once: 76 created, 395 updated, 75 upstream unavailable. The catalog now contains 546 rows, including 37 Decisions-only models; parent read-only SQL confirms the canonical Decisions model is available, has positive token bounds and is not Chat-capable. No prices or model rows were fabricated, and no project credential, inference or financial admission was used.
+
+### Validation and remaining work
+
+Parent reproduction passed console lint, formatting, typecheck and build, 2,272 unit tests and 226 browser tests, with reported line coverage 97.05%; full Go race/vet, edge contracts and relevant PHP suites passed, the latter with 1,045 tests and 7,048 assertions. The pre-existing global `Closure` import warning was retained, not hidden or fixed. The private helper passed 47 tests with 91% line and 89% combined branch coverage. UID/storage/Apache smoke proved normal health and rendered maintenance admission blocking. Quality and focused security returned PASS on the final reviewed package; the static package manifest identity is `3eb943108cb62ef33452d4b84ca48c9420899bca39a7defae77e406eac9a2062`.
+
+After real apply, the parent independently reran postflight and verified all pinned images, six preserved IDs, four passthroughs, 67 migrations and absence of stale root-source/vendor mounts. All 180 frontend files fetched through the actual published edge match the pinned export byte-for-byte. A fresh browser renders the login; public login/register and health return 200, anonymous authenticated routes 401, and legacy/internal/dotenv probes 404. Strict full accounting comparison ran in memory under maintenance before admission resumed, with no amounts or credential fingerprints written. Evidence remains private in the release directory.
+
+No paid AI/provider inference, real message, payment, new API key, S3 object write, external email test or Git publication occurred. Task-owned test/smoke containers were removed; the requested application remains running. Source deployment and frontend freshness are complete. Missing provider account/webhook identifiers, wiki scoped tokens and role models, storage/callback validation, the full wiki upload/conversion/index/retrieval workflow and explicitly budgeted real smoke tests remain separate prerequisites; ENVAS-101 as a whole is not marked complete.
+
+## Update 2026-11-12: production Apache login regression repaired
+
+### Cause and source correction
+
+The user could not sign in after the current-source release. Parent reproduced public and direct-control-plane `GET /api/v1/auth/csrf` returning the strict human bearer guard 401 before checking credentials. The earlier anonymous `/auth/me` 401 and rendered login page were not a positive-authentication proof.
+
+Production Apache `SetEnvIf Authorization "(.*)" HTTP_AUTHORIZATION=$1` manufactured an empty Authorization header even when the browser supplied none. Replaced that rule with native `CGIPassAuth On` inside the existing document-root directory. A nonempty regex was rejected because it would discard explicitly empty headers. The Laravel guard and CSRF/session logic remain unchanged: every supplied Authorization header, including empty, still rejects human-session routes. The new `ApacheAuthorizationHeaderTest.php` pins this behavior and configuration.
+
+### Verification and rollout recovery
+
+Parent independently reproduced the real Apache/Laravel isolated workflow with a local-only guarded seeder in a dedicated `testing` PostgreSQL database: public CSRF, explicit-empty/bearer/basic/malformed rejection, missing-CSRF rejection, valid synthetic login/me/logout and project-header access all pass. Native PHP curl keeps synthetic passwords and CSRF values out of process arguments. Targeted Pint and mapped auth/company/project suites pass. No real user password, production seeder or live destructive test was used.
+
+A derived PHP image copies only the corrected configuration onto the approved base, preserving user `1001:989`, runtime metadata, application/vendor bytes and storage permissions. The first approved three-PHP swap stopped at strict precutover because four unrelated BudgetMind workers had independently restarted; old PHP images/aliases were restored but continuity was not completely verified, so maintenance remained active. Original failed-attempt evidence was retained, not rewritten as success. Further resume guards stopped before any lifecycle change on an approval-label typo and unrelated runtime health flapping.
+
+Parent confirmed unchanged identities/images/configuration in the other project and exact preservation of our nine non-target services. The corrected operator observes unrelated StartedAt/running/state/health changes without operating on or claiming health for other actors; identity/configuration/presence changes still block. Own-service health, zero active work, financial/configuration and historical unknown-outcome continuity remain strict. A newly pinned forward resume, with fresh approval and unique evidence, completed once with exit 0; separate postflight exited 0. All strict checks and proofs precede final maintenance clear, with no rollback or service writes after admission might open. Quality `quality-gate-b` and focused `security-review-specialist-a` PASS the final package `732d6f845f69b32b3dceecf5aa4ed65330e932806442433ad6f34458be0c0bc5`, after correcting a genuine recovery-fence security finding.
+
+### Actual result and limitations
+
+Parent verified all twelve services healthy, three PHP services on `sha256:614954fb822b94fc0e2db9f70b62ab6604c5dc061efbce93bad7b9758ea35fa6`, nine own non-target identities/settings preserved, four correct canonical aliases and real root Make routing. Fresh public-browser JSON CSRF bootstrap now returns 200; the console's plain `X-CSRF-TOKEN` flow reaches the normal credential checker, and explicit empty Authorization still returns 401. The production negative probe used a nonexistent synthetic identity, not a customer password; successful real-user sign-in remains the user's confirmation.
+
+Database counts remain 2 users, 2 companies, 6 projects, 5 teams, 4 workspaces, 15 chats, 15 keys, 44 reservations and 67 migrations. Full financial/protected/root-dotenv comparisons ran only in memory under maintenance. One pre-existing finished unknown invocation remains unresolved and unchanged, without replay, refund, settlement, mutation or no-cost claim. No reset, password change, new real credential, schema/grant/catalog update, paid call or Git publication occurred. Wiki and chat attachments were not activated.
+
+Parent reran 76 operator tests: total line coverage 93%, combined branch 91%, final executable changed-line coverage 84.38%. Apache configuration adds no executable PHP production lines, so its code coverage is N/A with real-server behavior proof instead. No tests were deleted, skipped or weakened. Existing source warnings remain out-of-delta. The two application source files are uncommitted; the deployed hotfix is truthfully a configuration layer on revision `9117967`, not a newly committed release.
+
+Private artifacts and original failure history remain in `~/.cache/envai-auth-repair-20261111/`, including `phase3/evidence/phase3-resume-proof.json` and `phase3/evidence/phase3-resume-post-report.json`. Owned test containers and networks are gone; anonymous dangling volumes without positive provenance were left untouched rather than risking other actors' data. No prune was run. The requested application remains running.
