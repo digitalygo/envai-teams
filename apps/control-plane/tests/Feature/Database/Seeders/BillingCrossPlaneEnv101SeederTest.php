@@ -149,6 +149,78 @@ function env101BillingSeederTargetConfig(array $overrides = []): array
     ];
 }
 
+function env101BillingSeederWithHost(Connection $connection, string $host, Closure $callback): mixed
+{
+    if ($connection->getDatabaseName() !== 'testing' || $connection->selectOne('select current_database() as database')?->database !== 'testing') {
+        throw new RuntimeException('The fixture adapter requires the testing database.');
+    }
+
+    $property = new ReflectionProperty(Connection::class, 'config');
+    $original = $property->getValue($connection);
+    $property->setValue($connection, array_replace($original, ['host' => $host]));
+
+    try {
+        return $callback();
+    } finally {
+        $property->setValue($connection, $original);
+    }
+}
+
+it('restores cached connection metadata and the transaction after callback failure', function (string $host): void {
+    $connection = DB::connection('pgsql');
+    $original = $connection->getConfig();
+    $pdo = $connection->getPdo();
+    $depth = $connection->transactionLevel();
+
+    expect(fn () => env101BillingSeederWithHost($connection, $host, function () use ($connection, $host, $pdo, $depth): void {
+        expect($connection->getConfig('host'))->toBe($host)
+            ->and($connection->getPdo())->toBe($pdo)
+            ->and($connection->transactionLevel())->toBe($depth);
+        throw new RuntimeException('fixture callback failure');
+    }))->toThrow(RuntimeException::class, 'fixture callback failure');
+
+    expect(DB::connection('pgsql'))->toBe($connection)
+        ->and($connection->getConfig())->toBe($original)
+        ->and($connection->getPdo())->toBe($pdo)
+        ->and($connection->transactionLevel())->toBe($depth);
+})->with(['pgsql', '127.0.0.1']);
+
+it('rejects a cached loopback host before writing the fixture despite valid global config', function (): void {
+    $names = env101BillingSeederNames();
+    $snapshot = env101BillingSeederSnapshot($names);
+    $configSnapshot = env101BillingSeederConfigSnapshot();
+    $values = env101BillingSeederDefaults();
+    $connection = DB::connection('pgsql');
+    $original = $connection->getConfig();
+    $pdo = $connection->getPdo();
+    $depth = $connection->transactionLevel();
+
+    try {
+        env101BillingSeederApply(array_replace(array_fill_keys($names, null), $values));
+        config(env101BillingSeederTargetConfig());
+        $before = DB::table('companies')->count();
+        env101BillingSeederWithHost($connection, '127.0.0.1', function () use ($values, $before): void {
+            expect(config('database.connections.pgsql.host'))->toBe('pgsql')
+                ->and(DB::connection('pgsql')->getConfig('host'))->toBe('127.0.0.1');
+            expect(fn () => app(BillingCrossPlaneEnv101Seeder::class)->run())
+                ->toThrow(RuntimeException::class, 'exact disposable database target');
+            expect(DB::table('companies')->count())->toBe($before)
+                ->and(file_exists($values['ENV101_BILLING_FIXTURE_STATE']))->toBeFalse();
+        });
+        expect(DB::connection('pgsql'))->toBe($connection)
+            ->and($connection->getConfig())->toBe($original)
+            ->and($connection->getPdo())->toBe($pdo)
+            ->and($connection->transactionLevel())->toBe($depth);
+    } finally {
+        env101BillingSeederRestoreConfig($configSnapshot);
+        env101BillingSeederRestore($snapshot);
+        env101BillingSeederCleanup($values);
+    }
+
+    expect(env101BillingSeederSnapshot($names))->toBe($snapshot)
+        ->and(env101BillingSeederConfigSnapshot())->toBe($configSnapshot);
+});
+
 it('does nothing without the explicit cross-plane opt in', function (): void {
     $names = env101BillingSeederNames();
     $snapshot = env101BillingSeederSnapshot($names);
@@ -341,7 +413,7 @@ it('rejects a symlink fixture state path before writing state', function (): voi
     }
 });
 
-it('seeds the guarded cross-plane billing fixture with private scoped metadata', function (): void {
+it('seeds the guarded cross-plane billing fixture with private scoped metadata', function (string $cachedHost): void {
     $names = env101BillingSeederNames();
     $environmentSnapshot = env101BillingSeederSnapshot($names);
     $configSnapshot = env101BillingSeederConfigSnapshot();
@@ -405,7 +477,20 @@ it('seeds the guarded cross-plane billing fixture with private scoped metadata',
         Http::fake();
         Queue::fake();
 
-        app(BillingCrossPlaneEnv101Seeder::class)->run();
+        $originalConnectionConfig = $connection->getConfig();
+        $pdo = $connection->getPdo();
+        $depth = $connection->transactionLevel();
+        env101BillingSeederWithHost($connection, $cachedHost, function () use ($connection, $cachedHost, $pdo, $depth): void {
+            expect($connection->getConfig('host'))->toBe($cachedHost);
+            env101BillingSeederWithHost($connection, 'pgsql', fn () => app(BillingCrossPlaneEnv101Seeder::class)->run());
+            expect($connection->getConfig('host'))->toBe($cachedHost)
+                ->and($connection->getPdo())->toBe($pdo)
+                ->and($connection->transactionLevel())->toBe($depth);
+        });
+        expect(DB::connection('pgsql'))->toBe($connection)
+            ->and($connection->getConfig())->toBe($originalConnectionConfig)
+            ->and($connection->getPdo())->toBe($pdo)
+            ->and($connection->transactionLevel())->toBe($depth);
 
         expect(is_file($statePath))->toBeTrue()
             ->and(fileperms($statePath) & 0777)->toBe(0600)
@@ -602,4 +687,4 @@ it('seeds the guarded cross-plane billing fixture with private scoped metadata',
         ->and(app(ProjectContext::class)->isResolved())->toBeFalse()
         ->and(file_exists($statePath))->toBeFalse()
         ->and(is_dir(dirname(dirname(dirname($statePath)))))->toBeFalse();
-});
+})->with(['pgsql', '127.0.0.1']);

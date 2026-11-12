@@ -791,7 +791,7 @@ func TestOpenRouterBillingDisabledOmitOutputCapsForChatAndStream(t *testing.T) {
 				t.Fatalf("legacy %s: %v", transport, err)
 			}
 			assertNoAutomaticTokenBounds(t, outbound)
-			if outbound["stream"] != streaming && !(outbound["stream"] == nil && !streaming) {
+			if outbound["stream"] != streaming && (outbound["stream"] != nil || streaming) {
 				t.Fatalf("stream = %v, want %v", outbound["stream"], streaming)
 			}
 			if provider, ok := outbound["provider"].(map[string]any); ok {
@@ -862,7 +862,7 @@ func TestOpenRouterChatAndStreamIgnoreLegacyMaxTokensForValidAndAbsentPrices(t *
 					}
 					assertNoAutomaticTokenBounds(t, outbound)
 					assertWirePreservesExactMessagesAndTools(t, outbound, messages, tools)
-					if outbound["stream"] != streaming && !(outbound["stream"] == nil && !streaming) {
+					if outbound["stream"] != streaming && (outbound["stream"] != nil || streaming) {
 						t.Fatalf("stream = %v, want %v", outbound["stream"], streaming)
 					}
 					provider := outbound["provider"].(map[string]any)

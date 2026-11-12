@@ -1,8 +1,10 @@
 ---
 status: completed
 created_at: 2026-10-30
-updated_at: 2026-11-12
+updated_at: 2026-11-13
 files_edited:
+  - apps/control-plane/tests/Feature/Database/Seeders/BillingCrossPlaneEnv101SeederTest.php
+  - apps/execution-plane/internal/orchestrator/full_history_test.go
   - apps/execution-plane/internal/billing/env101_cross_plane_integration_test.go
   - apps/execution-plane/internal/orchestrator/wire_output_caps_test.go
   - docs/wiki.md
@@ -367,6 +369,7 @@ files_edited:
   - packages/contracts/billing-quote.json
   - packages/contracts/billing-service-payloads.json
 rationale:
+  - On 2026-11-13, repair the PR 58 test failures without weakening the production seeder database guard or provider request assertions.
   - On 2026-11-12, remove the user-rejected billing output-token cap from Go provider requests without changing median reservations, credit admission, price controls, or actual-cost settlement.
   - On 2026-11-01, correct the first published billing commit's console formatting and five Go lint findings without changing financial or authorization behavior.
   - On 2026-11-01, remove redundant payment UI explanations and Stripe Tax branding and hide reserved credit in the company page, without changing internal holds, tax computation or financial consent.
@@ -375,6 +378,7 @@ rationale:
   - Apply the user-confirmed ENVAS-22 decision that a USD cost number becomes the same EUR number with no FX and no consumption margin.
   - Keep every financial surface implemented but inactive by default; real activation needs separate operator approval.
 supporting_docs:
+  - https://github.com/digitalygo/envai-teams/pull/58
   - substrate/traces/operations/2026-08-24-chat-execution-model.md
   - substrate/traces/plans/2026-11-01-model-median-credit-reservations.md
   - substrate/traces/research/2026-10-31-live-billing-without-reservations.md
@@ -733,3 +737,26 @@ The authorized root Make `output-cap-apply` target then ran once with `up -d --n
 No migration, grant, seeder, reset, credential change, PHP recreation, automatic rollback, paid provider call, failed-chat replay, commit or push occurred. Health checks and verified image provenance prove deployment of the reviewed code, not successful paid inference with provider defaults. The gateway is intentionally left running for the user. No temporary build-project container remains.
 
 Operational evidence: `/tmp/envai-output-cap-leader-build.log`, `/tmp/envai-output-cap-deployment-manifest.json`, `/tmp/envai-output-cap-final-preflight.json`, `/tmp/envai-output-cap-pre-apply.json`, `/tmp/envai-output-cap-apply-result.json` and `/tmp/envai-output-cap-leader-postflight.json`. The one-shot fallback command launcher is retained at `/tmp/envai-output-cap-apply-fallback.py`; it is not an installed reusable operator. This follow-up changes an image pin and operational state, not executable repository code; additional code coverage is N/A, with the prior source tests and fresh build/configuration/lifecycle checks as evidence.
+
+## Update 2026-11-13: repair PR 58 test failures
+
+### Summary of changes
+
+The user approved fixing the two failing checks on [pull request 58](https://github.com/digitalygo/envai-teams/pull/58), based on `e2373c4`. The delta contains only three test files: the ENV101 seeder fixture and two Go orchestrator test files. The Go changes use an equivalent promoted method selector and equivalent Boolean expressions to satisfy the three staticcheck findings.
+
+### Technical reasoning
+
+The successful ENV101 fixture test changed Laravel configuration to host `pgsql`, but `RefreshDatabase` had already opened a connection whose cached host remained `127.0.0.1` on CI. The production seeder correctly rejected that inconsistent metadata. The test now temporarily aligns only the cached host through a test-local helper, after checking both the connection database and the real SQL `current_database()` are `testing`. Exact metadata restoration runs in `finally`, without replacing the connection, PDO, or active transaction. Both canonical and loopback cases run, including callback failure restoration and rejection of a mismatched cached host before fixture writes.
+
+### Impact assessment
+
+The production seeder, its exact database/host/URL/cache guards, all production code, migrations, CI workflows, runner routing, and financial rules are unchanged. Existing assertions and cases remain; none were skipped or weakened. The demo gateway and unrelated preview container were not restarted. Publication updates the existing feature branch and PR only, not an automatic merge or deployment.
+
+### Validation steps
+
+- Independent root Make checks passed: 15 Pest cases with 1,364 assertions, scoped Pint, the full Go suite with `-race -count=1`, `go vet ./...`, `go build ./...`, and golangci-lint 2.13.2 with zero issues. The checked source copies match the three-file manifest. Coverage of production delta is N/A because no executable production line changed; the added test cases were executed.
+- Before the accepted Pest run, the parent independently verified the private Podman project, internal network, no published ports, PHP 8.5.12, PostgreSQL 18.6, physical loopback connection to the disposable `testing` database, absent URL/config-cache overrides, and absence of application `.env`. Go verification ran without networking. The real cross-plane Go ENV101 suite was not run, and the full PHP suite is delegated to the subsequent GitHub CI run.
+- An earlier developer baseline test ran after a shell-quoting preflight error in a newly created isolated Docker database. That ordering error was rejected as verification evidence. A later Podman attempt stopped before Pest because the imported PHP binary carried a bind-port file capability. A CLI-only temporary image removed that unnecessary file capability, preserving all-capability drop, no-new-privileges, and read-only rootfs. Fresh ordered verification and the parent's independent repeat both passed; no application database was involved.
+- Independent quality and focused security reviews passed the unchanged three-file snapshot. Evidence: `/tmp/envai-pr58-leader-php.log`, `/tmp/envai-pr58-leader-go.log`, and `/tmp/envai-pr58-zvW8bNjU/manifest.txt`.
+- Removed the task's containers, internal network, derived PHP CLI image, and three imported test-image tags. A targeted second cleanup completed after an initial aardvark teardown error, without changing global runtime configuration. No task service remains running; frozen source and logs are retained. Pre-existing telemetry and the load-test binary remain excluded.
+- GitHub CI results after publication remain separate from the local checks above and are recorded on the PR. No CI success is inferred from local verification.

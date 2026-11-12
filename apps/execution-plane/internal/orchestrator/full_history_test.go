@@ -32,7 +32,7 @@ func (p *inputCapturingStreamingProvider) ChatStream(ctx context.Context, model 
 		ctxDone:  ctx.Err() != nil,
 	})
 	p.mu.Unlock()
-	response, err := p.fakeProvider.Chat(ctx, model, messages, tools)
+	response, err := p.Chat(ctx, model, messages, tools)
 	if err == nil && onDelta != nil && response.Message.Content != "" {
 		if deltaErr := onDelta(response.Message.Content); deltaErr != nil {
 			return ProviderResponse{}, deltaErr
