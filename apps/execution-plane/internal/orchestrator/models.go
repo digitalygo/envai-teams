@@ -4,8 +4,54 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
+
+	"github.com/jackc/pgx/v5"
 )
+
+var (
+	ErrUnknownModel            = errors.New("model: unknown")
+	ErrModelUnavailable        = errors.New("model: unavailable")
+	ErrModelIncompatible       = errors.New("model: incompatible")
+	ErrModelCatalogUnavailable = errors.New("model: catalog unavailable")
+)
+
+const modelSelectionQuery = `SELECT upstream_available, sunset_at IS NOT NULL AND sunset_at <= now(), context_length, architecture, supported_parameters FROM models WHERE id=$1`
+
+type modelCapabilities struct {
+	InputModalities  []string `json:"input_modalities"`
+	OutputModalities []string `json:"output_modalities"`
+}
+
+func (s *Store) ValidateModelSelection(ctx context.Context, model string) error {
+	var available, sunsetPassed bool
+	var window sql.NullInt64
+	var architecture, supported []byte
+	err := s.db.QueryRow(ctx, modelSelectionQuery, model).Scan(&available, &sunsetPassed, &window, &architecture, &supported)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrUnknownModel
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrModelCatalogUnavailable, err)
+	}
+	if !available || sunsetPassed {
+		return ErrModelUnavailable
+	}
+	if !window.Valid || window.Int64 <= 0 {
+		return ErrModelIncompatible
+	}
+	var capabilities modelCapabilities
+	if len(architecture) == 0 || json.Unmarshal(architecture, &capabilities) != nil || !slices.Contains(capabilities.InputModalities, "text") || !slices.Contains(capabilities.OutputModalities, "text") {
+		return ErrModelIncompatible
+	}
+	var parameters []string
+	if len(supported) == 0 || json.Unmarshal(supported, &parameters) != nil || !slices.Contains(parameters, "tools") {
+		return ErrModelIncompatible
+	}
+	return nil
+}
 
 func (s *Store) ModelContextWindow(ctx context.Context, model string) (int, error) {
 	var window sql.NullInt64

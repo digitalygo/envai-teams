@@ -17,3 +17,12 @@ func (c *Chat) StartPreparedTurnWithExecutionPolicy(ctx context.Context, input a
 	input = clonePrepared(input)
 	return c.startUserTurnOptions(ctx, input.Input, &input, turnOptions{strictModel: strictModel, legacyBackground: !nativeTasks})
 }
+
+func (c *Chat) StartTurnWithModelSelection(ctx context.Context, message string, strictModel, nativeTasks bool, model string) error {
+	return c.startUserTurnOptions(ctx, message, nil, turnOptions{strictModel: strictModel, legacyBackground: !nativeTasks, requestedModel: model})
+}
+
+func (c *Chat) StartPreparedTurnWithModelSelection(ctx context.Context, input attachments.Prepared, strictModel, nativeTasks bool, model string) error {
+	input = clonePrepared(input)
+	return c.startUserTurnOptions(ctx, input.Input, &input, turnOptions{strictModel: strictModel, legacyBackground: !nativeTasks, requestedModel: model})
+}

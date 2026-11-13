@@ -94,6 +94,7 @@ type CompletionRequest struct {
 	TurnSource      string
 	CompletionID    string
 	RequestedModel  string
+	ExactModel      bool
 	StrictModel     bool
 	InstanceID      string
 	Filesystem      fakesystem.Filesystem
@@ -789,6 +790,14 @@ func turnDisplayInput(st *turnState) string {
 }
 
 func (rt *Runtime) ValidateAttachmentContext(ctx context.Context, projectID, workspace, chat, model string, history []Message) error {
+	return rt.validateAttachmentContext(ctx, projectID, workspace, chat, model, history, false)
+}
+
+func (rt *Runtime) ValidateSelectedModelAttachmentContext(ctx context.Context, projectID, workspace, chat, model string, history []Message) error {
+	return rt.validateAttachmentContext(ctx, projectID, workspace, chat, model, history, true)
+}
+
+func (rt *Runtime) validateAttachmentContext(ctx context.Context, projectID, workspace, chat, model string, history []Message, exact bool) error {
 	cfg := rt.compactionConfig()
 	if !cfg.Enabled() {
 		return errors.New("context budget is not configured")
@@ -797,15 +806,30 @@ func (rt *Runtime) ValidateAttachmentContext(ctx context.Context, projectID, wor
 	if err != nil {
 		return err
 	}
-	resolved, err := rt.resolver.ResolveOrchestratorModel(ctx, model, team.Orchestrator)
-	if err != nil {
-		return err
+	resolved := model
+	if !exact {
+		resolved, err = rt.resolver.ResolveOrchestratorModel(ctx, model, team.Orchestrator)
+		if err != nil {
+			return err
+		}
 	}
 	window, err := rt.attachmentWindow(ctx, resolved)
 	if err != nil {
+		if exact {
+			return fmt.Errorf("%w: %v", ErrModelCatalogUnavailable, err)
+		}
 		return err
 	}
 	if err := validateNativeFiles(ctx, rt.resolver, resolved, history); err != nil {
+		var coded *codedError
+		if exact && errors.As(err, &coded) {
+			switch coded.code {
+			case "attachment_model_unsupported":
+				return fmt.Errorf("%w: %v", ErrModelIncompatible, err)
+			case "attachment_capability_unavailable":
+				return fmt.Errorf("%w: %v", ErrModelCatalogUnavailable, err)
+			}
+		}
 		return err
 	}
 	for _, member := range team.Subagents() {

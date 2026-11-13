@@ -249,3 +249,10 @@ func TestMain(m *testing.M) {
 	server.Close()
 	os.Exit(code)
 }
+
+func TestRouterRequiresProvider(t *testing.T) {
+	handler, manager, err := newRouter(context.Background(), nil, scenarioRouter)
+	if err == nil || handler != nil || manager != nil {
+		t.Fatalf("newRouter(nil) = %v, %v, %v", handler, manager, err)
+	}
+}

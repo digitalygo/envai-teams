@@ -587,3 +587,49 @@ it('preserves native tasks cron and billing contracts together', function (): vo
             ->and($events['$defs'])->toHaveKey($type);
     }
 });
+
+it('documents exact per-turn model errors and selectable catalog guidance', function (): void {
+    foreach (['docs', 'contracts'] as $copy) {
+        $document = openApiDocument($copy);
+        $operation = $document['paths']['/atp/v3/chats/{chat_id}/messages']['post'];
+        $request = $document['components']['schemas']['ChatMessageRequest'];
+        $llm = $document['components']['schemas']['LlmModelEntry'];
+
+        expect($operation['description'])->toContain('strict_model_unavailable', 'model_catalog_unavailable', 'no `model_not_selectable` error')
+            ->and($request['properties'])->toHaveKey('model')
+            ->and($request['properties'])->not->toHaveKey('provider')
+            ->and($request['properties'])->not->toHaveKey('provider_selector')
+            ->and($request['properties']['model']['type'])->toBe('string')
+            ->and($request['properties']['model']['pattern'])->toBe('^\\S(?:.*\\S)?$')
+            ->and($request['properties']['strict_model']['description'])->toContain('An explicit')
+            ->and($llm['required'])->toContain('selectable')
+            ->and($llm['properties']['selectable']['type'])->toBe('boolean')
+            ->and($llm['properties']['selectable']['description'])->toContain('Technical guidance');
+
+        foreach (['invalid_request'] as $code) {
+            expect($operation['responses']['400']['content']['application/json']['examples'])->toHaveKey($code);
+        }
+        foreach (['invalid_model', 'unknown_model', 'model_unavailable', 'model_incompatible', 'strict_model_unavailable'] as $code) {
+            expect($operation['responses']['422']['content']['application/json']['examples'])->toHaveKey($code);
+        }
+        foreach (['gateway_draining', 'model_catalog_unavailable'] as $code) {
+            expect($operation['responses']['503']['content']['application/json']['examples'])->toHaveKey($code);
+        }
+    }
+
+    expect(file_get_contents(OpenApiContractPath::resolve('docs')))
+        ->toBe(file_get_contents(OpenApiContractPath::resolve('contracts')));
+
+    $events = json_decode(file_get_contents(dirname(OpenApiContractPath::resolve('contracts')).'/events.json') ?: '', true, 512, JSON_THROW_ON_ERROR);
+    expect($events['$defs']['Agent']['properties']['model']['description'])->toContain('Selected logical model id')
+        ->and($events['$defs']['agent.done']['properties']['requested_model']['description'])->toContain('Selected logical root model ID')
+        ->and($events['$defs']['agent.done']['properties']['model']['description'])->toContain('without inventing an observed model')
+        ->and($events['$defs']['agent.done']['required'])->not->toContain('requested_model')
+        ->and($events['$defs']['agent.done']['required'])->not->toContain('model');
+});
+
+it('scopes untrimmed input to internal message preparation', function (): void {
+    expect(file_get_contents(base_path('bootstrap/app.php')))
+        ->toContain('api/v1/internal/chat-attachments/resolve')
+        ->not->toContain('trimStrings(except: [\'model\'])');
+});

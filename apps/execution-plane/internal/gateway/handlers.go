@@ -21,6 +21,7 @@ type api struct {
 	classifier    *phaseClassifier
 	mgr           *chat.Manager
 	authDB        chatTargetResolver
+	modelCatalog  modelCatalogValidator
 	cronClient    *cron.Client
 	cronAuth      *cron.Authenticator
 	attachments   attachments.Resolver
@@ -46,11 +47,11 @@ func writeErrorCode(w http.ResponseWriter, status int, typ, code, message string
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"type": typ, "code": code, "message": message}})
 }
 
-func (a *api) chatByRequest(w http.ResponseWriter, r *http.Request) (*chat.Chat, bool) {
-	id, ok := auth.IdentityFromContext(r.Context())
+func (a *api) authorizedTarget(w http.ResponseWriter, r *http.Request) (auth.Identity, auth.ChatTarget, bool) {
+	identity, ok := auth.IdentityFromContext(r.Context())
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "unauthenticated", "missing bearer token")
-		return nil, false
+		return auth.Identity{}, auth.ChatTarget{}, false
 	}
 	chatID := chi.URLParam(r, "chat_id")
 	if auth.HasReauthorization(r.Context()) {
@@ -60,32 +61,59 @@ func (a *api) chatByRequest(w http.ResponseWriter, r *http.Request) (*chat.Chat,
 			} else {
 				writeError(w, http.StatusUnauthorized, "unauthenticated", "invalid token")
 			}
-			return nil, false
+			return auth.Identity{}, auth.ChatTarget{}, false
 		}
 	}
-	target, err := a.authDB.ResolveChatTarget(r.Context(), chatID, id.ProjectID)
+	target, err := a.authDB.ResolveChatTarget(r.Context(), chatID, identity.ProjectID)
 	if errors.Is(err, auth.ErrDatabase) {
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "authorization service unavailable")
-		return nil, false
+		return auth.Identity{}, auth.ChatTarget{}, false
 	}
-	if err != nil || target.ProjectID != id.ProjectID {
+	if err != nil || target.ProjectID != identity.ProjectID || target.TeamID == "" {
 		writeError(w, http.StatusNotFound, "not_found", "chat not found")
-		return nil, false
+		return auth.Identity{}, auth.ChatTarget{}, false
 	}
-	c, err := a.mgr.GetOrCreate(r.Context(), id.ProjectID, target.WorkspaceID, chatID)
+	return identity, target, true
+}
+
+func (a *api) loadChat(w http.ResponseWriter, r *http.Request, target auth.ChatTarget, admission bool) (*chat.Chat, bool) {
+	var c *chat.Chat
+	var err error
+	if admission {
+		c, err = a.mgr.GetOrCreateForMessageAdmission(r.Context(), target.ProjectID, target.WorkspaceID, target.ChatID)
+	} else {
+		c, err = a.mgr.GetOrCreate(r.Context(), target.ProjectID, target.WorkspaceID, target.ChatID)
+	}
 	if err != nil {
-		if errors.Is(err, chat.ErrChatNotFound) || errors.Is(err, chat.ErrWorkspaceMismatch) {
-			writeError(w, http.StatusNotFound, "not_found", "chat not found")
-			return nil, false
-		}
-		if errors.Is(err, auth.ErrDatabase) {
-			writeError(w, http.StatusServiceUnavailable, "unavailable", "authorization service unavailable")
-			return nil, false
-		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal error")
+		writeChatLoadError(w, err)
 		return nil, false
 	}
 	return c, true
+}
+
+func writeChatLoadError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, chat.ErrChatNotFound), errors.Is(err, chat.ErrWorkspaceMismatch):
+		writeError(w, http.StatusNotFound, "not_found", "chat not found")
+	case errors.Is(err, auth.ErrDatabase):
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "authorization service unavailable")
+	default:
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal error")
+	}
+}
+
+func (a *api) chatByRequest(w http.ResponseWriter, r *http.Request) (*chat.Chat, bool) {
+	_, target, ok := a.authorizedTarget(w, r)
+	if !ok {
+		return nil, false
+	}
+	return a.loadChat(w, r, target, false)
+}
+
+func writeMessageAccepted(w http.ResponseWriter, turnID string, attachmentIDs []string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(map[string]any{"status": "accepted", "turn_id": turnID, "attachment_ids": attachmentIDs})
 }
 
 // parseAfter reads the SSE replay cursor; a missing value means 0, and any
@@ -102,29 +130,29 @@ func parseAfter(r *http.Request) (int64, bool) {
 	return after, true
 }
 
-// messagesChat accepts a user message: it implicitly opens a turn on the
-// chat and answers 202 with the orchestrator completion id of the new turn.
 func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 	version, ok := negotiate(w, r, true)
 	if !ok {
 		return
 	}
 	nativeTasks := protocol.NativeTasksRequested(r, version)
-	c, ok := a.chatByRequest(w, r)
+	identity, target, ok := a.authorizedTarget(w, r)
 	if !ok {
 		return
 	}
-
-	var req struct {
-		Message     string   `json:"message"`
-		Attachments []string `json:"attachment_ids"`
-		StrictModel bool     `json:"strict_model"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
+	c, ok := a.loadChat(w, r, target, true)
+	if !ok {
 		return
 	}
-
+	req, err := decodeMessageRequest(r.Body)
+	if err != nil {
+		if errors.Is(err, errInvalidMessageModel) {
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_model", "model is invalid")
+			return
+		}
+		writeErrorCode(w, http.StatusBadRequest, "invalid_request", "invalid_request", "invalid request")
+		return
+	}
 	if req.Attachments == nil {
 		req.Attachments = []string{}
 	}
@@ -146,8 +174,11 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			writeErrorCode(w, 422, "validation_error", "idempotency_key_required", "Idempotency-Key is required")
 			return
 		}
-		identity, _ := auth.IdentityFromContext(r.Context())
-		value, err := resolver.Prepare(r.Context(), attachments.Request{NativeTasks: nativeTasks, StrictModel: req.StrictModel, ProjectID: identity.ProjectID, APIKeyID: identity.KeyID, WorkspaceID: c.WorkspaceID(), ChatID: c.ChatID(), Message: req.Message, IDs: req.Attachments, Key: r.Header.Get("Idempotency-Key")})
+		var exactModel *string
+		if req.ModelSet {
+			exactModel = &req.Model
+		}
+		value, err := resolver.Prepare(r.Context(), attachments.Request{NativeTasks: nativeTasks, StrictModel: req.StrictModel, Model: exactModel, ProjectID: identity.ProjectID, APIKeyID: identity.KeyID, WorkspaceID: target.WorkspaceID, ChatID: target.ChatID, Message: req.Message, IDs: req.Attachments, Key: r.Header.Get("Idempotency-Key")})
 		if err != nil {
 			var failure *attachments.Error
 			if errors.As(err, &failure) {
@@ -165,22 +196,38 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "strict_model differs from the prepared input policy")
 			return
 		}
+		if value.Model != req.Model {
+			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "model differs from the prepared input policy")
+			return
+		}
 		prepared = &value
 	}
+	if prepared != nil && prepared.Accepted {
+		writeMessageAccepted(w, prepared.TurnID, req.Attachments)
+		return
+	}
+	if req.ModelSet {
+		if err := a.validateModelSelection(r.Context(), req.Model); err != nil {
+			writeModelSelectionError(w, err)
+			return
+		}
+	}
 	var startErr error
-	if prepared != nil && !prepared.Accepted {
-		startErr = c.StartPreparedTurnWithExecutionPolicy(r.Context(), *prepared, req.StrictModel, nativeTasks)
-	} else if prepared == nil {
-		startErr = c.StartTurnWithExecutionPolicy(r.Context(), req.Message, req.StrictModel, nativeTasks)
+	if prepared != nil {
+		startErr = c.StartPreparedTurnWithModelSelection(r.Context(), *prepared, req.StrictModel, nativeTasks, req.Model)
+	} else {
+		startErr = c.StartTurnWithModelSelection(r.Context(), req.Message, req.StrictModel, nativeTasks, req.Model)
 	}
 	if err := startErr; err != nil {
 		switch {
 		case errors.Is(err, chat.ErrExecutionPolicyConflict):
 			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "native task mode differs from the admitted turn policy")
 		case errors.Is(err, chat.ErrModelPolicyConflict):
-			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "strict_model differs from the admitted turn policy")
+			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "model policy differs from the admitted turn policy")
 		case errors.Is(err, orchestrator.ErrStrictModelUnavailable):
 			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "strict_model_unavailable", "configured model is unavailable for strict execution")
+		case errors.Is(err, orchestrator.ErrModelCatalogUnavailable), errors.Is(err, orchestrator.ErrModelIncompatible):
+			writeModelSelectionError(w, err)
 		case errors.Is(err, chat.ErrInvalidMessage):
 			writeError(w, http.StatusUnprocessableEntity, "validation_error", "message is required")
 		case errors.Is(err, chat.ErrTurnInProgress):
@@ -207,13 +254,11 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusAccepted)
 	turnID := c.TurnID()
 	if prepared != nil {
 		turnID = prepared.TurnID
 	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"status": "accepted", "turn_id": turnID, "attachment_ids": req.Attachments})
+	writeMessageAccepted(w, turnID, req.Attachments)
 }
 
 // eventsChat serves the Agent Team Protocol SSE stream of one chat, replaying

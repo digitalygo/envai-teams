@@ -39,6 +39,7 @@ type Chat struct {
 	delegations     map[string]delegationRecord
 	knownTurns      map[string]bool
 	strictTurns     map[string]bool
+	turnModels      map[string]string
 	nativeTurns     map[string]bool
 	chatCostUnknown bool
 	manager         *Manager
@@ -234,6 +235,9 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 	if strings.TrimSpace(message) == "" {
 		return ErrInvalidMessage
 	}
+	if options.prepared != nil && options.prepared.Model != options.requestedModel {
+		return ErrModelPolicyConflict
+	}
 
 	if options.source != "" && options.source != "cron" {
 		return ErrInvalidDeliverySource
@@ -257,6 +261,10 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 				c.mu.Unlock()
 				return ErrModelPolicyConflict
 			}
+			if c.turnModels[c.currentTurnID] != options.requestedModel || c.turnModels[c.currentTurnID] != options.prepared.Model {
+				c.mu.Unlock()
+				return ErrModelPolicyConflict
+			}
 			c.mu.Unlock()
 			return nil
 		}
@@ -274,13 +282,24 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		}
 	}
 	model := c.model
-	if options.strictModel {
-		var err error
-		model, err = c.manager.rt.ValidateStrictOrchestratorModel(ctx, c.projectID, c.workspaceID, c.chatID, "")
+	exactModel := options.requestedModel != ""
+	switch {
+	case exactModel:
+		model = options.requestedModel
+	case options.strictModel:
+		strictModel, err := c.manager.rt.ValidateStrictOrchestratorModel(ctx, c.projectID, c.workspaceID, c.chatID, "")
+		if err != nil {
+			c.mu.Unlock()
+			return fmt.Errorf("%w: %v", orchestrator.ErrStrictModelUnavailable, err)
+		}
+		model = strictModel
+	case model == "":
+		defaultModel, err := c.manager.resolveDefaultRootModel(ctx, c.projectID, c.workspaceID, c.chatID)
 		if err != nil {
 			c.mu.Unlock()
 			return err
 		}
+		model = defaultModel
 	}
 	turnID := options.turnID
 	if turnID == "" {
@@ -332,6 +351,15 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		identity.ProjectID = options.prepared.ProjectID
 		identity.KeyID = options.prepared.APIKeyID
 	}
+	if strict && exactModel {
+		if err := c.manager.rt.ValidateSelectedModelAttachmentContext(ctx, c.projectID, c.workspaceID, c.chatID, model, history); err != nil {
+			c.mu.Unlock()
+			if errors.Is(err, orchestrator.ErrModelIncompatible) || errors.Is(err, orchestrator.ErrModelCatalogUnavailable) {
+				return err
+			}
+			return fmt.Errorf("%w: %v", ErrAttachmentContext, err)
+		}
+	}
 	if c.manager.cfg.Billing != nil {
 		if err := c.manager.cfg.Billing.AdmissionCheck(ctx, c.projectID, identity.KeyID, c.workspaceID, c.chatID); err != nil {
 			var denial *billing.DenialError
@@ -344,7 +372,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 			return fmt.Errorf("%w: %v", ErrBillingUnavailable, err)
 		}
 	}
-	if strict {
+	if strict && !exactModel {
 		if err := c.manager.rt.ValidateAttachmentContext(ctx, c.projectID, c.workspaceID, c.chatID, model, history); err != nil {
 			c.mu.Unlock()
 			return fmt.Errorf("%w: %v", ErrAttachmentContext, err)
@@ -388,6 +416,10 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		c.strictTurns = make(map[string]bool)
 	}
 	c.strictTurns[turnID] = options.strictModel
+	if c.turnModels == nil {
+		c.turnModels = make(map[string]string)
+	}
+	c.turnModels[turnID] = options.requestedModel
 	if c.nativeTurns == nil {
 		c.nativeTurns = make(map[string]bool)
 	}
@@ -439,6 +471,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		CompletionID:    turnID,
 		InstanceID:      turnInstanceID,
 		RequestedModel:  model,
+		ExactModel:      exactModel,
 		StrictModel:     options.strictModel,
 		Filesystem:      c.fs,
 		Messages:        cloneMessages(c.history),

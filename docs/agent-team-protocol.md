@@ -924,8 +924,8 @@ by `request_id`, but does not retain response text; an admitted duplicate return
 
 The `strict_model` capability enables optional `strict_model: true` on message and
 cross-team delegation requests. The default false preserves the existing model
-fallback cascade. True requires an explicitly configured, verifiably available
-root orchestrator model and returns 422 `validation_error` with code
+fallback cascade. On a message without `model`, true requires an explicitly
+configured, verifiably available root orchestrator model and returns 422 `validation_error` with code
 `strict_model_unavailable` before admitting work, inference or tool execution if
 that requirement is not met. No model name is hardcoded. This policy covers the
 root coordinator; child agents retain their existing model-resolution behavior.
@@ -933,8 +933,10 @@ Native origin wake turns inherit the origin turn policy, and delegated-job
 synthesis preserves the target job policy. This contract does not certify live
 availability of any particular provider model.
 
-`agent.started.model` reports the selected model ID sent to the provider. Root
-`agent.done.requested_model` preserves that selection. Optional root
+`agent.started.model` reports the selected logical model ID. For OpenRouter, the
+only active adapter, it is identical to the upstream request ID; a future adapter
+may map it to a different upstream ID, so do not treat it as the raw upstream ID.
+Root `agent.done.requested_model` preserves that selection. Optional root
 `agent.done.model` reports the last nonempty model ID returned by the provider;
 canonical aliases or suffixes may differ from the requested ID. If the provider
 reports no model, this actual-model field is omitted. Strict selection prevents
@@ -945,6 +947,59 @@ Omitted and false preserve the previous non-strict fingerprint. Changing policy
 for an existing key returns 409 `idempotency_conflict`, including after acceptance;
 a replay cannot upgrade or downgrade an admitted turn. Delegation event-ID
 deduplication likewise treats a changed strict-model flag as conflicting input.
+
+### Per-message model selection
+
+`POST /chats/{chat_id}/messages` accepts an optional `model`: an exact,
+case-sensitive, nonempty string copied from the `id` of an llm entry of
+`GET /api/v1/models`. It is independent of `strict_model`. With `strict_model: true`
+and no `model`, the configured root is pinned. With `model`, that model is pinned
+whether `strict_model` is omitted, false or true, and the configured root is not also
+required. The field exists only on messages, not on cross-team delegation or delivery
+endpoints, whose strict semantics above are unchanged.
+
+The model is used for every ordinary root call of that turn, including tool
+continuations and synthesis, and never changes the team, agent or chat default. A
+later turn without `model` returns to normal resolution. Children and auxiliary calls
+such as compaction and title generation keep their own model policies.
+
+There is no fallback to another model. Failures before admission return no turn, no
+history append, no provider call and no credit reservation:
+
+| Condition | Status | `error.code` |
+| --- | --- | --- |
+| `model` is null, not a string, empty or padded | 422 | `invalid_model` |
+| Id absent from the Teams catalog | 422 | `unknown_model` |
+| Known id that is upstream unavailable or past sunset | 422 | `model_unavailable` |
+| Available id that cannot serve the request, including an exact native attachment whose modality the root cannot accept | 422 | `model_incompatible` |
+| Teams catalog unreadable | 503 | `model_catalog_unavailable` |
+
+`attachment_context_limit_exceeded` remains the size guard only. A provider failure
+after admission ends the turn through the sanitized terminal events, with partial
+costs recorded and no substitute model.
+
+The message `Idempotency-Key` fingerprint binds `model`, and omission is distinct
+from any explicit value. Admission lookup and fingerprint comparison run before fresh
+catalog selection, so a matching replay returns the original `202` admission and
+`turn_id` with no new paid call, history append or cost, while a different or
+omitted `model` returns 409 `idempotency_conflict`. Replay does not promise terminal
+SSE frames: live and replayed events come only from the retained in-memory buffer of
+a resident chat, which restart or eviction discards (see the sequence reset above).
+An interrupted paid turn is never rerun. The durable terminal outcome is read from the
+existing completion GET `terminal_snapshot` when journal closure or reconciliation has
+recorded it. That snapshot is terminal metadata, not an ATP envelope, and carries no
+response content. A graceful shutdown emits one interrupted terminal while the old
+process is alive, whereas after a crash the old journal is reconciled and the original
+terminal frame may not be delivered. A connection-only reconnect to a resident chat and
+a supported client tool pause keep the pinned model; approvals currently return 409 and
+are not delivered by this change. Gating of `agent.done`
+diagnostics by `native-tasks-v1` is unchanged.
+
+`GET /api/v1/models` marks llm entries with a boolean `selectable`. It is guidance
+only, never permission, and clients choose their own list. Internally, the gateway
+separates the logical model ID, the adapter provider key and the upstream requested ID
+(for example logical `vendor/model`, provider `openrouter`, upstream `vendor/model`).
+No API field selects a provider, and native provider adapters are future work.
 
 ### Native task extension negotiation
 
@@ -957,7 +1012,6 @@ Projection is per connection for both retained replay and live events. The canon
 `strict_model: true` admission is enforced independently of the extension header. To observe selected and provider-reported model diagnostics, opt in on SSE. Without opt-in the diagnostics remain available in the canonical retained log for a subsequent opted-in replay; they are not silently discarded. No additional capability response fields are introduced for old clients.
 
 Completion HTTP resources retain detached task accounting metadata but expose `terminal_snapshot` only for turn journal records. Use the native task endpoint and events for task outcomes.
-
 
 ### Detached task wiki authority and schema migration
 

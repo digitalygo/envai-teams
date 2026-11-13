@@ -33,12 +33,26 @@ type Scope struct {
 
 type scopeKey struct{}
 
+type routeMetadataKey struct{}
+
+type RouteMetadata struct {
+	ProviderKey   string `json:"route_provider,omitempty"`
+	UpstreamModel string `json:"upstream_model,omitempty"`
+}
+
 func WithScope(ctx context.Context, scope Scope) context.Context {
 	return context.WithValue(ctx, scopeKey{}, scope)
 }
 func FromContext(ctx context.Context) (Scope, bool) {
 	scope, ok := ctx.Value(scopeKey{}).(Scope)
 	return scope, ok
+}
+func WithRouteMetadata(ctx context.Context, metadata RouteMetadata) context.Context {
+	return context.WithValue(ctx, routeMetadataKey{}, metadata)
+}
+func routeMetadataFromContext(ctx context.Context) RouteMetadata {
+	metadata, _ := ctx.Value(routeMetadataKey{}).(RouteMetadata)
+	return metadata
 }
 func WithPurpose(ctx context.Context, purpose, agent string) context.Context {
 	scope, _ := FromContext(ctx)
@@ -64,6 +78,8 @@ type Intent struct {
 	Provider         string
 	Account          string
 	Model            string
+	RouteProvider    string `json:"route_provider,omitempty"`
+	UpstreamModel    string `json:"upstream_model,omitempty"`
 	StartedAt        time.Time
 }
 
@@ -147,7 +163,8 @@ func Prepare(ctx context.Context, recorder Recorder, provider, account, model, l
 	if scope.OriginType != "turn" && scope.OriginType != "wiki_operation" && scope.OriginType != "upload" && scope.OriginType != "classification" {
 		return Intent{}, ErrUntracked
 	}
-	intent := Intent{OwnerToken: ID("owner_"), ID: ID("ainv_"), AttemptID: ID("att_"), LogicalRequestID: logicalID, Scope: scope, Provider: provider, Account: account, Model: model, StartedAt: time.Now().UTC()}
+	route := routeMetadataFromContext(ctx)
+	intent := Intent{OwnerToken: ID("owner_"), ID: ID("ainv_"), AttemptID: ID("att_"), LogicalRequestID: logicalID, Scope: scope, Provider: provider, Account: account, Model: model, RouteProvider: route.ProviderKey, UpstreamModel: route.UpstreamModel, StartedAt: time.Now().UTC()}
 	if intent.LogicalRequestID == "" {
 		intent.LogicalRequestID = intent.ID
 	}

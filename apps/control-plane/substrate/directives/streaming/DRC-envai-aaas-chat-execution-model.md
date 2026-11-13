@@ -20,7 +20,9 @@ The current protocol and routing follow the [control and execution plane directi
 
 Execution endpoints are canonical under `/api/v1/atp/v3` with header `X-Envai-Contract-Version: 3`. Legacy `/v1` paths are rejected with `404` and non canonical execution mutations fail with `426`. Endpoint tables and example paths below that show `/v1`, unversioned `/api/v1/chats/*` or `/api/v1/runs*` are historical and are not supported aliases.
 
-The externally observable terminal event is `turn.completed`, `turn.cancelled` or `turn.failed`, following the orchestrator's final outcome and the durable journal boundary. An `agent.done` lifecycle event alone is not a turn terminal. A chat requires an explicit `team_id` fixed at creation. There is no default team, no fallback and no per turn override, which supersedes any nullable or default team statement below.
+The externally observable terminal event is `turn.completed`, `turn.cancelled` or `turn.failed`, following the orchestrator's final outcome and the durable journal boundary. An `agent.done` lifecycle event alone is not a turn terminal. A chat requires an explicit `team_id` fixed at creation. There is no default team, no fallback and no per turn team override, which supersedes any nullable or default team statement below.
+
+Status: the per turn model override lifecycle below is implemented in source for ENVAS-104 and verified only with hermetic tests and fake providers, with no production or live claim. The strict model, omitted model and restart termination behavior are unchanged.
 
 `completions`, the event trace and the Redis spool stay metadata only. Conversation history is persisted in the separate `chat_contexts` store. Cron prompt configuration and occurrence snapshots remain the narrow, bounded content exception defined under persistence layers below. All cron requirements below stay in force: opt in schedules, finite horizon, four delivery attempts, one fresh `new_chat` team inherited from the origin chat, active wakeups, no new SQL grants and no internal route through the edge.
 
@@ -29,8 +31,8 @@ The externally observable terminal event is `turn.completed`, `turn.cancelled` o
 - **Client**: a project API key holder that works on the workspace and chat resources of its project (resources managed on the control plane by authorized project members), sends messages to a chat, consumes the chat event stream, steers or cancels the active turn, restores a chat from client held context, and forks a chat by creating the destination chat first.
 - **Control plane scheduler**: owns chat crons, the occurrence delivery ledger and the prompt and settings snapshots in Laravel; it scans due occurrences and drives internal delivery, and it never handles the event stream.
 - **Execution plane gateway**: resolves the team from `chat.team_id`, keys the active turn and the event sequence by `chat_id`, multiplexes orchestrator and subagent events, writes the event trace and the conversation context, and writes completion metadata.
-- **Orchestrator**: sole user facing authority. Its `completed` event terminates the current turn.
-- **Subagent**: unchanged. Delegation through `delegate_task` keeps depth, permissions, model cascade and foreground/background semantics defined in `DRC-envai-aaas-team-orchestration.md`.
+- **Orchestrator**: sole user facing authority. Its final outcome drives the turn terminal event `turn.completed`, `turn.cancelled` or `turn.failed`.
+- **Subagent**: unchanged. Delegation through `delegate_task` keeps depth, permissions, model cascade and foreground/background semantics defined in the [team orchestration directive](../orchestration/DRC-envai-aaas-team-orchestration.md#model-resolution).
 
 ## Implementation requirements
 
@@ -105,11 +107,24 @@ Request bodies lose the routing identifiers (`workspace_id`, `chat_id`) which mo
 ### Turn model
 
 - At most one active turn per chat. A public message arriving while a turn is active is rejected with 409 `turn_in_progress`; a `same_chat` cron wakeup is the only accepted alternative and is injected into the active turn instead.
-- A turn opens when the gateway accepts a message or a cron wakeup and starts the orchestrator loop. It ends only when the orchestrator emits its final `completed` event. Subagent completion alone never ends a turn.
+- A turn opens when the gateway accepts a message or a cron wakeup and starts the orchestrator loop. It ends only with the terminal event `turn.completed`, `turn.cancelled` or `turn.failed`. An `agent.done` event or subagent completion alone never ends a turn.
 - The turn is identified by the orchestrator completion id (`cmpl_<ulid>`). Events belonging to the turn carry this identifier so clients correlate activity without any run id.
 - Cancel and steer apply to the active turn only and never mutate chat history.
 - Loop and iteration guards (hard iteration cap on subagent loops, repetitive-loop escalation) bound one turn's work and reset at every new turn. Usage is recorded per turn and aggregated over the chat lifetime, so clients can read both the cost of each exchange and the conversation total. Context reduction keeps long lived conversations viable.
-- If the gateway restarts while a turn is active, the stream reports the interrupted turn with a terminal event before new messages are accepted. On the next connection the chat is hydrated from the persisted context.
+- If the gateway restarts while a turn is active, see Per turn model override lifecycle below: a graceful shutdown emits an interrupted terminal event while the old process is alive, whereas after a restart or crash the old journal is reconciled without rerun, hydration restores persisted context only without rehydrated events or paid calls, and durable terminal state is read from the completion snapshot if recorded.
+
+### Per turn model override lifecycle
+
+The wire contract is owned by the [streaming interface directive](DRC-envai-aaas-streaming-interface.md#per-turn-model-override) and identity, catalog and resolution by the [team orchestration directive](../orchestration/DRC-envai-aaas-team-orchestration.md#model-identity-and-client-catalog-formats). This section owns turn isolation, reconnection and restart.
+
+- After authentication, existence checks, and input shape validation, lookup and policy comparison for an existing admitted request key occur before any fresh catalog or model-selection checks, so subsequent catalog outages, model retirements or availability changes cannot reject a same-policy replay.
+- An admitted idempotent retry keeps its override and returns the original `202` admission with the original `turn_id` before any catalog check, without fresh catalog selection, without new paid work or history append, and without a new charge, even after the turn is terminal. It does not promise terminal SSE frames: SSE live and replay come only from the retained in-memory buffer of a resident chat. The durable terminal outcome is read through the existing completion `GET` `terminal_snapshot`, only when journal closure or reconciliation has recorded it. `CompletionTerminalSnapshot` is terminal metadata, not an ATP envelope, and carries no response content. No new result endpoint, no persistent SSE reconstruction and no full response recovery exist.
+- Submitting the same key with a different or omitted `model`, or differing `strict_model`, answers `409 idempotency_conflict`.
+- Existing general busy and error semantics remain unchanged, and existing admission handling is retained without adding silent retry or rerun behavior.
+- A cron wakeup injected into the active turn through `same_chat` stays under the pinned model of that turn. A separate new turn, whether human, cron, delivery or synthetic, never inherits an override.
+- While the gateway and chat stay resident, a connection-only reconnect with `?after=<seq>` can replay the retained in-memory events and continue on the pinned selected model, and a supported client tool pause and resume preserves the pinned model. A gateway restart or eviction loses the replay buffer and gives no `seq` continuity. Approvals currently answer `409` not implemented and are not delivered by ENVAS-104, so no approval resume is promised.
+- An interrupted paid turn is never rerun automatically, and hydration or replay never restarts a paid call. A real graceful shutdown emits one interrupted terminal event while the old process is alive. After a crash or restart the old journal is reconciled without rerun and the original terminal SSE frame may not be delivered, with the durable outcome read from the completion `terminal_snapshot` when recorded and no immediate snapshot promised before lease recovery. Hydration restores conversation context only, not the active execution or the event buffer. The next message is a normal new turn subject to the existing durable admission locks (it can answer `409 turn_in_progress` until recovery), and its model is chosen by its own `model` field.
+- Compaction and title generation are independent auxiliary calls with their own model policy and true cost attribution, and they never change the pinned model.
 
 ### Scheduled wakeups (cron)
 
@@ -127,8 +142,8 @@ Chat crons are the internal scheduling path for turns and the only exception to 
 
 ### Event sequencing
 
-- Sequence numbers are monotonic per `chat_id` and continuous across turns: replay with `?after=<seq>` returns the full chat tail regardless of how many turns have passed.
-- The event trace carries the same sequence, so the live stream and the durable trace stay aligned; the conversation context remains the hydration source.
+- Sequence numbers are monotonic per `chat_id` and continuous across turns within the current resident retained buffer: replay with `?after=<seq>` returns the retained buffer of the resident chat. Gateway restart or eviction resets the in-memory buffer and sequence without cross-restart sequence continuity, and no full-history reconstruction exists.
+- The event trace records events durably for audit using the same sequence, but is metadata only and does not reconstruct or restore a lost SSE stream; persisted conversation context remains the hydration source for chat history.
 
 ### Fork
 
@@ -196,7 +211,7 @@ create table chat_contexts (
 - Unknown chat id or chat outside the caller's project: 404, fail closed with existence not leaked.
 - Fork destination missing, in another workspace, already carrying history, or holding an active turn: 422.
 - Two concurrent forks into the same destination chat: the first wins, the second observes non-empty history and answers 422.
-- Gateway restart during a turn: terminal interruption event is emitted before new messages are accepted, and the chat is hydrated from the persisted context on the next connection.
+- Gateway restart during a turn: an interrupted turn is never rerun automatically and makes no paid replay. A graceful shutdown emits one interrupted terminal event while the old process is alive, whereas after a crash or restart the old journal is reconciled without rerun and the original terminal SSE frame may not be delivered. Hydration restores persisted context only without restoring the event buffer, durable terminal state is read from the completion snapshot if recorded, and new messages remain subject to existing durable admission locks (answering 409 until recovery completes).
 - Gateway restart after the idle window: the runtime state is gone but the persisted context remains, so the chat hydrates and continues as if never evicted.
 - Trace or context write failure: the turn continues, the failure is logged and surfaced through observability; a lost trace entry degrades audit, a lost context entry degrades the next hydration and must be retried.
 - Cron occurrence while the origin chat is busy: accepted into the active turn immediately in `same_chat` mode, while a public message still answers 409 and one active turn remains.
@@ -216,8 +231,13 @@ create table chat_contexts (
 
 - [ ] `grep -ri "run_id\|/api/v1/runs"` across `packages/contracts/`, `docs/` and `apps/execution-plane` returns no matches.
 - [ ] Every kept operation of the old run endpoint set is reachable under `/api/v1/chats/{chat_id}`, and close and standalone list are gone.
+- [ ] An explicit `model` on turn A does not affect turn B without `model`, and an explicit B followed by an explicit C uses C only, with pre-admission rejected overrides leaving no contamination.
+- [ ] An idempotent retry evaluated before fresh catalog checks keeps its override after the turn is terminal, returning the original `202` admission and `turn_id` without new paid work, with durable terminal state read only from the existing completion `terminal_snapshot` when recorded, and the same key with a different or omitted `model` or differing `strict_model` answers `409 idempotency_conflict`.
+- [ ] A `same_chat` cron wakeup injected into an active turn stays under that turn pinned model, and a new cron, delivery or synthetic turn never inherits an override.
+- [ ] A resident connection-only reconnect and a supported client tool resume preserve the pinned model; approval resume is not implemented (`409`) and is not claimed.
+- [ ] After a gateway restart or crash the interrupted turn is not rerun and hydration and replay make no paid call. A graceful shutdown emits one interrupted terminal while the old process is alive, a crash reconciles the old journal and may not deliver the original terminal SSE, and the next message is a normal new turn subject to existing durable admission locks.
 - [ ] A second message during an active turn answers 409 and the active turn completes unaffected.
-- [ ] Event sequence numbers continue monotonically across consecutive turns of the same chat.
+- [ ] Event sequence numbers continue monotonically across consecutive turns of the same resident chat, with no continuity promised across restart or eviction.
 - [ ] Every event is traced durably without its content bearing fields; the conversation context is persisted incrementally with content.
 - [ ] Compaction triggers on total orchestrator context tokens at the configured threshold of the model context window, emits `agent.context.compacting` and `agent.context.compacted`, and replaces the persisted context with the compact plus post compact messages.
 - [ ] Restore rebuilds the orchestrator from the `orchestrator_context` in the body; reconnection hydrates the orchestrator from the persisted context after eviction, container change or RAM clear.

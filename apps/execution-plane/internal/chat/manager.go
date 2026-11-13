@@ -243,16 +243,25 @@ func (m *Manager) Get(chatID string) (*Chat, bool) {
 // builds the Chat, the others return the same instance. A chat whose team is
 // not resolvable (missing or foreign) answers ErrChatNotFound via the
 // resolver. The workspace filesystem layout is provisioned best-effort.
+type chatLoadOptions struct {
+	strictHydration     bool
+	skipModelResolution bool
+}
+
 func (m *Manager) GetOrCreate(ctx context.Context, projectID, workspaceID, chatID string) (*Chat, error) {
-	return m.getOrCreate(ctx, projectID, workspaceID, chatID, false)
+	return m.getOrCreate(ctx, projectID, workspaceID, chatID, chatLoadOptions{})
 }
 
 func (m *Manager) GetOrCreateForCron(ctx context.Context, projectID, workspaceID, chatID string) (*Chat, error) {
-	return m.getOrCreate(ctx, projectID, workspaceID, chatID, true)
+	return m.getOrCreate(ctx, projectID, workspaceID, chatID, chatLoadOptions{strictHydration: true})
 }
 
-func (m *Manager) getOrCreate(ctx context.Context, projectID, workspaceID, chatID string, strictHydration bool) (*Chat, error) {
-	if strictHydration && m.cfg.ContextStore == nil {
+func (m *Manager) GetOrCreateForMessageAdmission(ctx context.Context, projectID, workspaceID, chatID string) (*Chat, error) {
+	return m.getOrCreate(ctx, projectID, workspaceID, chatID, chatLoadOptions{skipModelResolution: true})
+}
+
+func (m *Manager) getOrCreate(ctx context.Context, projectID, workspaceID, chatID string, options chatLoadOptions) (*Chat, error) {
+	if options.strictHydration && m.cfg.ContextStore == nil {
 		return nil, errors.New("chat: cron hydration failed: chat context store is not configured")
 	}
 	m.mu.Lock()
@@ -264,7 +273,7 @@ func (m *Manager) getOrCreate(ctx context.Context, projectID, workspaceID, chatI
 		if c.workspaceID != workspaceID {
 			return nil, ErrWorkspaceMismatch
 		}
-		if strictHydration {
+		if options.strictHydration {
 			c.mu.Lock()
 			hydrationErr := c.hydrationErr
 			c.mu.Unlock()
@@ -308,7 +317,7 @@ func (m *Manager) getOrCreate(ctx context.Context, projectID, workspaceID, chatI
 		if c.workspaceID != workspaceID {
 			return nil, ErrWorkspaceMismatch
 		}
-		if strictHydration {
+		if options.strictHydration {
 			c.mu.Lock()
 			hydrationErr := c.hydrationErr
 			c.mu.Unlock()
@@ -333,9 +342,12 @@ func (m *Manager) getOrCreate(ctx context.Context, projectID, workspaceID, chatI
 	if err != nil {
 		return nil, fmt.Errorf("chat: resolve team: %w", err)
 	}
-	model, err := m.resolver.ResolveOrchestratorModel(ctx, "", team.Orchestrator)
-	if err != nil {
-		return nil, fmt.Errorf("chat: resolve orchestrator model: %w", err)
+	model := ""
+	if !options.skipModelResolution {
+		model, err = m.resolver.ResolveOrchestratorModel(ctx, "", team.Orchestrator)
+		if err != nil {
+			return nil, fmt.Errorf("chat: resolve orchestrator model: %w", err)
+		}
 	}
 
 	fs := m.newWorkspaceFS(projectID, workspaceID)
@@ -347,7 +359,7 @@ func (m *Manager) getOrCreate(ctx context.Context, projectID, workspaceID, chatI
 	var compactAtSeq int64
 	var hydrationErr error
 	if m.cfg.ContextStore == nil {
-		if strictHydration {
+		if options.strictHydration {
 			hydrationErr = errors.New("chat context store is not configured")
 		}
 	} else {
@@ -368,7 +380,7 @@ func (m *Manager) getOrCreate(ctx context.Context, projectID, workspaceID, chatI
 			}
 		}
 	}
-	if strictHydration && hydrationErr != nil {
+	if options.strictHydration && hydrationErr != nil {
 		return nil, fmt.Errorf("chat: cron hydration failed: %w", hydrationErr)
 	}
 	c := newChat(m, m.cfg, projectID, workspaceID, chatID, team.ID, model, fs, initialHistory, compactAtSeq)
@@ -399,6 +411,18 @@ func (m *Manager) getOrCreate(ctx context.Context, projectID, workspaceID, chatI
 	m.chats[chatID] = c
 	m.mu.Unlock()
 	return c, nil
+}
+
+func (m *Manager) resolveDefaultRootModel(ctx context.Context, projectID, workspaceID, chatID string) (string, error) {
+	team, err := m.resolver.ResolveTeam(ctx, projectID, workspaceID, chatID)
+	if err != nil {
+		return "", fmt.Errorf("chat: resolve team: %w", err)
+	}
+	model, err := m.resolver.ResolveOrchestratorModel(ctx, "", team.Orchestrator)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", orchestrator.ErrModelCatalogUnavailable, err)
+	}
+	return model, nil
 }
 
 func (m *Manager) checkChatParent(ctx context.Context, projectID, workspaceID, chatID string) (bool, error) {
