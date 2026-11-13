@@ -25,7 +25,6 @@ return [
     'mistral' => [
         'api_key' => env('MISTRAL_API_KEY'),
         'account_id' => env('WIKI_MISTRAL_ACCOUNT_ID'),
-        'limits_verified' => (bool) env('WIKI_MISTRAL_LIMITS_VERIFIED', false),
         'max_document_bytes' => (int) env('WIKI_MISTRAL_MAX_DOCUMENT_BYTES', 50000000),
         'tariff' => [
             'id' => 'mistral-ocr-4-1-pages',
@@ -45,7 +44,6 @@ return [
         'webhook_id' => env('WIKI_ELEVENLABS_WEBHOOK_ID'),
         'webhook_secret' => env('WIKI_ELEVENLABS_WEBHOOK_SECRET'),
         'signature_tolerance_seconds' => 1800,
-        'limits_verified' => (bool) env('WIKI_ELEVENLABS_LIMITS_VERIFIED', false),
         'max_audio_bytes' => (int) env('WIKI_ELEVENLABS_MAX_AUDIO_BYTES', 1000000000),
         'max_audio_seconds' => (float) env('WIKI_ELEVENLABS_MAX_AUDIO_SECONDS', 36000),
         'enable_logging' => (bool) env('WIKI_ELEVENLABS_ENABLE_LOGGING', true),

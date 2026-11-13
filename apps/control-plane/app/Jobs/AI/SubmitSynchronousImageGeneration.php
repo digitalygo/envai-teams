@@ -10,6 +10,8 @@ use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Data\Internal\LifecycleUpdateData;
 use App\Services\AI\Data\Responses\NormalizedFailureData;
 use App\Services\AI\Enums\GenerationStatus;
+use App\Services\AI\Enums\PreSubmissionConfigurationResult;
+use App\Services\AI\Exceptions\ProviderConfigurationException;
 use App\Services\AI\Exceptions\ProviderResponseException;
 use App\Services\AI\Exceptions\ProviderTransportException;
 use App\Services\AI\Exceptions\UploadRehydrationException;
@@ -20,6 +22,7 @@ use App\Services\AI\Lifecycle\FallbackOrchestrator;
 use App\Services\AI\Lifecycle\GenerationRetentionGuard;
 use App\Services\AI\Lifecycle\ResultFinalizer;
 use App\Services\AI\Lifecycle\StateTransitionService;
+use App\Services\AI\ProviderReadinessService;
 use App\Services\AI\ProviderRegistry;
 use App\Services\Billing\BillingException;
 use App\Services\Billing\Integration\BillingIntegrationService;
@@ -115,6 +118,25 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
         }
 
         if ($attempt->submitted_at === null) {
+            try {
+                app(ProviderReadinessService::class)->assertReady((string) $attempt->provider);
+            } catch (ProviderConfigurationException $exception) {
+                $failure = new NormalizedFailureData(
+                    code: $exception->errorCode(),
+                    message: $exception->getMessage(),
+                    meta: ['error_type' => $exception->errorCode()],
+                );
+
+                $result = $this->finalizeUnsubmittedConfigurationFailure($record, $attempt, $failure, $resultFinalizer);
+
+                if ($result === PreSubmissionConfigurationResult::CurrentAttemptFailed) {
+                    $attempt = $attempt->fresh() ?? $attempt;
+                    $resultFinalizer->finalizeRequestFromAttempt($record->fresh() ?? $record, $attempt);
+                }
+
+                return;
+            }
+
             try {
                 app(BillingIntegrationService::class)->assertImageGenerationReserved($record);
             } catch (BillingException $exception) {
@@ -253,6 +275,24 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
                 providerJobId: $submission->providerJobId,
                 payload: $eventPayload,
             );
+        } catch (ProviderConfigurationException $e) {
+            if (! $guard->isActive($record->expires_at)) {
+                return;
+            }
+
+            $failure = new NormalizedFailureData(
+                code: $e->errorCode(),
+                message: $e->getMessage(),
+                meta: ['error_type' => $e->errorCode()],
+            );
+            $result = $this->finalizeUnsubmittedConfigurationFailure($record, $attempt, $failure, $resultFinalizer, true);
+
+            if ($result === PreSubmissionConfigurationResult::CurrentAttemptFailed) {
+                $attempt = $attempt->fresh() ?? $attempt;
+                $resultFinalizer->finalizeRequestFromAttempt($record->fresh() ?? $record, $attempt);
+            }
+
+            return;
         } catch (ProviderResponseException $e) {
             if (! $guard->isActive($record->expires_at)) {
                 return;
@@ -355,6 +395,16 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
 
         $attempt = $stateTransitionService->applyAttemptSubmission($attempt, $submission);
         $stateTransitionService->projectAttemptToRequest($record->fresh() ?? $record, $attempt->fresh() ?? $attempt);
+    }
+
+    private function finalizeUnsubmittedConfigurationFailure(
+        ImageGenerationRequestRecord $record,
+        ImageGenerationAttemptRecord $attempt,
+        NormalizedFailureData $failure,
+        ResultFinalizer $resultFinalizer,
+        bool $claimed = false,
+    ): PreSubmissionConfigurationResult {
+        return $resultFinalizer->finalizePreSubmissionCancellation($record, $attempt, $failure, $claimed);
     }
 
     private function hasActiveProjectKey(ImageGenerationRequestRecord $record, ProjectAccess $projectAccess): bool

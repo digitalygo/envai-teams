@@ -102,10 +102,11 @@ func (p *streamingTestProvider) ChatStream(ctx context.Context, model string, me
 }
 
 type testResolver struct {
-	team     orchestrator.TeamDefinition
-	model    string
-	teamErr  error
-	modelErr error
+	team          orchestrator.TeamDefinition
+	model         string
+	teamErr       error
+	modelErr      error
+	contextWindow int
 }
 
 func (r *testResolver) ResolveTeam(context.Context, string, string, string) (orchestrator.TeamDefinition, error) {
@@ -121,6 +122,13 @@ func (r *testResolver) ResolveOrchestratorModel(context.Context, string, orchest
 
 func (r *testResolver) ResolveMemberModel(context.Context, orchestrator.AgentDefinition, string) (string, error) {
 	return r.model, nil
+}
+
+func (r *testResolver) ModelContextWindow(context.Context, string) (int, error) {
+	if r.contextWindow > 0 {
+		return r.contextWindow, nil
+	}
+	return 128000, nil
 }
 
 type testRegistry struct {
@@ -392,6 +400,7 @@ func TestScenarioUnionMatchesCapabilities(t *testing.T) {
 		rt.SetChatTitleStore(&scenarioTitleStore{})
 	})
 
+	h.resolver.contextWindow = 60
 	h.start(t, "Prima richiesta")
 	wakeup := orchestrator.NewEvent(orchestrator.EventChatCronWakeup, nil, map[string]any{
 		"cron_id":       "cron_01J5ABCDEFGHJKMNPQRSTVWXYZ",

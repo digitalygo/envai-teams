@@ -60,6 +60,58 @@ describe('LlmModel', function (): void {
         expect($ids)->toBe(['vendor/available', 'vendor/future']);
     });
 
+    it('treats legacy rows without architecture as chat capable', function (): void {
+        $model = LlmModel::factory()->create(['architecture' => null]);
+
+        expect($model->isChatCapable())->toBeTrue()
+            ->and($model->isChatAvailable())->toBeTrue();
+    });
+
+    it('derives chat capability from the text output modality', function (array $architecture, bool $expected): void {
+        $model = LlmModel::factory()->create(['architecture' => $architecture]);
+
+        expect($model->isChatCapable())->toBe($expected)
+            ->and($model->isChatAvailable())->toBe($expected);
+    })->with([
+        'text output' => [['output_modalities' => ['text']], true],
+        'text and image output' => [['output_modalities' => ['text', 'image']], true],
+        'architecture without output modalities' => [['input_modalities' => ['text']], true],
+        'decisions output' => [['output_modalities' => ['decisions']], false],
+        'image output' => [['output_modalities' => ['image']], false],
+        'audio output' => [['output_modalities' => ['audio']], false],
+        'malformed output modalities' => [['output_modalities' => 'text'], false],
+    ]);
+
+    it('scopes chat availability to text output without changing purpose general availability', function (): void {
+        ModelDefault::query()->delete();
+        LlmModel::query()->delete();
+
+        LlmModel::factory()->create(['id' => 'vendor/text']);
+        LlmModel::factory()->create([
+            'id' => 'vendor/decisions',
+            'architecture' => ['output_modalities' => ['decisions']],
+        ]);
+        LlmModel::factory()->create([
+            'id' => 'vendor/image',
+            'architecture' => ['output_modalities' => ['image']],
+        ]);
+        LlmModel::factory()->removed()->create([
+            'id' => 'vendor/sunset',
+            'architecture' => ['output_modalities' => ['text']],
+        ]);
+        LlmModel::factory()->create([
+            'id' => 'vendor/offline',
+            'architecture' => ['output_modalities' => ['text']],
+            'upstream_available' => false,
+        ]);
+
+        $ids = LlmModel::query()->chatAvailable()->orderBy('id')->pluck('id')->all();
+
+        expect($ids)->toBe(['vendor/text'])
+            ->and(LlmModel::query()->findOrFail('vendor/decisions')->isAvailable())->toBeTrue()
+            ->and(LlmModel::query()->findOrFail('vendor/image')->isAvailable())->toBeTrue();
+    });
+
     it('casts the openrouter metadata columns', function (): void {
         $model = LlmModel::factory()->create([
             'description' => 'Catalog description',

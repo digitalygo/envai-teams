@@ -24,7 +24,7 @@ beforeEach(function () {
     Storage::fake('s3');
     Queue::fake();
     Http::preventStrayRequests();
-    config(['queue.default' => 'database', 'wiki_conversion.elevenlabs.account_id' => 'account-one', 'wiki_conversion.mistral.api_key' => 'test-only', 'wiki_conversion.mistral.account_id' => 'ocr-account', 'wiki_conversion.mistral.limits_verified' => true]);
+    config(['queue.default' => 'database', 'wiki_conversion.elevenlabs.account_id' => 'account-one', 'wiki_conversion.mistral.api_key' => 'test-only', 'wiki_conversion.mistral.account_id' => 'ocr-account']);
     $this->filesystem = new ConversionTestFilesystem;
     app()->instance(ManagedFilesystem::class, $this->filesystem);
 });

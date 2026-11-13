@@ -27,6 +27,11 @@ const PRIVACY_MARKERS = [
     'MARKER-SQL-BINDING',
 ];
 
+beforeEach(function (): void {
+    config()->set('services.replicate.api_token', 'test-replicate-token');
+    config()->set('services.replicate.webhook_secret', 'test-replicate-webhook-secret');
+});
+
 function privacyRequestAndAttempt(): array
 {
     $project = Project::factory()->create();

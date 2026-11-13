@@ -45,6 +45,7 @@ Pick the path that matches your role. Both entry guides prepare `BASE_URL` and `
 - [Authentication](reference/authentication.md) details human cookie sessions, CSRF, `X-Envai-Project-Id`, `envai_sk_<ulid><jwt>` project API keys, JWKS verification, and Redis `jti` revocation.
 - [Models](reference/models.md) covers `GET /api/v1/models`, model capabilities, platform defaults, deprecation rules, and catalog synchronization.
 - [Configuration](reference/configuration.md) documents root `.env` secrets and runtime environment variables for both planes.
+- [Environment variables catalog (Italian)](reference/environment-variables.md) lists all environment variables across the control plane, execution plane, Compose files, build targets, and test harnesses.
 - [Errors](reference/errors.md) lists HTTP status codes, JSON error envelopes, ATP v3 upgrade errors, and `turn.failed` event codes.
 
 ## Canonical protocol and machine-readable contracts

@@ -24,6 +24,10 @@ final class BillingReservation extends Model
 
     public const string STATUS_RELEASED = 'released';
 
+    public const string ADMISSION_MODE_RESERVED = 'reserved';
+
+    public const string ADMISSION_MODE_MISTRAL_OCR_NO_HOLD = 'mistral_ocr_no_hold';
+
     protected $table = 'billing_reservations';
 
     protected $guarded = [];

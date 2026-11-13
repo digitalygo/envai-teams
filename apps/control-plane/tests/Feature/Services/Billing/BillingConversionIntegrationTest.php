@@ -25,13 +25,12 @@ beforeEach(function (): void {
     config()->set('billing.enabled', true);
     config()->set('wiki_conversion.mistral.api_key', 'test-api-key');
     config()->set('wiki_conversion.mistral.account_id', 'test-account');
-    config()->set('wiki_conversion.mistral.limits_verified', true);
     config()->set('wiki_conversion.mistral.tariff', null);
     Storage::fake('s3');
     Http::fake();
 });
 
-it('reserves a bounded conversion tariff, settles observed cost, and releases only a proven no-call', function (): void {
+it('admits OCR without a monetary hold, settles observed cost, and releases only a proven no-call', function (): void {
     [$source, $job] = conversionSource('docx bytes', 'docx');
     $project = Project::query()->findOrFail($source->project_id);
     $company = $project->company;
@@ -46,14 +45,15 @@ it('reserves a bounded conversion tariff, settles observed cost, and releases on
         'unit_price' => '0.001',
         'minimum_units' => '1',
         'rounding_step' => '1',
-        'max_units' => '5',
     ]);
     $claim = app(ConversionClaims::class)->acquire($job->getKey());
     $attempt = app(ConversionAttempts::class)->prepare($source, $claim, 'mistral', ['expected_pdf_pages' => null]);
     $reservation = BillingReservation::query()->where('invocation_id', $attempt->invocation_id)->firstOrFail();
 
-    expect($reservation->max_amount)->toBe('0.005000000000')
+    expect($reservation->max_amount)->toBe('0.000000000000')
+        ->and($reservation->admission_mode)->toBe(BillingReservation::ADMISSION_MODE_MISTRAL_OCR_NO_HOLD)
         ->and($reservation->status)->toBe('held')
+        ->and(BillingWallet::query()->where('company_id', $company->getKey())->value('reserved_amount'))->toBe('0.000000000000')
         ->and((string) AiInvocation::query()->findOrFail($attempt->invocation_id)->requested_model)->toBe('mistral-ocr-4-1');
 
     app(ConversionAttempts::class)->begin($source, $claim, $attempt);
@@ -69,23 +69,27 @@ it('reserves a bounded conversion tariff, settles observed cost, and releases on
     app(BillingLedger::class)->creditTopup($this->verifiedTopup($unsubmittedCompany, '1.00'));
     $unsubmittedClaim = app(ConversionClaims::class)->acquire($unsubmittedJob->getKey());
     $unsubmittedAttempt = app(ConversionAttempts::class)->prepare($unsubmittedSource, $unsubmittedClaim, 'mistral', ['expected_pdf_pages' => null]);
+    $walletRevisionBeforeRelease = BillingWallet::query()->where('company_id', $unsubmittedCompany->getKey())->value('revision');
     app(ConversionAttempts::class)->cancelUnsubmitted($unsubmittedJob->fresh());
 
     expect(BillingReservation::query()->where('invocation_id', $unsubmittedAttempt->invocation_id)->value('status'))->toBe('released')
-        ->and(BillingWallet::query()->where('company_id', $unsubmittedCompany->getKey())->value('reserved_amount'))->toBe('0.000000000000');
+        ->and(BillingReservation::query()->where('invocation_id', $unsubmittedAttempt->invocation_id)->value('max_amount'))->toBe('0.000000000000')
+        ->and(BillingWallet::query()->where('company_id', $unsubmittedCompany->getKey())->value('reserved_amount'))->toBe('0.000000000000')
+        ->and(BillingWallet::query()->where('company_id', $unsubmittedCompany->getKey())->value('revision'))->toBe($walletRevisionBeforeRelease);
 });
 
-it('reserves the exact ceiling of a fractional conversion rounding step', function (): void {
-    [$source, $job] = conversionSource('docx bytes', 'docx');
+it('reserves the exact ceiling of a fractional ElevenLabs conversion rounding step', function (): void {
+    [$source, $job] = conversionSource('audio bytes', 'mp3');
     $project = Project::query()->findOrFail($source->project_id);
     $company = $project->company;
     app(BillingLedger::class)->creditTopup($this->verifiedTopup($company, '1.00'));
-    config()->set('wiki_conversion.mistral.tariff', [
-        'id' => 'mistral-ocr-4-1-pages',
+    config()->set('wiki_conversion.elevenlabs.account_id', 'account-one');
+    config()->set('wiki_conversion.elevenlabs.tariff', [
+        'id' => 'elevenlabs-scribe-v2-file',
         'version' => '2026-10',
-        'provider_account' => 'test-account',
-        'model' => 'mistral-ocr-4-1',
-        'unit' => 'pages_processed',
+        'provider_account' => 'account-one',
+        'model' => 'scribe_v2',
+        'unit' => 'audio_duration_secs',
         'currency' => 'USD',
         'unit_price' => '0.000000000001',
         'minimum_units' => '1',
@@ -93,10 +97,11 @@ it('reserves the exact ceiling of a fractional conversion rounding step', functi
         'max_units' => '5.1',
     ]);
     $claim = app(ConversionClaims::class)->acquire($job->getKey());
-    $attempt = app(ConversionAttempts::class)->prepare($source, $claim, 'mistral', ['expected_pdf_pages' => null]);
+    $attempt = app(ConversionAttempts::class)->prepare($source, $claim, 'elevenlabs', []);
     $reservation = BillingReservation::query()->where('invocation_id', $attempt->invocation_id)->firstOrFail();
 
     expect($reservation->max_amount)->toBe('0.000000000006')
+        ->and($reservation->admission_mode)->toBe(BillingReservation::ADMISSION_MODE_RESERVED)
         ->and($reservation->status)->toBe('held');
 });
 

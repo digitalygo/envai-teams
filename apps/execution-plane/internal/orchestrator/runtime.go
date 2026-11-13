@@ -37,8 +37,6 @@ const (
 const (
 	maxParentIterations  = 20
 	maxChildIterations   = 20
-	maxContextMessages   = 48
-	maxContextBytes      = 256 << 10
 	maxRunningBackground = 8
 	maxQueuedBackground  = 32
 	maxChildUpdateBuffer = 16
@@ -511,6 +509,14 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 		return rt.finish(st, &codedError{code: "model_resolution_failed", err: err})
 	}
 	st.model = model
+	st.compaction = rt.compactionConfig()
+	if st.compaction.Enabled() {
+		window, err := rt.attachmentWindow(st.ctx, model)
+		if err != nil {
+			return rt.finish(st, &codedError{code: "model_context_window_unavailable", err: err})
+		}
+		st.compaction.ContextWindowTokens = window
+	}
 	if !st.lifecycle.updateParent(func(c *Completion) { c.Model = model }) {
 		return rt.finish(st, errTurnCancelled)
 	}
@@ -847,7 +853,7 @@ func (rt *Runtime) validateAttachmentContext(ctx context.Context, projectID, wor
 		window = min(window, childWindow)
 	}
 	size := len(OrchestratorPrompt(team.Orchestrator, invocableDescriptions(team))) + estimateBytes(history)
-	if size > maxContextBytes || size+16384 > window {
+	if size+16384 > window {
 		return errors.New("complete input exceeds conservative context budget")
 	}
 	return nil

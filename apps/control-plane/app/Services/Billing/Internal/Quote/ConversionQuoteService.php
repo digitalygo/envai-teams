@@ -18,40 +18,9 @@ final class ConversionQuoteService
     public function quote(AiInvocation $invocation, array $attemptMetadata): ConversionQuote
     {
         $provider = (string) $invocation->provider;
-        $unit = match ($provider) {
-            'mistral' => 'pages_processed',
-            'elevenlabs' => 'audio_duration_secs',
-            default => throw new BillingException('billing_quote_unavailable', 503),
-        };
-        $tariff = config('wiki_conversion.'.$provider.'.tariff');
-
-        if (! is_array($tariff)
-            || ($tariff['provider_account'] ?? null) !== $invocation->provider_account
-            || ($tariff['model'] ?? null) !== $invocation->requested_model
-            || ($tariff['unit'] ?? null) !== $unit
-            || ! is_string($tariff['id'] ?? null)
-            || $tariff['id'] === ''
-            || ! is_string($tariff['version'] ?? null)
-            || $tariff['version'] === ''
-            || ! is_string($tariff['currency'] ?? null)
-            || ! $this->config->supportsProviderCostCurrency($tariff['currency'])) {
-            throw new BillingException('billing_quote_unavailable', 503);
-        }
-
-        foreach (['unit_price' => true, 'minimum_units' => false, 'rounding_step' => true] as $field => $positive) {
-            if (! $this->decimal($tariff[$field] ?? null, $positive)) {
-                throw new BillingException('billing_quote_unavailable', 503);
-            }
-        }
-
-        $denominator = $tariff['price_unit_denominator'] ?? null;
-
-        if ($denominator !== null && ! $this->decimal($denominator, true)) {
-            throw new BillingException('billing_quote_unavailable', 503);
-        }
-
-        $denominator = (string) ($denominator ?? '1');
-
+        $unit = $this->unit($provider);
+        $tariff = $this->matchedTariff($invocation, config('wiki_conversion.'.$provider.'.tariff'));
+        $denominator = (string) ($tariff['price_unit_denominator'] ?? '1');
         $measured = $this->measuredUnits($provider, $attemptMetadata);
         $measuredValue = $measured === null ? null : BigDecimal::of($measured);
         $maximum = $this->decimal($tariff['max_units'] ?? null, true)
@@ -108,6 +77,48 @@ final class ConversionQuoteService
                 'currency' => strtoupper($tariff['currency']),
             ],
         );
+    }
+
+    public function matchedTariff(AiInvocation $invocation, mixed $tariff): array
+    {
+        $provider = (string) $invocation->provider;
+        $unit = $this->unit($provider);
+
+        if (! is_array($tariff)
+            || ($tariff['provider_account'] ?? null) !== $invocation->provider_account
+            || ($tariff['model'] ?? null) !== $invocation->requested_model
+            || ($tariff['unit'] ?? null) !== $unit
+            || ! is_string($tariff['id'] ?? null)
+            || $tariff['id'] === ''
+            || ! is_string($tariff['version'] ?? null)
+            || $tariff['version'] === ''
+            || ! is_string($tariff['currency'] ?? null)
+            || ! $this->config->supportsProviderCostCurrency($tariff['currency'])) {
+            throw new BillingException('billing_quote_unavailable', 503);
+        }
+
+        foreach (['unit_price' => true, 'minimum_units' => false, 'rounding_step' => true] as $field => $positive) {
+            if (! $this->decimal($tariff[$field] ?? null, $positive)) {
+                throw new BillingException('billing_quote_unavailable', 503);
+            }
+        }
+
+        $denominator = $tariff['price_unit_denominator'] ?? null;
+
+        if ($denominator !== null && ! $this->decimal($denominator, true)) {
+            throw new BillingException('billing_quote_unavailable', 503);
+        }
+
+        return $tariff;
+    }
+
+    private function unit(string $provider): string
+    {
+        return match ($provider) {
+            'mistral' => 'pages_processed',
+            'elevenlabs' => 'audio_duration_secs',
+            default => throw new BillingException('billing_quote_unavailable', 503),
+        };
     }
 
     private function measuredUnits(string $provider, array $metadata): ?string

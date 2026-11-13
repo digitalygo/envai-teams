@@ -3,9 +3,76 @@ document_type: mycelium-operation
 operation_id: 2026-10-24-console-team-test-chat
 status: completed
 created_at: 2026-10-24
-last_updated_at: 2026-11-03
-updated_at: 2026-11-03
+last_updated_at: 2026-11-13
+updated_at: 2026-11-13
 files_edited:
+  - apps/control-plane/tests/Feature/Services/Billing/BillingMistralOcrCreditDenialTest.php
+  - apps/control-plane/docker/production/apache-laravel.conf
+  - apps/control-plane/tests/Unit/Docker/ApacheAuthorizationHeaderTest.php
+  - /home/lorenzo/.cache/envai-auth-repair-20261111/phase3/phase3_hotfix_operator.py
+  - /home/lorenzo/.cache/envai-auth-repair-20261111/phase3/phase3_runtime.py
+  - /home/lorenzo/.cache/envai-current-release-20261111-9117967/runtime/release_candidate.py
+  - /home/lorenzo/.cache/envai-current-release-20261111-9117967/runtime/test_release_candidate.py
+  - /home/lorenzo/.cache/envai-current-release-20261111-9117967/runtime/private.mk
+  - /home/lorenzo/.cache/envai-current-release-20261111-9117967/runtime/release.overlay.yaml
+  - /home/lorenzo/.cache/envai-current-release-20261111-9117967/runtime/release.settings.yaml
+  - /home/lorenzo/.cache/envai-current-release-20261111-9117967/runtime/uid-compat.Dockerfile
+  - .env.example
+  - .github/scripts/tests/test_wiki_runtime_configuration.py
+  - apps/control-plane/app/Services/Wiki/Conversion/ElevenLabsProvider.php
+  - apps/control-plane/tests/Unit/Wiki/Conversion/ProviderAdaptersTest.php
+  - apps/control-plane/tests/Unit/Wiki/Conversion/MediaValidationTest.php
+  - apps/control-plane/tests/Unit/Wiki/Conversion/RecoveryEdgesTest.php
+  - apps/control-plane/tests/Unit/Wiki/Conversion/ConversionLifecycleTest.php
+  - apps/control-plane/tests/Unit/Wiki/Conversion/ClaimSafetyTest.php
+  - docs/reference/configuration.md
+  - docs/self-hosting/upgrades.md
+  - substrate/traces/plans/2026-11-06-wiki-classification-images-completion.md
+  - apps/control-plane/app/Actions/v1/Image/Generate.php
+  - apps/control-plane/app/Actions/v1/Model/IndexModelAction.php
+  - apps/control-plane/app/Jobs/AI/SubmitSynchronousImageGeneration.php
+  - apps/control-plane/app/Models/LlmModel.php
+  - apps/control-plane/app/Services/AI/ProviderReadinessService.php
+  - apps/control-plane/app/Services/AI/Lifecycle/ResultFinalizer.php
+  - apps/control-plane/app/Services/Media/MediaBillingAggregateService.php
+  - apps/control-plane/app/Services/ModelCatalog/ModelCatalogSnapshotFactory.php
+  - apps/control-plane/app/Services/ModelCatalog/OpenRouterModelCatalogClient.php
+  - apps/control-plane/database/seeders/BillingCrossPlaneEnv101Seeder.php
+  - apps/execution-plane/internal/decisions/openrouter.go
+  - apps/execution-plane/internal/gateway/wiki.go
+  - apps/execution-plane/internal/usage/billing_operation.go
+  - apps/execution-plane/internal/billing/env101_cross_plane_integration_test.go
+  - scripts/billing-integration/run.sh
+  - docs/wiki.md
+  - docs/wiki-conversion.md
+  - docs/reference/models.md
+  - apps/control-plane/app/Models/BillingReservation.php
+  - apps/control-plane/app/Services/Billing/BillingLedger.php
+  - apps/control-plane/app/Services/Billing/BillingReservationService.php
+  - apps/control-plane/app/Services/Billing/Integration/BillingIntegrationService.php
+  - apps/control-plane/app/Services/Billing/SourceBindingValidator.php
+  - apps/control-plane/app/Services/Billing/SpendLimitService.php
+  - apps/control-plane/app/Services/Wiki/Conversion/ConversionClaims.php
+  - apps/control-plane/database/migrations/2026_11_05_000001_add_admission_mode_to_billing_reservations.php
+  - apps/control-plane/tests/Feature/Services/Billing/BillingConversionIntegrationTest.php
+  - apps/control-plane/tests/Feature/Services/Billing/BillingMistralOcrNoHoldTest.php
+  - apps/control-plane/tests/Feature/Services/Billing/BillingReservationAdmissionModeMigrationTest.php
+  - docs/guides/billing.md
+  - /home/lorenzo/.cache/envai-mistral-postpaid-20261105/Makefile
+  - /home/lorenzo/.cache/envai-mistral-postpaid-20261105/sync-source.py
+  - /home/lorenzo/.cache/envai-mistral-postpaid-20261105/manifest.py
+  - /home/lorenzo/.cache/envai-mistral-postpaid-20261105/verify-live-baseline.py
+  - /home/lorenzo/.cache/envai-mistral-postpaid-20261105/test_private_helpers.py
+  - /home/lorenzo/.cache/envai-mistral-postpaid-20261105/php/compose.yaml
+  - /home/lorenzo/.cache/envai-mistral-postpaid-20261105/php/preflight.sh
+  - /home/lorenzo/.cache/envai-mistral-postpaid-20261105/php/phpunit.coverage.xml
+  - /home/lorenzo/.cache/envai-provider-credentials-20261104/compose
+  - /home/lorenzo/.cache/envai-provider-credentials-20261104/provider-credentials.overlay.yaml
+  - /home/lorenzo/.cache/envai-provider-credentials-20261104/provider_credentials.py
+  - /home/lorenzo/.cache/envai-provider-credentials-20261104/gated_rollout.py
+  - /home/lorenzo/.cache/envai-provider-credentials-20261104/test_provider_credentials.py
+  - /home/lorenzo/.cache/envai-provider-credentials-20261104/private.mk
+  - substrate/traces/research/2026-11-04-provider-credentials-and-remaining-work.md
   - apps/control-plane/config/billing.php
   - apps/control-plane/config/billing_tool_tariffs.php
   - apps/control-plane/config/wiki_conversion.php
@@ -60,9 +127,16 @@ files_edited:
   - apps/control-plane/substrate/directives/auth/DRC-envai-aaas-auth-and-workspace-isolation.md
   - apps/control-plane/substrate/expectations/auth/EXP-company-project-access-and-accountability.md
 rationale:
+  - Verify Luca's PR 58 requirement through the real OCR runner, including exhausted-credit errors and no provider submission in no-hold mode.
   - Record the verified VPN stream failure separately from the prior synthetic and frontend verification.
   - Complete the user-approved initial execution-plane promotion while preserving demo data and credentials.
+  - Connect the supplied Sprite and Mistral credentials while preserving billing and deferring ElevenLabs webhook and conversion activation.
+  - Implement the explicitly approved Mistral-only no-hold accounting exception without adding a DOCX renderer, changing other providers or deploying unverified source.
+  - Complete the ENVAS-101 source fixes and financial cross-plane verification while keeping missing operational prerequisites and paid smoke separate.
+  - Remove manual production attestation envs completely for open-source configuration without changing real provider, financial or transport checks.
+  - Replace the stale frontend and frozen application binaries with one verified current-source release, preserving existing data, credentials and incomplete-feature boundaries.
 supporting_docs:
+  - https://github.com/digitalygo/envai-teams/pull/58#issuecomment-6849553994
   - ../plans/2026-10-28-api-key-dialogs-test-chat.md
   - 2026-10-23-console-management-demo-refresh.md
   - infra/edge/Caddyfile
@@ -73,6 +147,8 @@ supporting_docs:
   - 2026-11-02-resendbox-email.md
   - ../plans/2026-11-02-chat-billing-fix.md
   - ../plans/2026-11-02-provider-billing-activation.md
+  - ../research/2026-11-06-billing-readiness-audit.md
+  - ../plans/2026-11-06-wiki-classification-images-completion.md
 execution_owner: orchestrator
 baseline_version: 1
 ---
@@ -258,3 +334,163 @@ Version 3 successfully recreated only gateway, control plane, queue and schedule
 Parent verification: PHP 165 tests / 1148 assertions with zero failures/errors/skips, Pint 20 files, Go nine-package race/vet and exact deployment-source regression checks, 100% modified production line coverage, 58 runtime tests and live technical quote probes. Quality and focused security PASS apply to the frozen v3 package. All disposable test containers, network/database volume and task compiler-cache volumes were removed. Broader unrelated tests exposed missing Stripe SDK and root-compose harness fixtures; they were not hidden or repaired in this task.
 
 Activation is explicitly partial: Sprites and ElevenLabs credential paths are still missing and were requested from the user. Mistral tariff code is ready, but full conversion/wiki prerequisites were not enabled merely because a local key file exists. Exa's runtime credential presence and tariff readiness are verified, not a real paid search. No paid provider smoke, customer-message replay, schema/seed/reset, new project key, credit mutation, commit or push occurred. The plan remains blocked on the outstanding integration prerequisites rather than claiming that every provider works.
+
+## Update 2026-11-04: supplied Sprite and Mistral credentials connected
+
+The user populated `SPRITES_TOKEN` and `MISTRAL_API_KEY` in the ignored root `.env` and explicitly deferred the ElevenLabs webhook. Read-only inspection found both supplied values, but no `ELEVENLABS_API_KEY`. The resumed [provider plan](../plans/2026-11-02-provider-billing-activation.md) limits this slice to credential wiring, not a conversion rollout or paid smoke.
+
+A private two-key environment file and four-service overlay were staged under `/home/lorenzo/.cache/envai-provider-credentials-20261104`. The new canonical wrapper extends an immutable copy of the previously working canonical configuration; the two historical standalone entrypoints now delegate to the same reviewed candidate, avoiding future configuration rollback. The preparation wrapper already delegates to the canonical path. The existing Exa-only credential file remains unchanged. No application source, image or repository Compose/Makefile was edited.
+
+Parent independently ran 41 synthetic tests and full read-only preflight. Actual executable-line coverage is 82.7% for the gated rollout helper and 86.9% for the preparation validator. An earlier apparent 100% trace summary was rejected because it omitted unexecuted lines from its denominator. Corrections also preserved already enabled billing and made postflight strictly require the new keys at their intended destinations. Quality-gate-b and focused security-review-specialist-a PASS apply to fourteen-artifact package SHA `52a4671c72ecfaf1037c052063ef4ef5ec9ac0a7d0f10c9e314a286f9a32056e`; real secret files and values are not included in the hash package or logs.
+
+After explicit parent authorization, root Make apply and post gates passed. Parent separately rechecked the reviewed hashes, actual container environments in memory and Laravel effective configuration. All twelve services are healthy. Only gateway, control plane, queue and scheduler were recreated; the other eight service IDs are unchanged. All images, mounts and networks remain unchanged, including the existing gateway image and frozen PHP source. SMTP, preparation token equality, enabled billing, wallet/key metadata and root dotenv bytes are preserved.
+
+`SPRITES_TOKEN` is installed only in the gateway; `MISTRAL_API_KEY` only in the three PHP consumers. Mistral account and verified-limit settings remain unset; wiki and attachments remain disabled. ElevenLabs key/webhook are absent and its activation remains deferred. No external provider HTTP request, sandbox execution, conversion, upload, message replay, migration, seed, data reset, credit mutation or Git publication occurred. This proves credential installation, not valid provider authentication or successful paid execution.
+
+The [remaining-work document](../research/2026-11-04-provider-credentials-and-remaining-work.md) reflects the new state. Private apply/post and independent parent proofs remain under the new runtime directory. Tests started no service and removed their temporary directories; only persistent demo services and required private runtime inputs remain.
+
+## Update 2026-11-05: Mistral OCR without monetary reservations
+
+### Summary of changes
+
+The user requested eliminating Mistral OCR credit holds and billing page pre-counting for speed, and explicitly confirmed possible negative balances and project/key cap overshoot from already-started OCR. The source now implements that exception for Mistral only. ElevenLabs, OpenRouter, Exa, Sprites, media and existing nonzero reservations keep their existing behavior. The [provider plan](../plans/2026-11-02-provider-billing-activation.md) records Variation V-003 and the detailed execution/gate evidence.
+
+### Technical reasoning
+
+The existing attributed billing record now supports an explicit Mistral no-hold mode with exactly zero held funds, reusing accounting periods, idempotency, actual-cost settlement and unknown-outcome tracking. Ordinary reservations still reject zero. Admission and pre-submit checks require positive available credit and applicable cap remainders, valid persisted source/key/claim proof, and a frozen matched tariff, without needing a page maximum or an added DOCX renderer. Actual processed pages determine the final full debit. Existing PDF integrity, password and completeness checks remain.
+
+Prepared OCR work whose owner lease expired can refresh only ownership/lease/fence after proving the active persisted claim, matching original admission and absence of all submission, spool and usage evidence. It cannot replay submitted or uncertain provider work. The incremental `2026_11_05_000001_add_admission_mode_to_billing_reservations` migration preserves legacy positive records and refuses rollback that would erase or reinterpret zero-hold records.
+
+### Impact assessment
+
+This source slice is complete but not deployed. A future operator must apply the incremental migration before the new source; the earlier storage/runtime activation blockers remain separate. No provider call, production/demo migration, account balance mutation, new renderer, credential/configuration edit, service restart, commit or push occurred. All 22 baseline running container IDs/images/mounts are preserved, and task-only test containers, network and database volume were removed.
+
+### Validation steps
+
+Parent root Make verification on an isolated current-source PHP 8.5/PostgreSQL 18 snapshot passed 473 mapped tests with 2,989 assertions and no failures, errors or skips; Pint passed on 863 files. Parent independently computed 510/534 covered changed executable lines (95.51%), including 100% of the new migration. Fourteen helper tests passed with executable coverage of 88.15%, 90.08% and 96.72%. Source hashes, no-egress isolation, empty dotenv/no DB_URL/no cached config and final cleanup were independently checked.
+
+Quality-gate-a and focused response-only security-review-specialist-a returned PASS on the 24-artifact review manifest SHA `6f837d3ade590c9d1e1ed5ccc228328dd0122193bbad8716942abbd9b39c889b`. Only documentation status and trace updates followed those gates. Parent separately reproduced eleven unrelated Stripe webhook test errors from missing `Stripe\\WebhookSignature`; no test was skipped or weakened and that dependency issue was not repaired inside this change. Logs, coverage and sanitized manifests remain under `/home/lorenzo/.cache/envai-mistral-postpaid-20261105/php/evidence/`.
+
+## Update 2026-11-06: follow-up task and commit preparation
+
+The user authorized local commits and one follow-up task, not a push or deployment. YouTrack `ENVAS-101`, Completare wiki, classificazione e immagini, now records the remaining wiki/Mistral activation prerequisites, the Decisions binding/catalog/optional-price issues, and image credential checks before monetary holds. Parent searched for duplicates and verified the created description and unchanged assignment/state. ElevenLabs remains deferred; paid tests and runtime activation still require separate authorization. The [readiness audit](../research/2026-11-06-billing-readiness-audit.md) is the task's evidence reference.
+
+Before committing, remote commit `dd6d138` added independent console project-settings work and one paragraph to `docs/guides/billing.md`. A verified out-of-tree three-way Markdown merge preserved the local guide and the exact upstream addition. Parent performed a pinned fast-forward without stash, reset or history rewrite and confirmed all twenty other session-file hashes unchanged. No application behavior was changed by this integration; existing executable verification remains applicable. Static Markdown/link/whitespace checks cover the documentation-only merge. Telemetry and the unrelated load-test binary remain outside the intended commits.
+
+## Update 2026-11-07: ENVAS-101 source fixes verified, activation blocked
+
+### Source changes for ENVAS-101
+
+The user approved implementation on `feature/user-company-projects`, the merge needed to preserve both local Mistral work and incoming remote changes, and activation on the intended new installation. The merge completed without conflicts at `812e811`; the implementation remains uncommitted and unpushed. The [ENVAS-101 living plan](../plans/2026-11-06-wiki-classification-images-completion.md) preserves its baseline and records the execution, review corrections, and remaining blockers.
+
+Decisions now binds billing operation to persisted phase or purpose, supports optional empty routing prices without changing median/fallback holds, uses exact string prices and the documented provider-options cap shape, and preserves actual-cost settlement and unknown outcomes. Authenticated catalog discovery explicitly requests all output modalities; Decisions rows remain internal and quotable without becoming ordinary Chat models. Existing text-default and legacy-architecture behavior is preserved.
+
+Image readiness now checks the entire authorized chain before a new reservation and rechecks jobs, dispatcher, fallback and all seven registered transport drivers. A proven initial no-call failure cancels, releases funds, clears its provisional contribution and creates the delivery obligation atomically. Post-commit notification failure cannot strand a hold; stale workers cannot overwrite claimed attempts, and previous submitted or unknown costs are never refunded as a whole-generation no-call. Media retention, source binding and tenancy remain intact.
+
+### Technical reasoning for ENVAS-101
+
+The financial integration needed an actual Go-to-Laravel HTTP test rather than mutually compatible mocks. The new guarded fixture seeder writes only to the exact disposable `testing` database, rejects unsafe configuration/path overrides, creates no known user credentials, and produces private metadata-only state. The runner invokes the real enabled HMAC ledger with a local scripted inference server. It is not a full S3/FFS wiki workflow or proof of provider account readiness.
+
+The official OpenRouter schema and public metadata were independently inspected without authentication or paid inference. Provider-side enforcement of the documented options remains unproven until an authorized real smoke test. Current wiki documentation now distinguishes financial enforcement from the public `billing.status=inactive` telemetry field, and conversion completion from subsequent explicit indexing.
+
+### Impact of ENVAS-101
+
+This closes the source correction slice, not ENVAS-101 as a whole. Presence-only checks still find missing S3 originals storage configuration, Mistral account/verified limits, scoped wiki/FFS tokens, role models and image credentials. The user's new-installation statement does not provide those inputs or authorize a reset of the existing frozen demo. No live migration, reseed, credit mutation, provider call, service recreation or deployment occurred. ElevenLabs webhook/retry and new OpenRouter/Runware image drivers remain outside this slice.
+
+### Verification of ENVAS-101
+
+Parent root Make verification on an isolated read-only source/vendor snapshot passed 2,142 PHP tests with 10,830 assertions and zero errors, failures or skips. Additional focused instrumentation and post-review reruns passed 41 tests / 871 assertions and 63 tests / 332 assertions. The full Go race suite and vet pass. The required real HMAC Go-to-Laravel test passes classification, reclassification, category query, invalid source proofs, stale lease, duplicate reserve/settlement, cost above hold, unknown-cost retention, idempotent no-call release and signed replay rejection. Pint passes all 49 changed PHP files; Markdown, links, shell syntax and byte-identical OpenAPI copies pass.
+
+Independently measured executable delta coverage is PHP 491/511 (96.09%), Go 55/59 (93.22%), and the new Bash runner 197/234 AST command-start lines (84.2%). Raw shell traces contain source positions only, never commands or secrets. Both changed Action deltas are fully covered and their whole-file statement coverage exceeds 90%.
+
+The first quality review rejected a new PHPDoc and an ineffective global import. A delegated two-site removal preserved executable logic and tests; the parent reran verification and both final reviews. `quality-gate-a` and focused read-only `security-review-specialist-a` return PASS on frozen source manifest `cd90781e489c36fad6f8207fa549e19aa0f51090e1ac0ed91bc3edb6c3e4ce72`, 70-file hash-list identity `bacda714d9c3cf6fc822f41838d0fbda0333a25e93fecb0b022262a85ad8bc9b`, and diff `0f2902e394573fba8408f0720aff45e80b40562812d46437b2c722f1303d8d28`. Only trace updates followed those gates.
+
+Parent cleanup removed all four task test containers, their internal network and PostgreSQL volume. All 22 pre-existing container IDs, images and mounts remain preserved. Private reproducibility artifacts are retained; no ephemeral server remains running. Activation requires the missing inputs and a revalidated operational package; the complete wiki workflow and paid smoke remain explicitly unexecuted.
+
+## Update 2026-11-08: removed manual provider attestation flags
+
+The user rejected unnecessary production attestation envs, including any retained default, ahead of an open-source release. The [living plan](../plans/2026-11-06-wiki-classification-images-completion.md) records approved variation V-003. Inventory and independent analysis found exactly two runtime flags of this class: `WIKI_MISTRAL_LIMITS_VERIFIED` and `WIKI_ELEVENLABS_LIMITS_VERIFIED`. Both declarations, config keys, consumer checks, inert fixture setup and current guide instructions are removed completely, without renaming, defaulting to true or adding replacements.
+
+Required API/account values, ElevenLabs webhook ID/HMAC secret, frozen tariff/account attribution, no-hold accounting, transport HTTPS, technical payload bounds and no blind paid retry remain enforced. Real feature toggles and destructive-test opt-ins remain intact. The old false-attestation assertion is rewritten only for the newly approved behavior, retaining the unknown-outcome single-call checks and adding six missing-credential cases plus positive calls without attestation config. These are local HTTP fakes, not provider verification.
+
+Parent verification: 203 PHP tests / 1,076 assertions with no errors, failures or skips; 276 Python upstream tests PASS; 13 Python coverage tests PASS; Pint on all ten changed PHP files, four-guide Markdown/link checks and whitespace PASS. Changed executable lines are PHP 1/1 and Python 10/10 (100% each). Mistral whole-class coverage is 23/23; ElevenLabs removes code only, with no added-line denominator and remaining class 44/50 (88%). Config/template/docs add no executable lines and have explicit contract-absence tests.
+
+Quality-gate-a and focused read-only security-review-specialist-a return PASS on the 16-file follow-up, measured against the preserved current-source baseline rather than the larger pending Git diff. Frozen source manifest `2380a6220e790cd01a3549e320d0c76d5f0eef910035b8e9f82b94e38bca8cdf`; delta hash-list identity `cddef332ced958407c5a009c2c739811ad24919880685861a4c3426ae8af6f06`; diff `857fdac7a81356046d64983fbe8162b9204803c9cf5c28595ed9a7c392b73865`. Parent rejected unsupported new documentation claims about configurable provider base URLs and delegated a narrow correction before freezing and testing.
+
+All other previous source changes are preserved. The parent removed the four task test containers, internal network and disposable PostgreSQL volume, verified all 22 pre-existing container identities/images/mounts preserved, and rechecked all 16 reviewed hashes after cleanup. No credential edit, live provider call, deployment, schema change, commit or push occurred. Earlier trace statements treating these booleans as prerequisites are historical and superseded by this update; genuine storage/account/provider inputs and the complete wiki workflow remain separate work.
+
+## Update 2026-11-11: current-source release deployed, including the frontend
+
+### Summary and technical reasoning
+
+The user reported the stale frontend after an env-only restart and authorized continuation after supplying S3 and the canonical ElevenLabs key. On the already approved `feature/user-company-projects` branch, fetch and fast-forward pull left revision `9117967221e433eea4ebabba23b7a2278ad6abc1` unchanged. The [living plan](../plans/2026-11-06-wiki-classification-images-completion.md) records variation V-004 and the full execution ledger. This update supersedes the earlier no-deployment statements for this target, not the remaining wiki/audio readiness limitations.
+
+Console, PHP, Go and edge were built from isolated exports of that exact revision. Old source/vendor mounts were removed from the candidate so they could not hide new image contents. A derived PHP image matches the existing storage UID/GID without host permission changes or application-byte differences. The private operator pins images and source, verifies fresh zero-work state and private backups, distinguishes safe pre-migration restoration from mandatory forward repair after the migration boundary, and checks all strict accounting evidence before the final admission cutover.
+
+### Actual impact
+
+The delegated apply and separate postflight succeeded. Only control plane, queue, scheduler, gateway, edge and console were recreated in `envai-console-demo-20261022`; six datastore/support service IDs and unrelated projects were preserved. Two pending incremental migrations brought the inventory to 67, with no reset, seed or credit creation. The only added gateway grant is column-scoped `SELECT (workspace_id, type, target_id)` on `wiki_category_entries`, without wallet, DDL or DELETE rights. Private application/FFS backups were verified before migration; Redis was not backed up or restored.
+
+All twelve services are healthy and the six targets use the pinned current images. Root `.env`, application/signing keys, DB, SMTP and preparation settings were preserved. S3 and ElevenLabs credentials are forwarded, but their presence is not proof of remote access or successful workflows. Billing remains on; wiki and chat attachments remain off pending their own readiness and activation. Four reviewed private passthroughs persist the current image/configuration routing. Retain the release directory `~/.cache/envai-current-release-20261111-9117967/`; the old env-only restart operator is not the deployment procedure for this new release.
+
+A normal Artisan invocation initially failed before Artisan because the reviewed helper had owner read/write mode 0600 rather than the passthrough-required 0700. Delegated restoration of owner execute alone preserved all bytes, images and running services; actual canonical routing, root Make and command listing then passed. Focused quality and security reviews both passed the correction. No provider request occurred in that failed attempt.
+
+The documented unbilled account-scoped model-catalog sync subsequently completed once: 76 created, 395 updated, 75 upstream unavailable. The catalog now contains 546 rows, including 37 Decisions-only models; parent read-only SQL confirms the canonical Decisions model is available, has positive token bounds and is not Chat-capable. No prices or model rows were fabricated, and no project credential, inference or financial admission was used.
+
+### Validation and remaining work
+
+Parent reproduction passed console lint, formatting, typecheck and build, 2,272 unit tests and 226 browser tests, with reported line coverage 97.05%; full Go race/vet, edge contracts and relevant PHP suites passed, the latter with 1,045 tests and 7,048 assertions. The pre-existing global `Closure` import warning was retained, not hidden or fixed. The private helper passed 47 tests with 91% line and 89% combined branch coverage. UID/storage/Apache smoke proved normal health and rendered maintenance admission blocking. Quality and focused security returned PASS on the final reviewed package; the static package manifest identity is `3eb943108cb62ef33452d4b84ca48c9420899bca39a7defae77e406eac9a2062`.
+
+After real apply, the parent independently reran postflight and verified all pinned images, six preserved IDs, four passthroughs, 67 migrations and absence of stale root-source/vendor mounts. All 180 frontend files fetched through the actual published edge match the pinned export byte-for-byte. A fresh browser renders the login; public login/register and health return 200, anonymous authenticated routes 401, and legacy/internal/dotenv probes 404. Strict full accounting comparison ran in memory under maintenance before admission resumed, with no amounts or credential fingerprints written. Evidence remains private in the release directory.
+
+No paid AI/provider inference, real message, payment, new API key, S3 object write, external email test or Git publication occurred. Task-owned test/smoke containers were removed; the requested application remains running. Source deployment and frontend freshness are complete. Missing provider account/webhook identifiers, wiki scoped tokens and role models, storage/callback validation, the full wiki upload/conversion/index/retrieval workflow and explicitly budgeted real smoke tests remain separate prerequisites; ENVAS-101 as a whole is not marked complete.
+
+## Update 2026-11-12: production Apache login regression repaired
+
+### Cause and source correction
+
+The user could not sign in after the current-source release. Parent reproduced public and direct-control-plane `GET /api/v1/auth/csrf` returning the strict human bearer guard 401 before checking credentials. The earlier anonymous `/auth/me` 401 and rendered login page were not a positive-authentication proof.
+
+Production Apache `SetEnvIf Authorization "(.*)" HTTP_AUTHORIZATION=$1` manufactured an empty Authorization header even when the browser supplied none. Replaced that rule with native `CGIPassAuth On` inside the existing document-root directory. A nonempty regex was rejected because it would discard explicitly empty headers. The Laravel guard and CSRF/session logic remain unchanged: every supplied Authorization header, including empty, still rejects human-session routes. The new `ApacheAuthorizationHeaderTest.php` pins this behavior and configuration.
+
+### Verification and rollout recovery
+
+Parent independently reproduced the real Apache/Laravel isolated workflow with a local-only guarded seeder in a dedicated `testing` PostgreSQL database: public CSRF, explicit-empty/bearer/basic/malformed rejection, missing-CSRF rejection, valid synthetic login/me/logout and project-header access all pass. Native PHP curl keeps synthetic passwords and CSRF values out of process arguments. Targeted Pint and mapped auth/company/project suites pass. No real user password, production seeder or live destructive test was used.
+
+A derived PHP image copies only the corrected configuration onto the approved base, preserving user `1001:989`, runtime metadata, application/vendor bytes and storage permissions. The first approved three-PHP swap stopped at strict precutover because four unrelated BudgetMind workers had independently restarted; old PHP images/aliases were restored but continuity was not completely verified, so maintenance remained active. Original failed-attempt evidence was retained, not rewritten as success. Further resume guards stopped before any lifecycle change on an approval-label typo and unrelated runtime health flapping.
+
+Parent confirmed unchanged identities/images/configuration in the other project and exact preservation of our nine non-target services. The corrected operator observes unrelated StartedAt/running/state/health changes without operating on or claiming health for other actors; identity/configuration/presence changes still block. Own-service health, zero active work, financial/configuration and historical unknown-outcome continuity remain strict. A newly pinned forward resume, with fresh approval and unique evidence, completed once with exit 0; separate postflight exited 0. All strict checks and proofs precede final maintenance clear, with no rollback or service writes after admission might open. Quality `quality-gate-b` and focused `security-review-specialist-a` PASS the final package `732d6f845f69b32b3dceecf5aa4ed65330e932806442433ad6f34458be0c0bc5`, after correcting a genuine recovery-fence security finding.
+
+### Actual result and limitations
+
+Parent verified all twelve services healthy, three PHP services on `sha256:614954fb822b94fc0e2db9f70b62ab6604c5dc061efbce93bad7b9758ea35fa6`, nine own non-target identities/settings preserved, four correct canonical aliases and real root Make routing. Fresh public-browser JSON CSRF bootstrap now returns 200; the console's plain `X-CSRF-TOKEN` flow reaches the normal credential checker, and explicit empty Authorization still returns 401. The production negative probe used a nonexistent synthetic identity, not a customer password; successful real-user sign-in remains the user's confirmation.
+
+Database counts remain 2 users, 2 companies, 6 projects, 5 teams, 4 workspaces, 15 chats, 15 keys, 44 reservations and 67 migrations. Full financial/protected/root-dotenv comparisons ran only in memory under maintenance. One pre-existing finished unknown invocation remains unresolved and unchanged, without replay, refund, settlement, mutation or no-cost claim. No reset, password change, new real credential, schema/grant/catalog update, paid call or Git publication occurred. Wiki and chat attachments were not activated.
+
+Parent reran 76 operator tests: total line coverage 93%, combined branch 91%, final executable changed-line coverage 84.38%. Apache configuration adds no executable PHP production lines, so its code coverage is N/A with real-server behavior proof instead. No tests were deleted, skipped or weakened. Existing source warnings remain out-of-delta. The two application source files are uncommitted; the deployed hotfix is truthfully a configuration layer on revision `9117967`, not a newly committed release.
+
+Private artifacts and original failure history remain in `~/.cache/envai-auth-repair-20261111/`, including `phase3/evidence/phase3-resume-proof.json` and `phase3/evidence/phase3-resume-post-report.json`. Owned test containers and networks are gone; anonymous dangling volumes without positive provenance were left untouched rather than risking other actors' data. No prune was run. The requested application remains running.
+
+## Update 2026-11-13: exhausted-credit OCR runner verification
+
+### Summary of changes
+
+The user requested Luca's [PR 58 corrections](https://github.com/digitalygo/envai-teams/pull/58#issuecomment-6849553994). OCR already checks available credit during preparation and immediately before submission, including no-hold work. A new focused runner regression suite proves those checks prevent provider requests and expose the existing explicit credit error; no production OCR code was changed.
+
+### Technical reasoning
+
+Earlier exhausted-credit tests called preparation or submission-admission services directly. The new tests execute `ConvertWikiSource` and `ConversionRunner`, faking HTTP only at the provider boundary. They cover wiki and legacy attachment PDF/DOCX routing with zero, negative, fully reserved positive credit and expired prepared-attempt recovery. Assertions require no HTTP request, failed nonrecoverable conversion with `billing_wallet_insufficient`, no automatic retry or second attempt, and one private `billing.credit_exhausted` notice distinguishing `credit_exhausted` from `credit_reserved`. Public attachment HTTP status and the wiki resource retain the machine-readable error. This is not a new localized conversion UI message.
+
+A funded control reaches one fake Mistral POST, records an exact zero hold and settles reported pages at the matched tariff. Existing full-cost overspend, frozen tariff, unknown-outcome, legacy positive-hold and billing-disabled tests remain intact.
+
+### Impact assessment
+
+Only `BillingMistralOcrCreditDenialTest.php` was added for OCR. No financial rule, error identifier, endpoint, schema, migration, provider, credential, UI, deployment or existing reservation changed. The new tests establish source behavior, not live OCR readiness or paid provider success. The separately recorded [65 percent compaction update](2026-08-24-chat-execution-model.md) implements the other requested correction.
+
+### Validation steps
+
+- Leader root Make verification on PHP 8.5.12, lock-exact read-only dependencies and isolated PostgreSQL 18.7 `testing`: 108 mapped tests, 688 assertions, zero failures or skips. This includes all nine new OCR cases, existing no-hold and conversion integration suites, the Compose regression and repaired model endpoint/model suites. Pint passes 1,339 files.
+- Strict ordered preflight confirmed non-root execution, no application `.env`, URL or cached-configuration override, dedicated physical `testing` target, internal network and no published ports. Current source and frozen test hashes match; the new OCR test SHA-256 is `10b97becbf05e1e338d15839b2d871033ee12a2a1d949a08737d288576b5cbe0`.
+- Coverage N/A for this test-only OCR delta; all new cases executed. No test was deleted, skipped or weakened. Earlier unrelated full-suite harness failures remain documented in the [PHP repair record](2026-10-30-company-credit-billing.md); no full PHP CI success is claimed.
+- Independent quality fallback B and focused security primary A returned PASS after inspecting the actual delta and existing admission call path.
+- Task containers, network, dependency volume and imported or derived image tags were removed. Evidence remains under `/tmp/envai-pr58-task-8eYkXI5E/`; no task server remains running. User services and pre-existing telemetry/load-test artifacts are preserved. No real provider request, payment, database reset, commit or push occurred.

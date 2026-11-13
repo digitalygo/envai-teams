@@ -16,7 +16,7 @@ use Illuminate\Support\Facades\Http;
 use Symfony\Component\Process\Process;
 
 beforeEach(function () {
-    config(['wiki_conversion.elevenlabs.api_key' => 'test-secret', 'wiki_conversion.elevenlabs.account_id' => 'account-one', 'wiki_conversion.elevenlabs.webhook_id' => 'webhook-one', 'wiki_conversion.elevenlabs.webhook_secret' => 'callback-secret', 'wiki_conversion.elevenlabs.limits_verified' => true, 'wiki_conversion.mistral.api_key' => 'test-mistral', 'wiki_conversion.mistral.account_id' => 'account-ocr', 'wiki_conversion.mistral.limits_verified' => true]);
+    config(['wiki_conversion.elevenlabs.api_key' => 'test-secret', 'wiki_conversion.elevenlabs.account_id' => 'account-one', 'wiki_conversion.elevenlabs.webhook_id' => 'webhook-one', 'wiki_conversion.elevenlabs.webhook_secret' => 'callback-secret', 'wiki_conversion.mistral.api_key' => 'test-mistral', 'wiki_conversion.mistral.account_id' => 'account-ocr']);
     Http::preventStrayRequests();
 });
 
@@ -87,14 +87,50 @@ it('uses direct asynchronous Scribe v2 multipart with an explicit dedicated webh
     $audio->remove();
 });
 
-it('never retries an uncertain paid transcription submit and requires verified provider limits', function () {
+it('submits providers configured without manual limit attestations', function () {
+    expect(config('wiki_conversion.mistral'))->not->toHaveKey('limits_verified')
+        ->and(config('wiki_conversion.elevenlabs'))->not->toHaveKey('limits_verified');
+    Http::fake([
+        'api.mistral.ai/*' => Http::response(['pages' => [['index' => 0, 'markdown' => 'text']], 'usage_info' => ['pages_processed' => 1]], 200, ['x-request-id' => 'ocr-attested']),
+        'api.elevenlabs.io/*' => Http::response(['request_id' => 'eleven-attested', 'transcription_id' => null], 202),
+    ]);
+    $path = TemporaryDocument::create();
+    file_put_contents($path, 'audio');
+    $audio = new ConvertedDocument($path, ['media_type' => 'audio/mpeg', 'duration_seconds' => '5']);
+    expect(app(MistralOcrProvider::class)->submit('https://signed.example/document', 10)['request_id'])->toBe('ocr-attested')
+        ->and(app(ElevenLabsProvider::class)->submit($audio, [])['request_id'])->toBe('eleven-attested');
+    $audio->remove();
+    Http::assertSentCount(2);
+});
+
+it('refuses incomplete provider credentials before any HTTP request', function (string $setting, string $reason) {
+    config([$setting => null]);
+    if (str_starts_with($setting, 'wiki_conversion.mistral.')) {
+        expect(fn () => app(MistralOcrProvider::class)->submit('https://signed.example/document', 10))->toThrow(ConversionException::class, $reason);
+    } else {
+        $path = TemporaryDocument::create();
+        $audio = new ConvertedDocument($path, ['media_type' => 'audio/mpeg', 'duration_seconds' => '5']);
+        expect(fn () => app(ElevenLabsProvider::class)->submit($audio, []))->toThrow(ConversionException::class, $reason);
+        $audio->remove();
+    }
+    Http::assertNothingSent();
+})->with([
+    'mistral api key' => ['wiki_conversion.mistral.api_key', 'mistral_configuration_unverified'],
+    'mistral account' => ['wiki_conversion.mistral.account_id', 'mistral_configuration_unverified'],
+    'elevenlabs api key' => ['wiki_conversion.elevenlabs.api_key', 'elevenlabs_configuration_missing'],
+    'elevenlabs account' => ['wiki_conversion.elevenlabs.account_id', 'elevenlabs_configuration_missing'],
+    'elevenlabs webhook id' => ['wiki_conversion.elevenlabs.webhook_id', 'elevenlabs_configuration_missing'],
+    'elevenlabs webhook secret' => ['wiki_conversion.elevenlabs.webhook_secret', 'elevenlabs_configuration_missing'],
+]);
+
+it('never retries an uncertain paid transcription submit and refuses missing credentials after that call', function () {
     Http::fake(['api.elevenlabs.io/*' => Http::response([], 503)]);
     $path = TemporaryDocument::create();
     $audio = new ConvertedDocument($path, ['media_type' => 'audio/mpeg', 'duration_seconds' => '5']);
     expect(fn () => app(ElevenLabsProvider::class)->submit($audio, []))->toThrow(ConversionException::class, 'provider_submission_outcome_unknown');
     Http::assertSentCount(1);
-    config(['wiki_conversion.elevenlabs.limits_verified' => false]);
-    expect(fn () => app(ElevenLabsProvider::class)->submit($audio, []))->toThrow(ConversionException::class, 'elevenlabs_limits_unverified');
+    config(['wiki_conversion.elevenlabs.webhook_secret' => null]);
+    expect(fn () => app(ElevenLabsProvider::class)->submit($audio, []))->toThrow(ConversionException::class, 'elevenlabs_configuration_missing');
     Http::assertSentCount(1);
     $audio->remove();
 });

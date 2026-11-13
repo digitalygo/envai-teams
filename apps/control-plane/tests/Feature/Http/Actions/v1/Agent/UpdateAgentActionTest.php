@@ -111,6 +111,24 @@ describe('Update Agent endpoint', function (): void {
             ->assertJsonPath('error.details.model', ['The selected model is not available in the catalog.']);
     });
 
+    it('rejects a decisions only model', function (): void {
+        $project = Project::factory()->create();
+        $token = projectToken($project);
+        $agent = AgentDefinition::factory()->create(['project_id' => $project->getKey()]);
+        $decisions = LlmModel::factory()->create([
+            'architecture' => ['output_modalities' => ['decisions']],
+        ]);
+
+        $response = $this->withToken($token)->putJson("/api/v1/agents/{$agent->getKey()}", [
+            'model' => $decisions->getKey(),
+        ]);
+
+        $response
+            ->assertStatus(422)
+            ->assertJsonPath('error.type', 'validation_error')
+            ->assertJsonPath('error.details.model', ['The selected model is not available in the catalog.']);
+    });
+
     it('rejects explicit null for each non-nullable field', function (string $field): void {
         $project = Project::factory()->create();
         $token = projectToken($project);

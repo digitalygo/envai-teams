@@ -63,6 +63,7 @@ describe('OpenRouter model catalog client', function (): void {
             return str_starts_with($request->url(), 'https://openrouter.ai/api/v1/models/user')
                 && str_contains($request->url(), 'limit=500')
                 && str_contains($request->url(), 'offset=0')
+                && str_contains($request->url(), 'output_modalities=all')
                 && $request->hasHeader('Authorization', 'Bearer test-key');
         });
     });
@@ -77,7 +78,10 @@ describe('OpenRouter model catalog client', function (): void {
         expect($fetch->entries)->toHaveCount(2);
         Http::assertSentCount(2);
 
-        Http::assertSent(fn (Request $request): bool => str_contains($request->url(), 'offset=1'));
+        Http::assertSent(fn (Request $request): bool => str_contains($request->url(), 'offset=1')
+            && str_contains($request->url(), 'output_modalities=all'));
+        Http::assertSent(fn (Request $request): bool => str_contains($request->url(), 'offset=0')
+            && str_contains($request->url(), 'output_modalities=all'));
     });
 
     it('returns an empty catalog when the account has no models', function (): void {

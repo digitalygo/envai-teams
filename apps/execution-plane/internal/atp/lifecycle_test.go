@@ -100,6 +100,7 @@ func TestEveryStartedAgentClosesExactlyOnce(t *testing.T) {
 	terminal := waitTerminal(t, h.chat, 1)
 
 	waitForType(t, h.chat, "task.completed")
+	waitForType(t, h.chat, "chat.delivery.delivered")
 	wake := waitTerminal(t, h.chat, 2)
 	rawEvents := h.chat.Replay(0)
 	validateEvents(t, rawEvents)

@@ -84,8 +84,14 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 			childFiles = append(childFiles, message)
 		}
 	}
-	if hasAttachments && len(prompt)+16384 > rt.compactionConfig().ContextWindowTokens {
-		return "", errors.New("attachment_context_limit_exceeded")
+	if hasAttachments {
+		window, err := rt.attachmentWindow(ctx, c.Model)
+		if err != nil {
+			return "", err
+		}
+		if len(prompt)+16384 > window {
+			return "", errors.New("attachment_context_limit_exceeded")
+		}
 	}
 	history := []Message{
 		{Role: "system", Content: SubagentPrompt(member.Agent, member.Role, derived)},

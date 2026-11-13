@@ -24,6 +24,7 @@ beforeEach(function (): void {
     Cache::flush();
     config()->set('services.fal.api_key', 'test-fal-key');
     config()->set('services.fal.base_url', 'https://queue.fal.run');
+    config()->set('services.fal.webhook.expected_user_id', null);
 });
 
 function resolveFalDriver(): FalProviderDriver
@@ -114,6 +115,10 @@ describe('FalProviderDriver registration', function (): void {
 });
 
 describe('FalProviderDriver submit', function (): void {
+    beforeEach(function (): void {
+        config()->set('services.fal.webhook.expected_user_id', 'test-fal-webhook-user');
+    });
+
     it('submits with correct payload and returns queued status', function (): void {
         Http::fake([
             'queue.fal.run/*' => Http::response([

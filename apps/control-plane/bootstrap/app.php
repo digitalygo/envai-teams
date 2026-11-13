@@ -17,6 +17,7 @@ use App\Http\Middleware\RequireDevelopmentOrTestingEnvironment;
 use App\Http\Middleware\RequireProjectKey;
 use App\Http\Middleware\RequireVerifiedHumanEmail;
 use App\Http\Middleware\ResolveProjectContext;
+use App\Services\AI\Exceptions\ProviderConfigurationException;
 use App\Services\AI\Exceptions\ProviderResponseException;
 use App\Services\AI\Exceptions\UnknownModelException;
 use App\Services\Billing\BillingException;
@@ -191,6 +192,20 @@ return Application::configure(basePath: dirname(__DIR__))
             return null;
         });
 
+        $exceptions->render(function (ProviderConfigurationException $e, Request $request): ?JsonResponse {
+            if ($request->is('api/*')) {
+                return response()->json([
+                    'error' => [
+                        'type' => $e->errorCode(),
+                        'code' => $e->errorCode(),
+                        'message' => $e->getMessage(),
+                    ],
+                ], 503);
+            }
+
+            return null;
+        });
+
         $exceptions->render(function (ProviderResponseException $e, Request $request): ?JsonResponse {
             if ($request->is('api/*')) {
                 $hasIntentionalStatusCode = $e->statusCode > 0;
@@ -287,7 +302,7 @@ return Application::configure(basePath: dirname(__DIR__))
         });
 
         $exceptions->render(function (Throwable $e, Request $request): ?JsonResponse {
-            if (($request->is('api/*') || $request->is('internal/*')) && ! $e instanceof AuthenticationException && ! $e instanceof ValidationException && ! $e instanceof NotFoundHttpException && ! $e instanceof AccessDeniedHttpException && ! $e instanceof UnknownModelException && ! $e instanceof ProviderResponseException && ! $e instanceof FakeFilesystemException && ! $e instanceof BillingException) {
+            if (($request->is('api/*') || $request->is('internal/*')) && ! $e instanceof AuthenticationException && ! $e instanceof ValidationException && ! $e instanceof NotFoundHttpException && ! $e instanceof AccessDeniedHttpException && ! $e instanceof UnknownModelException && ! $e instanceof ProviderConfigurationException && ! $e instanceof ProviderResponseException && ! $e instanceof FakeFilesystemException && ! $e instanceof BillingException) {
                 return response()->json([
                     'error' => [
                         'type' => 'server_error',

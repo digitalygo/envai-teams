@@ -24,6 +24,7 @@ type turnState struct {
 	cancel           context.CancelFunc
 	history          []Message
 	model            string
+	compaction       CompactionConfig
 	perms            PermissionSet
 	fs               fakesystem.Filesystem
 	depth            int
@@ -235,15 +236,7 @@ func (rt *Runtime) buildParentMessages(st *turnState) []Message {
 	}
 	out := make([]Message, 0, len(st.history)+1)
 	out = append(out, Message{Role: "system", Content: systemPrompt})
-	strict := false
-	for _, message := range st.history {
-		strict = strict || message.Attachment || len(message.Files) > 0
-	}
-	if strict {
-		out = append(out, cloneMessages(st.history)...)
-	} else {
-		out = append(out, cloneMessages(boundHistory(st.history))...)
-	}
+	out = append(out, cloneMessages(st.history)...)
 	return out
 }
 
@@ -302,35 +295,6 @@ func parentClientToolEmit(st *turnState) clienttools.EmitFunc {
 	return func(eventType string, payload map[string]any) error {
 		return st.emit(eventType, orchestratorRef(st.team, st.parentInstanceID), payload)
 	}
-}
-
-func boundHistory(h []Message) []Message {
-	if len(h) <= maxContextMessages && !historyOverBytes(h) {
-		return h
-	}
-	start := len(h) - maxContextMessages
-	if start < 0 {
-		start = 0
-	}
-	for ; start < len(h); start++ {
-		if h[start].Role == "tool" {
-			continue
-		}
-		if estimateBytes(h[start:]) <= maxContextBytes {
-			return h[start:]
-		}
-	}
-	for start = 0; start < len(h); start++ {
-		if h[start].Role == "tool" {
-			continue
-		}
-		return h[start:]
-	}
-	return h
-}
-
-func historyOverBytes(h []Message) bool {
-	return estimateBytes(h) > maxContextBytes
 }
 
 func estimateBytes(h []Message) int {

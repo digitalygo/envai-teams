@@ -54,14 +54,14 @@ func (c *Client) Decide(ctx context.Context, request Request) (Response, error) 
 		return Response{}, errors.New("decisions: model not configured")
 	}
 	policy := openrouter.ProviderRouting{Only: openrouter.Policy().Only, AllowFallbacks: new(bool)}
-	wire := decisionWireRequest{Model: c.Model, State: request.State, Questions: request.Questions, Provider: policy}
+	wire := decisionWireRequest{Model: c.Model, State: request.State, Questions: request.Questions, Provider: decisionProviderRouting{ProviderRouting: policy}}
 	intent, err := usage.Prepare(ctx, c.Recorder, "openrouter", c.Account, c.Model, request.LogicalID)
 	if err != nil {
 		return Response{}, err
 	}
 	var reservation billing.Reservation
 	if c.Billing != nil && c.Billing.Enabled() {
-		reservation, err = c.Billing.Reserve(ctx, intent, "decisions")
+		reservation, err = c.Billing.Reserve(ctx, intent, usage.BillingOperation(intent.Scope))
 		if err != nil {
 			c.recordDeniedDecision(ctx, intent, err)
 			return Response{}, err
@@ -156,11 +156,22 @@ func (c *Client) releaseNoCallDecision(ctx context.Context, intent usage.Intent,
 }
 
 type decisionWireRequest struct {
-	Model     string                     `json:"model"`
-	State     any                        `json:"state"`
-	Questions map[string]Question        `json:"questions"`
-	Provider  openrouter.ProviderRouting `json:"provider"`
-	MaxTokens *int                       `json:"max_tokens,omitempty"`
+	Model     string                  `json:"model"`
+	State     any                     `json:"state"`
+	Questions map[string]Question     `json:"questions"`
+	Provider  decisionProviderRouting `json:"provider"`
+}
+
+type decisionProviderRouting struct {
+	openrouter.ProviderRouting
+	MaxPrice *decisionProviderMaxPrice `json:"max_price,omitempty"`
+}
+
+type decisionProviderMaxPrice struct {
+	Prompt     string `json:"prompt,omitempty"`
+	Completion string `json:"completion,omitempty"`
+	Request    string `json:"request,omitempty"`
+	Image      string `json:"image,omitempty"`
 }
 
 var errDecisionSpendBound = errors.New("invalid spend bound from billing reservation")
@@ -173,12 +184,19 @@ func applyDecisionSpendBounds(wire *decisionWireRequest, reservation billing.Res
 	if err != nil {
 		return errDecisionSpendBound
 	}
-	if reservation.MaxTokens <= 0 || rates.Empty() {
+	if !rates.Empty() && (rates.Prompt.Empty() || rates.Completion.Empty() || rates.Request.Empty()) {
 		return errDecisionSpendBound
 	}
-	maxTokens := reservation.MaxTokens
-	wire.MaxTokens = &maxTokens
-	wire.Provider.MaxPrice = rates.ProviderMaxPrice()
+	if rates.Empty() {
+		wire.Provider.MaxPrice = nil
+	} else {
+		wire.Provider.MaxPrice = &decisionProviderMaxPrice{
+			Prompt:     string(rates.Prompt),
+			Completion: string(rates.Completion),
+			Request:    string(rates.Request),
+			Image:      string(rates.Image),
+		}
+	}
 	require := true
 	wire.Provider.RequireParameters = &require
 	return nil

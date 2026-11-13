@@ -17,6 +17,7 @@ use App\Services\AI\Data\Responses\GeneratedImageData;
 use App\Services\AI\Data\Responses\ImageGenerationResponseData;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Enums\InputImageType;
+use App\Services\AI\Exceptions\ProviderConfigurationException;
 use App\Services\AI\Exceptions\ProviderResponseException;
 use App\Services\AI\Exceptions\ProviderTransportException;
 use App\Services\AI\Helpers\DtoRehydrationHelper;
@@ -229,24 +230,10 @@ describe('BlackForestLabsProviderDriver submit', function (): void {
         Http::assertSentCount(1);
     });
 
-    it('does not send webhook_secret when not configured', function (): void {
+    it('rejects submission before any provider HTTP when webhook_secret is not configured', function (): void {
         config()->set('services.black_forest_labs.webhook_secret', null);
 
-        Http::fake([
-            'api.bfl.ai/*' => function (Illuminate\Http\Client\Request $request) {
-                $body = (string) $request->body();
-                $decoded = json_decode($body, true);
-                expect($decoded['webhook_url'] ?? null)->toContain('webhooks/providers/black-forest-labs');
-                expect($decoded['webhook_url'] ?? null)->not->toContain('callback_token');
-                expect(array_key_exists('webhook_secret', $decoded))->toBeFalse();
-
-                return Http::response([
-                    'id' => 'req-nosec',
-                    'polling_url' => 'https://api.bfl.ai/v1/get_result?id=req-nosec',
-                    'status' => 'Pending',
-                ], 200);
-            },
-        ]);
+        Http::fake();
 
         $driver = resolveBflDriver();
         $modelDriver = app(Flux2Max::class);
@@ -255,9 +242,10 @@ describe('BlackForestLabsProviderDriver submit', function (): void {
         $record->model = 'black-forest-labs/flux/flux-2-max';
         $record->callback_token = 'tok-nosec';
 
-        $driver->submit($record, $modelDriver, ['prompt' => 'test']);
+        expect(fn () => $driver->submit($record, $modelDriver, ['prompt' => 'test']))
+            ->toThrow(ProviderConfigurationException::class, 'Image generation is temporarily unavailable because its provider is not configured.');
 
-        Http::assertSentCount(1);
+        Http::assertNothingSent();
     });
 
     it('throws on non-2xx responses', function (): void {

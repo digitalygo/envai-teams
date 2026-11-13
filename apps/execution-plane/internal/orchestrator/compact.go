@@ -9,38 +9,20 @@ import (
 	"strings"
 )
 
-// Compaction defaults: the trigger fires when the estimated orchestrator
-// prompt tokens reach CHAT_COMPACTION_THRESHOLD (default 0.8) of the model
-// context window. The models catalog has no context-length column (see
-// apps/control-plane/database/migrations/2026_08_11_000005_create_models_table.php),
-// so the window comes from CHAT_CONTEXT_WINDOW_TOKENS, default 128000.
-const (
-	DefaultContextWindowTokens = 128000
-	DefaultCompactionThreshold = 0.8
-)
+const DefaultCompactionThreshold = 0.65
 
-// CompactionConfig tunes the token-based compaction of the orchestrator
-// prompt. The zero value disables compaction.
 type CompactionConfig struct {
-	// ContextWindowTokens is the resolved model context window in tokens.
 	ContextWindowTokens int
-	// Threshold is the fraction of the window that triggers compaction.
-	Threshold float64
+	Threshold           float64
 }
 
-// Enabled reports whether compaction is active: a positive window and a
-// threshold in (0, 1].
 func (c CompactionConfig) Enabled() bool {
-	return c.ContextWindowTokens > 0 && c.Threshold > 0 && c.Threshold <= 1
+	return c.Threshold > 0 && c.Threshold <= 1
 }
 
-// CompactionConfigFromEnv builds CompactionConfig from the environment,
-// applying defaults: CHAT_CONTEXT_WINDOW_TOKENS (default 128000) and
-// CHAT_COMPACTION_THRESHOLD (default 0.8).
 func CompactionConfigFromEnv() CompactionConfig {
 	return CompactionConfig{
-		ContextWindowTokens: envTokenInt("CHAT_CONTEXT_WINDOW_TOKENS", DefaultContextWindowTokens),
-		Threshold:           envTokenFloat("CHAT_COMPACTION_THRESHOLD", DefaultCompactionThreshold),
+		Threshold: envTokenFloat("CHAT_COMPACTION_THRESHOLD", DefaultCompactionThreshold),
 	}
 }
 
@@ -65,7 +47,7 @@ const contextCompactionSystemPrompt = `You are the compaction engine of an agent
 // and retried at the next boundary once new messages arrive. The returned
 // error only reports an event emission failure (stream closed).
 func (rt *Runtime) maybeCompact(st *turnState) error {
-	cfg := rt.compactionConfig()
+	cfg := st.compaction
 	if !cfg.Enabled() {
 		return nil
 	}
@@ -204,15 +186,6 @@ func (rt *Runtime) compactionConfig() CompactionConfig {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	return rt.compaction
-}
-
-func envTokenInt(key string, fallback int) int {
-	if v := os.Getenv(key); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			return n
-		}
-	}
-	return fallback
 }
 
 func envTokenFloat(key string, fallback float64) float64 {

@@ -223,9 +223,7 @@ func TestBillingQuoteFixtureProviderWireOnRealServer(t *testing.T) {
 	if err := decoder.Decode(&wire); err != nil {
 		t.Fatalf("provider wire decode: %v", err)
 	}
-	if wire["max_tokens"].(json.Number).String() != fixture.maxTokens.String() {
-		t.Fatalf("provider wire max_tokens = %v, want %s from the fixture", wire["max_tokens"], fixture.maxTokens)
-	}
+	assertNoAutomaticTokenBounds(t, wire)
 	provider := wire["provider"].(map[string]any)
 	maxPrice := provider["max_price"].(map[string]any)
 	for field, want := range map[string]json.Number{"prompt": fixture.promptRate, "completion": fixture.completionRate, "request": fixture.requestRate} {

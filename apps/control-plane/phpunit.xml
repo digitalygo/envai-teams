@@ -36,5 +36,15 @@
         <env name="PULSE_ENABLED" value="false"/>
         <env name="TELESCOPE_ENABLED" value="false"/>
         <env name="NIGHTWATCH_ENABLED" value="false"/>
+        <env name="OPENAI_API_KEY" value="testing-openai-key" force="true"/>
+        <env name="VERTEX_AI_API_KEY" value="testing-vertex-key" force="true"/>
+        <env name="REPLICATE_API_TOKEN" value="testing-replicate-token" force="true"/>
+        <env name="REPLICATE_WEBHOOK_SECRET" value="testing-replicate-webhook-secret" force="true"/>
+        <env name="FAL_API_KEY" value="testing-fal-key" force="true"/>
+        <env name="FAL_WEBHOOK_USER_ID" value="testing-fal-user" force="true"/>
+        <env name="BLACK_FOREST_LABS_API_KEY" value="testing-bfl-key" force="true"/>
+        <env name="BLACK_FOREST_LABS_WEBHOOK_SECRET" value="testing-bfl-webhook-secret" force="true"/>
+        <env name="RECRAFT_API_KEY" value="testing-recraft-key" force="true"/>
+        <env name="BYTEPLUS_API_KEY" value="testing-byteplus-key" force="true"/>
     </php>
 </phpunit>

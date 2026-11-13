@@ -22,7 +22,4 @@ var errTaskCancelled = errors.New("task cancelled")
 const (
 	maxParentIterations = 20
 	maxChildIterations  = 20
-	// maxContextMessages bounds the number of messages retained in a loop's
-	// context to keep requests bounded.
-	maxContextMessages = 48
 )

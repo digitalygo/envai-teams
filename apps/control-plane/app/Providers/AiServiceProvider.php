@@ -23,6 +23,7 @@ use App\Services\AI\Lifecycle\ResultFinalizer;
 use App\Services\AI\Lifecycle\StateTransitionService;
 use App\Services\AI\ModelCatalogService;
 use App\Services\AI\ProviderDispatcher;
+use App\Services\AI\ProviderReadinessService;
 use App\Services\AI\ProviderRegistry;
 use App\Services\AI\Providers\BlackForestLabs\BlackForestLabsProviderDriver;
 use App\Services\AI\Providers\BytePlus\BytePlusProviderDriver;
@@ -61,8 +62,11 @@ final class AiServiceProvider extends ServiceProvider
             return new ProviderRegistry($this->registeredProviders());
         });
 
+        $this->app->singleton(ProviderReadinessService::class, fn (): ProviderReadinessService => new ProviderReadinessService);
+
         $this->app->singleton(ProviderDispatcher::class, fn (Application $app): ProviderDispatcher => new ProviderDispatcher(
             $app[ProviderRegistry::class],
+            $app[ProviderReadinessService::class],
         ));
 
         $this->app->singleton(ProviderScorer::class, fn (): ProviderScorer => new ProviderScorer);
@@ -106,6 +110,7 @@ final class AiServiceProvider extends ServiceProvider
             $app[DtoRehydrationHelper::class],
             $app[GenerationRetentionGuard::class],
             new MediaClock,
+            $app[ProviderReadinessService::class],
         ));
 
         $this->app->singleton(OutboundWebhookPayloadFactory::class, fn (): OutboundWebhookPayloadFactory => new OutboundWebhookPayloadFactory);

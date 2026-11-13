@@ -17,6 +17,7 @@ final class ProviderDispatcher
 {
     public function __construct(
         private readonly ProviderRegistry $providerRegistry,
+        private readonly ProviderReadinessService $providerReadiness,
     ) {}
 
     public function submitImage(
@@ -28,6 +29,8 @@ final class ProviderDispatcher
 
         $normalized = $modelDriver->normalizeRequest($request);
         $payload = $modelDriver->buildProviderPayload($normalized);
+
+        $this->providerReadiness->assertReady($pair->providerDriver->key());
 
         app(BillingIntegrationService::class)->assertImageGenerationReserved($record);
 

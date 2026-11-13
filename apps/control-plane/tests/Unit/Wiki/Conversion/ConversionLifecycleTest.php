@@ -26,7 +26,7 @@ beforeEach(function () {
     Storage::fake('s3');
     Queue::fake();
     Http::preventStrayRequests();
-    config(['wiki_conversion.elevenlabs.api_key' => 'test-key', 'wiki_conversion.elevenlabs.account_id' => 'account-one', 'wiki_conversion.elevenlabs.webhook_id' => 'webhook-one', 'wiki_conversion.elevenlabs.webhook_secret' => 'callback-secret', 'wiki_conversion.elevenlabs.limits_verified' => true]);
+    config(['wiki_conversion.elevenlabs.api_key' => 'test-key', 'wiki_conversion.elevenlabs.account_id' => 'account-one', 'wiki_conversion.elevenlabs.webhook_id' => 'webhook-one', 'wiki_conversion.elevenlabs.webhook_secret' => 'callback-secret']);
     $this->filesystem = new ConversionTestFilesystem;
     app()->instance(ManagedFilesystem::class, $this->filesystem);
 });

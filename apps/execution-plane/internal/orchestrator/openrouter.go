@@ -482,7 +482,6 @@ type wireChatRequest struct {
 	StreamOptions map[string]any              `json:"stream_options,omitempty"`
 	Provider      *openrouter.ProviderRouting `json:"provider"`
 	Plugins       []wirePlugin                `json:"plugins,omitempty"`
-	MaxTokens     *int                        `json:"max_tokens,omitempty"`
 }
 
 type chatOptions struct {

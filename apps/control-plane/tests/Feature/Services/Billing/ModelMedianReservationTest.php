@@ -165,6 +165,38 @@ it('omits missing, null, malformed and negative catalog rates while reserving th
     'rate conversion exceeds the supported amount' => [['prompt' => '999999999999999999', 'completion' => '2', 'request' => '0']],
 ]);
 
+it('quotes an available decisions model with absent request price using the median and fallback holds', function (): void {
+    $pricing = ['prompt' => '0.0000001', 'completion' => '0'];
+    $architecture = ['output_modalities' => ['decisions']];
+
+    $median = $this->billingInternalLlmFixture('decisions-median', $pricing, ['architecture' => $architecture], seedMedian: false);
+    $this->billingMedianSample($median, $median['model']->getKey(), '0.70');
+
+    $medianResponse = $this->signedBillingPost('/internal/v1/billing/reservations', $median['payload'])
+        ->assertSuccessful()
+        ->assertJsonPath('data.max_amount', '0.700000000000')
+        ->assertJsonPath('data.max_tokens', 100);
+    $medianDocument = json_decode((string) $medianResponse->getContent(), flags: JSON_THROW_ON_ERROR);
+
+    expect($medianDocument->data->max_price)->toBeInstanceOf(stdClass::class)
+        ->and(get_object_vars($medianDocument->data->max_price))->toBe([])
+        ->and(BillingWallet::query()->where('company_id', $median['company']->getKey())->value('reserved_amount'))
+        ->toBe('0.700000000000');
+
+    $fallback = $this->billingInternalLlmFixture('decisions-fallback', $pricing, ['architecture' => $architecture], seedMedian: false);
+
+    $fallbackResponse = $this->signedBillingPost('/internal/v1/billing/reservations', $fallback['payload'])
+        ->assertSuccessful()
+        ->assertJsonPath('data.max_amount', '1.000000000000')
+        ->assertJsonPath('data.max_tokens', 100);
+    $fallbackDocument = json_decode((string) $fallbackResponse->getContent(), flags: JSON_THROW_ON_ERROR);
+
+    expect($fallbackDocument->data->max_price)->toBeInstanceOf(stdClass::class)
+        ->and(get_object_vars($fallbackDocument->data->max_price))->toBe([])
+        ->and(BillingWallet::query()->where('company_id', $fallback['company']->getKey())->value('reserved_amount'))
+        ->toBe('1.000000000000');
+});
+
 it('falls back to the configured completion cap only for a null catalog limit and clips it to context', function (int $contextLength, int $expected): void {
     $fixture = $this->billingInternalLlmFixture('null-completion-limit', [
         'prompt' => '0.000001',

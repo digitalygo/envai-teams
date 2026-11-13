@@ -376,6 +376,30 @@ describe('Store Agent endpoint', function (): void {
             ->assertJsonPath('error.details.model', ['The selected model is not available in the catalog.']);
     });
 
+    it('rejects a decisions only model', function (): void {
+        $project = Project::factory()->create();
+        $token = projectToken($project);
+        $model = LlmModel::factory()->create([
+            'architecture' => ['output_modalities' => ['decisions']],
+        ]);
+
+        $response = $this->withToken($token)->postJson('/api/v1/agents', [
+            'name' => 'Decisions model agent',
+            'system_prompt' => 'You are an agent.',
+            'mode' => 'subagent',
+            'model' => $model->getKey(),
+            'tools_enabled' => [],
+            'external_tools_enabled' => [],
+            'permissions' => [],
+            'config' => [],
+        ]);
+
+        $response
+            ->assertStatus(422)
+            ->assertJsonPath('error.type', 'validation_error')
+            ->assertJsonPath('error.details.model', ['The selected model is not available in the catalog.']);
+    });
+
     it('rejects tools_enabled that is not an array', function (): void {
         $project = Project::factory()->create();
         $token = projectToken($project);

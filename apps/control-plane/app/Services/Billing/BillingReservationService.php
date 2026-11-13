@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Billing;
 
 use App\Models\BillingReservation;
+use App\Models\BillingSpendLimit;
 use App\Models\BillingSpendPeriod;
 use App\Models\BillingWallet;
 use App\Models\ImageGenerationRequestRecord;
@@ -174,33 +175,16 @@ final class BillingReservationService
                 $this->limits->assertCapacity($apiKeyLimit, $apiKeyPeriod, $max, 'api_key');
             }
 
-            $reservation = BillingReservation::query()->create([
-                'company_id' => $binding->companyId,
-                'project_id' => $binding->projectId,
-                'api_key_id' => $binding->apiKeyId,
-                'workspace_id' => $binding->workspaceId,
-                'chat_id' => $binding->chatId,
-                'turn_id' => $binding->turnId,
-                'origin_type' => $binding->originType,
-                'origin_id' => $binding->originId,
-                'source_kind' => $binding->sourceKind,
-                'source_id' => $binding->sourceId,
-                'invocation_id' => $source->isAiInvocation() ? $source->sourceId : null,
-                'image_generation_request_id' => $source->isMediaGeneration() ? $source->sourceId : null,
-                'owner_token' => $source->ownerToken,
-                'claim_token' => $source->claimToken,
-                'fence' => $source->fence,
-                'project_period_id' => $projectPeriod?->getKey(),
-                'api_key_period_id' => $apiKeyPeriod?->getKey(),
-                'currency' => BillingConfig::CURRENCY,
-                'max_amount' => $max->toDecimalString(),
-                'status' => BillingReservation::STATUS_HELD,
-                'media_aggregated_amount' => Money::zero()->toDecimalString(),
-                'media_admission_day' => $binding->mediaAdmissionDay,
-                'media_category' => $binding->mediaCategory,
-                'idempotency_key' => $key,
-                'held_at' => $now,
-            ]);
+            $reservation = $this->createReservation(
+                $binding,
+                $source,
+                $key,
+                $max->toDecimalString(),
+                BillingReservation::ADMISSION_MODE_RESERVED,
+                $projectPeriod,
+                $apiKeyPeriod,
+                $now,
+            );
 
             $this->wallets->apply($wallet, Money::zero(), $max);
 
@@ -213,6 +197,89 @@ final class BillingReservationService
             }
 
             return ReservationSnapshot::fromModel($reservation);
+        });
+    }
+
+    public function admitMistralOcr(
+        ReservationContext $context,
+        ReservationSource $source,
+        ?string $idempotencyKey = null,
+    ): ReservationSnapshot {
+        $this->config->assertEnabled();
+        $key = $idempotencyKey ?? 'reserve:'.$source->kind.':'.$source->sourceId;
+
+        if (trim($key) === '') {
+            throw new BillingException('billing_reservation_conflict', 422);
+        }
+
+        return DB::transaction(function () use ($context, $source, $key): ReservationSnapshot {
+            $binding = $this->sources->assertMistralOcrAdmission($context, $source);
+            $wallet = $this->wallets->lockOrCreate($binding->companyId);
+            $existing = $this->replayMistralOcrReservation($binding, $source, $key);
+
+            if ($existing !== null) {
+                return ReservationSnapshot::fromModel($existing);
+            }
+
+            $now = CarbonImmutable::now('UTC');
+            $projectLimit = $this->limits->lockLimit($binding->projectId, null);
+            $apiKeyLimit = $this->limits->lockLimit($binding->projectId, $binding->apiKeyId);
+            $projectPeriod = $projectLimit === null ? null : $this->limits->reservationPeriod($projectLimit, $now);
+            $apiKeyPeriod = $apiKeyLimit === null ? null : $this->limits->reservationPeriod($apiKeyLimit, $now);
+
+            $this->assertNoHoldCapacity($wallet, $projectLimit, $projectPeriod, $apiKeyLimit, $apiKeyPeriod);
+
+            $reservation = $this->createReservation(
+                $binding,
+                $source,
+                $key,
+                Money::zero()->toDecimalString(),
+                BillingReservation::ADMISSION_MODE_MISTRAL_OCR_NO_HOLD,
+                $projectPeriod,
+                $apiKeyPeriod,
+                $now,
+            );
+
+            return ReservationSnapshot::fromModel($reservation);
+        });
+    }
+
+    public function recheckMistralOcrAdmission(
+        ReservationContext $context,
+        ReservationSource $source,
+    ): void {
+        $this->config->assertEnabled();
+
+        DB::transaction(function () use ($context, $source): void {
+            $binding = $this->sources->assertMistralOcrAdmission($context, $source);
+            $wallet = $this->wallets->lockOrCreate($binding->companyId);
+            $reservation = BillingReservation::query()
+                ->where('source_kind', $source->kind)
+                ->where('source_id', $source->sourceId)
+                ->lockForUpdate()
+                ->first();
+
+            if ($reservation === null) {
+                throw new BillingException('billing_reservation_required', 503);
+            }
+
+            $this->assertMistralOcrReservationIdentity($reservation, $binding, $source);
+
+            if ($reservation->status !== BillingReservation::STATUS_HELD) {
+                throw new BillingException('billing_reservation_required', 503);
+            }
+
+            if ((string) ($reservation->admission_mode ?? BillingReservation::ADMISSION_MODE_RESERVED) !== BillingReservation::ADMISSION_MODE_MISTRAL_OCR_NO_HOLD) {
+                return;
+            }
+
+            $now = CarbonImmutable::now('UTC');
+            $projectLimit = $this->limits->lockLimit($binding->projectId, null);
+            $apiKeyLimit = $this->limits->lockLimit($binding->projectId, $binding->apiKeyId);
+            $projectPeriod = $projectLimit === null ? null : $this->limits->reservationPeriod($projectLimit, $now);
+            $apiKeyPeriod = $apiKeyLimit === null ? null : $this->limits->reservationPeriod($apiKeyLimit, $now);
+
+            $this->assertNoHoldCapacity($wallet, $projectLimit, $projectPeriod, $apiKeyLimit, $apiKeyPeriod);
         });
     }
 
@@ -316,7 +383,10 @@ final class BillingReservationService
                 : Money::zero();
             $now = CarbonImmutable::now('UTC');
 
-            $wallet = $this->wallets->apply($wallet, $evidence->amount->negate(), $release->negate());
+            if (! $evidence->amount->isZero() || ! $release->isZero()) {
+                $wallet = $this->wallets->apply($wallet, $evidence->amount->negate(), $release->negate());
+            }
+
             $this->applyPeriodAmounts($locked, $release, $evidence->amount);
             $this->postConsumption($wallet, $locked, $evidence->amount, $evidence, 'consumption');
 
@@ -373,8 +443,10 @@ final class BillingReservationService
             $this->sources->assertReleaseProof($locked);
             $max = Money::fromDecimal((string) $locked->max_amount);
 
-            $this->wallets->apply($wallet, Money::zero(), $max->negate());
-            $this->applyPeriodAmounts($locked, $max, Money::zero());
+            if (! $max->isZero()) {
+                $this->wallets->apply($wallet, Money::zero(), $max->negate());
+                $this->applyPeriodAmounts($locked, $max, Money::zero());
+            }
 
             if ($locked->source_kind === BillingReservation::SOURCE_MEDIA_GENERATION) {
                 $this->media->release($locked);
@@ -461,10 +533,141 @@ final class BillingReservationService
             && $reservation->source_id === $binding->sourceId
             && $reservation->project_id === $binding->projectId
             && $reservation->api_key_id === $binding->apiKeyId
+            && (string) ($reservation->admission_mode ?? BillingReservation::ADMISSION_MODE_RESERVED) === BillingReservation::ADMISSION_MODE_RESERVED
             && Money::fromDecimal((string) $reservation->max_amount)->compare($max) === 0;
 
         if (! $same) {
             throw new BillingException('billing_reservation_conflict', 409);
+        }
+    }
+
+    private function createReservation(
+        SourceBinding $binding,
+        ReservationSource $source,
+        string $key,
+        string $maxAmount,
+        string $admissionMode,
+        ?BillingSpendPeriod $projectPeriod,
+        ?BillingSpendPeriod $apiKeyPeriod,
+        CarbonImmutable $now,
+    ): BillingReservation {
+        return BillingReservation::query()->create([
+            'company_id' => $binding->companyId,
+            'project_id' => $binding->projectId,
+            'api_key_id' => $binding->apiKeyId,
+            'workspace_id' => $binding->workspaceId,
+            'chat_id' => $binding->chatId,
+            'turn_id' => $binding->turnId,
+            'origin_type' => $binding->originType,
+            'origin_id' => $binding->originId,
+            'source_kind' => $binding->sourceKind,
+            'source_id' => $binding->sourceId,
+            'invocation_id' => $source->isAiInvocation() ? $source->sourceId : null,
+            'image_generation_request_id' => $source->isMediaGeneration() ? $source->sourceId : null,
+            'owner_token' => $source->ownerToken,
+            'claim_token' => $source->claimToken,
+            'fence' => $source->fence,
+            'project_period_id' => $projectPeriod?->getKey(),
+            'api_key_period_id' => $apiKeyPeriod?->getKey(),
+            'currency' => BillingConfig::CURRENCY,
+            'max_amount' => $maxAmount,
+            'status' => BillingReservation::STATUS_HELD,
+            'admission_mode' => $admissionMode,
+            'media_aggregated_amount' => Money::zero()->toDecimalString(),
+            'media_admission_day' => $binding->mediaAdmissionDay,
+            'media_category' => $binding->mediaCategory,
+            'idempotency_key' => $key,
+            'held_at' => $now,
+        ]);
+    }
+
+    private function replayMistralOcrReservation(
+        SourceBinding $binding,
+        ReservationSource $source,
+        string $key,
+    ): ?BillingReservation {
+        $existing = BillingReservation::query()
+            ->where('company_id', $binding->companyId)
+            ->where('idempotency_key', $key)
+            ->first();
+
+        if ($existing !== null) {
+            $this->assertMistralOcrReservationIdentity($existing, $binding, $source);
+
+            return $existing;
+        }
+
+        $bySource = BillingReservation::query()
+            ->where('source_kind', $binding->sourceKind)
+            ->where('source_id', $binding->sourceId)
+            ->first();
+
+        if ($bySource !== null) {
+            $this->assertMistralOcrReservationIdentity($bySource, $binding, $source);
+
+            return $bySource;
+        }
+
+        return null;
+    }
+
+    private function assertMistralOcrReservationIdentity(
+        BillingReservation $reservation,
+        SourceBinding $binding,
+        ReservationSource $source,
+    ): void {
+        $mode = (string) ($reservation->admission_mode ?? BillingReservation::ADMISSION_MODE_RESERVED);
+        $amount = Money::fromDecimal((string) $reservation->max_amount);
+        $validMode = match ($mode) {
+            BillingReservation::ADMISSION_MODE_RESERVED => $amount->isPositive(),
+            BillingReservation::ADMISSION_MODE_MISTRAL_OCR_NO_HOLD => $amount->isZero(),
+            default => false,
+        };
+
+        $same = $reservation->company_id === $binding->companyId
+            && $reservation->project_id === $binding->projectId
+            && $reservation->api_key_id === $binding->apiKeyId
+            && $reservation->workspace_id === $binding->workspaceId
+            && $reservation->chat_id === $binding->chatId
+            && $reservation->turn_id === $binding->turnId
+            && $reservation->origin_type === $binding->originType
+            && $reservation->origin_id === $binding->originId
+            && $reservation->source_kind === $binding->sourceKind
+            && $reservation->source_id === $binding->sourceId
+            && $reservation->invocation_id === $source->sourceId
+            && $reservation->image_generation_request_id === null
+            && $reservation->owner_token === $source->ownerToken
+            && $reservation->claim_token === $source->claimToken
+            && (int) $reservation->fence === $source->fence
+            && $reservation->currency === BillingConfig::CURRENCY
+            && $validMode;
+
+        if (! $same) {
+            throw new BillingException('billing_reservation_conflict', 409);
+        }
+    }
+
+    private function assertNoHoldCapacity(
+        BillingWallet $wallet,
+        ?BillingSpendLimit $projectLimit,
+        ?BillingSpendPeriod $projectPeriod,
+        ?BillingSpendLimit $apiKeyLimit,
+        ?BillingSpendPeriod $apiKeyPeriod,
+    ): void {
+        if ($this->wallets->requiresFinancialReview($wallet)) {
+            throw new BillingException('billing_financial_review_required', 403);
+        }
+
+        if (! $this->wallets->available($wallet)->isPositive()) {
+            throw new BillingException('billing_wallet_insufficient', 402);
+        }
+
+        if ($projectLimit !== null && $projectPeriod !== null) {
+            $this->limits->assertPositiveCapacity($projectLimit, $projectPeriod, 'project');
+        }
+
+        if ($apiKeyLimit !== null && $apiKeyPeriod !== null) {
+            $this->limits->assertPositiveCapacity($apiKeyLimit, $apiKeyPeriod, 'api_key');
         }
     }
 

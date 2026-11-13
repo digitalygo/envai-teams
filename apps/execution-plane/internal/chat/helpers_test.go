@@ -114,9 +114,10 @@ func waitForCall(t *testing.T, p *fakeProvider, n int) {
 
 // fakeResolver is a scripted orchestrator.TeamResolver for chat tests.
 type fakeResolver struct {
-	team    orchestrator.TeamDefinition
-	model   string
-	teamErr error
+	team          orchestrator.TeamDefinition
+	model         string
+	teamErr       error
+	contextWindow int
 }
 
 func (r *fakeResolver) ResolveTeam(context.Context, string, string, string) (orchestrator.TeamDefinition, error) {
@@ -129,6 +130,13 @@ func (r *fakeResolver) ResolveOrchestratorModel(context.Context, string, orchest
 
 func (r *fakeResolver) ResolveMemberModel(context.Context, orchestrator.AgentDefinition, string) (string, error) {
 	return r.model, nil
+}
+
+func (r *fakeResolver) ModelContextWindow(context.Context, string) (int, error) {
+	if r.contextWindow > 0 {
+		return r.contextWindow, nil
+	}
+	return 128000, nil
 }
 
 func (r *fakeResolver) ModelInputModalities(context.Context, string) ([]string, error) {

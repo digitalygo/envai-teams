@@ -7,22 +7,22 @@ planner: orchestrator
 baseline_version: 1
 execution_owner: orchestrator
 execution_started_at: 2026-11-02
-last_updated_at: 2026-11-03
+last_updated_at: 2026-11-05
 ---
 
 # Provider billing readiness and activation
 
 ## Current execution snapshot
 
-- **Status:** Code and scoped deployment verified; remaining provider activation blocked on credentials and prerequisites.
+- **Status:** Mistral OCR no-hold source slice completed and independently verified. The overall activation plan remains blocked on storage/runtime prerequisites; no deployment is claimed and ElevenLabs is unchanged.
 - **Baseline identity:** `2026-11-02-provider-billing-activation`, version 1.
 - **Execution baseline:** Approved feature branch `527fbfd`, private 2515-file baseline.
-- **Active phase:** Phase 3, remaining external provider activation only.
-- **Last verified checkpoint:** Version 3 applied successfully, all 33 application files promoted and independently verified, twelve healthy services, data preserved and disposable tests removed.
-- **Last successful checks:** PHP 165 tests, 1148 assertions, zero failures/errors/skips; Pint 20 files; Go nine-package race/vet and exact deployment-source tests; 100% covered modified production lines; 52 private runtime tests and strict preflight.
-- **Open blockers:** Sprites and ElevenLabs credential files not available in the checked locations; requested from user.
+- **Active phase:** Phase 3, pending separately authorized runtime activation and its prerequisites.
+- **Last verified checkpoint:** Parent verified the completed no-hold implementation, 473 mapped tests, exact delta coverage, quality/security PASS and cleanup. All 22 pre-existing container IDs/images/mounts are unchanged; no task test service, network or database volume remains.
+- **Last successful checks:** November 5: 473 Pest tests / 2,989 assertions, zero mapped errors/failures/skips; Pint 863 files; changed executable coverage 510/534 (95.51%), migration 100%; 14 private helper tests with coverage 88.15%/90.08%/96.72%; 16 isolated preflight checks; quality/security PASS. Earlier slice evidence is preserved below.
+- **Open blockers:** No configured durable S3-compatible storage for originals and provider-visible temporary URLs. Need the intended storage target/credentials before completing activation. PDF tool image, FFS connection/scoped tokens and role-model configuration also need completion. ElevenLabs has a documented failure-event implementation gap in addition to deferred configuration.
 - **Required approvals and gates:** User explicitly approved implementation and temporary Fly approximation. Delta tests, at least 80% executable delta coverage, independent quality and focused security before activation. No Git publication or arbitrary paid-message replay.
-- **Next action:** Obtain the requested private Sprites and ElevenLabs credential paths. Complete each provider's prerequisites before claiming live execution; no automatic message replay or paid smoke.
+- **Next action:** Obtain the unresolved storage/runtime inputs before proposing activation. Apply the new incremental admission-mode migration before the new source in any future authorized rollout, with backups and the normal gates. Do not automatically rerun OCR, migrate the demo or publish Git changes.
 
 ## Planner baseline
 
@@ -98,6 +98,27 @@ Only the orchestrator updates checkpoints and status. Baseline predictions remai
 - **Decision and impact:** Source is frozen as 33 application files. Quality initially failed only because a changed Go comment remained; delegated removal preserves executable behavior and affected tests/vet were rerun. Version 2 app manifest SHA `9c9a0753a300e5066dd59661509e0625fd7d3063ce2a1b83e6e02a9c55ea6cea`. No application source had been promoted to the live-bound repository.
 - **Next action:** Review and activate the exact runtime candidate, not the unrelated repository/runtime drift.
 
+#### Checkpoint 2026-11-05: Mistral no-hold exception approved
+
+- **Planner prediction:** OCR required measured or bounded pages before a monetary hold, and the original provider activation slice required no schema changes.
+- **User approval:** The user requests no Mistral OCR credit reservation or billing page pre-count for speed, and explicitly confirms that already-started OCR may overdraw the wallet or exceed project/key caps. New work must still reject exhausted available credit or applicable caps. Other providers, including ElevenLabs, stay unchanged.
+- **Orchestrator finding:** Reusing source-bound admission records and existing settlement/recovery avoids a parallel money ledger. Normal reservation APIs must still reject zero; a dedicated Mistral OCR admission path must verify the persisted invocation, provider, purpose, active attempt, owner/claim/fence and tenancy. Frozen pricing readiness stays required, but a page maximum does not. Existing PDF validation and completeness checks are not removed merely to avoid billing estimates; no new rendering service is added.
+- **Independently verified facts:** Read reservation, source-binding, quote, integration, conversion-runner and attempt services. The existing migration's positive-amount check prevents durable zero-hold records. Current feature HEAD `f7a79066d4c2e87445fbb8d4aadc84f646bdfbfd` is synchronized, and previous source/status/trace changes are preserved. The old private test harness uses an outdated source snapshot and cannot be treated as current evidence.
+- **Decision and impact:** Medium-plus financial change; one backend writer, no race because a schema migration is required. Add only the narrowly necessary incremental schema support, preserve legacy nonzero holds, use current-source disposable PostgreSQL/PHP tests without real credentials, and independently run delta coverage, quality and focused security gates. A small DB authorization/admission record is not a monetary reservation and remains necessary for idempotent accounting and cap-period attribution.
+- **Next action:** Delegate governance, single-writer code/schema/tests, and separately owned private test harness. Do not migrate or recreate the demo.
+
+#### Checkpoint 2026-11-05: no-hold implementation verified and closed
+
+- **Subagent claims:** The primary backend writer left useful partial code before an invalid-tool failure; the sequential fallback preserved and completed it. A separate writer amended only billing governance/guide, and a separately owned private harness isolated verification. No racing schema writers were used.
+- **Orchestrator finding:** Dedicated persisted-source-bound Mistral admission records hold exactly zero and retain existing settlement, accounting periods and idempotency. Incremental migration `2026_11_05_000001_add_admission_mode_to_billing_reservations` defaults legacy records to reserved mode, constrains no-hold records, and refuses destructive rollback while zero records exist. The generic positive reservation API and its wire representation remain unchanged. Frozen tariff readiness no longer requires billing page maxima; existing PDF validation and completeness are retained.
+- **Corrections required by parent:** Missing-admission pre-submit rejection, no unintended serialized mode field, wallet-before-reservation lock order, and safe recovery of provably unsubmitted prepared OCR with expired ownership. Recovery updates only current ownership/lease/fence after persisted source/claim and no-submission checks; it preserves tariff, payer, financial mode and periods and rejects stale workers. The first isolated bootstrap failed on missing read-only mount targets; the corrected snapshot helper creates only safe empty directories. Initial recovery assertions failed because PostgreSQL JSONB reordered tariff keys; a persisted baseline fixed the assertions without weakening type/value checks. Final Pint-only import correction changed no behavior.
+- **Independently verified facts:** Root Make plus `/home/lorenzo/.cache/envai-mistral-postpaid-20261105/Makefile` ran `mistral-source-sync`, `mistral-harness-up`, `mistral-preflight`, `mistral-coverage`, `mistral-pint`, and `mistral-source-verify`. Preflight proved a fresh dedicated PostgreSQL 18 `testing` database, no DB_URL/config cache/provider credentials, private read-only source and internal no-egress network. Parent JUnit records 473 tests / 2,989 assertions, zero errors/failures/skips. Coverage was independently mapped from Clover to changed executable lines: 510/534 (95.51%); every changed executable file exceeds 80%, migration 25/25 (100%). Pint passed on 863 files. Fourteen synthetic helper tests passed with actual executable coverage 88.15%, 90.08% and 96.72%. No provider request or real accounting operation was executed.
+- **Test mapping:** Billing feature/unit suites cover ordinary holds, exact settlement, periods and monetary rules; six internal admission/reserve/settle/release/notice/payload suites cover unchanged upstream contracts; all `tests/Unit/Wiki/Conversion` cover provider fakes, document validation, recovery and unknown outcomes. New focused cases cover DOCX runner submission without billing page bounds, PDF/DOCX zero holds, exhausted credit/caps and financial review, frozen tariffs, overage by two in-flight jobs, idempotency, missing/released admission, forged/current/stale claims, legacy positive holds, migration constraints and safe rollback.
+- **Out-of-scope evidence:** Parent separately reproduced eleven `ReceiveStripeWebhookBillingActionTest` errors caused by missing `Stripe\\WebhookSignature` in the reused host vendor. These unrelated route tests were not skipped, weakened or repaired. The mapped Mistral/upstream suite is green; the private Composer dry-run preflight is not proof that every optional test dependency is installed.
+- **Gates:** `quality-gate-a` PASS and strict read-only, response-only `security-review-specialist-a` PASS on the 24-artifact manifest SHA `6f837d3ade590c9d1e1ed5ccc228328dd0122193bbad8716942abbd9b39c889b`. Reviews found no blocking issue. A non-blocking stale documentation-status advisory was resolved with Markdown-only edits after the gate; executable artifacts and financial requirements remain unchanged.
+- **Cleanup and preservation:** Parent `mistral-harness-down` removed both test containers, the internal network and database volume. Parent `mistral-no-collateral` confirmed all 22 baseline container IDs/images/mounts unchanged and no added container. Earlier incompatible Podman attempts were cleaned up; Docker was the compatible fallback. No live migration, deployment, data reset, secret/configuration change, credit mutation, provider retry, commit or push occurred. Persistent private source/evidence remain for reproducibility only.
+- **Decision and impact:** The approved Mistral-only source slice is complete. The earlier DOCX billing page-bound blocker is resolved in source; storage and other runtime prerequisites still block activation. Other providers, especially ElevenLabs, remain unchanged. Full evidence is under the private harness `php/evidence/` directory.
+
 ### Phase 3 execution checkpoints
 
 #### Checkpoint 2026-11-02: frozen activation package accepted
@@ -127,6 +148,40 @@ Only the orchestrator updates checkpoints and status. Baseline predictions remai
 - **Gate continuity:** Version 3 quality and focused security PASS apply to the unchanged deployed package. Independent postflight passes; no executable changes followed that gate. A redundant postflight judgment request asked for its input packet and did not issue a new verdict; it is not reported as another PASS.
 - **Decision:** Source implementation is verified and the ready subset is deployed. The overall activation plan remains blocked, not falsely completed, until the missing provider credentials/prerequisites are supplied.
 
+#### Checkpoint 2026-11-04: credential wiring resumed
+
+- **User decision:** The user populated other provider variables and explicitly postponed ElevenLabs webhook work. Continue the existing activation task only where those supplied credentials permit it.
+- **Independently verified facts:** Current source branch `6f61fe0` is synchronized. Root `.env` is ignored and mode `0600`; only presence, uniqueness and placeholder checks were output. `SPRITES_TOKEN` and `MISTRAL_API_KEY` are populated; `ELEVENLABS_API_KEY` is absent. No secret values, fingerprints or new account identifiers were produced.
+- **Orchestrator finding:** The canonical demo wrapper uses the reviewed frozen source/image and a separate single-line Exa credential file. The preparation wrapper already delegates to the canonical entrypoint, but historical chat-fix and provider-billing standalone wrappers could recreate older configuration if reused. The new layer must preserve the immutable canonical baseline and make retained entrypoints converge without recursion.
+- **Decision:** A private two-key file and four-service environment-only overlay are sufficient. Map Sprite only to gateway and Mistral only to control plane, queue and scheduler. Keep wiki/attachment flags, Mistral account/verified limits, ElevenLabs configuration, images, mounts, data and other secrets unchanged. Do not expose a public webhook, rebuild applications, migrate, issue keys, replay messages or run paid provider smoke.
+- **Next action:** Delegate private staging and synthetic tests, then independently review the exact runtime delta before explicit apply authorization.
+
+#### Checkpoint 2026-11-04: credential runtime candidate reviewed
+
+- **Subagent claims:** New private staging package under `/home/lorenzo/.cache/envai-provider-credentials-20261104` contains the two-key file, environment-only overlay, immutable canonical base, bounded wrappers and gated rollout/rollback helpers. Nothing has been installed or restarted.
+- **Orchestrator finding:** Reviewed actual source and tests. Required follow-up corrections for placeholder validation, exact baseline checking, a mistaken rejection of already enabled billing, strict post-apply credential comparison and a test that referenced the real approval marker. No live billing settings were changed. Rejected an apparent 100% coverage result caused by trace summary without missing-line accounting; the corrected measurement is authoritative.
+- **Independently verified facts:** Root Make executes 41 synthetic tests successfully; actual executable-line coverage is 82.7% for `gated_rollout.py` and 86.9% for `provider_credentials.py`. Full read-only rollout preflight passes with twelve healthy live services, thirteen declared services, no active turn/wiki/conversion/queue work, exact existing IDs/images and unchanged root dotenv bytes compared only in memory. Shell syntax and repository diff checks pass. Application executable tests/coverage are N/A for this environment-only change; new helper tests and coverage are not exempt.
+- **Gate outcome:** Quality-gate-b PASS and focused security-review-specialist-a PASS on the fourteen-artifact hash package `52a4671c72ecfaf1037c052063ef4ef5ec9ac0a7d0f10c9e314a286f9a32056e`. Real credential values/files are excluded from review output and hashes. Reused, unchanged older comparison helpers are an explicit review limitation.
+- **Decision:** Permit a narrowly scoped apply only after a parent approval marker pins the reviewed artifact hashes. A failure may use only the preauthorized rollback of the same three entrypoints and four consumers, without touching data or bypassing active work checks.
+- **Next action:** Apply and independently verify actual environment values in memory, unchanged image/source/mount/network configuration, four recreated consumers/eight preserved services, billing/wallet/key metadata and disabled conversion flags.
+
+#### Checkpoint 2026-11-04: supplied credentials connected
+
+- **Subagent claims:** The explicit parent-approved apply and post commands passed, installing only the reviewed three entrypoints and recreating gateway, control plane, queue and scheduler. No rollback was needed.
+- **Independently verified facts:** Parent rechecked all fourteen frozen artifact hashes and independently invoked read-only postflight. Twelve services are healthy; the four intended consumer IDs changed and eight unrelated IDs are preserved. Every service keeps its original image, mounts and networks; the gateway remains `667e1448…`, and all PHP services retain the reviewed immutable source mount. Existing environment values, SMTP, matching preparation tokens and enabled billing remain unchanged.
+- **Credential evidence:** Live Sprite token matches the supplied root value only in the gateway; live Mistral key matches only in the three PHP consumers. Comparisons were in memory without printing values or secret hashes. Laravel bootstrap independently confirms Mistral key present, account absent and verified limits false; ElevenLabs key/webhook absent, wiki/attachments false and billing true. Root dotenv bytes, wallet and API-key metadata remain unchanged.
+- **Scope and limits:** No external provider HTTP request, execution, conversion, upload, message replay, migration, seed, credit mutation or Git publication. This proves installation, not provider authentication or successful paid work. Mistral conversion is not activated; ElevenLabs webhook is explicitly deferred.
+- **Evidence:** Private apply/post proofs and `evidence/parent-post-verification.json` under `/home/lorenzo/.cache/envai-provider-credentials-20261104`. No ephemeral service was started; synthetic test directories were automatically removed. Persistent private runtime inputs and sanitized proof remain required for future recreations.
+- **Decision:** The two-key wiring slice is complete. The original broader activation plan remains blocked on the stated conversion prerequisites; its earlier missing-Sprite-credential blocker is resolved.
+
+#### Checkpoint 2026-11-04: explicit feature activation and genuine storage blocker
+
+- **User amendment:** The user points out that both root feature flags are already true and explicitly requests Mistral activation. Preserving false flags was the previous narrow credential-wiring scope, not the desired final feature state. No root dotenv value had been rewritten; the separate demo profile failed to consume the user's settings.
+- **Independently verified facts:** A corrected line-by-line dotenv inspection confirms both flags true and the four S3 credential/bucket/endpoint fields empty. An initial whitespace regex incorrectly crossed empty assignment lines; its false-positive S3 result is rejected. Runtime PHP lacks S3 settings and `pdfinfo`/`qpdf`/audio tools. FFS uses a disabled loopback-port-9 S3 endpoint. Parent read-only health probes confirm `http://ffs` unreachable and `http://ffs:8080/healthz` returns 200. Laravel reports zero pending migrations.
+- **Provider evidence:** Parent made one unbilled `GET /v1/models` using the already installed Mistral key: HTTP 200 and `mistral-ocr-4-1` listed. No OCR request was submitted. Official OCR schema returns `usage_info.pages_processed` and nullable document bytes, not a monetary cost; the final amount must be calculated using the applicable versioned page tariff. No broad model-prefix matching is accepted as tariff evidence.
+- **ElevenLabs audit:** Success callback verification, nonce correlation, durable spool, deduplication and conditional known-transcript retrieval are implemented. The documented `webhook_error` event is not accepted by the decoder, so it cannot finalize provider failures; its jobs may remain pending recovery. The flow is not complete merely by adding webhook configuration. Do not implement or deploy its webhook implicitly while it is deferred.
+- **Decision:** No flag toggle, image change, provider activation, schema change, upload or restart was applied in this investigation. Storage is a genuine missing input, not another request for the already provided Mistral key. Continue once the intended storage target is identified; do not expose file APIs without durable storage or fabricate a DOCX page bound.
+
 ## Plan-variation ledger
 
 ### Variation V-001: missing Sprite credentials must not hold funds
@@ -137,15 +192,37 @@ Only the orchestrator updates checkpoints and status. Baseline predictions remai
 - **Approval:** Within the requested safe activation and existing fail-closed financial requirements; no new paid provider or data operation.
 - **Resolution:** Dedicated regression tests and nine-package race runs pass; no credentials invented.
 
+### Variation V-002: honor explicitly requested feature flags
+
+- **Baseline reference:** November 4 two-key wiring preserved the prior false feature flags as a scope boundary.
+- **New evidence and approval:** User explicitly states both root flags are true and asks to activate Mistral. Parent confirms those values. The next activation scope must reflect true flags rather than reuse the previous disabled-feature assertion.
+- **Impact:** Requires a new reviewed runtime configuration, durable storage, PDF tools and internal wiki service wiring. Existing application data and all unrelated credentials remain preserved; no reset or missing-price bypass is authorized.
+- **Resolution:** Blocked on identifying/configuring private S3-compatible storage. No live changes were applied while that prerequisite is missing.
+
+### Variation V-003: Mistral OCR charges without a monetary hold
+
+- **Baseline reference:** OCR verified page bounds and pre-reservation, and the original no-schema-change provider slice.
+- **Discovered evidence:** Mistral returns actual processed pages after OCR; DOCX billing pre-count adds rendering dependencies. Existing settlement already accepts actual costs above a hold, but the database disallows zero-hold admission records.
+- **Decision:** Implement a Mistral OCR-only no-hold mode with durable source-bound accounting and actual page-tariff settlement. No estimate, epsilon hold, local DOCX rendering, price bypass or free-unknown outcome is permitted. Ordinary reservations and existing nonzero records retain their original meaning.
+- **Scope and downstream impact:** Narrow billing admission, conversion tariff readiness, one incremental schema change, focused tests and billing governance. Preserve existing document integrity checks, other providers, HTTP contracts, secret/configuration values and live data. No runtime activation is included while its earlier prerequisites remain unresolved.
+- **Approval:** Explicit user request followed by explicit confirmation of possible negative balances and cap overshoot for work already started; new work remains denied when available wallet or applicable caps are exhausted.
+- **Resolution:** Completed and independently verified in the November 5 no-hold checkpoint. No deployment claim.
+
 ## Closure evidence
 
 ### Final outcome
 
-Implemented and promoted the 33-file application delta and three narrowly amended governance documents. OpenRouter admission and Exa runtime configuration are deployed; Sprites approximate accounting and all conversion tariffs are present. Sprites and ElevenLabs live use remain credential-blocked; Mistral conversion activation still needs its runtime/pipeline prerequisites. No full live paid-provider success is claimed. The remaining blocker was requested from the user rather than bypassed.
+Implemented and promoted the 33-file application delta and three narrowly amended governance documents. OpenRouter admission and Exa runtime configuration are deployed; Sprites approximate accounting and all conversion tariffs are present. On November 4, the supplied Sprite token and Mistral API key were connected to their runtime consumers. Sprite execution has not been tested with a real provider call; Mistral conversion still needs account, verified limits and pipeline prerequisites. ElevenLabs key remains absent and its webhook is explicitly deferred. No full live paid-provider success is claimed.
+
+The November 5 Mistral-only no-hold source follow-up is now complete and locally verified, including its incremental migration and recovery safeguards. It is not deployed and does not imply that the broader activation prerequisites are met. The original bounded-page policy above is preserved as historical evidence and superseded only for Mistral by Variation V-003.
 
 ### Quality and security evidence
 
 Quality-gate-b and security-review-specialist-a PASS on v3 manifest SHA `29a3c918b64df338b80ec4be25549041bdbe30825b22f41b6b8cd8104d2e5dbf`. Parent PHP delta 165 tests / 1148 assertions with zero failures/errors/skips; Pint 20 files; Go nine-package race/vet plus exact deployment-source regression run; measured modified production coverage 100%. Runtime 58 tests, actual isolated final mount/bootstrap smoke and live postflight pass. Out-of-scope broader tests expose missing Stripe SDK and root-compose harness fixtures, not mapped delta failures. Source/configuration artifacts and sanitized evidence remain in `/home/lorenzo/.cache/envai-provider-billing-20261102`.
+
+The November 4 environment-only follow-up has independent quality/security PASS on hash package `52a4671c72ecfaf1037c052063ef4ef5ec9ac0a7d0f10c9e314a286f9a32056e`, 41 synthetic tests, true helper executable coverage 82.7% and 86.9%, actual preflight and independent postflight. Application tests/coverage are N/A for that configuration-only slice; no application executable source or image changed.
+
+November 5 quality-gate-a and focused security-review-specialist-a PASS apply to manifest `6f837d3ade590c9d1e1ed5ccc228328dd0122193bbad8716942abbd9b39c889b`. Parent verified 473 mapped tests, 95.51% executable delta coverage (migration 100%), Pint and helper/isolation checks. Only documentation status and these traces changed afterward. Eleven unrelated Stripe SDK errors remain separately reported. Disposable resources are removed and baseline containers preserved.
 
 ### Operation record
 

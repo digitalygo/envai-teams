@@ -6,7 +6,7 @@ Yes. You can use an existing hosted deployment or operate the server yourself. S
 
 ## Are agents isolated by workspace?
 
-Agent definitions and teams belong to a user. A workspace groups shared knowledge and chats; each chat selects its team when created. There is no workspace-wide team selection or per-turn team override. See [Agents and teams](concepts/agents-and-teams.md) and [Chats and turns](concepts/chats-and-turns.md).
+Agent definitions and teams belong to a project. A workspace groups shared knowledge and chats; each chat selects its team when created. There is no workspace-wide team selection or per-turn team override. See [Agents and teams](concepts/agents-and-teams.md) and [Chats and turns](concepts/chats-and-turns.md).
 
 ## Is ATP a WebSocket protocol?
 

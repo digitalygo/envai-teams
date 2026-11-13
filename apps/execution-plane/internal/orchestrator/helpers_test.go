@@ -271,9 +271,10 @@ func taskIDFromMessages(messages []Message, re *regexp.Regexp) string {
 // implements the request > config > default model cascade without
 // availability checks (the real availability behavior lives in Store).
 type fakeResolver struct {
-	team     TeamDefinition
-	defaults map[string]string
-	teamErr  error
+	contextWindow int
+	team          TeamDefinition
+	defaults      map[string]string
+	teamErr       error
 }
 
 // ResolveTeam implements TeamResolver.
@@ -301,6 +302,13 @@ func (r *fakeResolver) ResolveMemberModel(_ context.Context, member AgentDefinit
 		return parentEffective, nil
 	}
 	return r.defaults[RoleSubagent], nil
+}
+
+func (r *fakeResolver) ModelContextWindow(context.Context, string) (int, error) {
+	if r.contextWindow > 0 {
+		return r.contextWindow, nil
+	}
+	return 128000, nil
 }
 
 func (r *fakeResolver) ModelInputModalities(context.Context, string) ([]string, error) {
