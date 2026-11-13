@@ -305,6 +305,66 @@ it('binds native task execution to prepared and accepted message idempotency', f
     expect(DB::table('chat_message_inputs')->count())->toBe(2);
 })->with([false, true]);
 
+it('binds exact per-turn model to prepared and accepted message idempotency', function (): void {
+    $url = '/api/v1/internal/chat-attachments/resolve';
+    $body = resolveAttachmentBody($this, [], 'model-omitted');
+    $first = $this->withToken('attachment-service')->postJson($url, $body)->assertOk()->assertJsonPath('data.model', null);
+    $inputId = $first->json('data.input_id');
+    expect(DB::table('chat_message_inputs')->where('id', $inputId)->value('payload_hash'))->toBe(hash('sha256', json_encode([$body['message'], []], JSON_THROW_ON_ERROR)));
+    $this->withToken('attachment-service')->postJson($url, [...$body, 'model' => 'vendor/default'])->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+
+    $explicit = [...resolveAttachmentBody($this, [], 'model-explicit'), 'model' => 'vendor/default'];
+    $explicitFirst = $this->withToken('attachment-service')->postJson($url, $explicit)->assertOk()->assertJsonPath('data.model', 'vendor/default');
+    $explicitInputId = $explicitFirst->json('data.input_id');
+    $hash = hash('sha256', json_encode([$explicit['message'], [], ['model' => 'vendor/default']], JSON_THROW_ON_ERROR));
+    expect(DB::table('chat_message_inputs')->where('id', $explicitInputId)->value('payload_hash'))->toBe($hash);
+    expect(DB::table('chat_message_inputs')->where('id', $explicitInputId)->value('prepared_input'))->toBe($explicit['message']);
+    $this->withToken('attachment-service')->postJson($url, $explicit)->assertOk()->assertJsonPath('data.turn_id', $explicitFirst->json('data.turn_id'));
+    $this->withToken('attachment-service')->postJson($url, [...$body, 'idempotency_key' => 'model-explicit'])->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+    $this->withToken('attachment-service')->postJson($url, [...$explicit, 'model' => 'Vendor/Default'])->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+    $this->withToken('attachment-service')->postJson($url, [...$explicit, 'model' => null])->assertUnprocessable();
+    $this->withToken('attachment-service')->postJson($url, [...$explicit, 'model' => 7])->assertUnprocessable();
+    $this->withToken('attachment-service')->postJson($url, [...$explicit, 'model' => ' vendor/default '])->assertUnprocessable();
+
+    acceptMessageInput($explicitInputId);
+    [$readerKey] = WikiFixtures::secondKey($this->workspace);
+    $replay = $this->withToken('attachment-service')->postJson($url, [...resolveAttachmentBody($this, [], 'model-explicit', $explicit['message'], $readerKey->id), 'model' => 'vendor/default'])->assertOk();
+    expect($replay->json('data.accepted'))->toBeTrue()
+        ->and($replay->json('data.model'))->toBe('vendor/default')
+        ->and($replay->json('data.turn_id'))->toBe($explicitFirst->json('data.turn_id'))
+        ->and($replay->json('data.api_key_id'))->toBe($this->key->id)
+        ->and(DB::table('chat_message_inputs')->where('id', $explicitInputId)->value('payload_hash'))->toBe($hash)
+        ->and(DB::table('chat_message_inputs')->count())->toBe(2);
+});
+
+it('trims prepared message text without coercing the exact model', function (): void {
+    $url = '/api/v1/internal/chat-attachments/resolve';
+    $body = [...resolveAttachmentBody($this, [], 'padded-message', '  Read the attachment  '), 'model' => 'vendor/default'];
+
+    $prepared = $this->withToken('attachment-service')->postJson($url, $body)->assertOk();
+    expect($prepared->json('data.model'))->toBe('vendor/default')
+        ->and($prepared->json('data.prepared_input'))->toBe('Read the attachment')
+        ->and(DB::table('chat_message_inputs')->where('id', $prepared->json('data.input_id'))->value('payload_hash'))
+        ->toBe(hash('sha256', json_encode(['Read the attachment', [], ['model' => 'vendor/default']], JSON_THROW_ON_ERROR)));
+});
+
+it('rejects invalid model shapes inside message preparation', function (mixed $model): void {
+    $body = resolveAttachmentBody($this, [], 'service-model');
+
+    try {
+        app(MessagePreparation::class)->prepare([...$body, 'model' => $model]);
+        $this->fail('invalid model was accepted');
+    } catch (WikiException $exception) {
+        expect($exception->errorCode)->toBe('invalid_model')->and($exception->status)->toBe(422);
+    }
+})->with([
+    'null' => null,
+    'empty' => '',
+    'padded' => ' vendor/default ',
+    'number' => 7,
+    'array' => [['vendor/default']],
+]);
+
 it('replays accepted input from another active project key after its key creator is removed', function (): void {
     $creator = User::factory()->create();
     [$originKey, $originToken] = app(ApiKeyService::class)->createForProject($this->project, $creator, 'Creator key', null, 'never');

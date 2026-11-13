@@ -19,7 +19,15 @@ func (c *OpenRouterClient) beginUsage(ctx context.Context, model string) (usage.
 		}
 		return usage.Intent{}, nil
 	}
-	return usage.Prepare(ctx, c.recorder, "openrouter", c.providerAccount, model, "")
+	logicalModel := model
+	var metadata usage.RouteMetadata
+	if route, ok := ModelRouteFromContext(ctx); ok {
+		logicalModel = route.LogicalModel
+		if route.UpstreamModel != route.LogicalModel || route.ProviderKey != OpenRouterAdapter {
+			metadata = usage.RouteMetadata{ProviderKey: route.ProviderKey, UpstreamModel: route.UpstreamModel}
+		}
+	}
+	return usage.Prepare(usage.WithRouteMetadata(ctx, metadata), c.recorder, "openrouter", c.providerAccount, logicalModel, "")
 }
 
 func (c *OpenRouterClient) reserveFor(ctx context.Context, intent usage.Intent) (billing.Reservation, error) {

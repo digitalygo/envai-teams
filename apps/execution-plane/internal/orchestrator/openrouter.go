@@ -175,7 +175,6 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 		return out, c.statusError(httpResp.StatusCode, httpResp.Body, nativeFiles)
 	}
 
-	out.Model = model
 	var content string
 	toolCalls := make(map[int]*ToolCall)
 	var usage wireUsage

@@ -46,10 +46,12 @@ describe('Index Model endpoint', function (): void {
             ->assertJsonPath('data.0.owned_by', 'anthropic')
             ->assertJsonPath('data.0.created', $deprecated->released_at->getTimestamp())
             ->assertJsonPath('data.0.deprecated', true)
+            ->assertJsonPath('data.0.selectable', false)
             ->assertJsonPath('data.0.sunset_at', $deprecated->sunset_at->toISOString())
             ->assertJsonPath('data.1.id', 'openai/gpt-5-mini')
             ->assertJsonPath('data.1.type', 'llm')
             ->assertJsonPath('data.1.deprecated', false)
+            ->assertJsonPath('data.1.selectable', false)
             ->assertJsonPath('data.1.sunset_at', null)
             ->assertJsonPath('data.1.created', $current->released_at->getTimestamp())
             ->assertDontSee('openai/gpt-4o');
@@ -184,6 +186,7 @@ describe('Index Model endpoint', function (): void {
                         'type',
                         'owned_by',
                         'deprecated',
+                        'selectable',
                         'sunset_at',
                     ],
                 ],
@@ -315,6 +318,44 @@ describe('Index Model endpoint', function (): void {
             ->assertJsonCount(0, 'data')
             ->assertJsonPath('defaults.orchestrator', 'vendor/unavailable-default')
             ->assertJsonPath('defaults.subagent', 'vendor/sunset-default');
+    it('marks only llm entries selectable without filtering or a price gate', function (): void {
+        $user = User::factory()->create();
+        $project = $this->projectFor($user);
+        $orchestrator = AgentDefinition::factory()->create(['project_id' => $project->getKey()]);
+        Team::factory()->create([
+            'project_id' => $project->getKey(),
+            'orchestrator_id' => $orchestrator->getKey(),
+        ]);
+        LlmModel::factory()->create([
+            'id' => 'vendor/compatible',
+            'provider' => 'vendor',
+            'context_length' => 128_000,
+            'pricing' => null,
+            'architecture' => ['input_modalities' => ['text'], 'output_modalities' => ['text']],
+            'supported_parameters' => ['temperature', 'tools'],
+        ]);
+        LlmModel::factory()->create([
+            'id' => 'vendor/incompatible',
+            'context_length' => 128_000,
+            'architecture' => ['input_modalities' => ['text'], 'output_modalities' => ['text']],
+            'supported_parameters' => ['temperature'],
+        ]);
+
+        $response = $this->actingAs($user)
+            ->withHeader('X-Envai-Project-Id', $project->getKey())
+            ->getJson('/api/v1/models');
+
+        $response
+            ->assertOk()
+            ->assertJsonCount(3, 'data')
+            ->assertJsonPath('data.0.id', 'vendor/compatible')
+            ->assertJsonPath('data.0.owned_by', 'vendor')
+            ->assertJsonPath('data.0.selectable', true)
+            ->assertJsonPath('data.0.pricing', null)
+            ->assertJsonPath('data.1.id', 'vendor/incompatible')
+            ->assertJsonPath('data.1.selectable', false)
+            ->assertJsonPath('data.2.type', 'team')
+            ->assertJsonMissingPath('data.2.selectable');
     });
 
     it('excludes models that are unavailable upstream', function (): void {

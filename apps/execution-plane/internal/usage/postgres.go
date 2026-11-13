@@ -58,7 +58,7 @@ func (r *PGRecorder) Begin(ctx context.Context, intent Intent) error {
 	if scopeTag.RowsAffected() != 1 {
 		return ErrUntracked
 	}
-	metadata, _ := json.Marshal(map[string]string{"agent_id": s.AgentID, "file_attempt_id": s.FileAttemptID, "file_id": s.FileID})
+	metadata := invocationMetadata(intent)
 	_, err = tx.Exec(ctx, `INSERT INTO ai_invocations (id,attempt_id,logical_request_id,project_id,api_key_id,workspace_id,origin_type,origin_id,phase,purpose,provider,provider_account,requested_model,status,usage,metadata,started_at,owner_token,lease_expires_at,revision,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,''),$10,$11,$12,$13,'submitting','{}',$14,$15,$16,clock_timestamp()+interval '90 seconds',1,clock_timestamp(),clock_timestamp())`, intent.ID, intent.AttemptID, intent.LogicalRequestID, s.ProjectID, s.APIKeyID, s.WorkspaceID, s.OriginType, s.OriginID, s.Phase, s.Purpose, intent.Provider, intent.Account, intent.Model, metadata, intent.StartedAt, intent.OwnerToken)
 	if err != nil {
 		return err
@@ -154,6 +154,16 @@ func (r *PGRecorder) Finish(ctx context.Context, intent Intent, observed Observa
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func invocationMetadata(intent Intent) []byte {
+	metadata := map[string]string{"agent_id": intent.Scope.AgentID, "file_attempt_id": intent.Scope.FileAttemptID, "file_id": intent.Scope.FileID}
+	if intent.RouteProvider != "" && intent.UpstreamModel != "" && intent.UpstreamModel != intent.Model {
+		metadata["route_provider"] = intent.RouteProvider
+		metadata["upstream_model"] = intent.UpstreamModel
+	}
+	payload, _ := json.Marshal(metadata)
+	return payload
 }
 
 func closeScopeAfterFinish(ctx context.Context, tx pgx.Tx, s Scope) error {

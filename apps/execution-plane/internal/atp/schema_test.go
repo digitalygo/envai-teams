@@ -1,6 +1,8 @@
 package atp
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -348,6 +350,61 @@ func TestSchemaBillingNoticeEnvelopesValidate(t *testing.T) {
 		if err := validateRaw(t, sch, "credit reason "+reason, newEnvelope("billing.credit_exhausted", creditData(reason))); err != nil {
 			t.Errorf("credit reason %s rejected: %v", reason, err)
 		}
+	}
+}
+
+func TestEventsSchemaKeepsModelIdentityDescriptionsAndFrozenLegacy(t *testing.T) {
+	t.Parallel()
+	path, err := eventsSchemaPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		t.Fatal(err)
+	}
+	defs, ok := schema["$defs"].(map[string]any)
+	if !ok {
+		t.Fatal("missing $defs")
+	}
+	agent, ok := defs["Agent"].(map[string]any)
+	if !ok {
+		t.Fatal("missing Agent definition")
+	}
+	agentProperties := agent["properties"].(map[string]any)
+	agentModel := agentProperties["model"].(map[string]any)
+	if !strings.Contains(agentModel["description"].(string), "Selected logical model id") || !strings.Contains(agentModel["description"].(string), "Internal adapter") {
+		t.Fatalf("agent model description = %v", agentModel["description"])
+	}
+	done, ok := defs["agent.done"].(map[string]any)
+	if !ok {
+		t.Fatal("missing agent.done definition")
+	}
+	doneProperties := done["properties"].(map[string]any)
+	requested := doneProperties["requested_model"].(map[string]any)
+	reported := doneProperties["model"].(map[string]any)
+	if !strings.Contains(requested["description"].(string), "Selected logical root model ID") || !strings.Contains(requested["description"].(string), "native-tasks-v1") {
+		t.Fatalf("requested_model description = %v", requested["description"])
+	}
+	if !strings.Contains(reported["description"].(string), "without inventing an observed model") || !strings.Contains(reported["description"].(string), "native-tasks-v1") {
+		t.Fatalf("reported model description = %v", reported["description"])
+	}
+	for _, required := range done["required"].([]any) {
+		if required == "requested_model" || required == "model" {
+			t.Fatalf("native diagnostics became required: %v", required)
+		}
+	}
+	legacy, err := os.ReadFile(filepath.Join(filepath.Dir(path), "events-v2.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(legacy)
+	if got := hex.EncodeToString(sum[:]); got != "88d41835f88c0cc4ad071b06ed4623882c6b64144baf312c4a095504c98cd7d6" {
+		t.Fatalf("events-v2.json hash changed: %s", got)
 	}
 }
 

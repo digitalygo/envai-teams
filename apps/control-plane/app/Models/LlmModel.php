@@ -132,6 +132,27 @@ class LlmModel extends Model
             && ($this->sunset_at === null || $this->sunset_at->isFuture());
     }
 
+    public function isSelectable(): bool
+    {
+        if (! $this->isAvailable() || ! is_numeric($this->context_length) || (int) $this->context_length <= 0) {
+            return false;
+        }
+        $architecture = $this->architecture;
+        $supportedParameters = $this->supported_parameters;
+        if (! is_array($architecture) || ! is_array($supportedParameters)) {
+            return false;
+        }
+        $inputModalities = $architecture['input_modalities'] ?? null;
+        $outputModalities = $architecture['output_modalities'] ?? null;
+        if (! is_array($inputModalities) || ! is_array($outputModalities)) {
+            return false;
+        }
+
+        return in_array('text', $inputModalities, true)
+            && in_array('text', $outputModalities, true)
+            && in_array('tools', $supportedParameters, true);
+    }
+
     public function defaults(): HasMany
     {
         return $this->hasMany(ModelDefault::class, 'model_id');
