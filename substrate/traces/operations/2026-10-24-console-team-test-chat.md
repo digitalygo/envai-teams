@@ -3,9 +3,10 @@ document_type: mycelium-operation
 operation_id: 2026-10-24-console-team-test-chat
 status: completed
 created_at: 2026-10-24
-last_updated_at: 2026-11-12
-updated_at: 2026-11-12
+last_updated_at: 2026-11-13
+updated_at: 2026-11-13
 files_edited:
+  - apps/control-plane/tests/Feature/Services/Billing/BillingMistralOcrCreditDenialTest.php
   - apps/control-plane/docker/production/apache-laravel.conf
   - apps/control-plane/tests/Unit/Docker/ApacheAuthorizationHeaderTest.php
   - /home/lorenzo/.cache/envai-auth-repair-20261111/phase3/phase3_hotfix_operator.py
@@ -126,6 +127,7 @@ files_edited:
   - apps/control-plane/substrate/directives/auth/DRC-envai-aaas-auth-and-workspace-isolation.md
   - apps/control-plane/substrate/expectations/auth/EXP-company-project-access-and-accountability.md
 rationale:
+  - Verify Luca's PR 58 requirement through the real OCR runner, including exhausted-credit errors and no provider submission in no-hold mode.
   - Record the verified VPN stream failure separately from the prior synthetic and frontend verification.
   - Complete the user-approved initial execution-plane promotion while preserving demo data and credentials.
   - Connect the supplied Sprite and Mistral credentials while preserving billing and deferring ElevenLabs webhook and conversion activation.
@@ -134,6 +136,7 @@ rationale:
   - Remove manual production attestation envs completely for open-source configuration without changing real provider, financial or transport checks.
   - Replace the stale frontend and frozen application binaries with one verified current-source release, preserving existing data, credentials and incomplete-feature boundaries.
 supporting_docs:
+  - https://github.com/digitalygo/envai-teams/pull/58#issuecomment-6849553994
   - ../plans/2026-10-28-api-key-dialogs-test-chat.md
   - 2026-10-23-console-management-demo-refresh.md
   - infra/edge/Caddyfile
@@ -467,3 +470,27 @@ Database counts remain 2 users, 2 companies, 6 projects, 5 teams, 4 workspaces, 
 Parent reran 76 operator tests: total line coverage 93%, combined branch 91%, final executable changed-line coverage 84.38%. Apache configuration adds no executable PHP production lines, so its code coverage is N/A with real-server behavior proof instead. No tests were deleted, skipped or weakened. Existing source warnings remain out-of-delta. The two application source files are uncommitted; the deployed hotfix is truthfully a configuration layer on revision `9117967`, not a newly committed release.
 
 Private artifacts and original failure history remain in `~/.cache/envai-auth-repair-20261111/`, including `phase3/evidence/phase3-resume-proof.json` and `phase3/evidence/phase3-resume-post-report.json`. Owned test containers and networks are gone; anonymous dangling volumes without positive provenance were left untouched rather than risking other actors' data. No prune was run. The requested application remains running.
+
+## Update 2026-11-13: exhausted-credit OCR runner verification
+
+### Summary of changes
+
+The user requested Luca's [PR 58 corrections](https://github.com/digitalygo/envai-teams/pull/58#issuecomment-6849553994). OCR already checks available credit during preparation and immediately before submission, including no-hold work. A new focused runner regression suite proves those checks prevent provider requests and expose the existing explicit credit error; no production OCR code was changed.
+
+### Technical reasoning
+
+Earlier exhausted-credit tests called preparation or submission-admission services directly. The new tests execute `ConvertWikiSource` and `ConversionRunner`, faking HTTP only at the provider boundary. They cover wiki and legacy attachment PDF/DOCX routing with zero, negative, fully reserved positive credit and expired prepared-attempt recovery. Assertions require no HTTP request, failed nonrecoverable conversion with `billing_wallet_insufficient`, no automatic retry or second attempt, and one private `billing.credit_exhausted` notice distinguishing `credit_exhausted` from `credit_reserved`. Public attachment HTTP status and the wiki resource retain the machine-readable error. This is not a new localized conversion UI message.
+
+A funded control reaches one fake Mistral POST, records an exact zero hold and settles reported pages at the matched tariff. Existing full-cost overspend, frozen tariff, unknown-outcome, legacy positive-hold and billing-disabled tests remain intact.
+
+### Impact assessment
+
+Only `BillingMistralOcrCreditDenialTest.php` was added for OCR. No financial rule, error identifier, endpoint, schema, migration, provider, credential, UI, deployment or existing reservation changed. The new tests establish source behavior, not live OCR readiness or paid provider success. The separately recorded [65 percent compaction update](2026-08-24-chat-execution-model.md) implements the other requested correction.
+
+### Validation steps
+
+- Leader root Make verification on PHP 8.5.12, lock-exact read-only dependencies and isolated PostgreSQL 18.7 `testing`: 108 mapped tests, 688 assertions, zero failures or skips. This includes all nine new OCR cases, existing no-hold and conversion integration suites, the Compose regression and repaired model endpoint/model suites. Pint passes 1,339 files.
+- Strict ordered preflight confirmed non-root execution, no application `.env`, URL or cached-configuration override, dedicated physical `testing` target, internal network and no published ports. Current source and frozen test hashes match; the new OCR test SHA-256 is `10b97becbf05e1e338d15839b2d871033ee12a2a1d949a08737d288576b5cbe0`.
+- Coverage N/A for this test-only OCR delta; all new cases executed. No test was deleted, skipped or weakened. Earlier unrelated full-suite harness failures remain documented in the [PHP repair record](2026-10-30-company-credit-billing.md); no full PHP CI success is claimed.
+- Independent quality fallback B and focused security primary A returned PASS after inspecting the actual delta and existing admission call path.
+- Task containers, network, dependency volume and imported or derived image tags were removed. Evidence remains under `/tmp/envai-pr58-task-8eYkXI5E/`; no task server remains running. User services and pre-existing telemetry/load-test artifacts are preserved. No real provider request, payment, database reset, commit or push occurred.
