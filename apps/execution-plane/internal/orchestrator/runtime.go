@@ -165,6 +165,7 @@ type TeamResolver interface {
 // delegations in goroutines and closes the stream with exactly one terminal
 // event. Safe for concurrent ExecuteTurn on different chats.
 type Runtime struct {
+	images          ImageGenerator
 	journalInterval time.Duration
 	journal         *completions.Journal
 	taskJournal     detachedJournal

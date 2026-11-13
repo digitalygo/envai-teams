@@ -309,6 +309,8 @@ services:
             EXECUTION_SIGNING_KEK: "${EXECUTION_SIGNING_KEK:-}"
             ENVAI_CRON_SERVICE_SECRET: "${ENVAI_CRON_SERVICE_SECRET:-}"
             CRON_CONTROL_PLANE_URL: "http://control-plane"
+            IMAGE_GENERATION_CONTROL_URL: "http://control-plane"
+            IMAGE_GENERATION_WEBHOOK_URL: ""
             BILLING_ENABLED: "${BILLING_ENABLED:-false}"
             BILLING_CONTROL_PLANE_URL: "http://control-plane"
             ENVAI_BILLING_SERVICE_SECRET: "${ENVAI_BILLING_SERVICE_SECRET:-}"

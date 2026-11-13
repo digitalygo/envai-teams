@@ -40,6 +40,20 @@ servers:
 security:
 - bearerAuth: []
 paths:
+  /atp/v3/image-generations/notifications:
+    post:
+      operationId: acknowledgeImageGenerationNotification
+      summary: Acknowledge an image generation notification
+      description: Stateless receipt endpoint used by the runtime image bridge. The body is ignored and never persisted or trusted. Completion is determined only through authenticated control-plane status polling. No notification can complete a tool, alter generation state or supply a download URL.
+      security: []
+      responses:
+        '204':
+          description: Notification acknowledged without processing its payload
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
   /atp/v3/chats/{chat_id}/deliveries:
     post:
       operationId: deliverWorkflowResult
