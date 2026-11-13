@@ -49,7 +49,7 @@ func TestGeneratePollsAuthoritativeStatus(t *testing.T) {
 				t.Errorf("unexpected payload: %v", data)
 			}
 			w.WriteHeader(202)
-			fmt.Fprint(w, fixture("accepted"))
+			_, _ = fmt.Fprint(w, fixture("accepted"))
 			return
 		}
 		if r.URL.Path != "/api/v1/images/generations/"+testGeneration {
@@ -60,7 +60,7 @@ func TestGeneratePollsAuthoritativeStatus(t *testing.T) {
 		if gets == 1 {
 			status = "processing"
 		}
-		fmt.Fprint(w, fixture(status))
+		_, _ = fmt.Fprint(w, fixture(status))
 	})
 	for i := 0; i < 2; i++ {
 		result, err := c.Generate(context.Background(), "secret", testRequest())
@@ -133,10 +133,10 @@ func TestGenerateFailureStates(t *testing.T) {
 			c := serverClient(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodPost {
 					w.WriteHeader(202)
-					fmt.Fprint(w, fixture("accepted"))
+					_, _ = fmt.Fprint(w, fixture("accepted"))
 					return
 				}
-				fmt.Fprint(w, fixture(status))
+				_, _ = fmt.Fprint(w, fixture(status))
 			})
 			_, err := c.Generate(context.Background(), "x", testRequest())
 			if err == nil {
@@ -148,7 +148,7 @@ func TestGenerateFailureStates(t *testing.T) {
 		if r.Method == http.MethodPost {
 			w.WriteHeader(202)
 		}
-		fmt.Fprint(w, fixture("queued"))
+		_, _ = fmt.Fprint(w, fixture("queued"))
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -179,7 +179,9 @@ func TestStatusValidation(t *testing.T) {
 				body = strings.ReplaceAll(body, `"mime_type":"image/png"`, `"mime_type":""`)
 			case "duplicate":
 				var data map[string]any
-				json.Unmarshal([]byte(body), &data)
+				if err := json.Unmarshal([]byte(body), &data); err != nil {
+					t.Fatal(err)
+				}
 				v := data["data"].(map[string]any)
 				files := v["files"].([]any)
 				v["files"] = append(files, files[0])
@@ -190,7 +192,7 @@ func TestStatusValidation(t *testing.T) {
 			case "pending":
 				body = fixture("processing")
 			}
-			c := serverClient(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) })
+			c := serverClient(t, func(w http.ResponseWriter, r *http.Request) { _, _ = fmt.Fprint(w, body) })
 			result, _, err := c.status(context.Background(), "x", testGeneration)
 			if mutation == "ok" || mutation == "empty" || mutation == "pending" {
 				if err != nil {
@@ -212,7 +214,7 @@ func TestHTTPFailuresAreSanitized(t *testing.T) {
 			c := serverClient(t, func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Location", "https://secret.example")
 				w.WriteHeader(code)
-				fmt.Fprint(w, "secret-provider-payload")
+				_, _ = fmt.Fprint(w, "secret-provider-payload")
 			})
 			_, err := c.Generate(context.Background(), "secret-bearer", testRequest())
 			if err == nil || strings.Contains(err.Error(), "secret") {
@@ -221,7 +223,7 @@ func TestHTTPFailuresAreSanitized(t *testing.T) {
 		})
 	}
 	for _, body := range []string{"invalid-json", strings.Repeat("x", (2<<20)+1), `{"data":{"id":"bad"}}`} {
-		c := serverClient(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(202); fmt.Fprint(w, body) })
+		c := serverClient(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(202); _, _ = fmt.Fprint(w, body) })
 		if _, err := c.Generate(context.Background(), "x", testRequest()); err == nil {
 			t.Fatal("expected error")
 		}
@@ -236,10 +238,10 @@ func TestGenerateDoesNotAcceptResultImageURLs(t *testing.T) {
 	c := serverClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			w.WriteHeader(202)
-			fmt.Fprint(w, fixture("accepted"))
+			_, _ = fmt.Fprint(w, fixture("accepted"))
 			return
 		}
-		fmt.Fprintf(w, `{"data":{"id":%q,"status":"succeeded","expires_at":%q,"result":{"images":[{"url":"https://example.invalid/secret"}]}}}`, testGeneration, testExpiry.Format(time.RFC3339))
+		_, _ = fmt.Fprintf(w, `{"data":{"id":%q,"status":"succeeded","expires_at":%q,"result":{"images":[{"url":"https://example.invalid/secret"}]}}}`, testGeneration, testExpiry.Format(time.RFC3339))
 	})
 	if _, err := c.Generate(context.Background(), "x", testRequest()); !errors.Is(err, ErrRequest) {
 		t.Fatal(err)
@@ -252,23 +254,23 @@ func TestAcceptedErrorsPreserveSafeReference(t *testing.T) {
 			c := serverClient(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodPost {
 					w.WriteHeader(202)
-					fmt.Fprint(w, fixture("accepted"))
+					_, _ = fmt.Fprint(w, fixture("accepted"))
 					return
 				}
 				switch kind {
 				case "http":
 					w.WriteHeader(503)
-					fmt.Fprint(w, "secret-provider-error")
+					_, _ = fmt.Fprint(w, "secret-provider-error")
 				case "malformed":
-					fmt.Fprint(w, "not json")
+					_, _ = fmt.Fprint(w, "not json")
 				case "extended":
-					fmt.Fprint(w, strings.ReplaceAll(fixture("succeeded"), testExpiry.Format(time.RFC3339), testExpiry.Add(time.Hour).Format(time.RFC3339)))
+					_, _ = fmt.Fprint(w, strings.ReplaceAll(fixture("succeeded"), testExpiry.Format(time.RFC3339), testExpiry.Add(time.Hour).Format(time.RFC3339)))
 				case "empty":
-					fmt.Fprint(w, strings.ReplaceAll(fixture("succeeded"), `"files":`, `"ignored":`))
+					_, _ = fmt.Fprint(w, strings.ReplaceAll(fixture("succeeded"), `"files":`, `"ignored":`))
 				case "timeout":
-					fmt.Fprint(w, fixture("processing"))
+					_, _ = fmt.Fprint(w, fixture("processing"))
 				default:
-					fmt.Fprint(w, fixture(kind))
+					_, _ = fmt.Fprint(w, fixture(kind))
 				}
 			})
 			if kind == "timeout" {

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Services\Wiki;
 
+use Closure;
+use Generator;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
 
@@ -47,13 +49,15 @@ class ManagedFilesystem
         return $result['fence'];
     }
 
-    public function read(string $workspaceId, string $handle): array
+    public function read(string $workspaceId, string $handle, ?Closure $assertReadable = null): array
     {
         $offset = 0;
         $content = '';
         $first = null;
         do {
+            $assertReadable?->__invoke();
             $result = $this->request($workspaceId, 'GET', '/documents/'.rawurlencode($handle), ['offset' => $offset, 'limit' => 1_048_576]);
+            $assertReadable?->__invoke();
             foreach (['handle', 'revision', 'checksum', 'content', 'is_complete', 'total_bytes'] as $field) {
                 if (! array_key_exists($field, $result)) {
                     throw new WikiException('malformed_storage_response', 503);
@@ -77,6 +81,51 @@ class ManagedFilesystem
         $first['next_offset'] = null;
 
         return $first;
+    }
+
+    public function readChunks(string $workspaceId, string $handle, ?Closure $assertReadable = null): Generator
+    {
+        $offset = 0;
+        $first = null;
+        $digest = hash_init('sha256');
+        $bytes = 0;
+        $maxBytes = (int) config('wiki.public_download.max_document_bytes', 1_000_000_000);
+
+        do {
+            $assertReadable?->__invoke();
+            $result = $this->request($workspaceId, 'GET', '/documents/'.rawurlencode($handle), ['offset' => $offset, 'limit' => 1_048_576]);
+            $assertReadable?->__invoke();
+            foreach (['handle', 'revision', 'checksum', 'content', 'is_complete', 'total_bytes'] as $field) {
+                if (! array_key_exists($field, $result)) {
+                    throw new WikiException('malformed_storage_response', 503);
+                }
+            }
+            if (! is_string($result['handle']) || ! is_string($result['checksum']) || ! is_string($result['content']) || ! is_bool($result['is_complete']) || ! is_int($result['total_bytes']) || ! is_int($result['revision'])) {
+                throw new WikiException('malformed_storage_response', 503);
+            }
+            $first ??= $result;
+            if ($result['handle'] !== $handle || $result['revision'] !== $first['revision'] || $result['checksum'] !== $first['checksum'] || $result['total_bytes'] !== $first['total_bytes']) {
+                throw new WikiException('revision_conflict');
+            }
+            foreach (str_split($result['content'], 65_536) as $chunk) {
+                $assertReadable?->__invoke();
+                hash_update($digest, $chunk);
+                $bytes += strlen($chunk);
+                if ($bytes > $maxBytes || $bytes > $first['total_bytes']) {
+                    throw new WikiException('wiki_document_budget_exceeded', 503);
+                }
+                yield $chunk;
+            }
+            if (! $result['is_complete'] && (! is_int($result['next_offset'] ?? null) || $result['next_offset'] <= $offset)) {
+                throw new WikiException('incomplete_storage_read', 503);
+            }
+            $offset = $result['next_offset'] ?? 0;
+        } while (! $result['is_complete']);
+
+        if ($bytes !== $first['total_bytes'] || ! hash_equals($first['checksum'], hash_final($digest))) {
+            throw new WikiException('storage_checksum_mismatch', 503);
+        }
+        $assertReadable?->__invoke();
     }
 
     public function receipt(string $workspaceId, string $mutationId): ?array

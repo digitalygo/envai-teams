@@ -219,7 +219,7 @@ func (c *Client) do(ctx context.Context, bearer, method, path, key string, paylo
 		}
 		return result, ErrRequest
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode == http.StatusNotFound {
 		return result, ErrExpired
 	}

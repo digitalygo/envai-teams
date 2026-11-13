@@ -7,6 +7,7 @@ namespace App\Services\FakeFilesystem;
 use App\Services\FakeFilesystem\Data\WorkspaceFileData;
 use App\Services\FakeFilesystem\Exceptions\FakeFilesystemException;
 use App\Services\FakeFilesystem\Exceptions\FakeFilesystemFailure;
+use App\Services\Wiki\ManagedWorkspaceFileReader;
 use App\Services\Wiki\WikiException;
 use Illuminate\Support\Facades\Log;
 
@@ -16,16 +17,17 @@ final class WorkspaceFileService
 
     public function __construct(
         private readonly FakeFilesystemClient $client,
+        private readonly ?ManagedWorkspaceFileReader $managedReader = null,
     ) {
         $this->maxEntries = (int) config('envai.fake_filesystem.limits.max_entries', 500);
     }
 
-    /**
-     * @return array{descriptor: WorkspaceFileData, entries: list<WorkspaceFileData>|null, content: string|null}
-     */
     public function index(string $workspaceId, string $path): array
     {
-        $this->rejectManagedPath($path);
+        if ($this->isManagedReadPath($path)) {
+            return $this->managedReader()->index($workspaceId, $path);
+        }
+
         $metadata = $this->client->metadata($workspaceId, $path);
         $descriptor = WorkspaceFileData::fromMetadata($metadata);
 
@@ -52,7 +54,7 @@ final class WorkspaceFileService
 
     public function create(string $workspaceId, string $path, string $content): void
     {
-        $this->rejectManagedPath($path);
+        $this->rejectManagedMutationPath($path);
         $this->ensureNotExisting($workspaceId, $path);
 
         $parent = dirname($path);
@@ -66,7 +68,7 @@ final class WorkspaceFileService
 
     public function update(string $workspaceId, string $path, string $content): void
     {
-        $this->rejectManagedPath($path);
+        $this->rejectManagedMutationPath($path);
         $metadata = $this->client->metadata($workspaceId, $path);
 
         if ($metadata->type === 'directory') {
@@ -78,7 +80,7 @@ final class WorkspaceFileService
 
     public function destroy(string $workspaceId, string $path, bool $recursive): void
     {
-        $this->rejectManagedPath($path);
+        $this->rejectManagedMutationPath($path);
         if ($path === '/' || $path === '/wiki' || $path === '/skills') {
             $this->throwConflict('destroy');
         }
@@ -86,12 +88,12 @@ final class WorkspaceFileService
         $this->client->delete($workspaceId, $path, $recursive);
     }
 
-    /**
-     * @return array{descriptor: WorkspaceFileData, content: string, contentType: string}
-     */
     public function download(string $workspaceId, string $path): array
     {
-        $this->rejectManagedPath($path);
+        if ($this->isManagedReadPath($path)) {
+            return $this->managedReader()->download($workspaceId, $path);
+        }
+
         $metadata = $this->client->metadata($workspaceId, $path);
 
         if ($metadata->type === 'directory') {
@@ -104,15 +106,15 @@ final class WorkspaceFileService
             'descriptor' => WorkspaceFileData::fromMetadata($metadata),
             'content' => $binary['content'],
             'contentType' => $binary['contentType'],
+            'chunks' => null,
+            'size' => strlen($binary['content']),
+            'managed' => false,
         ];
     }
 
-    /**
-     * @return array{content: string, name: string}
-     */
     public function convertToPdf(string $workspaceId, string $path): array
     {
-        $this->rejectManagedPath($path);
+        $this->rejectManagedMutationPath($path);
         $metadata = $this->client->metadata($workspaceId, $path);
 
         if ($metadata->type === 'directory') {
@@ -166,9 +168,6 @@ final class WorkspaceFileService
         }
     }
 
-    /**
-     * @return list<WorkspaceFileData>
-     */
     private function directoryEntries(string $workspaceId, string $path): array
     {
         $names = array_slice($this->client->listDirectory($workspaceId, $path), 0, $this->maxEntries);
@@ -189,7 +188,17 @@ final class WorkspaceFileService
         return $entries;
     }
 
-    private function rejectManagedPath(string $path): void
+    private function isManagedReadPath(string $path): bool
+    {
+        return $path === '/wiki' || preg_match('#^/wiki/(inbox|raw|outbox|artifacts)(/|$)#', $path) === 1;
+    }
+
+    private function managedReader(): ManagedWorkspaceFileReader
+    {
+        return $this->managedReader ?? app(ManagedWorkspaceFileReader::class);
+    }
+
+    private function rejectManagedMutationPath(string $path): void
     {
         if (preg_match('#^/wiki/(inbox|raw|outbox|artifacts)(/|$)#', $path)) {
             throw new WikiException('managed_wiki_namespace', 403);

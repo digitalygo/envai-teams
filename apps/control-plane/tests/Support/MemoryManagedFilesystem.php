@@ -7,6 +7,7 @@ namespace Tests\Support;
 use App\Services\Wiki\ManagedFilesystem;
 use App\Services\Wiki\WikiException;
 use Closure;
+use Generator;
 
 class MemoryManagedFilesystem extends ManagedFilesystem
 {
@@ -14,9 +15,19 @@ class MemoryManagedFilesystem extends ManagedFilesystem
 
     public array $documents = [];
 
+    public array $inventoryPages = [];
+
+    public array $inventoryRequests = [];
+
     public int $mutationCalls = 0;
 
     public ?Closure $duringMutation = null;
+
+    public ?Closure $duringFullRead = null;
+
+    public ?Closure $duringRead = null;
+
+    public ?Closure $duringInventory = null;
 
     public bool $failMutation = false;
 
@@ -46,6 +57,8 @@ class MemoryManagedFilesystem extends ManagedFilesystem
     {
         foreach ($this->documents as $document) {
             if (($document['path'] ?? null) === $path && ! ($document['deleted'] ?? false)) {
+                unset($document['content']);
+
                 return $document;
             }
         }
@@ -60,7 +73,93 @@ class MemoryManagedFilesystem extends ManagedFilesystem
 
     public function stat(string $workspaceId, string $handle): array
     {
-        return $this->documents[$handle] ?? ['handle' => $handle, 'revision' => 1, 'checksum' => hash('sha256', 'text')];
+        $document = $this->documents[$handle] ?? ['handle' => $handle, 'revision' => 1, 'checksum' => hash('sha256', 'text')];
+        unset($document['content']);
+
+        return $document;
+    }
+
+    public function read(string $workspaceId, string $handle, ?Closure $assertReadable = null): array
+    {
+        $assertReadable?->__invoke();
+        $document = $this->documents[$handle] ?? null;
+
+        if ($document === null || ($document['deleted'] ?? false)) {
+            throw new WikiException('not_found', 404);
+        }
+
+        $document['handle'] ??= $handle;
+        $document['revision'] ??= 1;
+        $document['checksum'] ??= hash('sha256', 'text');
+        $content = $document['content'] ?? 'text';
+
+        if (! is_string($content)) {
+            throw new WikiException('malformed_storage_response', 503);
+        }
+
+        $document['content'] = $content;
+        $document['total_bytes'] ??= strlen($content);
+        $document['is_complete'] = true;
+        $document['next_offset'] = null;
+
+        if (! is_int($document['total_bytes']) || strlen($content) !== $document['total_bytes'] || ! hash_equals($document['checksum'], hash('sha256', $content))) {
+            throw new WikiException('storage_checksum_mismatch', 503);
+        }
+
+        if ($this->duringFullRead !== null) {
+            ($this->duringFullRead)();
+        }
+
+        $assertReadable?->__invoke();
+
+        return $document;
+    }
+
+    public function readChunks(string $workspaceId, string $handle, ?Closure $assertReadable = null): Generator
+    {
+        $document = $this->read($workspaceId, $handle);
+
+        foreach (str_split($document['content'], 65_536) as $chunk) {
+            $assertReadable?->__invoke();
+            yield $chunk;
+
+            if ($this->duringRead !== null) {
+                ($this->duringRead)();
+            }
+        }
+
+        $assertReadable?->__invoke();
+    }
+
+    public function inventory(string $workspaceId, array $filters = []): array
+    {
+        $kind = (string) ($filters['kind'] ?? '');
+        $cursor = (string) ($filters['cursor'] ?? '');
+        $this->inventoryRequests[] = ['workspace_id' => $workspaceId, 'kind' => $kind, 'cursor' => $cursor];
+        $page = $this->inventoryPages[$kind][$cursor] ?? [
+            'entries' => [],
+            'inventory_revision' => 1,
+            'examined_count' => 0,
+            'total_count' => 0,
+            'is_complete' => true,
+            'next_cursor' => null,
+        ];
+
+        if ($this->duringInventory !== null) {
+            ($this->duringInventory)($kind, $cursor);
+        }
+
+        return $page;
+    }
+
+    public function addDocument(array $document): void
+    {
+        $this->documents[$document['handle']] = $document;
+    }
+
+    public function putInventory(string $kind, string $cursor, array $page): void
+    {
+        $this->inventoryPages[$kind][$cursor] = $page;
     }
 
     public function mutate(string $workspaceId, array $payload, string $holder, string $operationId, string $priority = 'lifecycle', ?string $leaseRequestId = null, ?int $expectedFence = null): array
