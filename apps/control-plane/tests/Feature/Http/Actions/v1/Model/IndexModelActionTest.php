@@ -318,6 +318,8 @@ describe('Index Model endpoint', function (): void {
             ->assertJsonCount(0, 'data')
             ->assertJsonPath('defaults.orchestrator', 'vendor/unavailable-default')
             ->assertJsonPath('defaults.subagent', 'vendor/sunset-default');
+    });
+
     it('marks only llm entries selectable without filtering or a price gate', function (): void {
         $user = User::factory()->create();
         $project = $this->projectFor($user);

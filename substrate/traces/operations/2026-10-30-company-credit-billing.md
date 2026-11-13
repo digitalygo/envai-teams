@@ -3,6 +3,7 @@ status: completed
 created_at: 2026-10-30
 updated_at: 2026-11-13
 files_edited:
+  - apps/control-plane/tests/Feature/Http/Actions/v1/Model/IndexModelActionTest.php
   - apps/control-plane/tests/Feature/Database/Seeders/BillingCrossPlaneEnv101SeederTest.php
   - apps/execution-plane/internal/orchestrator/full_history_test.go
   - apps/execution-plane/internal/billing/env101_cross_plane_integration_test.go
@@ -760,3 +761,11 @@ The production seeder, its exact database/host/URL/cache guards, all production 
 - Independent quality and focused security reviews passed the unchanged three-file snapshot. Evidence: `/tmp/envai-pr58-leader-php.log`, `/tmp/envai-pr58-leader-go.log`, and `/tmp/envai-pr58-zvW8bNjU/manifest.txt`.
 - Removed the task's containers, internal network, derived PHP CLI image, and three imported test-image tags. A targeted second cleanup completed after an initial aardvark teardown error, without changing global runtime configuration. No task service remains running; frozen source and logs are retained. Pre-existing telemetry and the load-test binary remain excluded.
 - GitHub CI results after publication remain separate from the local checks above and are recorded on the PR. No CI success is inferred from local verification.
+
+### Follow-up: restore PHP test discovery
+
+Both PHP jobs in [run 43400093685](https://github.com/digitalygo/envai-teams/actions/runs/43400093685) at `7f4085d` stop on an unclosed test callback in `IndexModelActionTest.php`. The repair adds only the missing `});` and a separating blank line before the selectable-model test, preserving all 13 sibling cases and every assertion. No application behavior, CI configuration, migration, or contract changes.
+
+The leader independently ran syntax checking, all 50 focused endpoint and upstream model tests with 225 assertions, and full-tree Pint over 1,337 files through root Make. All passed with PHP 8.5.12, PostgreSQL 18.7, and 173 lock-exact packages in an isolated Podman project. The fixed test hash is `debc8b71744363a004888f880749795f187d371f16f4e599d872deced3980d64`. Coverage is N/A because the delimiter adds no executable lines. Independent quality review returned PASS; security review is N/A for this test-delimiter-only delta.
+
+An initial copied vendor was stale and its results were rejected. The fallback supplied lock-exact dependencies. Its full-suite attempt reported 4,652 passes, 51 failures and 13 existing skips, with missing Redis, missing deployment-file mounts and fixture/order-dependent failures outside this repair. These are local verification limitations, not evidence of a passing full CI suite. No test was skipped or weakened by the repair, and no commit, push or deployment was performed. The private harness under `/tmp/envai-pr58-task-8eYkXI5E` remained temporarily available for the user's subsequent compaction and OCR corrections. At final closure its containers, network, dependency volume and task image tags were removed; logs and frozen source remain. The final cumulative check passed 108 PHP tests with 688 assertions and Pint over 1,339 files. The follow-up results are recorded in the [compaction operation](2026-08-24-chat-execution-model.md) and [OCR operation](2026-10-24-console-team-test-chat.md), without claiming a full PHP CI pass or publication.
