@@ -153,4 +153,38 @@ describe('LlmModel', function (): void {
         expect($model->defaults)->toHaveCount(1);
         expect($model->defaults->first())->toBeInstanceOf(ModelDefault::class);
     });
+
+    it('is selectable with known base text tools context and no price', function (): void {
+        $model = LlmModel::factory()->deprecated()->create([
+            'context_length' => 128_000,
+            'pricing' => null,
+            'architecture' => ['input_modalities' => ['text'], 'output_modalities' => ['text']],
+            'supported_parameters' => ['temperature', 'tools'],
+        ]);
+
+        expect($model->isAvailable())->toBeTrue()
+            ->and($model->isDeprecated())->toBeTrue()
+            ->and($model->isSelectable())->toBeTrue();
+    });
+
+    it('is not selectable when runtime or base capabilities are missing', function (array $overrides): void {
+        $model = LlmModel::factory()->create(array_merge([
+            'context_length' => 128_000,
+            'architecture' => ['input_modalities' => ['text'], 'output_modalities' => ['text']],
+            'supported_parameters' => ['temperature', 'tools'],
+        ], $overrides));
+
+        expect($model->isSelectable())->toBeFalse();
+    })->with([
+        'upstream unavailable' => [['upstream_available' => false]],
+        'past sunset' => [['sunset_at' => now()->subDay()]],
+        'missing context' => [['context_length' => null]],
+        'zero context' => [['context_length' => 0]],
+        'missing architecture' => [['architecture' => null]],
+        'missing input modalities' => [['architecture' => ['output_modalities' => ['text']]]],
+        'missing text output' => [['architecture' => ['input_modalities' => ['text'], 'output_modalities' => ['image']]]],
+        'missing text input' => [['architecture' => ['input_modalities' => ['image'], 'output_modalities' => ['text']]]],
+        'missing parameters' => [['supported_parameters' => null]],
+        'missing tools' => [['supported_parameters' => ['temperature']]],
+    ]);
 });

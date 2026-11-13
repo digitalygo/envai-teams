@@ -36,6 +36,10 @@ func NewRouter(ctx context.Context) (http.Handler, *chat.Manager, error) {
 }
 
 func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (http.Handler, *chat.Manager, error) {
+	if provider == nil {
+		return nil, nil, fmt.Errorf("gateway provider is required")
+	}
+	provider = orchestrator.NewOpenRouterModelRouter(provider)
 	cfg := auth.ConfigFromEnv()
 	billing := wireBilling()
 	if bc, ok := provider.(interface {
@@ -120,7 +124,7 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 	// broker fail-closed with clienttools.ErrSignerNotConfigured.
 	mgrCfg.RequestSigner = ctw.signer
 
-	api := &api{authDB: db, cronClient: cronClient, cronAuth: cron.NewAuthenticator(cronConfig.ServiceSecret), classifier: newPhaseClassifier(pool, usageRecorder, billing)}
+	api := &api{authDB: db, modelCatalog: store, cronClient: cronClient, cronAuth: cron.NewAuthenticator(cronConfig.ServiceSecret), classifier: newPhaseClassifier(pool, usageRecorder, billing)}
 	if mode == productionRouter {
 		base := os.Getenv("CHAT_ATTACHMENTS_CONTROL_URL")
 		token := os.Getenv("CHAT_ATTACHMENTS_SERVICE_TOKEN")

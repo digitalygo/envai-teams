@@ -95,7 +95,7 @@ func TestOpenRouterChatStreamRequestShape(t *testing.T) {
 			t.Errorf("decode request body: %v", err)
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = w.Write([]byte("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ciao\"}}]}\n\ndata: [DONE]\n"))
+		_, _ = w.Write([]byte("data: {\"model\":\"model-x\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ciao\"}}]}\n\ndata: [DONE]\n"))
 	}))
 	defer server.Close()
 
@@ -142,10 +142,28 @@ func TestOpenRouterChatStreamRequestShape(t *testing.T) {
 // TestOpenRouterChatStreamAggregates drives a full SSE stream: content
 // fragments, out-of-order tool call fragments (merged by index, arguments
 // concatenated) and a final usage-only chunk.
+func TestOpenRouterChatStreamDoesNotInventObservedModel(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ciao\"}}]}\n\ndata: [DONE]\n"))
+	}))
+	defer server.Close()
+
+	client := NewOpenRouterClient("sk-test", server.URL)
+	resp, err := client.ChatStream(context.Background(), "model-x", []Message{{Role: "user", Content: "Ciao"}}, nil, func(string) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Model != "" {
+		t.Fatalf("Model = %q, want empty when the provider omits it", resp.Model)
+	}
+}
+
 func TestOpenRouterChatStreamAggregates(t *testing.T) {
 	t.Parallel()
 	sse := strings.Join([]string{
-		`data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"Ciao"}}]}`,
+		`data: {"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"Ciao"}}]}`,
 		``,
 		`data: {"choices":[{"index":0,"delta":{"content":" "}}]}`,
 		`data: {"choices":[{"index":0,"delta":{"content":"mondo"}}]}`,

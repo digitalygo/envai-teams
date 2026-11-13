@@ -302,3 +302,28 @@ func TestPrepareBindsNativeTasksPolicyToAcceptedResponse(t *testing.T) {
 		}
 	}
 }
+
+func TestPrepareBindsExactModelPolicyToAcceptedResponse(t *testing.T) {
+	for _, echoed := range []string{"vendor/exact", "vendor/other", ""} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var request Request
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Fatal(err)
+			}
+			if request.Model == nil || *request.Model != "vendor/exact" {
+				t.Error("exact model policy was omitted from preparation request")
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": Prepared{ProjectID: "prj_test", APIKeyID: "key_original", Model: echoed, InputID: "input", TurnID: "turn", Message: "Read", Input: "Read", Accepted: true}})
+		}))
+		model := "vendor/exact"
+		prepared, err := NewClient(server.URL, "fixture-token").Prepare(context.Background(), Request{ProjectID: "prj_test", APIKeyID: "key_retry", Model: &model, Message: "Read", Key: "stable"})
+		server.Close()
+		if echoed == model {
+			if err != nil || prepared.Model != model || prepared.APIKeyID != "key_original" || !prepared.Accepted {
+				t.Fatalf("matching exact model=%+v %v", prepared, err)
+			}
+		} else if err == nil || err.Error() != "attachment_model_policy_mismatch" {
+			t.Fatalf("mismatched exact model=%+v %v", prepared, err)
+		}
+	}
+}

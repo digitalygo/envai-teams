@@ -51,6 +51,7 @@ type NativeFile struct {
 type Prepared struct {
 	NativeTasks bool       `json:"native_tasks"`
 	StrictModel bool       `json:"strict_model"`
+	Model       string     `json:"model,omitempty"`
 	ProjectID   string     `json:"project_id"`
 	APIKeyID    string     `json:"api_key_id"`
 	InputID     string     `json:"input_id"`
@@ -64,6 +65,7 @@ type Prepared struct {
 type Request struct {
 	NativeTasks bool     `json:"native_tasks,omitempty"`
 	StrictModel bool     `json:"strict_model,omitempty"`
+	Model       *string  `json:"model,omitempty"`
 	ProjectID   string   `json:"project_id"`
 	APIKeyID    string   `json:"api_key_id"`
 	WorkspaceID string   `json:"workspace_id"`
@@ -71,6 +73,13 @@ type Request struct {
 	Message     string   `json:"message"`
 	IDs         []string `json:"attachment_ids"`
 	Key         string   `json:"idempotency_key"`
+}
+
+func (r Request) model() string {
+	if r.Model == nil {
+		return ""
+	}
+	return *r.Model
 }
 
 type ContentRequest struct {
@@ -164,6 +173,9 @@ func (c *Client) Prepare(ctx context.Context, request Request) (Prepared, error)
 		return Prepared{}, errors.New("attachment_execution_policy_mismatch")
 	}
 	if result.StrictModel != request.StrictModel {
+		return Prepared{}, errors.New("attachment_model_policy_mismatch")
+	}
+	if result.Model != request.model() {
 		return Prepared{}, errors.New("attachment_model_policy_mismatch")
 	}
 	if result.ProjectID != request.ProjectID || result.APIKeyID == "" {

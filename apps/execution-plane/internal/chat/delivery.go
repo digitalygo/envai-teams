@@ -51,6 +51,7 @@ type turnOptions struct {
 	source           string
 	legacyBackground bool
 	strictModel      bool
+	requestedModel   string
 	job              *delegatedJob
 	role             string
 	turnID           string

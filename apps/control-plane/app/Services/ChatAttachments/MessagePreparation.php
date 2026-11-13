@@ -26,6 +26,7 @@ final class MessagePreparation
         if ($projectId === '' || $apiKeyId === '' || $workspaceId === '' || $chatId === '' || $idempotencyKey === '' || ! is_string($message)) {
             throw new WikiException('missing_provenance', 403);
         }
+        $message = Str::trim($message);
         try {
             app(ProjectAccess::class)->activeKey($projectId, $apiKeyId);
         } catch (\Throwable) {
@@ -49,17 +50,25 @@ final class MessagePreparation
         }
         $strictModel = (bool) ($data['strict_model'] ?? false);
         $nativeTasks = (bool) ($data['native_tasks'] ?? false);
-        $payload = [$data['message'], $ids];
+        $modelPresent = array_key_exists('model', $data);
+        $model = $modelPresent ? $data['model'] : null;
+        if ($modelPresent && (! is_string($model) || $model === '' || trim($model) !== $model)) {
+            throw new WikiException('invalid_model', 422);
+        }
+        $payload = [$message, $ids];
         if ($strictModel) {
             $payload[] = ['strict_model' => true];
         }
         if ($nativeTasks) {
             $payload[] = ['native_tasks' => true];
         }
+        if ($modelPresent) {
+            $payload[] = ['model' => $model];
+        }
         $hash = hash('sha256', json_encode($payload, JSON_THROW_ON_ERROR));
         $existing = DB::table('chat_message_inputs')->where('project_id', $projectId)->where('chat_id', $chat->id)->where('idempotency_key', $idempotencyKey)->first();
         if ($existing !== null) {
-            return $this->replay($existing, $hash, $projectId, $strictModel, $nativeTasks);
+            return $this->replay($existing, $hash, $projectId, $strictModel, $nativeTasks, $model);
         }
 
         $manifest = [];
@@ -200,10 +209,10 @@ final class MessagePreparation
         });
         app(AcceptedInputStore::class)->snapshot($inputId);
 
-        return $this->result(DB::table('chat_message_inputs')->where('id', $inputId)->firstOrFail(), $hash, $strictModel, $nativeTasks);
+        return $this->result(DB::table('chat_message_inputs')->where('id', $inputId)->firstOrFail(), $hash, $strictModel, $nativeTasks, $model);
     }
 
-    private function replay(object $row, string $hash, string $projectId, bool $strictModel, bool $nativeTasks): array
+    private function replay(object $row, string $hash, string $projectId, bool $strictModel, bool $nativeTasks, ?string $model): array
     {
         $this->assertExistingProject($row, $projectId);
         if (! hash_equals($row->payload_hash, $hash)) {
@@ -211,7 +220,7 @@ final class MessagePreparation
         }
         app(AcceptedInputStore::class)->snapshot((string) $row->id);
 
-        return $this->result(DB::table('chat_message_inputs')->where('id', $row->id)->firstOrFail(), $hash, $strictModel, $nativeTasks);
+        return $this->result(DB::table('chat_message_inputs')->where('id', $row->id)->firstOrFail(), $hash, $strictModel, $nativeTasks, $model);
     }
 
     private function projectText(string $text): string
@@ -231,7 +240,7 @@ final class MessagePreparation
         }
     }
 
-    private function result(object $row, string $hash, bool $strictModel, bool $nativeTasks): array
+    private function result(object $row, string $hash, bool $strictModel, bool $nativeTasks, ?string $model): array
     {
         if (! hash_equals($row->payload_hash, $hash)) {
             throw new WikiException('idempotency_conflict');
@@ -243,6 +252,6 @@ final class MessagePreparation
             throw new WikiException('attachment_input_preparation_pending', 503);
         }
 
-        return ['native_tasks' => $nativeTasks, 'strict_model' => $strictModel, 'project_id' => $row->project_id, 'api_key_id' => $row->api_key_id, 'input_id' => $row->id, 'turn_id' => $row->turn_id, 'message' => $row->message, 'prepared_input' => $row->prepared_input, 'manifest' => json_decode($row->manifest, true, 64, JSON_THROW_ON_ERROR), 'accepted' => $row->accepted_at !== null];
+        return ['native_tasks' => $nativeTasks, 'strict_model' => $strictModel, 'model' => $model, 'project_id' => $row->project_id, 'api_key_id' => $row->api_key_id, 'input_id' => $row->id, 'turn_id' => $row->turn_id, 'message' => $row->message, 'prepared_input' => $row->prepared_input, 'manifest' => json_decode($row->manifest, true, 64, JSON_THROW_ON_ERROR), 'accepted' => $row->accepted_at !== null];
     }
 }

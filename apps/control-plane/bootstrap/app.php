@@ -53,6 +53,10 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->api(append: [PreserveWikiRawDescriptionWhitespace::class]);
 
+        $middleware->trimStrings(except: [
+            static fn (Request $request): bool => $request->is('api/v1/internal/chat-attachments/resolve'),
+        ]);
+
         $middleware->alias([
             'env.local_testing' => RequireDevelopmentOrTestingEnvironment::class,
             'cron.service' => AuthenticateCronService::class,

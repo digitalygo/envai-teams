@@ -154,3 +154,54 @@ func TestOpenRouterTrackedAdmissionBlocksRequestsAndCapturesChatAndStream(t *tes
 		t.Fatal(requests.Load())
 	}
 }
+
+type routeBillingLedger struct {
+	intent usage.Intent
+}
+
+func (l *routeBillingLedger) Enabled() bool { return true }
+
+func (l *routeBillingLedger) Reserve(_ context.Context, intent usage.Intent, _ string) (billing.Reservation, error) {
+	l.intent = intent
+	return billing.Reservation{}, nil
+}
+
+func (l *routeBillingLedger) Settle(context.Context, usage.Intent, string) (billing.Settlement, []billing.Notice, error) {
+	return billing.Settlement{}, nil, nil
+}
+
+func (l *routeBillingLedger) Release(context.Context, usage.Intent, string) error { return nil }
+
+func TestProviderUsageKeepsLogicalAndObservedModelsDistinct(t *testing.T) {
+	ctx := usage.WithScope(context.Background(), usage.Scope{ProjectID: "prj_test", APIKeyID: "key_test", WorkspaceID: "w", ChatID: "c", OriginType: "turn", OriginID: "turn", Purpose: "orchestrator"})
+	client := NewOpenRouterClient("fixture", "")
+	recorder := &captureUsageRecorder{}
+	ledger := &routeBillingLedger{}
+	client.SetUsageRecorder(recorder, "account")
+	client.SetBillingLedger(ledger)
+	route := ModelRoute{LogicalModel: "logical/model", ProviderKey: OpenRouterAdapter, UpstreamModel: "vendor/upstream"}
+	intent, err := client.beginUsage(WithModelRoute(ctx, route), route.UpstreamModel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if intent.Model != route.LogicalModel || intent.Provider != OpenRouterAdapter || intent.RouteProvider != OpenRouterAdapter || intent.UpstreamModel != route.UpstreamModel {
+		t.Fatalf("intent = %+v", intent)
+	}
+	if _, err := client.reserveFor(ctx, intent); err != nil {
+		t.Fatal(err)
+	}
+	if ledger.intent.Model != route.LogicalModel {
+		t.Fatalf("billing intent model = %q", ledger.intent.Model)
+	}
+	for _, reported := range []string{"provider/alias", ""} {
+		var callErr error
+		response := ProviderResponse{RequestID: "request", Model: reported}
+		client.finishUsage(ctx, intent, billing.Reservation{}, &response, &callErr)
+		if callErr != nil {
+			t.Fatal(callErr)
+		}
+		if recorder.observed.Model != reported || response.InvocationID != intent.ID {
+			t.Fatalf("reported=%q observation=%+v response=%+v", reported, recorder.observed, response)
+		}
+	}
+}

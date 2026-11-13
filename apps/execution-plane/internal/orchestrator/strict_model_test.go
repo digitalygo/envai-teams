@@ -170,3 +170,16 @@ func TestRootDoneExposesProviderReportedModelWithoutRejectingAliases(t *testing.
 		})
 	}
 }
+
+func TestExactRootModelRequiresRequestedID(t *testing.T) {
+	resolver := &strictModelResolver{fakeResolver: &fakeResolver{team: testTeam(nil), defaults: map[string]string{RoleOrchestrator: "default-model"}}}
+	provider := newFakeProvider([]providerHandler{respond("done")}, nil)
+	runtime := newTestRuntime(resolver, provider)
+	request := testRequest("cht_1", testUser("go"))
+	request.ExactModel = true
+	events := &EventBuffer{}
+	completion, err := runtime.ExecuteTurn(context.Background(), request, events)
+	if err == nil || completion.Status != StatusFailed || len(provider.Calls()) != 0 || len(eventsOfType(events.Events(), EventAgentStarted)) != 0 {
+		t.Fatalf("completion=%+v error=%v calls=%d", completion, err, len(provider.Calls()))
+	}
+}

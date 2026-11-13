@@ -24,6 +24,7 @@ final class ResolveChatAttachmentRequest extends FormRequest
         return [
             'native_tasks' => ['sometimes', 'boolean'],
             'strict_model' => ['sometimes', 'boolean'],
+            'model' => $content ? ['prohibited'] : ['sometimes', 'string', 'min:1', 'regex:/^\S(?:.*\S)?$/D'],
             'project_id' => ['required', 'string', 'max:30'],
             'api_key_id' => ['required', 'string', 'max:30'],
             'workspace_id' => ['required', 'string', 'max:40'],

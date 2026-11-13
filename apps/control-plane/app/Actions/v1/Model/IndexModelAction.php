@@ -37,6 +37,7 @@ final class IndexModelAction
                 'owned_by' => $model->provider,
                 'type' => 'llm',
                 'deprecated' => $model->isDeprecated(),
+                'selectable' => $model->isSelectable(),
                 'sunset_at' => $model->sunset_at?->toISOString(),
                 'display_name' => $model->display_name,
                 'description' => $model->description,
