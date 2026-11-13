@@ -600,7 +600,10 @@ it('documents exact per-turn model errors and selectable catalog guidance', func
             ->and($request['properties'])->not->toHaveKey('provider')
             ->and($request['properties'])->not->toHaveKey('provider_selector')
             ->and($request['properties']['model']['type'])->toBe('string')
-            ->and($request['properties']['model']['pattern'])->toBe('^\\S(?:.*\\S)?$')
+            ->and($request['properties']['model']['minLength'])->toBe(1)
+            ->and($request['required'])->not->toContain('model')
+            ->and($request['properties']['model'])->not->toHaveKey('pattern')
+            ->and($request['properties']['model']['not'])->toHaveKey('pattern')
             ->and($request['properties']['strict_model']['description'])->toContain('An explicit')
             ->and($llm['required'])->toContain('selectable')
             ->and($llm['properties']['selectable']['type'])->toBe('boolean')
@@ -626,6 +629,31 @@ it('documents exact per-turn model errors and selectable catalog guidance', func
         ->and($events['$defs']['agent.done']['properties']['model']['description'])->toContain('without inventing an observed model')
         ->and($events['$defs']['agent.done']['required'])->not->toContain('requested_model')
         ->and($events['$defs']['agent.done']['required'])->not->toContain('model');
+});
+
+it('enforces the model shape with the contract boundary pattern', function (): void {
+    $whitespace = array_merge(range(0x09, 0x0D), [0x20, 0x85, 0xA0, 0x1680], range(0x2000, 0x200A), [0x2028, 0x2029, 0x202F, 0x205F, 0x3000]);
+
+    foreach (['docs', 'contracts'] as $copy) {
+        $schema = openApiDocument($copy)['components']['schemas']['ChatMessageRequest']['properties']['model'];
+        $validate = static fn (mixed $value): bool => $schema['type'] === 'string'
+            && is_string($value)
+            && mb_strlen($value) >= $schema['minLength']
+            && preg_match('~'.$schema['not']['pattern'].'~u', $value) === 0;
+
+        foreach ([null, 7, false, [], ''] as $value) {
+            expect($validate($value))->toBeFalse();
+        }
+        foreach ($whitespace as $point) {
+            $space = mb_chr($point);
+            expect($validate($space.'Vendor/模型'))->toBeFalse()
+                ->and($validate('Vendor/模型'.$space))->toBeFalse()
+                ->and($validate('Vendor'.$space.'/模型'))->toBeTrue();
+        }
+        foreach (['Vendor/模型', "a\u{feff}", "\u{feff}a", "a\u{001c}", "\u{001d}a", "a\u{001e}b", "\u{001f}a", "a\nb"] as $value) {
+            expect($validate($value))->toBeTrue();
+        }
+    }
 });
 
 it('scopes untrimmed input to internal message preparation', function (): void {
