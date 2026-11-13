@@ -8,7 +8,6 @@ use App\Http\Requests\v1\WorkspaceFile\UpdateWorkspaceFileRequest;
 use App\Http\Resources\v1\WorkspaceFile\WorkspaceFileResource;
 use App\Models\Workspace;
 use App\Services\FakeFilesystem\Data\WorkspaceFileData;
-use App\Services\FakeFilesystem\FakeFilesystemClient;
 use App\Services\FakeFilesystem\WorkspaceFileService;
 use Illuminate\Http\JsonResponse;
 use Lorisleiva\Actions\Concerns\AsAction;
@@ -41,6 +40,6 @@ final class UpdateWorkspaceFileAction
 
     private function files(): WorkspaceFileService
     {
-        return new WorkspaceFileService(FakeFilesystemClient::fromConfig());
+        return app(WorkspaceFileService::class);
     }
 }

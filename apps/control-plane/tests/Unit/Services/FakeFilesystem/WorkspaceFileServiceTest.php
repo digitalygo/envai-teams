@@ -7,6 +7,8 @@ use App\Services\FakeFilesystem\Exceptions\FakeFilesystemException;
 use App\Services\FakeFilesystem\Exceptions\FakeFilesystemFailure;
 use App\Services\FakeFilesystem\FakeFilesystemClient;
 use App\Services\FakeFilesystem\WorkspaceFileService;
+use App\Services\Wiki\ManagedWorkspaceFileReader;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Tests\Support\FakeFilesystemHttpFake;
 
@@ -20,17 +22,17 @@ beforeEach(function (): void {
 });
 
 describe('index', function (): void {
-    it('lists a directory with sorted entry descriptors', function (): void {
+    it('lists an ordinary directory with sorted entry descriptors', function (): void {
         $fake = new FakeFilesystemHttpFake(
             [
-                '/workspaces/wsp_1/wiki/zeta.md' => 'z',
-                '/workspaces/wsp_1/wiki/alpha.md' => 'alpha',
-                '/workspaces/wsp_1/wiki/sub/x.md' => 'x',
+                '/workspaces/wsp_1/docs/zeta.md' => 'z',
+                '/workspaces/wsp_1/docs/alpha.md' => 'alpha',
+                '/workspaces/wsp_1/docs/sub/x.md' => 'x',
             ],
-            ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki', '/workspaces/wsp_1/wiki/sub'],
+            ['/workspaces/wsp_1', '/workspaces/wsp_1/docs', '/workspaces/wsp_1/docs/sub'],
         );
 
-        $result = vfsService()->index('wsp_1', '/wiki');
+        $result = vfsService()->index('wsp_1', '/docs');
 
         expect($result['descriptor']->type)->toBe('directory');
         expect($result['entries'])->toHaveCount(3);
@@ -81,12 +83,12 @@ describe('index', function (): void {
         $files = [];
 
         for ($i = 0; $i < 600; $i++) {
-            $files[sprintf('/workspaces/wsp_1/wiki/file-%03d.md', $i)] = 'x';
+            $files[sprintf('/workspaces/wsp_1/docs/file-%03d.md', $i)] = 'x';
         }
 
-        $fake = new FakeFilesystemHttpFake($files, ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki']);
+        $fake = new FakeFilesystemHttpFake($files, ['/workspaces/wsp_1', '/workspaces/wsp_1/docs']);
 
-        $result = vfsService()->index('wsp_1', '/wiki');
+        $result = vfsService()->index('wsp_1', '/docs');
 
         expect($result['entries'])->toHaveCount(500);
         expect($fake->payloads('get_file_metadata'))->toHaveCount(501);
@@ -97,14 +99,14 @@ describe('index', function (): void {
 
         $fake = new FakeFilesystemHttpFake(
             [
-                '/workspaces/wsp_1/wiki/a.md' => 'a',
-                '/workspaces/wsp_1/wiki/b.md' => 'b',
-                '/workspaces/wsp_1/wiki/c.md' => 'c',
+                '/workspaces/wsp_1/docs/a.md' => 'a',
+                '/workspaces/wsp_1/docs/b.md' => 'b',
+                '/workspaces/wsp_1/docs/c.md' => 'c',
             ],
-            ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki'],
+            ['/workspaces/wsp_1', '/workspaces/wsp_1/docs'],
         );
 
-        $result = vfsService()->index('wsp_1', '/wiki');
+        $result = vfsService()->index('wsp_1', '/docs');
 
         expect($result['entries'])->toHaveCount(2);
     });
@@ -246,9 +248,9 @@ describe('download', function (): void {
     });
 
     it('maps a directory to conflict', function (): void {
-        new FakeFilesystemHttpFake([], ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki']);
+        new FakeFilesystemHttpFake([], ['/workspaces/wsp_1', '/workspaces/wsp_1/docs']);
 
-        $e = expectFakeFilesystemFailure(fn () => vfsService()->download('wsp_1', '/wiki'));
+        $e = expectFakeFilesystemFailure(fn () => vfsService()->download('wsp_1', '/docs'));
 
         expect($e->failure())->toBe(FakeFilesystemFailure::Conflict);
     });
@@ -410,5 +412,24 @@ describe('convertToPdf', function (): void {
         Log::shouldHaveReceived('warning')
             ->once()
             ->with('Failed to clean up the temporary pdf conversion output', Mockery::on(fn (array $context): bool => $context['destination'] === $destination));
+    });
+});
+
+describe('managed dispatch', function (): void {
+    it('resolves the managed reader from the container for the wiki root', function (): void {
+        Http::preventStrayRequests();
+        $descriptor = new WorkspaceFileData('wiki', 'wiki', 'directory', 0, null, null, ['wiki_root' => true]);
+        $reader = Mockery::mock(ManagedWorkspaceFileReader::class);
+        $reader->shouldReceive('index')
+            ->once()
+            ->with('wsp_1', '/wiki')
+            ->andReturn(['descriptor' => $descriptor, 'entries' => [], 'content' => null]);
+        app()->instance(ManagedWorkspaceFileReader::class, $reader);
+
+        $result = vfsService()->index('wsp_1', '/wiki');
+
+        expect($result['descriptor']->extra)->toBe(['wiki_root' => true]);
+        expect($result['entries'])->toBe([]);
+        Http::assertNothingSent();
     });
 });

@@ -661,3 +661,34 @@ it('scopes untrimmed input to internal message preparation', function (): void {
         ->toContain('api/v1/internal/chat-attachments/resolve')
         ->not->toContain('trimStrings(except: [\'model\'])');
 });
+
+it('documents managed wiki read-only projections in both contract copies', function (): void {
+    foreach (['docs', 'contracts'] as $copy) {
+        $document = openApiDocument($copy);
+        $get = $document['paths']['/workspaces/{workspace_id}/files']['get'];
+        $download = $document['paths']['/workspaces/{workspace_id}/files/download']['get'];
+        $schemas = $document['components']['schemas'];
+
+        expect($get['description'])->toContain('managed `/wiki` root')
+            ->toContain('wiki_sources')
+            ->toContain('partial 200');
+        expect($get['responses'])->toHaveKey('409');
+        expect($download['description'])->toContain('private, no-store');
+        expect($download['responses']['200']['headers'])->toHaveKey('Cache-Control');
+        expect($schemas['WorkspaceFile']['properties'])->toHaveKey('wiki_sources')->toHaveKey('wiki');
+        expect($schemas['WorkspaceFileEntry']['properties'])->toHaveKey('wiki');
+        expect($schemas['WorkspaceFileWikiSource']['additionalProperties'])->toBeFalse();
+        expect($schemas['WorkspaceFileWikiEntry']['required'])->toBe(['kind', 'id', 'revision', 'status']);
+
+        foreach (['billing', 'usage_cost', 'status_url', 'ffs_handle', 'ffs_checksum', 'storage_key', 'api_key_id', 'created_by_user_id', 'project_id', 'workspace_id'] as $internal) {
+            expect($schemas['WorkspaceFileWikiSource']['properties'])->not->toHaveKey($internal);
+        }
+    }
+
+    $wiki = json_decode(file_get_contents(dirname(OpenApiContractPath::resolve('contracts')).'/wiki.json') ?: '', true, 512, JSON_THROW_ON_ERROR);
+    expect($wiki['$defs'])->toHaveKey('WorkspaceFileWikiSource')->toHaveKey('WorkspaceFileWikiEntry');
+    expect($wiki['$defs']['WorkspaceFileWikiSource']['additionalProperties'])->toBeFalse();
+    expect($wiki['$defs']['WorkspaceFileWikiEntry']['required'])->toBe(['kind', 'id', 'revision', 'status']);
+    expect(file_get_contents(OpenApiContractPath::resolve('docs')))
+        ->toBe(file_get_contents(OpenApiContractPath::resolve('contracts')));
+});
