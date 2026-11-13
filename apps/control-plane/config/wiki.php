@@ -14,6 +14,17 @@ return [
     'technical_attempts' => (int) env('WIKI_TECHNICAL_ATTEMPTS', 3),
     'lease_seconds' => (int) env('WIKI_LEASE_SECONDS', 90),
     'service_token' => env('WIKI_SERVICE_TOKEN'),
+    'public_listing' => [
+        'page_size' => (int) env('WIKI_PUBLIC_LISTING_PAGE_SIZE', 500),
+        'max_entries' => (int) env('WIKI_PUBLIC_LISTING_MAX_ENTRIES', 10000),
+        'max_pages' => (int) env('WIKI_PUBLIC_LISTING_MAX_PAGES', 50),
+        'max_bytes' => (int) env('WIKI_PUBLIC_LISTING_MAX_BYTES', 8 * 1024 * 1024),
+        'max_document_bytes' => (int) env('WIKI_PUBLIC_DOCUMENT_MAX_BYTES', 64 * 1024 * 1024),
+        'max_seconds' => (float) env('WIKI_PUBLIC_LISTING_MAX_SECONDS', 10.0),
+    ],
+    'public_download' => [
+        'max_document_bytes' => 1_000_000_000,
+    ],
     'ffs' => [
         'base_url' => env('WIKI_FFS_API_URL', env('FAKESYSTEM_API_URL')),
         'namespace' => 'envai',

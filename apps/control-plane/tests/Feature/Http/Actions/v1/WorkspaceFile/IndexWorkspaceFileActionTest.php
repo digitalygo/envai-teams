@@ -12,23 +12,23 @@ beforeEach(function (): void {
 });
 
 describe('Index workspace file endpoint', function (): void {
-    it('lists a wiki directory with entry descriptors', function (): void {
+    it('lists an ordinary directory with entry descriptors', function (): void {
         [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         new FakeFilesystemHttpFake(
             [
-                $prefix.'/wiki/alpha.md' => '# Alpha',
-                $prefix.'/wiki/sub/deep.md' => '# Deep',
+                $prefix.'/docs/alpha.md' => '# Alpha',
+                $prefix.'/docs/sub/deep.md' => '# Deep',
             ],
-            [$prefix, $prefix.'/wiki', $prefix.'/wiki/sub'],
+            [$prefix, $prefix.'/docs', $prefix.'/docs/sub'],
         );
 
-        $response = $this->actingAs($user)->getJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=/wiki");
+        $response = $this->actingAs($user)->getJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=/docs");
 
         $response
             ->assertOk()
-            ->assertJsonPath('data.path', 'wiki')
-            ->assertJsonPath('data.name', 'wiki')
+            ->assertJsonPath('data.path', 'docs')
+            ->assertJsonPath('data.name', 'docs')
             ->assertJsonPath('data.type', 'directory')
             ->assertJsonMissingPath('data.content')
             ->assertJsonCount(2, 'data.entries');
@@ -36,7 +36,7 @@ describe('Index workspace file endpoint', function (): void {
         $entries = $response->json('data.entries');
 
         expect($entries[0]['name'])->toBe('alpha.md');
-        expect($entries[0]['path'])->toBe('wiki/alpha.md');
+        expect($entries[0]['path'])->toBe('docs/alpha.md');
         expect($entries[0]['type'])->toBe('file');
         expect($entries[0]['size'])->toBe(strlen('# Alpha'));
         expect($entries[0]['mime_type'])->toBe('text/markdown');
@@ -125,7 +125,7 @@ describe('Index workspace file endpoint', function (): void {
     it('returns 401 for unauthenticated requests', function (): void {
         new FakeFilesystemHttpFake;
 
-        $this->getJson('/api/v1/workspaces/wsp_'.Str::ulid().'/files?path=/wiki')
+        $this->getJson('/api/v1/workspaces/wsp_'.Str::ulid().'/files?path=/docs')
             ->assertStatus(401)
             ->assertJsonPath('error.type', 'unauthenticated');
     });
@@ -146,7 +146,7 @@ describe('Index workspace file endpoint', function (): void {
         $intruder = User::factory()->create();
         $fake = new FakeFilesystemHttpFake;
 
-        $this->actingAs($intruder)->getJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=/wiki")
+        $this->actingAs($intruder)->getJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=/docs")
             ->assertNotFound()
             ->assertJsonPath('error.type', 'not_found');
 
@@ -158,7 +158,7 @@ describe('Index workspace file endpoint', function (): void {
         $user = User::factory()->create();
         $fake = new FakeFilesystemHttpFake;
 
-        $this->actingAs($user)->getJson('/api/v1/workspaces/wsp_'.Str::ulid().'/files?path=/wiki')
+        $this->actingAs($user)->getJson('/api/v1/workspaces/wsp_'.Str::ulid().'/files?path=/docs')
             ->assertNotFound()
             ->assertJsonPath('error.type', 'not_found');
 

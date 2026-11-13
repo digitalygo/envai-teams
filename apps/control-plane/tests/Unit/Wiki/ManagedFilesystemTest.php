@@ -87,3 +87,37 @@ it('retries bounded transient reads and never replays mutations', function (): v
     expect(fn () => $this->filesystem->registerScope('wsp_test'))->toThrow(WikiException::class, 'storage unavailable');
     Http::assertSentCount(3);
 });
+
+it('streams exact bytes in chunks with repeated lifecycle gates', function (): void {
+    $content = str_repeat('wiki ', 30_000);
+    $cut = 70_000;
+    $meta = ['handle' => 'opaque', 'path' => 'raw/a.md', 'kind' => 'raw', 'revision' => 4, 'checksum' => hash('sha256', $content), 'total_bytes' => strlen($content)];
+    Http::fake(['*' => Http::sequence()->push($meta + ['content' => substr($content, 0, $cut), 'offset' => 0, 'next_offset' => $cut, 'is_complete' => false])->push($meta + ['content' => substr($content, $cut), 'offset' => $cut, 'next_offset' => null, 'is_complete' => true])]);
+    $gates = 0;
+    $chunks = [];
+
+    foreach ($this->filesystem->readChunks('wsp_test', 'opaque', function () use (&$gates): void {
+        $gates++;
+    }) as $chunk) {
+        $chunks[] = $chunk;
+    }
+
+    expect(implode('', $chunks))->toBe($content);
+    expect(count($chunks))->toBeGreaterThan(2);
+    expect($gates)->toBeGreaterThan(count($chunks));
+    Http::assertSentCount(2);
+});
+
+it('rejects a streaming checksum mismatch and a document over the public budget', function (): void {
+    $mismatch = ['handle' => 'opaque', 'path' => 'raw/a.md', 'kind' => 'raw', 'revision' => 1, 'checksum' => hash('sha256', 'b'), 'total_bytes' => 1, 'content' => 'a', 'is_complete' => true];
+    $oversized = ['handle' => 'opaque', 'path' => 'raw/a.md', 'kind' => 'raw', 'revision' => 1, 'checksum' => hash('sha256', 'aa'), 'total_bytes' => 2, 'content' => 'aa', 'is_complete' => true];
+    Http::fake(['*' => Http::sequence()->push($mismatch)->push($oversized)]);
+
+    expect(fn () => iterator_to_array($this->filesystem->readChunks('wsp_test', 'opaque')))
+        ->toThrow(WikiException::class, 'storage checksum mismatch');
+
+    config()->set('wiki.public_download.max_document_bytes', 1);
+
+    expect(fn () => iterator_to_array($this->filesystem->readChunks('wsp_test', 'opaque')))
+        ->toThrow(WikiException::class, 'wiki document budget exceeded');
+});

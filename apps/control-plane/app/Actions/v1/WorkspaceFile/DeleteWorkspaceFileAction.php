@@ -6,7 +6,6 @@ namespace App\Actions\v1\WorkspaceFile;
 
 use App\Http\Requests\v1\WorkspaceFile\DeleteWorkspaceFileRequest;
 use App\Models\Workspace;
-use App\Services\FakeFilesystem\FakeFilesystemClient;
 use App\Services\FakeFilesystem\WorkspaceFileService;
 use Illuminate\Http\Response;
 use Lorisleiva\Actions\Concerns\AsAction;
@@ -33,6 +32,6 @@ final class DeleteWorkspaceFileAction
 
     private function files(): WorkspaceFileService
     {
-        return new WorkspaceFileService(FakeFilesystemClient::fromConfig());
+        return app(WorkspaceFileService::class);
     }
 }

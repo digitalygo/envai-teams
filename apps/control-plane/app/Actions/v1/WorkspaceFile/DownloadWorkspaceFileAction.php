@@ -6,33 +6,49 @@ namespace App\Actions\v1\WorkspaceFile;
 
 use App\Http\Requests\v1\WorkspaceFile\DownloadWorkspaceFileRequest;
 use App\Models\Workspace;
-use App\Services\FakeFilesystem\Data\WorkspaceFileData;
-use App\Services\FakeFilesystem\FakeFilesystemClient;
 use App\Services\FakeFilesystem\WorkspaceFileService;
 use Illuminate\Http\Response;
 use Lorisleiva\Actions\Concerns\AsAction;
 use Symfony\Component\HttpFoundation\ResponseHeaderBag;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 final class DownloadWorkspaceFileAction
 {
     use AsAction;
 
-    /**
-     * @return array{descriptor: WorkspaceFileData, content: string, contentType: string}
-     */
     public function handle(string $workspaceId, string $path): array
     {
         return $this->files()->download($workspaceId, $path);
     }
 
-    public function asController(DownloadWorkspaceFileRequest $request, Workspace $workspace): Response
+    public function asController(DownloadWorkspaceFileRequest $request, Workspace $workspace): Response|StreamedResponse
     {
         $result = $this->handle($workspace->getKey(), (string) $request->validated('path'));
+
+        if ($result['chunks'] !== null) {
+            $chunks = $result['chunks'];
+
+            return response()->streamDownload(
+                static function () use ($chunks): void {
+                    foreach ($chunks as $chunk) {
+                        echo $chunk;
+                    }
+                },
+                $this->safeFilename($result['descriptor']->name),
+                [
+                    'Content-Type' => $result['contentType'],
+                    'Content-Length' => (string) $result['size'],
+                    'Cache-Control' => 'private, no-store',
+                    'X-Content-Type-Options' => 'nosniff',
+                ],
+            );
+        }
 
         return response($result['content'], 200, [
             'Content-Type' => $this->contentType($result['content'], $result['descriptor']->mimeType, $result['contentType']),
             'Content-Disposition' => ResponseHeaderBag::DISPOSITION_ATTACHMENT.'; filename="'.$this->safeFilename($result['descriptor']->name).'"',
-            'Content-Length' => (string) strlen($result['content']),
+            'Content-Length' => (string) $result['size'],
+            'Cache-Control' => 'private, no-store',
             'X-Content-Type-Options' => 'nosniff',
         ]);
     }
@@ -66,6 +82,6 @@ final class DownloadWorkspaceFileAction
 
     private function files(): WorkspaceFileService
     {
-        return new WorkspaceFileService(FakeFilesystemClient::fromConfig());
+        return app(WorkspaceFileService::class);
     }
 }
