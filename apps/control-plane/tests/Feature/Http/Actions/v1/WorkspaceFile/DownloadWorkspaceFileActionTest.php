@@ -88,13 +88,13 @@ describe('Download workspace file endpoint', function (): void {
     it('maps a directory to 409 without reading content', function (): void {
         [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
-        $fake = new FakeFilesystemHttpFake([], [$prefix, $prefix.'/wiki']);
+        $fake = new FakeFilesystemHttpFake([], [$prefix, $prefix.'/docs']);
 
-        $this->actingAs($user)->get("/api/v1/workspaces/{$workspace->getKey()}/files/download?path=/wiki")
+        $this->actingAs($user)->get("/api/v1/workspaces/{$workspace->getKey()}/files/download?path=/docs")
             ->assertStatus(409)
             ->assertJsonPath('error.type', 'file_conflict');
 
-        $fake->assertCommandSent('get_file_metadata', ['path' => $prefix.'/wiki']);
+        $fake->assertCommandSent('get_file_metadata', ['path' => $prefix.'/docs']);
         $fake->assertCommandNotSent('read_file');
         expect($fake->binaryRequests())->toBeEmpty();
     });

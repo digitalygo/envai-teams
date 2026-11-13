@@ -34,7 +34,10 @@ use App\Policies\UserPolicy;
 use App\Services\Auth\HumanSessionPasswordFingerprint;
 use App\Services\ChatCron\CronServiceClient;
 use App\Services\ChatCron\CronServiceSignature;
+use App\Services\FakeFilesystem\FakeFilesystemClient;
+use App\Services\FakeFilesystem\WorkspaceFileService;
 use App\Services\Tenancy\ProjectContext;
+use App\Services\Wiki\ManagedWorkspaceFileReader;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Auth\Notifications\ResetPassword;
 use Illuminate\Auth\Notifications\VerifyEmail;
@@ -53,6 +56,8 @@ final class AppServiceProvider extends ServiceProvider
     {
         $this->app->singleton(CronServiceSignature::class, static fn (): CronServiceSignature => CronServiceSignature::fromConfig());
         $this->app->bind(CronServiceClient::class, static fn (): CronServiceClient => CronServiceClient::fromConfig());
+        $this->app->bind(FakeFilesystemClient::class, static fn (): FakeFilesystemClient => FakeFilesystemClient::fromConfig());
+        $this->app->bind(WorkspaceFileService::class, static fn ($app): WorkspaceFileService => new WorkspaceFileService($app->make(FakeFilesystemClient::class), $app->make(ManagedWorkspaceFileReader::class)));
         $this->app->scoped(ProjectContext::class);
     }
 
