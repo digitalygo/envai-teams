@@ -61,7 +61,7 @@ Chat crons add two control plane owned durable records: the schedule with its pr
 
 #### Compaction trigger
 
-- Compaction triggers on total context size, never on message count, byte size or any other proxy: when the tokens of the orchestrator prompt (system prompt plus history plus tool definitions) reach a configurable percentage of the resolved model context window, default 80 percent. Token usage comes from the provider reported prompt tokens of the last completion and falls back to an estimate for messages not yet sent; the threshold is configurable globally or per workspace.
+- Compaction triggers on total context size, never on message count, byte size or any other proxy: when the tokens of the orchestrator prompt (system prompt plus history plus tool definitions) reach a configurable percentage of the resolved model context window, default 65 percent. Token usage comes from the provider reported prompt tokens of the last completion and falls back to an estimate for messages not yet sent; the threshold is configurable globally or per workspace.
 - On trigger the gateway emits `agent.context.compacting`, produces the compacted context, emits `agent.context.compacted` carrying the new context, and replaces the persisted context with the compact plus the messages after the compact point.
 
 #### Provider history construction

@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-const DefaultCompactionThreshold = 0.8
+const DefaultCompactionThreshold = 0.65
 
 type CompactionConfig struct {
 	ContextWindowTokens int

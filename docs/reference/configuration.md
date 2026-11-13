@@ -100,7 +100,7 @@ These variables configure the Go gateway (`apps/execution-plane/cmd/gateway`, `i
 | `OPENROUTER_BASE_URL` | No | `https://openrouter.ai/api/v1` | `${OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}` | Base URL for OpenRouter chat and model catalog requests |
 | `OPENROUTER_ACCOUNT_ID` | No | `default` | `${OPENROUTER_ACCOUNT_ID:-default}` | Account identifier recorded on usage ledger invocations |
 | `SUBAGENT_DEPTH` | No | `1` | `${SUBAGENT_DEPTH:-1}` | Maximum delegation nesting depth (`1` allows `orchestrator -> subagent` only; must be `>= 1`) |
-| `CHAT_COMPACTION_THRESHOLD` | No | `0.8` (Go fallback) | `${CHAT_COMPACTION_THRESHOLD:-0.1}` (Compose fallback) | Fraction (`(0, 1]`) of the selected model’s `models.context_length` that triggers context compaction; history is never silently sliced. To change it, export a valid fraction in the shell or deployment environment (not the secrets-only `.env`), then recreate the gateway with `make gateway` |
+| `CHAT_COMPACTION_THRESHOLD` | No | `0.65` (Go fallback) | `${CHAT_COMPACTION_THRESHOLD:-0.65}` (Compose fallback) | Fraction (`(0, 1]`) of the selected model’s `models.context_length` that triggers context compaction; history is never silently sliced. To change it, export a valid fraction in the shell or deployment environment (not the secrets-only `.env`), then recreate the gateway with `make gateway` |
 | `CHAT_IDLE_EVICT` | No | `24h` | `24h` (code default) | Idle duration before a resident chat is evicted from gateway memory |
 | `CHAT_TRACE_QUEUE` | No | `4096` | `4096` (code default) | Bounded async queue capacity for `chat_events` trace persistence |
 | `CHAT_TRACE_FLUSH_INTERVAL` | No | `250ms` | `250ms` (code default) | Flush interval for the async `chat_events` writer |

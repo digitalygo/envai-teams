@@ -384,7 +384,7 @@ Attiva con `WIKI_ENABLED=true`. Con la wiki attiva il gateway rifiuta l'avvio se
 | `CRON_CONTROL_PLANE_URL` | No | Compose: `http://control-plane` (letterale) | URL control plane usato dal client cron del gateway |
 | `SUBAGENT_DEPTH` | No | `1` | Profondità massima dei subagent |
 | `EXECUTION_SIGNING_KEK` | Sì | vuoto | KEK per la firma dei client tool (PHP e Go, stesso valore) |
-| `CHAT_COMPACTION_THRESHOLD` | No | `0.8` (fallback Go) | Frazione `(0, 1]` della finestra che fa scattare la compattazione. Il fallback Compose è `${CHAT_COMPACTION_THRESHOLD:-0.1}`: esportare un valore valido nell'ambiente della shell o del deployment e ricreare il gateway (`make gateway`) |
+| `CHAT_COMPACTION_THRESHOLD` | No | `0.65` (fallback Go) | Frazione `(0, 1]` della finestra che fa scattare la compattazione. Il fallback Compose è `${CHAT_COMPACTION_THRESHOLD:-0.65}`: esportare un valore valido nell'ambiente della shell o del deployment e ricreare il gateway (`make gateway`) |
 | `CHAT_IDLE_EVICT` | No | `24h` | Inattività prima dell'espulsione di una chat dalla memoria |
 | `CHAT_TRACE_QUEUE` | No | `4096` | Capacità coda trace (valori `> 0`) |
 | `CHAT_TRACE_FLUSH_INTERVAL` | No | `250ms` | Intervallo di flush trace |

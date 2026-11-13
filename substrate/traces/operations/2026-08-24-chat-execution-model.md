@@ -1,8 +1,10 @@
 ---
 status: completed
 created_at: 2026-08-24
-updated_at: 2026-11-12
+updated_at: 2026-11-13
 files_edited:
+  - apps/control-plane/tests/Unit/Configuration/CompactionDeploymentConfigurationTest.php
+  - docs/concepts/chats-and-turns.md
   - apps/execution-plane/internal/auth/stream_reauthorization_test.go
   - apps/execution-plane/internal/chat/compact_test.go
   - apps/execution-plane/internal/gateway/cron_test.go
@@ -88,10 +90,12 @@ files_edited:
 files_edited_extra:
   - apps/execution-plane/internal/run/ (rimosso)
 rationale:
+  - "Recepire la richiesta di Luca nella PR 58: default di compaction al 65 percento, preservando gli override espliciti e la history completa."
   - "Rimuovere il taglio silenzioso delle richieste provider a 48 messaggi o 256 KiB e rendere configurabile la soglia del compact tramite Compose, su richiesta esplicita dell'utente."
   - "Il concetto di run duplicava il chat nella surface pubblica; la direttiva DRC-envai-aaas-chat-execution-model lo rimuove prima che esista una UI client, rendendo il chat l'unica entita di esecuzione."
   - "Allineare gli eventi ATP emessi al contratto e chiudere coerentemente turni e agenti, con stati e consumi corretti nella debug UI."
 supporting_docs:
+  - "https://github.com/digitalygo/envai-teams/pull/58#issuecomment-6849553994"
   - "substrate/traces/research/2026-09-30-chat-compaction-review.md"
   - "DRC-envai-aaas-chat-execution-model.md"
   - "EXP-one-chat-one-history-many-turns.md"
@@ -287,3 +291,26 @@ Il comando root Make con l'include privato `~/.cache/envai-gateway-compaction-20
 Il postflight indipendente conferma health HTTP 200, stato healthy, ambiente conforme al candidato, isolamento e limiti invariati e identità, immagini, avvii e configurazioni dei restanti 11 servizi invariati. Conservati l'hotfix Apache, l'immagine gateway precedente e gli alias privati esistenti. Il nuovo profilo gateway specifico resta nella cartella del task: gli alias storici non sono stati riscritti e non vanno considerati aggiornati al nuovo pin. Il gateway richiesto resta acceso per il test dell'utente; non è stata inviata alcuna conversazione o chiamata provider a pagamento.
 
 Evidenze: `/tmp/envai-compaction-leader-verification.log`, `/tmp/envai-compaction-apply-manifest.json`, `/tmp/envai-compaction-leader-pre-apply.json` e `/tmp/envai-compaction-leader-postflight.json`. Rimosse le due nuove immagini del tooling test/race; nessun container o network di test del task resta presente. La sola cache `~/.cache/envai-gateway-compaction-20261112/go-cache` resta su disco: è stata creata dal tooling Docker con proprietario root, non è montata da container e non è stata rimossa tramite sudo, chown o modifica dei privilegi. Conservati sorgenti congelati e profilo per riproducibilità. Nessuna migration, grant, seeder, reset, modifica credenziali, commit o push è stata eseguita in questa fase.
+
+## Update 2026-11-13: default di compaction al 65 percento
+
+### Summary of changes
+
+Su richiesta dell'utente, recepita dal [commento di Luca nella PR 58](https://github.com/digitalygo/envai-teams/pull/58#issuecomment-6849553994), il default Go e il fallback Compose diventano entrambi `0.65`. Questa decisione sostituisce il precedente default Compose `0.1` e quello Go `0.8`, non gli override espliciti. Direttiva e tre riferimenti di prodotto sono allineati.
+
+### Technical reasoning
+
+La modifica riguarda una costante e un valore di fallback, non il parser o l'algoritmo. I test verificano valore assente, vuoto, default esplicito, override `0.1` e `0.8`, mancato trigger sotto soglia, trigger esatto a 65 token su una finestra di 100 e assenza di trigger con la stessa history su una finestra di 200. La regressione Compose è collocata in Pest, dove il file è disponibile sia nel checkout CI sia tramite il mount canonico PHP; una prima versione Go richiedeva erroneamente il repository intero anziché il solo execution plane.
+
+### Impact assessment
+
+Nessun cambiamento a finestra risolta dal modello, history completa, binding dei tool, billing, API o schema. Nessun deploy, riavvio del gateway utente, provider live, commit o push. Le configurazioni esplicite dei servizi già avviati non sono state modificate: questa consegna riguarda il sorgente, non il valore applicato sul demo.
+
+### Validation steps
+
+- Il leader ha rieseguito tramite root Make l'intera suite Go con race detector, conteggio non in cache e coverage, più vet, build e test mirati: PASS. Go 1.26.10, sorgenti congelati corrispondenti al worktree, rete disabilitata.
+- Il render Compose senza `.env` restituisce `0.65` per variabile assente o vuota e conserva gli override `0.1` e `0.8`. Il test Pest fallisce con il vecchio fallback `0.1` e passa con quello corrente.
+- Verifica PHP cumulativa indipendente: 108 test, 688 assertion; Pint su 1.339 file: PASS. I test includono il ripristino della discovery PHP e le regressioni OCR documentate nella [relativa operazione](2026-10-24-console-team-test-chat.md).
+- Coverage del delta eseguibile N/A: la sola riga Go di produzione modificata è una dichiarazione di costante, senza blocchi strumentabili; il fallback Compose e i documenti non aggiungono statement. Copertura osservata di `CompactionConfigFromEnv` 100%, `maybeCompact` 88,5%, package orchestrator 91,0%.
+- Quality fallback B e security primaria A: PASS. Un primo worker è terminato per spazio esaurito su `/tmp`; il successivo harness ha usato il filesystem home. La revisione di qualità primaria ha richiesto l'elenco esatto dei file senza emettere un verdetto, quindi il fallback ha esaminato l'elenco completo.
+- Rimossi container, network, volume dipendenze, tre tag immagine importati o derivati e quasi tutte le cache del task. Rimangono circa 2,9 MB di cache Go non eliminabili senza cambiare privilegi; nessun container le monta. Evidenze e sorgenti congelati sono conservati in `~/.cache/envai-pr58-compaction-20261113-b/` e `/tmp/envai-pr58-task-8eYkXI5E/`. Servizi e artefatti preesistenti sono preservati.

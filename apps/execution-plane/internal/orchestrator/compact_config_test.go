@@ -14,10 +14,11 @@ func TestNewRuntimeCompactionThresholdFromEnv(t *testing.T) {
 		unset     bool
 		threshold float64
 	}{
-		{name: "unset", unset: true, threshold: 0.8},
-		{name: "empty", value: "", threshold: 0.8},
-		{name: "explicit default", value: "0.8", threshold: 0.8},
-		{name: "override", value: "0.65", threshold: 0.65},
+		{name: "unset", unset: true, threshold: 0.65},
+		{name: "empty", value: "", threshold: 0.65},
+		{name: "explicit default", value: "0.65", threshold: 0.65},
+		{name: "low override", value: "0.1", threshold: 0.1},
+		{name: "high override", value: "0.8", threshold: 0.8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("CHAT_CONTEXT_WINDOW_TOKENS", "130")
@@ -31,6 +32,39 @@ func TestNewRuntimeCompactionThresholdFromEnv(t *testing.T) {
 			got := rt.compactionConfig()
 			if got.ContextWindowTokens != 0 || got.Threshold != tc.threshold || !got.Enabled() {
 				t.Errorf("compaction config = %+v, want unresolved window and threshold %v enabled", got, tc.threshold)
+			}
+		})
+	}
+}
+
+func TestDefaultCompactionThresholdBoundaryUsesModelWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		window int
+		length int
+		want   int
+	}{
+		{name: "below", window: 100, length: 72, want: 0},
+		{name: "at", window: 100, length: 76, want: 1},
+		{name: "larger model", window: 200, length: 76, want: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CHAT_COMPACTION_THRESHOLD", "")
+			team := testTeam(nil)
+			resolver := &fakeResolver{contextWindow: tc.window, team: team, defaults: map[string]string{RoleOrchestrator: "orch-model", RoleSubagent: "sub-model"}}
+			provider := newFakeProvider([]providerHandler{respondUsage("final answer", 5, 3)}, []providerHandler{respondUsage("compact summary", 2, 1)})
+			rt := NewRuntime(resolver, provider, subagent.Config{SubagentDepth: 1})
+			buf := &EventBuffer{}
+			_, err := rt.ExecuteTurn(testCtx(t), testRequest("cht_1", longMessage("user", "a", 80), longMessage("assistant", "b", 80), longMessage("user", "c", tc.length)), buf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			events := eventsOfType(buf.Events(), EventAgentContextCompacting)
+			if len(events) != tc.want {
+				t.Fatalf("compacting events = %d, want %d", len(events), tc.want)
+			}
+			if tc.want == 1 && (events[0].Payload["context_tokens"] != 65 || events[0].Payload["threshold_tokens"] != 65 || events[0].Payload["window_tokens"] != tc.window) {
+				t.Errorf("compacting payload = %+v", events[0].Payload)
 			}
 		})
 	}
