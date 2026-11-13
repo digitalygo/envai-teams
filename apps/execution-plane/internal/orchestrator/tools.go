@@ -125,7 +125,13 @@ func toolErrCode(err error, fallback string) string {
 // which case the corresponding tools still execute and report "not
 // configured" at call time.
 func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subagent.PermissionSet, def AgentDefinition, clientTools []clienttools.Definition) []Tool {
-	tools := make([]Tool, 0, 15)
+	tools := make([]Tool, 0, 17)
+	if derived.Allowed("generate_image") && assignedNativeTool(def, "generate_image") {
+		tools = append(tools, generateImageTool())
+	}
+	if derived.Allowed("register_artifact") && assignedNativeTool(def, "register_artifact") {
+		tools = append(tools, registerArtifactTool())
+	}
 	if derived.Allowed("read") {
 		tools = append(tools, Tool{
 			Kind:        ToolKindKnowledge,

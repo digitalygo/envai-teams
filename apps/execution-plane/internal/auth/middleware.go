@@ -77,6 +77,8 @@ func (m *Middleware) Wrap(next http.Handler) http.Handler {
 		}, func(ctx context.Context, projectID, keyID string) error {
 			return m.reauthorizeAttribution(ctx, projectID, keyID)
 		})
+		raw, _ := extractBearer(r)
+		ctx = withForwardedCredential(ctx, id, raw)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -95,6 +97,8 @@ func (m *Middleware) WrapAuthenticate(next http.Handler) http.Handler {
 		}, func(ctx context.Context, projectID, keyID string) error {
 			return m.reauthorizeAttribution(ctx, projectID, keyID)
 		})
+		raw, _ := extractBearer(r)
+		ctx = withForwardedCredential(ctx, id, raw)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -115,6 +119,9 @@ func HasKeyReauthorization(ctx context.Context) bool {
 }
 
 func CopyReauthorization(from, to context.Context) context.Context {
+	if credential, ok := from.Value(forwardedCredentialKey{}).(forwardedCredential); ok {
+		to = context.WithValue(to, forwardedCredentialKey{}, credential)
+	}
 	if identity, ok := IdentityFromContext(from); ok {
 		to = WithIdentity(to, identity)
 	}

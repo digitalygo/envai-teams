@@ -86,6 +86,9 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 		return nil, nil, fmt.Errorf("cron client: %w", err)
 	}
 	rt.SetCronToolCaller(cronClient)
+	if mode == productionRouter {
+		configureImageGeneration(rt)
+	}
 
 	// Completion metadata persists for every turn: one record per turn
 	// (orchestrator + subagents), written best-effort by the runtime.
@@ -159,6 +162,8 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 	r := chi.NewRouter()
 
 	r.Post("/internal/v1/crons/occurrences/{occurrence_id}/deliver", http.HandlerFunc(api.deliverCronOccurrence))
+
+	r.Post(imageNotificationPath, acknowledgeImageNotification)
 
 	r.Get("/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

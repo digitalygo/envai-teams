@@ -109,6 +109,12 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 			fgArgs[i] = a
 		case setChatTitleToolName:
 			results[i] = rt.executeParentSetChatTitle(st, tc)
+		case "generate_image":
+			results[i] = rt.executeParentImageTool(st, tc)
+			st.lifecycle.addRootToolCall()
+		case "register_artifact":
+			results[i] = rt.executeParentRegisterArtifactTool(st, tc)
+			st.lifecycle.addRootToolCall()
 		case cronToolName:
 			results[i] = rt.executeCronTool(st.ctx, st, orchestratorRef(st.team, st.parentInstanceID), st.team.Orchestrator, st.perms, tc)
 			st.lifecycle.addRootToolCall()
@@ -490,6 +496,11 @@ func (st *turnState) derivePermissions(member Member) subagent.PermissionSet {
 	child := childPermissions(member.Agent)
 	if len(member.Agent.Permissions) == 0 {
 		child = PermissionSet(subagent.ExplorePermissionSet())
+		for _, name := range []string{"generate_image", "register_artifact"} {
+			if assignedNativeTool(member.Agent, name) {
+				child[name] = true
+			}
+		}
 		if nativeToolEnabled(member.Agent) {
 			child[cronToolName] = true
 		}

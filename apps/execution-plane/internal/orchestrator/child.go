@@ -207,6 +207,21 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					toolFPs = nil
 					break
 				}
+				if tc.Name == "generate_image" || tc.Name == "register_artifact" {
+					var output string
+					var err error
+					if tc.Name == "generate_image" {
+						output, _, err = rt.executeChildImageTool(ctx, child, tc)
+					} else {
+						output, _, err = rt.executeChildRegisterArtifactTool(ctx, child, tc)
+					}
+					if err != nil {
+						return "", err
+					}
+					child.addToolCall()
+					history = append(history, Message{Role: "tool", Content: output, ToolCallID: tc.ID})
+					continue
+				}
 				if tc.Name == cronToolName {
 					result := rt.executeCronTool(ctx, child.st, child.agent, child.member.Agent, PermissionSet(child.derived), tc)
 					child.addToolCall()

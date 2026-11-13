@@ -72,6 +72,7 @@ func TestManagerGetOrCreateProvisionsWorkspaceDirs(t *testing.T) {
 		"/workspaces/wsp_prov",
 		"/workspaces/wsp_prov/wiki",
 		"/workspaces/wsp_prov/skills",
+		"/workspaces/wsp_prov/artifact",
 	}
 	if got := rec.paths(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("provisioning mkdirs = %v, want %v", got, want)

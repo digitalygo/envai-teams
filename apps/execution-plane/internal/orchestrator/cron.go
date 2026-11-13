@@ -243,9 +243,13 @@ func optionalTimestamp(args map[string]any, key string) (string, error) {
 }
 
 func nativeToolEnabled(agent AgentDefinition) bool {
+	return assignedNativeTool(agent, cronToolName)
+}
+
+func assignedNativeTool(agent AgentDefinition, name string) bool {
 	for _, tool := range agent.ToolsEnabled {
-		if tool.Name == cronToolName {
-			allowed, explicit := agent.Permissions[cronToolName]
+		if tool.Name == name {
+			allowed, explicit := agent.Permissions[name]
 			return !explicit || allowed
 		}
 	}
@@ -262,6 +266,13 @@ func rootPermissions(agent AgentDefinition) PermissionSet {
 	} else {
 		delete(permissions, cronToolName)
 	}
+	for _, name := range []string{"generate_image", "register_artifact"} {
+		if assignedNativeTool(agent, name) {
+			permissions[name] = true
+		} else {
+			delete(permissions, name)
+		}
+	}
 	return permissions
 }
 
@@ -274,6 +285,13 @@ func childPermissions(agent AgentDefinition) PermissionSet {
 		permissions[cronToolName] = true
 	} else {
 		delete(permissions, cronToolName)
+	}
+	for _, name := range []string{"generate_image", "register_artifact"} {
+		if assignedNativeTool(agent, name) {
+			permissions[name] = true
+		} else {
+			delete(permissions, name)
+		}
 	}
 	return permissions
 }

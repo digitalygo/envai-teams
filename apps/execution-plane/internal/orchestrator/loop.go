@@ -116,6 +116,12 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		delegateTool := DelegateTaskTool(invocableNames(st.team), strings.Join(invocableDescriptions(st.team), ", "))
 		msgs := rt.buildParentMessages(st)
 		tools := []Tool{delegateTool, SetChatTitleTool()}
+		if st.perms["generate_image"] {
+			tools = append(tools, generateImageTool())
+		}
+		if st.perms["register_artifact"] {
+			tools = append(tools, registerArtifactTool())
+		}
 		if nativeToolEnabled(st.team.Orchestrator) && st.perms[cronToolName] {
 			tools = append(tools, CronTool())
 		}

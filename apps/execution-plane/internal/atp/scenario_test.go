@@ -17,6 +17,7 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/gateway"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/imagegen"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/sprites"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
@@ -391,6 +392,7 @@ func TestScenarioUnionMatchesCapabilities(t *testing.T) {
 			delegateToolCall("call_fg", "Read memory", "read memory", "researcher", false),
 			delegateToolCall("call_bg", "Count tasks", "count tasks", "researcher", true),
 			orchestrator.ToolCall{ID: "call_client", Name: "send_email", Arguments: `{"to":"a@b.c"}`},
+			orchestrator.ToolCall{ID: "call_artifact", Name: "generate_image", Arguments: `{"model":"test/image","prompt":"report image"}`},
 		)(call)
 	}
 
@@ -398,8 +400,10 @@ func TestScenarioUnionMatchesCapabilities(t *testing.T) {
 	h := newHarness(t, &streamingTestProvider{provider}, func(rt *orchestrator.Runtime) {
 		rt.SetCompaction(orchestrator.CompactionConfig{ContextWindowTokens: 60, Threshold: 0.5})
 		rt.SetChatTitleStore(&scenarioTitleStore{})
+		rt.SetImageGenerator(scenarioImageGenerator{})
 	})
 
+	h.resolver.team.Orchestrator.ToolsEnabled = []orchestrator.ToolSpec{{Name: "generate_image"}}
 	h.resolver.contextWindow = 60
 	h.start(t, "Prima richiesta")
 	wakeup := orchestrator.NewEvent(orchestrator.EventChatCronWakeup, nil, map[string]any{
@@ -477,8 +481,8 @@ func TestScenarioUnionMatchesCapabilities(t *testing.T) {
 			t.Errorf("capabilities advertises %q which the scenario never emitted", typ)
 		}
 	}
-	if len(emitted) != 28 {
-		t.Errorf("scenario union size = %d, want 28", len(emitted))
+	if len(emitted) != 29 {
+		t.Errorf("scenario union size = %d, want 29", len(emitted))
 	}
 }
 
@@ -852,4 +856,10 @@ func nativeFailureAndCancellationEvents(t *testing.T) []orchestrator.Event {
 		events = append(events, h.chat.Replay(0)...)
 	}
 	return events
+}
+
+type scenarioImageGenerator struct{}
+
+func (scenarioImageGenerator) Generate(context.Context, string, imagegen.Request) (imagegen.Result, error) {
+	return imagegen.Result{GenerationID: "igr_01J5ABCDEFGHJKMNPQRSTVWXYZ", ExpiresAt: time.Now().Add(time.Hour), Artifacts: []imagegen.Artifact{{ID: "art_01J5ABCDEFGHJKMNPQRSTVWXYZ", Name: "image.png", MediaType: "image/png", Size: 10}}}, nil
 }
