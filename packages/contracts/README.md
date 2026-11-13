@@ -28,7 +28,7 @@ Every event uses the envelope `{v, id, seq, ts, chat_id, turn_id, agent, type, d
 The schema declares 30 event types across `turn.*`, `agent.*`, `chat.*`, `approval.*`, and `ping`:
 
 - **19 emitted and advertised event types**: `ping`, `turn.started`, `chat.title.updated`, `chat.cron.wakeup`, `turn.completed`, `turn.cancelled`, `turn.failed`, `turn.steered`, `agent.started`, `agent.text.delta`, `agent.text.done`, `agent.delegated`, `agent.tool.start`, `agent.tool.complete`, `agent.tool.request`, `agent.tool.result`, `agent.context.compacting`, `agent.context.compacted`, and `agent.done`.
-- **11 reserved declaration-only event types**: `agent.plan`, `agent.reasoning.delta`, `agent.reasoning.done`, `agent.tool.delta`, `agent.escalate`, `agent.escalation.result`, `agent.artifact`, `agent.failed`, `approval.request`, `approval.response`, and `approval.expire`. These shapes are schema-valid in `events.json` and `events-v2.json` but are not emitted or advertised in `GET /api/v1/atp/v3/capabilities` by the current gateway runtime.
+- **10 reserved declaration-only event types**: `agent.plan`, `agent.reasoning.delta`, `agent.reasoning.done`, `agent.tool.delta`, `agent.escalate`, `agent.escalation.result`, `agent.failed`, `approval.request`, `approval.response`, and `approval.expire`. These shapes are schema-valid in `events.json` and `events-v2.json` but are not emitted or advertised in `GET /api/v1/atp/v3/capabilities` by the current gateway runtime.
 
 In `events.json` (ATP v3), `Usage` requires `input_tokens`, `output_tokens`, `cost_usd`, and `duration_ms`, where `cost_usd`, terminal `cost`, and terminal `chat_cost` are `["number", "null"]` so unknown or pending provider costs are represented as `null` rather than coerced to zero. `Usage` and terminal turn payloads also accept `billing` (`{"status": "inactive"}`) and `usage_cost` (`UsageCost`).
 
@@ -102,3 +102,5 @@ The scenario controller is a test-only listener in a separate binary. Its routes
 ## Code generation
 
 Generate clients or server stubs with `openapi-generator` or `oapi-codegen`. Because `openapi.yaml` references `events.json`, `wiki.json`, and `terminal-snapshot.json` via relative `$ref` pointers (`./events.json#/$defs/...`, `./wiki.json#/$defs/...`, `./terminal-snapshot.json#/$defs/...`), keep the files together in `packages/contracts/` or configure an import mapping when running your generator.
+
+ATP v3 also emits and advertises `agent.artifact` for explicitly assigned `generate_image` and `register_artifact` server tools. Generic workspace outputs include `path` under `/artifact/`; generated media include `generation_id` and `expires_at`, never signed URLs or binary copies. ATP v2 remains unchanged. See [Agent artifacts](../../docs/guides/agent-artifacts.md).

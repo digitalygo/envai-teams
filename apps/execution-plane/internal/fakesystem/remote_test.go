@@ -547,6 +547,7 @@ func TestRemoteEnsureWorkspace(t *testing.T) {
 		"/workspaces/ws-1",
 		"/workspaces/ws-1/wiki",
 		"/workspaces/ws-1/skills",
+		"/workspaces/ws-1/artifact",
 	} {
 		if !mock.isDir(dir) {
 			t.Errorf("EnsureWorkspace did not create %s", dir)
@@ -561,6 +562,7 @@ func TestRemoteEnsureWorkspace(t *testing.T) {
 		t.Fatalf("List root after EnsureWorkspace: %v", err)
 	}
 	want := []Entry{
+		{Name: "artifact", IsDir: true},
 		{Name: "skills", IsDir: true},
 		{Name: "wiki", IsDir: true},
 	}
@@ -581,8 +583,8 @@ func TestRemoteEnsureWorkspace(t *testing.T) {
 		t.Fatalf("second EnsureWorkspace: %v", err)
 	}
 	delta := mock.snapshotCalls()[len(callsBefore):]
-	if len(delta) != 3 {
-		t.Fatalf("second EnsureWorkspace issued %d calls, want 3 mkdirs: %+v", len(delta), delta)
+	if len(delta) != 4 {
+		t.Fatalf("second EnsureWorkspace issued %d calls, want 4 mkdirs: %+v", len(delta), delta)
 	}
 	for _, c := range delta {
 		if c.command != commandMkdir || !boolField(c.body, "parents") {

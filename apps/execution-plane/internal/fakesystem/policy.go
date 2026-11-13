@@ -54,6 +54,8 @@ func (p *KnowledgePolicy) AuthorizeWrite(actor Actor, path string) error {
 		return err
 	}
 	switch {
+	case strings.HasPrefix(np, ArtifactDir+"/"):
+		return nil
 	case np == MemoryPath:
 		return nil
 	case np == WikiDir || strings.HasPrefix(np, WikiDir+"/"):
