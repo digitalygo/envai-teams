@@ -3,6 +3,7 @@ status: completed
 created_at: 2026-08-24
 updated_at: 2026-11-13
 files_edited:
+  - apps/execution-plane/internal/atp/lifecycle_test.go
   - apps/control-plane/tests/Unit/Configuration/CompactionDeploymentConfigurationTest.php
   - docs/concepts/chats-and-turns.md
   - apps/execution-plane/internal/auth/stream_reauthorization_test.go
@@ -90,11 +91,13 @@ files_edited:
 files_edited_extra:
   - apps/execution-plane/internal/run/ (rimosso)
 rationale:
+  - "Sincronizzare il test ATP con l'evento asincrono di consegna, senza modificare gli assert di lifecycle o il codice di produzione."
   - "Recepire la richiesta di Luca nella PR 58: default di compaction al 65 percento, preservando gli override espliciti e la history completa."
   - "Rimuovere il taglio silenzioso delle richieste provider a 48 messaggi o 256 KiB e rendere configurabile la soglia del compact tramite Compose, su richiesta esplicita dell'utente."
   - "Il concetto di run duplicava il chat nella surface pubblica; la direttiva DRC-envai-aaas-chat-execution-model lo rimuove prima che esista una UI client, rendendo il chat l'unica entita di esecuzione."
   - "Allineare gli eventi ATP emessi al contratto e chiudere coerentemente turni e agenti, con stati e consumi corretti nella debug UI."
 supporting_docs:
+  - "https://github.com/digitalygo/envai-teams/actions/runs/43466311736/job/132026261184"
   - "https://github.com/digitalygo/envai-teams/pull/58#issuecomment-6849553994"
   - "substrate/traces/research/2026-09-30-chat-compaction-review.md"
   - "DRC-envai-aaas-chat-execution-model.md"
@@ -314,3 +317,13 @@ Nessun cambiamento a finestra risolta dal modello, history completa, binding dei
 - Coverage del delta eseguibile N/A: la sola riga Go di produzione modificata è una dichiarazione di costante, senza blocchi strumentabili; il fallback Compose e i documenti non aggiungono statement. Copertura osservata di `CompactionConfigFromEnv` 100%, `maybeCompact` 88,5%, package orchestrator 91,0%.
 - Quality fallback B e security primaria A: PASS. Un primo worker è terminato per spazio esaurito su `/tmp`; il successivo harness ha usato il filesystem home. La revisione di qualità primaria ha richiesto l'elenco esatto dei file senza emettere un verdetto, quindi il fallback ha esaminato l'elenco completo.
 - Rimossi container, network, volume dipendenze, tre tag immagine importati o derivati e quasi tutte le cache del task. Rimangono circa 2,9 MB di cache Go non eliminabili senza cambiare privilegi; nessun container le monta. Evidenze e sorgenti congelati sono conservati in `~/.cache/envai-pr58-compaction-20261113-b/` e `/tmp/envai-pr58-task-8eYkXI5E/`. Servizi e artefatti preesistenti sono preservati.
+
+### Follow-up: sincronizzazione della consegna nel test ATP
+
+Dopo il push di `66faa1d`, `000c730` ed `e6f0348` nella PR 58, PHPUnit, Pint e altri cinque check CI sono passati. Il solo job Go è fallito su `TestEveryStartedAgentClosesExactlyOnce`, con `background completion must be delivered once`. L'utente ha autorizzato correzione, nuova pubblicazione e verifica.
+
+Il test acquisiva lo snapshot dopo il secondo terminale, ma quel terminale e `chat.delivery.delivered` sono emessi da goroutine indipendenti: osservare il primo non garantisce che il secondo sia già nel buffer. Aggiunta una sola attesa `waitForType` per la consegna, come nello scenario ATP esistente. Restano invariati gli assert di consegna unica, chiusura di ogni agente, schema, wake turn distinto e confine terminale. Nessuna nuova garanzia di ordinamento del protocollo, pausa arbitraria, timeout aumentato o modifica di produzione.
+
+Verifica indipendente del leader con root Make, Go 1.26.10 e Podman senza rete: il test corretto e lo scenario comparabile passano ciascuno 100 ripetizioni con race detector; passano anche la suite Go completa con race e conteggio non in cache, vet, build e golangci-lint 2.13.2 con zero issue. Quality primaria A: PASS. Security review e coverage del delta di produzione N/A: cambia soltanto la sincronizzazione di un test, eseguito nello stress test. Hash del file verificato `8809e52ddd2e0d15f2a3f2a7c4f7faaeda36faad7fbdfeabe7b7b06f67bf06d2`.
+
+Il progetto di verifica `atplifecyclebnvasm`, l'immagine importata e le cinque cache copiate sono stati rimossi. Sorgenti congelati e log restano in `~/.cache/envai-pr58-atp-lifecycle-20261113-bNVAsM/`. Nessun servizio utente o artefatto preesistente è stato modificato. Questa registrazione precede il nuovo push e non anticipa l'esito della successiva CI.
