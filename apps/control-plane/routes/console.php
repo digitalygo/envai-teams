@@ -5,6 +5,7 @@ use App\Console\Commands\DispatchImageGenerationPolling;
 use App\Console\Commands\PruneExpiredArtifacts;
 use App\Console\Commands\ReclaimMediaStorageObjects;
 use App\Console\Commands\RecoverImageGenerationDeliveries;
+use App\Console\Commands\RecoverProviderWebhookEvents;
 use App\Console\Commands\RecoverWikiConversions;
 use App\Console\Commands\RecoverWikiWork;
 use App\Console\Commands\RefreshImageRoutingSnapshots;
@@ -25,6 +26,7 @@ Artisan::command('inspire', function () {
 Schedule::command(PruneExpiredArtifacts::class)->everyMinute()->withoutOverlapping(10);
 Schedule::command(ReclaimMediaStorageObjects::class)->everyMinute()->withoutOverlapping((int) config('envai.media.journal_reclaim_overlap_minutes', 30));
 Schedule::command(RecoverImageGenerationDeliveries::class)->everyMinute()->withoutOverlapping(10);
+Schedule::command(RecoverProviderWebhookEvents::class)->everyMinute()->withoutOverlapping(10);
 Schedule::job(PruneChatEvents::class)->daily()->withoutOverlapping();
 Schedule::job(PruneChatContexts::class)->daily()->withoutOverlapping();
 Schedule::job(ProcessContentCleanup::class)->everyMinute()->withoutOverlapping(10);

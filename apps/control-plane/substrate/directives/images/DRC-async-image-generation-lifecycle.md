@@ -257,6 +257,18 @@ Webhook ingestion is provider-level for acceptance and envelope handling.
 - Every provider callback, including unknown, unmatched, expired, and late ones, is subject to one uniform provider webhook rate limit applied without reference to correlation or match state. The rate-limit response must not reveal match status or generation existence.
 - The generic acknowledgement is identical for unknown and expired callbacks so it does not confirm generation existence.
 
+### Queued provider event execution
+
+The developer approved this non-blocking correction on 20 November 2026 after a provider callback occupied the sole local HTTP process for 93 seconds and concurrent image admissions exceeded their 15-second deadline.
+
+- Authenticate, correlate and durably persist the encrypted, generation-scoped provider event before acknowledging it. Preserve the same generic 200 response for accepted, duplicate, unknown and expired callbacks and the existing uniform rate limit.
+- The HTTP handler must not download, transform or store generated images. Process a matched event through a durable queued job carrying identifiers only, then reuse the existing model interpretation, shared finalizer and outbound delivery pipeline.
+- Recheck active request, attempt ownership, key availability, supersession, terminal state and the original expiry inside the worker. No job, duplicate, retry or queue delay may extend retention or restore expired content.
+- Serialize duplicate work and provide bounded recovery for a persisted event whose queue dispatch or worker execution was interrupted. Do not silently use synchronous queue execution or return success without either a durable recovery obligation or successful dispatch.
+- Keep all content and decrypted payloads out of queue bodies, logs and exceptions. Existing encryption and payload sanitation boundaries remain authoritative.
+- Preserve storage-before-terminal-event ordering, native error semantics, project/key isolation and idempotent accounting. Do not introduce new endpoints, schema, credentials, dependencies or paid verification.
+- The local HTTP runtime must allow bounded concurrent admission, status and download requests without changing public exposure, callback scope, privileges or resource isolation. Verify this with synthetic non-billable fixtures before activation.
+
 ### Model-level webhook result processing
 
 Webhook result interpretation is model-level and attempt-scoped.

@@ -182,6 +182,12 @@ final class PollImageGenerationRequest implements ShouldQueue
         $attempt = $stateTransitionService->applyAttemptLifecycleUpdate($attempt, $lifecycleUpdate, 'polling');
 
         if ($lifecycleUpdate->status->isTerminal()) {
+            if ($envelope->syntheticFailure) {
+                $lifecycleUpdate = $lifecycleUpdate->withProviderConfirmedFailure(false);
+            } elseif ($lifecycleUpdate->providerConfirmedFailure) {
+                $lifecycleUpdate = $lifecycleUpdate->withFailureCertaintyOrigin('provider_poll');
+            }
+
             $attempt = $resultFinalizer->finalizeAttempt($attempt, $lifecycleUpdate);
 
             $record = ImageGenerationRequestRecord::query()->find($attempt->request_id);

@@ -9,6 +9,7 @@ use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Data\Internal\LifecycleUpdateData;
 use App\Services\AI\Data\Internal\ProviderSubmissionResultData;
 use App\Services\AI\Enums\GenerationStatus;
+use App\Services\Billing\FallbackBillingPolicy;
 
 final class StateTransitionService
 {
@@ -40,6 +41,14 @@ final class StateTransitionService
                 $locked->status = $submission->status;
                 $locked->submitted_at = now();
                 $locked->next_poll_at = now()->addSeconds(30);
+            }
+
+            if ($submission->priceObservation !== null || $submission->priceEvidenceRejected) {
+                $locked->price_breakdown = FallbackBillingPolicy::mergeAttemptMarker(
+                    $locked->price_breakdown,
+                    priceObservation: $submission->priceObservation,
+                    priceEvidenceRejected: $submission->priceEvidenceRejected,
+                );
             }
 
             $locked->save();
@@ -149,12 +158,33 @@ final class StateTransitionService
             $data['next_poll_at'] = now()->addSeconds(60);
         }
 
-        if ($data === []) {
+        if ($data === [] && ! $update->priceEvidenceRejected && $update->priceObservation === null) {
             return $attempt;
         }
 
         $this->guard->transactionally((string) $attempt->request_id, function () use ($attempt, $update, $data): void {
             if (! $update->status->isTerminal()) {
+                if ($update->priceObservation !== null || $update->priceEvidenceRejected) {
+                    $locked = ImageGenerationAttemptRecord::query()
+                        ->whereKey($attempt->getKey())
+                        ->whereNotIn('status', self::TERMINAL_STATUSES)
+                        ->lockForUpdate()
+                        ->first();
+
+                    if ($locked === null) {
+                        return;
+                    }
+
+                    $data['price_breakdown'] = FallbackBillingPolicy::mergeAttemptMarker(
+                        $locked->price_breakdown,
+                        priceObservation: $update->priceObservation,
+                        priceEvidenceRejected: $update->priceEvidenceRejected,
+                    );
+                    $locked->forceFill($data)->save();
+
+                    return;
+                }
+
                 ImageGenerationAttemptRecord::query()
                     ->whereKey($attempt->getKey())
                     ->whereNotIn('status', self::TERMINAL_STATUSES)

@@ -13847,6 +13847,8 @@ components:
                 description: 'Relative signed download URL carrying the opaque generation and artifact identifiers.
 
                   '
+        billing:
+          $ref: '#/components/schemas/ImageGenerationBilling'
         price:
           $ref: '#/components/schemas/ImagePrice'
         usage:
@@ -13866,6 +13868,16 @@ components:
 
             '
           example: 1542
+        idempotency_key_hash:
+          type: string
+          readOnly: true
+          minLength: 64
+          maxLength: 64
+          pattern: '^[a-f0-9]{64}$'
+          description: 'Lowercase hexadecimal SHA-256 correlation nonce hash of the original Idempotency-Key header
+            within the 2-hour generation-scoped retention window. Omitted for legacy or non-idempotent generations.
+
+            '
     ImageGenerationStatusResource:
       type: object
       description: Laravel JsonResource wrapper for a generation status
@@ -13874,6 +13886,129 @@ components:
       properties:
         data:
           $ref: '#/components/schemas/ImageGenerationStatusRecord'
+    ImageGenerationBilling:
+      type: object
+      description: 'Generation-scoped billing observation and optional verified fallback customer charge.
+        Original supplier fields remain unchanged when an eligible fallback generation absorbs confirmed
+        unpriced failed attempts.
+
+        '
+      required:
+      - observation_unit
+      - provenance
+      - amount
+      - currency
+      - currency_kind
+      - cost_category
+      properties:
+        observation_unit:
+          type: string
+          enum:
+          - generation
+        provenance:
+          type: string
+          enum:
+          - unknown
+          - priced
+        amount:
+          type:
+          - string
+          - 'null'
+          pattern: '^\d+(?:\.\d{1,12})?$'
+        currency:
+          type: string
+          description: ISO 4217 currency code or `XXX` when unknown
+        currency_kind:
+          type: string
+          enum:
+          - currency
+          - non_currency_unknown_bucket
+        cost_category:
+          type: string
+          enum:
+          - image_generation
+        customer_charge:
+          $ref: '#/components/schemas/ImageGenerationCustomerCharge'
+    ImageGenerationCustomerCharge:
+      type: object
+      description: 'Customer-billable charge for an eligible server-pinned fallback image generation that
+        absorbed at least one confirmed unpriced failed attempt.
+
+        '
+      required:
+      - version
+      - scope
+      - provenance
+      - amount
+      - currency
+      - currency_kind
+      - observation_unit
+      - cost_category
+      - attempts_total
+      - submitted_attempts
+      - priced_attempts
+      - absorbed_unknown_failed_attempts
+      - unresolved_attempts
+      - absorption_frozen
+      - source_cost_provenance
+      properties:
+        version:
+          type: string
+          enum:
+          - verified-fallback-v1
+        scope:
+          type: string
+          enum:
+          - verified_components
+        provenance:
+          type: string
+          enum:
+          - priced
+        amount:
+          type: string
+          pattern: '^\d+(?:\.\d{1,12})?$'
+        currency:
+          type: string
+          enum:
+          - USD
+          - EUR
+        currency_kind:
+          type: string
+          enum:
+          - currency
+        observation_unit:
+          type: string
+          enum:
+          - generation
+        cost_category:
+          type: string
+          enum:
+          - image_generation
+        attempts_total:
+          type: integer
+          minimum: 2
+        submitted_attempts:
+          type: integer
+          minimum: 1
+        priced_attempts:
+          type: integer
+          minimum: 0
+        absorbed_unknown_failed_attempts:
+          type: integer
+          minimum: 1
+        unresolved_attempts:
+          type: integer
+          minimum: 0
+          maximum: 0
+        absorption_frozen:
+          type: boolean
+          enum:
+          - true
+        source_cost_provenance:
+          type: string
+          enum:
+          - unknown
+          - priced
     ImagePrice:
       type: object
       description: 'Price persisted with the generation record and calculated at finalization. The amount is a decimal

@@ -17,5 +17,6 @@ final readonly class ProviderWebhookEnvelopeData
         public ?string $callbackToken,
         public array $payload,
         public array $meta = [],
+        public bool $syntheticFailure = false,
     ) {}
 }

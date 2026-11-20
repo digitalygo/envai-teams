@@ -30,11 +30,16 @@ final class SourceBindingValidator
 {
     public const string MEDIA_CATEGORY = 'image_generation';
 
+    private readonly FallbackBillingPolicy $fallbackPolicy;
+
     public function __construct(
         private readonly BillingConfig $config,
         private readonly SpriteSettlementTariff $spriteTariffs,
         private readonly ConversionQuoteService $conversionQuotes,
-    ) {}
+        ?FallbackBillingPolicy $fallbackPolicy = null,
+    ) {
+        $this->fallbackPolicy = $fallbackPolicy ?? new FallbackBillingPolicy;
+    }
 
     public function assertReservable(ReservationContext $context, ReservationSource $source): SourceBinding
     {
@@ -314,8 +319,13 @@ final class SourceBindingValidator
         }
 
         $day = $request->created_at->copy()->utc()->toDateString();
+        $hasPolicyPin = $this->fallbackPolicy->hasPolicyPin($request);
 
         if ($observationId !== null) {
+            if ($hasPolicyPin) {
+                throw new BillingException('billing_settlement_mismatch', 409);
+            }
+
             $attempt = ImageGenerationAttemptRecord::query()
                 ->whereKey($observationId)
                 ->where('request_id', $request->getKey())
@@ -326,6 +336,38 @@ final class SourceBindingValidator
             }
 
             return $this->attemptEvidence($attempt, 'media:'.$request->getKey().':'.$attempt->getKey(), $day);
+        }
+
+        if ($hasPolicyPin) {
+            if (! $this->fallbackPolicy->hasValidPolicyPin($request)) {
+                return SettlementEvidence::unknown(
+                    null,
+                    null,
+                    'media:'.$request->getKey().':all',
+                    'invalid_billing_policy',
+                    $day,
+                    self::MEDIA_CATEGORY,
+                );
+            }
+
+            if ($request->status instanceof GenerationStatus && $request->status->isTerminal()) {
+                $this->fallbackPolicy->freezeIfEligible($request);
+                $customerCharge = $this->fallbackPolicy->resolveCustomerCharge($request);
+
+                if ($customerCharge !== null) {
+                    $chargeAmount = Money::fromDecimal($customerCharge['amount']);
+
+                    return SettlementEvidence::known(
+                        $chargeAmount,
+                        $chargeAmount->toDecimalString(),
+                        $customerCharge['currency'],
+                        null,
+                        'media:'.$request->getKey().':policy:'.FallbackBillingPolicy::VERSION,
+                        $day,
+                        self::MEDIA_CATEGORY,
+                    );
+                }
+            }
         }
 
         $attempts = ImageGenerationAttemptRecord::query()

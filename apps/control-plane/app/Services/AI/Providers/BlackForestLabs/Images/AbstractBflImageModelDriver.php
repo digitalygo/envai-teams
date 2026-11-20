@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\AI\Providers\BlackForestLabs\Images;
 
+use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Base\AbstractImageModelDriver;
 use App\Services\AI\Data\Internal\LifecycleUpdateData;
@@ -14,6 +15,10 @@ use App\Services\AI\Data\Responses\NormalizedFailureData;
 use App\Services\AI\Data\Responses\PriceData;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Exceptions\ProviderResponseException;
+use App\Services\Billing\FallbackBillingPolicy;
+use Brick\Math\BigDecimal;
+use Brick\Math\Exception\MathException;
+use Brick\Math\RoundingMode;
 
 abstract class AbstractBflImageModelDriver extends AbstractImageModelDriver
 {
@@ -410,26 +415,44 @@ abstract class AbstractBflImageModelDriver extends AbstractImageModelDriver
                         'bfl_status' => $payload['status'] ?? null,
                         'bfl_warning' => 'Ready payload had no valid output URLs; retrying.',
                     ],
+                    priceEvidenceRejected: $this->hasRejectedProviderPriceEvidence($payload),
+                    priceObservation: $this->extractPriceObservation($payload, 'lifecycle_non_terminal', false),
                 );
             }
+
+            $explicitPrice = $this->extractExplicitProviderPrice($payload);
+            $priceEvidenceRejected = $explicitPrice === null && $this->hasRejectedProviderPriceEvidence($payload);
 
             return new LifecycleUpdateData(
                 status: $status,
                 response: $response,
                 price: $this->getPrice($record, $response, $payload),
+                priceEvidenceRejected: $priceEvidenceRejected,
+                priceObservation: $this->extractPriceObservation($payload, 'terminal_succeeded', $explicitPrice !== null),
             );
         }
 
         if ($status->isTerminal()) {
+            $price = $status === GenerationStatus::Failed ? $this->extractExplicitProviderPrice($payload) : null;
+            $priceEvidenceRejected = $status === GenerationStatus::Failed
+                && $price === null
+                && $this->hasRejectedProviderPriceEvidence($payload);
+
             return new LifecycleUpdateData(
                 status: $status,
                 failure: $this->normalizeFailure($payload, $record),
+                price: $price,
+                providerConfirmedFailure: $status === GenerationStatus::Failed,
+                priceEvidenceRejected: $priceEvidenceRejected,
+                priceObservation: $this->extractPriceObservation($payload, 'terminal_failed', $price !== null),
             );
         }
 
         return new LifecycleUpdateData(
             status: $status,
             meta: ['bfl_status' => $payload['status'] ?? null],
+            priceEvidenceRejected: $this->hasRejectedProviderPriceEvidence($payload),
+            priceObservation: $this->extractPriceObservation($payload, 'lifecycle_non_terminal', false),
         );
     }
 
@@ -544,21 +567,183 @@ abstract class AbstractBflImageModelDriver extends AbstractImageModelDriver
      */
     public function getPrice(ImageGenerationRequestRecord $record, ImageGenerationResponseData $response, array $rawPayload): ?PriceData
     {
-        $cost = $rawPayload['cost'] ?? null;
-        if ($cost !== null && is_numeric($cost)) {
-            return new PriceData(
-                amountMicros: (int) round((float) $cost * 10_000),
-                currency: 'USD',
-                source: 'provider',
-                breakdown: [
-                    'bfl_cost_credits' => (float) $cost,
-                    'bfl_input_mp' => $rawPayload['input_mp'] ?? null,
-                    'bfl_output_mp' => $rawPayload['output_mp'] ?? null,
-                ],
-            );
+        $explicitPrice = $this->extractExplicitProviderPrice($rawPayload);
+        if ($explicitPrice !== null) {
+            return $explicitPrice;
+        }
+
+        if ($this->hasRejectedProviderPriceEvidence($rawPayload)) {
+            return null;
+        }
+
+        if ($this->hasPriorRejectedPriceEvidence($record)) {
+            return null;
         }
 
         return $this->calculatePrice($record, $response);
+    }
+
+    /**
+     * @param  array<string, mixed>  $rawPayload
+     * @return array<string, mixed>|null
+     */
+    public function extractPriceObservation(array $rawPayload, string $stage, bool $settled): ?array
+    {
+        $hasCurrency = array_key_exists('currency', $rawPayload) && $rawPayload['currency'] !== null;
+        $hasCost = array_key_exists('cost', $rawPayload) && $rawPayload['cost'] !== null;
+
+        if (! $hasCurrency && ! $hasCost) {
+            return null;
+        }
+
+        $reportedCurrency = null;
+        if ($hasCurrency) {
+            $reportedCurrency = is_string($rawPayload['currency'])
+                ? mb_substr(strtoupper(trim($rawPayload['currency'])), 0, 16)
+                : '[invalid_type]';
+        }
+
+        $reportedCost = null;
+        if ($hasCost) {
+            $rawCost = $rawPayload['cost'];
+            if (is_bool($rawCost)) {
+                $reportedCost = '[bool]';
+            } elseif (is_int($rawCost) || is_float($rawCost)) {
+                $reportedCost = is_finite((float) $rawCost) ? (string) $rawCost : '[non_finite]';
+            } elseif (is_string($rawCost)) {
+                $reportedCost = mb_substr(trim($rawCost), 0, 32);
+            } else {
+                $reportedCost = '[non_scalar]';
+            }
+        }
+
+        $explicitPrice = $this->extractExplicitProviderPrice($rawPayload);
+        $rejected = $explicitPrice === null && $this->hasRejectedProviderPriceEvidence($rawPayload);
+
+        $rejectionReason = null;
+        if ($rejected) {
+            $rejectionReason = ($reportedCurrency !== null && $reportedCurrency !== 'USD')
+                ? 'unsupported_currency'
+                : 'malformed_cost';
+        }
+
+        return [
+            'stage' => $stage,
+            'settled' => $settled && $explicitPrice !== null && ! $rejected,
+            'rejected' => $rejected,
+            'rejection_reason' => $rejectionReason,
+            'reported_cost' => $reportedCost,
+            'reported_currency' => $reportedCurrency,
+            'amount_micros' => $explicitPrice?->amountMicros,
+        ];
+    }
+
+    private function hasPriorRejectedPriceEvidence(ImageGenerationRequestRecord $record): bool
+    {
+        $attemptId = $record->current_attempt_id;
+        if (! is_string($attemptId) || $attemptId === '') {
+            return false;
+        }
+
+        $attempt = $record->relationLoaded('attempts')
+            ? $record->attempts->first(fn (ImageGenerationAttemptRecord $item): bool => (string) $item->getKey() === $attemptId)
+            : ImageGenerationAttemptRecord::query()->whereKey($attemptId)->first();
+
+        if (! $attempt instanceof ImageGenerationAttemptRecord) {
+            return false;
+        }
+
+        $marker = is_array($attempt->price_breakdown)
+            ? ($attempt->price_breakdown[FallbackBillingPolicy::POLICY_KEY] ?? null)
+            : null;
+
+        return is_array($marker) && ($marker['price_evidence_rejected'] ?? false) === true;
+    }
+
+    public function hasRejectedProviderPriceEvidence(array $rawPayload): bool
+    {
+        $hasCurrency = array_key_exists('currency', $rawPayload) && $rawPayload['currency'] !== null;
+        $hasCost = array_key_exists('cost', $rawPayload) && $rawPayload['cost'] !== null;
+
+        if (! $hasCurrency && ! $hasCost) {
+            return false;
+        }
+
+        if ($hasCurrency && (! is_string($rawPayload['currency']) || strtoupper(trim($rawPayload['currency'])) !== 'USD')) {
+            return true;
+        }
+
+        if (! $hasCost) {
+            return false;
+        }
+
+        return $this->extractExplicitProviderPrice($rawPayload) === null;
+    }
+
+    public function extractExplicitProviderPrice(array $rawPayload): ?PriceData
+    {
+        $currency = $rawPayload['currency'] ?? null;
+        if ($currency !== null && (! is_string($currency) || strtoupper(trim($currency)) !== 'USD')) {
+            return null;
+        }
+
+        $cost = $rawPayload['cost'] ?? null;
+        if (is_bool($cost)) {
+            return null;
+        }
+
+        if (is_int($cost)) {
+            $rawCost = (string) $cost;
+        } elseif (is_float($cost)) {
+            if (! is_finite($cost)) {
+                return null;
+            }
+
+            $rawCost = (string) $cost;
+        } elseif (is_string($cost)) {
+            $rawCost = trim($cost);
+            if ($rawCost === '' || strlen($rawCost) > 128) {
+                return null;
+            }
+
+            if (preg_match('/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/', $rawCost) !== 1) {
+                return null;
+            }
+
+            if (preg_match('/[eE][+-]?(\d+)$/', $rawCost, $expMatches) === 1 && strlen($expMatches[1]) > 4) {
+                return null;
+            }
+        } else {
+            return null;
+        }
+
+        try {
+            $decimal = BigDecimal::of($rawCost);
+        } catch (MathException) {
+            return null;
+        }
+
+        if ($decimal->isNegative()) {
+            return null;
+        }
+
+        $scaled = $decimal->multipliedBy(10_000)->toScale(0, RoundingMode::HALF_UP);
+        if ($scaled->isGreaterThan(PHP_INT_MAX)) {
+            return null;
+        }
+
+        $amountMicros = $scaled->toInt();
+
+        return new PriceData(
+            amountMicros: $amountMicros,
+            currency: 'USD',
+            source: 'provider',
+            breakdown: [
+                'bfl_cost_credits' => $decimal->toFloat(),
+                'bfl_input_mp' => $rawPayload['input_mp'] ?? null,
+                'bfl_output_mp' => $rawPayload['output_mp'] ?? null,
+            ],
+        );
     }
 
     protected function computeOutputMegapixels(ImageGenerationRequestRecord $record): float

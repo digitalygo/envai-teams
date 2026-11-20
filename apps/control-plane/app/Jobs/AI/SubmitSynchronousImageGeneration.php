@@ -25,6 +25,7 @@ use App\Services\AI\Lifecycle\StateTransitionService;
 use App\Services\AI\ProviderReadinessService;
 use App\Services\AI\ProviderRegistry;
 use App\Services\Billing\BillingException;
+use App\Services\Billing\FallbackBillingPolicy;
 use App\Services\Billing\Integration\BillingIntegrationService;
 use App\Services\Media\Exceptions\MediaKeyStoreException;
 use App\Services\Tenancy\ProjectAccess;
@@ -341,6 +342,9 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
                 $lifecycle = $pair->modelDriver->interpretLifecyclePayload($rawResponse, $record);
 
                 if ($lifecycle->status->isTerminal()) {
+                    if ($lifecycle->providerConfirmedFailure) {
+                        $lifecycle = $lifecycle->withFailureCertaintyOrigin('provider_submit_status');
+                    }
                     $attempt = $resultFinalizer->finalizeAttempt($attempt, $lifecycle);
                     $resultFinalizer->finalizeRequestFromAttempt($record->fresh() ?? $record, $attempt->fresh() ?? $attempt);
                 } else {
@@ -352,6 +356,20 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
                         $attempt->submitted_at = now();
                         $attempt->status = $lifecycle->status;
                         $attempt->next_poll_at = now()->addSeconds(60);
+                        if ($submission->priceObservation !== null || $submission->priceEvidenceRejected) {
+                            $attempt->price_breakdown = FallbackBillingPolicy::mergeAttemptMarker(
+                                $attempt->price_breakdown,
+                                priceObservation: $submission->priceObservation,
+                                priceEvidenceRejected: $submission->priceEvidenceRejected,
+                            );
+                        }
+                        if ($lifecycle->priceObservation !== null || $lifecycle->priceEvidenceRejected) {
+                            $attempt->price_breakdown = FallbackBillingPolicy::mergeAttemptMarker(
+                                $attempt->price_breakdown,
+                                priceObservation: $lifecycle->priceObservation,
+                                priceEvidenceRejected: $lifecycle->priceEvidenceRejected,
+                            );
+                        }
                         $attempt->save();
                     }
 
@@ -371,6 +389,11 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
             $lifecycle = new LifecycleUpdateData(
                 status: GenerationStatus::Failed,
                 failure: $failure,
+                price: $submission->price,
+                providerConfirmedFailure: $submission->providerConfirmedFailure,
+                failureCertaintyOrigin: $submission->providerConfirmedFailure ? 'provider_submit_status' : null,
+                priceEvidenceRejected: $submission->priceEvidenceRejected,
+                priceObservation: $submission->priceObservation,
             );
             $attempt = $resultFinalizer->finalizeAttempt($attempt, $lifecycle);
 
@@ -574,10 +597,18 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
         FallbackOrchestrator $fallbackOrchestrator,
     ): void {
         $failure = ErrorNormalizer::fromException($e);
+        $isTrustedExplicit4xx = $e instanceof ProviderResponseException
+            && $e->statusCode >= 400
+            && $e->statusCode < 500
+            && $e->statusCode !== 408;
 
         $lifecycle = new LifecycleUpdateData(
             status: GenerationStatus::Failed,
             failure: $failure,
+            providerConfirmedFailure: $isTrustedExplicit4xx,
+            failureCertaintyOrigin: $isTrustedExplicit4xx ? 'provider_submit_4xx' : null,
+            priceEvidenceRejected: $e instanceof ProviderResponseException ? $e->priceEvidenceRejected : false,
+            priceObservation: $e instanceof ProviderResponseException ? $e->priceObservation : null,
         );
 
         $attempt = $resultFinalizer->finalizeAttempt($attempt, $lifecycle);

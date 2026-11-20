@@ -21,6 +21,7 @@ use App\Services\AI\Exceptions\ProviderConfigurationException;
 use App\Services\AI\Exceptions\ProviderResponseException;
 use App\Services\AI\Exceptions\ProviderTransportException;
 use App\Services\AI\Helpers\DtoRehydrationHelper;
+use App\Services\AI\Helpers\ErrorNormalizer;
 use App\Services\AI\Helpers\ProviderEventRecorder;
 use App\Services\AI\Lifecycle\FallbackOrchestrator;
 use App\Services\AI\Lifecycle\ResultFinalizer;
@@ -46,6 +47,7 @@ use Illuminate\Support\Facades\Storage;
 
 beforeEach(function (): void {
     config()->set('services.black_forest_labs.api_key', 'test-bfl-key');
+    config()->set('services.black_forest_labs.webhook_secret', 'test-bfl-secret');
     config()->set('services.black_forest_labs.base_url', 'https://api.bfl.ai');
     config()->set('app.url', 'https://envai.example.com');
 });
@@ -1712,5 +1714,383 @@ describe('fallback path nonterminal Ready guard', function (): void {
         expect($record->next_poll_at)->not->toBeNull();
 
         Event::assertNotDispatched(ImageGenerationFinalized::class);
+    });
+
+    it('preserves explicit provider cost on failure without catalog fallback', function (): void {
+        $driver = app(Flux2Max::class);
+
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'black-forest-labs/flux/flux-2-max';
+        $record->request_payload = ['prompt' => 'A cat'];
+
+        $pricedFailure = $driver->interpretLifecyclePayload([
+            'id' => 'req-fail-cost',
+            'status' => 'Error',
+            'cost' => 7.0,
+            'input_mp' => 0.0,
+            'output_mp' => 1.0,
+        ], $record);
+
+        expect($pricedFailure->status)->toBe(GenerationStatus::Failed)
+            ->and($pricedFailure->providerConfirmedFailure)->toBeTrue()
+            ->and($pricedFailure->priceEvidenceRejected)->toBeFalse()
+            ->and($pricedFailure->price)->not->toBeNull()
+            ->and($pricedFailure->price?->amountMicros)->toBe(70_000)
+            ->and($pricedFailure->price?->currency)->toBe('USD')
+            ->and($pricedFailure->price?->source)->toBe('provider');
+
+        $zeroFailure = $driver->interpretLifecyclePayload([
+            'id' => 'req-fail-zero',
+            'status' => 'Content Moderated',
+            'cost' => 0,
+        ], $record);
+
+        expect($zeroFailure->status)->toBe(GenerationStatus::Failed)
+            ->and($zeroFailure->providerConfirmedFailure)->toBeTrue()
+            ->and($zeroFailure->priceEvidenceRejected)->toBeFalse()
+            ->and($zeroFailure->price)->not->toBeNull()
+            ->and($zeroFailure->price?->amountMicros)->toBe(0)
+            ->and($zeroFailure->price?->currency)->toBe('USD')
+            ->and($zeroFailure->price?->source)->toBe('provider');
+
+        $absentFailure = $driver->interpretLifecyclePayload([
+            'id' => 'req-fail-no-cost',
+            'status' => 'Failed',
+        ], $record);
+
+        expect($absentFailure->status)->toBe(GenerationStatus::Failed)
+            ->and($absentFailure->providerConfirmedFailure)->toBeTrue()
+            ->and($absentFailure->priceEvidenceRejected)->toBeFalse()
+            ->and($absentFailure->price)->toBeNull();
+
+        foreach ([
+            ['cost' => -1],
+            ['cost' => 'not-numeric'],
+            ['cost' => true],
+            ['cost' => INF],
+            ['cost' => 3.0, 'currency' => 'JPY'],
+            ['cost' => 3.0, 'currency' => 'EUR'],
+            ['currency' => 'JPY'],
+        ] as $invalidPayload) {
+            $invalidFailure = $driver->interpretLifecyclePayload([
+                'id' => 'req-fail-invalid',
+                'status' => 'Error',
+                ...$invalidPayload,
+            ], $record);
+
+            expect($invalidFailure->status)->toBe(GenerationStatus::Failed)
+                ->and($invalidFailure->providerConfirmedFailure)->toBeTrue()
+                ->and($invalidFailure->priceEvidenceRejected)->toBeTrue()
+                ->and($invalidFailure->price)->toBeNull();
+        }
+    });
+
+    it('preserves explicit provider cost on immediate submit failure and leaves absent cost null', function (): void {
+        config()->set('services.black_forest_labs.api_key', 'test-bfl-key');
+        config()->set('services.black_forest_labs.webhook_secret', 'test-bfl-secret');
+        config()->set('services.black_forest_labs.base_url', 'https://api.bfl.ai/v1');
+
+        Http::fake([
+            'api.bfl.ai/*' => Http::sequence()
+                ->push(['id' => 'bfl-fail-cost', 'status' => 'Error', 'cost' => 3.5], 200)
+                ->push(['id' => 'bfl-fail-zero', 'status' => 'Request Moderated', 'cost' => 0], 200)
+                ->push(['id' => 'bfl-fail-absent', 'status' => 'Failed'], 200)
+                ->push(['id' => 'bfl-fail-jpy', 'status' => 'Error', 'cost' => 3.0, 'currency' => 'JPY'], 200)
+                ->push(['id' => 'bfl-fail-eur', 'status' => 'Error', 'cost' => 3.0, 'currency' => 'EUR'], 200),
+        ]);
+
+        $providerDriver = app(BlackForestLabsProviderDriver::class);
+        $modelDriver = app(Flux2Max::class);
+
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'black-forest-labs/flux/flux-2-max';
+        $record->request_payload = ['prompt' => 'A cat'];
+
+        $withCost = $providerDriver->submit($record, $modelDriver, ['prompt' => 'A cat']);
+        expect($withCost->status)->toBe(GenerationStatus::Failed)
+            ->and($withCost->providerConfirmedFailure)->toBeTrue()
+            ->and($withCost->priceEvidenceRejected)->toBeFalse()
+            ->and($withCost->price?->amountMicros)->toBe(35_000)
+            ->and($withCost->price?->currency)->toBe('USD')
+            ->and($withCost->price?->source)->toBe('provider');
+
+        $withZero = $providerDriver->submit($record, $modelDriver, ['prompt' => 'A cat']);
+        expect($withZero->status)->toBe(GenerationStatus::Failed)
+            ->and($withZero->providerConfirmedFailure)->toBeTrue()
+            ->and($withZero->priceEvidenceRejected)->toBeFalse()
+            ->and($withZero->price?->amountMicros)->toBe(0);
+
+        $withoutCost = $providerDriver->submit($record, $modelDriver, ['prompt' => 'A cat']);
+        expect($withoutCost->status)->toBe(GenerationStatus::Failed)
+            ->and($withoutCost->providerConfirmedFailure)->toBeTrue()
+            ->and($withoutCost->priceEvidenceRejected)->toBeFalse()
+            ->and($withoutCost->price)->toBeNull();
+
+        $withJpy = $providerDriver->submit($record, $modelDriver, ['prompt' => 'A cat']);
+        expect($withJpy->status)->toBe(GenerationStatus::Failed)
+            ->and($withJpy->providerConfirmedFailure)->toBeTrue()
+            ->and($withJpy->priceEvidenceRejected)->toBeTrue()
+            ->and($withJpy->price)->toBeNull();
+
+        $withEur = $providerDriver->submit($record, $modelDriver, ['prompt' => 'A cat']);
+        expect($withEur->status)->toBe(GenerationStatus::Failed)
+            ->and($withEur->providerConfirmedFailure)->toBeTrue()
+            ->and($withEur->priceEvidenceRejected)->toBeTrue()
+            ->and($withEur->price)->toBeNull();
+    });
+
+    it('captures unsettled priceObservation on BFL ACK and rejected evidence on ACK without setting final price', function (): void {
+        config()->set('services.black_forest_labs.api_key', 'test-bfl-key');
+        config()->set('services.black_forest_labs.base_url', 'https://api.bfl.ai/v1');
+
+        Http::fake([
+            'api.bfl.ai/*' => Http::sequence()
+                ->push(['id' => 'bfl-ack-valid', 'status' => 'Pending', 'cost' => 3.0], 200)
+                ->push(['id' => 'bfl-ack-jpy', 'status' => 'Pending', 'cost' => 3.0, 'currency' => 'JPY'], 200)
+                ->push(['id' => 'bfl-ack-bad', 'status' => 'Pending', 'cost' => 'not-a-number'], 200),
+        ]);
+
+        $providerDriver = app(BlackForestLabsProviderDriver::class);
+        $modelDriver = app(Flux2Max::class);
+
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'black-forest-labs/flux/flux-2-max';
+        $record->request_payload = ['prompt' => 'A cat'];
+
+        $ackValid = $providerDriver->submit($record, $modelDriver, ['prompt' => 'A cat']);
+        expect($ackValid->status)->toBe(GenerationStatus::Queued)
+            ->and($ackValid->price)->toBeNull()
+            ->and($ackValid->priceEvidenceRejected)->toBeFalse()
+            ->and($ackValid->priceObservation)->toBe([
+                'stage' => 'submit_ack',
+                'settled' => false,
+                'rejected' => false,
+                'rejection_reason' => null,
+                'reported_cost' => '3',
+                'reported_currency' => null,
+                'amount_micros' => 30_000,
+            ]);
+
+        $ackJpy = $providerDriver->submit($record, $modelDriver, ['prompt' => 'A cat']);
+        expect($ackJpy->status)->toBe(GenerationStatus::Queued)
+            ->and($ackJpy->price)->toBeNull()
+            ->and($ackJpy->priceEvidenceRejected)->toBeTrue()
+            ->and($ackJpy->priceObservation)->toBe([
+                'stage' => 'submit_ack',
+                'settled' => false,
+                'rejected' => true,
+                'rejection_reason' => 'unsupported_currency',
+                'reported_cost' => '3',
+                'reported_currency' => 'JPY',
+                'amount_micros' => null,
+            ]);
+
+        $ackBad = $providerDriver->submit($record, $modelDriver, ['prompt' => 'A cat']);
+        expect($ackBad->status)->toBe(GenerationStatus::Queued)
+            ->and($ackBad->price)->toBeNull()
+            ->and($ackBad->priceEvidenceRejected)->toBeTrue()
+            ->and($ackBad->priceObservation['rejected'] ?? null)->toBeTrue()
+            ->and($ackBad->priceObservation['rejection_reason'] ?? null)->toBe('malformed_cost');
+    });
+
+    it('captures unsettled observation on BFL explicit 4xx without leaking into ErrorNormalizer and omits on 408 or 5xx', function (): void {
+        config()->set('services.black_forest_labs.api_key', 'test-bfl-key');
+        config()->set('services.black_forest_labs.base_url', 'https://api.bfl.ai/v1');
+
+        Http::fake([
+            'api.bfl.ai/*' => Http::sequence()
+                ->push(['error' => 'bad request', 'cost' => 2.5], 400)
+                ->push(['error' => 'bad currency', 'cost' => 2.5, 'currency' => 'JPY'], 422)
+                ->push(['error' => 'timeout', 'cost' => 2.5], 408)
+                ->push(['error' => 'server error', 'cost' => 2.5, 'currency' => 'JPY'], 500),
+        ]);
+
+        $providerDriver = app(BlackForestLabsProviderDriver::class);
+        $modelDriver = app(Flux2Max::class);
+
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'black-forest-labs/flux/flux-2-max';
+        $record->request_payload = ['prompt' => 'A cat'];
+
+        try {
+            $providerDriver->submit($record, $modelDriver, ['prompt' => 'A cat']);
+            test()->fail('Expected ProviderResponseException for 400');
+        } catch (ProviderResponseException $e) {
+            expect($e->statusCode)->toBe(400)
+                ->and($e->priceEvidenceRejected)->toBeFalse()
+                ->and($e->priceObservation)->toBe([
+                    'stage' => 'submit_4xx',
+                    'settled' => false,
+                    'rejected' => false,
+                    'rejection_reason' => null,
+                    'reported_cost' => '2.5',
+                    'reported_currency' => null,
+                    'amount_micros' => 25_000,
+                ]);
+            $normalized = ErrorNormalizer::fromException($e);
+            expect($normalized->meta)->not->toHaveKey('priceObservation')
+                ->and($normalized->meta)->not->toHaveKey('priceEvidenceRejected');
+        }
+
+        try {
+            $providerDriver->submit($record, $modelDriver, ['prompt' => 'A cat']);
+            test()->fail('Expected ProviderResponseException for 422');
+        } catch (ProviderResponseException $e) {
+            expect($e->statusCode)->toBe(422)
+                ->and($e->priceEvidenceRejected)->toBeTrue()
+                ->and($e->priceObservation['rejected'] ?? null)->toBeTrue()
+                ->and($e->priceObservation['rejection_reason'] ?? null)->toBe('unsupported_currency');
+        }
+
+        foreach ([408, 500] as $expectedStatus) {
+            try {
+                $providerDriver->submit($record, $modelDriver, ['prompt' => 'A cat']);
+                test()->fail('Expected ProviderResponseException for '.$expectedStatus);
+            } catch (ProviderResponseException $e) {
+                expect($e->statusCode)->toBe($expectedStatus)
+                    ->and($e->priceEvidenceRejected)->toBeFalse()
+                    ->and($e->priceObservation)->toBeNull();
+            }
+        }
+    });
+
+    it('returns null from getPrice and interpretLifecyclePayload on Ready with rejected price evidence instead of catalog fallback', function (): void {
+        $modelDriver = app(Flux2Max::class);
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'black-forest-labs/flux/flux-2-max';
+        $record->request_payload = ['prompt' => 'A cat', 'width' => 1024, 'height' => 1024];
+
+        $response = new ImageGenerationResponseData(
+            model: 'black-forest-labs/flux/flux-2-max',
+            provider: 'black-forest-labs',
+            prompt: 'A cat',
+            images: [
+                new GeneratedImageData(
+                    providerAssetId: null,
+                    mimeType: 'image/png',
+                    binaryPayload: null,
+                    sourceUrl: 'https://delivery.bfl.ai/sample.png',
+                    format: 'png',
+                ),
+            ],
+            format: 'png',
+        );
+
+        foreach ([['cost' => 3.0, 'currency' => 'JPY'], ['cost' => 'bad'], ['cost' => -1], ['cost' => true]] as $rejectedPayload) {
+            expect($modelDriver->getPrice($record, $response, $rejectedPayload))->toBeNull();
+
+            $lifecycle = $modelDriver->interpretLifecyclePayload(array_merge([
+                'id' => 'bfl-ready-rejected',
+                'status' => 'Ready',
+                'result' => ['sample' => 'https://delivery.bfl.ai/sample.png'],
+            ], $rejectedPayload), $record);
+
+            expect($lifecycle->status)->toBe(GenerationStatus::Succeeded)
+                ->and($lifecycle->price)->toBeNull()
+                ->and($lifecycle->priceEvidenceRejected)->toBeTrue()
+                ->and($lifecycle->priceObservation['rejected'] ?? null)->toBeTrue();
+        }
+    });
+
+    it('rejects overflow and unrepresentable explicit provider costs before integer casting while preserving valid micro boundaries', function (): void {
+        $modelDriver = app(Flux2Max::class);
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'black-forest-labs/flux/flux-2-max';
+        $record->request_payload = ['prompt' => 'A cat', 'width' => 1024, 'height' => 1024];
+
+        $response = new ImageGenerationResponseData(
+            model: 'black-forest-labs/flux/flux-2-max',
+            provider: 'black-forest-labs',
+            prompt: 'A cat',
+            images: [
+                new GeneratedImageData(
+                    providerAssetId: null,
+                    mimeType: 'image/png',
+                    binaryPayload: null,
+                    sourceUrl: 'https://delivery.bfl.ai/sample.png',
+                    format: 'png',
+                ),
+            ],
+            format: 'png',
+        );
+
+        foreach ([0, 0.0, '0'] as $zeroCost) {
+            $zeroPrice = $modelDriver->extractExplicitProviderPrice(['cost' => $zeroCost, 'currency' => 'USD']);
+            expect($zeroPrice)->not->toBeNull()
+                ->and($zeroPrice->amountMicros)->toBe(0)
+                ->and($zeroPrice->currency)->toBe('USD')
+                ->and($zeroPrice->source)->toBe('provider')
+                ->and($modelDriver->hasRejectedProviderPriceEvidence(['cost' => $zeroCost, 'currency' => 'USD']))->toBeFalse();
+        }
+
+        $ordinaryPrice = $modelDriver->extractExplicitProviderPrice(['cost' => 4.5, 'currency' => 'USD']);
+        expect($ordinaryPrice)->not->toBeNull()
+            ->and($ordinaryPrice->amountMicros)->toBe(45_000)
+            ->and($ordinaryPrice->toDecimalString())->toBe('0.045000')
+            ->and($ordinaryPrice->source)->toBe('provider');
+
+        $maxBoundaryPrice = $modelDriver->extractExplicitProviderPrice(['cost' => '922337203685477.5807', 'currency' => 'USD']);
+        expect($maxBoundaryPrice)->not->toBeNull()
+            ->and($maxBoundaryPrice->amountMicros)->toBe(PHP_INT_MAX)
+            ->and($maxBoundaryPrice->source)->toBe('provider');
+
+        $invalidCosts = [
+            1e308,
+            '1e308',
+            '922337203685477.5808',
+            '922337203685477.58075',
+            '1e999999',
+            -1,
+            '-0.01',
+            true,
+            false,
+            'bad',
+            [],
+            NAN,
+            INF,
+            -INF,
+        ];
+
+        foreach ($invalidCosts as $invalidCost) {
+            $payload = ['cost' => $invalidCost, 'currency' => 'USD'];
+
+            expect($modelDriver->extractExplicitProviderPrice($payload))->toBeNull()
+                ->and($modelDriver->hasRejectedProviderPriceEvidence($payload))->toBeTrue()
+                ->and($modelDriver->getPrice($record, $response, $payload))->toBeNull();
+
+            $observation = $modelDriver->extractPriceObservation($payload, 'terminal_succeeded', true);
+            expect($observation)->not->toBeNull()
+                ->and($observation['settled'])->toBeFalse()
+                ->and($observation['rejected'])->toBeTrue()
+                ->and($observation['rejection_reason'])->toBe('malformed_cost')
+                ->and($observation['amount_micros'])->toBeNull();
+
+            $readyLifecycle = $modelDriver->interpretLifecyclePayload([
+                'id' => 'bfl-ready-overflow',
+                'status' => 'Ready',
+                'cost' => $invalidCost,
+                'currency' => 'USD',
+                'result' => ['sample' => 'https://delivery.bfl.ai/sample.png'],
+            ], $record);
+
+            expect($readyLifecycle->status)->toBe(GenerationStatus::Succeeded)
+                ->and($readyLifecycle->price)->toBeNull()
+                ->and($readyLifecycle->priceEvidenceRejected)->toBeTrue()
+                ->and($readyLifecycle->priceObservation['rejected'] ?? null)->toBeTrue();
+
+            $failedLifecycle = $modelDriver->interpretLifecyclePayload([
+                'id' => 'bfl-failed-overflow',
+                'status' => 'Failed',
+                'cost' => $invalidCost,
+                'currency' => 'USD',
+                'error' => 'upstream failed',
+            ], $record);
+
+            expect($failedLifecycle->status)->toBe(GenerationStatus::Failed)
+                ->and($failedLifecycle->price)->toBeNull()
+                ->and($failedLifecycle->providerConfirmedFailure)->toBeTrue()
+                ->and($failedLifecycle->priceEvidenceRejected)->toBeTrue()
+                ->and($failedLifecycle->priceObservation['rejected'] ?? null)->toBeTrue();
+        }
     });
 });

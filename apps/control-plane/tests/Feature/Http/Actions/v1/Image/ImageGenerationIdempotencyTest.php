@@ -17,6 +17,7 @@ use App\Models\MediaStorageObject;
 use App\Models\Project;
 use App\Models\User;
 use App\Services\AI\Data\Requests\ImageGenerationRequestData;
+use App\Services\Billing\FallbackBillingPolicy;
 use App\Services\Media\Contracts\MediaKeyStore;
 use App\Services\Media\GenerationPurgeService;
 use App\Services\Media\ImageGenerationIdempotency;
@@ -42,9 +43,13 @@ beforeEach(function (): void {
     Storage::fake('local');
     Http::fake();
     Bus::fake();
-    config()->set('envai.media.encryption_enabled', true);
-    config()->set('filesystems.default', 'local');
-    config()->set('envai.media.storage_prefix', 'media/v1/local');
+    config([
+        'envai.media.encryption_enabled' => true,
+        'envai.media.storage_prefix' => 'media/v1/local',
+        'filesystems.default' => 'local',
+        'services.black_forest_labs.api_key' => 'testing-bfl-key',
+        'services.black_forest_labs.webhook_secret' => 'testing-bfl-webhook-secret',
+    ]);
 
     $this->keys = new InMemoryMediaKeyStore;
     app()->instance(MediaKeyStore::class, $this->keys);
@@ -150,6 +155,8 @@ it('replays a matching request across active project keys without creating work 
     expect($directReplay->getKey())->toBe($record->getKey())
         ->and($record->idempotency_key_hash)->toBe($expectedHash)
         ->and($record->api_key_id)->toBe($originalApiKeyId)
+        ->and($record->price_breakdown[FallbackBillingPolicy::POLICY_KEY])->toBe(FallbackBillingPolicy::initialPin())
+        ->and($record->expires_at->timestamp)->toBe($record->created_at->copy()->addHours(2)->timestamp)
         ->and($record->toArray())->not->toHaveKey('idempotency_key_hash')
         ->and($rawPayload)->not->toContain($payload['prompt'])
         ->and(imageIdempotencyRequestCount((string) $this->mediaProject->getKey()))->toBe(1)
@@ -157,7 +164,10 @@ it('replays a matching request across active project keys without creating work 
         ->and((int) MediaBillingAggregate::query()->where('project_id', $this->mediaProject->getKey())->sum('unknown_observations'))->toBe(1);
 
     Bus::assertDispatchedTimes(SubmitSynchronousImageGeneration::class, 1);
-    expect($replay->json('data.id'))->toBe($record->getKey());
+    expect($replay->json('data.id'))->toBe($record->getKey())
+        ->and($replay->json('data.expires_at'))->toBe($first->json('data.expires_at'));
+    $first->assertJsonMissingPath('data.billing.customer_charge')->assertJsonMissingPath('data.price_breakdown');
+    $replay->assertJsonMissingPath('data.billing.customer_charge')->assertJsonMissingPath('data.price_breakdown');
 });
 
 it('preserves array order and scalar types when comparing canonical requests', function (): void {
@@ -801,11 +811,11 @@ it('replays the committed winner after losing the unique-index insert race', fun
     $formRequest->validateResolved();
 
     $accepted = null;
-    $winnerHash = null;
+    $winner = null;
     $winnerAttemptCount = 0;
     try {
         $accepted = app(Generate::class)->asController($formRequest);
-        $winnerHash = $connection->table('image_generation_requests')->where('id', $competingId)->value('idempotency_key_hash');
+        $winner = $connection->table('image_generation_requests')->where('id', $competingId)->first(['idempotency_key_hash', 'price_breakdown']);
         $winnerAttemptCount = ImageGenerationAttemptRecord::query()->where('request_id', $competingId)->count();
     } finally {
         ImageGenerationRequestRecord::flushEventListeners();
@@ -819,7 +829,8 @@ it('replays the committed winner after losing the unique-index insert race', fun
     expect($injected)->toBeTrue()
         ->and($accepted)->toBeInstanceOf(ImageGenerationAcceptedResource::class)
         ->and((string) $accepted->resource->getKey())->toBe($competingId)
-        ->and($winnerHash)->toBe($keyHash)
+        ->and($winner->idempotency_key_hash)->toBe($keyHash)
+        ->and($winner->price_breakdown)->toBeNull()
         ->and($winnerAttemptCount)->toBe(0)
         ->and((int) MediaBillingAggregate::query()->where('project_id', $projectId)->sum('unknown_observations'))->toBe(0)
         ->and(collect($this->keys->keyIds())->filter(fn (string $id): bool => str_starts_with($id, 'generation:'))->values()->all())->toBe(['generation:'.$competingId])

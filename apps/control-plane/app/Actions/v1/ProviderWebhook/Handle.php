@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Actions\v1\ProviderWebhook;
 
+use App\Exceptions\MediaPipelineException;
 use App\Http\Requests\v1\ProviderWebhook\HandleRequest;
+use App\Jobs\AI\ProcessProviderWebhookEvent;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationProviderEvent;
 use App\Models\ImageGenerationRequestRecord;
@@ -12,12 +14,8 @@ use App\Services\AI\Data\Internal\ProviderWebhookEnvelopeData;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Enums\ProviderEventStatus;
 use App\Services\AI\Helpers\ProviderEventRecorder;
-use App\Services\AI\Lifecycle\FallbackOrchestrator;
 use App\Services\AI\Lifecycle\GenerationRetentionGuard;
-use App\Services\AI\Lifecycle\ResultFinalizer;
-use App\Services\AI\Lifecycle\StateTransitionService;
 use App\Services\AI\ProviderDispatcher;
-use App\Services\AI\ProviderRegistry;
 use App\Services\Media\ProviderIdentifierLookup;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
@@ -30,11 +28,7 @@ final class Handle
     use AsAction;
 
     public function __construct(
-        private readonly ProviderRegistry $providerRegistry,
         private readonly ProviderDispatcher $providerDispatcher,
-        private readonly StateTransitionService $stateTransitionService,
-        private readonly ResultFinalizer $resultFinalizer,
-        private readonly FallbackOrchestrator $fallbackOrchestrator,
         private readonly ProviderEventRecorder $eventRecorder,
         private readonly GenerationRetentionGuard $guard,
     ) {}
@@ -61,32 +55,20 @@ final class Handle
             return;
         }
 
-        $event = null;
-
-        try {
-            $event = $this->beginProcessing($provider, $attempt, $envelope, $payloadHash);
-        } catch (Throwable) {
-            return;
+        if (! ProcessProviderWebhookEvent::hasDurableQueue()) {
+            throw MediaPipelineException::retryable();
         }
 
-        if ($event === null) {
-            return;
-        }
-
-        $eventId = (string) $event->getKey();
+        $persistedEventId = null;
 
         try {
-            $this->process($provider, $attempt, $envelope);
+            $this->beginProcessing($provider, $attempt, $envelope, $payloadHash, $persistedEventId);
         } catch (Throwable) {
-            if ($this->guard->activeRequest($requestId) !== null) {
-                $this->markFailedProcessing($eventId);
+            if ($persistedEventId !== null && $this->guard->activeRequest($requestId) !== null) {
+                $this->markFailedProcessing($persistedEventId);
             }
 
-            return;
-        }
-
-        if ($this->guard->activeRequest($requestId) !== null) {
-            $this->markAccepted($eventId);
+            throw MediaPipelineException::retryable();
         }
     }
 
@@ -102,12 +84,13 @@ final class Handle
         ImageGenerationAttemptRecord $attempt,
         ProviderWebhookEnvelopeData $envelope,
         string $payloadHash,
+        ?string &$persistedEventId = null,
     ): ?ImageGenerationProviderEvent {
         $requestId = (string) $attempt->request_id;
         $attemptId = (string) $attempt->getKey();
         $payload = $this->eventRecorder->sanitize($envelope->payload);
 
-        return DB::transaction(function () use ($provider, $requestId, $attemptId, $envelope, $payloadHash, $payload): ?ImageGenerationProviderEvent {
+        return DB::transaction(function () use ($provider, $requestId, $attemptId, $envelope, $payloadHash, $payload, &$persistedEventId): ?ImageGenerationProviderEvent {
             if ($this->guard->activeRequest($requestId, null, true) === null) {
                 return null;
             }
@@ -133,20 +116,29 @@ final class Handle
                 $claimed = ImageGenerationProviderEvent::query()
                     ->whereKey($existing->getKey())
                     ->whereIn('status', [
+                        ProviderEventStatus::Queued->value,
                         ProviderEventStatus::Processing->value,
                         ProviderEventStatus::FailedProcessing->value,
                     ])
                     ->update([
-                        'status' => ProviderEventStatus::Processing->value,
+                        'status' => ProviderEventStatus::Queued->value,
                         'processed_at' => null,
                         'updated_at' => now(),
                     ]);
 
-                return $claimed === 1 ? $existing->refresh() : null;
+                if ($claimed !== 1) {
+                    return null;
+                }
+
+                $event = $existing->refresh();
+                $persistedEventId = (string) $event->getKey();
+                $this->scheduleDispatch($persistedEventId);
+
+                return $event;
             }
 
             try {
-                return ImageGenerationProviderEvent::query()->create([
+                $event = ImageGenerationProviderEvent::query()->create([
                     'request_id' => $requestId,
                     'attempt_id' => $attemptId,
                     'provider' => $provider,
@@ -156,10 +148,24 @@ final class Handle
                     'payload_hash' => $payloadHash,
                     'payload' => $payload,
                     'processed_at' => null,
-                    'status' => ProviderEventStatus::Processing->value,
+                    'status' => ProviderEventStatus::Queued->value,
                 ]);
             } catch (UniqueConstraintViolationException) {
                 return null;
+            }
+
+            $persistedEventId = (string) $event->getKey();
+            $this->scheduleDispatch($persistedEventId);
+
+            return $event;
+        });
+    }
+
+    private function scheduleDispatch(string $eventId): void
+    {
+        DB::afterCommit(static function () use ($eventId): void {
+            if (! ProcessProviderWebhookEvent::dispatchDurably($eventId)) {
+                throw new \RuntimeException('Durable queue connection is required.');
             }
         });
     }
@@ -170,30 +176,21 @@ final class Handle
             return true;
         }
 
-        if ($event->status !== ProviderEventStatus::Processing->value) {
+        if (! in_array($event->status, [
+            ProviderEventStatus::Queued->value,
+            ProviderEventStatus::Processing->value,
+        ], true)) {
             return false;
         }
 
-        return $event->updated_at !== null && $event->updated_at->lessThanOrEqualTo(now()->subSeconds(60));
-    }
-
-    private function markAccepted(string $eventId): void
-    {
-        ImageGenerationProviderEvent::query()
-            ->whereKey($eventId)
-            ->where('status', ProviderEventStatus::Processing->value)
-            ->update([
-                'status' => ProviderEventStatus::Accepted->value,
-                'processed_at' => now(),
-                'updated_at' => now(),
-            ]);
+        return $event->updated_at !== null && $event->updated_at->lessThanOrEqualTo(now()->subSeconds(ProcessProviderWebhookEvent::PROCESSING_LEASE_SECONDS));
     }
 
     private function markFailedProcessing(string $eventId): void
     {
         ImageGenerationProviderEvent::query()
             ->whereKey($eventId)
-            ->where('status', ProviderEventStatus::Processing->value)
+            ->where('status', ProviderEventStatus::Queued->value)
             ->update([
                 'status' => ProviderEventStatus::FailedProcessing->value,
                 'processed_at' => now(),
@@ -267,39 +264,6 @@ final class Handle
         }
 
         return $active;
-    }
-
-    private function process(
-        string $provider,
-        ImageGenerationAttemptRecord $attempt,
-        ProviderWebhookEnvelopeData $envelope,
-    ): void {
-        $pair = $this->providerRegistry->resolveConcrete($attempt->model);
-        $lifecycleUpdate = $pair->modelDriver->interpretLifecyclePayload($envelope->payload, $attempt->request);
-
-        $attempt = $this->stateTransitionService->applyAttemptLifecycleUpdate($attempt, $lifecycleUpdate, 'webhook');
-
-        if (! $lifecycleUpdate->status->isTerminal()) {
-            return;
-        }
-
-        $attempt = $this->resultFinalizer->finalizeAttempt($attempt, $lifecycleUpdate);
-
-        $record = ImageGenerationRequestRecord::query()->find($attempt->request_id);
-        if ($record === null) {
-            return;
-        }
-
-        if ($lifecycleUpdate->status === GenerationStatus::Failed) {
-            $fallbackAttempt = $this->fallbackOrchestrator->executeFallback($attempt);
-            if ($fallbackAttempt === null) {
-                $this->resultFinalizer->finalizeRequestFromAttempt($record, $attempt);
-            }
-
-            return;
-        }
-
-        $this->resultFinalizer->finalizeRequestFromAttempt($record, $attempt);
     }
 
     private function callbackAttemptMatchesProviderIds(

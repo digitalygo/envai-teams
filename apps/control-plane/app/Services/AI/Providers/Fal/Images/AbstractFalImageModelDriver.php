@@ -395,6 +395,7 @@ abstract class AbstractFalImageModelDriver extends AbstractImageModelDriver
             return new LifecycleUpdateData(
                 status: $status,
                 failure: $this->normalizeFailure($payload, $record),
+                providerConfirmedFailure: $status === GenerationStatus::Failed,
             );
         }
 

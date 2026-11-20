@@ -313,6 +313,14 @@ The canonical image response DTO and Resource must be consistent with the reques
 - Public responses must never claim a canonical `format` that does not match the actual emitted binary payload after any conversion.
 - Persisted generated-file artifacts must match the public canonical `format` after any required conversion.
 
+### Generation status correlation proof
+
+By explicit developer approval on 20 November 2026, the authenticated project-scoped generation status GET may expose `idempotency_key_hash`: an optional read-only 64-character lowercase hexadecimal SHA-256 of the original `Idempotency-Key` header. This is a hash of the caller's random request nonce, never a prompt or content hash. Use the existing stored value, omit missing or non-canonical legacy values, and preserve the existing two-hour retention, key authorization, project isolation and purge boundary. The raw key is never exposed.
+
+This field lets a server-side consumer verify an unbound callback candidate against its original frozen intent without replaying a paid request. A signed callback destination, matching model and time window alone are not sufficient attribution. The consumer must retrieve the proof through the native authenticated GET and compare it in constant time; a value supplied in a callback body is not authoritative.
+
+Do not add this field to provider payloads, outbound webhook payloads, browser-facing Envai resources or logs. The field does not change request fields, provider selection, prices, wallet rules or the generation clock. Synchronize the canonical OpenAPI and documentation copies and verify correct emission, omission, project isolation and raw-key non-disclosure.
+
 ### Migration requirement for current bootstrap endpoint
 
 - The current dry-run test endpoint may keep `model_code` and `files` while it remains a test-only bootstrap route.
@@ -428,6 +436,8 @@ The canonical image response DTO and Resource must be consistent with the reques
 - [ ] Public responses expose canonical fields and never leak provider-specific request or response names.
 - [ ] `flux/flux-tools/outpainting-v1`, `flux/flux-tools/erase-v1`, `flux/flux-tools/vto-v1`, and `flux/flux-pro-1.0-fill` remain disabled from the public model catalog and production routing until paired-field runtime handling is implemented and verified.
 - [ ] The first real provider-backed image endpoint uses `model` and canonical image-input fields, not the bootstrap aliases `model_code` and `files`.
+- [ ] The authenticated status GET exposes a canonical stored `idempotency_key_hash` only inside the existing project and retention boundaries, omits absent or malformed legacy values, and never reveals the raw key.
+- [ ] The optional proof is documented identically in both OpenAPI copies and is not added to provider payloads, outbound webhook bodies or logs.
 
 ## Constraints / Non-goals
 

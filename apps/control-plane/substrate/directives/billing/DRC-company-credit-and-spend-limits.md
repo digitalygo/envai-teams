@@ -128,6 +128,34 @@ No new role is created. The tenancy permission matrix gains the financial operat
 - No persistent per-generation financial ledger, hash, or replacement opaque identifier exists. A permanent per-generation journal, even without its identifier, is forbidden.
 - Unknown holds on media are never auto-released as a side effect of purge. Purge is never delayed to reconstruct a bill.
 
+### Version-pinned fallback image generation financial policy
+
+By explicit user approval on 20 November 2026, a narrow financial scope exception (`verified-fallback-v1`) applies only to newly accepted, version-pinned image fallback generations that execute at least two total attempts. It is not a general waiver for AI or media work, and it is strictly non-retroactive: legacy unmarked operations and the three historical unknown-cost holds remain untouched.
+
+- **Customer charge vs. supplier cost**: the customer is billed the exact `decimal:12` sum of verified priced attempt costs (including priced failed attempts) under 1:1 USD-to-EUR numeric parity with no FX and no margin. Any unpriced attempt that is a certain provider-confirmed failure or a trusted explicit upstream rejection is absorbed by the application with `unknown` supplier source provenance (never `0` as a supplier cost) and is not held against the customer. Original supplier amounts and currencies are retained unchanged.
+- **Non-absorbed outcomes**: ambiguous or uncertain outcomes (transport errors, timeouts, unusable 2xx responses, cancellations), unpriced successes, missing prices with a known unsupported currency, and direct or single-attempt non-fallback generations are never absorbed; they keep the normal unknown-hold or normal settlement rules. A generic failure status alone never classifies an attempt as free.
+- **Frozen absorbed set**: the set of absorbed failed unpriced attempts is frozen server-side before first settlement. If supplier prices arrive later for those absorbed attempts, they are never retroactively charged to the customer; supplier accounting and `unknown` source counters remain accurate.
+- **Server-owned policy pin**: policy pinning (`verified-fallback-v1`) and absorption state live in private server-owned metadata (`usage` / `price_breakdown`) recorded at new acceptance only, never in client-supplied fields. Unknown, malformed, or unsupported policy versions fail closed.
+- **Native status contract and privacy**: the existing status `GET` `billing` object retains its original source provenance, amount, and currency (`cost_usd` is `null` when unknown). When applicable, it exposes an optional `billing.customer_charge` object with:
+  - `version`: `'verified-fallback-v1'`
+  - `scope`: `'verified_components'`
+  - `provenance`: `'priced'`
+  - `amount`: non-negative `decimal:12` sum of verified priced attempt costs
+  - `currency`: `'USD'` or `'EUR'`
+  - `currency_kind`: `'currency'`
+  - `observation_unit`: `'generation'`
+  - `cost_category`: `'image_generation'`
+  - `attempts_total`: integer `>= 2`
+  - `submitted_attempts`: integer `>= 1` and not greater than `attempts_total`
+  - `priced_attempts`: integer `>= 0`
+  - `absorbed_unknown_failed_attempts`: integer `>= 1`
+  - `unresolved_attempts`: `0`
+  - `absorption_frozen`: `true`
+  - `source_cost_provenance`: `'unknown'`, `'partial'`, or `'known'` (implementations may match original provenance `priced` or `unknown` where applicable)
+  - Counter invariant: `priced_attempts + absorbed_unknown_failed_attempts == submitted_attempts`, with at least 2 total attempts for fallback.
+  - No attempt IDs, prompt or media content, or credentials may appear in `billing.customer_charge`.
+- **Source binding and aggregates**: `SourceBinding` money settlement consumes the verified `billing.customer_charge` policy evidence when present. Original `MediaSource` aggregates are never converted to known and preserve their `unknown` observation counters, while `BillingMediaAggregate` (or existing JSON storage, without forcing a new schema) can track the separate customer-charged amount. No permanent per-generation financial evidence or retention extension is added, and existing idempotency, tenancy, fences, and native SDK-only transport rules remain intact.
+
 ### ATP v3 events and HTTP error
 
 - Two new additive v3 event types: `billing.limit_reached` (scope `project` or `api_key`, currency EUR, nullable `reset_at`) and `billing.credit_exhausted` (company credit unavailable). Reasons distinguish a truly exhausted balance, temporarily reserved funds, and credit that is positive but insufficient for the next step, and never claim a false balance.
@@ -225,6 +253,8 @@ No new role is created. The tenancy permission matrix gains the financial operat
 - [ ] Reads, SSE, and Stop remain available at zero credit, and no payload leaks sibling balances or provider cost.
 - [ ] The gateway has no money grants, uses only the dedicated HMAC source-bound channel, and fails closed on any unbound call.
 - [ ] Media keeps no per-generation financial record after purge, only the allowed aggregate.
+- [ ] Version-pinned fallback image generations (`verified-fallback-v1`, at least two attempts) separate `billing.customer_charge` (verified priced attempt sum at `decimal:12` 1:1 USD/EUR parity, `unresolved_attempts: 0`, `absorption_frozen: true`, `priced_attempts + absorbed_unknown_failed_attempts == submitted_attempts`, no attempt IDs/content/credentials) from original `billing` supplier cost/provenance (`cost_usd` `null` when unknown), while `MediaSource` unknown observation counters remain unconverted and `BillingMediaAggregate` tracks customer-charged amounts separately.
+- [ ] Legacy unmarked image operations, direct non-fallback generations, and the three historical unknown-cost holds remain untouched and non-retroactive; ambiguous, uncertain, cancelled, unpriced-success, and unsupported-currency outcomes are never absorbed and retain unknown holds, and frozen absorbed attempts are never retroactively charged to the customer if supplier prices arrive later.
 - [ ] `events-v2.json` is unchanged and the feature is off by default until explicit configuration.
 - [ ] Bounded local demo activation (`envai-console-demo-20261022`, prepared in `/home/lorenzo/.cache/envai-demo-billing-20261030` and not yet promoted) backs up the two preserved demo databases (`console_demo` and `envai_fake_filesystem`, never the disposable Pest `testing` database) and records only backup targets and PDO/database snapshot metadata (not dump content) first, runs only the two incremental billing migrations with zero provider or payment calls, and preserves all existing users, passwords, roles, permissions, projects, keys, cache/queue/HMAC worker settings, and data without reset, reseed, or free credit.
 - [ ] Postflight on an activated local demo confirms Laravel (`billing.enabled`) and Go (`BILLING_ENABLED`) gates are enabled together while shipped defaults outside the demo remain `false`, unfunded companies with automatic top-up off receive typed `402` on new paid work while reads, SSE, and Stop continue to work, and enabling `billing_payments.enabled` in test mode (`livemode = false`) leaves payment readiness false (`enabled: true` and `payments_configured: false` in the wallet JSON) until Stripe test secrets, `stripe.tax_code`, and return URLs are supplied.

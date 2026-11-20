@@ -3,12 +3,14 @@
 declare(strict_types=1);
 
 use App\Actions\v1\Image\Generate;
+use App\Jobs\AI\ProcessProviderWebhookEvent;
 use App\Jobs\AI\SubmitSynchronousImageGeneration;
 use App\Models\ApiKey;
 use App\Models\Company;
 use App\Models\MediaStorageObject;
 use App\Models\Project;
 use App\Services\AI\Data\Requests\ImageGenerationRequestData;
+use App\Services\AI\Lifecycle\ProviderWebhookProcessor;
 use App\Services\Media\GenerationPurgeService;
 use App\Services\Media\MediaClock;
 use App\Services\Media\MediaObjectJournal;
@@ -20,6 +22,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use Tests\Support\ConcurrentDatabaseWorker;
 
 beforeEach(function (): void {
     $base = config('database.connections.pgsql');
@@ -518,4 +521,167 @@ it('rejects generation admission after the reclaimer claims and removes the expi
     Bus::assertNotDispatched(SubmitSynchronousImageGeneration::class);
     expect($this->secondary->table('image_generation_requests')->where('id', 'like', 'igr_conc%')->count())->toBe(0);
     expect($this->secondary->table('image_uploads')->where('id', $uploadId)->value('request_id'))->toBeNull();
+});
+
+it('serializes ProcessProviderWebhookEvent claims across two independent connections', function (): void {
+    $requestId = concurrentId('igr_');
+    $attemptId = concurrentId('iga_');
+    $eventId = concurrentId('ipe_');
+    $this->ownedRequestIds[] = $requestId;
+    $this->ownedAttemptIds[] = $attemptId;
+    $this->ownedProviderEventIds[] = $eventId;
+
+    $this->secondary->table('image_generation_requests')->insert([
+        'id' => $requestId,
+        'project_id' => (string) $this->mediaProject->getKey(),
+        'api_key_id' => (string) $this->mediaApiKey->getKey(),
+        'model' => 'google/nano-banana-2',
+        'provider' => 'replicate',
+        'provider_driver' => 'App\\Services\\AI\\Providers\\Replicate\\ReplicateProviderDriver',
+        'model_driver' => 'App\\Services\\AI\\Providers\\Replicate\\Images\\NanoBanana2',
+        'status' => 'processing',
+        'current_attempt_id' => $attemptId,
+        'submitted_at' => now(),
+        'created_at' => now(),
+        'updated_at' => now(),
+        'expires_at' => now()->addHours(2),
+    ]);
+
+    $this->secondary->table('image_generation_attempts')->insert([
+        'id' => $attemptId,
+        'request_id' => $requestId,
+        'attempt_number' => 1,
+        'provider' => 'replicate',
+        'model' => 'replicate/google/nano-banana-2',
+        'canonical_model' => 'google/nano-banana-2',
+        'provider_driver' => 'App\\Services\\AI\\Providers\\Replicate\\ReplicateProviderDriver',
+        'model_driver' => 'App\\Services\\AI\\Providers\\Replicate\\Images\\NanoBanana2',
+        'status' => 'submitted',
+        'submitted_at' => now(),
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+
+    $this->secondary->table('image_generation_provider_events')->insert([
+        'id' => $eventId,
+        'request_id' => $requestId,
+        'attempt_id' => $attemptId,
+        'provider' => 'replicate',
+        'event_kind' => 'webhook',
+        'payload_hash' => 'conc-claim-hash',
+        'payload' => json_encode(['id' => 'job-conc', 'status' => 'failed', 'error' => 'boom'], JSON_THROW_ON_ERROR),
+        'status' => 'queued',
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+
+    DB::setDefaultConnection('pgsql_secondary');
+    (new ProcessProviderWebhookEvent($eventId))->handle(app(ProviderWebhookProcessor::class));
+
+    DB::setDefaultConnection('pgsql_tertiary');
+    (new ProcessProviderWebhookEvent($eventId))->handle(app(ProviderWebhookProcessor::class));
+
+    expect($this->tertiary->table('image_generation_provider_events')->where('id', $eventId)->value('status'))->toBe('accepted')
+        ->and($this->tertiary->table('image_generation_requests')->where('id', $requestId)->value('status'))->toBe('failed')
+        ->and($this->tertiary->table('media_billing_aggregates')->where('project_id', (string) $this->mediaProject->getKey())->where('api_key_id', (string) $this->mediaApiKey->getKey())->value('unknown_observations'))->toBe(1);
+
+    $this->secondary->table('media_billing_aggregates')
+        ->where('project_id', (string) $this->mediaProject->getKey())
+        ->where('api_key_id', (string) $this->mediaApiKey->getKey())
+        ->delete();
+});
+
+it('claims a webhook in top-down order without deadlocking a callback that holds the request lock', function (): void {
+    $requestId = concurrentId('igr_');
+    $attemptId = concurrentId('iga_');
+    $eventId = concurrentId('ipe_');
+    $this->ownedRequestIds[] = $requestId;
+    $this->ownedAttemptIds[] = $attemptId;
+    $this->ownedProviderEventIds[] = $eventId;
+
+    $this->secondary->table('image_generation_requests')->insert([
+        'id' => $requestId,
+        'project_id' => (string) $this->mediaProject->getKey(),
+        'api_key_id' => (string) $this->mediaApiKey->getKey(),
+        'model' => 'google/nano-banana-2',
+        'provider' => 'replicate',
+        'provider_driver' => 'App\\Services\\AI\\Providers\\Replicate\\ReplicateProviderDriver',
+        'model_driver' => 'App\\Services\\AI\\Providers\\Replicate\\Images\\NanoBanana2',
+        'status' => 'processing',
+        'current_attempt_id' => $attemptId,
+        'submitted_at' => now(),
+        'created_at' => now(),
+        'updated_at' => now(),
+        'expires_at' => now()->addHours(2),
+    ]);
+
+    $this->secondary->table('image_generation_attempts')->insert([
+        'id' => $attemptId,
+        'request_id' => $requestId,
+        'attempt_number' => 1,
+        'provider' => 'replicate',
+        'model' => 'replicate/google/nano-banana-2',
+        'canonical_model' => 'google/nano-banana-2',
+        'provider_driver' => 'App\\Services\\AI\\Providers\\Replicate\\ReplicateProviderDriver',
+        'model_driver' => 'App\\Services\\AI\\Providers\\Replicate\\Images\\NanoBanana2',
+        'status' => 'submitted',
+        'submitted_at' => now(),
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+
+    $this->secondary->table('image_generation_provider_events')->insert([
+        'id' => $eventId,
+        'request_id' => $requestId,
+        'attempt_id' => $attemptId,
+        'provider' => 'replicate',
+        'event_kind' => 'webhook',
+        'payload_hash' => 'conc-lock-order-hash',
+        'payload' => json_encode(['id' => 'job-conc-lock', 'status' => 'failed', 'error' => 'boom'], JSON_THROW_ON_ERROR),
+        'status' => 'queued',
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+
+    $workers = [];
+
+    try {
+        $this->tertiary->beginTransaction();
+        $lockedRequest = $this->tertiary->table('image_generation_requests')->where('id', $requestId)->lockForUpdate()->first();
+        expect($lockedRequest)->not->toBeNull();
+
+        $worker = ConcurrentDatabaseWorker::start([
+            'operation' => 'webhook-claim',
+            'event_id' => $eventId,
+        ]);
+        $workers[] = $worker;
+        ConcurrentDatabaseWorker::waitForLockWaiters([$worker]);
+
+        $lockedAttempt = $this->tertiary->table('image_generation_attempts')->where('id', $attemptId)->lockForUpdate()->first();
+        $lockedEvent = $this->tertiary->table('image_generation_provider_events')->where('id', $eventId)->lockForUpdate()->first();
+
+        expect($lockedAttempt)->not->toBeNull()
+            ->and($lockedEvent)->not->toBeNull();
+
+        $this->tertiary->commit();
+        $worker->wait();
+
+        expect($worker->exitCode())->toBe(0)
+            ->and($worker->result())->toBe('success')
+            ->and($this->tertiary->table('image_generation_provider_events')->where('id', $eventId)->value('status'))->toBe('accepted')
+            ->and($this->tertiary->table('image_generation_requests')->where('id', $requestId)->value('status'))->toBe('failed');
+    } finally {
+        foreach ($workers as $worker) {
+            $worker->cleanup();
+        }
+
+        if ($this->tertiary->transactionLevel() > 0) {
+            $this->tertiary->rollBack();
+        }
+
+        $this->secondary->table('media_billing_aggregates')
+            ->where('project_id', (string) $this->mediaProject->getKey())
+            ->where('api_key_id', (string) $this->mediaApiKey->getKey())
+            ->delete();
+    }
 });

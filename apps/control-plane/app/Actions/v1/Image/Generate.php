@@ -21,6 +21,7 @@ use App\Services\AI\ProviderReadinessService;
 use App\Services\AI\ProviderRegistry;
 use App\Services\AI\Routing\ImageRouter;
 use App\Services\Billing\BillingException;
+use App\Services\Billing\FallbackBillingPolicy;
 use App\Services\Billing\Integration\BillingIntegrationService;
 use App\Services\Media\ImageGenerationIdempotency;
 use App\Services\Media\MediaBillingAggregateService;
@@ -142,6 +143,9 @@ final class Generate
                 $record->routing_score = $routingDecision->score;
                 $record->routing_snapshot = $routingDecision->snapshot;
                 $record->effective_payload = $normalized;
+                $record->price_breakdown = [
+                    FallbackBillingPolicy::POLICY_KEY => FallbackBillingPolicy::initialPin(),
+                ];
                 $record->created_at = $t0;
                 $record->expires_at = $expiresAt;
 
