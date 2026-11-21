@@ -313,10 +313,27 @@ class TestMediaToolProvisioning(unittest.TestCase):
 
     def test_workflow_provisioning_step_uses_no_network_when_tools_are_adequate(self):
         self.install_tools()
+        docker_log = self.root / "docker.log"
+        docker_stub = self.bin / "docker"
+        docker_stub.write_text(
+            shell_script((
+                f"printf '%s\\n' \"$*\" >> '{docker_log}'",
+                "if [ \"$1\" = \"exec\" ]; then",
+                "  shift",
+                "  shift",
+                "  exec \"$@\"",
+                "fi",
+                "exit 64",
+            )),
+            encoding="utf-8",
+        )
+        docker_stub.chmod(0o755)
+        environment = self.environment()
+        environment["CI_CONTAINER_NAME"] = "envai-ci-phpunit-test"
         completed = subprocess.run(
             ["/bin/sh", "-c", provisioning_step_command()],
             cwd=APP,
-            env=self.environment(),
+            env=environment,
             capture_output=True,
             text=True,
         )
@@ -326,11 +343,15 @@ class TestMediaToolProvisioning(unittest.TestCase):
             msg=completed.stdout + completed.stderr,
         )
         self.assert_no_apt()
+        self.assertIn(
+            "exec envai-ci-phpunit-test python3 ../../.github/scripts/provision-media-tools.py --check",
+            docker_log.read_text(encoding="utf-8"),
+        )
 
     def test_workflow_step_calls_checked_helper_and_preserves_phpunit_gate(self):
         self.assertEqual(
             provisioning_step_command(),
-            "python3 ../../.github/scripts/provision-media-tools.py",
+            'docker exec "$CI_CONTAINER_NAME" python3 ../../.github/scripts/provision-media-tools.py --check',
         )
         workflow = WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("name: Provision audio and PDF conversion tools", workflow)
