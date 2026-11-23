@@ -217,6 +217,79 @@ it('projects the three managed wiki folders without storage reads, paid work or 
     Http::assertNothingSent();
 });
 
+function fakeManagedInventoryFailure(mixed $body, int $status): void
+{
+    config()->set('wiki.ffs.base_url', 'http://vfs.test');
+    config()->set('wiki.ffs.namespace', 'envai');
+    config()->set('wiki.ffs.service_token', 'test-ffs-token');
+    app()->instance(ManagedFilesystem::class, new ManagedFilesystem);
+    Http::fake(['http://vfs.test/v1/managed/envai/*/inventory*' => Http::response($body, $status)]);
+}
+
+it('opens empty managed wiki folders before the storage scope is registered', function (): void {
+    [$user, $workspace] = WikiFixtures::humanTenant();
+    fakeManagedInventoryFailure(['error' => ['code' => 'not_found', 'message' => 'scope not found']], 404);
+
+    managedWikiGet($this, $user, $workspace, '/wiki/raw')
+        ->assertOk()
+        ->assertJsonPath('data.path', 'wiki/raw')
+        ->assertJsonPath('data.entries', [])
+        ->assertJsonPath('data.wiki_sources', []);
+
+    managedWikiGet($this, $user, $workspace, '/wiki/artifacts')
+        ->assertOk()
+        ->assertJsonPath('data.path', 'wiki/artifacts')
+        ->assertJsonPath('data.entries', []);
+
+    $pending = WikiFixtures::source($workspace, [
+        'lifecycle' => 'uploaded',
+        'conversion_status' => 'queued',
+        'indexing_status' => 'pending_conversion',
+        'ffs_handle' => null,
+        'ffs_revision' => null,
+        'ffs_checksum' => null,
+    ]);
+
+    managedWikiGet($this, $user, $workspace, '/wiki/raw')
+        ->assertOk()
+        ->assertJsonPath('data.entries', [])
+        ->assertJsonCount(1, 'data.wiki_sources')
+        ->assertJsonPath('data.wiki_sources.0.file_id', $pending->id)
+        ->assertJsonPath('data.wiki_sources.0.path', null);
+
+    managedWikiGet($this, $user, $workspace, '/wiki/'.$pending->canonical_raw_path)
+        ->assertNotFound()
+        ->assertJsonPath('error.type', 'source_unavailable');
+
+    Http::assertSentCount(3);
+});
+
+it('keeps a missing managed inventory visible when the catalog has readable content', function (): void {
+    [$user, $workspace] = WikiFixtures::humanTenant();
+    managedWikiSource($workspace, $this->filesystem);
+    managedWikiArtifact($workspace, $this->filesystem);
+    fakeManagedInventoryFailure(['error' => ['code' => 'not_found', 'message' => 'scope not found']], 404);
+
+    foreach (['raw', 'artifacts'] as $folder) {
+        managedWikiGet($this, $user, $workspace, '/wiki/'.$folder)
+            ->assertNotFound()
+            ->assertJsonPath('error.type', 'not_found');
+    }
+
+    Http::assertSentCount(2);
+});
+
+it('does not treat a missing storage API route as an unregistered wiki scope', function (): void {
+    [$user, $workspace] = WikiFixtures::humanTenant();
+    fakeManagedInventoryFailure('404 page not found', 404);
+
+    managedWikiGet($this, $user, $workspace, '/wiki/raw')
+        ->assertNotFound()
+        ->assertJsonPath('error.type', 'storage_unavailable');
+
+    Http::assertSentCount(1);
+});
+
 it('lists raw sources with functional metadata and real file descriptors only for non-withdrawn RAW', function (): void {
     [$user, $workspace] = WikiFixtures::humanTenant();
     $raw = managedWikiSource($workspace, $this->filesystem, 'raw', '# Raw');
