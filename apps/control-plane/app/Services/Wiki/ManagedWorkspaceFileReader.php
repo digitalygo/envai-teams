@@ -583,7 +583,9 @@ class ManagedWorkspaceFileReader
             $cursor = $next;
         }
 
-        return $documents;
+        return $kind === 'raw'
+            ? array_filter($documents, fn (array $stored): bool => str_starts_with($stored['path'], 'raw/'))
+            : $documents;
     }
 
     private function assertInventoryPage(array $page): void
@@ -610,13 +612,13 @@ class ManagedWorkspaceFileReader
         }
 
         $path = $stored['path'] ?? null;
-        $prefix = $kind === 'artifact' ? 'artifacts/' : 'raw/';
+        $prefixes = $kind === 'artifact' ? ['artifacts/'] : ['inbox/', 'raw/', 'outbox/'];
 
         if (
             ! is_string($stored['handle'] ?? null)
             || $stored['handle'] === ''
             || ! is_string($path)
-            || ! str_starts_with($path, $prefix)
+            || ! array_any($prefixes, fn (string $prefix): bool => str_starts_with($path, $prefix))
             || ! str_ends_with($path, '.md')
             || str_contains($path, '..')
             || str_contains($path, '\\')

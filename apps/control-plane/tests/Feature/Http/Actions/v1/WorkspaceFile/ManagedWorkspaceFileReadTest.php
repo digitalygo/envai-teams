@@ -50,17 +50,16 @@ function managedWikiDocument(string $path, string $content, string $kind = 'raw'
     ], $overrides);
 }
 
-function managedWikiSource(Workspace $workspace, MemoryManagedFilesystem $filesystem, string $lifecycle = 'raw', string $content = '# Managed', array $overrides = []): WikiSourceLike
+function managedWikiSource(Workspace $workspace, MemoryManagedFilesystem $filesystem, string $lifecycle = 'raw', string $content = '# Managed', array $overrides = [], string $physicalFolder = 'raw'): WikiSourceLike
 {
     $source = WikiFixtures::source($workspace, array_merge([
         'lifecycle' => $lifecycle,
         'conversion_status' => 'completed',
         'indexing_status' => $lifecycle === 'raw' ? 'processed' : 'pending',
     ], $overrides));
-    $path = 'raw/'.$source->id.'.md';
-    $document = managedWikiDocument($path, $content);
+    $document = managedWikiDocument($physicalFolder.'/'.$source->id.'.md', $content);
     $source->update([
-        'canonical_raw_path' => $path,
+        'canonical_raw_path' => 'raw/'.$source->id.'.md',
         'ffs_handle' => $document['handle'],
         'ffs_revision' => $document['revision'],
         'ffs_checksum' => $document['checksum'],
@@ -361,6 +360,103 @@ it('lists raw sources with functional metadata and real file descriptors only fo
     ]);
     expect($entry['wiki'])->toHaveKeys(['created_at', 'updated_at']);
     expect($entry)->not->toHaveKey('content');
+    Http::assertNothingSent();
+});
+
+it('lists only metadata before any converted inbox source has been published', function (): void {
+    [$user, $workspace] = WikiFixtures::humanTenant();
+    $inbox = managedWikiSource($workspace, $this->filesystem, 'inbox', physicalFolder: 'inbox');
+    managedWikiInventoryPage($this->filesystem, 'raw', '', [$inbox->document]);
+
+    managedWikiGet($this, $user, $workspace, '/wiki/raw')
+        ->assertOk()
+        ->assertJsonPath('data.entries', [])
+        ->assertJsonCount(1, 'data.wiki_sources')
+        ->assertJsonPath('data.wiki_sources.0.file_id', $inbox->id)
+        ->assertJsonPath('data.wiki_sources.0.lifecycle', 'inbox')
+        ->assertJsonPath('data.wiki_sources.0.path', null)
+        ->assertJsonPath('data.wiki_sources.0.canonical_raw_path', null);
+
+    foreach ([$inbox->document['path'], $inbox->canonical_raw_path] as $path) {
+        managedWikiGet($this, $user, $workspace, '/wiki/'.$path)->assertNotFound();
+        managedWikiDownload($this, $user, $workspace, '/wiki/'.$path)->assertNotFound();
+    }
+    Http::assertNothingSent();
+});
+
+it('counts inbox and outbox documents across inventory pages without making them public RAW', function (): void {
+    [$user, $workspace] = WikiFixtures::humanTenant();
+    $inbox = managedWikiSource($workspace, $this->filesystem, 'inbox', physicalFolder: 'inbox');
+    $raw = managedWikiSource($workspace, $this->filesystem, 'raw');
+    $outbox = managedWikiSource($workspace, $this->filesystem, 'outbox', overrides: ['withdrawn_at' => now()], physicalFolder: 'outbox');
+    $orphan = managedWikiDocument('raw/orphan.md', '# Unbound');
+    managedWikiInventoryPage($this->filesystem, 'raw', '', [$inbox->document, $raw->document], 4, 4, false, 'page-2');
+    managedWikiInventoryPage($this->filesystem, 'raw', 'page-2', [$outbox->document, $orphan], 4, 4);
+
+    $response = managedWikiGet($this, $user, $workspace, '/wiki/raw')
+        ->assertOk()
+        ->assertJsonCount(1, 'data.entries')
+        ->assertJsonPath('data.entries.0.path', $raw->canonical_raw_path)
+        ->assertJsonCount(2, 'data.wiki_sources');
+    expect(array_column($response->json('data.wiki_sources'), 'file_id'))->toContain($inbox->id)->toContain($raw->id)->not->toContain($outbox->id);
+    expect($this->filesystem->inventoryRequests)->toHaveCount(2);
+
+    managedWikiGet($this, $user, $workspace, '/wiki/'.$outbox->document['path'])->assertNotFound();
+    managedWikiDownload($this, $user, $workspace, '/wiki/'.$outbox->document['path'])->assertNotFound();
+    Http::assertNothingSent();
+});
+
+it('enforces completeness, uniqueness, validity and entry budgets for hidden inventory rows', function (string $scenario, int $status, string $error): void {
+    [$user, $workspace] = WikiFixtures::humanTenant();
+    $inbox = managedWikiSource($workspace, $this->filesystem, 'inbox', physicalFolder: 'inbox');
+    $rows = match ($scenario) {
+        'malformed' => [array_replace($inbox->document, ['path' => 'inbox/../other.md'])],
+        'wrong_kind' => [array_replace($inbox->document, ['kind' => 'artifact'])],
+        'duplicate' => [$inbox->document],
+        'missing' => [],
+        'budget' => [managedWikiDocument('outbox/second.md', '# Hidden')],
+    };
+    if ($scenario === 'budget') {
+        config()->set('wiki.public_listing.max_entries', 1);
+    }
+    managedWikiInventoryPage($this->filesystem, 'raw', '', [$inbox->document], 4, 2, false, 'page-2');
+    managedWikiInventoryPage($this->filesystem, 'raw', 'page-2', $rows, 4, 2);
+
+    managedWikiGet($this, $user, $workspace, '/wiki/raw')
+        ->assertStatus($status)
+        ->assertJsonPath('error.type', $error)
+        ->assertJsonMissingPath('data.entries');
+    Http::assertNothingSent();
+})->with([
+    ['malformed', 503, 'malformed_storage_response'],
+    ['wrong_kind', 503, 'malformed_storage_response'],
+    ['duplicate', 409, 'inventory_cursor_conflict'],
+    ['missing', 503, 'incomplete_inventory'],
+    ['budget', 503, 'wiki_listing_budget_exceeded'],
+]);
+
+it('fails closed when a published source is bound to a nonpublic document', function (string $folder, bool $corruptCanonicalPath): void {
+    [$user, $workspace] = WikiFixtures::humanTenant();
+    $source = managedWikiSource($workspace, $this->filesystem, 'raw', physicalFolder: $folder);
+    if ($corruptCanonicalPath) {
+        $source->source->update(['canonical_raw_path' => $source->document['path']]);
+    }
+    managedWikiInventoryPage($this->filesystem, 'raw', '', [$source->document]);
+
+    managedWikiGet($this, $user, $workspace, '/wiki/raw')
+        ->assertServiceUnavailable()
+        ->assertJsonPath('error.type', 'storage_identity_mismatch')
+        ->assertJsonMissingPath('data.wiki_sources');
+    Http::assertNothingSent();
+})->with(['inbox', 'outbox'])->with([true, false]);
+
+it('does not accept a raw lifecycle namespace in artifact inventory', function (): void {
+    [$user, $workspace] = WikiFixtures::humanTenant();
+    managedWikiInventoryPage($this->filesystem, 'artifact', '', [managedWikiDocument('inbox/wrong.md', '# Wrong', 'artifact')]);
+
+    managedWikiGet($this, $user, $workspace, '/wiki/artifacts')
+        ->assertServiceUnavailable()
+        ->assertJsonPath('error.type', 'malformed_storage_response');
     Http::assertNothingSent();
 });
 
