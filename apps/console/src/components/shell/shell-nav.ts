@@ -4,6 +4,7 @@ export type ManagementNavItemId =
   | 'panoramica'
   | 'attivita'
   | 'eventi'
+  | 'immagini'
   | 'team'
   | 'agenti'
   | 'skills'
@@ -33,6 +34,7 @@ export const managementNavGroups: readonly ManagementNavGroup[] = [
       { id: 'panoramica', href: '/dashboard' },
       { id: 'attivita', href: '/activity' },
       { id: 'eventi', href: '/events' },
+      { id: 'immagini', href: '/images' },
       { id: 'team', href: '/team' },
       { id: 'agenti', href: '/agents' },
       { id: 'skills', href: '/skills' },

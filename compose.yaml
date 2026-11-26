@@ -363,6 +363,8 @@ services:
             context: ./apps/console
             dockerfile: ../../Dockerfile.console
             target: console-runtime
+            args:
+                NEXT_PUBLIC_IMAGE_NOTIFICATIONS_ENABLED: "${NEXT_PUBLIC_IMAGE_NOTIFICATIONS_ENABLED:-false}"
         image: envai-console:local
         user: "65534:65534"
         working_dir: /srv

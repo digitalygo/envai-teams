@@ -222,6 +222,17 @@ Two limits matter:
 - The console image is built by CI and by `make console-image`, but it is not published. `.github/workflows/docker-publish.yml` builds and scans exactly three existing components (control-plane, execution-plane, and edge), and no registry publish exists for the console.
 - Having the workflow in the repository does not mean it has passed on GitHub. Local verification does not replace a GitHub run, and the workflow only counts as green after it runs on a pushed branch.
 
+### Build-time image notification flag
+
+`NEXT_PUBLIC_IMAGE_NOTIFICATIONS_ENABLED` is wired as a non-secret build argument only on the `console-build` stage of `Dockerfile.console` (default `false`) and passed explicitly from `compose.yaml` (`${NEXT_PUBLIC_IMAGE_NOTIFICATIONS_ENABLED:-false}`). The `console-tooling` and `console-e2e` targets do not receive it, keeping mocked unit and Playwright tests isolated.
+
+Because Next.js static export (`output: 'export'`) inlines `NEXT_PUBLIC_*` values at build time, changing this flag requires rebuilding the static bundle and console image (`make console-image` or `compose build console`) before serving. Keep `NEXT_PUBLIC_IMAGE_NOTIFICATIONS_ENABLED=false` on local HTTP stacks (`resolvePlatformWebhook` also disables platform webhook URLs when the browser origin is not `https:`).
+
+Operator checks before enabling `NEXT_PUBLIC_IMAGE_NOTIFICATIONS_ENABLED=true` on a public HTTPS deployment:
+
+- Run control-plane database migrations (`make migrate` or `php artisan migrate`) and rebuild the console image before serving.
+- Verify that the same-origin public HTTPS fixed callback path `/api/v1/atp/v3/image-generations/notifications` routes through the edge proxy to the execution-plane worker and returns `204` (`No Content`) on `POST` without needing an actual external provider call.
+
 ## Change checklist
 
 Before you finish a console change, run `console-lint`, `console-formatcheck`, `console-typecheck`, `console-test`, `console-build`, and `console-e2e`, plus `test-edge` when you touch `Dockerfile.console`, the edge `Caddyfile`, or routing. For documentation-only changes, tests and coverage are N/A: run `markdownlint`, check link targets, and run `git diff --check`.

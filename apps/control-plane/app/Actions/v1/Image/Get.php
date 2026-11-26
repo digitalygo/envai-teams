@@ -25,6 +25,12 @@ final class Get
 
     public function asController(Request $request): JsonResponse
     {
+        $requireEncryption = $request->query('require_encryption') === '1';
+
+        if ($requireEncryption && config('envai.media.encryption_enabled') !== true) {
+            abort(404);
+        }
+
         $projectId = app(ProjectContext::class)->projectId();
         $id = $request->route('record');
         \assert(is_string($id));
@@ -62,7 +68,13 @@ final class Get
             abort(404);
         }
 
-        return response()->json($materialized);
+        $response = response()->json($materialized);
+
+        if ($requireEncryption) {
+            $response->header('Cache-Control', 'private, no-store');
+        }
+
+        return $response;
     }
 
     private function assertGenerationKey(string $requestId): void

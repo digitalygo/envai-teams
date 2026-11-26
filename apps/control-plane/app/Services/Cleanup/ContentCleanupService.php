@@ -16,6 +16,7 @@ final class ContentCleanupService
     public function __construct(
         private readonly WorkspaceContentCleanup $workspaceCleanup,
         private readonly MediaProjectCleanup $mediaCleanup,
+        private readonly ?ImageSummaryCleanup $summaryCleanup = null,
     ) {}
 
     public function processDue(int $limit = 25): int
@@ -233,6 +234,8 @@ final class ContentCleanupService
 
     private function executeProject(ContentCleanupIntent $intent): bool
     {
+        ($this->summaryCleanup ?? app(ImageSummaryCleanup::class))->purgeProject((string) $intent->project_id);
+
         if (! $this->dependenciesCompleted($intent)) {
             return false;
         }

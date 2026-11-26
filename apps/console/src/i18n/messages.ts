@@ -6,6 +6,7 @@ import common from '../../messages/it/common.json';
 import dashboard from '../../messages/it/dashboard.json';
 import events from '../../messages/it/events.json';
 import filesystem from '../../messages/it/filesystem.json';
+import images from '../../messages/it/images.json';
 import login from '../../messages/it/login.json';
 import markdownEditor from '../../messages/it/markdown-editor.json';
 import overview from '../../messages/it/overview.json';
@@ -40,6 +41,7 @@ export const messages = {
   testChat,
   workspaces,
   filesystem,
+  images,
   apikeys,
   billing,
   markdownEditor,

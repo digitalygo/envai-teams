@@ -125,7 +125,7 @@ No new role is created. The tenancy permission matrix gains the financial operat
 
 - Reservations and per-generation contribution markers live inside the ephemeral generation graph. While the graph lives, the wallet and caps are updated by difference.
 - After purge, only the allowed aggregate by project, key, UTC day, currency, and category survives, with exact totals and counters of priced and unknown observations.
-- No persistent per-generation financial ledger, hash, or replacement opaque identifier exists. A permanent per-generation journal, even without its identifier, is forbidden.
+- No persistent per-generation financial ledger, hash, or replacement opaque identifier exists. A permanent per-generation journal, even without its identifier, is forbidden. The planned separate project-scoped typed no-TTL image-generation summary projection (not yet implemented) is strictly non-financial: it will never store per-generation costs, currencies, prices, fees, API key IDs, or idempotency hashes, and any live cost shown in the console will be read from the active generation graph only while `now < expires_at` and the Redis unwrapping key is available, becoming `null` at expiry or key loss.
 - Unknown holds on media are never auto-released as a side effect of purge. Purge is never delayed to reconstruct a bill.
 
 ### ATP v3 events and HTTP error

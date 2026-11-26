@@ -8,6 +8,7 @@ import {
   Bot,
   FileText,
   FolderOpen,
+  Image as ImageIcon,
   KeyRound,
   LayoutDashboard,
   ListFilter,
@@ -28,6 +29,7 @@ const navigationIcons = {
   panoramica: LayoutDashboard,
   attivita: ChartNoAxesCombined,
   eventi: ListFilter,
+  immagini: ImageIcon,
   team: Network,
   agenti: Bot,
   skills: FileText,
@@ -39,7 +41,11 @@ const navigationIcons = {
 
 function isActivePath(pathname: string, href: string): boolean {
   const normalized = normalizeConsolePath(pathname);
-  return normalized === href || (href === '/activity' && normalized.startsWith('/activity/'));
+  return (
+    normalized === href ||
+    (href === '/activity' && normalized.startsWith('/activity/')) ||
+    (href === '/images' && normalized.startsWith('/images/'))
+  );
 }
 
 type ShellNavProps = {
